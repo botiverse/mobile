@@ -191,6 +191,9 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
     suspend fun agentSkills(agentId: MemberId): HomeNetworkResponse
     /** `GET /agents/:id/external-status` — external agents only (400 otherwise), permission-gated (403). */
     suspend fun agentExternalStatus(agentId: MemberId): HomeNetworkResponse
+    /** `POST /agents/:id/external-agent-login/cancel` (slock #18647): no body; the answer is read as a cancel outcome. */
+    suspend fun cancelExternalAgentLogin(agentId: MemberId): HomeNetworkResponse =
+        error("cancelExternalAgentLogin is not implemented")
     /** `POST /agents/:id/hosted-runtime/retry`: provision a cloud agent again. */
     suspend fun retryHostedRuntime(agentId: MemberId, body: String): HomeNetworkResponse =
         error("retryHostedRuntime is not implemented")
@@ -382,6 +385,13 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
         networkClient.request(
             priority = DataRequestPriority.Visible,
             path = "agents/${agentId.value}/external-status"
+        )
+
+    override suspend fun cancelExternalAgentLogin(agentId: MemberId): HomeNetworkResponse =
+        networkClient.request(
+            priority = DataRequestPriority.Foreground,
+            path = "agents/${agentId.value}/external-agent-login/cancel",
+            method = "POST"
         )
 
     // #89 React parity: agent scope grants endpoints.
@@ -701,6 +711,10 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
         }
     }
 
+    /** Cancel the login handed to the agent that runs it, from the agent's own page (web `cancelExternalAgentLogin({ agentId })`). */
+    suspend fun cancelExternalAgentLogin(agentId: MemberId): ExternalAgentLoginCancelOutcome =
+        transport.cancelExternalAgentLogin(agentId).toExternalAgentLoginCancelOutcome()
+
     /**
      * React AgentDetailPanel parity (`fetchExternalAgentStatus`). Non-external
      * agents answer 400 and callers without `editAgents`/creator authority
@@ -902,6 +916,8 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
     val isExternal: Boolean = false,
     /** External agents only: `lastSeenAt` from `GET /agents*` (`agent:seen` updates it in the store). */
     val lastSeenAt: String? = null,
+    /** `GET /agents/:id` only (the list leaves it out): where an agent made from an `agent:create_external` card came from. */
+    val cardOrigin: AgentCardOrigin? = null,
     /** The typed kind behind [activityDetail] (`activityDetailKind`); null from older servers. */
     val activityDetailKind: String? = null,
     /** Why automatic wakes are paused, with [activityDetailKind] `wake_crash_loop_blocked`. */
@@ -992,6 +1008,7 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
         managedByAppBotStatusText = managedByAppBotStatusText,
         profileProjection = profileProjection,
         lastSeenAt = lastSeenAt,
+        cardOrigin = cardOrigin,
         activityDetailKind = activityDetailKind,
         wakeCrashLoop = wakeCrashLoop,
         spawnFailure = spawnFailure,
@@ -1263,6 +1280,7 @@ private data class AgentWireDto(
      * credential use; presence derives from it (`agent:seen` supersedes).
      */
     val lastSeenAt: String? = null,
+    val cardOrigin: AgentCardOriginWireDto? = null,
     val runtimeProfile: AgentRuntimeProfileDto? = null,
     /** `GET /agents*` typed kind of [activityDetail] (shared `AgentActivityDetailKind`). */
     val activityDetailKind: String? = null,
@@ -1297,6 +1315,27 @@ private data class AgentWireDto(
     val modelLimits: AgentModelLimitsWireDto? = null,
     val hostedRuntime: AgentHostedRuntimeWireDto? = null
 )
+
+/** `cardOrigin` of `GET /agents/:id` (shared `ExternalAgentCardOriginView`); an unknown `loginState` reads as none. */
+@Serializable
+private data class AgentCardOriginWireDto(
+    val proposedByAgentId: String? = null,
+    val runByAgentId: String? = null,
+    val confirmedByUserId: String? = null,
+    val loginState: String? = null,
+    val loginClaimExpiresAt: String? = null,
+    val canCancelLogin: Boolean? = null,
+)
+
+private fun AgentCardOriginWireDto.toDomain(): AgentCardOrigin =
+    AgentCardOrigin(
+        proposedByAgentId = proposedByAgentId?.trim()?.takeIf { it.isNotEmpty() },
+        runByAgentId = runByAgentId?.trim()?.takeIf { it.isNotEmpty() },
+        confirmedByUserId = confirmedByUserId?.trim()?.takeIf { it.isNotEmpty() },
+        loginState = AgentCardOriginLoginState.fromWire(loginState),
+        loginClaimExpiresAt = loginClaimExpiresAt?.trim()?.takeIf { it.isNotEmpty() },
+        canCancelLogin = canCancelLogin == true,
+    )
 
 @Serializable
 private data class AgentAssistantPausedByWireDto(
@@ -1413,6 +1452,7 @@ private fun AgentWireDto.toSummary(): AgentSummary? {
         managedByAppBotStatusText = managedByApp?.botStatusText?.trim()?.takeIf { it.isNotBlank() },
         profileProjection = profileProjection?.trim()?.takeIf { it.isNotBlank() },
         lastSeenAt = lastSeenAt?.takeIf { it.isNotBlank() },
+        cardOrigin = cardOrigin?.toDomain(),
         activityDetailKind = activityDetailKind?.trim()?.takeIf { it.isNotEmpty() },
         wakeCrashLoop = wakeCrashLoop.toAgentWakeCrashLoop(activityDetailKind),
         spawnFailure = spawnFailure.toAgentSpawnFailure(activityDetailKind),

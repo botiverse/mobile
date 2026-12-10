@@ -8338,4 +8338,14 @@
     <string name="im_bridges_toast_linked_slack">%1$s 已連接到 Slack 的 %2$s</string>
     <string name="im_bridges_toast_linked_feishu">%1$s 已連接到飛書的「%2$s」</string>
     <string name="im_bridges_toast_linked_unnamed">%1$s 已連接到 %2$s</string>
+    <string name="member_origin_label">來源</string>
+    <string name="member_origin_someone">某人</string>
+    <string name="member_origin_removed_agent">已移除的 Agent</string>
+    <string name="member_origin_run_by_agent">由 %1$s 確認，應 %2$s 提議建立，由 %3$s 執行</string>
+    <string name="member_origin_run_by_person">由 %1$s 確認，應 %2$s 提議建立，由人自己登入</string>
+    <string name="member_origin_login_waiting">登入等 %1$s 領取，期限至 %2$s</string>
+    <string name="member_origin_login_waiting_no_deadline">登入等 %1$s 領取</string>
+    <string name="member_origin_login_claimed">%1$s 已領取登入</string>
+    <string name="member_origin_login_cancelled">登入交付已取消：如仍需要，可在這個頁面上登入</string>
+    <string name="member_origin_login_expired">%1$s 沒有按時領取登入</string>
 </resources>

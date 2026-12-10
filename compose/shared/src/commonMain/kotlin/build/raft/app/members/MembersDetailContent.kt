@@ -1636,6 +1636,17 @@ internal fun MembersDetailContent(
                                                 }
                                             ),
                                             externalSetupServerUrl = externalSetupServerUrl,
+                                            cardOrigin = MembersAgentCardOriginInputs(
+                                                memberById = { id ->
+                                                    currentServerId?.takeIf { it.isNotBlank() }?.let { serverId ->
+                                                        serverMembersState.entryFor(ServerId(serverId))
+                                                            ?.membersById?.get(id)
+                                                    }
+                                                },
+                                                cancelLogin = agentsApiClient?.let { client ->
+                                                    { id -> client.cancelExternalAgentLogin(id) }
+                                                }
+                                            ),
                                             onUnavailableAction = onUnavailableAction,
                                             lifecycle = MembersAgentLifecycleInputs(
                                                 lifecycleInFlight = lifecycleInFlight,
