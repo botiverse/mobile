@@ -304,7 +304,7 @@ internal fun shouldSamplePss(nowMillis: Long, lastPssMillis: Long, intervalMilli
  * of per-process snapshots ([MemoryTelemetryRing]). `onTrimMemory` levels and foreground changes
  * are written too (see [MemoryTelemetryWriteGate]); the move to background waits
  * [BackgroundDebounceMillis] so an activity restart (rotation: 1 -> 0 -> 1 started) is not one.
- * Nothing is sampled in the background.
+ * Nothing is sampled in the background here; [RaftBackgroundCpuSampler] samples per-thread CPU there.
  *
  * [install] reads the persisted ring on the telemetry thread; [previousSnapshots] completes with
  * the snapshots of earlier processes.
@@ -388,6 +388,8 @@ internal object RaftMemoryTelemetry {
                         handsProcessStartMillis = handsProcess?.second ?: -1L,
                     )
                 persist(MemoryTelemetryWriteGate.Cause.ForegroundChange)
+                // Background per-thread CPU sampling (#375) shares this thread and its foreground state.
+                RaftBackgroundCpuSampler.install(application, handler, processStartMillis)
             }
             application.registerActivityLifecycleCallbacks(lifecycleCallbacks)
             application.registerComponentCallbacks(trimCallbacks)
@@ -421,6 +423,7 @@ internal object RaftMemoryTelemetry {
         if (snapshot.foreground == foreground) return
         current = snapshot.copy(foreground = foreground, foregroundChangedAtMillis = System.currentTimeMillis())
         handler.removeCallbacks(sampler)
+        RaftBackgroundCpuSampler.onForegroundChanged(foreground)
         if (foreground) {
             sample(trim = false)
             handler.postDelayed(sampler, SampleIntervalMillis)
