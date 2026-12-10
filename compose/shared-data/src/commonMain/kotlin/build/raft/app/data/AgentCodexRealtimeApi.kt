@@ -267,8 +267,9 @@ fun AgentCodexRealtimeEventWire.toAgentCodexRealtimeEventReceived(): AgentCodexR
 // ---------------------------------------------------------------------------------------------
 // ICE servers (TURN), handed out by the server right before the offer (#proj-mobile:#611)
 // ---------------------------------------------------------------------------------------------
-// slock#18792 (`issueAgentCodexRealtimeIceServers`, not merged yet — re-verify before release): POST
-// /api/agents/:id/codex-realtime/ice-servers, same auth and X-Server-Id as /calls, no body, Cache-Control no-store.
+// slock#18792 (`issueAgentCodexRealtimeIceServers`, slock staging 0866fae13, packages/shared/openapi/openapi.json):
+// POST /api/agents/:id/codex-realtime/ice-servers, same auth and X-Server-Id as /calls, no request fields (`{}`, as
+// the web sends), Cache-Control no-store. Credentials live 70 minutes.
 // 200 `{ iceServers: [{ urls: string[], username?, credential? }], expiresAt: ISO | null }`; an empty list means
 // direct. 409 `agent_offline` / `unsupported_runtime` and 429 `voice_rate_limited` (its own bucket) refuse the
 // call exactly as /calls would, and /calls is not asked. Only 404 or no answer (network, timeout) falls back to

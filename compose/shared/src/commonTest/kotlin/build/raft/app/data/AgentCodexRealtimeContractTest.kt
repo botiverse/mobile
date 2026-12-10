@@ -116,10 +116,10 @@ class AgentCodexRealtimeContractTest {
     }
 
     /**
-     * `POST /agents/:id/codex-realtime/ice-servers` per slock#18792 (`issueAgentCodexRealtimeIceServers`; not merged:
-     * pending contract verification against slock before release).
+     * `POST /agents/:id/codex-realtime/ice-servers` per slock#18792 (`issueAgentCodexRealtimeIceServers`, slock
+     * staging 0866fae13 openapi.json `AgentCodexRealtimeIceServersResponse`).
      */
-    @Test fun iceServersPendingContractVerificationReadTurnAndFallBackToDirect() = runTest {
+    @Test fun iceServersReadTurnAndFallBackToDirect() = runTest {
         val turn =
             RecordingClient(
                 HomeNetworkResponse(
