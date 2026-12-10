@@ -1335,12 +1335,17 @@ internal class BridgeModule : Module() {
      * Compresses one app-owned editor output on the host and returns the new temporary file
      * metadata.  The request id is part of the native cancellation/late-callback fence; it is
      * intentionally generated in shared code rather than inferred from a file path.
+     *
+     * [keepDimensions] asks for a format conversion rather than the 2048 px compression: the
+     * HEIC-to-JPEG upload normalization (slock#18750) keeps the photo's own size (hosts cap it at
+     * 4096 px), with the same JPEG quality, EXIF orientation applied and no metadata (no GPS).
      */
     suspend fun compressThreadImage(
         fileRef: String,
         fileName: String,
         mimeType: String,
-        requestId: String = nextBridgeThreadImageCompressionRequestId()
+        requestId: String = nextBridgeThreadImageCompressionRequestId(),
+        keepDimensions: Boolean = false,
     ): JSONObject? =
         suspendCancellableCoroutine { continuation ->
             val cleanRequestId = requestId.trim().ifBlank { nextBridgeThreadImageCompressionRequestId() }
@@ -1349,6 +1354,7 @@ internal class BridgeModule : Module() {
                 put("fileRef", fileRef)
                 put("fileName", fileName)
                 put("mimeType", mimeType)
+                if (keepDimensions) put("keepDimensions", true)
             }
             var callbackRef: CallbackRef? = null
             val terminal = atomic(false)

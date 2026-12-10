@@ -542,6 +542,34 @@ internal fun threadInlineImageSourcePlan(
     )
 }
 
+/**
+ * Largest original an inline image loads by itself when the server has no thumbnail (nor raster
+ * preview) for it. Above this the row shows a file-style tile and loads the original on a tap.
+ */
+internal const val ThreadInlineImageOriginalAutoLoadMaxBytes: Long = 2L * 1024L * 1024L
+
+/**
+ * slock#18750: an image the server could not thumbnail (HEIC/HEIF since 12-09, or an upload whose
+ * thumbnail failed) must not pull its multi-megabyte original into every message list it scrolls
+ * through. True when nothing small can stand in for the original: no local copy on this device,
+ * no thumbnail or raster preview (on the message or from the resolved URLs), the message does
+ * not say a thumbnail exists ([hasThumbnail] is sent only when one does), and the original is
+ * larger than [ThreadInlineImageOriginalAutoLoadMaxBytes]. An unknown size (0) loads as before.
+ */
+internal fun threadInlineImageDefersLargeOriginal(
+    sizeBytes: Long,
+    hasThumbnail: Boolean?,
+    localModel: String?,
+    thumbnailUrl: String?,
+    rasterPreviewUrl: String?,
+    maxAutoLoadBytes: Long = ThreadInlineImageOriginalAutoLoadMaxBytes,
+): Boolean =
+    sizeBytes > maxAutoLoadBytes &&
+        hasThumbnail != true &&
+        localModel.isNullOrBlank() &&
+        thumbnailUrl.isNullOrBlank() &&
+        rasterPreviewUrl.isNullOrBlank()
+
 /** A file on this device (a pending row's picked / edited image), not a server thumbnail. */
 private fun String.isThreadInlineImagePickedDeviceFile(): Boolean {
     val clean = trim().lowercase()
