@@ -42,7 +42,7 @@ final class RaftIosCodexRealtimeTransportTests: XCTestCase {
     func testAHeadsetWinsAndTheReceiverIsTheEarpiece() {
         XCTAssertEqual(RaftIosCodexRealtime.route(outputs: [.builtInSpeaker]), .speaker)
         XCTAssertEqual(RaftIosCodexRealtime.route(outputs: [.builtInReceiver]), .earpiece)
-        XCTAssertEqual(RaftIosCodexRealtime.route(outputs: [.headphones]), .wiredHeadset)
+        XCTAssertEqual(RaftIosCodexRealtime.route(outputs: [.headphones]), .wiredheadset)
         XCTAssertEqual(RaftIosCodexRealtime.route(outputs: [.bluetoothHFP]), .bluetooth)
         XCTAssertEqual(RaftIosCodexRealtime.route(outputs: []), .speaker)
     }

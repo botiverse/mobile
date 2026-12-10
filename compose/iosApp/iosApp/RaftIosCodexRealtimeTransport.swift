@@ -46,7 +46,7 @@ enum RaftIosCodexRealtime {
     /** Where the agent's voice plays, from the session's current outputs. */
     static func route(outputs: [AVAudioSession.Port]) -> CodexRealtimeAudioRoute {
         if outputs.contains(where: { [.bluetoothHFP, .bluetoothA2DP, .bluetoothLE].contains($0) }) { return .bluetooth }
-        if outputs.contains(where: { [.headphones, .usbAudio, .lineOut].contains($0) }) { return .wiredHeadset }
+        if outputs.contains(where: { [.headphones, .usbAudio, .lineOut].contains($0) }) { return .wiredheadset }
         if outputs.contains(.builtInReceiver) { return .earpiece }
         return .speaker
     }
@@ -146,13 +146,13 @@ private final class RaftIosCodexRealtimeCall: NSObject, CodexRealtimeTransportSe
         case .granted:
             activateAudio()
         case .denied:
-            fail(.micPermission)
+            fail(.micpermission)
         default:
             session.requestRecordPermission { [weak self] granted in
                 guard let self else { return }
                 self.transport.queue.async {
                     guard !self.closed else { return }
-                    if granted { self.activateAudio() } else { self.fail(.micPermission) }
+                    if granted { self.activateAudio() } else { self.fail(.micpermission) }
                 }
             }
         }
@@ -176,11 +176,11 @@ private final class RaftIosCodexRealtimeCall: NSObject, CodexRealtimeTransportSe
         rtcSession.unlockForConfiguration()
         guard activated else {
             // Another call (or app) holds the audio session.
-            fail(.micBusy)
+            fail(.micbusy)
             return
         }
         guard AVAudioSession.sharedInstance().isInputAvailable else {
-            fail(.micNone)
+            fail(.micnone)
             return
         }
         observeAudioSession()
