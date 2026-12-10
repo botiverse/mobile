@@ -144,6 +144,20 @@ class AgentScreenApiAndStoreTest {
     }
 
     @Test
+    fun devinRuntimeFlagIsRegisteredAndDefaultOffAndExcludedFromBundledCatalog() {
+        assertEquals("agent_runtime_oar_devin", AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY)
+        assertTrue(AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+        assertFalse(AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
+        assertFalse(AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
+        assertNull(BundledRuntimeCatalog.entry("devin"))
+        val devinBundled = bundledRuntimeEntry("devin")
+        assertEquals("Devin CLI", devinBundled?.displayName)
+        assertEquals("DV", devinBundled?.abbreviation)
+        assertTrue(devinBundled?.oarOnly == true)
+        assertTrue(devinBundled?.experimental == true)
+    }
+
+    @Test
     fun storeDoesNothingWhileDisabledOrClosedPollsEvery10sPausesHiddenAndKeepsLastGoodOnError() = runTest {
         val agentId = MemberId("a1111111-1111-4111-8111-111111111111")
         val known = assertIs<AgentScreenReadResponse.Known>(parseSharedAgentScreenRead(validV2Payload))

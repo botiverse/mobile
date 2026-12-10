@@ -151,8 +151,9 @@ internal sealed interface ComputerRuntimeAuthAction {
     data object SignIn : ComputerRuntimeAuthAction
 
     /**
-     * A runtime Raft does not sign in (DeepSeek Harness, Bottega; slock #15549 `RuntimeCredentialsNote`): how
-     * its credentials are set on the Computer. Shown to every viewer, not only one who may act.
+     * A runtime Raft does not sign in (DeepSeek Harness, Bottega, Devin CLI; slock #15549, #18803
+     * `RuntimeCredentialsNote`): how its credentials are set on the Computer. Shown to every viewer,
+     * not only one who may act.
      */
     data class CredentialsNote(val text: StringResource) : ComputerRuntimeAuthAction
 }
@@ -162,14 +163,15 @@ internal fun runtimeCredentialsNote(runtime: RuntimeAuthRuntime): StringResource
     when (runtime) {
         RuntimeAuthRuntime.Dsh -> Res.string.settings_computers_runtime_auth_dsh_credentials
         RuntimeAuthRuntime.Bottega -> Res.string.settings_computers_runtime_auth_bottega_credentials
+        RuntimeAuthRuntime.Devin -> Res.string.settings_computers_runtime_auth_devin_credentials
         else -> null
     }
 
 internal fun ComputerRuntimeAuthCardState.action(): ComputerRuntimeAuthAction? {
     val isBrokenUpgrade = (upgrade?.state as? ComputerRuntimeUpgradeState.Done)?.result is RuntimeUpgradeResult.Broken
     val upgradeOfferedForUnavailable = upgrade?.offered == true && !isBrokenUpgrade
-    // Nothing to sign in from here (DeepSeek Harness, Bottega): a missing or too-old CLI as for any runtime,
-    // else how its key is set (every viewer). Web `runtimeAuthAction`, slock #15549.
+    // Nothing to sign in from here (DeepSeek Harness, Bottega, Devin CLI): a missing or too-old CLI as
+    // for any runtime, else how its key is set (every viewer). Web `runtimeAuthAction`, slock #15549, #18803.
     if (runtime.statusOnly) {
         val current = status
         return if (current is RuntimeAuthStatus.Unavailable && view.availability == RuntimeAuthAvailability.Ok) {

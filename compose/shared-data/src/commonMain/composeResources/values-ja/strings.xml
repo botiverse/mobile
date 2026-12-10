@@ -3744,6 +3744,7 @@
     <string name="settings_computers_runtime_auth_upgrade_required">このコンピューターをアップグレードすると、ここからログインできます</string>
     <string name="settings_computers_runtime_auth_dsh_credentials">DeepSeek Harness はここではログインしません。このコンピューターで設定された API キーを使います。dsh 自身の設定に保存したキー（dsh は認証情報ファイルが所有者のみ読み取り可能、モード 600 であることを求めます）か、コンピューターの環境またはエージェントの「環境変数」にある DEEPSEEK_API_KEY です。保存したキーが優先されます。</string>
     <string name="settings_computers_runtime_auth_bottega_credentials">Bottega はここではログインしません。Bottega を使う各エージェントは、そのエージェント自身のランタイム設定で設定したモデルプロバイダーと API キーを使います。このコンピューターに保存されたものは使いません。</string>
+    <string name="settings_computers_runtime_auth_devin_credentials">Devin CLI はここではログインしません。このコンピューターで devin auth login を実行してログインするか、コンピューターの環境またはエージェントの「環境変数」に WINDSURF_API_KEY を設定してください。</string>
     <string name="settings_computers_runtime_auth_unavailable_not_installed">コンピューターにこのランタイムのコマンドラインツールをインストールしてから、そのコンピューターで Raft Computer を再起動してください。</string>
     <string name="settings_computers_runtime_auth_unavailable_install_on">macOS または Linux の場合：</string>
     <string name="settings_computers_runtime_auth_unavailable_version_unsupported">コンピューター上のこのランタイムのコマンドラインツールを更新してから、そのコンピューターで Raft Computer を再起動してください。</string>

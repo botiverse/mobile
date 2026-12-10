@@ -19,6 +19,7 @@ import build.raft.app.data.RuntimeAuthView
 import build.raft.app.data.RUNTIME_INSTALL_COMMANDS
 import build.raft.app.resources.Res
 import build.raft.app.resources.settings_computers_runtime_auth_bottega_credentials
+import build.raft.app.resources.settings_computers_runtime_auth_devin_credentials
 import build.raft.app.resources.settings_computers_runtime_auth_dsh_credentials
 import build.raft.app.model.RuntimeAuthAccountLabel
 import build.raft.app.model.RuntimeAuthLoginEventPushed
@@ -253,6 +254,35 @@ class ComputerRuntimeAuthSessionTest {
                 VIEW.copy(runtimes = listOf(RuntimeAuthRuntime.Muse), logoutRuntimes = listOf(RuntimeAuthRuntime.Muse)),
             ),
         )
+        // Devin CLI is status-only too (slock #18803): real `devin auth status` query, native sign-in (`devin auth login` / `WINDSURF_API_KEY`).
+        val devinNote = ComputerRuntimeAuthAction.CredentialsNote(Res.string.settings_computers_runtime_auth_devin_credentials)
+        assertEquals(
+            devinNote,
+            action(
+                RuntimeAuthRuntime.Devin,
+                RuntimeAuthStatus.LoggedIn(RuntimeAuthAccountLabel(maskedLabel = "a****@example.com", planLabel = "Pro", methodLabel = "Devin")),
+            ),
+        )
+        assertEquals(devinNote, action(RuntimeAuthRuntime.Devin, RuntimeAuthStatus.LoggedOut()))
+        assertEquals(devinNote, action(RuntimeAuthRuntime.Devin, RuntimeAuthStatus.Unknown))
+        assertEquals(devinNote, action(RuntimeAuthRuntime.Devin, RuntimeAuthStatus.Unknown, VIEW.copy(canAct = false)), "not only a viewer who may act")
+        assertEquals(
+            devinNote,
+            action(RuntimeAuthRuntime.Devin, null, VIEW.copy(availability = RuntimeAuthAvailability.ComputerUpgradeRequired)),
+            "no sign-in to upgrade for",
+        )
+        assertEquals(
+            ComputerRuntimeAuthAction.Unavailable(RuntimeAuthUnavailableReason.NotInstalled),
+            action(RuntimeAuthRuntime.Devin, RuntimeAuthStatus.Unavailable(RuntimeAuthUnavailableReason.NotInstalled)),
+        )
+        assertEquals(
+            ComputerRuntimeAuthAction.Unavailable(RuntimeAuthUnavailableReason.VersionUnsupported),
+            action(RuntimeAuthRuntime.Devin, RuntimeAuthStatus.Unavailable(RuntimeAuthUnavailableReason.VersionUnsupported)),
+        )
+        assertTrue(RuntimeAuthRuntime.Devin.statusOnly)
+        assertEquals(RuntimeAuthRuntime.Devin, RuntimeAuthRuntime.forRaftRuntime("devin"))
+        assertEquals(RuntimeAuthRuntime.Devin, RuntimeAuthRuntime.fromWire("devin"))
+        assertEquals("curl -fsSL https://cli.devin.ai/install.sh | bash", RUNTIME_INSTALL_COMMANDS["devin"])
         assertEquals(
             ComputerRuntimeAuthAction.Unavailable(RuntimeAuthUnavailableReason.NotInstalled),
             action(RuntimeAuthRuntime.Claude, RuntimeAuthStatus.Unavailable(RuntimeAuthUnavailableReason.NotInstalled)),

@@ -36,6 +36,7 @@ class RuntimePickerGuidanceTest {
                 "dsh" to RuntimePickerGuidance(),
                 "bottega" to RuntimePickerGuidance(hint = RuntimeCapabilityHint.NoSubagentsCompactionUnreported),
                 "muse" to RuntimePickerGuidance(hint = RuntimeCapabilityHint.CompactionUnreported),
+                "devin" to RuntimePickerGuidance(hint = RuntimeCapabilityHint.NoSubagentsCompactionUnreported),
                 // Raft doesn't know it: nothing, and not Limited.
                 "mystery" to RuntimePickerGuidance()
             )

@@ -97,12 +97,34 @@ class RuntimeAuthContractTest {
         assertEquals("npm install -g @earendil-works/pi-coding-agent", RUNTIME_INSTALL_COMMANDS["pi"])
         assertEquals("npm install -g @botiverse/bottega", RUNTIME_INSTALL_COMMANDS["bottega"])
         assertEquals("curl -fsSL https://dev.meta.ai/install.sh | bash", RUNTIME_INSTALL_COMMANDS["muse"])
+        assertEquals("curl -fsSL https://cli.devin.ai/install.sh | bash", RUNTIME_INSTALL_COMMANDS["devin"])
         assertEquals("curl https://cursor.com/install -fsS | bash", RUNTIME_INSTALL_COMMANDS["cursor"])
         assertEquals(RuntimeAuthRuntime.Muse, RuntimeAuthRuntime.forRaftRuntime("muse"))
         assertEquals(RuntimeAuthRuntime.Muse, RuntimeAuthRuntime.fromWire("muse"))
         assertTrue(RuntimeAuthRuntime.Muse.supports(RuntimeAuthAction.Login))
         assertTrue(RuntimeAuthRuntime.Muse.supports(RuntimeAuthAction.Logout))
         assertFalse(RuntimeAuthRuntime.Muse.statusOnly)
+        assertEquals(RuntimeAuthRuntime.Devin, RuntimeAuthRuntime.forRaftRuntime("devin"))
+        assertEquals(RuntimeAuthRuntime.Devin, RuntimeAuthRuntime.fromWire("devin"))
+        assertFalse(RuntimeAuthRuntime.Devin.supports(RuntimeAuthAction.Login))
+        assertFalse(RuntimeAuthRuntime.Devin.supports(RuntimeAuthAction.Logout))
+        assertTrue(RuntimeAuthRuntime.Devin.statusOnly)
+
+        val devinView =
+            Json.parseToJsonElement(
+                """
+                {"status":{"collectedAt":"2026-12-10T08:00:00Z","runtimes":{
+                  "devin":{"kind":"logged_in","account":{"maskedLabel":"a****@example.com","planLabel":"Pro","methodLabel":"Devin"}}}},
+                 "availability":"ok","runtimes":["claude"],"logoutRuntimes":[],"canAct":true}
+                """.trimIndent()
+            ).toRuntimeAuthView()!!
+        val devinStatus = assertIs<RuntimeAuthStatus.LoggedIn>(devinView.statusOf(RuntimeAuthRuntime.Devin))
+        assertEquals(
+            RuntimeAuthAccountLabel(maskedLabel = "a****@example.com", planLabel = "Pro", methodLabel = "Devin"),
+            devinStatus.account,
+        )
+        assertFalse(devinView.computerSupports(RuntimeAuthRuntime.Devin))
+        assertFalse(devinView.computerSignsOut(RuntimeAuthRuntime.Devin))
     }
 
     @Test
