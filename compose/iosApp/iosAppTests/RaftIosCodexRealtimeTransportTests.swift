@@ -78,6 +78,49 @@ final class RaftIosCodexRealtimeTransportTests: XCTestCase {
         notificationCenter.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         XCTAssertEqual(socket.disconnects, 1)
     }
+
+    func testACallThatEndsInTheBackgroundClosesTheSocketThen() {
+        let notificationCenter = NotificationCenter()
+        let socket = KeptSocket()
+        var callActive = true
+        let policy = RaftIosRealtimeLifecyclePolicy(
+            notificationCenter: notificationCenter,
+            target: socket,
+            keepConnectedInBackground: { callActive },
+            callEndedNotification: RaftIosCodexRealtimeTransport.callEndedNotification
+        )
+        policy.install()
+
+        notificationCenter.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertEqual(socket.disconnects, 0)
+
+        callActive = false
+        notificationCenter.post(name: RaftIosCodexRealtimeTransport.callEndedNotification, object: nil)
+        XCTAssertEqual(socket.disconnects, 1, "the background policy applies once the call is over")
+        XCTAssertEqual(socket.diagnostics, ["enter_background_kept_for_call", "call_ended_in_background"])
+
+        notificationCenter.post(name: RaftIosCodexRealtimeTransport.callEndedNotification, object: nil)
+        XCTAssertEqual(socket.disconnects, 1, "only once")
+    }
+
+    func testACallThatEndsInTheForegroundLeavesTheSocketAlone() {
+        let notificationCenter = NotificationCenter()
+        let socket = KeptSocket()
+        var callActive = true
+        let policy = RaftIosRealtimeLifecyclePolicy(
+            notificationCenter: notificationCenter,
+            target: socket,
+            keepConnectedInBackground: { callActive },
+            callEndedNotification: RaftIosCodexRealtimeTransport.callEndedNotification
+        )
+        policy.install()
+
+        notificationCenter.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        notificationCenter.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        callActive = false
+        notificationCenter.post(name: RaftIosCodexRealtimeTransport.callEndedNotification, object: nil)
+        XCTAssertEqual(socket.disconnects, 0)
+    }
 }
 
 private final class KeptSocket: RaftIosRealtimeLifecycleTarget {

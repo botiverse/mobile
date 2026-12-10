@@ -8348,4 +8348,34 @@
     <string name="member_origin_login_claimed">%1$s이(가) 로그인을 받음</string>
     <string name="member_origin_login_cancelled">로그인 전달이 취소됨. 아직 필요하면 이 페이지에서 로그인하세요</string>
     <string name="member_origin_login_expired">%1$s이(가) 기한 안에 로그인을 받지 않음</string>
+    <!-- Codex Realtime voice calls (#wg-mobile-sync:#480) -->
+    <string name="agent_voice_call_action">통화</string>
+    <string name="agent_voice_call_window">%1$s와(과) 통화</string>
+    <string name="agent_voice_call_connecting">연결 중…</string>
+    <string name="agent_voice_call_reconnecting">다시 연결 중…</string>
+    <string name="agent_voice_call_ended">통화 종료 · %1$s</string>
+    <string name="agent_voice_call_not_connected">통화가 연결되지 않았어요</string>
+    <string name="agent_voice_call_limit">통화는 %1$d분 후에 종료돼요.</string>
+    <string name="agent_voice_call_you">나</string>
+    <string name="agent_voice_call_caption_who">%1$s:</string>
+    <string name="agent_voice_call_mute">음소거</string>
+    <string name="agent_voice_call_connected">연결됨</string>
+    <string name="agent_voice_call_connection_lost">연결이 끊겨 통화가 종료되었어요.</string>
+    <string name="agent_voice_call_mic_live_none">마이크 연결이 끊겨 %1$s이(가) 내 목소리를 들을 수 없어요. 계속 말하려면 마이크를 연결하세요.</string>
+    <string name="agent_voice_call_mic_unavailable">마이크를 사용할 수 없음</string>
+    <string name="agent_voice_call_hang_up">통화 종료</string>
+    <string name="agent_voice_call_collapse_to_pill">플로팅 버튼으로 접기</string>
+    <string name="agent_voice_call_pill_expand_a11y">%1$s와(과) 통화 펼치기 (%2$s)</string>
+    <string name="agent_voice_call_mic_busy">다른 앱이 마이크를 사용 중이에요. 그 앱을 닫은 뒤 다시 전화하세요.</string>
+    <string name="agent_voice_call_mic_none">마이크를 찾을 수 없어요. 마이크를 연결한 뒤 다시 전화하세요.</string>
+    <string name="agent_voice_call_problem_not_allowed">이 에이전트에게 전화할 수 없어요.</string>
+    <string name="agent_voice_call_problem_agent_offline">지금은 %1$s에 연결할 수 없어요. 대신 메시지를 보내세요.</string>
+    <string name="agent_voice_call_problem_unavailable">지금은 통화를 사용할 수 없어요. 나중에 다시 시도하세요.</string>
+    <string name="agent_voice_call_problem_unsupported_runtime">%1$s은(는) 전화를 받을 수 없어요.</string>
+    <string name="agent_voice_call_problem_rate_limited">지금은 통화를 너무 많이 했어요. 나중에 다시 시도하세요.</string>
+    <string name="agent_voice_call_problem_failed">통화를 연결하지 못했어요. 다시 시도하세요.</string>
+    <string name="agent_voice_call_mic_permission">Raft에서 마이크를 사용할 수 없습니다. 기기 설정에서 마이크 접근을 허용한 후 다시 전화하세요.</string>
+    <string name="agent_voice_call_speaker">스피커</string>
+    <string name="agent_voice_call_interrupted">다른 통화가 오디오를 사용해서 이 통화가 종료되었습니다.</string>
+    <string name="agent_voice_call_problem_connect_failed">이 네트워크에서는 통화를 연결할 수 없습니다. 다른 네트워크로 바꾼 후 다시 전화하세요.</string>
 </resources>

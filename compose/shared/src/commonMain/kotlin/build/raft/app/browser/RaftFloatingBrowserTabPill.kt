@@ -331,6 +331,7 @@ internal fun RaftFloatingBrowserTabPillHost(
         remember(tabsState, windowState) {
             resolveRaftFloatingWindowSnapshot(tabsState, windowState)
         }
+    val activeVoiceCall by sharedStores.agentVoiceCallStore.call.collectAsState()
     val coroutineScope = rememberCoroutineScope()
     var switcherOpen by remember { mutableStateOf(false) }
 
@@ -385,6 +386,7 @@ internal fun RaftFloatingBrowserTabPillHost(
         }
     }
 
+    val voiceCallExtra = if (activeVoiceCall != null) 88.dp else 0.dp
     val horizontalSafe = raftHorizontalSafeArea()
 
     RaftDesignSystemTheme {
@@ -407,6 +409,7 @@ internal fun RaftFloatingBrowserTabPillHost(
                 },
                 onClose = { floatingCoordinator.closeWindow(activeMiniEntry.id) },
                 horizontalSafeArea = horizontalSafe,
+                voiceCallExtraDp = voiceCallExtra,
             )
         } else if (snapshot.showEdgePill) {
             RaftFloatingBrowserTabPillOverlay(
@@ -427,6 +430,7 @@ internal fun RaftFloatingBrowserTabPillHost(
                 onPillEdgeChange = floatingCoordinator::setPillEdge,
                 onPillDockPositionChange = floatingCoordinator::setPillDockPosition,
                 horizontalSafeArea = horizontalSafe,
+                voiceCallExtraDp = voiceCallExtra,
             )
         }
 
@@ -488,6 +492,7 @@ internal fun RaftFloatingBrowserTabPillOverlay(
     topSafeArea: Dp = raftWindowTopSafeAreaPadding(),
     bottomSafeArea: Dp = raftBottomSafeAreaPadding(),
     horizontalSafeArea: RaftHorizontalSafeArea = RaftHorizontalSafeArea.Zero,
+    voiceCallExtraDp: Dp = 0.dp,
     artifacts: List<RaftFloatingArtifactWindow> = emptyList(),
     leadIsArtifactOverride: Boolean? = null,
 ) {
@@ -498,7 +503,7 @@ internal fun RaftFloatingBrowserTabPillOverlay(
     val coroutineScope = rememberCoroutineScope()
     val topBoundPx = with(density) { (topSafeArea.coerceAtLeast(0.dp) + 64.dp).toPx() }
     val bottomSafeAreaPx = with(density) { bottomSafeArea.coerceAtLeast(0.dp).toPx() }
-    val bottomExtraPx = with(density) { 84.dp.toPx() }
+    val bottomExtraPx = with(density) { (84.dp + voiceCallExtraDp.coerceAtLeast(0.dp)).toPx() }
     val leftSafeAreaPx = with(density) { horizontalSafeArea.left.coerceAtLeast(0.dp).toPx() }
     val rightSafeAreaPx = with(density) { horizontalSafeArea.right.coerceAtLeast(0.dp).toPx() }
     val defaultPillWidthPx = with(density) { 48.dp.toPx() }

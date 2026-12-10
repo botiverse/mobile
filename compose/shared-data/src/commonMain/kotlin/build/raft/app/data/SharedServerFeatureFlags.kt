@@ -319,6 +319,13 @@ const val TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY: String = "tab_bar_places_v0"
 const val TAB_BAR_APPS_V1_FEATURE_FLAG_KEY: String = "tab_bar_apps_v1"
 
 /**
+ * Codex Realtime voice calls (botiverse/slock `CODEX_REALTIME_VOICE_FEATURE_FLAG_KEY`, slock #18472 / #18497,
+ * `#wg-mobile-sync:#480`): per server, default OFF (unresolved or missing evaluates false). Gates the "Call"
+ * entry on an agent's profile and its DM header, and with it the floating call card.
+ */
+@RaftCoreInternalApi const val CODEX_REALTIME_VOICE_FEATURE_FLAG_KEY: String = "codex_realtime_voice_v0"
+
+/**
  * Workers v1 (botiverse/slock `packages/shared/src/featureFlags.ts` `WORKER_V1_FEATURE_FLAG_KEY`,
  * `#wg-mobile-sync:#284`): per server, default OFF (unresolved or missing evaluates false).
  * Gates the Computer detail page's "Runtimes for Workers" section and subsequent Worker v1 surfaces.
@@ -634,6 +641,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY,
     // Third-party Apps in the mobile navigation bar (botiverse/slock #17449, #proj-mobile:#455, #proj-workspace:#502, default OFF).
     TAB_BAR_APPS_V1_FEATURE_FLAG_KEY,
+    // Codex Realtime voice calls (#wg-mobile-sync:#480, slock #18472, default OFF).
+    CODEX_REALTIME_VOICE_FEATURE_FLAG_KEY,
     // Workers v1 (#wg-mobile-sync:#284, default OFF).
     WORKER_V1_FEATURE_FLAG_KEY,
     // DMs without threads Lab (#wg-mobile-sync:#305, botiverse/slock #16664, default OFF).

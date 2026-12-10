@@ -476,3 +476,45 @@ suspend fun resolveCodexRealtimeIceServers(
     log("agent_voice_call_ice_servers source=direct reason=expired")
     return direct
 }
+
+/** The only runtime that takes Codex Realtime calls (slock `agentVoiceCallEntry.ts`). */
+@RaftCoreInternalApi const val CODEX_REALTIME_VOICE_RUNTIME: String = "codex"
+
+/**
+ * Whether an agent shows "Call" (slock `packages/web/src/features/agent/agentVoiceCallEntry.ts`), all of:
+ * - [CODEX_REALTIME_VOICE_FEATURE_FLAG_KEY] is on for the server, and this platform has a transport;
+ * - the viewer is a member (not a guest) and may manage the agent: owner/admin, or the agent's creator
+ *   ([canManageAgent]);
+ * - the agent is not deleted, not App-managed, not stopped;
+ * - it runs on a Computer that is not known to be offline and says it takes calls (`codexRealtimeVoice`);
+ * - its runtime is Codex.
+ * The server checks the same on `POST …/codex-realtime/calls`; a stale "yes" only costs a refused call.
+ */
+@RaftCoreInternalApi
+fun codexRealtimeVoiceCallEntryEligibility(
+    featureEnabled: Boolean,
+    serverId: String?,
+    serverRole: String?,
+    canManageAgent: Boolean,
+    agentId: String?,
+    deletedAt: String?,
+    managedByAppInstallId: String?,
+    agentStatus: String?,
+    machineId: String?,
+    computerOffline: Boolean,
+    computerTakesCalls: Boolean,
+    agentRuntime: String?,
+    transportSupported: Boolean = CodexRealtimeTransportRegistry.isSupported(),
+): Boolean {
+    if (!featureEnabled || !transportSupported) return false
+    if (serverId.isNullOrBlank()) return false
+    val role = serverRole?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    if (role.equals("guest", ignoreCase = true)) return false
+    if (!canManageAgent) return false
+    if (agentId.isNullOrBlank()) return false
+    if (!deletedAt.isNullOrBlank()) return false
+    if (!managedByAppInstallId.isNullOrBlank()) return false
+    if (agentStatus?.trim()?.equals("stopped", ignoreCase = true) == true) return false
+    if (machineId.isNullOrBlank() || computerOffline || !computerTakesCalls) return false
+    return agentRuntime?.trim()?.equals(CODEX_REALTIME_VOICE_RUNTIME, ignoreCase = true) == true
+}
