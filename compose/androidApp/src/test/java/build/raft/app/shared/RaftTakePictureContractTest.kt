@@ -57,6 +57,8 @@ class RaftTakePictureContractTest {
     fun mainManifestDeclaresImageCaptureQuery() {
         val main = File("src/main/AndroidManifest.xml").readText()
         assertTrue(main.contains("""<action android:name="android.media.action.IMAGE_CAPTURE" />"""))
-        assertFalse(main.contains("android.permission.MODIFY_AUDIO_SETTINGS"))
+        // MODIFY_AUDIO_SETTINGS is back for the agent voice call's audio routing (#wg-mobile-sync:#480); the
+        // camera permission LiveKit used to add stays stripped (RaftAndroidBackgroundConnectionControlsTest).
+        assertTrue(main.contains("android.permission.MODIFY_AUDIO_SETTINGS"))
     }
 }
