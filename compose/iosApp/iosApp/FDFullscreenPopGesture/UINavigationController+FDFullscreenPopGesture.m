@@ -36,11 +36,23 @@
 
 @end
 
+/**
+ * Whether the touch is on text whose own gestures (caret, selection, focus) must keep it: UIKit's
+ * text controls (UITextField, UITextView), or any other UITextInput while it is first responder (a
+ * focused web field, a PDF selection in progress). WKWebView's content view and PDFKit's page views
+ * also adopt UITextInput, for text selection only; unfocused, they are page content like any other
+ * and keep the back swipe (#wg-mobile-sync:#503: no swipe back over a PDF or an Artifact).
+ */
 static BOOL RaftInteractivePopTextInputConflict(UIView *view, UIView *rootView)
 {
     UIView *candidate = view;
     while (candidate && candidate != rootView) {
-        if ([candidate conformsToProtocol:@protocol(UITextInput)]) return YES;
+        if ([candidate conformsToProtocol:@protocol(UITextInput)] &&
+            ([candidate isKindOfClass:UITextField.class] ||
+             [candidate isKindOfClass:UITextView.class] ||
+             candidate.isFirstResponder)) {
+            return YES;
+        }
         candidate = candidate.superview;
     }
     return NO;

@@ -74,7 +74,7 @@ class RaftFilePreviewPdfTest {
 
     @Test
     fun aPasswordOrADamagedFileFailsTheShownDocumentWithoutRetry() {
-        val ready = RaftFilePreviewPdfState.Ready("/cache/att/spec.pdf")
+        val ready = RaftFilePreviewPdfState.Ready("/cache/att/spec.pdf", reloaded = true)
         listOf(
             RaftPdfDocumentError.PasswordProtected to RaftFilePreviewPdfFailure.PasswordProtected,
             RaftPdfDocumentError.Corrupt to RaftFilePreviewPdfFailure.Corrupt,
@@ -116,5 +116,63 @@ class RaftFilePreviewPdfTest {
                 "$input"
             )
         }
+    }
+
+    @Test
+    fun theCachedCopysFileUriOpensAsItsDecodedPath() {
+        // #wg-mobile-sync:#503: iOS keeps the cache under "Library/Application Support"; the probe's
+        // file:// URI is percent-encoded, and opening it as a path read a file that does not exist.
+        val path = "/var/mobile/Containers/Data/Application/A1/Library/Application Support/Raft/Attachments/o-att/季度 报告 #2.pdf"
+        val uri = raftAttachmentPathToFileUri(path)!!
+        assertTrue("%20" in uri, uri)
+        assertEquals(path, raftFilePreviewPdfLocalPath(uri))
+        assertEquals(path, raftFilePreviewPdfLocalPath(" $path "))
+        assertEquals("/tmp/a b.pdf", raftFilePreviewPdfLocalPath("file://localhost/tmp/a%20b.pdf"))
+        assertEquals("/tmp/a.pdf", raftFilePreviewPdfLocalPath("file:/tmp/a.pdf"))
+        assertEquals(null, raftFilePreviewPdfLocalPath("file://host/tmp/a.pdf"))
+        assertEquals(null, raftFilePreviewPdfLocalPath("file:///tmp/%ZZ.pdf"))
+        assertEquals(null, raftFilePreviewPdfLocalPath("  "))
+
+        val ready = raftFilePreviewPdfDownloadStarted().onPdfPrepared(status = "ready", path = uri)
+        assertEquals(RaftFilePreviewPdfState.Ready(path), ready)
+        // A URI that names no local path is a failed preparation, never a viewer on a bad path.
+        assertIs<RaftFilePreviewPdfState.Failed>(
+            raftFilePreviewPdfDownloadStarted().onPdfPrepared(status = "ready", path = "file://host/a.pdf")
+        )
+    }
+
+    @Test
+    fun aShownDocumentThatCannotBeOpenedAgainReloadsOnceBeforeTheError() {
+        // The viewer re-opens the document when it comes back (after the App was in the
+        // background): a first failure prepares the copy again instead of "This PDF can't be shown".
+        val shown = RaftFilePreviewPdfState.Ready("/cache/att/spec.pdf")
+        val reloading = shown.onPdfRenderError(RaftPdfDocumentError.Corrupt)
+        assertEquals(RaftFilePreviewPdfState.Downloading(reload = true), reloading)
+        assertFalse(reloading.canRetry)
+
+        val progress = BridgeAttachmentDownloadProgress(percent = 10, downloadedBytes = 1L, totalBytes = 10L)
+        val moving = reloading.onPdfDownloadProgress(progress)
+        assertEquals(RaftFilePreviewPdfState.Downloading(progress, reload = true), moving)
+
+        val reloaded = moving.onPdfPrepared(status = "ready", path = "/cache/att/spec.pdf")
+        assertEquals(RaftFilePreviewPdfState.Ready("/cache/att/spec.pdf", reloaded = true), reloaded)
+        // The reload fails as well: the error stays.
+        assertEquals(
+            RaftFilePreviewPdfState.Failed(RaftFilePreviewPdfFailure.Corrupt),
+            reloaded.onPdfRenderError(RaftPdfDocumentError.Corrupt)
+        )
+        // The reload shows its pages: the next failure to re-open gets its own reload.
+        val rendered = reloaded.onPdfRendered()
+        assertEquals(RaftFilePreviewPdfState.Ready("/cache/att/spec.pdf"), rendered)
+        assertEquals(RaftFilePreviewPdfState.Downloading(reload = true), rendered.onPdfRenderError(RaftPdfDocumentError.Corrupt))
+        // A password never reloads; rendered is a no-op elsewhere.
+        assertEquals(
+            RaftFilePreviewPdfState.Failed(RaftFilePreviewPdfFailure.PasswordProtected),
+            shown.onPdfRenderError(RaftPdfDocumentError.PasswordProtected)
+        )
+        assertEquals(shown, shown.onPdfRendered())
+        assertEquals(RaftFilePreviewPdfState.Idle, RaftFilePreviewPdfState.Idle.onPdfRendered())
+        // A failed reload download is a download failure, which Retry can repeat.
+        assertTrue(reloading.onPdfPrepared(status = "download_failed", path = null).canRetry)
     }
 }

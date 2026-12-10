@@ -3237,15 +3237,16 @@ private fun RaftFilePreviewStandalonePageContent() {
     val pdfOwnerReady = attachmentOwner != null
     LaunchedEffect(payload.kind, payload.attachmentId, pdfAttempt, pdfOwnerReady, remoteAuthorityCurrent) {
         if (payload.kind != RaftFilePreviewPdfKind) return@LaunchedEffect
-        // A shown or failed document stays; Retry resets a download failure to Idle first.
+        // A shown or failed document stays; Retry resets a download failure to Idle first. A
+        // document the viewer could not open again is prepared once more (Downloading, reload).
         if (pdfState is RaftFilePreviewPdfState.Ready || pdfState is RaftFilePreviewPdfState.Failed) return@LaunchedEffect
         val owner = attachmentOwner ?: return@LaunchedEffect
         val requestPayload = payload
-        pdfState = raftFilePreviewPdfDownloadStarted()
-        val cachedPath =
-            raftFilePreviewPrivateCachedOpenUrl(requestPayload, owner)?.removePrefix("file://")
-        if (!cachedPath.isNullOrBlank()) {
-            pdfState = pdfState.onPdfPrepared(status = "ready", path = cachedPath)
+        if (pdfState !is RaftFilePreviewPdfState.Downloading) pdfState = raftFilePreviewPdfDownloadStarted()
+        // A percent-encoded file:// URI: onPdfPrepared hands the viewer its decoded path.
+        val cachedUri = raftFilePreviewPrivateCachedOpenUrl(requestPayload, owner)
+        if (!cachedUri.isNullOrBlank()) {
+            pdfState = pdfState.onPdfPrepared(status = "ready", path = cachedUri)
             return@LaunchedEffect
         }
         val url =
@@ -3286,8 +3287,18 @@ private fun RaftFilePreviewStandalonePageContent() {
             )
     }
     fun onPdfRenderError(error: RaftPdfDocumentError) {
-        bridge.log("file_preview_pdf phase=render_error attachment=${payload.attachmentId.take(8)} error=$error")
-        pdfState = pdfState.onPdfRenderError(error)
+        val next = pdfState.onPdfRenderError(error)
+        val reload = next is RaftFilePreviewPdfState.Downloading && next.reload
+        bridge.log(
+            "file_preview_pdf phase=render_error attachment=${payload.attachmentId.take(8)} error=$error " +
+                "next=${if (reload) "reload" else "failed"}"
+        )
+        pdfState = next
+        // Runs the prepare effect again (it only starts on a key change).
+        if (reload) pdfAttempt += 1
+    }
+    fun onPdfRendered() {
+        pdfState = pdfState.onPdfRendered()
     }
     fun retryFullImage() {
         if (!payload.imageFullLoadFailed) return
@@ -4705,6 +4716,7 @@ private fun RaftFilePreviewStandalonePageContent() {
                     onImageSwipeDismiss = ::closePreviewPage,
                     pdfState = pdfState,
                     onPdfRenderError = ::onPdfRenderError,
+                    onPdfRendered = ::onPdfRendered,
                     onPdfRetry = ::retryPdf,
                     onImageRetry = ::retryFullImage,
                     onImageLoadError = ::onFullImageLoadError,
@@ -9479,6 +9491,8 @@ internal fun RaftFilePreviewPayloadContent(
     /** PDF: the cache download, then the viewer (see [RaftFilePreviewPdfState]). */
     pdfState: RaftFilePreviewPdfState = RaftFilePreviewPdfState.Idle,
     onPdfRenderError: (RaftPdfDocumentError) -> Unit = {},
+    /** PDF: the viewer showed the document (a later failure to re-open it reloads once again). */
+    onPdfRendered: () -> Unit = {},
     onPdfRetry: (() -> Unit)? = null,
     /** The full image failed to load and the thumbnail is shown: the banner's Retry. */
     onImageRetry: (() -> Unit)? = null,
@@ -9911,6 +9925,7 @@ internal fun RaftFilePreviewPayloadContent(
                     meta = payload.meta,
                     state = pdfState,
                     onRenderError = onPdfRenderError,
+                    onRendered = onPdfRendered,
                     onRetry = onPdfRetry,
                     onOpenInOtherApp = onOpenInOtherApp,
                     openInOtherAppEnabled = primaryActionEnabled,

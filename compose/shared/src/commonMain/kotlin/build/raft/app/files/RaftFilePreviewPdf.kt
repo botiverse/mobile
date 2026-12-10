@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.base.BridgeAttachmentDownloadProgress
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.settings.strictPercentDecodeUtf8OrNull
 import build.raft.designsystem.components.RaftBadge
 import build.raft.designsystem.components.RaftBadgeAppearance
 import build.raft.designsystem.components.RaftBadgeVariant
@@ -92,16 +93,51 @@ internal sealed interface RaftFilePreviewPdfState {
     /** Nothing requested yet. */
     data object Idle : RaftFilePreviewPdfState
 
-    /** Downloading into the cache; [progress] is null until the host reports the first bytes. */
-    data class Downloading(val progress: BridgeAttachmentDownloadProgress? = null) : RaftFilePreviewPdfState
+    /**
+     * Downloading into the cache; [progress] is null until the host reports the first bytes.
+     * [reload]: the shown document could not be opened again (the viewer re-opens it when it comes
+     * back, e.g. after the App was in the background) and the copy is being prepared once more.
+     */
+    data class Downloading(
+        val progress: BridgeAttachmentDownloadProgress? = null,
+        val reload: Boolean = false,
+    ) : RaftFilePreviewPdfState
 
-    /** The cached copy at [path] is handed to the viewer. */
-    data class Ready(val path: String) : RaftFilePreviewPdfState
+    /**
+     * The cached copy at [path] (a file-system path, never a `file://` URI) is handed to the
+     * viewer. [reloaded]: it was prepared again after the viewer failed to open it; another
+     * failure before it shows a page is final.
+     */
+    data class Ready(val path: String, val reloaded: Boolean = false) : RaftFilePreviewPdfState
 
     data class Failed(val reason: RaftFilePreviewPdfFailure, val message: String? = null) : RaftFilePreviewPdfState
 }
 
 internal fun raftFilePreviewPdfDownloadStarted(): RaftFilePreviewPdfState = RaftFilePreviewPdfState.Downloading()
+
+/**
+ * The file-system path the platform viewer opens: a `file://` URI (the private cache probe answers
+ * with one, percent-encoded: iOS keeps the cache under `Library/Application Support`, and file
+ * names may be CJK or have spaces) is decoded back to its path; a plain path is kept as is.
+ * Opening the encoded form read a file that does not exist: "This PDF can't be shown"
+ * (#wg-mobile-sync:#503).
+ */
+internal fun raftFilePreviewPdfLocalPath(pathOrFileUri: String?): String? {
+    val clean = pathOrFileUri?.trim().orEmpty()
+    if (clean.isEmpty()) return null
+    if (!clean.startsWith("file:", ignoreCase = true)) return clean
+    val rest = clean.substring("file:".length)
+    // file:///p, file://localhost/p, file:/p
+    val encodedPath =
+        when {
+            rest.startsWith("///") -> rest.substring(2)
+            rest.startsWith("//localhost/", ignoreCase = true) -> rest.substring("//localhost".length)
+            rest.startsWith("//") -> return null
+            else -> rest
+        }.substringBefore('?').substringBefore('#')
+    val decoded = strictPercentDecodeUtf8OrNull(encodedPath) ?: return null
+    return decoded.takeIf { it.startsWith("/") }
+}
 
 /** A progress sample only moves a running download; a late sample after the end is dropped. */
 internal fun RaftFilePreviewPdfState.onPdfDownloadProgress(
@@ -120,26 +156,37 @@ internal fun RaftFilePreviewPdfState.onPdfPrepared(
     message: String? = null
 ): RaftFilePreviewPdfState {
     if (this !is RaftFilePreviewPdfState.Downloading) return this
-    val cleanPath = path?.trim().orEmpty()
+    val cleanPath = raftFilePreviewPdfLocalPath(path).orEmpty()
     return when {
-        status == "ready" && cleanPath.isNotEmpty() -> RaftFilePreviewPdfState.Ready(cleanPath)
+        status == "ready" && cleanPath.isNotEmpty() -> RaftFilePreviewPdfState.Ready(cleanPath, reloaded = reload)
         status == "cancelled" -> RaftFilePreviewPdfState.Idle
         else -> RaftFilePreviewPdfState.Failed(RaftFilePreviewPdfFailure.Download, message?.takeIf { it.isNotBlank() })
     }
 }
 
-/** The viewer could not open the downloaded file: a password or a damaged file. */
+/**
+ * The viewer could not open the file. A password is final. Otherwise the copy is prepared once
+ * more ([RaftFilePreviewPdfState.Downloading] with `reload`): the viewer re-opens the document
+ * whenever it comes back on screen (after the App was in the background, its view may be rebuilt),
+ * and a copy that went missing or a stale path is not a damaged file. Only a reloaded copy that
+ * still cannot be opened shows "This PDF can't be shown".
+ */
 internal fun RaftFilePreviewPdfState.onPdfRenderError(error: RaftPdfDocumentError): RaftFilePreviewPdfState =
-    if (this is RaftFilePreviewPdfState.Ready) {
-        RaftFilePreviewPdfState.Failed(
-            when (error) {
-                RaftPdfDocumentError.PasswordProtected -> RaftFilePreviewPdfFailure.PasswordProtected
-                RaftPdfDocumentError.Corrupt -> RaftFilePreviewPdfFailure.Corrupt
-            }
-        )
-    } else {
-        this
+    when {
+        this !is RaftFilePreviewPdfState.Ready -> this
+        error == RaftPdfDocumentError.Corrupt && !reloaded -> RaftFilePreviewPdfState.Downloading(reload = true)
+        else ->
+            RaftFilePreviewPdfState.Failed(
+                when (error) {
+                    RaftPdfDocumentError.PasswordProtected -> RaftFilePreviewPdfFailure.PasswordProtected
+                    RaftPdfDocumentError.Corrupt -> RaftFilePreviewPdfFailure.Corrupt
+                }
+            )
     }
+
+/** The viewer showed the document: a later failure to open it again gets its own reload. */
+internal fun RaftFilePreviewPdfState.onPdfRendered(): RaftFilePreviewPdfState =
+    if (this is RaftFilePreviewPdfState.Ready && reloaded) copy(reloaded = false) else this
 
 /** Only a download failure can be retried in place; a password or a damaged file cannot. */
 internal val RaftFilePreviewPdfState.canRetry: Boolean
@@ -163,7 +210,8 @@ internal fun RaftFilePreviewPdfPanel(
     onRetry: (() -> Unit)?,
     onOpenInOtherApp: (() -> Unit)?,
     openInOtherAppEnabled: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRendered: () -> Unit = {}
 ) {
     RaftDesignSystemTheme {
         val colors = RaftTheme.colors
@@ -184,6 +232,7 @@ internal fun RaftFilePreviewPdfPanel(
                     onPageChanged = { current, count ->
                         val next = current to count
                         if (page != next) page = next
+                        if (count > 0) onRendered()
                     },
                     onError = onRenderError,
                     modifier = viewerModifier,
