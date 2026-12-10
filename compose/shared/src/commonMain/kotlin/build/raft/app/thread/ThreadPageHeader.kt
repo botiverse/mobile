@@ -484,6 +484,15 @@ internal fun ThreadPageHeader(
         } else {
             null
         }
+    val openWaiting: (() -> Unit)? =
+        if (pullable && originalPull != null && originalPull.summary.waitingOnYou > 0) {
+            {
+                focusManager.clearFocus()
+                originalPull.onOpenWaiting()
+            }
+        } else {
+            null
+        }
     val resolvedDmPeerAvatarWireValue =
         rememberRaftMemberAvatarWireValue(
             memberAvatarResolver,
@@ -996,6 +1005,7 @@ internal fun ThreadPageHeader(
                             },
                             modifier = subModifier,
                             taskSummaryParts = activeTaskSummaryParts,
+                            onOpenWaiting = openWaiting,
                         )
                     } else if (hasTaskSummary && activeTaskSummaryParts != null) {
                         Row(modifier = subModifier, verticalAlignment = Alignment.CenterVertically) {
@@ -1015,6 +1025,7 @@ internal fun ThreadPageHeader(
                                 parts = activeTaskSummaryParts,
                                 leadingSeparator = baseSubtitle != null,
                                 style = ThreadHeaderMetaStyle,
+                                onOpenWaiting = openWaiting,
                             )
                         }
                     } else {
@@ -1400,6 +1411,7 @@ internal fun ThreadHeaderChannelLinkSubtitle(
     onOpenInChannel: () -> Unit,
     modifier: Modifier = Modifier,
     taskSummaryParts: ThreadTaskSummaryParts? = null,
+    onOpenWaiting: (() -> Unit)? = null,
 ) {
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         ThreadHeaderViewInChannelLink(
@@ -1422,6 +1434,7 @@ internal fun ThreadHeaderChannelLinkSubtitle(
                 parts = taskSummaryParts,
                 leadingSeparator = true,
                 style = ThreadHeaderMetaStyle,
+                onOpenWaiting = onOpenWaiting,
             )
         }
     }

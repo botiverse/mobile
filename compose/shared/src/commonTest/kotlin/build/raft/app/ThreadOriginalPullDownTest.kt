@@ -95,7 +95,7 @@ class ThreadOriginalPullDownTest {
                 task("t6", TaskStatus.Closed, assigneeIsViewer = true),
             )
         assertEquals(
-            ThreadTaskSummary(open = 4, total = 6, waitingOnYou = 2),
+            ThreadTaskSummary(open = 4, total = 6, waitingOnYou = 2, waitingTaskIds = listOf("t1", "t3")),
             summarizeThreadTasks(tasks, waitingShown = true),
         )
         assertEquals(

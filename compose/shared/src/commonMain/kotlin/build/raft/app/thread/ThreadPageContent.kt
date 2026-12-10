@@ -961,6 +961,7 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
             timelineSlice = timelineSlice,
             linkedTasksProjection = linkedTasksProjection,
             keyboardUp = composerKeyboardUp,
+            onOpenTask = { taskId -> onThreadEvent("openSourceTask", taskId, null, null) },
         )
     val transientBackTarget =
         threadTransientBackTarget(
