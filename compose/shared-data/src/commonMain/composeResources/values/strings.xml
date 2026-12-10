@@ -5632,6 +5632,14 @@
     <string name="artifacts_settled_unsettle">Unsettle</string>
     <string name="artifacts_settled_failed">Couldn't change whether it's settled. Try again.</string>
     <string name="artifacts_settled_forbidden">Only people who can comment on it can settle or unsettle it.</string>
+    <string name="artifacts_settled_open_comments_title_choice">Settle Artifact</string>
+    <string name="artifacts_settled_open_comments_title_question">Settle this Artifact?</string>
+    <string name="artifacts_settled_open_comments_body_one">1 comment is still open.</string>
+    <string name="artifacts_settled_open_comments_body_other">%1$d comments are still open.</string>
+    <string name="artifacts_settled_open_comments_resolve_all">Resolve them too</string>
+    <string name="artifacts_settled_open_comments_show_comments">Show comments</string>
+    <string name="artifacts_settled_open_comments_resolve_forbidden_one">You can't resolve 1 of them. Settle without resolving, or show comments.</string>
+    <string name="artifacts_settled_open_comments_resolve_forbidden_other">You can't resolve %1$d of them. Settle without resolving, or show comments.</string>
     <string name="artifacts_activity_someone">Someone</string>
     <string name="artifacts_activity_untitled">Untitled Artifact</string>
     <string name="artifacts_viewer_more">More actions</string>

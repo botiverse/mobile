@@ -112,6 +112,8 @@ internal fun ArtifactsHomeScreen(
     onView: (ArtifactsHomeView) -> Unit,
     onOpen: (ArtifactsHomeRow) -> Unit,
     onBack: () -> Unit,
+    /** Open an Artifact directly onto its comments pane (from the open-comments settle prompt, #516). */
+    onOpenComments: ((artifactId: String, row: ArtifactsHomeRow?) -> Unit)? = null,
     onCopyLink: ((ArtifactsHomeRow) -> Unit)? = null,
     /** The tile's cover: screenshot, excerpt, or placeholder (dimmed flag + top-right corner badges). */
     cover: @Composable (ArtifactsHomeRow, Boolean, (@Composable () -> Unit)?) -> Unit =
@@ -150,6 +152,26 @@ internal fun ArtifactsHomeScreen(
                         thumbnail = thumbnail,
                     )
                 }
+            }
+        }
+        if (state.status != ArtifactsHomeStatus.Off) {
+            state.settleConfirm?.let { prompt ->
+                ArtifactSettleOpenCommentsDialog(
+                    prompt = prompt,
+                    busy = state.settleConfirmBusy,
+                    onDismiss = { onIntent(ArtifactsHomeIntent.DismissSettleConfirm) },
+                    onShowComments = {
+                        val artifactId = prompt.artifactId
+                        val row = state.rows?.firstOrNull { it.summary.id == artifactId }
+                        onIntent(ArtifactsHomeIntent.DismissSettleConfirm)
+                        if (onOpenComments != null) {
+                            onOpenComments(artifactId, row)
+                        } else if (row != null) {
+                            onOpen(row)
+                        }
+                    },
+                    onConfirm = { resolveAll -> onIntent(ArtifactsHomeIntent.ConfirmSettle(resolveAll)) },
+                )
             }
         }
     }
@@ -200,6 +222,11 @@ internal object ArtifactsHomeTags {
     const val HomeMenuCopyLink = "artifacts-home-menu-copy-link"
     const val HomeMenuFollow = "artifacts-home-menu-follow"
     const val HomeMenuSettle = "artifacts-home-menu-settle"
+    const val SettleOpenCommentsDialog = "artifact-settle-open-comments-dialog"
+    const val SettleOpenCommentsError = "artifact-settle-open-comments-error"
+    const val SettleOpenCommentsResolveAll = "artifact-settle-resolve-all"
+    const val SettleOpenCommentsShowComments = "artifact-settle-show-comments"
+    const val SettleOpenCommentsConfirm = "artifact-settle-confirm"
 }
 
 internal fun artifactsHomeTitleIsInline(scale: RaftScale): Boolean = scale == RaftScale.Wide

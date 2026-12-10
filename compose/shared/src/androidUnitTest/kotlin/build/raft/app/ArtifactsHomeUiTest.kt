@@ -66,6 +66,8 @@ import build.raft.app.data.ArtifactsHomePlace
 import build.raft.app.data.ArtifactsHomeQuery
 import build.raft.app.data.ArtifactsHomeRow
 import build.raft.app.data.ArtifactsHomeScope
+import build.raft.app.data.ArtifactsHomeSettleConfirmState
+import build.raft.app.data.ArtifactsHomeSettlePromptError
 import build.raft.app.data.ArtifactsHomeSettlement
 import build.raft.app.data.ArtifactsHomeSnapshotCache
 import build.raft.app.data.ArtifactsHomeSort
@@ -1012,6 +1014,81 @@ class ArtifactsHomeUiTest {
         onAllNodesWithTag(ArtifactsHomeTags.Skeleton).assertCountEquals(0)
         onAllNodesWithTag(ArtifactsHomeTags.Row).assertCountEquals(1)
         onNodeWithText("Launch plan", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun settleOpenCommentsDialogSupportsChoiceCheckboxShowCommentsAndResolveForbidden() = runRobolectricComposeUiTest {
+        val intents = mutableListOf<ArtifactsHomeIntent>()
+        val openedComments = mutableListOf<String>()
+        val targetRow = row("pt_open", "Spec.md", settledShown = true)
+        var currentState by mutableStateOf(
+            loaded(
+                rows = listOf(targetRow),
+                settledEnabled = true,
+            ).copy(
+                settleConfirm =
+                    ArtifactsHomeSettleConfirmState(
+                        artifactId = "pt_open",
+                        openThreadCount = 2,
+                        canResolveAll = true,
+                    ),
+            ),
+        )
+
+        setContent {
+            val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) }) } }
+            CompositionLocalProvider(
+                LocalActivity provides RaftPageActivity(pager),
+                LocalRaftTimeContextProvider provides RaftTimeContextProvider(timeContext),
+            ) {
+                ArtifactsHomeScreen(
+                    state = currentState,
+                    view = ArtifactsHomeView.List,
+                    readerId = "me",
+                    serverName = "Northwind Labs",
+                    wide = false,
+                    onIntent = { intents += it },
+                    onView = {},
+                    onOpen = {},
+                    onOpenComments = { id, _ -> openedComments += id },
+                    onBack = {},
+                )
+            }
+        }
+
+        // Choice title + checkbox unchecked by default -> confirming sends resolveAll = false.
+        onNodeWithTag(ArtifactsHomeTags.SettleOpenCommentsDialog).assertIsDisplayed()
+        onNodeWithTag(ArtifactsHomeTags.SettleOpenCommentsResolveAll).assertIsDisplayed()
+        onNodeWithTag(ArtifactsHomeTags.SettleOpenCommentsConfirm).performClick()
+        waitForIdle()
+        assertEquals(ArtifactsHomeIntent.ConfirmSettle(resolveAll = false), intents.last())
+
+        // Toggling checkbox -> confirming sends resolveAll = true.
+        onNodeWithTag(ArtifactsHomeTags.SettleOpenCommentsResolveAll).performClick()
+        onNodeWithTag(ArtifactsHomeTags.SettleOpenCommentsConfirm).performClick()
+        waitForIdle()
+        assertEquals(ArtifactsHomeIntent.ConfirmSettle(resolveAll = true), intents.last())
+
+        // After 403 OPEN_COMMENTS_RESOLVE_FORBIDDEN: checkbox hides, warning banner appears.
+        currentState =
+            currentState.copy(
+                settleConfirm =
+                    ArtifactsHomeSettleConfirmState(
+                        artifactId = "pt_open",
+                        openThreadCount = 2,
+                        canResolveAll = false,
+                        error = ArtifactsHomeSettlePromptError.ResolveForbidden(unresolvableCount = 1),
+                    ),
+            )
+        waitForIdle()
+        onAllNodesWithTag(ArtifactsHomeTags.SettleOpenCommentsResolveAll).assertCountEquals(0)
+        onNodeWithTag(ArtifactsHomeTags.SettleOpenCommentsError).assertIsDisplayed()
+
+        // Show comments dismisses dialog and invokes onOpenComments for the target artifact.
+        onNodeWithTag(ArtifactsHomeTags.SettleOpenCommentsShowComments).performClick()
+        waitForIdle()
+        assertEquals(ArtifactsHomeIntent.DismissSettleConfirm, intents.last())
+        assertEquals(listOf("pt_open"), openedComments)
     }
 
     private fun assertPixelNear(expected: Color, actualArgb: Int, label: String, maxDelta: Int = 10) {

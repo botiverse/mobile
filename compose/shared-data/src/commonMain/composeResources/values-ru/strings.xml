@@ -5365,6 +5365,14 @@
     <string name="artifacts_settled_unsettle">Вернуть в работу</string>
     <string name="artifacts_settled_failed">Не удалось изменить статус. Попробуйте ещё раз.</string>
     <string name="artifacts_settled_forbidden">Завершать и возвращать в работу могут только те, кто может комментировать.</string>
+    <string name="artifacts_settled_open_comments_title_choice">Завершить Artifact</string>
+    <string name="artifacts_settled_open_comments_title_question">Завершить этот Artifact?</string>
+    <string name="artifacts_settled_open_comments_body_one">Остался 1 нерешённый комментарий.</string>
+    <string name="artifacts_settled_open_comments_body_other">Осталось %1$d нерешённых комментариев.</string>
+    <string name="artifacts_settled_open_comments_resolve_all">Также отметить их решёнными</string>
+    <string name="artifacts_settled_open_comments_show_comments">Показать комментарии</string>
+    <string name="artifacts_settled_open_comments_resolve_forbidden_one">У вас нет прав закрыть 1 из них. Завершите без закрытия или откройте комментарии.</string>
+    <string name="artifacts_settled_open_comments_resolve_forbidden_other">У вас нет прав закрыть %1$d из них. Завершите без закрытия или откройте комментарии.</string>
     <string name="artifacts_activity_someone">Кто-то</string>
     <string name="artifacts_activity_untitled">Artifact без названия</string>
     <string name="artifacts_viewer_more">Другие действия</string>

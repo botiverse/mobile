@@ -5395,6 +5395,14 @@
     <string name="artifacts_settled_unsettle">取消定稿</string>
     <string name="artifacts_settled_failed">無法變更定稿狀態，請再試一次。</string>
     <string name="artifacts_settled_forbidden">只有能留言的人才能標為定稿或取消定稿。</string>
+    <string name="artifacts_settled_open_comments_title_choice">標為定稿</string>
+    <string name="artifacts_settled_open_comments_title_question">把這個 Artifact 標為定稿？</string>
+    <string name="artifacts_settled_open_comments_body_one">還有 1 則留言未解決。</string>
+    <string name="artifacts_settled_open_comments_body_other">還有 %1$d 則留言未解決。</string>
+    <string name="artifacts_settled_open_comments_resolve_all">同時將它們標為已解決</string>
+    <string name="artifacts_settled_open_comments_show_comments">查看留言</string>
+    <string name="artifacts_settled_open_comments_resolve_forbidden_one">有 1 則未解決留言你無權解決。可以不解決直接定稿，或查看留言。</string>
+    <string name="artifacts_settled_open_comments_resolve_forbidden_other">有 %1$d 則未解決留言你無權解決。可以不解決直接定稿，或查看留言。</string>
     <string name="artifacts_activity_someone">有人</string>
     <string name="artifacts_activity_untitled">未命名的 Artifact</string>
     <string name="artifacts_viewer_more">更多操作</string>

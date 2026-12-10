@@ -79,20 +79,100 @@ data class ArtifactDashboardConversationsWireDto(
 )
 
 /**
+ * How settling an Artifact handles open comment threads (botiverse/slock
+ * `packages/shared/src/webArtifactsContract.ts` `ArtifactWebSettleOpenComments`, #proj-workspace:#516).
+ */
+@RaftCoreInternalApi enum class ArtifactSettleOpenComments(val wireValue: String) {
+    /** Settle only when zero open comment threads exist, else 409 OPEN_COMMENTS. */
+    RequireNone("require_none"),
+
+    /** Atomically resolve every open comment thread (requires resolve permission on each) and settle. */
+    ResolveAll("resolve_all"),
+
+    /** Settle while leaving open comment threads untouched. */
+    Ignore("ignore"),
+}
+
+@Serializable
+private data class ArtifactWebSettleInputWireDto(
+    val openComments: String,
+)
+
+/**
  * `ArtifactWebSettlement` (botiverse/slock `packages/shared/src/webArtifactsContract.ts`
  * `artifactWebPaths.settle`: `POST /api/artifacts/:id/settle`, `DELETE /api/artifacts/:id/settle`):
- * `{ settled: ArtifactSettled | null, changed: boolean }`.
+ * `{ settled: ArtifactSettled | null, changed: boolean, resolvedCount?: number }`.
  */
 @Serializable
 data class ArtifactWebSettlementWireDto(
     val settled: ArtifactOptionalJson = ArtifactOptionalJson.Absent,
     val changed: Boolean = false,
+    val resolvedCount: Int? = null,
 )
 
 /** Parsed answer from settling or unsettling an Artifact. */
 data class ArtifactsHomeSettlement(
     val settled: ArtifactSettled?,
     val changed: Boolean = true,
+    val resolvedCount: Int? = null,
+)
+
+/** Details from 409 `OPEN_COMMENTS` when settling with `openComments: "require_none"` (#proj-workspace:#516). */
+@RaftCoreInternalApi data class ArtifactsHomeSettleOpenComments(
+    val openThreadCount: Int,
+    val canResolveAll: Boolean,
+)
+
+/** Details from 403 `OPEN_COMMENTS_RESOLVE_FORBIDDEN` when settling with `openComments: "resolve_all"` (#proj-workspace:#516). */
+@RaftCoreInternalApi data class ArtifactsHomeSettleResolveForbidden(
+    val openThreadCount: Int,
+    val unresolvableCount: Int,
+)
+
+/** Typed outcome of settling or unsettling an Artifact from Home (#proj-workspace:#516). */
+@RaftCoreInternalApi sealed interface ArtifactsHomeSettleOutcome {
+    data class Ok(val value: ArtifactsHomeSettlement) : ArtifactsHomeSettleOutcome
+
+    data class OpenComments(val details: ArtifactsHomeSettleOpenComments) : ArtifactsHomeSettleOutcome
+
+    data class ResolveForbidden(val details: ArtifactsHomeSettleResolveForbidden) : ArtifactsHomeSettleOutcome
+
+    data object Off : ArtifactsHomeSettleOutcome
+
+    data class Missing(val error: ScreenError) : ArtifactsHomeSettleOutcome
+
+    data class Failed(val error: ScreenError) : ArtifactsHomeSettleOutcome
+
+    fun errorOrNull(): ScreenError? =
+        when (this) {
+            is Missing -> error
+            is Failed -> error
+            is Ok, is OpenComments, is ResolveForbidden, Off -> null
+        }
+}
+
+@Serializable
+private data class ArtifactSettleOpenCommentsDetailsWireDto(
+    val openThreadCount: Int? = null,
+    val canResolveAll: Boolean? = null,
+)
+
+@Serializable
+private data class ArtifactSettleOpenCommentsErrorWireDto(
+    val code: String? = null,
+    val details: ArtifactSettleOpenCommentsDetailsWireDto? = null,
+)
+
+@Serializable
+private data class ArtifactSettleResolveForbiddenDetailsWireDto(
+    val openThreadCount: Int? = null,
+    val unresolvableCount: Int? = null,
+)
+
+@Serializable
+private data class ArtifactSettleResolveForbiddenErrorWireDto(
+    val code: String? = null,
+    val details: ArtifactSettleResolveForbiddenDetailsWireDto? = null,
 )
 
 /**
@@ -343,7 +423,55 @@ fun parseArtifactsHomeSettlement(bodyText: String?): ArtifactsHomeSettlement? {
                 ?: return null
             ArtifactSettled(by = dto.by.toArtifactsHomeActor(), at = dto.at, version = dto.version)
         }
-    return ArtifactsHomeSettlement(settled = settled, changed = wire.changed)
+    return ArtifactsHomeSettlement(
+        settled = settled,
+        changed = wire.changed,
+        resolvedCount = wire.resolvedCount?.takeIf { it >= 0 },
+    )
+}
+
+@RaftCoreInternalApi fun parseArtifactsHomeSettleOpenComments(bodyText: String?): ArtifactsHomeSettleOpenComments? {
+    val wire =
+        bodyText?.let { runCatching { artifactsDashboardJson.decodeFromString(ArtifactSettleOpenCommentsErrorWireDto.serializer(), it) }.getOrNull() }
+            ?: return null
+    if (wire.code != "OPEN_COMMENTS") return null
+    val details = wire.details ?: return null
+    val openThreadCount = details.openThreadCount?.takeIf { it > 0 } ?: return null
+    val canResolveAll = details.canResolveAll ?: return null
+    return ArtifactsHomeSettleOpenComments(openThreadCount = openThreadCount, canResolveAll = canResolveAll)
+}
+
+@RaftCoreInternalApi fun parseArtifactsHomeSettleResolveForbidden(bodyText: String?): ArtifactsHomeSettleResolveForbidden? {
+    val wire =
+        bodyText?.let { runCatching { artifactsDashboardJson.decodeFromString(ArtifactSettleResolveForbiddenErrorWireDto.serializer(), it) }.getOrNull() }
+            ?: return null
+    if (wire.code != "OPEN_COMMENTS_RESOLVE_FORBIDDEN") return null
+    val details = wire.details ?: return null
+    val openThreadCount = details.openThreadCount?.takeIf { it > 0 } ?: return null
+    val unresolvableCount = details.unresolvableCount?.takeIf { it > 0 } ?: return null
+    return ArtifactsHomeSettleResolveForbidden(openThreadCount = openThreadCount, unresolvableCount = unresolvableCount)
+}
+
+private fun HomeNetworkResponse.toArtifactsHomeSettleOutcome(): ArtifactsHomeSettleOutcome {
+    if (isSuccessful) {
+        return parseArtifactsHomeSettlement(bodyText)?.let { ArtifactsHomeSettleOutcome.Ok(it) }
+            ?: ArtifactsHomeSettleOutcome.Failed(ScreenError("artifacts_home_unreadable", retryable = true, traceId = traceId))
+    }
+    if (code > 0) {
+        val payload = errorBodyText?.takeIf { it.isNotBlank() } ?: bodyText?.takeIf { it.isNotBlank() }
+        if (code == 409) {
+            parseArtifactsHomeSettleOpenComments(payload)?.let { return ArtifactsHomeSettleOutcome.OpenComments(it) }
+        }
+        if (code == 403) {
+            parseArtifactsHomeSettleResolveForbidden(payload)?.let { return ArtifactsHomeSettleOutcome.ResolveForbidden(it) }
+        }
+    }
+    return when (val load = toArtifactsHomeLoad(::parseArtifactsHomeSettlement)) {
+        is ArtifactsHomeLoad.Ok -> ArtifactsHomeSettleOutcome.Ok(load.value)
+        ArtifactsHomeLoad.Off -> ArtifactsHomeSettleOutcome.Off
+        is ArtifactsHomeLoad.Missing -> ArtifactsHomeSettleOutcome.Missing(load.error)
+        is ArtifactsHomeLoad.Failed -> ArtifactsHomeSettleOutcome.Failed(load.error)
+    }
 }
 
 fun parseArtifactSubscription(bodyText: String?): Boolean? =
@@ -380,7 +508,12 @@ private fun <T> HomeNetworkResponse.toArtifactsHomeLoad(parse: (String?) -> T?):
 
     suspend fun conversations(serverId: String, q: String): HomeNetworkResponse
 
-    suspend fun setSettled(serverId: String, artifactId: String, settled: Boolean): HomeNetworkResponse
+    suspend fun setSettled(
+        serverId: String,
+        artifactId: String,
+        settled: Boolean,
+        openComments: ArtifactSettleOpenComments? = null,
+    ): HomeNetworkResponse
 
     suspend fun setFollowing(serverId: String, artifactId: String, following: Boolean): HomeNetworkResponse
 }
@@ -414,11 +547,25 @@ private fun searchParam(q: String): List<Pair<String, String>> =
             serverIdOverride = ServerId(serverId),
         )
 
-    override suspend fun setSettled(serverId: String, artifactId: String, settled: Boolean): HomeNetworkResponse =
+    override suspend fun setSettled(
+        serverId: String,
+        artifactId: String,
+        settled: Boolean,
+        openComments: ArtifactSettleOpenComments?,
+    ): HomeNetworkResponse =
         networkClient.request(
             priority = DataRequestPriority.Foreground,
             path = "artifacts/${artifactId.appLinkPathSegment()}/settle",
             method = if (settled) "POST" else "DELETE",
+            bodyText =
+                if (settled && openComments != null) {
+                    artifactsDashboardJson.encodeToString(
+                        ArtifactWebSettleInputWireDto.serializer(),
+                        ArtifactWebSettleInputWireDto(openComments = openComments.wireValue),
+                    )
+                } else {
+                    null
+                },
             serverIdOverride = ServerId(serverId),
         )
 
@@ -459,9 +606,19 @@ private fun unreachable(error: Throwable): ScreenError =
     serverId: String,
     artifactId: String,
     settled: Boolean,
+    openComments: ArtifactSettleOpenComments? = null,
 ): ArtifactsHomeLoad<ArtifactsHomeSettlement> =
-    runCatchingPreservingCancellation { setSettled(serverId, artifactId, settled) }
+    runCatchingPreservingCancellation { setSettled(serverId, artifactId, settled, openComments) }
         .fold({ it.toArtifactsHomeLoad(::parseArtifactsHomeSettlement) }, { ArtifactsHomeLoad.Failed(unreachable(it)) })
+
+@RaftCoreInternalApi suspend fun RaftArtifactsDashboardApi.updateArtifactSettledOutcome(
+    serverId: String,
+    artifactId: String,
+    settled: Boolean,
+    openComments: ArtifactSettleOpenComments? = null,
+): ArtifactsHomeSettleOutcome =
+    runCatchingPreservingCancellation { setSettled(serverId, artifactId, settled, openComments) }
+        .fold({ it.toArtifactsHomeSettleOutcome() }, { ArtifactsHomeSettleOutcome.Failed(unreachable(it)) })
 
 @RaftCoreInternalApi suspend fun RaftArtifactsDashboardApi.updateArtifactFollowing(
     serverId: String,
@@ -482,6 +639,19 @@ private fun unreachable(error: Throwable): ScreenError =
     suspend fun setSettled(serverId: String, artifactId: String, settled: Boolean): ArtifactsHomeLoad<ArtifactsHomeSettlement> =
         ArtifactsHomeLoad.Failed(ScreenError("artifacts_settle_unsupported", retryable = false))
 
+    suspend fun setSettled(
+        serverId: String,
+        artifactId: String,
+        settled: Boolean,
+        openComments: ArtifactSettleOpenComments?,
+    ): ArtifactsHomeSettleOutcome =
+        when (val load = setSettled(serverId, artifactId, settled)) {
+            is ArtifactsHomeLoad.Ok -> ArtifactsHomeSettleOutcome.Ok(load.value)
+            ArtifactsHomeLoad.Off -> ArtifactsHomeSettleOutcome.Off
+            is ArtifactsHomeLoad.Missing -> ArtifactsHomeSettleOutcome.Missing(load.error)
+            is ArtifactsHomeLoad.Failed -> ArtifactsHomeSettleOutcome.Failed(load.error)
+        }
+
     suspend fun setFollowing(serverId: String, artifactId: String, following: Boolean): ArtifactsHomeLoad<Boolean> =
         ArtifactsHomeLoad.Failed(ScreenError("artifacts_follow_unsupported", retryable = false))
 }
@@ -498,6 +668,13 @@ private fun unreachable(error: Throwable): ScreenError =
 
         override suspend fun setSettled(serverId: String, artifactId: String, settled: Boolean) =
             api.updateArtifactSettled(serverId, artifactId, settled)
+
+        override suspend fun setSettled(
+            serverId: String,
+            artifactId: String,
+            settled: Boolean,
+            openComments: ArtifactSettleOpenComments?,
+        ) = api.updateArtifactSettledOutcome(serverId, artifactId, settled, openComments)
 
         override suspend fun setFollowing(serverId: String, artifactId: String, following: Boolean) =
             api.updateArtifactFollowing(serverId, artifactId, following)
