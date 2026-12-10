@@ -354,7 +354,25 @@ import kotlinx.atomicfu.locks.synchronized
  */
 @RaftCoreInternalApi fun InboxItem.isActivityPositionRow(): Boolean = activityRowScopeId() != null && !isJointActivityRow()
 
-/** A read only this screen knows of (a local read hold on the row): the applied seqs it covers do not count again. Web `withReadApplied` (`all`). */
+/**
+ * A read only this screen knows of (a local read hold on the row, [held]): the applied seqs it covers do not count
+ * again (web `withReadApplied`). The hold reaches only through its seq (#raft-architecture:#67, class A): a live
+ * message above it arrived after the read and still counts, as web's hold is released by such a message
+ * (`releaseActivityReadHoldForMessage`). A hold with no seq ([ActivityHeldRead.All]) covers every applied seq.
+ */
+@RaftCoreInternalApi fun ActivityRowState.withHeldReadApplied(held: ActivityHeldRead): ActivityRowState =
+    when (held) {
+        ActivityHeldRead.None -> this
+        ActivityHeldRead.All -> withAllAppliedRead()
+        is ActivityHeldRead.Through -> {
+            val covered = { entry: ActivityRowAppliedSeq ->
+                isCanonicalActivitySeq(entry.seq) && compareActivityRowSeq(entry.seq, held.seq) <= 0 && (entry.counts || entry.mention)
+            }
+            if (applied.none(covered)) this else copy(applied = applied.map { if (covered(it)) it.copy(counts = false, mention = false) else it })
+        }
+    }
+
+/** Every applied seq read ([withHeldReadApplied] for a hold with no seq). Web `withReadApplied` (`all`). */
 @RaftCoreInternalApi fun ActivityRowState.withAllAppliedRead(): ActivityRowState {
     if (applied.none { it.counts || it.mention }) return this
     return copy(applied = applied.map { it.copy(counts = false, mention = false) })

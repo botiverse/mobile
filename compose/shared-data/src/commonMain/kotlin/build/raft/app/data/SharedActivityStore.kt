@@ -3960,10 +3960,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         if (freshListOwner != (serverId to current.ownerUserId)) return false
         if (loadJob?.isActive == true || realtimeBackgroundReconcileJob?.isActive == true) return false
         val key = "thread:${event.threadChannelId.value}"
-        if (hasLocalRowHoldLocked(current, key)) return false
+        val reply = event.latestReply?.toActivityLiveMessage(event)
+        if (hasLocalRowHoldLocked(current, key) && !replyPassesReadHoldLocked(current, key, reply)) return false
         val context = resolveUnlistedThreadContextLocked(serverId, event)
         if (context.follow != ActivityKnownThreadFollow.Followed) return false
-        val reply = event.latestReply?.toActivityLiveMessage(event)
         val readOnArrival = isActiveActivityConversation(event.threadChannelId.value, inPlace.activeConversationId, snapshot)
         val built =
             buildInsertedThreadRow(
@@ -4051,6 +4051,19 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 "follow=${context.follow.wireValue} filter=${current.selectedFilter.wireValue} complete=${!snapshot.hasMore}"
         )
         return true
+    }
+
+    /**
+     * #raft-architecture:#67 (class A): a reply newer than a read hold's reach is activity after the read (web releases
+     * the hold on it, `releaseActivityReadHoldForMessage`): only a read hold, no Done hold, and the reply's seq above
+     * what the read covered.
+     */
+    private fun replyPassesReadHoldLocked(current: SharedActivityState, key: String, reply: Message?): Boolean {
+        val owner = overlayOwner(current) ?: return false
+        if (doneOverlay.contains(owner, key)) return false
+        val seq = reply?.seq?.takeIf { it >= 0L }?.toString() ?: return false
+        val held = readOverlay.heldRead(owner, key) as? ActivityHeldRead.Through ?: return false
+        return compareActivitySeq(seq, held.seq) > 0
     }
 
     private fun hasLocalRowHoldLocked(current: SharedActivityState, key: String): Boolean {
@@ -4659,10 +4672,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // Web: the ledger's read state accepted since the last fold, before every answer merge.
         foldLedgerRead(scopeId)
         val state = rowPositions.stateOf(current)
-        // A local read hold on the row: the applied seqs it covers do not count again (web `withReadApplied`).
+        // A local read hold on the row: the applied seqs it covers do not count again (web `withReadApplied`);
+        // a live seq above the read still counts (#raft-architecture:#67, class A).
         val owner = overlayOwner()
-        val readHeld = owner != null && readOverlay.contains(owner, current.key)
-        val before = if (readHeld) state.withAllAppliedRead() else state
+        val held = if (owner == null) ActivityHeldRead.None else readOverlay.heldRead(owner, current.key)
+        val before = state.withHeldReadApplied(held)
         // Web `mergeServedRow`'s note (#triage:#244): what the merge started from, for the audit detail.
         fun above(row: ActivityRowState) =
             if (pa == null) emptyList() else row.applied.filter { isCanonicalActivitySeq(it.seq) && compareActivitySeq(it.seq, pa) > 0 }
@@ -4670,7 +4684,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             ";kept_state=${if (rowPositions.keptStateValid(current)) 1 else 0};row_position=${state.position ?: "-"}" +
                 ";applied=${state.applied.size};above=${above(state).size}" +
                 ";above_counts=${above(state).count { it.counts }}/${above(before).count { it.counts }}" +
-                ";read_through=${if (readHeld) "all" else "-"}"
+                ";read_through=${held.auditValue()}"
         val answer =
             ActivityRowAnswer(
                 unreadCount = served.unreadCount,
@@ -4828,7 +4842,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val owner = overlayOwner(current)
         rows.forEach { row ->
             val state = rowPositions.stateOf(row)
-            val before = if (owner != null && readOverlay.contains(owner, row.key)) state.withAllAppliedRead() else state
+            val before = if (owner == null) state else state.withHeldReadApplied(readOverlay.heldRead(owner, row.key))
             val result = reduceActivityRow(before, ActivityRowEvent.Read(seq))
             diagnosticsLogger(
                 "activity_row_position event=read scopeId=$channelId seq=$seq " +
@@ -9188,8 +9202,20 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         if (owner == null) return emptyMap()
         return items
             .filter { it.unreadCount > 0 }
-            .mapNotNull { item -> readOverlay.remember(owner, item)?.let { item.key to it } }
+            .mapNotNull { item -> readOverlay.remember(owner, item, readThroughSeq = appliedThroughLocked(item))?.let { item.key to it } }
             .toMap()
+    }
+
+    /**
+     * The highest live seq the row's position state has applied (null: none): what a read of the row as shown covers
+     * beyond its activity marker (a live message that did not move the row's frontier, past a mute with a mention).
+     */
+    private fun appliedThroughLocked(item: InboxItem): String? {
+        if (!item.isActivityPositionRow()) return null
+        return rowPositions.stateOf(item).applied
+            .map { it.seq }
+            .filter(::isCanonicalActivitySeq)
+            .maxWithOrNull { a, b -> compareActivitySeq(a, b) }
     }
 
     private fun ActivityLocalMutationOverlay.confirmAll(
@@ -10401,3 +10427,11 @@ private fun InboxItem.isChannelOrDmRow(): Boolean =
  */
 @RaftCoreInternalApi fun SharedActivityState.isUnboundStart(): Boolean =
     ownerServerId == null && snapshot == null && filterSnapshots.isEmpty() && selectedFilter == InboxFilter.All
+
+/** The merge note's `read_through`: `-` no read hold, `all` a hold with no seq, else the seq it reaches. */
+private fun ActivityHeldRead.auditValue(): String =
+    when (this) {
+        ActivityHeldRead.None -> "-"
+        ActivityHeldRead.All -> "all"
+        is ActivityHeldRead.Through -> seq
+    }
