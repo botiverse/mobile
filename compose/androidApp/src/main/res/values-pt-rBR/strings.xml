@@ -149,4 +149,9 @@
     <string name="raft_download_notification_failed">Não foi possível baixar %1$s</string>
     <string name="raft_download_notification_tap_open">Toque para abrir</string>
     <string name="raft_download_notification_tap_retry">Abra o Raft para tentar novamente</string>
+    <string name="raft_agent_voice_call_channel_name">Chamadas de voz</string>
+    <string name="raft_agent_voice_call_channel_description">A chamada em andamento com um agente, com Desligar.</string>
+    <string name="raft_agent_voice_call_notification_title">Chamada com um agente</string>
+    <string name="raft_agent_voice_call_notification_text">Toque para voltar à chamada</string>
+    <string name="raft_agent_voice_call_notification_hang_up">Desligar</string>
 </resources>

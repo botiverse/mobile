@@ -8,11 +8,9 @@
     <!--
         The no-Play-services background connection only runs where FCM is impossible, i.e. never on a device
         that installs from Google Play. Keep its remoteMessaging foreground service and the battery-optimization
-        prompt out of the Play build (both need Play Console declarations).
+        prompt out of the Play build (both need Play Console declarations). FOREGROUND_SERVICE itself stays: the
+        agent voice call's microphone foreground service runs on Play too (declared in Play Console).
     -->
-    <uses-permission
-        android:name="android.permission.FOREGROUND_SERVICE"
-        tools:node="remove" />
     <uses-permission
         android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING"
         tools:node="remove" />

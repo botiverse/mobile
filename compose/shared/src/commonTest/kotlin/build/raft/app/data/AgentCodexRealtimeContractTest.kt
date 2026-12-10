@@ -192,7 +192,7 @@ class AgentCodexRealtimeContractTest {
         )
     }
 
-    /** 409 from /ice-servers refuses the call exactly as /calls would; only 404 or no answer goes on direct. */
+    /** 409 / 429 from /ice-servers refuse the call exactly as /calls would; 404, 5xx or no answer go on direct. */
     @Test fun iceServerRefusalsAreTheSameAsStartRefusals() = runTest {
         suspend fun refusal(code: Int, body: String?): CodexRealtimeIceServersOutcome =
             RaftCodexRealtimeIceServerNetworkProvider(
@@ -205,9 +205,11 @@ class AgentCodexRealtimeContractTest {
         assertNull(offline.retryAfterSeconds)
         val runtime = assertIs<CodexRealtimeIceServersOutcome.Refused>(refusal(409, """{"code":"unsupported_runtime","error":"x"}"""))
         assertEquals(AgentVoiceCallProblem.UnsupportedRuntime, runtime.problem)
-        val broken = assertIs<CodexRealtimeIceServersOutcome.Refused>(refusal(500, """{"error":"Failed"}"""))
-        assertEquals(AgentVoiceCallProblem.Failed, broken.problem)
-        assertEquals("http_500", broken.code)
+        assertEquals(CodexRealtimeIceServersOutcome.Servers(CodexRealtimeIceServers.Direct), refusal(500, """{"error":"Failed"}"""))
+        assertEquals(CodexRealtimeIceServersOutcome.Servers(CodexRealtimeIceServers.Direct), refusal(503, null))
+        val forbidden = assertIs<CodexRealtimeIceServersOutcome.Refused>(refusal(403, null))
+        assertEquals(AgentVoiceCallProblem.Failed, forbidden.problem)
+        assertEquals("http_403", forbidden.code)
         // No HTTP status at all: the request got no answer.
         assertEquals(CodexRealtimeIceServersOutcome.Servers(CodexRealtimeIceServers.Direct), refusal(0, null))
     }

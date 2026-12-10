@@ -148,4 +148,9 @@
     <string name="raft_download_notification_failed">%1$s をダウンロードできませんでした</string>
     <string name="raft_download_notification_tap_open">タップして開く</string>
     <string name="raft_download_notification_tap_retry">Raft を開いてもう一度お試しください</string>
+    <string name="raft_agent_voice_call_channel_name">音声通話</string>
+    <string name="raft_agent_voice_call_channel_description">エージェントとの通話中の表示と、通話を切る操作。</string>
+    <string name="raft_agent_voice_call_notification_title">エージェントと通話中</string>
+    <string name="raft_agent_voice_call_notification_text">タップして通話に戻る</string>
+    <string name="raft_agent_voice_call_notification_hang_up">通話を終了</string>
 </resources>

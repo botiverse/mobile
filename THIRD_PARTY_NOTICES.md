@@ -33,6 +33,7 @@ published package metadata (Maven POM `<licenses>`, npm registry `license`, Coco
 | com.google.android.play:app-update (Google Play In-App Update; `play` build type only, not in Hands APKs) | 2.1.0 | **Play Core Software Development Kit Terms of Service** (binary SDK; depend-only, do not redistribute the artifact in the repo) |
 | com.android.installreferrer:installreferrer (Google Play Install Referrer; install source reporting) | 2.2 | **Android Software Development Kit License** (binary SDK; depend-only, do not redistribute the artifact in the repo) |
 | com.squareup.okhttp3:okhttp | 4.12.0 | Apache-2.0 |
+| io.github.webrtc-sdk:android (prebuilt libwebrtc M150 + org.webrtc Java API; agent voice call over WebRTC) | 150.7871.10 | BSD-3-Clause (WebRTC `LICENSE` and `PATENTS` grant; the native library statically links permissive third-party code such as BoringSSL, Opus, libsrtp and Abseil) — https://github.com/webrtc-sdk/webrtc |
 | com.google.code.gson:gson | 2.11.0 | Apache-2.0 |
 | app.cash.sqldelight:runtime / android-driver / native-driver / sqlite-driver / coroutines-extensions | 2.4.1 | Apache-2.0 |
 | com.caverock:androidsvg-aar | 1.4 | Apache-2.0 |

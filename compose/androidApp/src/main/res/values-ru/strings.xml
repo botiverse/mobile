@@ -151,4 +151,9 @@
     <string name="raft_download_notification_failed">Не удалось скачать: %1$s</string>
     <string name="raft_download_notification_tap_open">Нажмите, чтобы открыть</string>
     <string name="raft_download_notification_tap_retry">Откройте Raft и попробуйте ещё раз</string>
+    <string name="raft_agent_voice_call_channel_name">Голосовые звонки</string>
+    <string name="raft_agent_voice_call_channel_description">Текущий звонок агенту с кнопкой «Завершить».</string>
+    <string name="raft_agent_voice_call_notification_title">Звонок агенту</string>
+    <string name="raft_agent_voice_call_notification_text">Нажмите, чтобы вернуться к звонку</string>
+    <string name="raft_agent_voice_call_notification_hang_up">Завершить</string>
 </resources>
