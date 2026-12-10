@@ -1167,11 +1167,11 @@ class SharedActivityStoreInboxInPlaceCheckTest {
                 served = aheadServed,
                 trigger = InboxRefreshTrigger.PositionAudit,
                 backend = "risingwave",
-                audit = ActivityRowAudit(moved = false, followup = false),
+                audit = ActivityRowAudit(moved = false, followup = null),
                 merged = aheadServed,
                 mergeNote = "",
             )
-        assertFalse(rowFollowupFlag)
+        assertNull(rowFollowupFlag)
         assertEquals("served_ahead", rowInitial!!.result)
         assertEquals(ActivityInPlaceCheckOutcome.Noop, rowInitial.outcome)
         assertEquals(ActivityInPlaceDriftField.Both, rowInitial.field)

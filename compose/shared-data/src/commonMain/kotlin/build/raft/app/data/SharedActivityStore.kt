@@ -3504,7 +3504,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             followup.job.cancel()
             emitInPlaceCheckLocked(
                 followup.serverId,
-                inPlaceDriftCheck.notJudged(followup.row, ActivityAuditNotJudgedCause.ServerSwitched, detail = ";followup=1")
+                inPlaceDriftCheck.notJudged(
+                    followup.row,
+                    ActivityAuditNotJudgedCause.ServerSwitched,
+                    detail = activityAuditFollowupDetail(followup.origin)
+                )
             )
         }
         auditFollowups.clear()
@@ -3685,7 +3689,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val audit = entry.audit ?: return
         emitInPlaceCheckLocked(
             entry.serverId,
-            inPlaceDriftCheck.notJudged(audit, cause, backend, if (entry.followup) ";followup=1" else "")
+            inPlaceDriftCheck.notJudged(audit, cause, backend, activityAuditFollowupDetail(entry.followup))
         )
     }
 
@@ -4144,7 +4148,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val pending = rowRereadPending[scopeId]
         rowRereadPending[scopeId] =
             if (pending?.audit != null) {
-                recordAuditNotJudgedLocked(pending.copy(followup = false), ActivityAuditNotJudgedCause.SupersededByReread)
+                recordAuditNotJudgedLocked(pending.copy(followup = null), ActivityAuditNotJudgedCause.SupersededByReread)
                 ActivityRowRereadPending(InboxRefreshTriggerCount(trigger), serverId = _state.value.ownerServerId)
             } else {
                 ActivityRowRereadPending(
@@ -4413,7 +4417,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val servedByKey = heldConversations.filter { it.isActivityPositionRow() }.associateBy(InboxItem::key)
         val ledgerOf = acceptedReadStateLookupLocked(current)
         val judged = mutableSetOf<String>()
-        val followups = mutableListOf<Pair<String, InboxItem>>()
+        val followups = mutableListOf<ActivityAuditFollowupDue>()
         var delta = 0
         val moved = mutableSetOf<String>()
         var keptCount = 0
@@ -4449,7 +4453,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     val (check, followup) =
                         inPlaceDriftCheck.checkRow(item, judgedRow, entry.trigger.trigger, backend, audit, next.row, next.note)
                     check?.let { emitInPlaceCheckLocked(serverId, it) }
-                    if (followup) followups += scopeId to next.row
+                    if (followup != null) followups += ActivityAuditFollowupDue(scopeId, next.row, audited = item, followup)
                     delta += next.row.unreadCount - item.unreadCount
                     // A served row at a newer message than shown moves to its place by time.
                     if (!next.kept && next.row.activityRowTimeValue() != item.activityRowTimeValue()) moved += next.row.key
@@ -4595,7 +4599,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 )
             }
         }
-        followups.forEach { (scopeId, row) -> scheduleAuditFollowupLocked(scopeId, row) }
+        // A follow-up already waiting for the row (an earlier audit's): a moved audit, which sent nothing
+        // yet, ends not judged now so it is still one check; a behind one has already sent its check.
+        followups.forEach { (scopeId, row, audited, ask) ->
+            if (!scheduleAuditFollowupLocked(scopeId, row, ask.origin) && ask.origin == ActivityAuditFollowupOrigin.Moved) {
+                emitInPlaceCheckLocked(
+                    serverId,
+                    inPlaceDriftCheck.notJudged(audited, ActivityAuditNotJudgedCause.Moved, backend, "${ask.detail};followup_dropped=1")
+                )
+            }
+        }
         return when {
             missing -> scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.RowMissing)
             insertFallbackTrigger != null -> scheduleRealtimeBackgroundReconcileLocked(insertFallbackTrigger)
@@ -4604,12 +4617,21 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         }
     }
 
+    /** An audit's answer that asks for a follow-up: its row's scope, the row once taken, the row judged. */
+    private data class ActivityAuditFollowupDue(
+        val scopeId: String,
+        val row: InboxItem,
+        val audited: InboxItem,
+        val ask: ActivityAuditFollowupAsk,
+    )
+
     /**
-     * Web `scheduleAuditFollowup`: an audit whose answer was behind [row] reads it once more,
-     * [ActivityAuditFollowupDelayMillis] later (then the usual row read delay), judged in full.
+     * Web `scheduleAuditFollowup`: an audit whose answer was behind [row] (`behind`), or whose row
+     * moved before its answer (`moved`), reads it once more, [ActivityAuditFollowupDelayMillis] later
+     * (then the usual row read delay), judged in full. False when one already waits for the row.
      */
-    private fun scheduleAuditFollowupLocked(scopeId: String, row: InboxItem) {
-        if (scopeId in auditFollowups) return
+    private fun scheduleAuditFollowupLocked(scopeId: String, row: InboxItem, origin: ActivityAuditFollowupOrigin): Boolean {
+        if (scopeId in auditFollowups) return false
         val generation = rowRereadGeneration
         val serverId = _state.value.ownerServerId
         val job =
@@ -4624,20 +4646,24 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         current == null ->
                             emitInPlaceCheckLocked(
                                 serverId,
-                                inPlaceDriftCheck.notJudged(row, ActivityAuditNotJudgedCause.RowUnlisted, detail = ";followup=1")
+                                inPlaceDriftCheck.notJudged(row, ActivityAuditNotJudgedCause.RowUnlisted, detail = activityAuditFollowupDetail(origin))
                             )
                         // A re-read already waiting for the row stands in for the follow-up.
                         scopeId in rowRereadPending ->
                             emitInPlaceCheckLocked(
                                 serverId,
-                                inPlaceDriftCheck.notJudged(current, ActivityAuditNotJudgedCause.SupersededByReread, detail = ";followup=1")
+                                inPlaceDriftCheck.notJudged(
+                                    current,
+                                    ActivityAuditNotJudgedCause.SupersededByReread,
+                                    detail = activityAuditFollowupDetail(origin)
+                                )
                             )
                         else -> {
                             rowRereadPending[scopeId] =
                                 ActivityRowRereadPending(
                                     trigger = InboxRefreshTriggerCount(InboxRefreshTrigger.PositionAudit),
                                     audit = current,
-                                    followup = true,
+                                    followup = origin,
                                     serverId = serverId
                                 )
                             scheduleRowRereadFlushLocked()
@@ -4645,7 +4671,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     }
                 }
             }
-        auditFollowups[scopeId] = ActivityAuditFollowup(job, row, serverId)
+        auditFollowups[scopeId] = ActivityAuditFollowup(job, row, serverId, origin)
+        return true
     }
 
     /** [note]: web `mergeServedRow`'s note, what the merge started from (the audit detail's `;merged=`). */
