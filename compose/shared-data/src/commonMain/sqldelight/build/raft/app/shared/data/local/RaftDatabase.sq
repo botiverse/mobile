@@ -1804,6 +1804,15 @@ WHERE serverId = ?
 ORDER BY updatedAtMs DESC, parentMessageId DESC
 LIMIT -1 OFFSET ?;
 
+-- The message store evicted the conversation (retention, storage cap, lost access): its parents' summaries go
+-- in the same transaction, so the table never outlives the stored messages it describes (#606).
+deleteThreadReplySummariesForPage:
+DELETE FROM threadReplySummaryEntity
+WHERE serverId = ?
+  AND principalId = ?
+  AND parentScopeKind = ?
+  AND parentScopeId = ?;
+
 deleteThreadReplySummariesForServer:
 DELETE FROM threadReplySummaryEntity
 WHERE serverId = ?;

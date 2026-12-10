@@ -2144,6 +2144,12 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                 principalId = partition.principalId,
                 consumerId = partition.consumerId,
             )
+            // The partition's reply summaries (schema v13) go with its messages. The table has no
+            // environment or consumer column: its rows are the V2 partition's, by server + principal.
+            queries.deleteThreadReplySummariesForServerPrincipal(
+                serverId = partition.serverId,
+                principalId = partition.principalId,
+            )
             // The write revision is kept on purpose: a request that read it before this clear must never
             // overwrite a fact written after it, so the counter never restarts.
         }
@@ -3120,6 +3126,16 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
             scopeKind = scope.scopeKind,
             scopeId = scope.scopeId,
         )
+        // The reply summaries of the conversation's parents (schema v13, keyed by the replies page =
+        // server + principal + parent scope) go with its messages. A thread scope is no replies page.
+        if (scope.scopeKind != THREAD_SCOPE_KIND) {
+            database.queries.deleteThreadReplySummariesForPage(
+                serverId = scope.serverId,
+                principalId = scope.principalId,
+                parentScopeKind = scope.scopeKind,
+                parentScopeId = scope.scopeId,
+            )
+        }
     }
 }
 
