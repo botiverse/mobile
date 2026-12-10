@@ -3792,6 +3792,7 @@
     <string name="settings_computers_readiness_owner_can_fix">%1$s может это исправить</string>
     <string name="settings_computers_readiness_attention_count_one">требуют внимания: %1$d</string>
     <string name="settings_computers_readiness_attention_count_other">требуют внимания: %1$d</string>
+    <string name="settings_computers_readiness_attention_count_action">Показать компьютеры, требующие внимания</string>
     <string name="settings_computers_readiness_attention_item">Требует внимания</string>
     <string name="settings_computers_readiness_attention_update_available">Доступно обновление</string>
     <string name="settings_computers_readiness_attention_update_required">Требуется обновление</string>

@@ -6,6 +6,7 @@ import build.raft.app.components.silent
 import build.raft.app.data.raftSelectedServerIdFlow
 import build.raft.app.nav.LocalRaftStackPageInMotion
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
+import build.raft.designsystem.components.LocalRaftSafeAreaInsets
 import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.app.resources.*
 import build.raft.app.settings.LocalRaftPhoneTabRootBottomInset
@@ -72,6 +73,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.contentDescription
@@ -239,6 +241,7 @@ import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.components.RaftStatusDot
 import build.raft.designsystem.components.RaftTextField
 import build.raft.designsystem.components.RaftTextLink
+import build.raft.designsystem.components.RaftTextLinkVariant
 import build.raft.designsystem.components.RaftTextarea
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.text.RaftText
@@ -994,24 +997,26 @@ internal fun RaftSettingsComputersContent(
     // wall has no list to search or add to.
     val showToolbar = !(model is RaftComputersListModel.Failed && model.failure.noAccess)
     val attentionSummary =
-        remember(content?.computers, nowMillis) {
-            content?.computers?.let { raftComputersAttentionSummary(it, nowMillis) }
+        remember(content?.computers, nowMillis, summaryInHeader) {
+            content?.computers?.let { computers ->
+                raftComputersAttentionSummary(computers, nowMillis)?.let { summary ->
+                    // The phone's counts row links "N need attention" itself: no second line saying it.
+                    if (summaryInHeader) summary else raftComputersAttentionSummaryBesideCounts(summary)
+                }
+            }
         }
+    val filterAttention = { onToolbarIntent(RaftComputersRackToolbarIntent.SetStatus(RaftComputersRackStatusFilter.Attention)) }
     Column(Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas)) {
         if (content != null && !summaryInHeader) {
             // The phone's counts on a row of their own (the wide head holds them beside the title).
-            RaftText(
-                raftComputersCountsLine(raftComputersCounts(content.rows, agentsByMachine)),
+            RaftComputersCountsRow(
+                raftComputersCounts(content.rows, agentsByMachine),
+                onFilterAttention = filterAttention,
                 modifier =
                     Modifier
                         .fillMaxWidth()
                         .raftSafeAreaHorizontalPadding()
-                        .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
-                        .testTag(COMPUTERS_RACK_COUNTS_TAG),
-                style = RaftTheme.typography.monoMeta,
-                color = RaftTheme.colors.foregroundHint,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                        .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
             )
         }
         if (showToolbar) {
@@ -1028,9 +1033,7 @@ internal fun RaftSettingsComputersContent(
                 summary = attentionSummary,
                 runtimeCatalog = runtimeCatalog,
                 nowMillis = nowMillis,
-                onFilterAttention = {
-                    onToolbarIntent(RaftComputersRackToolbarIntent.SetStatus(RaftComputersRackStatusFilter.Attention))
-                },
+                onFilterAttention = filterAttention,
                 onOpenComputer = onOpenComputer,
             )
         }
@@ -1161,6 +1164,24 @@ private fun RaftComputersRackBody(
         // Web ComputersRack desktop: `p-5` around the grid; the phone's single column keeps 16dp.
         val cardEdge = if (cardColumns > 1) RaftComputerCardGridEdge else 16.dp
         val list = rackView == ComputersRackView.List
+        // The list has no runtime header at any width (artin, dm #213): on a phone a header of six
+        // cut names above the groups read as an empty section, and on a wide window it sat far
+        // above the values with group titles and name lines between. Every block names its own
+        // cells, as many a line as fit: one row on a wide window, wrapping on a phone.
+        // The blocks pad the horizontal safe area (a landscape phone's cutout or side bar) inside
+        // their 16dp edges, minus what an outer layout (the nav rail, a split pane) has already
+        // consumed. A zero-height probe takes the same padding modifier to read the width the
+        // blocks really get, so the cells count against what is left.
+        val safeArea = LocalRaftSafeAreaInsets.current
+        val density = LocalDensity.current
+        var paddedWidthPx by remember { mutableStateOf<Int?>(null) }
+        val paddedWidth = paddedWidthPx?.let { with(density) { it.toDp() } }
+            ?: (maxWidth - safeArea.left.coerceAtLeast(0.dp) - safeArea.right.coerceAtLeast(0.dp))
+        Box(Modifier.fillMaxWidth().height(0.dp).raftSafeAreaHorizontalPadding()) {
+            Box(Modifier.fillMaxWidth().onSizeChanged { paddedWidthPx = it.width })
+        }
+        val cellsRoom = paddedWidth - RaftComputerBlockEdge * 2
+        val labeledCellColumns = raftRackLabeledCellColumns(cellsRoom, LocalDensity.current.fontScale)
         Column(Modifier.fillMaxSize()) {
             // Web ComputersRack cards: one column on a phone, a grid of cards at least 250dp wide on
             // a wide window (`repeat(auto-fill,minmax(250px,1fr))`, gap 12).
@@ -1193,6 +1214,7 @@ private fun RaftComputersRackBody(
                     onCopyCommand = onCopyCommand,
                     nowMillis = nowMillis,
                     install = installOf(row),
+                    labeledCellColumns = labeledCellColumns,
                 )
             }
 
@@ -1231,11 +1253,8 @@ private fun RaftComputersRackBody(
             }
             LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                 refreshErrorCode?.let { code -> item(key = "refresh-error") { RaftComputersRefreshErrorBanner(code, onRetry) } }
-                // Web: the cards sit in the page's padding; the phone list runs edge to edge under its header.
+                // Web: the cards sit in the page's padding; the list runs edge to edge under the toolbar.
                 if (!list) item(key = "top-gap") { Spacer(Modifier.height(if (cardColumns > 1) RaftComputerCardGridEdge else 16.dp)) }
-                if (list && !layout.empty && (fleetColumns.usage.isNotEmpty() || fleetColumns.other.isNotEmpty())) {
-                    stickyHeader(key = "rack-header") { RaftComputersRackListHeader(fleetColumns, runtimeCatalog) }
-                }
                 actionError?.let { failed -> item(key = "action-error") { RaftComputerActionErrorBanner(failed) } }
                 if (layout.empty) {
                     // Web ComputersRackList `data-empty="filters"`: nothing matches; Clear all.
@@ -1265,9 +1284,13 @@ private fun RaftComputersRackBody(
                     // the list's blocks and titles meet at their seams.
                     var blocks = 0
                     fun gap(): Dp = if (blocks++ > 0 && !list) RaftComputerCardGridGap else 0.dp
+                    // The list's first title right under the toolbar sits 8dp down, as far as under
+                    // it: no empty band between the summary and the first group.
+                    var firstListTitle = true
                     fun computers(section: String, computers: List<SettingsComputerSnapshot>) {
                         val rows = computers.mapNotNull { rowsById[it.id] }
                         if (rows.isEmpty()) return
+                        firstListTitle = false
                         if (list) {
                             // Web MobileComputersPanel's phone list: flat blocks between seams, the whole block opens the computer.
                             rows.forEach { row -> item(key = "computer-$section-${row.id}") { block(row) } }
@@ -1300,6 +1323,8 @@ private fun RaftComputersRackBody(
                     }
                     fun foldTitle(key: String, testTag: String, title: String, count: Int, collapsed: Boolean, onToggle: () -> Unit) {
                         val top = gap()
+                        val listTitleTop = if (firstListTitle && refreshErrorCode == null && actionError == null) 8.dp else 16.dp
+                        firstListTitle = false
                         item(key = "title-$key") {
                             if (list) {
                                 // Web RackGroupTitle in the list: a row of its own on the canvas, a hairline under it.
@@ -1309,7 +1334,8 @@ private fun RaftComputersRackBody(
                                         .background(RaftTheme.colors.layerCanvas)
                                         .raftRackBottomLine(RaftTheme.colors.lineHairline)
                                         .raftSafeAreaHorizontalPadding()
-                                        .padding(start = RaftComputerBlockEdge, end = RaftComputerBlockEdge, top = 16.dp, bottom = 8.dp)
+                                        .padding(start = RaftComputerBlockEdge, end = RaftComputerBlockEdge, top = listTitleTop, bottom = 8.dp)
+                                        .testTag("$testTag-row")
                                 ) {
                                     RaftRackFoldTitle(title = title, count = count, collapsed = collapsed, onToggle = onToggle, modifier = Modifier.testTag(testTag))
                                 }
@@ -1427,32 +1453,71 @@ internal fun RowScope.RaftComputersWideTitle(title: String, counts: String) {
  */
 @Composable
 internal fun raftComputersCountsLine(counts: RaftComputersCounts): String =
-    buildList {
-        add(
-            if (counts.computers == 1) {
-                stringResource(Res.string.settings_computers_rack_computer_count_one, counts.computers)
-            } else {
-                stringResource(Res.string.settings_computers_rack_computer_count_other, counts.computers)
-            },
-        )
-        add(stringResource(Res.string.settings_computers_rack_online_count, counts.online))
-        add(
-            if (counts.agents == 1) {
-                stringResource(Res.string.settings_computers_rack_agent_count_one, counts.agents)
-            } else {
-                stringResource(Res.string.settings_computers_rack_agent_count_other, counts.agents)
-            },
-        )
-        if (counts.attentionSummarized && counts.attention > 0) {
-            add(
-                if (counts.attention == 1) {
-                    stringResource(Res.string.settings_computers_readiness_attention_count_one, counts.attention)
-                } else {
-                    stringResource(Res.string.settings_computers_readiness_attention_count_other, counts.attention)
-                },
+    (raftComputersCountsParts(counts) + listOfNotNull(raftComputersAttentionCount(counts)))
+        .joinToString("\u00A0· ") { it.replace(' ', '\u00A0') }
+
+/** The counts line's first parts: computers, online, agents. */
+@Composable
+private fun raftComputersCountsParts(counts: RaftComputersCounts): List<String> =
+    listOf(
+        if (counts.computers == 1) {
+            stringResource(Res.string.settings_computers_rack_computer_count_one, counts.computers)
+        } else {
+            stringResource(Res.string.settings_computers_rack_computer_count_other, counts.computers)
+        },
+        stringResource(Res.string.settings_computers_rack_online_count, counts.online),
+        if (counts.agents == 1) {
+            stringResource(Res.string.settings_computers_rack_agent_count_one, counts.agents)
+        } else {
+            stringResource(Res.string.settings_computers_rack_agent_count_other, counts.agents)
+        },
+    )
+
+/** "2 need attention" when the server sent `attention` and any computer needs it; else null. */
+@Composable
+private fun raftComputersAttentionCount(counts: RaftComputersCounts): String? =
+    if (counts.attentionSummarized && counts.attention > 0) {
+        if (counts.attention == 1) {
+            stringResource(Res.string.settings_computers_readiness_attention_count_one, counts.attention)
+        } else {
+            stringResource(Res.string.settings_computers_readiness_attention_count_other, counts.attention)
+        }
+    } else {
+        null
+    }
+
+/**
+ * The phone's counts row (the wide head has [raftComputersCountsLine] beside its title): the counts
+ * as [raftComputersCountsLine] words them, but "N need attention" is the strong link that shows
+ * them (the Needs attention filter). It stands for the summary's "N computers need attention" line,
+ * which the phone does not repeat under the toolbar ([raftComputersAttentionSummaryBesideCounts]).
+ * Wraps only after a "·", each count whole.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RaftComputersCountsRow(counts: RaftComputersCounts, onFilterAttention: () -> Unit, modifier: Modifier = Modifier) {
+    val parts = raftComputersCountsParts(counts).map { it.replace(' ', '\u00A0') }
+    val attention = raftComputersAttentionCount(counts)?.replace(' ', '\u00A0')
+    val style = RaftTheme.typography.monoMeta
+    val hint = RaftTheme.colors.foregroundHint
+    FlowRow(modifier.testTag(COMPUTERS_RACK_COUNTS_TAG), itemVerticalAlignment = Alignment.CenterVertically) {
+        parts.forEachIndexed { index, part ->
+            val last = index == parts.lastIndex && attention == null
+            RaftText(if (last) part else "$part\u00A0·\u00A0", style = style, color = hint, maxLines = 1)
+        }
+        if (attention != null) {
+            RaftTextLink(
+                text = attention,
+                onClick = onFilterAttention,
+                onClickLabel = stringResource(Res.string.settings_computers_readiness_attention_count_action),
+                modifier = Modifier.testTag(COMPUTERS_RACK_COUNTS_ATTENTION_TAG),
+                variant = RaftTextLinkVariant.Strong,
+                style = style,
+                maxLines = 1,
             )
         }
-    }.joinToString("\u00A0· ") { it.replace(' ', '\u00A0') }
+    }
+}
 
 /**
  * One computer as a web ComputersRack card (`view === "cards"`): the device icon with its light,
@@ -1826,22 +1891,18 @@ internal fun raftComputerUpgradeFailureHintText(hint: SettingsComputerUpgradeFai
 /** Web phone list block: `px-4 py-3`. */
 private val RaftComputerBlockEdge = 16.dp
 
-/** Web `phoneRuntimeGrid`: a usage cell at most 96dp, Other 40dp, 8dp apart. */
-private val RaftRackPhoneUsageCellMax = 96.dp
-private val RaftRackPhoneOtherCell = 40.dp
+/** Web `phoneRuntimeGrid`'s 96dp usage cell, 8dp apart: a named cell's least width and its gap. */
+private val RaftRackNamedCellMin = 96.dp
 private val RaftRackPhoneCellGap = 8.dp
 
 /**
- * Web `phoneRuntimeGrid` (`repeat(n, minmax(0, 96px))` then 40px Other, 8px apart): each usage
- * cell is 96dp where [available] has room, and they narrow together below that (a value too long
- * for its cell is cut with an ellipsis rather than run into the next). The header and every block
- * use this one width, so their columns line up.
+ * How many named cells fit a line of [available] width, each at least web's 96dp cell, 8dp apart;
+ * at least one. The cell's names and values are text, so a larger [fontScale] (system font size)
+ * widens the cell with them: at 1.3 a phone gets two cells a line, not three cut to "Antigra…".
  */
-internal fun raftRackPhoneUsageCellWidth(available: Dp, usageCount: Int, hasOther: Boolean): Dp {
-    if (usageCount <= 0) return 0.dp
-    val gaps = RaftRackPhoneCellGap * (usageCount - 1 + if (hasOther) 1 else 0)
-    val room = available - gaps - (if (hasOther) RaftRackPhoneOtherCell else 0.dp)
-    return (room / usageCount).coerceIn(0.dp, RaftRackPhoneUsageCellMax)
+internal fun raftRackLabeledCellColumns(available: Dp, fontScale: Float = 1f): Int {
+    val cell = RaftRackNamedCellMin * fontScale.coerceAtLeast(1f)
+    return ((available + RaftRackPhoneCellGap) / (cell + RaftRackPhoneCellGap)).toInt().coerceAtLeast(1)
 }
 
 /** A 1dp line along the bottom edge (web `border-b`). */
@@ -1852,122 +1913,11 @@ private fun Modifier.raftRackBottomLine(color: Color): Modifier =
     }
 
 /**
- * Pure single-pass [Layout] replacing per-row [BoxWithConstraints] (`SubcomposeLayout`) in the
- * phone list header and every computer row. Measures the first [usageCount] children at
- * [raftRackPhoneUsageCellWidth] and the optional trailing "Other" child at [RaftRackPhoneOtherCell],
- * separated by [RaftRackPhoneCellGap].
- */
-@Composable
-private fun RaftRackPhoneCellsLayout(
-    usageCount: Int,
-    hasOther: Boolean,
-    verticalAlignment: Alignment.Vertical,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
-) {
-    Layout(content = content, modifier = modifier) { measurables, constraints ->
-        val bounded = constraints.hasBoundedWidth
-        val cellWidthPx =
-            if (bounded) {
-                raftRackPhoneUsageCellWidth(constraints.maxWidth.toDp(), usageCount, hasOther).roundToPx()
-            } else {
-                RaftRackPhoneUsageCellMax.roundToPx()
-            }
-        val otherWidthPx = RaftRackPhoneOtherCell.roundToPx()
-        val gapPx = RaftRackPhoneCellGap.roundToPx()
-        var usedWidth = 0
-        val placeables =
-            measurables.mapIndexed { index, measurable ->
-                val desiredWidth = if (index < usageCount) cellWidthPx else otherWidthPx
-                val gapBefore = if (index > 0) gapPx else 0
-                val targetWidth =
-                    if (bounded) {
-                        desiredWidth.coerceAtMost((constraints.maxWidth - usedWidth - gapBefore).coerceAtLeast(0))
-                    } else {
-                        desiredWidth
-                    }
-                val placeable =
-                    measurable.measure(
-                        Constraints(
-                            minWidth = targetWidth,
-                            maxWidth = targetWidth,
-                            minHeight = 0,
-                            maxHeight = constraints.maxHeight,
-                        )
-                    )
-                usedWidth += gapBefore + placeable.width
-                placeable
-            }
-        val layoutWidth = if (bounded) constraints.maxWidth else usedWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
-        val contentHeight = placeables.maxOfOrNull { it.height } ?: 0
-        val layoutHeight = contentHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
-        layout(layoutWidth, layoutHeight) {
-            var x = 0
-            placeables.forEachIndexed { index, placeable ->
-                val y = verticalAlignment.align(placeable.height, layoutHeight)
-                placeable.placeRelative(x = x, y = y)
-                x += placeable.width + if (index < placeables.lastIndex) gapPx else 0
-            }
-        }
-    }
-}
-
-/**
- * Web `RackListHeader` on a phone: sticky over the list, the usage columns (each runtime's mark
- * and short name) and Other, on the blocks' grid. Not sortable (the toolbar's Sort is).
- */
-@Composable
-private fun RaftComputersRackListHeader(columns: RaftRackRuntimeColumns, catalog: ServerRuntimeCatalog) {
-    RaftRackPhoneCellsLayout(
-        usageCount = columns.usage.size,
-        hasOther = columns.other.isNotEmpty(),
-        verticalAlignment = Alignment.CenterVertically,
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .background(RaftTheme.colors.layerCard)
-                .raftRackBottomLine(RaftTheme.colors.lineSeam)
-                .raftSafeAreaHorizontalPadding()
-                .padding(horizontal = RaftComputerBlockEdge)
-                .height(28.dp)
-                .testTag(RaftComputersRackTags.ListHeader),
-    ) {
-        val muted = RaftTheme.colors.foregroundMuted
-        columns.usage.forEach { column ->
-            val name = catalog.entry(column.runtimeId)?.displayName ?: raftAgentRuntimeDisplayName(column.runtimeId)
-            Row(
-                Modifier.semantics(mergeDescendants = true) { contentDescription = name },
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RaftRuntimeMark(column.runtimeId, color = muted)
-                RaftText(
-                    raftRackRuntimeShortName(column.runtimeId, catalog),
-                    style = RaftTheme.typography.monoMeta,
-                    color = muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        if (columns.other.isNotEmpty()) {
-            RaftText(
-                stringResource(Res.string.settings_computers_rack_col_other),
-                style = RaftTheme.typography.monoMeta,
-                color = RaftTheme.colors.foregroundHint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-/**
  * Web `ComputerRackRow` as a phone list block (`variant="phone" view="list"`): flat and full
  * width between seam lines (offline on `fill-subtle`). The device icon with its light, the name,
  * the agent count and Low disk, with the version (or Offline) at the right; the owner line; the
- * agents on one scrolling line; online, the runtime cells under the list's header (each usage
- * column's "x% used" over its meter, or "—", and Other's marks); offline, "Last seen …"; then
+ * agents on one scrolling line; online, its runtime cells, each named (its "x% used" over its
+ * meter, or "—", and Other's marks; [RaftComputerRackLabeledCells]); offline, "Last seen …"; then
  * the one next step. No Disk / Memory and no ⋯: the Computer page, one tap away, has both.
  */
 @Composable
@@ -1986,6 +1936,8 @@ private fun RaftComputerRackBlock(
     onCopyCommand: (String) -> Unit,
     nowMillis: Long,
     install: RaftComputerRackInstall? = null,
+    /** The block's own runtimes, each named ([RaftComputerRackLabeledCells]), this many a line. */
+    labeledCellColumns: Int,
 ) {
     val colors = RaftTheme.colors
     val surface = if (row.present) colors.layerCard else colors.fillSubtle.compositeOver(colors.layerCard)
@@ -2054,7 +2006,7 @@ private fun RaftComputerRackBlock(
                 )
             }
             if (row.online && (fleetColumns.usage.isNotEmpty() || fleetColumns.other.isNotEmpty())) {
-                RaftComputerRackCells(row, fleetColumns, usageLoads, runtimeCatalog, onOpenUsage, nowMillis, Modifier.padding(top = 8.dp))
+                RaftComputerRackLabeledCells(row, labeledCellColumns, usageLoads, runtimeCatalog, onOpenUsage, nowMillis, Modifier.padding(top = 8.dp))
             }
             if (!row.present) {
                 row.lastSeenAt?.let { lastSeen ->
@@ -2074,14 +2026,15 @@ private fun RaftComputerRackBlock(
 }
 
 /**
- * A phone block's runtime cells (web `RackUsageCell` / `RackOtherCell` on `phoneRuntimeGrid`):
- * under each of the list's usage columns, this computer's value over its meter, "—" when there
- * is nothing to read, or nothing when it doesn't have that runtime; then Other's marks.
+ * A list block's runtime cells (the list has no runtime header): only this computer's runtimes,
+ * in the fleet's order, each cell named by its runtime's mark and short name over the usual value
+ * and meter, [columns] cells a line (each as wide as the rest: one row on a wide window); Other's
+ * marks last, under "Other". A computer without a runtime has no blank cell for it.
  */
 @Composable
-private fun RaftComputerRackCells(
+private fun RaftComputerRackLabeledCells(
     row: RaftComputerRowModel,
-    fleetColumns: RaftRackRuntimeColumns,
+    columns: Int,
     usageLoads: Map<RuntimeAccountUsageProvider, RuntimeAccountUsageLoad>,
     runtimeCatalog: ServerRuntimeCatalog,
     onOpenUsage: (RaftRackUsageColumn, String) -> Unit,
@@ -2089,33 +2042,63 @@ private fun RaftComputerRackCells(
     modifier: Modifier = Modifier,
 ) {
     val own = remember(row.runtimes, runtimeCatalog) { raftRackRuntimeColumns(row.runtimes, runtimeCatalog.runtimes.map { it.id }) }
-    RaftRackPhoneCellsLayout(
-        usageCount = fleetColumns.usage.size,
-        hasOther = fleetColumns.other.isNotEmpty(),
-        verticalAlignment = Alignment.Top,
-        modifier = modifier.fillMaxWidth().testTag("rack-metrics-${row.id}"),
-    ) {
-        fleetColumns.usage.forEach { fleetColumn ->
-            val column = own.usage.firstOrNull { it.provider == fleetColumn.provider }
-            Box {
-                if (column != null && !usageLoads[column.provider].unsupportedRead) {
+    val cells: List<@Composable () -> Unit> =
+        own.usage.filter { !usageLoads[it.provider].unsupportedRead }.map { column ->
+            @Composable {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    RaftRackCellLabel(raftRackRuntimeShortName(column.runtimeId, runtimeCatalog), column.runtimeId)
                     val line = raftRackUsageLine(raftRackUsageCell(column, usageLoads[column.provider]), runtimeCatalog, row.canViewRuntimeUsage, onOpenUsage, row.id, nowMillis, raftRackLoginStep(row.runtimes, row.loginSteps, column.provider))
                     val card = line.usageCard
                     if (card != null) card { click -> RaftRackUsageCellContent(line, click = click) } else RaftRackUsageCellContent(line, click = line.onClick)
                 }
             }
-        }
-        if (fleetColumns.other.isNotEmpty()) {
-            val others = fleetColumns.other.filter { it in own.other }
-            val names = others.map { runtimeCatalog.entry(it)?.displayName ?: raftAgentRuntimeDisplayName(it) }.joinToString(", ")
-            Row(
-                Modifier.height(18.dp).clipToBounds().semantics { if (names.isNotEmpty()) contentDescription = names },
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                others.forEach { RaftRuntimeMark(it, color = RaftTheme.colors.foregroundHint) }
+        } +
+            listOfNotNull(
+                own.other.takeIf { it.isNotEmpty() }?.let { others ->
+                    @Composable {
+                        val names = others.map { runtimeCatalog.entry(it)?.displayName ?: raftAgentRuntimeDisplayName(it) }.joinToString(", ")
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            RaftRackCellLabel(stringResource(Res.string.settings_computers_rack_col_other), runtimeId = null)
+                            Row(
+                                Modifier.height(18.dp).clipToBounds().semantics { contentDescription = names },
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                others.forEach { RaftRuntimeMark(it, color = RaftTheme.colors.foregroundHint) }
+                            }
+                        }
+                    }
+                },
+            )
+    if (cells.isEmpty()) return
+    Column(modifier.fillMaxWidth().testTag("rack-metrics-${row.id}"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        cells.chunked(columns.coerceAtLeast(1)).forEach { line ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(RaftRackPhoneCellGap)) {
+                line.forEach { cell -> Box(Modifier.weight(1f).testTag(RaftComputersRackTags.Cell)) { cell() } }
+                repeat(columns - line.size) { Spacer(Modifier.weight(1f)) }
             }
         }
+    }
+}
+
+/** A labeled cell's name: the runtime's mark (none for Other) and its short name, as the runtime cells' own line has them. */
+@Composable
+private fun RaftRackCellLabel(name: String, runtimeId: String?) {
+    val muted = RaftTheme.colors.foregroundMuted
+    // The cell under it already names its runtime to a screen reader; the label is for the eye only.
+    Row(
+        Modifier.testTag(RaftComputersRackTags.CellLabel).clearAndSetSemantics {},
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (runtimeId != null) RaftRuntimeMark(runtimeId, color = muted)
+        RaftText(
+            name,
+            style = RaftTheme.typography.monoMeta,
+            color = if (runtimeId != null) muted else RaftTheme.colors.foregroundHint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -2713,7 +2696,7 @@ private fun raftRackUsageLine(
     }
 }
 
-/** A runtime's short name on a card line or the list's header ("Claude", "Codex"): the first word of its name. */
+/** A runtime's short name on a card line or a list cell's name ("Claude", "Codex"): the first word of its name. */
 internal fun raftRackRuntimeShortName(runtimeId: String, runtimeCatalog: ServerRuntimeCatalog): String {
     val name = runtimeCatalog.entry(runtimeId)?.displayName ?: raftAgentRuntimeDisplayName(runtimeId)
     return name.substringBefore(' ').ifBlank { runtimeId }

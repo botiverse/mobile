@@ -182,6 +182,8 @@ fun RaftTextLink(
     interactionSource: MutableInteractionSource? = null,
     /** It takes someone to another site: it ends in the ↗ mark ([RaftTextLinkExternalMark]). */
     leavesRaft: Boolean = false,
+    /** What a tap does, for a screen reader ("Show computers needing attention"), where [text] alone does not say. */
+    onClickLabel: String? = null,
 ) {
     val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val colors = RaftTheme.colors
@@ -220,7 +222,7 @@ fun RaftTextLink(
                 .raftTouchTarget(enabled, source, onClick)
                 .raftFocusRing(focused, RaftTextLinkMetrics.FocusRadius, colors)
                 .raftPointerHover(source)
-                .clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+                .clickable(interactionSource = source, indication = null, enabled = enabled, onClickLabel = onClickLabel, role = Role.Button, onClick = onClick)
                 .drawBehind {
                     val result = layout ?: return@drawBehind
                     if (look.underline != null) drawRaftTextLinkUnderline(result, 0, text.length, look.underline)

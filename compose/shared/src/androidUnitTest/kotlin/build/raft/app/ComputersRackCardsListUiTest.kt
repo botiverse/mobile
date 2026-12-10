@@ -33,8 +33,8 @@ import org.robolectric.annotation.Config
 /**
  * The Computers page's cards and phone list on a real composition (#proj-mobile:#60, web
  * ComputerRackRow): the metric the list is sorted by leads a card's meters, a used-up usage line
- * says when it is back (slock #14058), and the List view is the web's phone blocks under the
- * runtime header, with the runtime cells online and "Last seen" offline.
+ * says when it is back (slock #14058), and the List view is the web's phone blocks, each
+ * naming its own cells, with the runtime cells online and "Last seen" offline.
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
