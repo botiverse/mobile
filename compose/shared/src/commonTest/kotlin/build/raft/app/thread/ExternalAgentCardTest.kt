@@ -127,7 +127,7 @@ class ExternalAgentCardTest {
 
     @Test
     fun confirmRefusalsMapAsWeb() {
-        fun refusal(body: String) = parseExternalAgentConfirmRefusal(body)
+        fun refusal(body: String?) = parseExternalAgentConfirmRefusal(body)
         assertEquals(ExternalAgentConfirmRefusal.FeatureDisabled, refusal("""{"code":"FEATURE_DISABLED","error":"x"}"""))
         assertEquals(ExternalAgentConfirmRefusal.Widens, refusal("""{"code":"CONFIRM_WIDENS_CARD"}"""))
         assertEquals(ExternalAgentConfirmRefusal.ProposerGone, refusal("""{"code":"PROPOSER_GONE"}"""))
