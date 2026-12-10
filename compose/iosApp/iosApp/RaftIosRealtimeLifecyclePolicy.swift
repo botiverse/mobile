@@ -19,18 +19,27 @@ protocol RaftIosRealtimeLifecycleTarget: AnyObject {
 /// `willResignActive` also fires while the app stays in the foreground (Control Center, the app
 /// switcher, call banners, permission alerts). It only hides the shell, so read position does not
 /// advance while the app is covered; the socket stays up. The socket closes on
-/// `didEnterBackground`. `didBecomeActive` reconnects closed sockets and shows the shell again.
+/// `didEnterBackground`, except during an agent voice call (`keepConnectedInBackground`): the call keeps the
+/// app running in the background (audio), and the server ends a call 5 s after its caller has no socket.
+/// `didBecomeActive` reconnects closed sockets and shows the shell again.
 final class RaftIosRealtimeLifecyclePolicy {
     static let resignActiveEvent = "resign_active"
     static let enterBackgroundEvent = "enter_background"
+    static let enterBackgroundKeptForCallEvent = "enter_background_kept_for_call"
 
     private let notificationCenter: NotificationCenter
     private weak var target: RaftIosRealtimeLifecycleTarget?
+    private let keepConnectedInBackground: () -> Bool
     private var observerTokens: [NSObjectProtocol] = []
 
-    init(notificationCenter: NotificationCenter, target: RaftIosRealtimeLifecycleTarget) {
+    init(
+        notificationCenter: NotificationCenter,
+        target: RaftIosRealtimeLifecycleTarget,
+        keepConnectedInBackground: @escaping () -> Bool = { false }
+    ) {
         self.notificationCenter = notificationCenter
         self.target = target
+        self.keepConnectedInBackground = keepConnectedInBackground
     }
 
     /// Idempotent. Observers run synchronously on the posting thread; the target hops to its own queue.
@@ -73,6 +82,10 @@ final class RaftIosRealtimeLifecyclePolicy {
 
     private func handleEnterBackground() {
         guard let target else { return }
+        if keepConnectedInBackground() {
+            target.recordRealtimeLifecycle(Self.enterBackgroundKeptForCallEvent)
+            return
+        }
         target.recordRealtimeLifecycle(Self.enterBackgroundEvent)
         target.disconnectRealtimeForBackground()
     }

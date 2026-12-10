@@ -21,6 +21,10 @@ target 'iosApp' do
   # Licenses). Pinned to Raft's trimmed 3.7.5-raft.1 xcframework (third_party/mobilevlckit-3.7.5/README.md);
   # MobileVLCKit.podspec pins the download URL and sha256.
   pod 'MobileVLCKit', :podspec => 'MobileVLCKit.podspec'
+  # Agent voice call (Codex Realtime over WebRTC, #wg-mobile-sync:#480): RaftIosCodexRealtimeTransport.swift.
+  # Prebuilt libwebrtc M150 (webrtc-sdk), BSD-3-Clause; listed in THIRD_PARTY_NOTICES.md and Settings > About >
+  # Open Source Licenses. Pinned exactly (the Android side uses io.github.webrtc-sdk:android 150.7871.10).
+  pod 'WebRTC-SDK', '150.7871.09'
 
   # Hosted tests resolve production symbols through TEST_HOST. Inherit the
   # same pod search paths for compile-time signatures, but do not link the

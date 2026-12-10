@@ -359,6 +359,8 @@ static NSDictionary *RaftIosOpenSourceLicensesResult(void) {
         item(@"SDWebImageSVGCoder", @"SDWebImageSVGCoder", @"1.8.0", @"MIT License",
              @"https://github.com/SDWebImage/SDWebImageSVGCoder/blob/master/LICENSE",
              @"https://github.com/SDWebImage/SDWebImageSVGCoder"),
+        item(@"WebRTC-SDK", @"WebRTC (agent voice calls)", @"150.7871.09", @"BSD 3-Clause License",
+             @"https://webrtc.googlesource.com/src/+/main/LICENSE", @"https://github.com/webrtc-sdk/webrtc"),
     ];
     return @{
         @"status" : @"ok",
