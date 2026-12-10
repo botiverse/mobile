@@ -48,6 +48,12 @@ internal enum class SystemKillDecision(val label: String, val report: Boolean) {
      * event ([backgroundKillTelemetryAttrs]).
      */
     CountBackgroundLowMemory("background_low_memory", false),
+    /**
+     * A known OEM background reclamation (ColorOS `o-stop`/`o-kill`/`grp(...)[(oplus-recent)]` or
+     * Huawei/Honor `iAwareF[...](fg-service)` while confirmed in the background): counted via local
+     * diagnostics and `mobile.app.background_kill`, never filed as a Hands crash ticket.
+     */
+    CountBackgroundOemReclaim("background_oem_reclaim", false),
     /** The user (swipe away, force stop, revoked permission) or the app itself ended it. */
     SkipUserInitiated("user_initiated", false),
     /** An install or package change; not a failure. */
@@ -280,13 +286,171 @@ internal fun classifySystemKill(
         reasonCode in PackageChangeReasons -> SystemKillDecision.SkipPackageChange
         reasonCode in ReportedElsewhereReasons -> SystemKillDecision.SkipReportedElsewhere
         isNativeCrashExit(reasonCode, status) -> SystemKillDecision.ReportNativeCrash
+        isInstallUnknownAppsPermissionRestart(reasonCode, status, description) -> SystemKillDecision.SkipPackageChange
         isNonInteractiveOemPrestartExit(reasonCode, status, description, telemetry, startup) ->
             SystemKillDecision.SkipOemPrestart
+        isOemUserRecentsCleanupExit(reasonCode, status, importance, description, telemetry) ->
+            SystemKillDecision.SkipUserInitiated
         importance in VisibleImportances -> SystemKillDecision.Report
+        isBackgroundColorOsReclaimExit(reasonCode, status, importance, description, telemetry, exitTimestampMillis) ->
+            SystemKillDecision.CountBackgroundOemReclaim
+        isCachedBackgroundLowMemoryExit(reasonCode, status, importance, telemetry, exitTimestampMillis) ->
+            SystemKillDecision.CountBackgroundLowMemory
         recentForegroundEvidence(telemetry, exitTimestampMillis) != null -> SystemKillDecision.Report
         isLowMemoryKill(reasonCode, status, description) -> SystemKillDecision.CountBackgroundLowMemory
+        isBackgroundHuaweiIAwareReclaimExit(reasonCode, status, importance, description, telemetry, exitTimestampMillis) ->
+            SystemKillDecision.CountBackgroundOemReclaim
         else -> SystemKillDecision.ReportBackground
     }
+
+private const val MinConfirmedBackgroundReclaimMillis = 30_000L
+private const val MinCameraBackgroundReclaimMillis = 60_000L
+
+private const val InstallUnknownAppsRestartDescription = "[KILL UID] REQUEST_INSTALL_PACKAGES changed."
+
+private val OemUserRecentsCleanupDescriptions = setOf("SwipeUpClean", "OneKeyClean")
+
+private val ColorOsCachedStopPattern =
+    Regex("""^\[UNKNOWN\] stop \S+ due to o-stop\((?:40|2)\)$""")
+
+private val ColorOsCachedReclaimDescriptions =
+    setOf(
+        "[UNKNOWN] o-kill(40)",
+        "[UNKNOWN] o-kill(4008)",
+        "[UNKNOWN] o-kill(4012)",
+        "[UNKNOWN] o-kill(2)",
+        "[UNKNOWN] grp(lowmem-qb)[(oplus-recent)]",
+        "[UNKNOWN] grp(nirvana)[(oplus-recent)]",
+    )
+
+private const val ColorOsKill4014Description = "[UNKNOWN] o-kill(4014)"
+
+private val ColorOsFgServiceReclaimDescriptions =
+    setOf(
+        "[UNKNOWN] o-kill(4010)",
+        "[UNKNOWN] o-kill(4012)",
+        "[UNKNOWN] o-kill(2006)",
+        "[UNKNOWN] o-kill(4008)",
+        "[UNKNOWN] o-kill(40)",
+    )
+
+private val HuaweiIAwareReclaimPattern =
+    Regex("""^iAwareF\[(?:AK-SwapFull|ZSWAPD_PRESSURE)\]\(fg-service\) (?:-1|[1-9][0-9]{0,15})ms$""")
+
+private val HuaweiIAwareCameraReclaimPattern =
+    Regex("""^iAwareF\[AK-Camera\]\(fg-service\) (?:-1|[1-9][0-9]{0,15})ms$""")
+
+internal fun isInstallUnknownAppsPermissionRestart(reasonCode: Int, status: Int, description: String?): Boolean =
+    reasonCode == ApplicationExitInfo.REASON_OTHER &&
+        status == 0 &&
+        description?.trim() == InstallUnknownAppsRestartDescription
+
+internal fun isOemUserRecentsCleanupExit(
+    reasonCode: Int,
+    status: Int,
+    importance: Int,
+    description: String?,
+    telemetry: MemoryTelemetrySnapshot?,
+): Boolean =
+    reasonCode == ApplicationExitInfo.REASON_OTHER &&
+        status == 0 &&
+        importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED &&
+        telemetry?.foreground != true &&
+        description?.trim() in OemUserRecentsCleanupDescriptions
+
+internal fun isBackgroundColorOsReclaimExit(
+    reasonCode: Int,
+    status: Int,
+    importance: Int,
+    description: String?,
+    telemetry: MemoryTelemetrySnapshot?,
+    exitTimestampMillis: Long,
+): Boolean {
+    if (reasonCode != ApplicationExitInfo.REASON_OTHER || status != 0) return false
+    if (!hasConfirmedBackgroundTelemetry(telemetry, exitTimestampMillis)) return false
+    val bgTelemetry = telemetry!!
+    val trimmed = description?.trim().orEmpty()
+    if (trimmed.isEmpty()) return false
+    return when (importance) {
+        ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED ->
+            ColorOsCachedStopPattern.matches(trimmed) ||
+                trimmed in ColorOsCachedReclaimDescriptions ||
+                (trimmed == ColorOsKill4014Description &&
+                    hasBackgroundDurationAtLeast(bgTelemetry, exitTimestampMillis, MinConfirmedBackgroundReclaimMillis))
+        ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE ->
+            hasNoRecentOrFutureForegroundEvidence(bgTelemetry, exitTimestampMillis) &&
+                trimmed in ColorOsFgServiceReclaimDescriptions
+        else -> false
+    }
+}
+
+internal fun isCachedBackgroundLowMemoryExit(
+    reasonCode: Int,
+    status: Int,
+    importance: Int,
+    telemetry: MemoryTelemetrySnapshot?,
+    exitTimestampMillis: Long,
+): Boolean =
+    reasonCode == ApplicationExitInfo.REASON_LOW_MEMORY &&
+        status == 0 &&
+        importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED &&
+        hasConfirmedBackgroundTelemetry(telemetry, exitTimestampMillis) &&
+        hasBackgroundDurationAtLeast(telemetry!!, exitTimestampMillis, MinConfirmedBackgroundReclaimMillis)
+
+internal fun isBackgroundHuaweiIAwareReclaimExit(
+    reasonCode: Int,
+    status: Int,
+    importance: Int,
+    description: String?,
+    telemetry: MemoryTelemetrySnapshot?,
+    exitTimestampMillis: Long,
+): Boolean {
+    if (importance != ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE) return false
+    if (!hasConfirmedBackgroundTelemetry(telemetry, exitTimestampMillis)) return false
+    val bgTelemetry = telemetry!!
+    if (!hasNoRecentOrFutureForegroundEvidence(bgTelemetry, exitTimestampMillis)) return false
+    val trimmed = description?.trim().orEmpty()
+    if (trimmed.isEmpty()) return false
+    if (reasonCode == ApplicationExitInfo.REASON_SIGNALED && status == SigKill && HuaweiIAwareReclaimPattern.matches(trimmed)) {
+        return true
+    }
+    // AK-Camera: require >= 60 s confirmed in the background so an app reclaimed while the user is
+    // taking a photo from inside the app itself stays reportable.
+    val isCameraKill =
+        ((reasonCode == ApplicationExitInfo.REASON_SIGNALED && status == SigKill) ||
+            (reasonCode == ApplicationExitInfo.REASON_UNKNOWN && status == 0)) &&
+            HuaweiIAwareCameraReclaimPattern.matches(trimmed)
+    return isCameraKill && hasBackgroundDurationAtLeast(bgTelemetry, exitTimestampMillis, MinCameraBackgroundReclaimMillis)
+}
+
+/** True when [telemetry] confirms the process moved to background at or before [exitTimestampMillis]. */
+private fun hasConfirmedBackgroundTelemetry(
+    telemetry: MemoryTelemetrySnapshot?,
+    exitTimestampMillis: Long,
+): Boolean =
+    telemetry != null &&
+        !telemetry.foreground &&
+        telemetry.foregroundChangedAtMillis in 0L..exitTimestampMillis
+
+/**
+ * True when neither foreground sample nor interaction is within the recent-foreground window, AND
+ * neither timestamp lies after [exitTimestampMillis] (fail-open on backward clock skew).
+ */
+private fun hasNoRecentOrFutureForegroundEvidence(
+    telemetry: MemoryTelemetrySnapshot,
+    exitTimestampMillis: Long,
+): Boolean =
+    recentForegroundEvidence(telemetry, exitTimestampMillis) == null &&
+        telemetry.sampledAtMillis <= exitTimestampMillis &&
+        telemetry.lastInteractionAtMillis <= exitTimestampMillis
+
+private fun hasBackgroundDurationAtLeast(
+    telemetry: MemoryTelemetrySnapshot,
+    exitTimestampMillis: Long,
+    minMillis: Long,
+): Boolean =
+    telemetry.foregroundChangedAtMillis in 0L..exitTimestampMillis &&
+        exitTimestampMillis - telemetry.foregroundChangedAtMillis >= minMillis
 
 /**
  * Low-memory wording in an exit description: AOSP lmkd / `lowmemorykiller`, OEM "LowMem" and
@@ -1713,7 +1877,9 @@ internal const val MaxBackgroundKillDescriptionChars = 120
 
 /** Whether [decision] is a background kill (ticketed or counted only). */
 internal fun isBackgroundKillDecision(decision: SystemKillDecision): Boolean =
-    decision == SystemKillDecision.ReportBackground || decision == SystemKillDecision.CountBackgroundLowMemory
+    decision == SystemKillDecision.ReportBackground ||
+        decision == SystemKillDecision.CountBackgroundLowMemory ||
+        decision == SystemKillDecision.CountBackgroundOemReclaim
 
 /**
  * The attributes of one `mobile.app.background_kill` event (RaftBackgroundKillTelemetry) and of its

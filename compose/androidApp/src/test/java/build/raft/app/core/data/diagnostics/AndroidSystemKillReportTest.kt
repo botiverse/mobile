@@ -366,6 +366,323 @@ class AndroidSystemKillReportTest {
         }
     }
 
+    @Test
+    fun oemRecentsCleanupAndInstallPermissionRestartAreSkippedWithoutFilingTickets() {
+        val exitAt = 400_000L
+        val justBackgrounded =
+            snapshot(pid = 1, start = 1_000L, foreground = false).copy(
+                foregroundChangedAtMillis = exitAt - 938L,
+                sampledAtMillis = exitAt - 16_000L,
+                lastInteractionAtMillis = exitAt - 3_859L,
+            )
+        for (desc in listOf("SwipeUpClean", "OneKeyClean")) {
+            assertEquals(
+                desc,
+                SystemKillDecision.SkipUserInitiated,
+                classifySystemKill(
+                    reasonCode = ApplicationExitInfo.REASON_OTHER,
+                    importance = cached,
+                    telemetry = justBackgrounded,
+                    exitTimestampMillis = exitAt,
+                    status = 0,
+                    description = desc,
+                ),
+            )
+            // Fail-open when telemetry still says foreground or importance is foreground.
+            assertEquals(
+                "$desc foreground telemetry",
+                SystemKillDecision.Report,
+                classifySystemKill(
+                    reasonCode = ApplicationExitInfo.REASON_OTHER,
+                    importance = cached,
+                    telemetry = justBackgrounded.copy(foreground = true),
+                    exitTimestampMillis = exitAt,
+                    status = 0,
+                    description = desc,
+                ),
+            )
+            assertEquals(
+                "$desc foreground importance",
+                SystemKillDecision.Report,
+                classifySystemKill(
+                    reasonCode = ApplicationExitInfo.REASON_OTHER,
+                    importance = foreground,
+                    telemetry = justBackgrounded,
+                    exitTimestampMillis = exitAt,
+                    status = 0,
+                    description = desc,
+                ),
+            )
+        }
+        assertEquals(
+            SystemKillDecision.SkipPackageChange,
+            classifySystemKill(
+                reasonCode = ApplicationExitInfo.REASON_OTHER,
+                importance = foreground,
+                telemetry = null,
+                exitTimestampMillis = exitAt,
+                status = 0,
+                description = "[KILL UID] REQUEST_INSTALL_PACKAGES changed.",
+            ),
+        )
+    }
+
+    @Test
+    fun colorOsAndHuaweiBackgroundReclaimsAreCountedInsteadOfTicketed() {
+        val exitAt = 400_000L
+        val shortBg =
+            snapshot(pid = 41, start = 1_000L, foreground = false).copy(
+                foregroundChangedAtMillis = exitAt - 235L,
+                sampledAtMillis = exitAt - 18_000L,
+                lastInteractionAtMillis = exitAt - 3_665L,
+            )
+        val longBg = backgrounded(pid = 42, at = exitAt)
+
+        // ColorOS cached reclaims (even shortly after moving to background when telemetry confirms background).
+        for (desc in listOf(
+            "[UNKNOWN] stop build.raft.app due to o-stop(40)",
+            "[UNKNOWN] stop build.raft.app due to o-stop(2)",
+            "[UNKNOWN] o-kill(40)",
+            "[UNKNOWN] o-kill(4008)",
+            "[UNKNOWN] o-kill(4012)",
+            "[UNKNOWN] o-kill(2)",
+            "[UNKNOWN] grp(lowmem-qb)[(oplus-recent)]",
+            "[UNKNOWN] grp(nirvana)[(oplus-recent)]",
+        )) {
+            val item =
+                plan(
+                    listOf(exit(pid = 41, at = exitAt, reason = ApplicationExitInfo.REASON_OTHER, importance = cached, description = desc)),
+                    snapshots = listOf(shortBg),
+                ).single()
+            assertEquals(desc, SystemKillDecision.CountBackgroundOemReclaim, item.decision)
+            assertEquals(desc, SystemKillAction.Skip, item.action)
+            val attrs = backgroundKillTelemetryAttrs(item, deviceModel = "OPPO PME110", androidSdk = 37)!!
+            assertEquals("background_oem_reclaim", attrs["decision"])
+            assertEquals(false, attrs["ticketed"])
+        }
+
+        // ColorOS foreground o-stop(40) or stale foreground telemetry stays reportable (fail-open).
+        assertEquals(
+            SystemKillDecision.Report,
+            classifySystemKill(
+                reasonCode = ApplicationExitInfo.REASON_OTHER,
+                importance = foreground,
+                telemetry = shortBg.copy(foreground = true),
+                exitTimestampMillis = exitAt,
+                status = 0,
+                description = "[UNKNOWN] stop build.raft.app due to o-stop(40)",
+            ),
+        )
+        assertEquals(
+            SystemKillDecision.Report,
+            classifySystemKill(
+                reasonCode = ApplicationExitInfo.REASON_OTHER,
+                importance = cached,
+                telemetry = shortBg.copy(foreground = true),
+                exitTimestampMillis = exitAt,
+                status = 0,
+                description = "[UNKNOWN] stop build.raft.app due to o-stop(40)",
+            ),
+        )
+
+        // ColorOS o-kill(4014) requires >= 30s confirmed background duration.
+        assertEquals(
+            SystemKillDecision.Report,
+            classifySystemKill(
+                reasonCode = ApplicationExitInfo.REASON_OTHER,
+                importance = cached,
+                telemetry = shortBg,
+                exitTimestampMillis = exitAt,
+                status = 0,
+                description = "[UNKNOWN] o-kill(4014)",
+            ),
+        )
+        assertEquals(
+            SystemKillDecision.CountBackgroundOemReclaim,
+            classifySystemKill(
+                reasonCode = ApplicationExitInfo.REASON_OTHER,
+                importance = cached,
+                telemetry = shortBg.copy(foregroundChangedAtMillis = exitAt - 46_000L),
+                exitTimestampMillis = exitAt,
+                status = 0,
+                description = "[UNKNOWN] o-kill(4014)",
+            ),
+        )
+
+        // ColorOS fg-service (importance=125) o-kill reclaims require no recent foreground evidence.
+        for (desc in listOf("[UNKNOWN] o-kill(4010)", "[UNKNOWN] o-kill(4012)", "[UNKNOWN] o-kill(2006)")) {
+            assertEquals(
+                desc,
+                SystemKillDecision.CountBackgroundOemReclaim,
+                classifySystemKill(
+                    reasonCode = ApplicationExitInfo.REASON_OTHER,
+                    importance = Importance.IMPORTANCE_FOREGROUND_SERVICE,
+                    telemetry = longBg,
+                    exitTimestampMillis = exitAt,
+                    status = 0,
+                    description = desc,
+                ),
+            )
+            assertEquals(
+                "$desc recent fg stays reportable",
+                SystemKillDecision.Report,
+                classifySystemKill(
+                    reasonCode = ApplicationExitInfo.REASON_OTHER,
+                    importance = Importance.IMPORTANCE_FOREGROUND_SERVICE,
+                    telemetry = shortBg,
+                    exitTimestampMillis = exitAt,
+                    status = 0,
+                    description = desc,
+                ),
+            )
+        }
+
+        // Huawei iAwareF swap/zswapd/camera fg-service background reclaims (including EMUI 12 unknown 0/0 AK-Camera).
+        for (desc in listOf(
+            "iAwareF[AK-SwapFull](fg-service) 4754686ms",
+            "iAwareF[ZSWAPD_PRESSURE](fg-service) -1ms",
+            "iAwareF[AK-Camera](fg-service) 573083ms",
+        )) {
+            assertEquals(
+                desc,
+                SystemKillDecision.CountBackgroundOemReclaim,
+                classifySystemKill(
+                    reasonCode = ApplicationExitInfo.REASON_SIGNALED,
+                    importance = Importance.IMPORTANCE_FOREGROUND_SERVICE,
+                    telemetry = longBg,
+                    exitTimestampMillis = exitAt,
+                    status = 9,
+                    description = desc,
+                ),
+            )
+        }
+        assertEquals(
+            SystemKillDecision.CountBackgroundOemReclaim,
+            classifySystemKill(
+                reasonCode = ApplicationExitInfo.REASON_UNKNOWN,
+                importance = Importance.IMPORTANCE_FOREGROUND_SERVICE,
+                telemetry = longBg,
+                exitTimestampMillis = exitAt,
+                status = 0,
+                description = "iAwareF[AK-Camera](fg-service) 1327901ms",
+            ),
+        )
+        // AK-Camera while briefly in the background (e.g. user launched the camera from inside the app) stays reportable.
+        val shortCameraBg =
+            longBg.copy(
+                foregroundChangedAtMillis = exitAt - 15_000L,
+            )
+        assertEquals(
+            SystemKillDecision.ReportBackground,
+            classifySystemKill(
+                reasonCode = ApplicationExitInfo.REASON_SIGNALED,
+                importance = Importance.IMPORTANCE_FOREGROUND_SERVICE,
+                telemetry = shortCameraBg,
+                exitTimestampMillis = exitAt,
+                status = 9,
+                description = "iAwareF[AK-Camera](fg-service) 15000ms",
+            ),
+        )
+        // Cached low_memory kill after >= 30s in background is counted as background low-memory even within 60s of last interaction.
+        val bg46s =
+            snapshot(pid = 43, start = 1_000L, foreground = false).copy(
+                foregroundChangedAtMillis = exitAt - 46_270L,
+                sampledAtMillis = exitAt - 48_000L,
+                lastInteractionAtMillis = exitAt - 49_000L,
+            )
+        assertEquals(
+            SystemKillDecision.CountBackgroundLowMemory,
+            classifySystemKill(
+                reasonCode = ApplicationExitInfo.REASON_LOW_MEMORY,
+                importance = cached,
+                telemetry = bg46s,
+                exitTimestampMillis = exitAt,
+                status = 0,
+            ),
+        )
+        // Clock skew and missing telemetry must fail open.
+        val futureBgChange = shortBg.copy(foregroundChangedAtMillis = exitAt + 5_000L)
+        assertEquals(
+            SystemKillDecision.Report,
+            classifySystemKill(
+                reasonCode = ApplicationExitInfo.REASON_OTHER,
+                importance = cached,
+                telemetry = futureBgChange,
+                exitTimestampMillis = exitAt,
+                status = 0,
+                description = "[UNKNOWN] stop build.raft.app due to o-stop(40)",
+            ),
+        )
+        val futureInteraction = longBg.copy(lastInteractionAtMillis = exitAt + 1_000L)
+        assertEquals(
+            SystemKillDecision.ReportBackground,
+            classifySystemKill(
+                reasonCode = ApplicationExitInfo.REASON_OTHER,
+                importance = Importance.IMPORTANCE_FOREGROUND_SERVICE,
+                telemetry = futureInteraction,
+                exitTimestampMillis = exitAt,
+                status = 0,
+                description = "[UNKNOWN] o-kill(4010)",
+            ),
+        )
+        assertEquals(
+            SystemKillDecision.ReportBackground,
+            classifySystemKill(
+                reasonCode = ApplicationExitInfo.REASON_SIGNALED,
+                importance = Importance.IMPORTANCE_FOREGROUND_SERVICE,
+                telemetry = futureInteraction,
+                exitTimestampMillis = exitAt,
+                status = 9,
+                description = "iAwareF[AK-SwapFull](fg-service) 4754686ms",
+            ),
+        )
+        // Missing telemetry and malformed Huawei iAwareF cases stay reportable.
+        assertEquals(
+            SystemKillDecision.ReportBackground,
+            classifySystemKill(
+                reasonCode = ApplicationExitInfo.REASON_OTHER,
+                importance = cached,
+                telemetry = null,
+                exitTimestampMillis = exitAt,
+                status = 0,
+                description = "[UNKNOWN] stop build.raft.app due to o-stop(40)",
+            ),
+        )
+        assertEquals(
+            SystemKillDecision.ReportBackground,
+            classifySystemKill(
+                reasonCode = ApplicationExitInfo.REASON_SIGNALED,
+                importance = Importance.IMPORTANCE_FOREGROUND_SERVICE,
+                telemetry = longBg,
+                exitTimestampMillis = exitAt,
+                status = 9,
+                description = "iAwareF[AK-SwapFull](fg-service) 0ms",
+            ),
+        )
+        assertEquals(
+            SystemKillDecision.ReportBackground,
+            classifySystemKill(
+                reasonCode = ApplicationExitInfo.REASON_UNKNOWN,
+                importance = Importance.IMPORTANCE_FOREGROUND_SERVICE,
+                telemetry = longBg,
+                exitTimestampMillis = exitAt,
+                status = 0,
+                description = "iAwareF[AK-SwapFull](fg-service) 4754686ms",
+            ),
+        )
+        assertEquals(
+            SystemKillDecision.ReportBackground,
+            classifySystemKill(
+                reasonCode = ApplicationExitInfo.REASON_UNKNOWN,
+                importance = Importance.IMPORTANCE_FOREGROUND_SERVICE,
+                telemetry = longBg,
+                exitTimestampMillis = exitAt,
+                status = 9,
+                description = "iAwareF[AK-Camera](fg-service) 573083ms",
+            ),
+        )
+    }
+
     private fun exit(
         pid: Int,
         at: Long,
