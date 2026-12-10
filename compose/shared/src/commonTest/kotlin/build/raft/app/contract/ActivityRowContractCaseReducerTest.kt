@@ -45,6 +45,10 @@ class ActivityRowContractCaseReducerTest {
                 report(fileId, "skipped: ${case.status}: ${case.decision?.question}")
                 return@forEach
             }
+            if (case.rule == "joint_live") {
+                report(fileId, "skipped: joint_live is the store's live keep, not the position reducer (driven by ActivityRowContractCasesTest)")
+                return@forEach
+            }
             if (case.rule == "read_state_fold") {
                 report(fileId, "skipped: read_state_fold is each client's fold (driven by ActivityRowContractCasesTest)")
                 return@forEach
