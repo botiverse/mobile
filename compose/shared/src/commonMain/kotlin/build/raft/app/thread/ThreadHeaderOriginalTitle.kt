@@ -531,6 +531,10 @@ internal fun ThreadHeaderTitleText(
                                 onClickLabel = showOriginalHint,
                                 shape = RoundedCornerShape(RaftRadius.Control),
                                 tier = RaftHoverTier.Subtle,
+                                // No clip: the sender's avatar sits flush at the Row's left edge, and an
+                                // 8dp clip cut its left corners rounder than its own 4dp right ones (and
+                                // its die-cut ring). The press overlay and focus ring still follow [shape].
+                                clipToShape = false,
                             )
                         } ?: Modifier
                     )
