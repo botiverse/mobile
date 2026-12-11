@@ -83,6 +83,7 @@ import platform.darwin.NSObjectProtocol
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 import platform.posix.memcpy
+import kotlin.math.roundToLong
 import kotlin.time.TimeSource
 
 @Composable
@@ -127,7 +128,7 @@ internal actual fun RaftSandboxWebViewHost(
     )
 }
 
-/** Hosts the WKWebView; re-applies the desktop fit once measured (the `.m` layoutSubviews). */
+/** Hosts the WKWebView; its layout re-checks Desktop Mode's fit when the width changes ([RaftIosSandboxWebView.layout]). */
 internal class RaftIosSandboxWebViewContainer(events: RaftWebViewEvents) : UIView(frame = CGRectMake(0.0, 0.0, 0.0, 0.0)) {
     val webViewHost = RaftIosSandboxWebView(this, events)
 
@@ -268,6 +269,10 @@ internal class RaftIosSandboxWebView(
     /** #482: the viewport the restore steps in flight are bringing back (null: none running). */
     private var restoringViewport: RaftWebViewViewportSample? = null
     private val viewportRestoreGuard = RaftWebViewViewportRestoreGuard()
+    /** Desktop Mode's fit ([raftWebViewDesktopFitPlan]): the check in flight, the width it last saw, a pinch since. */
+    private var desktopFitTimer: NSTimer? = null
+    private var desktopFitWidth: Double = 0.0
+    private var desktopFitUserZoomed: Boolean = false
     /** Host-initiated load URL awaiting its own [decideMainFramePolicy] callback (not a page link). */
     private var pendingHostLoadUrl: String? = null
     /** Whether [pendingHostLoadUrl] is a `Raft-Host` re-issue continuing the active navigation chain. */
@@ -598,7 +603,118 @@ internal class RaftIosSandboxWebView(
         if (imeViewportScrollTracker.onLayout(widthPt, heightPt)) {
             scheduleFocusedInputScrollIntoView()
         }
+        onDesktopFitLayout(widthPt)
     }
+
+    /**
+     * Desktop Mode (`useWideViewPort`: the page's viewport meta says `width=1280`): a new width (the Artifact column
+     * resized or expanded, a rotation, the WebView reattached into another place) fits the page to it again, whatever
+     * zoom the person had, as the page itself was relaid out. Nothing before the first width or the document's finish.
+     */
+    private fun onDesktopFitLayout(widthPt: Double) {
+        if (!useWideViewPort || widthPt <= 0.0) return
+        if (kotlin.math.abs(widthPt - desktopFitWidth) <= RAFT_WEBVIEW_VIEWPORT_OFFSET_EPSILON) return
+        val previous = desktopFitWidth
+        desktopFitWidth = widthPt
+        desktopFitUserZoomed = false
+        val view = webView ?: return
+        if (!pageFinished || parkedForKeepAlive) return
+        diagnosticsInfo("desktop_fit_resize fromWidth=${formatPt(previous)} toWidth=${formatPt(widthPt)}")
+        scheduleDesktopFitChecks(view, "resize", RaftWebViewDesktopFitResizeDelaysSeconds)
+    }
+
+    /** A Desktop Mode document finished: its fit is checked as WebKit settles its scale ([RaftWebViewDesktopFitFinishDelaysSeconds]). */
+    private fun onDesktopFitDocumentFinished(view: WKWebView) {
+        if (!useWideViewPort) return
+        desktopFitUserZoomed = false
+        scheduleDesktopFitChecks(view, "finished", RaftWebViewDesktopFitFinishDelaysSeconds)
+    }
+
+    private fun cancelDesktopFit() {
+        desktopFitTimer?.invalidate()
+        desktopFitTimer = null
+    }
+
+    private fun scheduleDesktopFitChecks(view: WKWebView, reason: String, delays: DoubleArray) {
+        cancelDesktopFit()
+        scheduleDesktopFitStep(view, reason, delays, step = 0, generation = loadGeneration)
+    }
+
+    private fun scheduleDesktopFitStep(view: WKWebView, reason: String, delays: DoubleArray, step: Int, generation: Int) {
+        if (step >= delays.size) return
+        val previousAt = if (step == 0) 0.0 else delays[step - 1]
+        val wait = (delays[step] - previousAt).coerceAtLeast(0.0)
+        desktopFitTimer =
+            NSTimer.scheduledTimerWithTimeInterval(wait, repeats = false) { _ ->
+                desktopFitTimer = null
+                runDesktopFitStep(view, reason, delays, step, generation)
+            }
+    }
+
+    /**
+     * One Desktop Mode fit check: logs what the scroll view and the page say of the viewport (the diagnostics the
+     * iPad report lacked) and, unless the person pinched since the fit began or a #482 restore is running, brings the
+     * zoom back to [raftWebViewDesktopFitZoom] of the WebView's own width and the horizontal offset to its resting edge.
+     */
+    private fun runDesktopFitStep(view: WKWebView, reason: String, delays: DoubleArray, step: Int, generation: Int) {
+        if (disposed || parkedForKeepAlive || !useWideViewPort || !raftIsSameObjCObject(view, webView) || generation != loadGeneration) return
+        val scroll = view.scrollView
+        if (scroll.zooming || scroll.zoomBouncing) desktopFitUserZoomed = true
+        val before = desktopFitFields(view)
+        val yielded = desktopFitUserZoomed || restoringViewport != null || pendingViewportRestore != null
+        val plan =
+            if (yielded) {
+                null
+            } else {
+                val widthPt = view.bounds.useContents { size.width }
+                val offsetX = scroll.contentOffset.useContents { x }
+                val insetLeft = scroll.adjustedContentInset.useContents { left }
+                raftWebViewDesktopFitPlan(
+                    viewWidthPt = widthPt,
+                    currentZoom = scroll.zoomScale,
+                    offsetX = offsetX,
+                    insetLeft = insetLeft,
+                    minZoom = scroll.minimumZoomScale,
+                    maxZoom = scroll.maximumZoomScale,
+                )
+            }
+        if (plan != null) {
+            if (plan.lowersMinimumZoom) scroll.minimumZoomScale = plan.zoomScale
+            scroll.setZoomScale(plan.zoomScale, animated = false)
+            val offsetY = scroll.contentOffset.useContents { y }
+            scroll.setContentOffset(CGPointMake(plan.offsetX, offsetY), animated = false)
+        }
+        val action = if (yielded) "yielded" else if (plan != null) "fit" else "none"
+        diagnosticsInfo(
+            "desktop_fit reason=$reason step=$step action=$action $before" +
+                (if (plan != null) " after:${desktopFitFields(view)} lowersMin=${plan.lowersMinimumZoom}" else ""),
+        )
+        if (allowScripts) {
+            view.evaluateJavaScript(RAFT_WEBVIEW_DESKTOP_VIEWPORT_PROBE_SCRIPT) { result, _ ->
+                diagnosticsInfo("desktop_fit_probe reason=$reason step=$step ${raftWebViewDesktopProbeForLog(result)}")
+            }
+        }
+        if (yielded) return
+        scheduleDesktopFitStep(view, reason, delays, step + 1, generation)
+    }
+
+    /** The WKWebView's frame and its scroll view's zoom, offsets, sizes and insets, for the diagnostics log (points). */
+    private fun desktopFitFields(view: WKWebView): String {
+        val scroll = view.scrollView
+        val (frameX, frameWidth) = view.frame.useContents { origin.x to size.width }
+        val frameHeight = view.frame.useContents { size.height }
+        val (offsetX, offsetY) = scroll.contentOffset.useContents { x to y }
+        val (contentWidth, contentHeight) = scroll.contentSize.useContents { width to height }
+        val (insetLeft, insetRight) = scroll.adjustedContentInset.useContents { left to right }
+        return "frameX=${formatPt(frameX)} frameW=${formatPt(frameWidth)} frameH=${formatPt(frameHeight)} " +
+            "zoom=${formatZoom(scroll.zoomScale)} minZoom=${formatZoom(scroll.minimumZoomScale)} maxZoom=${formatZoom(scroll.maximumZoomScale)} " +
+            "contentW=${formatPt(contentWidth)} contentH=${formatPt(contentHeight)} offsetX=${formatPt(offsetX)} offsetY=${formatPt(offsetY)} " +
+            "insetL=${formatPt(insetLeft)} insetR=${formatPt(insetRight)} fitZoom=${raftWebViewDesktopFitZoom(view.bounds.useContents { size.width })?.let(::formatZoom) ?: "none"}"
+    }
+
+    private fun formatPt(value: Double): String = if (value.isFinite()) ((value * 10).roundToLong() / 10.0).toString() else "nan"
+
+    private fun formatZoom(value: Double): String = if (value.isFinite()) ((value * 1000).roundToLong() / 1000.0).toString() else "nan"
 
     internal fun isHealthyForKeepAlive(requireLoaded: Boolean = false): Boolean =
         !disposed &&
@@ -642,6 +758,7 @@ internal class RaftIosSandboxWebView(
         cancelSafeAreaColorProbeTimers()
         cancelFocusedInputScrollTimer()
         cancelViewportRestore()
+        cancelDesktopFit()
         imeViewportScrollTracker.reset()
         jsDialogTracker.cancelActive()
         audioPermissionController.cancelAll("parked_for_keep_alive")
@@ -662,6 +779,11 @@ internal class RaftIosSandboxWebView(
                 reveal(activeView, "keep_alive_attach")
             }
             onObservedChange(activeView)
+            // A kept Desktop Mode document shown again (its place may be another width): its fit is checked again.
+            if (useWideViewPort && pageFinished) {
+                desktopFitUserZoomed = false
+                scheduleDesktopFitChecks(activeView, "attach", RaftWebViewDesktopFitResizeDelaysSeconds)
+            }
         }
         applyBackground()
         notifyNavigationState(force = true)
@@ -705,6 +827,7 @@ internal class RaftIosSandboxWebView(
         revealTimer?.invalidate()
         revealTimer = null
         cancelViewportRestore()
+        cancelDesktopFit()
         lastViewportSample = null
         // A pending restore belongs to the rebuild after a process kill only (set after it).
         pendingViewportRestore = null
@@ -892,6 +1015,8 @@ internal class RaftIosSandboxWebView(
         if (pageFinished && restoringViewport == null && pendingViewportRestore == null) {
             lastViewportSample = sampleViewport(view)
         }
+        // A pinch while Desktop Mode's fit is being checked: the person's zoom wins until the next width or document.
+        if (useWideViewPort && (view.scrollView.zooming || view.scrollView.zoomBouncing)) desktopFitUserZoomed = true
         if ((pageFinished || pagePainted) && !currentLoading && currentURL != previousUrl && currentURL.isNotBlank()) {
             scheduleSafeAreaColorProbes(RaftIosSafeAreaColorSpaDelaysSeconds)
         }
@@ -1493,6 +1618,7 @@ internal class RaftIosSandboxWebView(
         mainFrameLoadFailed = false
         diagnosticsInfo("page_finished url=${formatUrlForLog(currentURL)} ${loadElapsedField()}")
         startViewportRestoreIfPending(source)
+        onDesktopFitDocumentFinished(source)
         events.onUrlChange(currentURL)
         notifyNavigationState(force = false)
         notifyLoadSuccess(currentURL)
