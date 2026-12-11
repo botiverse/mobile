@@ -15,6 +15,8 @@ import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.platform.InspectorInfo
 import build.raft.designsystem.components.RaftAvatarSize
+import build.raft.designsystem.components.RaftAvatarTrigger
+import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftPullDownPanel
 import build.raft.designsystem.motion.RaftMotion
 import build.raft.designsystem.motion.rememberRaftReducedMotion
@@ -1129,7 +1131,17 @@ private fun TaskHeadAssigneeValue(
             if (openProfile != null) {
                 Modifier
                     .raftTouchTarget(enabled = true, interactionSource = avatarSource, onClick = openProfile)
-                    .raftClickable(onClick = openProfile, shape = shape, interactionSource = avatarSource, touchTargetOptOut = "explicit raftTouchTarget above")
+                    // The avatar keeps its own sticker corners and presence light: no clip to the
+                    // 8dp tap shape (it rounded the 19dp face to a near-circle and cut the light),
+                    // and the press darkens the face as every avatar button does ([RaftAvatarTrigger]).
+                    .raftClickable(
+                        onClick = openProfile,
+                        shape = TaskHeadAvatarShape,
+                        tier = RaftHoverTier.None,
+                        interactionSource = avatarSource,
+                        clipToShape = false,
+                        touchTargetOptOut = "explicit raftTouchTarget above",
+                    )
                     .semantics(mergeDescendants = true) { contentDescription = openProfileLabel }
                     .testTag(TaskHeadAssigneeAvatarTestTag)
             } else {
@@ -1137,13 +1149,15 @@ private fun TaskHeadAssigneeValue(
             }
         Box(avatarBoxModifier, contentAlignment = Alignment.Center) {
             val face: @Composable () -> Unit = {
-                RaftMemberAvatar(
-                    identity = RaftMemberAvatarIdentity(assignee.kind, assignee.id, serverId),
-                    label = label,
-                    avatarSize = TaskHeadFactAvatarSize,
-                    carriedAvatarWireValue = assignee.avatarWireValue,
-                    resolver = jointAvatarResolver,
-                )
+                RaftAvatarTrigger(avatarSource) {
+                    RaftMemberAvatar(
+                        identity = RaftMemberAvatarIdentity(assignee.kind, assignee.id, serverId),
+                        label = label,
+                        avatarSize = TaskHeadFactAvatarSize,
+                        carriedAvatarWireValue = assignee.avatarWireValue,
+                        resolver = jointAvatarResolver,
+                    )
+                }
             }
             if (agentStatus != null) {
                 RaftAvatarWithStatus(
@@ -1331,6 +1345,9 @@ private fun TaskHeadSourceValue(source: TaskHeadSource, serverId: String?, onOpe
 
 /** The faces in the facts (Assignee, Source): web `AvatarSlot` `compact-list` (`19px`). */
 private val TaskHeadFactAvatarSize = RaftAvatarSize.Xs.edge
+
+/** The assignee avatar button's focus outline: the avatar's own sticker corners. */
+private val TaskHeadAvatarShape = RoundedCornerShape(RaftRadius.Sticker)
 
 /** Tests only: the Source face. */
 internal const val TaskHeadSourceFaceTestTag = "task-head-source-face"

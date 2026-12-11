@@ -113,6 +113,8 @@ internal fun RaftAvatarWithStatus(
     shape: RaftStatusIndicatorShape = RaftStatusIndicatorTokens.Shape,
     cutoutColor: Color = RaftColor.Canvas,
     statusDescription: String? = null,
+    /** Added to the light (a test tag). */
+    statusModifier: Modifier = Modifier,
     avatar: @Composable BoxScope.() -> Unit
 ) {
     val step = RaftAvatarStep.nearest(avatarSize)
@@ -135,6 +137,7 @@ internal fun RaftAvatarWithStatus(
                         .offset(x = step.badgeOverhang, y = step.badgeOverhang)
                         // raft-ui's `avatar-badge` slot, for the visual-testing component comparison.
                         .raftSlot("avatar-badge")
+                        .then(statusModifier)
                         .then(
                             if (statusDescription != null) {
                                 Modifier.semantics { contentDescription = statusDescription }

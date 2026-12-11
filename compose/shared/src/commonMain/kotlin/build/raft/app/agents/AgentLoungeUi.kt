@@ -582,6 +582,9 @@ internal fun AgentConversationAvatarMenuButton(
                             role = Role.Button,
                             tier = RaftHoverTier.Medium,
                             shape = triggerShape,
+                            // No clip: the unread count overhangs the face's top-end corner past
+                            // the button's top, and the clip cut its top edge flat.
+                            clipToShape = false,
                         )
                         .semantics(mergeDescendants = true) {
                             contentDescription = triggerContentDescription

@@ -4,6 +4,7 @@ import build.raft.app.resources.*
 import build.raft.app.settings.settingsBillingOffersUpgrade
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +31,7 @@ import build.raft.app.members.memberRemovalImpactJoin
 import build.raft.designsystem.components.RaftAvatar
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftAvatarType
+import build.raft.designsystem.components.RaftAvatarInitialsText
 import build.raft.designsystem.components.RaftBanner
 import build.raft.designsystem.components.RaftBannerSize
 import build.raft.designsystem.components.RaftBannerStatus
@@ -609,7 +611,12 @@ internal fun RaftServerListRowAvatar(serverId: String, name: String, avatarUrl: 
                         cacheSubject = RaftAvatarCacheSubject.Server(serverId),
                         cacheServerId = serverId,
                         serverDiagnosticsId = serverId,
-                        fallback = { RaftAvatar(type = RaftAvatarType.Server, size = RaftAvatarSize.Md, initials = initial) },
+                        // The initial on this sticker's own face, never a second sticker inside it.
+                        fallback = {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                RaftAvatarInitialsText(initial, RaftAvatarType.Server, RaftAvatarSize.Md)
+                            }
+                        },
                         placeholder = {},
                     )
                 }

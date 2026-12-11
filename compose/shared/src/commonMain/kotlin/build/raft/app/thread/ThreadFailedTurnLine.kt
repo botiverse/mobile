@@ -895,12 +895,14 @@ private fun MultipleFailedTurnsTrigger(
     Row(
         modifier =
             Modifier
-                .clip(RoundedCornerShape(RaftRadius.Chip))
+                // No clip: the first face sits flush at the start, and the 6dp chip clip rounded
+                // its left corners past the avatar's own 4dp and cut its die-cut ring.
                 .raftClickable(
                     onClick = onOpenList,
                     shape = RoundedCornerShape(RaftRadius.Chip),
                     role = Role.Button,
                     tier = RaftHoverTier.None,
+                    clipToShape = false,
                 )
                 .testTag("agent-failed-turn-multiple"),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
