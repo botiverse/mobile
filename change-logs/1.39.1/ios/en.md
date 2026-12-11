@@ -24,6 +24,6 @@ Fixed
 - Fixed the computer list in the Move Agent dialog shaking while it loaded, and incomplete usage lines for some computers (such as Antigravity ones) in "Move to another computer".
 - Fixed the Computers page list view showing an extra runtime header row over a blank band when grouped; "N need attention" now opens the filter directly instead of repeating a line.
 - Fixed "Needs your answer" marks missing on task cards and related conversations in external channels for members of a participating server.
-- Fixed the back swipe not working over PDFs and web pages, and reopening a PDF after the app had been in the background showing "This PDF can't be shown".
+- Fixed reopening a PDF after the app had been in the background showing "This PDF can't be shown".
 - Fixed the sender's avatar in a thread page's title having rounder left corners than right ones.
 - Fixed apps on the navigation bar occasionally staying blank: a loading indicator now shows until the page appears, and a page that stays blank too long shows an error with a Retry button.
