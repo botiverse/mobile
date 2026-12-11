@@ -2675,6 +2675,15 @@ private fun ThreadMessagesListContent(
                             }
                         }
                     )
+                    // A task head's title / description editor stays in place while the keyboard
+                    // comes up, instead of the bottom-up list pushing it up under the top bar
+                    // (artin, Android 1.39.0; see RaftThreadImeLayout.kt).
+                    .raftThreadTaskHeadEditAnchor(
+                        listState = listState,
+                        editing = { taskHeadRow?.scrollState?.edit?.field != null },
+                        headKey = ThreadOlderMessagesListItemKey,
+                        imeProgrammaticViewportPolicy = imeProgrammaticViewportPolicy,
+                    )
                     // Outside the list's scroll, so it sees every change first once it claimed.
                     .then(timeRevealModifier)
                     .keyboardDismissModeInteractiveIOS()

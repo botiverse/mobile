@@ -531,3 +531,99 @@ internal fun threadContentFitsViewport(
     val contentBottomPx = beforeContentPaddingPx + tailOffsetPx + tailSizePx + afterContentPaddingPx.coerceAtLeast(0)
     return contentBottomPx <= nextViewportPx
 }
+
+/*
+ * A task's head being edited while the keyboard comes up (artin, Android 1.39.0: Add a description
+ * on task #204). The thread list is bottom-up (`reverseLayout`), so a viewport shrinking under it
+ * keeps its bottom row where it was and pushes everything else up: on each keyboard frame the head
+ * at the top of the conversation, with the editor that just took focus, slid up under the top
+ * bar, and the focused field pulled itself back into view against it. The page jumped up and down
+ * until the keyboard settled, leaving the head filling what the keyboard left of the list and
+ * the messages out of sight below it (only Back to bottom over the gap).
+ *
+ * While the head's title or description editor is open and the head rests at the top of the list
+ * (nothing above it to scroll to), the viewport changing size keeps the head where it is instead:
+ * in the same measure pass, the list's scroll offset from the bottom grows by what the viewport
+ * lost (and shrinks by what it gained), so the top of the list stays put and the editor with it.
+ */
+
+/**
+ * The bottom-up list's new `firstVisibleItemScrollOffset` that keeps its top still across a
+ * viewport change from [previousViewportPx] to [nextViewportPx], or null to leave it: not
+ * editing, a forward list (already top-anchored), the head not resting at the top of the list
+ * ([headRestsAtTop]), no change, or a platform that must not move the list while the keyboard is
+ * open ([ThreadImeProgrammaticViewportPolicy.SuppressWhileImeOpen]).
+ */
+internal fun threadTaskHeadEditAnchorScrollOffset(
+    editing: Boolean,
+    reverseLayout: Boolean,
+    headRestsAtTop: Boolean,
+    previousViewportPx: Int,
+    nextViewportPx: Int,
+    firstVisibleItemScrollOffset: Int,
+    imeProgrammaticViewportPolicy: ThreadImeProgrammaticViewportPolicy = ThreadImeProgrammaticViewportPolicy.AllowWhileImeOpen,
+): Int? {
+    if (!editing || !reverseLayout || !headRestsAtTop) return null
+    if (imeProgrammaticViewportPolicy == ThreadImeProgrammaticViewportPolicy.SuppressWhileImeOpen) return null
+    if (previousViewportPx <= 0 || nextViewportPx <= 0 || previousViewportPx == nextViewportPx) return null
+    return firstVisibleItemScrollOffset + (previousViewportPx - nextViewportPx)
+}
+
+/**
+ * Whether the task head's row ([headKey]) rests at the top of the bottom-up list in its last
+ * layout: laid out, with nothing older above it to scroll to.
+ */
+internal fun androidx.compose.foundation.lazy.LazyListState.threadTaskHeadRestsAtTop(headKey: Any): Boolean =
+    !canScrollForward && layoutInfo.visibleItemsInfo.any { it.key == headKey }
+
+/**
+ * Applies [threadTaskHeadEditAnchorScrollOffset] to the thread list inside the measure pass that
+ * receives the new viewport height, through `LazyListState.requestScrollToItem` (as
+ * [raftThreadTailLayoutAnchor]): no coroutine, no frame where the head has already moved.
+ * [editing] says whether the task head's title / description edit is open, read at measure time
+ * only (opening it does not recompose the list); [headKey] is the key of the list row that holds
+ * the head.
+ */
+@Composable
+internal fun Modifier.raftThreadTaskHeadEditAnchor(
+    listState: ThreadListViewport,
+    editing: () -> Boolean,
+    headKey: Any,
+    imeProgrammaticViewportPolicy: ThreadImeProgrammaticViewportPolicy = ThreadImeProgrammaticViewportPolicy.AllowWhileImeOpen,
+): Modifier {
+    val currentEditing = rememberUpdatedState(editing)
+    val currentPolicy = rememberUpdatedState(imeProgrammaticViewportPolicy)
+    val anchor =
+        remember(listState, headKey) {
+            var previousViewportPx = -1
+            Modifier.layout { measurable, constraints ->
+                val nextViewportPx = if (constraints.hasBoundedHeight) constraints.maxHeight else -1
+                val raw = listState.raw
+                val offset =
+                    Snapshot.withoutReadObservation {
+                        if (!currentEditing.value()) {
+                            null
+                        } else {
+                            threadTaskHeadEditAnchorScrollOffset(
+                                editing = true,
+                                reverseLayout = listState.reverse,
+                                headRestsAtTop = raw.threadTaskHeadRestsAtTop(headKey),
+                                previousViewportPx = previousViewportPx,
+                                nextViewportPx = nextViewportPx,
+                                firstVisibleItemScrollOffset = raw.firstVisibleItemScrollOffset,
+                                imeProgrammaticViewportPolicy = currentPolicy.value,
+                            )
+                        }
+                    }
+                if (offset != null) {
+                    val index = Snapshot.withoutReadObservation { raw.firstVisibleItemIndex }
+                    raw.requestScrollToItem(index, offset)
+                    listState.noteRawViewportWrite(ThreadViewportOwnerTag.TaskHeadEditAnchor)
+                }
+                previousViewportPx = nextViewportPx
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+            }
+        }
+    return this.then(anchor)
+}

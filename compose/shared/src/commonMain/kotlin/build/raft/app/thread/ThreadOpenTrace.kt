@@ -62,6 +62,9 @@ internal object ThreadViewportOwnerTag {
     const val FocusedReanchor = "focused_reanchor"
     const val OriginCorrection = "origin_correction"
     const val TailLayoutAnchor = "tail_layout_anchor"
+
+    /** The task head's editor stayed in place while the viewport changed size (raftThreadTaskHeadEditAnchor). */
+    const val TaskHeadEditAnchor = "task_head_edit_anchor"
     const val ImeCorrection = "ime_correction"
     const val OlderRestore = "older_restore"
     const val NewerSettle = "newer_settle"
