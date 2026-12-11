@@ -23,9 +23,11 @@ import build.raft.app.thread.LocalThreadHeaderOriginalState
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.ThreadHeaderDisplayModel
 import build.raft.app.thread.ThreadHeaderOriginal
+import build.raft.app.thread.ThreadHeaderOriginalPullChrome
 import build.raft.app.thread.ThreadHeaderOriginalState
 import build.raft.app.thread.ThreadPageHeader
 import build.raft.app.thread.ThreadReplyPageTitle
+import build.raft.app.thread.ThreadTaskSummary
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -40,7 +42,10 @@ import org.robolectric.annotation.GraphicsMode
  * The reply thread head once the original has scrolled away (#proj-mobile:#610): the sender's
  * avatar and name, a half-width ":" tight against it and a space, then the first line, in the
  * one-step-smaller 15/20 text (never zh's full-width "：", which read as a wide gap), in English and
- * Chinese, light and dark; and a long name, which ellipsizes before the ":" and the first line. Verify / record as [RaftRobolectricScreenshot].
+ * Chinese, light and dark; and a long name, which ellipsizes before the ":" and the first line.
+ * The pullable head (the title is the button that pulls the first message down, with the chevron)
+ * keeps the avatar's own 4dp corners on all four sides: the tap area's 8dp shape does not clip the
+ * avatar flush at its left edge (artin, 1.39.0). Verify / record as [RaftRobolectricScreenshot].
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -93,6 +98,15 @@ class ThreadHeaderTitleAvatarScreenshotTest {
                 ),
         )
 
+    @Test
+    @Config(sdk = [34], qualifiers = "w390dp-h120dp-xxhdpi")
+    fun pullable() = capture("thread.header.title-original.pullable", AppLocale.English, RaftAppAppearance.Light, pullable = true)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w390dp-h120dp-xxhdpi")
+    fun pullableDark() =
+        capture("thread.header.title-original.pullable.dark", AppLocale.English, RaftAppAppearance.Dark, pullable = true)
+
     private object QuietEventBus : RaftEventBus {
         override fun observe(eventName: String, crossProcess: Boolean, listener: (JsonObject?) -> Unit) = RealtimeSubscription {}
 
@@ -104,6 +118,7 @@ class ThreadHeaderTitleAvatarScreenshotTest {
         locale: AppLocale,
         appearance: RaftAppAppearance,
         original: ThreadHeaderOriginal.Shown = AgentOriginal,
+        pullable: Boolean = false,
     ) {
         StringDesc.localeType = locale.stringDescLocaleType
         val state =
@@ -141,6 +156,16 @@ class ThreadHeaderTitleAvatarScreenshotTest {
                             onShowMembers = {},
                             onShowSettings = {},
                             onTitleClick = {},
+                            originalPull =
+                                if (pullable) {
+                                    ThreadHeaderOriginalPullChrome(
+                                        summary = ThreadTaskSummary(open = 0, total = 0, waitingOnYou = 0),
+                                        open = false,
+                                        onToggle = {},
+                                    )
+                                } else {
+                                    null
+                                },
                         )
                     }
                 }
