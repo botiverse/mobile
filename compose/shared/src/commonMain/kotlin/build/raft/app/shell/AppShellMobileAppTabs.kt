@@ -35,7 +35,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import build.raft.app.RAFT_WEBVIEW_ISOLATED_PROFILE_UNAVAILABLE_REASON
 import build.raft.app.RaftAppEntryRegistry
 import build.raft.app.RaftAppEntryRequest
 import build.raft.app.RaftBackHandler
@@ -55,6 +54,9 @@ import build.raft.app.RaftWebJsDialogHost
 import build.raft.app.RaftWebJsDialogState
 import build.raft.app.RaftWebView
 import build.raft.app.RaftWebViewController
+import build.raft.app.RaftWebViewLoadPhase
+import build.raft.app.RaftWebViewLoadState
+import build.raft.app.RaftWebViewLoadWatchdog
 import build.raft.app.RaftWebViewNavigationState
 import build.raft.app.base.BridgeModule
 import build.raft.app.classifyRaftExternalAppLaunch
@@ -84,6 +86,7 @@ import build.raft.app.raftInAppBrowserUsesEphemeralStore
 import build.raft.app.raftOwnWebUrlForLog
 import build.raft.app.raftPlatformFollowsAppStoreBillingRules
 import build.raft.app.raftPlatformSupportsIsolatedWebViewProfile
+import build.raft.app.raftWebViewLogHost
 import build.raft.app.rememberInAppBrowserSignInHost
 import build.raft.app.resolveRaftBrowserSignInExternalBrowserUrlForEnvironment
 import build.raft.app.resolveRaftMobileWebPanelReloadTargetUrl
@@ -153,6 +156,51 @@ import org.jetbrains.compose.resources.stringResource
 internal const val AppShellMobileAppTabKeepAliveCap: Int = 3
 
 private const val AppShellMobileAppTabOwnerPrefix: String = "shell-mobile-app-tab:"
+
+/** The App tab WebView's diagnostics surface and load-watchdog page name (`RaftWebViewLoad page=mobile_app_tab`). */
+internal const val AppShellMobileAppTabDiagnosticsSurface: String = "mobile_app_tab"
+
+/**
+ * Visible milliseconds an App tab's page gets, from the start of its load, to show content before
+ * a page that is still blank gets the error view with Retry, whether or not the platform reported
+ * the load finished (a render-blocking stylesheet whose request never returns keeps Chromium blank
+ * and "loading" with no error and no script run). Generous so an app that renders late (slow API,
+ * big bundle) is never flagged: the content probe asks every 500 ms from the start of the load, any
+ * answer with content makes the page ready, and content arriving after the error clears it.
+ */
+internal const val AppShellMobileAppTabBlankTimeoutMs: Long = 20_000L
+
+/**
+ * Whether the App tab replaces its page with the load error view and Retry: its time ran out and
+ * the last content probe found the document blank, finished loading or not. A page that shows
+ * anything is never covered, even if a request still holds its load open.
+ */
+internal fun appShellMobileAppTabShowsBlankError(state: RaftWebViewLoadState): Boolean =
+    state.phase == RaftWebViewLoadPhase.Stalled && state.probedBlank
+
+/**
+ * Whether the App tab covers its page with the loading spinner ([RaftMobileWebPanelLoadingPlaceholder],
+ * the in-app browser's): from the start of the first load until the page shows content (the content
+ * probe, not the platform's commit or progress, which a page held blank by a render-blocking request
+ * passes without drawing anything), then never again for this tab. A load error, sign-in overlay or
+ * the blank error view ([appShellMobileAppTabShowsBlankError], after the time runs out) replaces it.
+ */
+internal fun appShellMobileAppTabShowsLoadingPlaceholder(
+    loadState: RaftWebViewLoadState,
+    hasShownContent: Boolean,
+    hasLoadError: Boolean,
+    isSignInResolving: Boolean,
+    hasDeclinedSignIn: Boolean,
+): Boolean =
+    !hasShownContent &&
+        loadState.phase == RaftWebViewLoadPhase.Loading &&
+        !hasLoadError &&
+        !isSignInResolving &&
+        !hasDeclinedSignIn
+
+/** [raw] (a platform load failure reason) as one log token: never spaces, a URL's query or more than 64 chars. */
+private fun raftMobileAppTabLogToken(raw: String): String =
+    raw.trim().substringBefore('?').replace(Regex("[^A-Za-z0-9_.:-]"), "_").take(64).ifEmpty { "-" }
 
 /** Stable test tags for top-level mobile App tab surfaces, empty states, and re-tap action menu. */
 internal object RaftMobileAppTabTags {
@@ -1398,6 +1446,47 @@ private fun AppShellMobileAppTabWebView(
     var lastObservedUrl by remember(sessionKey, effectiveLaunchUrl) { mutableStateOf(effectiveLaunchUrl.orEmpty()) }
     var lastDeflectedNavigationKey by remember(sessionKey, effectiveLaunchUrl) { mutableStateOf<String?>(null) }
     var lastCommittedGeneration by remember(sessionKey, effectiveLaunchUrl) { mutableIntStateOf(-1) }
+    // One load watchdog per attempt (the first load, then each Retry / Reload / Home / new load after
+    // a blank error): logs the load (`RaftWebViewLoad page=mobile_app_tab host=...`) and detects a
+    // page that finished loading but stays blank ([appShellMobileAppTabShowsBlankError]).
+    var loadAttempt by remember(sessionKey, effectiveLaunchUrl) { mutableIntStateOf(0) }
+    // Retry / Reload / Home start their load after the attempt is bumped, from a live page: the next
+    // watchdog waits for that load to start. A re-arm after a stall follows a load already started.
+    var nextAttemptAwaitsLoadStart by remember(sessionKey, effectiveLaunchUrl) { mutableStateOf(false) }
+    val loadWatchdog =
+        remember(sessionKey, effectiveLaunchUrl, storageResolution, loadAttempt) {
+            if (effectiveLaunchUrl != null && storageResolution is RaftMobileWebPanelLaunchResolution.OpenInPanel) {
+                RaftWebViewLoadWatchdog(
+                    page = AppShellMobileAppTabDiagnosticsSurface,
+                    url = effectiveLaunchUrl,
+                    retry = loadAttempt,
+                    stallTimeoutMs = AppShellMobileAppTabBlankTimeoutMs,
+                    probeUntilContent = true,
+                    awaitLoadStart = loadAttempt > 0 && nextAttemptAwaitsLoadStart,
+                    stallShowsError = ::appShellMobileAppTabShowsBlankError,
+                )
+            } else {
+                null
+            }
+        }
+    val blankAfterLoad = loadWatchdog != null && appShellMobileAppTabShowsBlankError(loadWatchdog.state)
+    // Latched once any attempt in this tab showed content: later loads keep the page and the loading
+    // bar instead of covering it with the first-load spinner again.
+    var hasShownContent by remember(sessionKey, effectiveLaunchUrl) { mutableStateOf(false) }
+    val loadReady = loadWatchdog?.state?.phase == RaftWebViewLoadPhase.Ready
+    LaunchedEffect(loadReady) {
+        if (loadReady) hasShownContent = true
+    }
+    // The stalled watchdog a new load already replaced (callbacks before the next recomposition still see it).
+    var restartedAfterStall by remember(sessionKey, effectiveLaunchUrl) { mutableStateOf<RaftWebViewLoadWatchdog?>(null) }
+    LaunchedEffect(loadWatchdog, blankAfterLoad) {
+        if (blankAfterLoad) {
+            bridge.logWarn(
+                "mobile_app_tab_blank clientId=${slot.clientId} host=${raftWebViewLogHost(effectiveLaunchUrl.orEmpty())} " +
+                    "attempt=${loadAttempt + 1} finished=${loadWatchdog?.state?.finished} timeoutMs=$AppShellMobileAppTabBlankTimeoutMs",
+            )
+        }
+    }
     val latestHomepageUrl by rememberUpdatedState(slot.app.homepageUrl)
 
     fun handleAppStoreRestrictedPurchase(targetUrl: String): Boolean {
@@ -1470,6 +1559,8 @@ private fun AppShellMobileAppTabWebView(
 
     fun reloadCurrentPage() {
         loadError = null
+        nextAttemptAwaitsLoadStart = true
+        loadAttempt += 1
         if (signInUiState.declinedAuthorizeUrl != null) {
             signInHost.session.dismissDeclinedNotice()
         }
@@ -1488,6 +1579,8 @@ private fun AppShellMobileAppTabWebView(
     fun loadAppHomepage() {
         val home = latestHomepageUrl.trim().takeIf { it.isNotEmpty() } ?: return
         loadError = null
+        nextAttemptAwaitsLoadStart = true
+        loadAttempt += 1
         if (signInUiState.declinedAuthorizeUrl != null) {
             signInHost.session.dismissDeclinedNotice()
         }
@@ -1641,7 +1734,9 @@ private fun AppShellMobileAppTabWebView(
                         allowsBackForwardNavigationGestures = true,
                         raftHost = if (signInHost.flagEnabled) entryContext?.raftHost else null,
                         injectedJavaScript = "",
-                        diagnosticsSurface = "mobile_app_tab",
+                        diagnosticsSurface = AppShellMobileAppTabDiagnosticsSurface,
+                        loadWatchdog = loadWatchdog,
+                        loadWatchdogHostVisible = surfaceVisible,
                         showsFormAccessoryBar = true,
                         allowJsDialogs = jsDialogsEnabled,
                         allowNewWindows = false,
@@ -1705,12 +1800,11 @@ private fun AppShellMobileAppTabWebView(
                             }
                         },
                         onLoadFailure = { reason ->
-                            if (reason == RAFT_WEBVIEW_ISOLATED_PROFILE_UNAVAILABLE_REASON) {
-                                loadError = reason
-                                return@RaftWebView
-                            }
                             loadError = reason.ifBlank { "webview_load_failed" }
-                            bridge.logWarn("mobile_app_tab_load_failed clientId=${slot.clientId}")
+                            bridge.logWarn(
+                                "mobile_app_tab_load_failed clientId=${slot.clientId} " +
+                                    "reason=${raftMobileAppTabLogToken(reason)}",
+                            )
                         },
                         onNavigationBlockedWithGesture = { blockedUrl, isUserGesture ->
                             if (handleAppStoreRestrictedPurchase(blockedUrl)) {
@@ -1768,6 +1862,21 @@ private fun AppShellMobileAppTabWebView(
                                 }
                                 return@RaftWebView
                             }
+                            val guardedLoad = loadWatchdog
+                            if (
+                                nextState.isLoading &&
+                                !navigationState.isLoading &&
+                                guardedLoad != null &&
+                                guardedLoad.state.phase == RaftWebViewLoadPhase.Stalled &&
+                                restartedAfterStall !== guardedLoad
+                            ) {
+                                // A new load (loading rose) after this attempt ran out of time (blank error
+                                // shown, or a slow load that kept its loading bar): guard it with a fresh
+                                // attempt, once. A load stuck below 100% never rises again, so never re-arms.
+                                restartedAfterStall = guardedLoad
+                                nextAttemptAwaitsLoadStart = false
+                                loadAttempt += 1
+                            }
                             navigationState = nextState
                             if (nextUrl.isNotEmpty()) {
                                 lastObservedUrl = nextUrl
@@ -1792,7 +1901,7 @@ private fun AppShellMobileAppTabWebView(
                             },
                             topSafeArea = topSafeArea,
                         )
-                    } else if (loadError != null) {
+                    } else if (loadError != null || blankAfterLoad) {
                         AppShellMobileAppLoadError(
                             message = stringResource(Res.string.in_app_browser_load_error),
                             onRetry = ::reloadCurrentPage,
@@ -1806,15 +1915,25 @@ private fun AppShellMobileAppTabWebView(
             }
 
             val showInitialLoadingPlaceholder =
-                shouldShowRaftMobileWebPanelLoadingPlaceholder(
-                    hasLaunchUrl = effectiveLaunchUrl != null,
-                    hasVisualCommit = hasVisualCommit,
-                    hasLoadError = loadError != null,
-                    isSignInResolving = signInUiState.resolving,
-                    hasDeclinedSignIn = signInUiState.declinedAuthorizeUrl != null,
-                    isLoading = navigationState.isLoading,
-                    progress = navigationState.progress,
-                )
+                if (loadWatchdog != null) {
+                    appShellMobileAppTabShowsLoadingPlaceholder(
+                        loadState = loadWatchdog.state,
+                        hasShownContent = hasShownContent,
+                        hasLoadError = loadError != null,
+                        isSignInResolving = signInUiState.resolving,
+                        hasDeclinedSignIn = signInUiState.declinedAuthorizeUrl != null,
+                    )
+                } else {
+                    shouldShowRaftMobileWebPanelLoadingPlaceholder(
+                        hasLaunchUrl = effectiveLaunchUrl != null,
+                        hasVisualCommit = hasVisualCommit,
+                        hasLoadError = loadError != null,
+                        isSignInResolving = signInUiState.resolving,
+                        hasDeclinedSignIn = signInUiState.declinedAuthorizeUrl != null,
+                        isLoading = navigationState.isLoading,
+                        progress = navigationState.progress,
+                    )
+                }
             if (showInitialLoadingPlaceholder) {
                 RaftMobileWebPanelLoadingPlaceholder(
                     modifier = Modifier.padding(top = topSafeArea),

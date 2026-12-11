@@ -60,6 +60,55 @@ class WebContainerWatchdogTest {
     }
 
     @Test
+    fun aHostProbeBeforeTheLoadFinishedLeavesTheStallTimeoutInCharge() {
+        val watchdog = WebContainerWatchdog(WebContainerWatchdogPolicy(stallTimeoutMs = 5_000L))
+        watchdog.onEvent(WebContainerWatchdogEvent.LoadStarted(1), 0L)
+        assertEquals(
+            WebContainerWatchdogAction.None,
+            watchdog.onEvent(WebContainerWatchdogEvent.DomProbeResult(1, hasVisibleContent = false), 500L),
+        )
+        assertEquals(WebContainerPhase.Loading, watchdog.phase)
+        val terminal = assertIs<WebContainerWatchdogAction.EmitTerminalError>(watchdog.onEvent(WebContainerWatchdogEvent.Tick, 5_000L))
+        assertEquals("load_stall_timeout", terminal.reason)
+    }
+
+    @Test
+    fun aCommittedLoadThatNeverFinishesIsReportedOnce() {
+        val watchdog = WebContainerWatchdog(WebContainerWatchdogPolicy(stallTimeoutMs = 5_000L))
+        watchdog.onEvent(WebContainerWatchdogEvent.LoadStarted(1), 0L)
+        watchdog.onEvent(WebContainerWatchdogEvent.PageCommitted(1), 300L)
+        assertEquals(WebContainerWatchdogAction.None, watchdog.onEvent(WebContainerWatchdogEvent.Tick, 4_999L))
+        val terminal = assertIs<WebContainerWatchdogAction.EmitTerminalError>(watchdog.onEvent(WebContainerWatchdogEvent.Tick, 5_000L))
+        assertEquals("commit_stall_timeout", terminal.reason)
+        assertEquals(WebContainerWatchdogAction.None, watchdog.onEvent(WebContainerWatchdogEvent.Tick, 5_500L))
+        assertEquals(WebContainerPhase.Committed, watchdog.phase)
+    }
+
+    @Test
+    fun aPolledBlankDocumentIsReportedOnceAndContentLaterMakesItReady() {
+        val watchdog = WebContainerWatchdog(WebContainerWatchdogPolicy(blankProbeDelayMs = 0L))
+        watchdog.onEvent(WebContainerWatchdogEvent.LoadStarted(1), 0L)
+        watchdog.onEvent(WebContainerWatchdogEvent.PageFinished(1), 100L)
+        assertIs<WebContainerWatchdogAction.EmitTerminalError>(
+            watchdog.onEvent(WebContainerWatchdogEvent.DomProbeResult(1, hasVisibleContent = false), 150L),
+        )
+
+        // A host asking again every 500 ms while the page stays blank: no second report.
+        assertEquals(
+            WebContainerWatchdogAction.None,
+            watchdog.onEvent(WebContainerWatchdogEvent.DomProbeResult(1, hasVisibleContent = false), 650L),
+        )
+        assertEquals(WebContainerPhase.BlankSuspected, watchdog.phase)
+
+        // The page renders late: ready.
+        assertEquals(
+            WebContainerWatchdogAction.None,
+            watchdog.onEvent(WebContainerWatchdogEvent.DomProbeResult(1, hasVisibleContent = true), 1_150L),
+        )
+        assertEquals(WebContainerPhase.Ready, watchdog.phase)
+    }
+
+    @Test
     fun stallTimeoutTriggersTerminalError() {
         val watchdog = WebContainerWatchdog(WebContainerWatchdogPolicy(stallTimeoutMs = 5_000L))
         watchdog.onEvent(WebContainerWatchdogEvent.LoadStarted(1), 1_000L)

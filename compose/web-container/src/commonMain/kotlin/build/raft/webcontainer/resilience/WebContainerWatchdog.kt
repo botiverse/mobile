@@ -91,6 +91,7 @@ class WebContainerWatchdog(
     private var finishedAtMs: Long = -1L
     private var backgroundedAtMs: Long = -1L
     private var probeRequestedForGen: Int = -1
+    private var commitStallReportedForGen: Int = -1
     private var hasPreviouslyCommitted: Boolean = false
     private val recentRecoveryTimestampsMs = ArrayDeque<Long>()
 
@@ -171,9 +172,16 @@ class WebContainerWatchdog(
 
             is WebContainerWatchdogEvent.DomProbeResult -> {
                 if (event.generation != activeGeneration) return WebContainerWatchdogAction.None
+                // A host asking before the load finished (the App tab probes from the start): the
+                // stall timeout owns a load that never finishes; blank detection starts at the finish.
+                if (finishedAtMs < 0L) return WebContainerWatchdogAction.None
                 if (event.hasVisibleContent != false) {
                     // `true` (content present) or `null` (scripts disabled / probe unavailable -> fail open).
                     phase = WebContainerPhase.Ready
+                    WebContainerWatchdogAction.None
+                } else if (phase == WebContainerPhase.BlankSuspected) {
+                    // A host polling the same blank document (the App tab's load watchdog asks every
+                    // 500 ms): already reported for this generation.
                     WebContainerWatchdogAction.None
                 } else {
                     phase = WebContainerPhase.BlankSuspected
@@ -195,6 +203,17 @@ class WebContainerWatchdog(
 
                     WebContainerPhase.Committed -> {
                         if (
+                            finishedAtMs < 0L &&
+                            loadStartedAtMs >= 0L &&
+                            commitStallReportedForGen != activeGeneration &&
+                            nowMs - loadStartedAtMs >= policy.stallTimeoutMs
+                        ) {
+                            // Committed but never finished (a render-blocking request that never
+                            // answers): reported once, so the load still leaves a trace; the page
+                            // may yet finish, so the phase stays.
+                            commitStallReportedForGen = activeGeneration
+                            WebContainerWatchdogAction.EmitTerminalError("commit_stall_timeout")
+                        } else if (
                             finishedAtMs >= 0L &&
                             probeRequestedForGen != activeGeneration &&
                             nowMs - finishedAtMs >= policy.blankProbeDelayMs
@@ -221,6 +240,9 @@ class WebContainerWatchdog(
                 if (phase == WebContainerPhase.Loading) {
                     loadStartedAtMs = -1L
                     phase = if (hasPreviouslyCommitted) WebContainerPhase.Ready else WebContainerPhase.Idle
+                } else if (phase == WebContainerPhase.Committed) {
+                    // Handed off before it finished (its trailing finish is ignored): not a commit stall.
+                    commitStallReportedForGen = activeGeneration
                 }
                 WebContainerWatchdogAction.None
             }
