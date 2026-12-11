@@ -352,6 +352,21 @@ fun sanitizeUrlForTelemetry(rawUrl: String): String {
     return "${origin.asOriginString()}$path"
 }
 
+/**
+ * [sanitizeUrlForTelemetry] cut to the origin and the first path segment
+ * (`https://notes.example.com/app`): for pages Raft does not own, whose deeper path segments
+ * (magic links, invites, resets) can carry tokens.
+ */
+fun sanitizeUrlForTelemetryFirstSegment(rawUrl: String): String {
+    val sanitized = sanitizeUrlForTelemetry(rawUrl)
+    val schemeEnd = sanitized.indexOf("://")
+    if (schemeEnd < 0) return sanitized
+    val pathStart = sanitized.indexOf('/', schemeEnd + 3)
+    if (pathStart < 0) return sanitized
+    val firstSegmentEnd = sanitized.indexOf('/', pathStart + 1)
+    return if (firstSegmentEnd < 0) sanitized else sanitized.substring(0, firstSegmentEnd)
+}
+
 /** Extracts lowercase RFC 3986 scheme before `:`, or `null` if invalid. */
 fun extractUrlScheme(rawUrl: String): String? {
     val colonIdx = rawUrl.indexOf(':')

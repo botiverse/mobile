@@ -603,6 +603,8 @@ internal fun formatWebContainerTelemetryLog(event: WebContainerTelemetryEvent): 
                 buildString {
                     append("web_container_watchdog_terminal surface=${event.surfaceId} reason=${event.reason}")
                     if (!event.engine.isNullOrBlank()) append(" engine=${event.engine}")
+                    if (event.requestedHosts.isNotEmpty()) append(" hosts=${event.requestedHosts.joinToString(",")}")
+                    if (!event.lastRequestedHost.isNullOrBlank()) append(" lastHost=${event.lastRequestedHost}")
                 }
         is WebContainerTelemetryEvent.JsbCallCompleted ->
             (!event.success) to "web_container_jsb surface=${event.surfaceId} method=${event.method} ok=${event.success} code=${event.errorCode ?: "ok"} durationMs=${event.durationMs}"
@@ -629,6 +631,10 @@ internal fun formatWebContainerTelemetryLog(event: WebContainerTelemetryEvent): 
                     if (event.missingKeys.isNotEmpty()) append(" missingKeys=${event.missingKeys.joinToString(",")}")
                     append(" mainFrame=${event.isMainFrame} origin=${event.origin}")
                 }
+        is WebContainerTelemetryEvent.ConsoleError ->
+            true to
+                "web_container_console_error surface=${event.surfaceId} line=${event.line} " +
+                "source=${event.sanitizedSource.ifBlank { "-" }} message=${event.message}"
         is WebContainerTelemetryEvent.MainFrameNavigation ->
             false to
                 buildString {

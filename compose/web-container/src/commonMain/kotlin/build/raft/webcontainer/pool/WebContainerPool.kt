@@ -1,6 +1,7 @@
 package build.raft.webcontainer.pool
 
 import build.raft.webcontainer.WebIsolationScope
+import build.raft.webcontainer.sanitizeUrlForTelemetryFirstSegment
 import build.raft.webcontainer.resource.WebResourceSource
 import build.raft.webcontainer.webContainerMonotonicMillis
 
@@ -487,6 +488,15 @@ sealed interface WebContainerTelemetryEvent {
         val surfaceId: String,
         val reason: String,
         val engine: String? = null,
+        /**
+         * Hosts the page requested resources from during the load, in first-request order
+         * ([WebContainerLoadHostTrail]; [webContainerLogsMainFrameNavigations] surfaces on Android
+         * only): a stylesheet host that never answered (fonts.googleapis.com from mainland China)
+         * shows up here when the page stays blank.
+         */
+        val requestedHosts: List<String> = emptyList(),
+        /** The host of the last resource request the page started, or null. */
+        val lastRequestedHost: String? = null,
     ) : WebContainerTelemetryEvent
 
     data class JsbCallCompleted(
@@ -542,7 +552,90 @@ sealed interface WebContainerTelemetryEvent {
         val isRedirect: Boolean = false,
         val carriesHeader: Boolean = false,
     ) : WebContainerTelemetryEvent
+
+    /**
+     * One of the page's first [WEB_CONTAINER_CONSOLE_ERROR_LOG_LIMIT] console errors of a load, on
+     * [webContainerLogsConsoleErrors] surfaces only: [message] on one line, cut to
+     * [WEB_CONTAINER_CONSOLE_ERROR_MESSAGE_CHARS]; [sanitizedSource] is the script URL without query or fragment.
+     */
+    data class ConsoleError(
+        val surfaceId: String,
+        val message: String,
+        val sanitizedSource: String,
+        val line: Int,
+    ) : WebContainerTelemetryEvent
 }
+
+/**
+ * The distinct hosts (never paths or queries) one main-frame load requested resources from, in
+ * first-request order, at most [WEB_CONTAINER_LOAD_HOST_TRAIL_LIMIT], plus the last one requested.
+ * Fed from the engine's resource-load callback; [reset] at each main-frame load start.
+ */
+class WebContainerLoadHostTrail {
+    private val hosts = LinkedHashSet<String>()
+
+    var lastHost: String? = null
+        private set
+
+    val requestedHosts: List<String> get() = hosts.toList()
+
+    fun record(url: String) {
+        val host = parseWebContainerOriginHost(url) ?: return
+        lastHost = host
+        if (host !in hosts && hosts.size < WEB_CONTAINER_LOAD_HOST_TRAIL_LIMIT) hosts += host
+    }
+
+    fun reset() {
+        hosts.clear()
+        lastHost = null
+    }
+}
+
+/** Hosts kept by [WebContainerLoadHostTrail] per load. */
+const val WEB_CONTAINER_LOAD_HOST_TRAIL_LIMIT: Int = 8
+
+private fun parseWebContainerOriginHost(url: String): String? =
+    build.raft.webcontainer.parseWebContainerOrigin(url)?.host?.takeIf { it.isNotBlank() }
+
+/** Console errors per main-frame load reported as [WebContainerTelemetryEvent.ConsoleError]. */
+const val WEB_CONTAINER_CONSOLE_ERROR_LOG_LIMIT: Int = 5
+
+/** Characters of a console error's message kept in [WebContainerTelemetryEvent.ConsoleError]. */
+const val WEB_CONTAINER_CONSOLE_ERROR_MESSAGE_CHARS: Int = 160
+
+/**
+ * Surfaces whose main-frame navigations ([WebContainerTelemetryEvent.MainFrameNavigation]) reach the
+ * diagnostics log: the in-app browser and the top-level App tab (`mobile_app_tab`), which load pages
+ * Raft does not own and would otherwise leave no trace of what was loaded.
+ */
+fun webContainerLogsMainFrameNavigations(surfaceId: String): Boolean =
+    surfaceId.startsWith("in_app_browser") || surfaceId == "mobile_app_tab"
+
+/**
+ * Surfaces whose page console errors ([WebContainerTelemetryEvent.ConsoleError]) reach the
+ * diagnostics log: the top-level App tab (`mobile_app_tab`), where a third-party app whose script
+ * fails on an older WebView would otherwise just stay blank.
+ */
+fun webContainerLogsConsoleErrors(surfaceId: String): Boolean = surfaceId == "mobile_app_tab"
+
+/**
+ * [raw] console message for a log line: on one line; every URL in it reduced to origin and first
+ * path segment ([sanitizeUrlForTelemetryFirstSegment]: no query, fragment or deeper path, which can
+ * carry tokens); email addresses and long token-like runs masked; cut to
+ * [WEB_CONTAINER_CONSOLE_ERROR_MESSAGE_CHARS].
+ */
+fun webContainerConsoleErrorMessage(raw: String): String =
+    raw.replace('\n', ' ')
+        .replace('\r', ' ')
+        .replace(ConsoleUrlPattern) { sanitizeUrlForTelemetryFirstSegment(it.value) }
+        .replace(ConsoleEmailPattern, "<email>")
+        .replace(ConsoleTokenPattern, "<token>")
+        .trim()
+        .take(WEB_CONTAINER_CONSOLE_ERROR_MESSAGE_CHARS)
+
+private val ConsoleUrlPattern = Regex("""[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>()]+""")
+private val ConsoleEmailPattern = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""")
+private val ConsoleTokenPattern = Regex("""\b[A-Za-z0-9_\-]{32,}\b""")
 
 /** Host-provided sink receiving [WebContainerTelemetryEvent]s for logging or metrics export. */
 fun interface WebContainerTelemetrySink {

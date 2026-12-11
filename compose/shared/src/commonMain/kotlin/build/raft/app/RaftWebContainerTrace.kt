@@ -225,6 +225,7 @@ internal fun buildWebContainerTraceSpan(
         is WebContainerTelemetryEvent.IsolationScopeCleared,
         is WebContainerTelemetryEvent.MediaCapturePermission,
         is WebContainerTelemetryEvent.MainFrameNavigation,
+        is WebContainerTelemetryEvent.ConsoleError,
         -> null
     }
 

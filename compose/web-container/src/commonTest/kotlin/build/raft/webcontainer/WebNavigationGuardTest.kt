@@ -338,6 +338,28 @@ class WebNavigationGuardTest {
     }
 
     @Test
+    fun appTabDiagnosticsKeepOnlyOriginAndFirstSegmentAndMaskConsoleSecrets() {
+        assertEquals(
+            "https://notes.example.com/auth",
+            sanitizeUrlForTelemetryFirstSegment("https://notes.example.com/auth/verify/abc123?t=secret#f"),
+        )
+        assertEquals("https://notes.example.com", sanitizeUrlForTelemetryFirstSegment("https://notes.example.com"))
+
+        val message =
+            build.raft.webcontainer.pool.webContainerConsoleErrorMessage(
+                "TypeError: x.groupBy is not a function\n  at https://notes.example.com/assets/app.js?v=1:12:5 " +
+                    "user=ann@example.com key=0123456789abcdef0123456789abcdef01",
+            )
+        assertFalse('\n' in message)
+        assertTrue(message.startsWith("TypeError: x.groupBy is not a function"))
+        assertTrue("https://notes.example.com/assets " in message)
+        assertFalse("app.js" in message || "v=1" in message)
+        assertFalse("ann@example.com" in message)
+        assertFalse("0123456789abcdef0123456789abcdef01" in message)
+        assertTrue(message.length <= build.raft.webcontainer.pool.WEB_CONTAINER_CONSOLE_ERROR_MESSAGE_CHARS)
+    }
+
+    @Test
     fun launchInitialHopAndCommittedStarterTransitionPreserveSignInInterceptContext() {
         val chain = WebNavigationChainState()
         chain.startChain(
