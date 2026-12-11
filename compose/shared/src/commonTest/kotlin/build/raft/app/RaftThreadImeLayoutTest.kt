@@ -2,6 +2,7 @@ package build.raft.app
 
 import androidx.compose.ui.unit.dp
 import build.raft.app.thread.RaftThreadComposerPlacement
+import build.raft.app.thread.ThreadImeProgrammaticViewportPolicy
 import build.raft.app.thread.ThreadTailLayoutAnchor
 import build.raft.app.thread.ThreadTailLayoutAnchorState
 import build.raft.app.thread.raftThreadComposerCanReuseMeasureConstraints
@@ -11,6 +12,7 @@ import build.raft.app.thread.raftThreadKeyboardInsetPx
 import build.raft.app.thread.resolveThreadTailLayoutAnchor
 import build.raft.app.thread.threadComposerBottomPadding
 import build.raft.app.thread.threadContentFitsViewport
+import build.raft.app.thread.threadTaskHeadEditAnchorScrollOffset
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -275,5 +277,29 @@ class RaftThreadImeLayoutTest {
             ),
             "A new tail append still pins even when previous content fit inside the viewport",
         )
+    }
+
+    /** artin (Android 1.39.0): the task head's open editor keeps the bottom-up list's top still. */
+    @Test
+    fun taskHeadEditAnchorKeepsTheTopOfABottomUpList() {
+        fun offset(
+            editing: Boolean = true,
+            reverseLayout: Boolean = true,
+            headRestsAtTop: Boolean = true,
+            previous: Int = 1600,
+            next: Int = 900,
+            policy: ThreadImeProgrammaticViewportPolicy = ThreadImeProgrammaticViewportPolicy.AllowWhileImeOpen,
+        ) = threadTaskHeadEditAnchorScrollOffset(editing, reverseLayout, headRestsAtTop, previous, next, 40, policy)
+
+        // The keyboard takes 700px: the offset from the bottom grows by as much, so the top stays.
+        assertEquals(740, offset())
+        // The keyboard going down gives it back.
+        assertEquals(40 - 700, offset(previous = 900, next = 1600))
+        assertEquals(null, offset(editing = false), "no open editor: the list keeps its bottom")
+        assertEquals(null, offset(reverseLayout = false), "a forward list keeps its top already")
+        assertEquals(null, offset(headRestsAtTop = false), "the head scrolled away: left alone")
+        assertEquals(null, offset(previous = 900, next = 900), "no change")
+        assertEquals(null, offset(previous = -1), "first measure")
+        assertEquals(null, offset(policy = ThreadImeProgrammaticViewportPolicy.SuppressWhileImeOpen))
     }
 }
