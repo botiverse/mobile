@@ -11,13 +11,6 @@
       "packages/web/src/store/inboxJointLiveKeep.ts (placeJointLiveMessage, applyJointOpenReadHolds), inboxStore.ts (receiveChannelMessage / receiveThreadReply placement, preserveNewerChannelActivity, preserveNewerThreadActivity, clearReadForChannel), inboxRowPosition.ts (joint rows by the list's keeps)"
     ]
   },
-  "knownGaps": [
-    {
-      "client": "app",
-      "reason": "The app keeps a joint row's live count and read by seq, not by message id and createdAt, until Lagoon's change lands.",
-      "followUp": "#raft-architecture:#67 (Lagoon, app side of the joint live keep)"
-    }
-  ],
   "given": {
     "row": {
       "unreadCount": 0,
