@@ -1713,7 +1713,7 @@ sealed interface TasksPresentationIntent {
                     TaskAmendResult.Failed(ScreenError(code = "tasks_amend_network", retryable = true))
                 }
             diagnosticsLogger(
-                "tasks_amend taskId=${task.id.value} field=${if (patch is TaskAmendPatch.Title) "title" else "description"} " +
+                "tasks_amend taskId=${task.id.value} field=${patch.amendedFieldsLabel()} " +
                     "expectedRevision=${expectedRevision ?: -1L} result=${result::class.simpleName}"
             )
             if (result is TaskAmendResult.Saved) applySavedTask(serverId, result.task)

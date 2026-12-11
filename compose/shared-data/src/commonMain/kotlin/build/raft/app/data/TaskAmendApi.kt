@@ -41,12 +41,18 @@ const val TaskTitleMaxLength = 10_000
 /** slock `TASK_DESCRIPTION_MAX_LENGTH` (packages/shared/src/taskPermissions.ts). */
 const val TaskDescriptionMaxLength = 50_000
 
-/** What an edit of a task's wording sends (web `TaskAmendInput`): one field at a time from the head. */
+/**
+ * What an edit of a task's wording sends (web `TaskAmendInput`): the head's one editor sends only
+ * what changed, the title, the description, or both in the same request.
+ */
 sealed interface TaskAmendPatch {
     data class Title(val title: String) : TaskAmendPatch
 
     /** A blank [description] removes it (`clearDescription`), as the web's editor sends it. */
     data class Description(val description: String) : TaskAmendPatch
+
+    /** Both changed: one PATCH, one revision. A blank [description] removes it, as above. */
+    data class TitleAndDescription(val title: String, val description: String) : TaskAmendPatch
 }
 
 private val taskAmendJson = Json {
@@ -56,20 +62,36 @@ private val taskAmendJson = Json {
 
 /** The PATCH body for [patch] (web taskStore `amendTask`). */
 fun buildSharedTaskAmendBody(patch: TaskAmendPatch, expectedRevision: Long?): String {
-    val body =
+    val title =
         when (patch) {
-            is TaskAmendPatch.Title -> TaskAmendRequestBody(title = patch.title.trim(), expectedRevision = expectedRevision)
-            is TaskAmendPatch.Description -> {
-                val description = patch.description.trim()
-                if (description.isEmpty()) {
-                    TaskAmendRequestBody(clearDescription = true, expectedRevision = expectedRevision)
-                } else {
-                    TaskAmendRequestBody(description = description, expectedRevision = expectedRevision)
-                }
-            }
-        }
+            is TaskAmendPatch.Title -> patch.title
+            is TaskAmendPatch.TitleAndDescription -> patch.title
+            is TaskAmendPatch.Description -> null
+        }?.trim()
+    val description =
+        when (patch) {
+            is TaskAmendPatch.Description -> patch.description
+            is TaskAmendPatch.TitleAndDescription -> patch.description
+            is TaskAmendPatch.Title -> null
+        }?.trim()
+    val body =
+        TaskAmendRequestBody(
+            title = title,
+            // `description` and `clearDescription` together are a 400: a blank one clears it instead.
+            description = description?.takeIf { it.isNotEmpty() },
+            clearDescription = if (description != null && description.isEmpty()) true else null,
+            expectedRevision = expectedRevision,
+        )
     return taskAmendJson.encodeToString(body)
 }
+
+/** What [patch] changes, for diagnostics: `title`, `description` or `title,description`. */
+fun TaskAmendPatch.amendedFieldsLabel(): String =
+    when (this) {
+        is TaskAmendPatch.Title -> "title"
+        is TaskAmendPatch.Description -> "description"
+        is TaskAmendPatch.TitleAndDescription -> "title,description"
+    }
 
 /** The answer to an edit, as the head's editor needs it. */
 sealed interface TaskAmendResult {

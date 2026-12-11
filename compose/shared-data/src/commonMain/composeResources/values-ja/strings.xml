@@ -2611,9 +2611,8 @@
     <string name="task_head_month_12">12</string>
     <string name="task_head_medium_date_time">%3$d/%1$s/%2$d %4$s</string>
     <string name="task_head_unknown">不明</string>
-    <string name="task_amend_edit_title">タイトルを編集</string>
-    <string name="task_amend_edit_description">説明を編集</string>
-    <string name="task_amend_add_description">説明を追加</string>
+    <string name="task_amend_edit">タイトルと説明を編集</string>
+    <string name="task_amend_description_placeholder">説明を追加…</string>
     <string name="task_amend_title_label">タスクのタイトル</string>
     <string name="task_amend_description_label">タスクの説明</string>
     <string name="task_amend_title_required">タスクにはタイトルが必要です。</string>

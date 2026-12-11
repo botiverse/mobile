@@ -44,6 +44,25 @@ class TaskAmendContractTest {
         assertTrue(cleared["clearDescription"]!!.jsonPrimitive.boolean)
     }
 
+    /** The head's one editor: a title and a description changed together go in one PATCH. */
+    @Test
+    fun titleAndDescriptionGoTogetherInOneBody() {
+        val both = body(buildSharedTaskAmendBody(TaskAmendPatch.TitleAndDescription("  New title ", " Why it matters\n"), expectedRevision = 7L))
+        assertEquals(setOf("title", "description", "expectedRevision"), both.keys)
+        assertEquals("New title", both["title"]!!.jsonPrimitive.content)
+        assertEquals("Why it matters", both["description"]!!.jsonPrimitive.content)
+        assertEquals(7L, both["expectedRevision"]!!.jsonPrimitive.long)
+
+        // A blank description with a new title clears it, still never with `description` beside it.
+        val cleared = body(buildSharedTaskAmendBody(TaskAmendPatch.TitleAndDescription("New title", "  "), expectedRevision = null))
+        assertEquals(setOf("title", "clearDescription"), cleared.keys)
+        assertTrue(cleared["clearDescription"]!!.jsonPrimitive.boolean)
+
+        assertEquals("title,description", TaskAmendPatch.TitleAndDescription("a", "b").amendedFieldsLabel())
+        assertEquals("title", TaskAmendPatch.Title("a").amendedFieldsLabel())
+        assertEquals("description", TaskAmendPatch.Description("b").amendedFieldsLabel())
+    }
+
     @Test
     fun savedAnswerIsTheProjectedTask() {
         val result = HomeNetworkResponse(code = 200, bodyText = TaskAmendFixtures.taskBody(title = "Renamed", revision = 8L)).toTaskAmendResult()

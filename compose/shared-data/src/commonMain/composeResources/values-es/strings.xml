@@ -2608,9 +2608,8 @@
     <string name="task_head_month_12">dic</string>
     <string name="task_head_medium_date_time">%2$d %1$s %3$d, %4$s</string>
     <string name="task_head_unknown">Desconocido</string>
-    <string name="task_amend_edit_title">Editar título</string>
-    <string name="task_amend_edit_description">Editar descripción</string>
-    <string name="task_amend_add_description">Añadir una descripción</string>
+    <string name="task_amend_edit">Editar el título y la descripción</string>
+    <string name="task_amend_description_placeholder">Añadir una descripción…</string>
     <string name="task_amend_title_label">Título de la tarea</string>
     <string name="task_amend_description_label">Descripción de la tarea</string>
     <string name="task_amend_title_required">La tarea necesita un título.</string>

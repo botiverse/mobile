@@ -2609,9 +2609,8 @@
     <string name="task_head_month_12">12月</string>
     <string name="task_head_medium_date_time">%3$d年%1$s%2$d日 %4$s</string>
     <string name="task_head_unknown">未知</string>
-    <string name="task_amend_edit_title">编辑标题</string>
-    <string name="task_amend_edit_description">编辑描述</string>
-    <string name="task_amend_add_description">添加描述</string>
+    <string name="task_amend_edit">编辑标题和描述</string>
+    <string name="task_amend_description_placeholder">添加描述…</string>
     <string name="task_amend_title_label">任务标题</string>
     <string name="task_amend_description_label">任务描述</string>
     <string name="task_amend_title_required">任务需要标题。</string>

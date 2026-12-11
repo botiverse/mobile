@@ -671,30 +671,25 @@ internal fun TaskHeadContent(
      */
     onBackToTop: (() -> Unit)? = null,
 ) {
-    val editingField = editing?.state?.field
-    val buttons =
-        taskHeadEditButtons(
+    val editorOpen = editing?.state?.isOpen == true
+    val editOffered =
+        taskHeadEditOffered(
             canEdit = editing != null,
             descriptionLoaded = editing?.descriptionEditable == true,
-            hasDescription = model.description != null,
-            editingField = editingField,
+            editorOpen = editorOpen,
         )
     Column {
-        if (editing != null && editingField == TaskHeadEditField.Title) {
+        // One pencil, one editor (artin 2026-12-11): the title and the description edit together,
+        // in place of both.
+        if (editing != null && editorOpen) {
             TaskHeadFieldEditor(editing)
         } else {
-            TaskHeadTitleRow(model, editing, buttons, onBackToTop = onBackToTop)
+            TaskHeadTitleRow(model, editing?.takeIf { editOffered }, onBackToTop = onBackToTop)
         }
         Column {
-            // No description: nothing here (Add a description is beside the title's pencil).
-            when {
-                editing != null && editingField == TaskHeadEditField.Description -> TaskHeadFieldEditor(editing)
-                model.description != null ->
-                    TaskHeadDescription(
-                        model.description,
-                        initiallyDescriptionExpanded,
-                        editing?.takeIf { buttons.editDescription },
-                    )
+            // No description: nothing here (the pencil beside the title adds one).
+            if (!editorOpen && model.description != null) {
+                TaskHeadDescription(model.description, initiallyDescriptionExpanded)
             }
             TaskHeadFacts(
                 model = model,
@@ -714,8 +709,8 @@ internal fun TaskHeadContent(
 @Composable
 private fun TaskHeadTitleRow(
     model: TaskConversationHeadModel,
+    /** Null: no pencil (a reader who may not edit, the description not loaded yet, or the editor open). */
     editing: TaskHeadEditing?,
-    buttons: TaskHeadEditButtons,
     onBackToTop: (() -> Unit)? = null,
 ) {
     val pointerSelectable = raftPlatformMessageTextPointerSelectable()
@@ -772,15 +767,10 @@ private fun TaskHeadTitleRow(
             titleText(Modifier.weight(1f))
         }
         if (editing != null) {
-            // The pencil beside the title (web: shown on hover or focus, always by touch).
-            if (buttons.editTitle) {
-                TaskHeadEditButton(stringResource(Res.string.task_amend_edit_title), TaskHeadTitleEditTestTag) {
-                    editing.state.open(editing.task, TaskHeadEditField.Title)
-                }
-            }
-            // No description: Add a description beside it, shown as it is (web slock #15639).
-            if (buttons.addDescription) {
-                TaskHeadAddDescriptionButton { editing.state.open(editing.task, TaskHeadEditField.Description) }
+            // The one pencil beside the title (web: shown on hover or focus, always by touch): it
+            // opens the title and the description together.
+            TaskHeadEditButton(stringResource(Res.string.task_amend_edit), TaskHeadEditTestTag) {
+                editing.state.open(editing.task)
             }
         }
         if (onBackToTop != null) {
@@ -814,7 +804,7 @@ private fun TaskHeadTitleRow(
 }
 
 @Composable
-private fun TaskHeadDescription(description: String, initiallyExpanded: Boolean, editing: TaskHeadEditing? = null) {
+private fun TaskHeadDescription(description: String, initiallyExpanded: Boolean) {
     var expanded by remember(description) { mutableStateOf(initiallyExpanded) }
     var collapsible by remember(description) { mutableStateOf(false) }
     val pointerSelectable = raftPlatformMessageTextPointerSelectable()
@@ -870,11 +860,6 @@ private fun TaskHeadDescription(description: String, initiallyExpanded: Boolean,
                 }
             } else {
                 descriptionText(Modifier.weight(1f))
-            }
-            if (editing != null) {
-                TaskHeadEditButton(stringResource(Res.string.task_amend_edit_description), TaskHeadDescriptionEditTestTag) {
-                    editing.state.open(editing.task, TaskHeadEditField.Description)
-                }
             }
         }
         if (collapsible) {
@@ -1656,7 +1641,7 @@ internal fun TaskConversationHeadRoute(
             TaskHeadEditing(scrollState.edit, task, send)
         }
     // Another task in this page's head: an edit of the last one does not carry over (web keys it by task).
-    LaunchedEffect(task.id) { if (scrollState.edit.field != null && scrollState.edit.taskId != task.id) scrollState.edit.cancel() }
+    LaunchedEffect(task.id) { if (scrollState.edit.isOpen && scrollState.edit.taskId != task.id) scrollState.edit.cancel() }
     val onOpenAssignee = {
         if (model.bar.assigneeEditable) {
             assigneeQuery = ""

@@ -50,15 +50,12 @@ import build.raft.designsystem.components.RaftTextField
 import build.raft.designsystem.components.RaftTextarea
 import kotlinx.coroutines.launch
 
-/** The field of a task's head being edited (web `TaskHeadEditField`). */
-internal enum class TaskHeadEditField { Title, Description }
-
-/** Why an edit is not saved yet, shown under the field (web `EditProblem`). */
+/** Why an edit is not saved yet, shown under the fields (web `EditProblem`). */
 internal sealed interface TaskHeadEditProblem {
     /** An empty title is refused here, before anything is sent. */
     data object TitleRequired : TaskHeadEditProblem
 
-    /** Someone else changed the field since editing opened (or the server said 409): nothing was sent. */
+    /** Someone else changed the title or description since editing opened (or the server said 409): nothing was sent. */
     data object Stale : TaskHeadEditProblem
 
     /** Refused or failed: the server's sentence (or ours) and the request's trace ID. */
@@ -66,49 +63,61 @@ internal sealed interface TaskHeadEditProblem {
 }
 
 /**
- * Editing a task's title or description in its head (web `TaskHeadFieldEditor`, slock #14114),
- * one field at a time. The draft never goes away on a failed save: a refused, stale or failed
- * write leaves what was typed with the reason under it.
+ * Editing a task's title and description in its head (artin 2026-12-11: one pencil, one editor;
+ * web `TaskHeadFieldEditor`, slock #14114, edits them one at a time): the title's field above the
+ * description's, one Cancel and one Save. Save sends only what changed, both in one PATCH when
+ * both did ([TaskAmendPatch.TitleAndDescription]). The drafts never go away on a failed save: a
+ * refused, stale or failed write leaves what was typed with the reason under it.
  *
- * Someone else's edit is caught by the field itself, not the revision (status and assignee
- * changes move it too): the field's text when editing opened is the base, and a save that finds
- * the task's text no longer the base says so and sends nothing; saving again replaces their
- * text. The revision still goes along, so a race not yet seen comes back as a 409 and the same
- * warning, and the retry goes against the revision the server reported.
+ * Someone else's edit is caught by the fields themselves, not the revision (status and assignee
+ * changes move it too): each field's text when editing opened is its base, and a save that finds
+ * a changed field's text on the task no longer its base says so and sends nothing; saving again
+ * replaces their text. The revision still goes along, so a race not yet seen comes back as a 409
+ * and the same warning, and the retry goes against the revision the server reported.
  */
 @Stable
 internal class TaskHeadEditState {
-    var field by mutableStateOf<TaskHeadEditField?>(null)
+    /** The task the open edit is of; null while the editor is closed. */
+    var taskId by mutableStateOf<build.raft.app.model.TaskId?>(null)
         private set
-    var draft by mutableStateOf("")
+
+    /** The editor is open. */
+    val isOpen: Boolean
+        get() = taskId != null
+
+    var titleDraft by mutableStateOf("")
+        private set
+    var descriptionDraft by mutableStateOf("")
         private set
     var busy by mutableStateOf(false)
         private set
     var problem by mutableStateOf<TaskHeadEditProblem?>(null)
         private set
 
-    /** The task the open edit is of. */
-    var taskId by mutableStateOf<build.raft.app.model.TaskId?>(null)
-        private set
-
-    /** The field's text this edit started from; null after a 409 (the next save takes the task's text then). */
-    private var base: String? = null
+    /** Each field's text this edit started from; null after a 409 (the next save takes the task's text then). */
+    private var titleBase: String? = null
+    private var descriptionBase: String? = null
     private var retryRevision: Long? = null
 
-    /** Opens [field] of [task] with its current text (an open edit of the other field closes first). */
-    fun open(task: TaskSummary, field: TaskHeadEditField) {
+    /** Opens the editor on [task]'s current title and description (an empty field when it has none). */
+    fun open(task: TaskSummary) {
         if (busy) return
-        this.field = field
         taskId = task.id
-        draft = if (field == TaskHeadEditField.Title) task.title else task.description.orEmpty()
-        base = task.fieldValue(field)
+        titleDraft = task.title
+        descriptionDraft = task.description.orEmpty()
+        titleBase = task.titleValue()
+        descriptionBase = task.descriptionValue()
         retryRevision = null
         problem = null
     }
 
-    fun onDraftChange(value: String) {
-        draft = value
+    fun onTitleChange(value: String) {
+        titleDraft = value
         if (problem == TaskHeadEditProblem.TitleRequired) problem = null
+    }
+
+    fun onDescriptionChange(value: String) {
+        descriptionDraft = value
     }
 
     /** Back / Cancel: the text goes back as it was. Not while a write is on its way. */
@@ -117,30 +126,41 @@ internal class TaskHeadEditState {
         close()
     }
 
-    /** Saves the draft against [task] as it is now (web `save`), writing through [send]. */
+    /** Saves the drafts against [task] as it is now (web `save`), writing through [send]. */
     suspend fun save(task: TaskSummary, send: suspend (TaskAmendPatch, Long?) -> TaskAmendResult) {
-        val field = field ?: return
-        if (busy || task.id != taskId) return
-        val value = draft.trim()
-        val current = task.fieldValue(field)
-        if (field == TaskHeadEditField.Title && value.isEmpty()) {
+        if (!isOpen || busy || task.id != taskId) return
+        val title = titleDraft.trim()
+        val description = descriptionDraft.trim()
+        if (title.isEmpty()) {
             problem = TaskHeadEditProblem.TitleRequired
             return
         }
-        val base = base ?: current
-        // Nothing of ours to write: unchanged, or already what the task says.
-        if (value == base || value == current) {
+        val currentTitle = task.titleValue()
+        val currentDescription = task.descriptionValue()
+        val titleFrom = titleBase ?: currentTitle
+        val descriptionFrom = descriptionBase ?: currentDescription
+        // Nothing of ours to write in a field left as it was, or already what the task says.
+        val titleChanged = title != titleFrom && title != currentTitle
+        val descriptionChanged = description != descriptionFrom && description != currentDescription
+        if (!titleChanged && !descriptionChanged) {
             close()
             return
         }
-        if (current != base) {
-            // Someone else changed this field since the edit opened: say so; the next save is against theirs.
-            this.base = current
+        if ((titleChanged && currentTitle != titleFrom) || (descriptionChanged && currentDescription != descriptionFrom)) {
+            // Someone else changed what we are about to write since the edit opened: say so; the next save is against theirs.
+            titleBase = currentTitle
+            descriptionBase = currentDescription
             problem = TaskHeadEditProblem.Stale
             return
         }
-        this.base = current
-        val patch = if (field == TaskHeadEditField.Title) TaskAmendPatch.Title(value) else TaskAmendPatch.Description(value)
+        titleBase = currentTitle
+        descriptionBase = currentDescription
+        val patch =
+            when {
+                titleChanged && descriptionChanged -> TaskAmendPatch.TitleAndDescription(title, description)
+                titleChanged -> TaskAmendPatch.Title(title)
+                else -> TaskAmendPatch.Description(description)
+            }
         val retry = retryRevision
         val taskRevision = task.revision
         val expectedRevision = if (retry != null && (taskRevision == null || retry > taskRevision)) retry else taskRevision
@@ -156,7 +176,8 @@ internal class TaskHeadEditState {
             is TaskAmendResult.Saved -> close()
             is TaskAmendResult.Stale -> {
                 retryRevision = result.currentRevision
-                this.base = null
+                titleBase = null
+                descriptionBase = null
                 problem = TaskHeadEditProblem.Stale
             }
             is TaskAmendResult.Failed -> problem = TaskHeadEditProblem.Failed(result.error)
@@ -164,10 +185,10 @@ internal class TaskHeadEditState {
     }
 
     private fun close() {
-        field = null
         taskId = null
         problem = null
-        base = null
+        titleBase = null
+        descriptionBase = null
         retryRevision = null
     }
 }
@@ -180,13 +201,15 @@ internal class TaskHeadEditing(
     val state: TaskHeadEditState,
     val task: TaskSummary,
     val send: suspend (TaskAmendPatch, Long?) -> TaskAmendResult,
-    /** False on a summary row whose description was not sent: no Edit / Add description. */
+    /** False on a summary row whose description was not sent: no pencil until it is loaded. */
     val descriptionEditable: Boolean = task.descriptionLoaded,
 )
 
-/** The text of [field] as the task has it now, trimmed (web `fieldValueOf`). */
-private fun TaskSummary.fieldValue(field: TaskHeadEditField): String =
-    if (field == TaskHeadEditField.Title) title.trim() else description.orEmpty().trim()
+/** The title as the task has it now, trimmed (web `fieldValueOf`). */
+private fun TaskSummary.titleValue(): String = title.trim()
+
+/** The description as the task has it now, trimmed (none: empty). */
+private fun TaskSummary.descriptionValue(): String = description.orEmpty().trim()
 
 /**
  * Who may edit the title and description (web TaskModalHead `canEdit`): the shared amend rule, for
@@ -196,48 +219,30 @@ private fun TaskSummary.fieldValue(field: TaskHeadEditField): String =
  */
 internal fun TaskSummary.canAmendText(canWriteChannel: Boolean = true): Boolean = canWriteChannel && !isLegacy && readOnlyReason == null
 
-/** Which of the head's edit buttons show ([taskHeadEditButtons]). */
-internal data class TaskHeadEditButtons(val editTitle: Boolean, val addDescription: Boolean, val editDescription: Boolean)
-
 /**
- * The head's edit buttons (web TaskModalHead): none to a reader who may not edit ([canEdit]) or
- * while a field is open ([editingField]); otherwise the title's pencil and, beside it, Add a
- * description when the task has none, or the description's own pencil when it has one. Neither of
- * those two before the description is loaded ([descriptionLoaded]): a summary row has no text to
- * start from, and a save from nothing could wipe what is stored.
+ * Whether the head offers its pencil (artin 2026-12-11: one pencil beside the title, opening the
+ * title and description together): to a reader who may edit ([canEdit]), once the description is
+ * loaded ([descriptionLoaded]: a summary row has no text to start from, and a save from nothing
+ * could wipe what is stored), and not while the editor is open ([editorOpen]).
  */
-internal fun taskHeadEditButtons(
-    canEdit: Boolean,
-    descriptionLoaded: Boolean,
-    hasDescription: Boolean,
-    editingField: TaskHeadEditField?,
-): TaskHeadEditButtons {
-    val offered = canEdit && editingField == null
-    return TaskHeadEditButtons(
-        editTitle = offered,
-        addDescription = offered && descriptionLoaded && !hasDescription,
-        editDescription = offered && descriptionLoaded && hasDescription,
-    )
-}
+internal fun taskHeadEditOffered(canEdit: Boolean, descriptionLoaded: Boolean, editorOpen: Boolean): Boolean =
+    canEdit && descriptionLoaded && !editorOpen
 
-internal const val TaskHeadTitleEditTestTag = "task-head-title-edit"
-internal const val TaskHeadDescriptionEditTestTag = "task-head-description-edit"
-internal const val TaskHeadAddDescriptionTestTag = "task-head-add-description"
+internal const val TaskHeadEditTestTag = "task-head-edit"
+internal const val TaskHeadEditorTestTag = "task-head-editor"
 internal const val TaskHeadTitleInputTestTag = "task-head-title-input"
 internal const val TaskHeadDescriptionInputTestTag = "task-head-description-input"
 internal const val TaskHeadEditSaveTestTag = "task-head-edit-save"
 internal const val TaskHeadEditCancelTestTag = "task-head-edit-cancel"
 
 /**
- * The pencil beside the title or the description (web `TaskHeadEditButton`; always shown by touch):
- * named [label], its tooltip and its screen readers' label. [icon] is its glyph, a pencil unless
- * given (Add a description draws its own).
+ * The pencil beside the title (web `TaskHeadEditButton`; always shown by touch): named [label],
+ * its tooltip and its screen readers' label.
  */
 @Composable
 internal fun TaskHeadEditButton(
     label: String,
     testTag: String,
-    icon: @Composable () -> Unit = { RaftGlyphIcon(RaftGlyph.Pencil) },
     onClick: () -> Unit,
 ) {
     RaftIconButton(
@@ -246,23 +251,7 @@ internal fun TaskHeadEditButton(
         variant = RaftButtonVariant.Ghost,
         size = RaftIconButtonSize.Sm,
         modifier = Modifier.testTag(testTag),
-        icon = icon,
-    )
-}
-
-/**
- * Add a description (web slock #15639): with no description, an icon button beside the title's
- * pencil (Lucide `text-align-start`, as the web's), shown as the pencil is, instead of a row of its
- * own: almost every task has none, and that row took room above the conversation. It opens the
- * description's editor.
- */
-@Composable
-internal fun TaskHeadAddDescriptionButton(onClick: () -> Unit) {
-    TaskHeadEditButton(
-        label = stringResource(Res.string.task_amend_add_description),
-        testTag = TaskHeadAddDescriptionTestTag,
-        icon = { RaftContentLucideIcon(RaftLucideIconName.TextAlignStart) },
-        onClick = onClick,
+        icon = { RaftGlyphIcon(RaftGlyph.Pencil) },
     )
 }
 
@@ -290,57 +279,71 @@ internal fun PullDownBackToTopButton(
 }
 
 /**
- * The open editor of [TaskHeadEditState.field] in place of the title or the description (web
- * `TaskHeadFieldEditor`). The field takes focus with the caret at the end. The title saves on the
- * keyboard's Done; there is no Shift+Enter or Esc by touch, so Cancel and Save sit under the field
- * and Back cancels. A refusal shows under it with its trace ID; the draft stays.
+ * The open editor in place of the title and the description (artin 2026-12-11; web
+ * `TaskHeadFieldEditor`): the title's field, the description's textarea under it (its placeholder
+ * when the task has none), one Cancel and one Save. The title takes focus with the caret at the
+ * end. The title's keyboard Done moves to the description; there is no Shift+Enter or Esc by
+ * touch, so Cancel and Save sit under the fields and Back cancels. A refusal shows under them with
+ * its trace ID; the drafts stay.
  */
 @Composable
 internal fun TaskHeadFieldEditor(editing: TaskHeadEditing) {
     val state = editing.state
-    val field = state.field ?: return
+    val taskId = state.taskId ?: return
     val scope = rememberCoroutineScope()
     val save: () -> Unit = { scope.launch { state.save(editing.task, editing.send) } }
     RaftBackHandler(enabled = true, label = "task_head_edit") { state.cancel() }
-    val focus = remember(field) { FocusRequester() }
-    var value by remember(field) {
-        mutableStateOf(TextFieldValue(state.draft, selection = TextRange(state.draft.length)))
+    val titleFocus = remember(taskId) { FocusRequester() }
+    val descriptionFocus = remember(taskId) { FocusRequester() }
+    var title by remember(taskId) {
+        mutableStateOf(TextFieldValue(state.titleDraft, selection = TextRange(state.titleDraft.length)))
     }
-    LaunchedEffect(field) { runCatching { focus.requestFocus() } }
-    val onValueChange: (TextFieldValue) -> Unit = { next ->
-        value = next
-        state.onDraftChange(next.text)
+    var description by remember(taskId) {
+        mutableStateOf(TextFieldValue(state.descriptionDraft, selection = TextRange(state.descriptionDraft.length)))
     }
+    LaunchedEffect(taskId) { runCatching { titleFocus.requestFocus() } }
     val problem = state.problem
-    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (field == TaskHeadEditField.Title) {
-            val label = stringResource(Res.string.task_amend_title_label)
-            RaftTextField(
-                value = value,
-                onValueChange = { next -> if (next.text.length <= TaskTitleMaxLength) onValueChange(next) },
-                modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag(TaskHeadTitleInputTestTag).semantics { contentDescription = label },
-                readOnly = state.busy,
-                invalid = problem == TaskHeadEditProblem.TitleRequired,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { save() }),
-            )
-        } else {
-            val label = stringResource(Res.string.task_amend_description_label)
-            RaftTextarea(
-                value = value,
-                onValueChange = { next -> if (next.text.length <= TaskDescriptionMaxLength) onValueChange(next) },
-                modifier = Modifier.fillMaxWidth(),
-                inputModifier =
-                    rememberRaftTextareaEditorModifier(focusRequester = focus)
-                        .testTag(TaskHeadDescriptionInputTestTag)
-                        .semantics { contentDescription = label },
-                readOnly = state.busy,
-                maxHeight = 240.dp,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            )
-        }
+    Column(
+        Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp).testTag(TaskHeadEditorTestTag),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val titleLabel = stringResource(Res.string.task_amend_title_label)
+        RaftTextField(
+            value = title,
+            onValueChange = { next ->
+                if (next.text.length <= TaskTitleMaxLength) {
+                    title = next
+                    state.onTitleChange(next.text)
+                }
+            },
+            modifier = Modifier.fillMaxWidth().focusRequester(titleFocus).testTag(TaskHeadTitleInputTestTag).semantics { contentDescription = titleLabel },
+            readOnly = state.busy,
+            invalid = problem == TaskHeadEditProblem.TitleRequired,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
+            keyboardActions = KeyboardActions(onNext = { runCatching { descriptionFocus.requestFocus() } }),
+        )
+        if (problem == TaskHeadEditProblem.TitleRequired) RaftFieldError(stringResource(Res.string.task_amend_title_required))
+        val descriptionLabel = stringResource(Res.string.task_amend_description_label)
+        RaftTextarea(
+            value = description,
+            onValueChange = { next ->
+                if (next.text.length <= TaskDescriptionMaxLength) {
+                    description = next
+                    state.onDescriptionChange(next.text)
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            inputModifier =
+                rememberRaftTextareaEditorModifier(focusRequester = descriptionFocus)
+                    .testTag(TaskHeadDescriptionInputTestTag)
+                    .semantics { contentDescription = descriptionLabel },
+            placeholder = stringResource(Res.string.task_amend_description_placeholder),
+            readOnly = state.busy,
+            maxHeight = 240.dp,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+        )
         when (problem) {
-            TaskHeadEditProblem.TitleRequired -> RaftFieldError(stringResource(Res.string.task_amend_title_required))
+            TaskHeadEditProblem.TitleRequired, null -> Unit
             TaskHeadEditProblem.Stale ->
                 RaftBanner(description = stringResource(Res.string.task_amend_stale), status = RaftBannerStatus.Warning, size = RaftBannerSize.Sm)
             is TaskHeadEditProblem.Failed ->
@@ -352,7 +355,6 @@ internal fun TaskHeadFieldEditor(editing: TaskHeadEditing) {
                     )
                     RaftTraceIdNote(problem.error.traceId)
                 }
-            null -> Unit
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End)) {
             RaftButton(
