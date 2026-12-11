@@ -2771,8 +2771,8 @@
     <string name="agent_create_label_description">Описание</string>
     <string name="agent_create_label_computer">Компьютер</string>
     <string name="agent_create_label_runtime">Среда выполнения</string>
-    <string name="agent_create_label_key">Ключ</string>
-    <string name="agent_create_label_value">Значение</string>
+    <string name="agent_create_label_key">Имя переменной окружения</string>
+    <string name="agent_create_label_value">Значение: %1$s</string>
     <string name="agent_create_label_environment_variables">Переменные окружения</string>
     <string name="agent_create_placeholder_name">Например, Alice</string>
     <string name="agent_create_placeholder_select_computer">Выберите компьютер</string>
@@ -2864,7 +2864,11 @@
     <string name="agent_create_error_name_mixed_script">Используйте буквы только одной письменности; латиницу можно сочетать с китайскими, японскими или корейскими символами</string>
     <string name="agent_create_error_name_confusable">Имя агента слишком похоже на существующее имя. Выберите другое.</string>
     <string name="agent_create_label_advanced">Дополнительно</string>
-    <string name="agent_create_action_add_env_var">+ Добавить переменную</string>
+    <string name="agent_create_action_add_env_var">Добавить переменную</string>
+    <string name="agent_create_action_remove_env_var">Удалить переменную окружения</string>
+    <string name="agent_create_env_var_fallback">переменная окружения</string>
+    <string name="agent_create_env_var_key_placeholder">KEY</string>
+    <string name="agent_create_env_var_value_placeholder">value</string>
     <string name="agent_runtime_config_copy_from_agent">Скопировать у агента</string>
     <string name="agent_runtime_config_copy_from_agent_aria">Скопировать переменные окружения у агента</string>
     <string name="agent_runtime_config_copy_from_agent_heading">Агенты на %1$s</string>

@@ -1,8 +1,6 @@
 package build.raft.app
 
-import androidx.compose.ui.semantics.Role
 import build.raft.app.format.raftKeepTogether
-import build.raft.designsystem.components.raftTouchTarget
 import build.raft.app.localized
 import build.raft.app.members.LocalMembersRuntimeAccountUsageAccess
 import build.raft.app.members.MembersRuntimeAccountUsageAccess
@@ -28,6 +26,9 @@ import build.raft.designsystem.components.LocalRaftFieldState
 import build.raft.designsystem.components.raftFieldSpokenName
 import androidx.compose.runtime.CompositionLocalProvider
 import build.raft.designsystem.components.RaftField
+import build.raft.designsystem.components.RaftKeyValueFieldInput
+import build.raft.designsystem.components.RaftKeyValueList
+import build.raft.designsystem.components.RaftKeyValuePart
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftTextField
@@ -35,8 +36,6 @@ import build.raft.designsystem.components.RaftTextarea
 import build.raft.designsystem.components.appendRaftTextLink
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.height
@@ -97,7 +96,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -118,8 +116,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.widthIn
 import build.raft.app.components.RaftSlotIcon
-import build.raft.designsystem.components.raftClickable
-import build.raft.designsystem.components.rememberRaftInteractionSource
 import kotlinx.serialization.json.JsonObject
 
 // #55 visual parity: the legacy `CREATE_AGENT_DIALOG_BODY_MAX_HEIGHT = 430.dp`
@@ -1586,33 +1582,6 @@ private fun CreateAgentSuggestedRuntimeNotice(
 }
 
 /**
- * The "Advanced" disclosure as web RuntimeDisclosureToggle (a SectionEyebrow button): `text-footnote`
- * bold in `foreground-hint`, a 14dp chevron 8dp before it.
- */
-@Composable
-internal fun AdvancedToggleButton(open: Boolean, onToggle: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .raftClickable(onClick = onToggle, shape = RoundedCornerShape(RaftRadius.Control))
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        RaftLucideIcon(
-            if (open) RaftLucideIconName.ChevronDown else RaftLucideIconName.ChevronRight,
-            modifier = Modifier.size(14.dp),
-            color = raftArgbHex(RaftColor.ForegroundHint)
-        )
-        Text(
-            text = stringResource(Res.string.agent_create_label_advanced),
-            style = RaftType.Footnote.withRaftFontWeight(FontWeight.Bold),
-            color = RaftColor.ForegroundHint
-        )
-    }
-}
-
-/**
  * Dice button beside the Name label that rolls another suggested name (react
  * `create-agent-random-name`: ghost, icon-xs, Dices 12px). Ghost = no fill, border or
  * shadow, so it reads as a label accessory rather than a primary control.
@@ -1652,7 +1621,12 @@ private data class EnvVarsCopyFeedback(
     val keptKeys: List<String>,
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * An env-var field (web RuntimeEnvVarsField over KeyValueInputRow): a [RaftField] with the group's
+ * label, an optional hint above the rows, and the design-system [RaftKeyValueList] (name, `=`,
+ * value, ghost trash icon button; ghost Add variable button, then Copy from an agent beside it).
+ * [error] takes the field's message line; [reserveMessage] keeps that line open (web StableField).
+ */
 @Composable
 internal fun EnvVarsEditor(
     entries: List<Pair<String, String>>,
@@ -1663,7 +1637,9 @@ internal fun EnvVarsEditor(
     /** Help under the label, above the rows (web RuntimeEnvVarsField). */
     hint: (@Composable () -> Unit)? = null,
     /** #16606: same-Computer agents whose Advanced env vars can be appended into this field. */
-    copySource: RuntimeEnvVarsCopySource? = null
+    copySource: RuntimeEnvVarsCopySource? = null,
+    error: String? = null,
+    reserveMessage: Boolean = false,
 ) {
     val currentResetKey = copySource?.resetKey
     var prevResetKey by remember { mutableStateOf(currentResetKey) }
@@ -1673,155 +1649,84 @@ internal fun EnvVarsEditor(
         if (copyFeedback != null) copyFeedback = null
     }
     val activeFeedback = if (prevResetKey == currentResetKey) copyFeedback else null
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val groupLabel = label ?: stringResource(Res.string.agent_create_label_environment_variables)
-        // A group of key/value fields: no one control to say "required", so the group's label says it.
-        val spokenLabel = raftFieldSpokenName(groupLabel, required)
-        RaftFieldLabel(
-            text = groupLabel,
-            modifier = if (required && spokenLabel != null) Modifier.semantics { contentDescription = spokenLabel } else Modifier,
-            optional = !required
-        )
-        hint?.invoke()
-        entries.forEachIndexed { idx, (key, value) ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                RaftField(
-                    label = stringResource(Res.string.agent_create_label_key),
-                    modifier = Modifier.weight(1f),
-                    enabled = enabled
-                ) {
-                    val editor = rememberCreateAgentEnvVarEditor(RaftTextFieldDefaults.NoAutoCorrectKeyboardOptions)
-                    RaftTextField(
-                        value = key,
-                        onValueChange = { newKey ->
-                            onChange(entries.toMutableList().also { it[idx] = newKey to value })
-                        },
-                        modifier = Modifier.fillMaxWidth().then(editor.modifier),
-                        placeholder = "FOO",
-                        keyboardOptions = editor.keyboardOptions
-                    )
-                }
-                RaftField(
-                    label = stringResource(Res.string.agent_create_label_value),
-                    modifier = Modifier.weight(1.5f),
-                    enabled = enabled
-                ) {
-                    val editor = rememberCreateAgentEnvVarEditor(KeyboardOptions.Default)
-                    RaftTextField(
-                        value = value,
-                        onValueChange = { newValue ->
-                            onChange(entries.toMutableList().also { it[idx] = key to newValue })
-                        },
-                        modifier = Modifier.fillMaxWidth().then(editor.modifier),
-                        placeholder = "bar",
-                        keyboardOptions = editor.keyboardOptions
-                    )
-                }
-                Spacer(Modifier.width(4.dp))
-                val removeLabel = stringResource(Res.string.common_remove)
-                val removeInteractionSource = rememberRaftInteractionSource()
-                val onRemoveEntry = { onChange(entries.toMutableList().also { it.removeAt(idx) }) }
-                Box(
+    val groupLabel = label ?: stringResource(Res.string.agent_create_label_environment_variables)
+    val fallbackName = stringResource(Res.string.agent_create_env_var_fallback)
+    val valueLabelTemplate = stringResource(Res.string.agent_create_label_value, "%1\$s")
+    RaftField(
+        label = groupLabel,
+        modifier = Modifier.fillMaxWidth(),
+        error = error,
+        enabled = enabled,
+        optional = !required,
+        reserveMessage = reserveMessage,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            hint?.invoke()
+            val hasCopyCandidates = copySource != null && copySource.candidates.isNotEmpty()
+            RaftKeyValueList(
+                entries = entries,
+                onChange = onChange,
+                addLabel = stringResource(Res.string.agent_create_action_add_env_var),
+                keyLabel = stringResource(Res.string.agent_create_label_key),
+                valueLabel = { name -> valueLabelTemplate.replace("%1\$s", name.ifBlank { fallbackName }) },
+                removeLabel = stringResource(Res.string.agent_create_action_remove_env_var),
+                enabled = enabled,
+                required = required,
+                keyPlaceholder = stringResource(Res.string.agent_create_env_var_key_placeholder),
+                valuePlaceholder = stringResource(Res.string.agent_create_env_var_value_placeholder),
+                fieldInput = { part ->
+                    val editor =
+                        rememberCreateAgentEnvVarEditor(
+                            if (part == RaftKeyValuePart.Key) RaftTextFieldDefaults.NoAutoCorrectKeyboardOptions else KeyboardOptions.Default
+                        )
+                    RaftKeyValueFieldInput(modifier = editor.modifier, keyboardOptions = editor.keyboardOptions)
+                },
+                actions =
+                    if (hasCopyCandidates && copySource != null) {
+                        {
+                            CopyEnvVarsFromAgentMenu(
+                                candidates = copySource.candidates,
+                                computerName = copySource.computerName,
+                                enabled = enabled,
+                                onPick = { candidate ->
+                                    val merged =
+                                        mergeCopiedEnvVars(
+                                            current = entries.map { (k, v) -> CopyableEnvVarEntry(k, v) },
+                                            source = candidate.entries,
+                                        )
+                                    if (merged.addedCount > 0) {
+                                        onChange(merged.next.map { it.key to it.value })
+                                    }
+                                    copyFeedback =
+                                        EnvVarsCopyFeedback(
+                                            agentName = candidate.name,
+                                            addedCount = merged.addedCount,
+                                            keptKeys = merged.keptKeys,
+                                        )
+                                },
+                            )
+                        }
+                    } else {
+                        null
+                    },
+            )
+            if (activeFeedback != null) {
+                RaftText(
+                    text =
+                        copyEnvVarsFeedbackText(
+                            agentName = activeFeedback.agentName,
+                            addedCount = activeFeedback.addedCount,
+                            keptKeys = activeFeedback.keptKeys,
+                        ),
+                    style = RaftTheme.typography.caption,
+                    color = RaftTheme.colors.foregroundMuted,
                     modifier =
                         Modifier
-                            .semantics { contentDescription = removeLabel }
-                            .raftTouchTarget(
-                                enabled = enabled,
-                                interactionSource = removeInteractionSource,
-                                onClick = onRemoveEntry,
-                            )
-                            .raftClickable(
-                                enabled = enabled,
-                                onClickLabel = removeLabel,
-                                role = Role.Button,
-                                onClick = onRemoveEntry,
-                                shape = RoundedCornerShape(RaftRadius.Control),
-                                interactionSource = removeInteractionSource,
-                                touchTargetOptOut = "explicit raftTouchTarget above",
-                            )
-                            .padding(horizontal = 8.dp)
-                ) {
-                    // Icon affordances are Lucide, never text glyphs (task #494).
-                    RaftLucideIcon(
-                        name = RaftLucideIconName.X,
-                        color = if (enabled) RaftColor.AccentRedArgb else RaftColor.TextMutedGrayArgb,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-            }
-        }
-        val hasCopyCandidates = copySource != null && copySource.candidates.isNotEmpty()
-        val addButton: @Composable () -> Unit = {
-            Box(
-                modifier =
-                    Modifier
-                        .raftClickable(
-                            enabled = enabled,
-                            onClick = { onChange(entries + ("" to "")) },
-                            shape = RoundedCornerShape(RaftRadius.Control),
-                        )
-                        .padding(vertical = 4.dp)
-            ) {
-                Text(
-                    text = stringResource(Res.string.agent_create_action_add_env_var),
-                    style = RaftType.Caption.withRaftFontWeight(FontWeight.Bold),
-                    color = if (enabled) RaftColor.TextBlack else RaftColor.TextMutedGray
+                            .fillMaxWidth()
+                            .testTag("env-vars-copy-status")
+                            .semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
-        }
-        if (hasCopyCandidates && copySource != null) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
-                addButton()
-                CopyEnvVarsFromAgentMenu(
-                    candidates = copySource.candidates,
-                    computerName = copySource.computerName,
-                    enabled = enabled,
-                    onPick = { candidate ->
-                        val merged =
-                            mergeCopiedEnvVars(
-                                current = entries.map { (k, v) -> CopyableEnvVarEntry(k, v) },
-                                source = candidate.entries,
-                            )
-                        if (merged.addedCount > 0) {
-                            onChange(merged.next.map { it.key to it.value })
-                        }
-                        copyFeedback =
-                            EnvVarsCopyFeedback(
-                                agentName = candidate.name,
-                                addedCount = merged.addedCount,
-                                keptKeys = merged.keptKeys,
-                            )
-                    },
-                )
-            }
-        } else {
-            addButton()
-        }
-        if (activeFeedback != null) {
-            RaftText(
-                text =
-                    copyEnvVarsFeedbackText(
-                        agentName = activeFeedback.agentName,
-                        addedCount = activeFeedback.addedCount,
-                        keptKeys = activeFeedback.keptKeys,
-                    ),
-                style = RaftTheme.typography.caption,
-                color = RaftTheme.colors.foregroundMuted,
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .testTag("env-vars-copy-status")
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-            )
         }
     }
 }

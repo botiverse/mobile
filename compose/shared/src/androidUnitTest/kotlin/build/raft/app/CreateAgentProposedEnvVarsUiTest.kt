@@ -110,7 +110,7 @@ class CreateAgentProposedEnvVarsUiTest {
             )
 
             // Remove ordinary row
-            onNodeWithContentDescription("Remove").performClick()
+            onNodeWithContentDescription("Remove environment variable").performClick()
             waitForIdle()
             assertTrue(proposal.rows.isEmpty())
             assertEquals(

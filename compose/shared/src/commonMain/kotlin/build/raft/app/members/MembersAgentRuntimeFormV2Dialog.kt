@@ -62,6 +62,7 @@ import build.raft.app.RaftUnifiedDialog
 import build.raft.app.RuntimeEnvVarsCopySource
 import build.raft.app.RuntimeFormV2Fields
 import build.raft.app.RuntimeFormV2RuntimeSection
+import build.raft.designsystem.components.RaftFormSpacing
 import build.raft.app.RuntimeQuotaMachine
 import build.raft.app.components.RaftSlotIcon
 import androidx.compose.foundation.layout.widthIn
@@ -276,7 +277,9 @@ internal fun MembersAgentRuntimeFormV2Dialog(
                         catalog = RaftRuntimeCatalogNames.observeCatalog(access.serverId.value) ?: BundledRuntimeCatalog,
                         currentRuntimeId = runtimeId,
                         options = membersRuntimeSwitchRows(agentRuntimeOptions, machineId),
-                        isMachineOffline = isMachineOffline
+                        isMachineOffline = isMachineOffline,
+                        // Web AgentRuntimeConfigEditor: `<form className="stack-y-4">`.
+                        spacing = RaftFormSpacing.Form
                     ) {
                         if (load == MembersRuntimeFormV2EditLoad.Loading) {
                             Text(
@@ -303,6 +306,7 @@ internal fun MembersAgentRuntimeFormV2Dialog(
                                 sourceRefresh = sourceRefresh,
                                 envVarsCopy = envVarsCopy,
                                 upgradeTarget = modelUpgradeTarget,
+                                spacing = RaftFormSpacing.Form,
                             )
                         }
                     }

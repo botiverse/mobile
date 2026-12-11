@@ -2772,8 +2772,8 @@
     <string name="agent_create_label_description">描述</string>
     <string name="agent_create_label_computer">计算机</string>
     <string name="agent_create_label_runtime">运行时</string>
-    <string name="agent_create_label_key">密钥</string>
-    <string name="agent_create_label_value">值</string>
+    <string name="agent_create_label_key">环境变量名</string>
+    <string name="agent_create_label_value">%1$s 的值</string>
     <string name="agent_create_label_environment_variables">环境变量</string>
     <string name="agent_create_placeholder_name">例如 Alice</string>
     <string name="agent_create_placeholder_select_computer">选择计算机</string>
@@ -2865,7 +2865,11 @@
     <string name="agent_create_error_name_mixed_script">只能用一种文字的字母；拉丁字母可以和中文、日文或韩文搭配</string>
     <string name="agent_create_error_name_confusable">Agent 名称和已有的名字太像，请换一个。</string>
     <string name="agent_create_label_advanced">高级</string>
-    <string name="agent_create_action_add_env_var">+ 添加环境变量</string>
+    <string name="agent_create_action_add_env_var">添加变量</string>
+    <string name="agent_create_action_remove_env_var">移除环境变量</string>
+    <string name="agent_create_env_var_fallback">环境变量</string>
+    <string name="agent_create_env_var_key_placeholder">KEY</string>
+    <string name="agent_create_env_var_value_placeholder">value</string>
     <string name="agent_runtime_config_copy_from_agent">从 Agent 复制</string>
     <string name="agent_runtime_config_copy_from_agent_aria">从 Agent 复制环境变量</string>
     <string name="agent_runtime_config_copy_from_agent_heading">%1$s 上的 Agent</string>
