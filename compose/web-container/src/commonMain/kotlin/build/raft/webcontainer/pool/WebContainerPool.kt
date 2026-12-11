@@ -1,6 +1,7 @@
 package build.raft.webcontainer.pool
 
 import build.raft.webcontainer.WebIsolationScope
+import build.raft.webcontainer.sanitizeUrlForTelemetryFirstSegment
 import build.raft.webcontainer.resource.WebResourceSource
 import build.raft.webcontainer.webContainerMonotonicMillis
 
@@ -577,9 +578,24 @@ fun webContainerLogsMainFrameNavigations(surfaceId: String): Boolean =
  */
 fun webContainerLogsConsoleErrors(surfaceId: String): Boolean = surfaceId == "mobile_app_tab"
 
-/** [raw] console message on one line, cut to [WEB_CONTAINER_CONSOLE_ERROR_MESSAGE_CHARS]. */
+/**
+ * [raw] console message for a log line: on one line; every URL in it reduced to origin and first
+ * path segment ([sanitizeUrlForTelemetryFirstSegment]: no query, fragment or deeper path, which can
+ * carry tokens); email addresses and long token-like runs masked; cut to
+ * [WEB_CONTAINER_CONSOLE_ERROR_MESSAGE_CHARS].
+ */
 fun webContainerConsoleErrorMessage(raw: String): String =
-    raw.replace('\n', ' ').replace('\r', ' ').trim().take(WEB_CONTAINER_CONSOLE_ERROR_MESSAGE_CHARS)
+    raw.replace('\n', ' ')
+        .replace('\r', ' ')
+        .replace(ConsoleUrlPattern) { sanitizeUrlForTelemetryFirstSegment(it.value) }
+        .replace(ConsoleEmailPattern, "<email>")
+        .replace(ConsoleTokenPattern, "<token>")
+        .trim()
+        .take(WEB_CONTAINER_CONSOLE_ERROR_MESSAGE_CHARS)
+
+private val ConsoleUrlPattern = Regex("""[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>()]+""")
+private val ConsoleEmailPattern = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""")
+private val ConsoleTokenPattern = Regex("""\b[A-Za-z0-9_\-]{32,}\b""")
 
 /** Host-provided sink receiving [WebContainerTelemetryEvent]s for logging or metrics export. */
 fun interface WebContainerTelemetrySink {

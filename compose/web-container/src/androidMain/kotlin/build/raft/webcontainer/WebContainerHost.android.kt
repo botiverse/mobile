@@ -1299,7 +1299,7 @@ internal class WebContainerAndroidView(
                                 WebContainerTelemetryEvent.ConsoleError(
                                     surfaceId = config.surfaceId,
                                     message = webContainerConsoleErrorMessage(consoleMessage.message().orEmpty()),
-                                    sanitizedSource = sanitizeUrlForTelemetry(consoleMessage.sourceId().orEmpty()),
+                                    sanitizedSource = sanitizeUrlForTelemetryFirstSegment(consoleMessage.sourceId().orEmpty()),
                                     line = consoleMessage.lineNumber(),
                                 ),
                             )
@@ -1981,7 +1981,12 @@ internal class WebContainerAndroidView(
             WebContainerTelemetryEvent.MainFrameNavigation(
                 surfaceId = config.surfaceId,
                 action = action,
-                sanitizedUrl = sanitizeUrlForTelemetry(rawUrl),
+                sanitizedUrl =
+                    if (config.surfaceId.startsWith("in_app_browser")) {
+                        sanitizeUrlForTelemetry(rawUrl)
+                    } else {
+                        sanitizeUrlForTelemetryFirstSegment(rawUrl)
+                    },
                 method = method,
                 isRedirect = isRedirect,
                 carriesHeader = carriesHeader,

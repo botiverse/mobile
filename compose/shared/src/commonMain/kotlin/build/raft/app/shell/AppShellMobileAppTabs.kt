@@ -1436,12 +1436,15 @@ private fun AppShellMobileAppTabWebView(
                     url = effectiveLaunchUrl,
                     retry = loadAttempt,
                     stallTimeoutMs = AppShellMobileAppTabBlankTimeoutMs,
+                    stallShowsError = ::appShellMobileAppTabShowsBlankError,
                 )
             } else {
                 null
             }
         }
     val blankAfterLoad = loadWatchdog != null && appShellMobileAppTabShowsBlankError(loadWatchdog.state)
+    // The stalled watchdog a new load already replaced (callbacks before the next recomposition still see it).
+    var restartedAfterStall by remember(sessionKey, effectiveLaunchUrl) { mutableStateOf<RaftWebViewLoadWatchdog?>(null) }
     LaunchedEffect(loadWatchdog, blankAfterLoad) {
         if (blankAfterLoad) {
             bridge.logWarn(
@@ -1823,8 +1826,16 @@ private fun AppShellMobileAppTabWebView(
                                 }
                                 return@RaftWebView
                             }
-                            if (blankAfterLoad && nextState.isLoading) {
-                                // The page navigated on its own after the blank error: guard the new load.
+                            val guardedLoad = loadWatchdog
+                            if (
+                                nextState.isLoading &&
+                                guardedLoad != null &&
+                                guardedLoad.state.phase == RaftWebViewLoadPhase.Stalled &&
+                                restartedAfterStall !== guardedLoad
+                            ) {
+                                // A new load after this attempt ran out of time (blank error shown, or a
+                                // slow load that kept its loading bar): guard it with a fresh attempt, once.
+                                restartedAfterStall = guardedLoad
                                 loadAttempt += 1
                             }
                             navigationState = nextState

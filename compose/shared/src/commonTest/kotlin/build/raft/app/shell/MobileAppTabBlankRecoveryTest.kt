@@ -22,6 +22,7 @@ class MobileAppTabBlankRecoveryTest {
             url = "https://notes.example.com/app?session=SECRET",
             retry = retry,
             stallTimeoutMs = AppShellMobileAppTabBlankTimeoutMs,
+            stallShowsError = ::appShellMobileAppTabShowsBlankError,
             clock = { now },
             logger = { logs += it },
         )
@@ -46,6 +47,7 @@ class MobileAppTabBlankRecoveryTest {
         dog.onContentProbe(false)
         dog.onDeadline(dog.state.attempt)
         assertTrue(appShellMobileAppTabShowsBlankError(dog.state))
+        assertTrue(dog.stalledErrorShown)
         assertTrue(logs.last().warn)
         assertTrue(logs.last().message.startsWith("webview_load_stalled "))
         assertTrue("finished=true blank=true" in logs.last().message)
@@ -71,8 +73,8 @@ class MobileAppTabBlankRecoveryTest {
         now += AppShellMobileAppTabBlankTimeoutMs
         dog.onDeadline(dog.state.attempt)
 
-        assertTrue(dog.showsError)
         assertFalse(appShellMobileAppTabShowsBlankError(dog.state))
+        assertFalse(dog.stalledErrorShown)
     }
 
     @Test

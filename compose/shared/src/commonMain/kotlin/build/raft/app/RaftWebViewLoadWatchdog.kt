@@ -225,6 +225,8 @@ internal class RaftWebViewLoadWatchdog(
     url: String,
     retry: Int = 0,
     val stallTimeoutMs: Long = RAFT_WEB_VIEW_LOAD_STALL_TIMEOUT_MS,
+    /** Whether the host shows its error for a stalled [state] (load metrics' `uiErrorShown`); most hosts always do. */
+    private val stallShowsError: (RaftWebViewLoadState) -> Boolean = { true },
     private val clock: () -> Long = raftWebViewMonotonicClock(),
     private val logger: (RaftWebViewLoadLogEntry) -> Unit = ::raftWebViewLoadLog,
 ) {
@@ -241,6 +243,9 @@ internal class RaftWebViewLoadWatchdog(
     }
 
     val showsError: Boolean get() = state.showsError
+
+    /** Whether the host showed its error for the current stalled attempt. */
+    val stalledErrorShown: Boolean get() = state.phase == RaftWebViewLoadPhase.Stalled && stallShowsError(state)
 
     fun onLoadFinished() = dispatch(RaftWebViewLoadEvent.Finished)
 

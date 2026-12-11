@@ -58,6 +58,8 @@ import build.raft.app.matches
 import build.raft.app.settings.matches
 import build.raft.app.thread.key
 import build.raft.app.shell.AppShellMobileAppTabDiagnosticsSurface
+import build.raft.webcontainer.pool.webContainerConsoleErrorMessage
+import build.raft.webcontainer.sanitizeUrlForTelemetryFirstSegment
 import java.io.ByteArrayInputStream
 import java.net.URI
 import kotlinx.coroutines.CoroutineScope
@@ -2421,10 +2423,16 @@ internal class RaftAndroidSandboxWebView(
                     persistedConsoleErrors < PERSISTED_CONSOLE_ERROR_LIMIT
                 ) {
                     persistedConsoleErrors += 1
-                    raftLogWarn(
-                        RAFT_WEBVIEW_DIAGNOSTICS_TAG,
-                        "console_error line=$line source=$source message=${message.take(PERSISTED_CONSOLE_MESSAGE_CHARS)}",
-                    )
+                    val persisted =
+                        if (keepAliveKey == null) {
+                            // A third-party App tab page: its text can carry URLs with tokens or emails.
+                            "console_error line=$line " +
+                                "source=${sanitizeUrlForTelemetryFirstSegment(consoleMessage.sourceId().orEmpty())} " +
+                                "message=${webContainerConsoleErrorMessage(consoleMessage.message().orEmpty())}"
+                        } else {
+                            "console_error line=$line source=$source message=${message.take(PERSISTED_CONSOLE_MESSAGE_CHARS)}"
+                        }
+                    raftLogWarn(RAFT_WEBVIEW_DIAGNOSTICS_TAG, persisted)
                 }
             }
             ConsoleMessage.MessageLevel.WARNING -> Log.w(LOG_TAG, "console_warning line=$line source=$source message=$message")

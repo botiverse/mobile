@@ -352,7 +352,7 @@ internal fun RaftSandboxWebView(
                     loadAttempt.finish(
                         outcome = MobileWebViewLoadOutcome.Timeout,
                         errorCode = MobileWebViewLoadErrorCode.Timeout,
-                        uiErrorShown = true,
+                        uiErrorShown = loadWatchdog.stalledErrorShown,
                     )
                 RaftWebViewLoadPhase.ProcessGone ->
                     loadAttempt.finish(
