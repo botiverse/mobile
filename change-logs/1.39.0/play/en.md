@@ -6,4 +6,4 @@ New
 - Add a computer without typing a code
 
 Fixed
-- Slow sync after returning to the app, update page version, occasional crash opening replies
+- Slow sync after returning to the app, occasional freeze in the background, occasional crash opening replies

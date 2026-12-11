@@ -10,7 +10,7 @@
 - **Monochrome app icons**: Apps with a monochrome icon now show it in the navigation bar, side rail, More and Edit navigation bar, matching Raft's own places in colour and selected state. (thanks @shaolinzheng)
 
 🔧 **Improved**
-- **Smoother conversation opening**: Conversations slide in more smoothly from Home and the composer no longer loads twice mid-slide; messages no longer rebuild all at once on refresh, so images and cards don't reload and the list doesn't jump; and opening a conversation no longer re-reads failed-turn notices and agent status.
+- **Smoother conversation opening**: Conversations slide in more smoothly from Home and the composer no longer loads twice mid-slide; messages no longer rebuild all at once on refresh, so images and cards don't reload and the list doesn't jump; and opening a conversation no longer re-reads failed-turn notices and agent status. Opening a reply thread or a task conversation from a conversation is smoother too.
 - **Detail polish**: After reporting an agent issue, the receipt shows whether its computer attached the session record; long-pressing "Sync waiting" on a Slack-connected channel explains why; announcement pictures can be tapped to view full size.
 - **Tidier deprecated-runtime notice**: On agent profiles, the explanation for a deprecated runtime now sits behind an info icon beside the runtime label instead of staying open.
 
@@ -18,12 +18,11 @@
 - Fixed sync after returning to the app often failing or waiting a long time to refresh while showing stale data: it now retries sooner on a fresh connection, and a sign-in refresh interrupted by going to the background no longer affects requests after you return.
 - Fixed muted conversations in Activity hiding their unread count when they had unread from before the mute: a grey count now follows the bell, and once read only the bell shows.
 - Fixed the Download button on video and audio attachments giving no feedback: it now shows progress at once, a check once saved, and Try again if it fails.
-- Fixed a just-sent image showing a broken icon, then a blank bubble, before the picture appeared: the bubble now shows the picture you picked from the moment you send it.
 - Fixed long option text on question cards and in their answer sheet being cut off to one line: it now wraps and shows in full.
-- Fixed reply rows under older channel messages showing only "N replies", without avatars or the latest reply, after scrolling up.
 - Fixed the thread page title leaving a wide gap in "Name: text" once the first message scrolls away: it now shows the sender's avatar, name and a half-width colon followed by the message's first line, in a slightly smaller size so more fits.
 - Fixed the computer list in the Move Agent dialog shaking while it loaded, and incomplete usage lines for some computers (such as Antigravity ones) in "Move to another computer".
 - Fixed the Computers page list view showing an extra runtime header row over a blank band when grouped; "N need attention" now opens the filter directly instead of repeating a line.
-- Fixed the update page showing "-" as the target version while the update downloads or prepares; on the Google Play version, tapping update now opens the Play Store app instead of the web page.
+- Fixed tapping update on the update page of the Google Play version opening the web page instead of the Play Store app.
 - Fixed an occasional crash when opening a thread reply.
 - Fixed "Needs your answer" marks missing on task cards and related conversations in external channels for members of a participating server.
+- Fixed the app occasionally not responding while in the background.
