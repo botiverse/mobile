@@ -57,6 +57,9 @@ import androidx.webkit.WebViewFeature
 import build.raft.app.matches
 import build.raft.app.settings.matches
 import build.raft.app.thread.key
+import build.raft.app.shell.AppShellMobileAppTabDiagnosticsSurface
+import build.raft.webcontainer.pool.webContainerConsoleErrorMessage
+import build.raft.webcontainer.sanitizeUrlForTelemetryFirstSegment
 import java.io.ByteArrayInputStream
 import java.net.URI
 import kotlinx.coroutines.CoroutineScope
@@ -2413,13 +2416,23 @@ internal class RaftAndroidSandboxWebView(
         when (consoleMessage.messageLevel()) {
             ConsoleMessage.MessageLevel.ERROR -> {
                 Log.e(LOG_TAG, "console_error line=$line source=$source message=$message")
-                // The viewer's first few page errors also go to the persistent ring (short, no query).
-                if (keepAliveKey != null && persistedConsoleErrors < PERSISTED_CONSOLE_ERROR_LIMIT) {
+                // The viewer's (and a top-level App tab's) first few page errors also go to the
+                // persistent ring (short, no query).
+                if (
+                    (keepAliveKey != null || diagnosticsSurface == AppShellMobileAppTabDiagnosticsSurface) &&
+                    persistedConsoleErrors < PERSISTED_CONSOLE_ERROR_LIMIT
+                ) {
                     persistedConsoleErrors += 1
-                    raftLogWarn(
-                        RAFT_WEBVIEW_DIAGNOSTICS_TAG,
-                        "console_error line=$line source=$source message=${message.take(PERSISTED_CONSOLE_MESSAGE_CHARS)}",
-                    )
+                    val persisted =
+                        if (keepAliveKey == null) {
+                            // A third-party App tab page: its text can carry URLs with tokens or emails.
+                            "console_error line=$line " +
+                                "source=${sanitizeUrlForTelemetryFirstSegment(consoleMessage.sourceId().orEmpty())} " +
+                                "message=${webContainerConsoleErrorMessage(consoleMessage.message().orEmpty())}"
+                        } else {
+                            "console_error line=$line source=$source message=${message.take(PERSISTED_CONSOLE_MESSAGE_CHARS)}"
+                        }
+                    raftLogWarn(RAFT_WEBVIEW_DIAGNOSTICS_TAG, persisted)
                 }
             }
             ConsoleMessage.MessageLevel.WARNING -> Log.w(LOG_TAG, "console_warning line=$line source=$source message=$message")

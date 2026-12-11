@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.DownloadListener
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
@@ -49,6 +50,11 @@ import build.raft.webcontainer.pool.WebContainerKeptSnapshot
 import build.raft.webcontainer.pool.WebContainerPoolKey
 import build.raft.webcontainer.pool.WebContainerTelemetryEvent
 import build.raft.webcontainer.pool.WebContainerTelemetrySink
+import build.raft.webcontainer.pool.WEB_CONTAINER_CONSOLE_ERROR_LOG_LIMIT
+import build.raft.webcontainer.pool.WebContainerLoadHostTrail
+import build.raft.webcontainer.pool.webContainerConsoleErrorMessage
+import build.raft.webcontainer.pool.webContainerLogsConsoleErrors
+import build.raft.webcontainer.pool.webContainerLogsMainFrameNavigations
 import build.raft.webcontainer.pool.WebIsolationClearResult
 import build.raft.webcontainer.pool.WebIsolationScopeManager
 import build.raft.webcontainer.pool.WebMemoryTrimLevel
@@ -653,6 +659,12 @@ internal class WebContainerAndroidView(
     private var hostCancelledLoadGeneration: Int = -1
     private var hostCancelledIntermediateUrl: String = ""
     private var pagePainted: Boolean = false
+
+    /** [WebContainerTelemetryEvent.ConsoleError]s reported for the current main-frame load. */
+    private var consoleErrorsLogged: Int = 0
+
+    /** Resource hosts of the current main-frame load (main thread only), for the watchdog's terminal line. */
+    private val loadHostTrail = WebContainerLoadHostTrail()
     private var desktopModeScaleApplied: Boolean = false
     private var desktopModeScaleRetryScheduled: Boolean = false
 
@@ -1277,6 +1289,29 @@ internal class WebContainerAndroidView(
                     notifyNavigationState()
                 }
 
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (
+                        !destroyed &&
+                        consoleMessage != null &&
+                        consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR &&
+                        webContainerLogsConsoleErrors(config.surfaceId) &&
+                        consoleErrorsLogged < WEB_CONTAINER_CONSOLE_ERROR_LOG_LIMIT
+                    ) {
+                        consoleErrorsLogged += 1
+                        runCatching {
+                            telemetrySink?.onEvent(
+                                WebContainerTelemetryEvent.ConsoleError(
+                                    surfaceId = config.surfaceId,
+                                    message = webContainerConsoleErrorMessage(consoleMessage.message().orEmpty()),
+                                    sanitizedSource = sanitizeUrlForTelemetryFirstSegment(consoleMessage.sourceId().orEmpty()),
+                                    line = consoleMessage.lineNumber(),
+                                ),
+                            )
+                        }
+                    }
+                    return super.onConsoleMessage(consoleMessage)
+                }
+
                 override fun onReceivedTitle(view: WebView?, title: String?) {
                     if (destroyed) return
                     super.onReceivedTitle(view, title)
@@ -1581,6 +1616,8 @@ internal class WebContainerAndroidView(
                     mainFrameLoadFailed = false
                     lastSuccessfulUrl = ""
                     loadGeneration += 1
+                    consoleErrorsLogged = 0
+                    loadHostTrail.reset()
                     resetSampledSafeAreaColors()
                     watchdog.onEvent(
                         WebContainerWatchdogEvent.LoadStarted(loadGeneration),
@@ -1664,6 +1701,12 @@ internal class WebContainerAndroidView(
                     syncWebViewPauseState()
                     events.onUrlChange(currentUrl)
                     notifyNavigationState()
+                }
+
+                override fun onLoadResource(view: WebView?, url: String?) {
+                    super.onLoadResource(view, url)
+                    if (destroyed || url.isNullOrBlank()) return
+                    if (webContainerLogsMainFrameNavigations(config.surfaceId)) loadHostTrail.record(url)
                 }
 
                 @Deprecated("Deprecated in Java")
@@ -1944,12 +1987,17 @@ internal class WebContainerAndroidView(
         isRedirect: Boolean = false,
         carriesHeader: Boolean = false,
     ) {
-        if (!config.surfaceId.startsWith("in_app_browser")) return
+        if (!webContainerLogsMainFrameNavigations(config.surfaceId)) return
         telemetrySink?.onEvent(
             WebContainerTelemetryEvent.MainFrameNavigation(
                 surfaceId = config.surfaceId,
                 action = action,
-                sanitizedUrl = sanitizeUrlForTelemetry(rawUrl),
+                sanitizedUrl =
+                    if (config.surfaceId.startsWith("in_app_browser")) {
+                        sanitizeUrlForTelemetry(rawUrl)
+                    } else {
+                        sanitizeUrlForTelemetryFirstSegment(rawUrl)
+                    },
                 method = method,
                 isRedirect = isRedirect,
                 carriesHeader = carriesHeader,
@@ -2882,6 +2930,8 @@ internal class WebContainerAndroidView(
                             surfaceId = config.surfaceId,
                             reason = action.reason,
                             engine = ANDROID_WEBVIEW_ENGINE,
+                            requestedHosts = loadHostTrail.requestedHosts,
+                            lastRequestedHost = loadHostTrail.lastHost,
                         ),
                     )
                 }

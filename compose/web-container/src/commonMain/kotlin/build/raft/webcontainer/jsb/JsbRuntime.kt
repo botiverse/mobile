@@ -693,15 +693,18 @@ object JsbBootstrapScripts {
 
     /**
      * Read-only internal DOM visibility probe returning `"1"` if the main document has visible
-     * content (text, media, canvas, SVG, or non-empty child geometry) or `"0"` if blank.
+     * content (text, media, canvas, SVG, a web component's shadow root, or non-empty child
+     * geometry) or `"0"` if blank. A probe that throws answers `"1"` (fail open: a host may cover
+     * a page it thinks blank, so a broken probe must never look like a blank page).
      * On iOS this MUST run in `WKContentWorld.defaultClientWorld`.
      */
     const val ContentVisibilityProbeScript: String =
         "(function(){try{var b=document.body;if(!b)return '0';" +
             "if((b.innerText||'').trim().length>0)return '1';" +
-            "if(b.querySelector('img,svg,canvas,video,iframe,input,textarea,button'))return '1';" +
+            "if(b.querySelector('img,svg,canvas,video,iframe,input,textarea,button,select'))return '1';" +
+            "var all=b.getElementsByTagName('*');for(var i=0;i<all.length&&i<5000;i++){if(all[i].shadowRoot)return '1'}" +
             "var r=b.getBoundingClientRect();return (r&&r.height>8&&b.children&&b.children.length>0)?'1':'0';" +
-            "}catch(_){return '0';}})();"
+            "}catch(_){return '1';}})();"
 
     /** First-paint canvas background + `color-scheme` shield against dark-mode white flashes. */
     fun buildFirstPaintThemeScript(

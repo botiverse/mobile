@@ -54,13 +54,25 @@ internal data class RaftWebViewLoadState(
     val finished: Boolean = false,
     /** The last content probe found a blank document. */
     val probedBlank: Boolean = false,
+    /**
+     * The host asks for content before the platform reports the load finished, and after a stall
+     * (a top-level App tab): content shown while a request still blocks the load event (a hung
+     * analytics call) makes the page ready, a page still blank behind a hung render-blocking
+     * stylesheet counts as blank, and content after the stall makes it ready again.
+     */
+    val probeUntilContent: Boolean = false,
 ) {
     val showsError: Boolean
         get() = phase == RaftWebViewLoadPhase.Stalled || phase == RaftWebViewLoadPhase.ProcessGone
 
     /** Whether the host should keep asking the page for content. */
     val probing: Boolean
-        get() = phase == RaftWebViewLoadPhase.Loading && finished && !paused
+        get() =
+            !paused &&
+                (
+                    (phase == RaftWebViewLoadPhase.Loading && (finished || probeUntilContent)) ||
+                        (phase == RaftWebViewLoadPhase.Stalled && probeUntilContent)
+                )
 
     /** Foreground milliseconds spent on this attempt as of [nowMs] (background dwell excluded). */
     fun foregroundElapsedMs(nowMs: Long): Long =
@@ -103,7 +115,13 @@ internal fun RaftWebViewLoadState.reduce(
 ): RaftWebViewLoadTransition {
     val elapsed = foregroundElapsedMs(nowMs)
     fun rearm(reason: String, warn: Boolean = false, message: String? = null): RaftWebViewLoadTransition {
-        val next = RaftWebViewLoadState(attempt = attempt + 1, startedAtMs = nowMs, paused = paused)
+        val next =
+            RaftWebViewLoadState(
+                attempt = attempt + 1,
+                startedAtMs = nowMs,
+                paused = paused,
+                probeUntilContent = probeUntilContent,
+            )
         return RaftWebViewLoadTransition(
             next,
             RaftWebViewLoadLogEntry(warn, message ?: "webview_load_started reason=$reason attempt=${next.attempt}"),
@@ -121,7 +139,12 @@ internal fun RaftWebViewLoadState.reduce(
             }
         is RaftWebViewLoadEvent.Probed ->
             when {
-                phase != RaftWebViewLoadPhase.Loading || !finished -> RaftWebViewLoadTransition(this)
+                phase == RaftWebViewLoadPhase.Stalled && probeUntilContent && event.hasContent == true ->
+                    RaftWebViewLoadTransition(
+                        copy(phase = RaftWebViewLoadPhase.Ready, probedBlank = false),
+                        RaftWebViewLoadLogEntry(false, "webview_load_ready elapsedMs=$elapsed signal=content_after_stall"),
+                    )
+                phase != RaftWebViewLoadPhase.Loading || (!finished && !probeUntilContent) -> RaftWebViewLoadTransition(this)
                 event.hasContent == false -> RaftWebViewLoadTransition(copy(probedBlank = true))
                 else ->
                     RaftWebViewLoadTransition(
@@ -225,6 +248,15 @@ internal class RaftWebViewLoadWatchdog(
     url: String,
     retry: Int = 0,
     val stallTimeoutMs: Long = RAFT_WEB_VIEW_LOAD_STALL_TIMEOUT_MS,
+    /** [RaftWebViewLoadState.probeUntilContent]. */
+    probeUntilContent: Boolean = false,
+    /**
+     * The WebView already shows a document (a Reload or Home in a live page): content probes count
+     * only once a navigation state reports the new load loading, never the old page's answer.
+     */
+    awaitLoadStart: Boolean = false,
+    /** Whether the host shows its error for a stalled [state] (load metrics' `uiErrorShown`); most hosts always do. */
+    private val stallShowsError: (RaftWebViewLoadState) -> Boolean = { true },
     private val clock: () -> Long = raftWebViewMonotonicClock(),
     private val logger: (RaftWebViewLoadLogEntry) -> Unit = ::raftWebViewLoadLog,
 ) {
@@ -233,7 +265,8 @@ internal class RaftWebViewLoadWatchdog(
     /** The page name of the white-screen lines ([RaftFirstContentWatch]): `webview:<page>`. */
     val whiteScreenPage: String = "webview:${page.forLogToken()}"
 
-    var state: RaftWebViewLoadState by mutableStateOf(RaftWebViewLoadState(startedAtMs = clock()))
+    var state: RaftWebViewLoadState by
+        mutableStateOf(RaftWebViewLoadState(startedAtMs = clock(), probeUntilContent = probeUntilContent))
         private set
 
     init {
@@ -242,9 +275,16 @@ internal class RaftWebViewLoadWatchdog(
 
     val showsError: Boolean get() = state.showsError
 
+    /** Whether the host showed its error for the current stalled attempt. */
+    val stalledErrorShown: Boolean get() = state.phase == RaftWebViewLoadPhase.Stalled && stallShowsError(state)
+
     fun onLoadFinished() = dispatch(RaftWebViewLoadEvent.Finished)
 
-    fun onContentProbe(hasContent: Boolean?) = dispatch(RaftWebViewLoadEvent.Probed(hasContent))
+    fun onContentProbe(hasContent: Boolean?) {
+        // The WebView still shows the previous document until the new load starts: its answer is not this load's.
+        if (awaitingLoadStart) return
+        dispatch(RaftWebViewLoadEvent.Probed(hasContent))
+    }
 
     fun onPageReadyMessage() = dispatch(RaftWebViewLoadEvent.PageReadyMessage)
 
@@ -260,8 +300,13 @@ internal class RaftWebViewLoadWatchdog(
 
     private var lastLoading: Boolean = true
 
+    /** [awaitLoadStart] until the first navigation state that is loading. */
+    private var awaitingLoadStart: Boolean = awaitLoadStart
+
     fun onNavigationState(navigation: RaftWebViewNavigationState) {
         val loading = navigation.isLoading
+        // Loading, or (a load whose start this watchdog missed) finished: the new document's state.
+        if (loading || navigation.progress >= 100) awaitingLoadStart = false
         if (loading && !lastLoading) dispatch(RaftWebViewLoadEvent.NavigationStarted)
         lastLoading = loading
         if (!loading && navigation.progress >= 100) dispatch(RaftWebViewLoadEvent.Finished)
@@ -280,18 +325,24 @@ internal class RaftWebViewLoadWatchdog(
 /**
  * Runs the stall timer and the content probe of [watchdog]. Called by [RaftSandboxWebView] for
  * the WebView it composes, so the timer lives exactly as long as the WebView. Both pause while the
- * host lifecycle is below [Lifecycle.State.STARTED] (backgrounded or covered) so background dwell
- * never consumes the stall budget.
+ * host lifecycle is below [Lifecycle.State.STARTED] (backgrounded or covered), or while
+ * [hostVisible] is false, so background dwell never consumes the stall budget.
  */
 @Composable
-internal fun RaftWebViewLoadWatchdogEffect(watchdog: RaftWebViewLoadWatchdog, controller: RaftWebViewController) {
+internal fun RaftWebViewLoadWatchdogEffect(
+    watchdog: RaftWebViewLoadWatchdog,
+    controller: RaftWebViewController,
+    hostVisible: Boolean = true,
+) {
     val lifecycleOwner = LocalLifecycleOwner.current
     var foreground by remember(lifecycleOwner) {
-        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        mutableStateOf(hostVisible && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
     }
-    DisposableEffect(lifecycleOwner, watchdog) {
+    // A host that keeps its WebView alive while hidden (a top-level App tab behind a built-in tab)
+    // passes hostVisible = false: the hidden time counts like background dwell.
+    DisposableEffect(lifecycleOwner, watchdog, hostVisible) {
         fun syncLifecycle() {
-            val active = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            val active = hostVisible && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
             foreground = active
             if (active) watchdog.onForegrounded() else watchdog.onBackgrounded()
         }
@@ -320,29 +371,45 @@ internal fun RaftWebViewLoadWatchdogEffect(watchdog: RaftWebViewLoadWatchdog, co
     }
     LaunchedEffect(watchdog, state.attempt, state.probing, foreground) {
         if (!foreground || !state.probing) return@LaunchedEffect
-        while (true) {
+        var stalledProbes = 0
+        while (watchdog.state.phase != RaftWebViewLoadPhase.Stalled || stalledProbes++ < RAFT_WEB_VIEW_STALLED_CONTENT_PROBE_LIMIT) {
             // Unbound (no native view yet): nothing to ask; the next round asks again.
             controller.probeDocumentContent()
-            delay(RAFT_WEB_VIEW_CONTENT_PROBE_INTERVAL_MS)
+            delay(
+                if (watchdog.state.phase == RaftWebViewLoadPhase.Stalled) {
+                    RAFT_WEB_VIEW_STALLED_CONTENT_PROBE_INTERVAL_MS
+                } else {
+                    RAFT_WEB_VIEW_CONTENT_PROBE_INTERVAL_MS
+                },
+            )
         }
     }
 }
 
 internal const val RAFT_WEB_VIEW_LOAD_STALL_TIMEOUT_MS = 15_000L
 internal const val RAFT_WEB_VIEW_CONTENT_PROBE_INTERVAL_MS = 500L
+
+/** Probe interval after a stall ([RaftWebViewLoadState.probeUntilContent] hosts): watching for a late render. */
+internal const val RAFT_WEB_VIEW_STALLED_CONTENT_PROBE_INTERVAL_MS = 2_000L
+
+/** Probes after a stall before the host stops watching (about 2 minutes; Retry starts a new attempt). */
+internal const val RAFT_WEB_VIEW_STALLED_CONTENT_PROBE_LIMIT = 60
 internal const val RAFT_WEB_VIEW_LOAD_DIAGNOSTICS_TAG = "RaftWebViewLoad"
 
 /**
  * Whether the top-level document shows anything: rendered text, or a media / form element. A
  * page whose bundle never ran has only its empty mount point and `<script>` tags (not rendered,
- * so not in `innerText`). Answers `'1'` / `'0'` as a string (the one result type every engine
+ * so not in `innerText`). An element with a shadow root (a web component, whose text `innerText`
+ * and `querySelector` do not see) counts as content. Answers `'1'` / `'0'` as a string (the one result type every engine
  * returns the same way); a script error answers `'1'` (fail open: never an error state because
  * the probe itself broke).
  */
 internal const val RaftWebViewContentProbeScript =
     "(function(){try{var b=document.body;if(!b)return '0';" +
         "if((b.innerText||'').trim().length>0)return '1';" +
-        "return b.querySelector('img,svg,canvas,video,iframe,input,button,textarea,select')?'1':'0'}catch(e){return '1'}})()"
+        "if(b.querySelector('img,svg,canvas,video,iframe,input,button,textarea,select'))return '1';" +
+        "var all=b.getElementsByTagName('*');for(var i=0;i<all.length&&i<5000;i++){if(all[i].shadowRoot)return '1'}" +
+        "return '0'}catch(e){return '1'}})()"
 
 /** The probe's answer as the engine returned it (`1`, `"1"`, ...): true / false, or null when unreadable. */
 internal fun raftWebViewDecodeContentProbe(raw: String?): Boolean? =
