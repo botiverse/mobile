@@ -2,7 +2,7 @@
 type: fixed
 area: tasks
 platforms: [android, ios]
-pull_request: 0
+pull_request: 6736
 rollout: full
 ---
 
