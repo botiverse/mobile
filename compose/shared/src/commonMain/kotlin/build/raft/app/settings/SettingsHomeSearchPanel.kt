@@ -1383,24 +1383,26 @@ private fun SharedHomeSearchHistoryTag(
         } else {
             null
         }
+    val compactHeight = RaftTheme.controls.compactHeight
+    val compactShape = RoundedCornerShape(RaftTheme.controls.compactRadius)
     Box(
         modifier =
             Modifier
-                .height(if (editing) 44.dp else 22.dp)
+                .height(if (editing) 44.dp else compactHeight)
                 .widthIn(max = 260.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(
             modifier =
                 Modifier
-                    .height(22.dp)
-                    .background(RaftColor.FillMuted, RoundedCornerShape(RaftAppRadius.Chip)),
+                    .height(compactHeight)
+                    .background(RaftColor.FillMuted, compactShape),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
                 modifier =
                     Modifier
-                        .height(22.dp)
+                        .height(compactHeight)
                         .weight(1f, fill = false)
                         .padding(start = 6.dp, end = if (editing) 0.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1425,7 +1427,7 @@ private fun SharedHomeSearchHistoryTag(
             if (editing) {
                 // web's `size-5.5` remove: a 14dp hint X; the slot keeps the 44dp remove target.
                 Box(
-                    modifier = Modifier.size(width = 28.dp, height = 22.dp),
+                    modifier = Modifier.size(width = 28.dp, height = compactHeight),
                     contentAlignment = Alignment.Center,
                 ) {
                     RaftLucideIcon(

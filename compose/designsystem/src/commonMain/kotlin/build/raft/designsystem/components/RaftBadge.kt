@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import build.raft.designsystem.haptics.rememberRaftHaptics
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.LocalRaftContentColor
+import build.raft.designsystem.theme.RaftControlMetrics
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
@@ -104,6 +105,7 @@ internal fun raftBadgeLook(
     variant: RaftBadgeVariant,
     enabled: Boolean,
     colors: RaftUiThemeColors,
+    controls: RaftControlMetrics = RaftControlMetrics.Mobile,
 ): RaftBadgeLook {
     val look =
         when (appearance) {
@@ -137,9 +139,9 @@ internal fun raftBadgeLook(
                 )
             RaftBadgeAppearance.Soft ->
                 RaftBadgeLook(
-                    height = 22.dp,
+                    height = controls.compactHeight,
                     minWidth = 0.dp,
-                    radius = RaftRadius.Chip,
+                    radius = controls.compactRadius,
                     fill =
                         when (variant) {
                             RaftBadgeVariant.Default -> colors.fillMuted
@@ -164,9 +166,9 @@ internal fun raftBadgeLook(
                 )
             RaftBadgeAppearance.Outline ->
                 RaftBadgeLook(
-                    height = 22.dp,
+                    height = controls.compactHeight,
                     minWidth = 0.dp,
-                    radius = RaftRadius.Chip,
+                    radius = controls.compactRadius,
                     fill = Color.Transparent,
                     ink =
                         when (variant) {
@@ -235,7 +237,7 @@ fun RaftBadge(
 ) {
     RaftBadgeFrame(
         text = text,
-        look = raftBadgeLook(appearance, variant, enabled, RaftTheme.colors),
+        look = raftBadgeLook(appearance, variant, enabled, RaftTheme.colors, RaftTheme.controls),
         appearance = appearance,
         // raft-ui's `badge` slot; a preset's or a page's own name wins.
         modifier = modifier.raftDefaultSlot("badge").then(if (onClick == null) Modifier.raftCopyable(copyText) else Modifier),

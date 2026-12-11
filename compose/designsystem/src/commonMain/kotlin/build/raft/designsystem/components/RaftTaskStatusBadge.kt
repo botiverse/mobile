@@ -144,7 +144,12 @@ fun RaftTaskStatusBadge(
     interactionSource: MutableInteractionSource? = null,
 ) {
     val colors = RaftTheme.colors
-    val shape = RoundedCornerShape(RaftRadius.Chip)
+    val controls = RaftTheme.controls
+    // raft-ui 0.117.0 (raft-design #1658): default status badge/chip reads control-height-compact
+    // (22dp touch, 20dp desktop) and control-radius-compact (6dp touch, 4dp desktop).
+    val minHeight = if (size == RaftTaskStatusBadgeSize.Md) controls.compactHeight else size.height
+    val cornerRadius = controls.compactRadius
+    val shape = RoundedCornerShape(cornerRadius)
     val clickable = onClick != null && enabled
     val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     // task-card-status.recipe.ts: `enabled:hover:overlay-medium enabled:active:overlay-medium`.
@@ -155,9 +160,9 @@ fun RaftTaskStatusBadge(
         modifier =
             modifier
                 .then(if (clickable) Modifier.raftTouchTarget(true, source, onClick!!) else Modifier)
-                .raftFocusRing(focused, RaftRadius.Chip, colors)
+                .raftFocusRing(focused, cornerRadius, colors)
                 // At least the chip's height: large text grows it instead of clipping the label.
-                .heightIn(min = size.height)
+                .heightIn(min = minHeight)
                 .background(status.softColor(colors), shape)
                 .then(status.outlineColor(colors)?.let { Modifier.border(1.dp, it, shape) } ?: Modifier)
                 .raftStateOverlay(overlay, shape)

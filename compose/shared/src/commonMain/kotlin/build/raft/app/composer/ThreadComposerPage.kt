@@ -5870,14 +5870,14 @@ private fun ComposerMentionSuggestionContent(
     }
 }
 
-/** raft-ui `Badge appearance="soft" variant="muted"`: 22dp, chip radius, caption semibold. */
+/** raft-ui `Badge appearance="soft" variant="muted"`: `control-height-compact`, `control-radius-compact`, caption semibold. */
 @Composable
 private fun ComposerSuggestionSoftBadge(label: String) {
     Box(
         modifier =
             Modifier
-                .height(22.dp)
-                .background(RaftColor.InactiveSoft, RoundedCornerShape(RaftAppRadius.Chip))
+                .height(RaftTheme.controls.compactHeight)
+                .background(RaftColor.InactiveSoft, RoundedCornerShape(RaftTheme.controls.compactRadius))
                 .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -7034,12 +7034,15 @@ private fun ComposerTextChip(
     }
 
     if (variant == ComposerTextChipVariant.Disabled) {
+        val colors = RaftTheme.colors
         Row(
             modifier =
                 Modifier
-                    // raft-ui disabled control: fill-muted, line-muted edge, control radius.
-                    .raftControlSurface(fill = RaftColor.FillMuted, border = RaftColor.BorderHairline)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    // Web PendingMentionActionStripRow (slock#18819): sunken fill, no edge,
+                    // `h-control-compact rounded-(--control-radius-compact) px-2`.
+                    .height(RaftTheme.controls.compactHeight)
+                    .background(colors.fillMuted, RoundedCornerShape(RaftTheme.controls.compactRadius))
+                    .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -7049,14 +7052,14 @@ private fun ComposerTextChip(
             leadingIcon?.let {
                 RaftLucideIcon(
                     name = it,
-                    color = RaftColor.TextMutedGrayArgb,
+                    color = raftArgbHex(colors.foregroundMuted),
                     modifier = Modifier.size(12.dp)
                 )
             }
             Text(
                 text = text,
-                style = RaftType.Caption.copy(color = RaftColor.TextBlack.copy(alpha = 0.4f)),
-                color = RaftColor.TextBlack.copy(alpha = 0.4f),
+                style = RaftType.Caption.withRaftFontWeight(FontWeight.SemiBold),
+                color = colors.foregroundMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

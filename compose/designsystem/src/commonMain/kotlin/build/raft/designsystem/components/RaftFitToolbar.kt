@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.LocalRaftStrings
 import build.raft.designsystem.theme.RaftPointerInput
+import build.raft.designsystem.theme.RaftScale
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
@@ -306,12 +307,15 @@ fun RaftFitToolbar(
     val filterMenuOpenChange: (String, Boolean) -> Unit = { key, open ->
         if (open) openFilterMenu = key else if (openFilterMenu == key) openFilterMenu = null
     }
-    val fine = RaftTheme.pointerInput == RaftPointerInput.Fine
-    // `control-height-small`: 32 with a finger, the 34 control height on a desktop.
+    // `control-height-small`: 32 with a finger (or in a narrow mouse window), 34 on a wide desktop.
     val controlHeight = RaftTheme.sizes.controlHeightSmall
-    // raft-design Spacing › Heights: the header air round the controls, less the seam below.
-    val airTop = if (fine) 5.dp else 8.dp
-    val airBottom = if (fine) 4.dp else 8.dp
+    // raft-design Spacing › Heights (raft-ui 0.117.0, #1658): 8dp (`list-toolbar-air`) above and
+    // below on touch and narrow mouse windows (49dp 1-line, 89dp 2-line); 5dp/4dp on a wide desktop
+    // (44dp 1-line, 86dp 2-line with the 34dp small control and seam).
+    val air = RaftTheme.sizes.listToolbarAir
+    val desktopToolbar = RaftTheme.scale == RaftScale.Wide && RaftTheme.pointerInput == RaftPointerInput.Fine
+    val airTop = if (desktopToolbar) 5.dp else air
+    val airBottom = if (desktopToolbar) 4.dp else air
     val seam = RaftTheme.colors.lineSeam
     val placeholderStyle = RaftTheme.typography.field
     val measurer = rememberTextMeasurer()

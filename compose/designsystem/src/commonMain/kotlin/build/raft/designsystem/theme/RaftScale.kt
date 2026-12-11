@@ -103,10 +103,15 @@ data class RaftControlMetrics(
     /** `--control-height-cta`: the full-width call to action of a sign-in or setup form (Button `xl`). */
     val ctaHeight: Dp,
     /**
-     * `--control-height-compact` (raft-ui 0.115.1): a Button at `compact`, an action on a dense
-     * status line, as tall as the status chip beside it. 22 with a finger, 20 under a fine pointer.
+     * `--control-height-compact` (raft-ui 0.115.1): a chip, tag, soft/outline badge, or Button at
+     * `compact` on a dense status line. 22 with a finger, 20 on a desktop.
      */
     val compactHeight: Dp,
+    /**
+     * `--control-radius-compact` (raft-ui 0.117.0, raft-design #1658): the corner of a chip, tag,
+     * soft/outline badge, or Button at `compact`. 6 at 22 with a finger, 4 at 20 on a desktop.
+     */
+    val compactRadius: Dp,
     /** `--control-icon-size`: the icon in a [height] icon button. */
     val iconSize: Dp,
     /**
@@ -216,6 +221,7 @@ data class RaftControlMetrics(
                 height = tokens.controlHeight,
                 ctaHeight = tokens.controlHeightCta,
                 compactHeight = tokens.controlHeightCompact,
+                compactRadius = tokens.controlRadiusCompact,
                 iconSize = tokens.controlIconSize,
                 hitInset = tokens.controlHitInset,
                 embeddedSize = tokens.controlEmbeddedSize,

@@ -541,15 +541,23 @@ fun RaftPickerTriggerButton(
     }
 }
 
-/** The height of a [RaftPickerTriggerButton] at [size]: [RaftPickerTriggerSize.Control] follows the theme's control height. */
+/** The height of a [RaftPickerTriggerButton] at [size]: [RaftPickerTriggerSize.Control] and [RaftPickerTriggerSize.Chip] follow the theme's control metrics. */
 @Composable
 private fun raftPickerTriggerHeight(size: RaftPickerTriggerSize): Dp =
-    if (size == RaftPickerTriggerSize.Control) RaftTheme.controls.height else size.height
+    when (size) {
+        RaftPickerTriggerSize.Control -> RaftTheme.controls.height
+        RaftPickerTriggerSize.Chip -> RaftTheme.controls.compactHeight
+        RaftPickerTriggerSize.Default -> size.height
+    }
 
-/** The corners of a [RaftPickerTriggerButton] at [size]: [RaftPickerTriggerSize.Control] takes `--control-radius`. */
+/** The corners of a [RaftPickerTriggerButton] at [size]: [RaftPickerTriggerSize.Control] takes `--control-radius` and [RaftPickerTriggerSize.Chip] takes `--control-radius-compact`. */
 @Composable
 private fun raftPickerTriggerRadius(size: RaftPickerTriggerSize): Dp =
-    if (size == RaftPickerTriggerSize.Control) RaftTheme.controls.controlRadius else size.radius
+    when (size) {
+        RaftPickerTriggerSize.Control -> RaftTheme.controls.controlRadius
+        RaftPickerTriggerSize.Chip -> RaftTheme.controls.compactRadius
+        RaftPickerTriggerSize.Default -> size.radius
+    }
 
 /** [RaftPickerTriggerButton]'s box: fill, ring, press and hover, focus ring and the 44dp touch target. */
 @Composable
@@ -651,7 +659,8 @@ private const val PickerTriggerTrailingId = "picker-trigger-trailing"
 /**
  * [RaftPickerTriggerButton]'s metrics: [Default] is raft-ui PickerTriggerButton (32dp
  * minimum, control radius, 10dp ends, footnote, 14dp marks); [Chip] the editable chip's
- * (22dp, chip radius, 7dp ends, 12/16, 12dp marks), the same box as [RaftTaskStatusBadge]
+ * (`control-height-compact` 22dp / 20dp desktop, `control-radius-compact` 6dp / 4dp desktop,
+ * 7dp ends, 12/16, 12dp marks), the same box as [RaftTaskStatusBadge]
  * [RaftTaskStatusBadgeSize.Md] so the two read as one kind of control in a row; [Control] is
  * as tall as a field (web `h-control`: the theme's control height, 44dp with a finger and 34dp
  * under a fine pointer, at `--control-radius`), for a trigger beside a search box.

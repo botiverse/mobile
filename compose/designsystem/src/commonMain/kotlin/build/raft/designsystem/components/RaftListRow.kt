@@ -45,6 +45,7 @@ import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
+import build.raft.designsystem.tokens.RaftUiComponentTokens
 import build.raft.designsystem.tokens.RaftUiThemeColors
 
 /** raft-ui ListRow `variant`. */
@@ -53,17 +54,25 @@ enum class RaftListRowVariant(
     internal val ruleStart: Dp?,
     /** The least height under a fine pointer (a mouse or trackpad). */
     internal val minHeight: Dp,
-    /** The least height with a finger (raft-ui `pointer-coarse:`). */
+    /** The least height with a finger (raft-ui `list-row.min-height`). */
     internal val touchMinHeight: Dp = minHeight,
-    /** The padding above and below the content with a finger (raft-ui `pointer-coarse:py-*`; `py-3` otherwise). */
-    internal val touchPaddingY: Dp = 12.dp,
+    /** The padding above and below the content under a mouse or trackpad (`py-list-row-inset` on Default, `py-3` otherwise). */
+    internal val paddingY: Dp = RaftListRowPaddingY,
+    /** The padding above and below the content with a finger (`py-list-row-inset` on Default, `py-3` otherwise). */
+    internal val touchPaddingY: Dp = RaftListRowPaddingY,
 ) {
     /**
-     * A conversation, a person or an agent: a 35dp leading block. raft-ui `min-h-16
-     * pointer-coarse:min-h-14 pointer-coarse:py-2`: at least 64dp with 12dp above and below under
-     * a mouse or trackpad, 56dp with 8dp by touch.
+     * A conversation, a person or an agent: a 35dp leading block. raft-ui 0.117.0 (raft-design #1658)
+     * `min-h-list-row py-list-row-inset`: at least 56dp with a finger, no minimum height under a
+     * mouse or trackpad, 8dp above and below its content with every pointer.
      */
-    Default(63.dp, 64.dp, touchMinHeight = 56.dp, touchPaddingY = 8.dp),
+    Default(
+        ruleStart = 63.dp,
+        minHeight = RaftUiComponentTokens.Fine.listRowMinHeight,
+        touchMinHeight = RaftUiComponentTokens.Touch.listRowMinHeight,
+        paddingY = RaftUiComponentTokens.Fine.listRowInset,
+        touchPaddingY = RaftUiComponentTokens.Touch.listRowInset,
+    ),
 
     /** A setting: title (and its consequence), then a value and a chevron, or a switch. */
     Plain(16.dp, 0.dp),
@@ -501,8 +510,8 @@ fun RaftListRow(
 private val RaftListRowPaddingY = 12.dp
 
 /**
- * The least height of a [RaftListRow] under [pointer] (a default row is 56dp by touch, 64dp under
- * a mouse or trackpad): an attached interactive plain row stays a [controlHeight] target.
+ * The least height of a [RaftListRow] under [pointer] (a default row is 56dp by touch, no floor
+ * (0dp) under a mouse or trackpad): an attached interactive plain row stays a [controlHeight] target.
  */
 internal fun raftListRowMinHeight(
     variant: RaftListRowVariant,
@@ -515,9 +524,9 @@ internal fun raftListRowMinHeight(
     return if (attached && interactive && variant == RaftListRowVariant.Plain) maxOf(least, controlHeight) else least
 }
 
-/** The padding above and below a [RaftListRow]'s content under [pointer]: a default row's 8dp by touch, else 12dp. */
+/** The padding above and below a [RaftListRow]'s content under [pointer]: a default row's 8dp (`list-row.inset`) on every pointer, else 12dp. */
 internal fun raftListRowPaddingY(variant: RaftListRowVariant, pointer: RaftPointerInput = RaftPointerInput.Touch): Dp =
-    if (pointer == RaftPointerInput.Fine) RaftListRowPaddingY else variant.touchPaddingY
+    if (pointer == RaftPointerInput.Fine) variant.paddingY else variant.touchPaddingY
 
 /** The padding above a [RaftListRow]'s content: none for an attached plain row (it follows the row it belongs to). */
 internal fun raftListRowTopPadding(

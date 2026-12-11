@@ -273,10 +273,11 @@ private fun QuotedDot(modifier: Modifier = Modifier) {
 @Composable
 fun RaftMessageQuotedPreviewAttachment(label: String, modifier: Modifier = Modifier) {
     val colors = RaftTheme.colors
+    val controls = RaftTheme.controls
     Box(
         modifier
-            .height(22.dp)
-            .clip(RoundedCornerShape(RaftRadius.Chip))
+            .height(controls.compactHeight)
+            .clip(RoundedCornerShape(controls.compactRadius))
             .background(colors.fillMuted)
             .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center,

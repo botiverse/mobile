@@ -421,13 +421,14 @@ fun RaftMessageForwardedBundleAttachment(
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
-    val shape = RoundedCornerShape(RaftRadius.Chip)
+    val controls = RaftTheme.controls
+    val shape = RoundedCornerShape(controls.compactRadius)
     val interaction = remember { RaftDirectInteractionSource() }
     // `interactive`: `hover:overlay-medium active:overlay-medium`.
     val overlay = rememberRaftStateOverlay(interaction, RaftHoverTier.Medium, enabled = onClick != null)
     Row(
         modifier
-            .height(22.dp)
+            .height(controls.compactHeight)
             // The 22dp chip takes touches up to 44dp round it (raft-ui's `::after`), outside its
             // clip so the ring reaches it; layout and look unchanged (#proj-mobile:#547).
             .then(if (onClick != null) Modifier.raftTouchTarget(enabled = true, interactionSource = interaction, onClick = onClick) else Modifier)

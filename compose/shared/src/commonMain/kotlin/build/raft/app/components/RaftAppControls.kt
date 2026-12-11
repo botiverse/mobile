@@ -54,6 +54,7 @@ import build.raft.designsystem.components.raftPointerHover
 import build.raft.designsystem.components.raftStateOverlay
 import build.raft.designsystem.components.rememberRaftStateOverlay
 import build.raft.designsystem.components.rememberRaftInteractionSource
+import build.raft.designsystem.theme.RaftTheme
 
 internal data class SegmentedControlOption(
     val value: String,
@@ -159,8 +160,8 @@ internal fun RaftAnchoredMetaChip(
             surface = RaftPressSurface.Paper,
             enabled = interactive && pressFeedback
         )
-    // raft: chips are 6dp-radius tags (`rounded-chip`); a colour block keeps its ink edge.
-    val chipShape = RoundedCornerShape(RaftAppRadius.Chip)
+    // raft-ui 0.117.0: compact chips take `--control-radius-compact` (6dp touch, 4dp desktop).
+    val chipShape = RoundedCornerShape(RaftTheme.controls.compactRadius)
     Box(
         modifier =
             Modifier
