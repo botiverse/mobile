@@ -13,6 +13,7 @@ import build.raft.app.isRaftAndroidWebContainerEnabledSnapshot
 import build.raft.app.raftWebContainerTelemetrySink
 import build.raft.webcontainer.AndroidWebContainerStartup
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Warms the Android WebView provider process so the first real web surface does not pay
@@ -51,6 +52,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   `RaftWebViewRendererGone`), drops `warmInstance`, destroys the WebView and returns true. The
  *   warm-up is not redone: the provider stays loaded and the next product WebView starts a new
  *   renderer itself.
+ * - **Never while hidden.** `new WebView(context)` loads the provider synchronously on the main
+ *   thread; in a background process (cgrp=background, CPU-starved) that took tens of seconds and a
+ *   broadcast arriving meanwhile (an FCM `c2dm RECEIVE`) hit a background ANR. So neither the
+ *   warm-up start nor its main-idle construction step runs while the app is hidden
+ *   ([onAppHidden]): it is parked (one slot, still single shot) and re-queued on the next main
+ *   idle slot after [onAppShown].
  *
  * The warm-up does not change any security-relevant setting on the real surfaces: those are
  * applied per-instance in `SlockSandboxWebViewRenderView.configureWebView()`.
@@ -144,6 +151,13 @@ internal object RaftAndroidWebViewWarmup {
     private var appHidden: Boolean = false
 
     /**
+     * The warm-up step that found the app hidden, parked until [onAppShown]. At most one: the
+     * warm-up flow is linear (one start, one idle step), and taking it with `getAndSet(null)`
+     * means a parked step runs at most once however visibility flaps.
+     */
+    private val deferredWhileHidden = AtomicReference<(() -> Unit)?>(null)
+
+    /**
      * Test seams for pausing/resuming the detached warm WebView when the process moves to/from
      * background, preventing cached-process Chromium Binder IPC churn.
      */
@@ -193,6 +207,9 @@ internal object RaftAndroidWebViewWarmup {
     /** Called when any activity returns to the foreground; resumes the warm instance if still live. */
     fun onAppShown() {
         appHidden = false
+        // Re-queue a warm-up step parked while hidden; it waits for the next main idle slot, so
+        // the return to the foreground (Frame 1) never pays for it.
+        runDeferredIfShown()
         warmInstance ?: return
         runCatching {
             dispatchMain {
@@ -243,6 +260,38 @@ internal object RaftAndroidWebViewWarmup {
     private fun scheduleInternal(contextSentinel: Any?) {
         if (!attempted.compareAndSet(false, true)) return
         val startedNs = System.nanoTime()
+        if (appHidden) {
+            deferUntilShown("schedule") { startWarmup(contextSentinel, startedNs) }
+            return
+        }
+        startWarmup(contextSentinel, startedNs)
+    }
+
+    /**
+     * Parks [step] until the app is shown again. Production calls this and [onAppShown] on the
+     * main thread; the re-check covers a [schedule] from another thread racing [onAppShown].
+     */
+    private fun deferUntilShown(stage: String, step: () -> Unit) {
+        deferredWhileHidden.set(step)
+        runCatching { log("webview_warmup deferred reason=app_hidden stage=$stage") }
+        runDeferredIfShown()
+    }
+
+    private fun runDeferredIfShown() {
+        if (appHidden) return
+        val step = deferredWhileHidden.getAndSet(null) ?: return
+        runCatching { step() }
+            .onFailure { error ->
+                runCatching {
+                    logWarn(
+                        "webview_warmup skipped reason=deferred_exception errorType=" +
+                            (error::class.simpleName ?: "unknown")
+                    )
+                }
+            }
+    }
+
+    private fun startWarmup(contextSentinel: Any?, startedNs: Long) {
         val preferAsyncStartup = runCatching { resolveAsyncStartupPreferred() }.getOrDefault(false)
         if (!preferAsyncStartup) {
             queueDetachedWarmRenderer(contextSentinel, startedNs)
@@ -292,6 +341,14 @@ internal object RaftAndroidWebViewWarmup {
         val queued =
             runCatching {
                 dispatch {
+                    // The idle slot can come long after scheduling: if the app went to the
+                    // background meanwhile, constructing now would block a starved main thread.
+                    if (appHidden) {
+                        deferUntilShown("idle") {
+                            queueDetachedWarmRenderer(contextSentinel, startedNs, alreadyResolved)
+                        }
+                        return@dispatch
+                    }
                     val targetContext =
                         if (alreadyResolved) {
                             contextSentinel
@@ -362,6 +419,7 @@ internal object RaftAndroidWebViewWarmup {
         attempted.set(false)
         warmInstance = null
         appHidden = false
+        deferredWhileHidden.set(null)
         createWarmInstance = { context -> newWarmWebView(context as Context) }
         dispatch = ::dispatchOnMainIdle
         dispatchMain = ::dispatchOnMainThread
