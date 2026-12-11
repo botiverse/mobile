@@ -53,6 +53,7 @@ import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftBackHandler
 import build.raft.app.RaftCenteredLoading
 import build.raft.app.RaftColor
+import build.raft.app.RaftHeaderStackedLines
 import build.raft.app.RaftFilePreviewPayload
 import build.raft.app.RaftHeaderIconAction
 import build.raft.app.RaftLucideIcon
@@ -878,18 +879,23 @@ internal fun SettingsFeedbackTicketsScreen(
  */
 @Composable
 private fun RowScope.FeedbackTicketHeadTitle(ticket: FeedbackTicket) {
-    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    RaftHeaderStackedLines(
+        modifier = Modifier.weight(1f),
+        gap = 2.dp,
+        secondary = {
+            RaftText(
+                feedbackTicketMetaLine(ticket),
+                style = RaftTheme.typography.footnote,
+                color = RaftTheme.colors.foregroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+    ) {
         RaftText(
             ticket.title,
             style = RaftTheme.typography.headline.copy(fontWeight = FontWeight.SemiBold),
             color = RaftTheme.colors.foreground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        RaftText(
-            feedbackTicketMetaLine(ticket),
-            style = RaftTheme.typography.footnote,
-            color = RaftTheme.colors.foregroundMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

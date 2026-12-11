@@ -56,7 +56,8 @@ class AgentLoungeConversationMenuScreenshotTest {
                     )
                 }
             CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
-                RaftDesignSystemTheme {
+                // Cropped 320dp strip of a standard 390dp phone (not a short phone screen).
+                RaftDesignSystemTheme(forceDark = false, shortHead = false) {
                     Box(Modifier.fillMaxSize().background(RaftColor.Canvas)) {
                         AgentConversationAvatarMenuButton(
                             agentId = "agent-scout",

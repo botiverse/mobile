@@ -9,6 +9,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -17,7 +18,6 @@ import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
@@ -53,6 +53,8 @@ import build.raft.app.thread.ThreadHeaderDisplayModel
 import build.raft.app.thread.ThreadPageHeader
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftSideColumnKeepOut
+import build.raft.designsystem.theme.RaftAppearance
+import build.raft.designsystem.theme.RaftScale
 import build.raft.designsystem.theme.RaftTheme
 import kotlin.math.abs
 import kotlin.test.AfterTest
@@ -111,9 +113,10 @@ class ShortPhoneHeaderUiTest {
             setContent {
                 val density = LocalDensity.current
                 Host {
+                    val controls = RaftTheme.controls
                     SideEffect {
-                        resolvedHeadHeight = RaftTheme.controls.headHeight
-                        resolvedAvatar = RaftTheme.controls.headAvatar
+                        resolvedHeadHeight = controls.headHeight
+                        resolvedAvatar = controls.headAvatar
                     }
                     Box(Modifier.onGloballyPositioned { headerHeightDp = with(density) { it.size.height.toDp().value } }) {
                         SampleChannelHeader(applyTopSafeArea = false)
@@ -152,7 +155,8 @@ class ShortPhoneHeaderUiTest {
             setContent {
                 val density = LocalDensity.current
                 Host {
-                    SideEffect { resolvedHeadHeight = RaftTheme.controls.headHeight }
+                    val controls = RaftTheme.controls
+                    SideEffect { resolvedHeadHeight = controls.headHeight }
                     RaftSideColumnScaffold(posture = duoOuterPosture) {
                         Column(Modifier.fillMaxSize()) {
                             Box(Modifier.onGloballyPositioned { headerHeightDp = with(density) { it.size.height.toDp().value } }) {
@@ -170,12 +174,40 @@ class ShortPhoneHeaderUiTest {
 
     @Test
     @Config(sdk = [34], qualifiers = "w466dp-h678dp-xhdpi")
+    fun duoOuterPanelBackHeaderUses48DpTotalHeadAndDropsSubtitle() =
+        runRobolectricComposeUiTest {
+            var headerHeightDp = 0f
+            setContent {
+                val density = LocalDensity.current
+                Host {
+                    RaftSideColumnScaffold(posture = duoOuterPosture) {
+                        Column(Modifier.fillMaxSize()) {
+                            Box(Modifier.onGloballyPositioned { headerHeightDp = with(density) { it.size.height.toDp().value } }) {
+                                RaftPanelBackHeader(
+                                    title = "Drafts",
+                                    subtitle = "3 unsent messages",
+                                    onBack = {},
+                                    topSafeAreaOverride = raftTopSafeAreaPadding(),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            assertNearDp(48f, headerHeightDp, "Duo outer RaftPanelBackHeader height")
+            onNodeWithText("Drafts").assertIsDisplayed()
+            onNodeWithText("3 unsent messages").assertIsNotDisplayed()
+        }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w466dp-h678dp-xhdpi")
     fun duoOuterArtifactsHomeUses48DpHeadAndDropsCountLine() =
         runRobolectricComposeUiTest {
             var resolvedHeadHeight = 0.dp
             setContent {
                 Host {
-                    SideEffect { resolvedHeadHeight = RaftTheme.controls.headHeight }
+                    val controls = RaftTheme.controls
+                    SideEffect { resolvedHeadHeight = controls.headHeight }
                     RaftSideColumnScaffold(posture = duoOuterPosture) {
                         ArtifactsHomeScreen(
                             state = sampleArtifactsState(),
@@ -203,7 +235,8 @@ class ShortPhoneHeaderUiTest {
             var resolvedHeadHeight = 0.dp
             setContent {
                 Host {
-                    SideEffect { resolvedHeadHeight = RaftTheme.controls.headHeight }
+                    val controls = RaftTheme.controls
+                    SideEffect { resolvedHeadHeight = controls.headHeight }
                     ArtifactsHomeScreen(
                         state = sampleArtifactsState(),
                         view = ArtifactsHomeView.List,
@@ -231,7 +264,8 @@ class ShortPhoneHeaderUiTest {
             setContent {
                 val density = LocalDensity.current
                 Host {
-                    SideEffect { resolvedHeadHeight = RaftTheme.controls.headHeight }
+                    val controls = RaftTheme.controls
+                    SideEffect { resolvedHeadHeight = controls.headHeight }
                     RaftArtifactViewerFrame(
                         title = "q4-launch-plan.html",
                         onBack = {},
@@ -244,7 +278,7 @@ class ShortPhoneHeaderUiTest {
                             Modifier
                                 .fillMaxSize()
                                 .onGloballyPositioned { coords ->
-                                    contentTopDp = with(density) { coords.localToRoot(androidx.compose.ui.geometry.Offset.Zero).y.toDp().value }
+                                    contentTopDp = with(density) { coords.localToRoot(Offset.Zero).y.toDp().value }
                                 },
                         )
                     }
@@ -252,6 +286,22 @@ class ShortPhoneHeaderUiTest {
             }
             assertEquals(48.dp, resolvedHeadHeight)
             assertNearDp(48f, contentTopDp, "iPhone SE Artifact viewer bar height")
+        }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w375dp-h667dp-xhdpi")
+    fun nestedThemeWithSameCompactScaleInheritsPinnedShortHead() =
+        runRobolectricComposeUiTest {
+            var innerHeadHeight = 0.dp
+            setContent {
+                RaftTheme(appearance = RaftAppearance.Light, scale = RaftScale.Compact, shortHead = false) {
+                    RaftTheme(appearance = RaftAppearance.Light, scale = RaftScale.Compact) {
+                        val controls = RaftTheme.controls
+                        SideEffect { innerHeadHeight = controls.headHeight }
+                    }
+                }
+            }
+            assertEquals(56.dp, innerHeadHeight)
         }
 
     @Test
@@ -264,9 +314,10 @@ class ShortPhoneHeaderUiTest {
             setContent {
                 val density = LocalDensity.current
                 Host {
+                    val controls = RaftTheme.controls
                     SideEffect {
-                        resolvedHeadHeight = RaftTheme.controls.headHeight
-                        resolvedAvatar = RaftTheme.controls.headAvatar
+                        resolvedHeadHeight = controls.headHeight
+                        resolvedAvatar = controls.headAvatar
                     }
                     Box(Modifier.onGloballyPositioned { headerHeightDp = with(density) { it.size.height.toDp().value } }) {
                         SampleChannelHeader(applyTopSafeArea = false)
@@ -323,7 +374,6 @@ class ShortPhoneHeaderUiTest {
                     channelKind = "channel",
                 ),
             applyTopSafeArea = applyTopSafeArea,
-            topSafeAreaOverride = if (applyTopSafeArea) raftTopSafeAreaPadding() else 0.dp,
             onBack = {},
             onOpenInChannel = {},
             onOpenMemberProfile = {},

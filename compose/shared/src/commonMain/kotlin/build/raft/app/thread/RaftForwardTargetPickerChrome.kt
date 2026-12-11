@@ -41,6 +41,7 @@ import build.raft.app.members.RaftAppBotBadge
 import build.raft.app.RaftAppRadius
 import build.raft.app.RaftChannelKindIcon
 import build.raft.app.RaftColor
+import build.raft.app.RaftHeaderStackedLines
 import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftContentLucideIcon
@@ -132,18 +133,22 @@ internal fun RaftForwardPickerHeader(
             }
         },
         titleContent = {
-            Column(modifier = Modifier.weight(1f)) {
+            RaftHeaderStackedLines(
+                modifier = Modifier.weight(1f),
+                secondary = {
+                    RaftText(
+                        text = subtitle,
+                        style = typography.caption,
+                        color = colors.foregroundHint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+            ) {
                 RaftText(
                     text = stringResource(Res.string.thread_forward_select_destinations),
                     style = typography.headline,
                     color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                RaftText(
-                    text = subtitle,
-                    style = typography.caption,
-                    color = colors.foregroundHint,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

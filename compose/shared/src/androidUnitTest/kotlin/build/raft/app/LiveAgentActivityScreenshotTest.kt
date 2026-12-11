@@ -123,7 +123,7 @@ internal fun workingNowFixtureSource(): RaftWorkingNowSource =
 @Composable
 private fun PhoneHome(open: Boolean) {
     // Cropped 560dp viewport of a standard 390dp phone Home bar (not a short phone screen).
-    build.raft.app.components.RaftDesignSystemTheme(shortHead = false) {
+    build.raft.app.components.RaftDesignSystemTheme(forceDark = false, shortHead = false) {
         Box(Modifier.fillMaxSize()) {
         RaftStructuralHomeShell(
             currentServerName = "Raft",

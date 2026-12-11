@@ -216,7 +216,7 @@ fun RaftTheme(
     val resolvedPointerInput = pointerInput ?: LocalRaftPointerInput.current ?: RaftPointerInputState.current
     val resolvedShortHead =
         shortHead
-            ?: (if (scale == null) LocalRaftShortHead.current else null)
+            ?: (if (scale == null || scale == LocalRaftScale.current) LocalRaftShortHead.current else null)
             ?: raftAutoShortHead(resolvedScale)
     // raft-ui styles.css "Desktop type" (raft-design #601): desktop sizes only on a wide window
     // with a mouse or trackpad; a phone, and a touch screen at any width, keep the phone scale.

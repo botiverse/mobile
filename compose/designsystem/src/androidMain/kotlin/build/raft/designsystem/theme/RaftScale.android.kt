@@ -22,28 +22,35 @@ internal actual fun raftPlatformUnmeasuredWindowWidth(): Dp? =
 
 /**
  * The physical display height in dp (orientation aware, immune to status/navigation bars and IME).
- * Reads [LocalConfiguration] so orientation changes trigger recomposition.
+ * Reads [LocalConfiguration] so orientation changes trigger recomposition. Uses the display's own
+ * density (falling back to [LocalDensity]) so local density overrides in tests/subtrees cannot skew
+ * physical screen height, and guards [WindowManager] access for non-visual contexts (LayoutLib).
  */
 @Composable
 @ReadOnlyComposable
 internal actual fun raftPlatformScreenHeight(): Dp? {
     val configuration = LocalConfiguration.current
     val context = LocalContext.current
-    val density = LocalDensity.current.density
-    if (density > 0f) {
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+    val fallbackDensity = LocalDensity.current.density
+    val displayMetrics = context.resources.displayMetrics
+    val displayDensity = displayMetrics.density.takeIf { it > 0f } ?: fallbackDensity
+    if (displayDensity > 0f) {
+        val wm = runCatching { context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager }.getOrNull()
         if (wm != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val heightPx = wm.maximumWindowMetrics.bounds.height()
-                if (heightPx > 0) return (heightPx / density).dp
+                val heightPx = runCatching { wm.maximumWindowMetrics.bounds.height() }.getOrNull() ?: 0
+                if (heightPx > 0) return (heightPx / displayDensity).dp
             } else {
                 @Suppress("DEPRECATION")
-                val realMetrics = DisplayMetrics().also { wm.defaultDisplay?.getRealMetrics(it) }
-                if (realMetrics.heightPixels > 0) return (realMetrics.heightPixels / density).dp
+                val realMetrics =
+                    runCatching { DisplayMetrics().also { wm.defaultDisplay?.getRealMetrics(it) } }.getOrNull()
+                if (realMetrics != null && realMetrics.heightPixels > 0) {
+                    val realDensity = realMetrics.density.takeIf { it > 0f } ?: displayDensity
+                    return (realMetrics.heightPixels / realDensity).dp
+                }
             }
         }
-        val metrics = context.resources.displayMetrics
-        if (metrics.heightPixels > 0) return (metrics.heightPixels / density).dp
+        if (displayMetrics.heightPixels > 0) return (displayMetrics.heightPixels / displayDensity).dp
     }
     return configuration.screenHeightDp.takeIf { it > 0 }?.dp
 }

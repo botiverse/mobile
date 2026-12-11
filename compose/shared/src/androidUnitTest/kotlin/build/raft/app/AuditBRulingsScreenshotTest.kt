@@ -145,7 +145,8 @@ class AuditBRulingsScreenshotTest {
                     object : Pager() {}.apply { pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) }) }
                 }
             CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
-                RaftDesignSystemTheme {
+                // Cropped strips of a standard 412dp phone (not a short phone screen).
+                RaftDesignSystemTheme(forceDark = false, shortHead = false) {
                     Box(Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas)) { content() }
                 }
             }

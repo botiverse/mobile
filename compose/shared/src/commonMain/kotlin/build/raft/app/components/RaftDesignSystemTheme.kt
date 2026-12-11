@@ -49,8 +49,13 @@ import build.raft.designsystem.theme.RaftTheme
  * inside this wrapper: outside any designsystem theme that read throws.
  */
 @Composable
+internal fun RaftDesignSystemTheme(content: @Composable () -> Unit) =
+    RaftDesignSystemTheme(forceDark = false, shortHead = null, content = content)
+
+/** [RaftDesignSystemTheme]; [forceDark]: dark tokens whatever the app's appearance (chrome over a photo viewer's dark backdrop). */
+@Composable
 internal fun RaftDesignSystemTheme(
-    forceDark: Boolean = false,
+    forceDark: Boolean,
     shortHead: Boolean? = null,
     content: @Composable () -> Unit,
 ) {

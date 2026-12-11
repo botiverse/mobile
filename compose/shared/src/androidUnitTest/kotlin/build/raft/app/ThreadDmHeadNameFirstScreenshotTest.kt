@@ -48,7 +48,7 @@ class ThreadDmHeadNameFirstScreenshotTest {
             val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
             CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
                 // Cropped 240dp strip of a standard 390dp phone head (not a short phone screen).
-                RaftDesignSystemTheme(shortHead = false) {
+                RaftDesignSystemTheme(forceDark = false, shortHead = false) {
                     Column(Modifier.fillMaxSize().background(RaftColor.Canvas)) {
                         DmHead("Daniel", "Message received")
                         DmHead("Release coordinator", "Reviewing release readiness")

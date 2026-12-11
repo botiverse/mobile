@@ -71,6 +71,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -627,13 +628,29 @@ internal fun RaftPanelBackHeader(
                             }
                         }
                     } else {
-                        Column(
+                        val stackedSecondary: (@Composable () -> Unit)? =
+                            when {
+                                subtitleContent != null -> ({ Box(Modifier.raftSlot("panel-meta")) { subtitleContent() } })
+                                shownSubtitle != null -> ({
+                                    Text(
+                                        text = shownSubtitle,
+                                        modifier = Modifier.raftSlot("panel-meta"),
+                                        style = RaftType.Caption,
+                                        color = RaftColor.ForegroundHint,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                })
+                                else -> null
+                            }
+                        RaftHeaderStackedLines(
                             // Title tap is a hidden shortcut (scroll to top), not a control: no press wash.
                             modifier =
                                 Modifier
                                     .raftSlot("panel-header-content")
                                     .weight(1f)
                                     .then(if (subtitleContent == null) titleTapModifier else Modifier),
+                            secondary = stackedSecondary,
                         ) {
                             Text(
                                 text = title,
@@ -646,22 +663,6 @@ internal fun RaftPanelBackHeader(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (subtitleContent != null) {
-                                Box(Modifier.raftSlot("panel-meta")) {
-                                    subtitleContent()
-                                }
-                            } else {
-                                shownSubtitle?.let {
-                                    Text(
-                                        text = it,
-                                        modifier = Modifier.raftSlot("panel-meta"),
-                                        style = RaftType.Caption,
-                                        color = RaftColor.ForegroundHint,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
                         }
                     }
                 }
@@ -961,7 +962,9 @@ internal fun RaftHeaderStackedLines(
         val primaryPlaceable = measurables.first { it.layoutId == "primary" }.measure(loose)
         val secondaryMeasurable = measurables.firstOrNull { it.layoutId == "secondary" }
         val gapPx = gap.roundToPx()
-        val secondaryPlaceable = secondaryMeasurable?.measure(loose)
+        // Measure secondary with unbounded maxHeight so an empty primary cannot clamp secondary
+        // to maxHeight and falsely report that both lines fit.
+        val secondaryPlaceable = secondaryMeasurable?.measure(loose.copy(maxHeight = Constraints.Infinity))
         val fitsBoth =
             secondaryPlaceable != null &&
                 secondaryPlaceable.height > 0 &&
@@ -980,17 +983,18 @@ internal fun RaftHeaderStackedLines(
             }
         val width = rawWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
         val height = rawHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
+        val topOffset = ((height - rawHeight) / 2).coerceAtLeast(0)
         layout(width, height) {
             if (fitsBoth) {
                 if (secondaryFirst) {
-                    secondaryPlaceable!!.placeRelative(0, 0)
-                    primaryPlaceable.placeRelative(0, secondaryPlaceable.height + gapPx)
+                    secondaryPlaceable!!.placeRelative(0, topOffset)
+                    primaryPlaceable.placeRelative(0, topOffset + secondaryPlaceable.height + gapPx)
                 } else {
-                    primaryPlaceable.placeRelative(0, 0)
-                    secondaryPlaceable!!.placeRelative(0, primaryPlaceable.height + gapPx)
+                    primaryPlaceable.placeRelative(0, topOffset)
+                    secondaryPlaceable!!.placeRelative(0, topOffset + primaryPlaceable.height + gapPx)
                 }
             } else {
-                primaryPlaceable.placeRelative(0, 0)
+                primaryPlaceable.placeRelative(0, topOffset)
             }
         }
     }

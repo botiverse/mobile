@@ -72,7 +72,8 @@ private fun captureFeedbackAgentHint(name: String, appearance: RaftAppAppearance
     RaftRobolectricScreenshot.capture(name, appearance, reportDir = "build/reports/home-screenshots", activities = activities) {
         val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) }) } }
         CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
-            RaftDesignSystemTheme { AgentHintList() }
+            // Cropped 420dp viewport of a standard 390dp phone (not a short phone screen).
+            RaftDesignSystemTheme(forceDark = false, shortHead = false) { AgentHintList() }
         }
     }
 
@@ -108,7 +109,8 @@ private fun captureFeedbackFiledFrom(name: String, appearance: RaftAppAppearance
     RaftRobolectricScreenshot.capture(name, appearance, reportDir = "build/reports/home-screenshots", activities = activities) {
         val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) }) } }
         CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
-            RaftDesignSystemTheme { FiledFromTicket() }
+            // Cropped 420dp viewport of a standard 390dp phone (not a short phone screen).
+            RaftDesignSystemTheme(forceDark = false, shortHead = false) { FiledFromTicket() }
         }
     }
 
@@ -119,7 +121,8 @@ private fun captureFeedbackResolvedNoticeZh(name: String, appearance: RaftAppApp
         RaftRobolectricScreenshot.capture(name, appearance, reportDir = "build/reports/home-screenshots", activities = activities) {
             val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) }) } }
             CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
-                RaftDesignSystemTheme { ResolvedNoticeZhTicket() }
+                // Cropped 420dp viewport of a standard 390dp phone (not a short phone screen).
+                RaftDesignSystemTheme(forceDark = false, shortHead = false) { ResolvedNoticeZhTicket() }
             }
         }
     } finally {

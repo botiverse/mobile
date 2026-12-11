@@ -63,7 +63,7 @@ class ThreadArchivedChannelScreenshotTest {
                 }
             CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
                 // Cropped 460dp strip of a standard 390dp phone head (not a short phone screen).
-                RaftDesignSystemTheme(shortHead = false) {
+                RaftDesignSystemTheme(forceDark = false, shortHead = false) {
                     Column(Modifier.fillMaxSize().background(RaftColor.Canvas)) {
                         ArchivedChannelHead()
                         ArchivedFooter(canUnarchive = true)

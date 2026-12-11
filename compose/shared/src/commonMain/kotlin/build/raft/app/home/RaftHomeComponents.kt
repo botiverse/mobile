@@ -1644,7 +1644,7 @@ internal fun HomeNotificationCenterSecurityVisualScreen() {
             modifier =
                 Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = homeNotificationPopoverTopOffset(0.dp))
+                    .padding(top = homeNotificationPopoverTopOffset(0.dp, RaftTheme.controls.headHeight))
                     .homeNotificationPopoverPhoneWidth(),
             minWidth = 0.dp,
             maxWidth = HomeNotificationPopoverPhoneMaxWidth
@@ -6825,14 +6825,29 @@ private fun HomeTitlebar(
     val background = if (bellInColumn) RaftColor.Canvas else RaftColor.Frame
     val headHeight = RaftTheme.controls.headHeight
     val topInsetOverlap = if (bellInColumn) raftHeadTopInsetOverlap(topSafeArea) else 0.dp
-    val contentHeight = (headHeight - RaftAppStroke.Default - topInsetOverlap).coerceAtLeast(0.dp)
+    val totalHeight = homeShellHeaderHeight(topSafeArea, topInsetOverlap, headHeight)
+    val availableContentHeight = (totalHeight - RaftAppStroke.Thin).coerceAtLeast(0.dp)
+    val contentHeight =
+        if (bellInColumn && topInsetOverlap > 0.dp) {
+            // Keep RaftWorkspaceButton at its full 36dp inside the 48dp Duo outer head (11dp top + 36dp + 1dp seam).
+            maxOf((headHeight - RaftAppStroke.Thin - topInsetOverlap).coerceAtLeast(0.dp), RaftTopBarDefaults.itemSize)
+                .coerceAtMost(availableContentHeight)
+        } else {
+            (headHeight - RaftAppStroke.Default - topInsetOverlap).coerceAtLeast(0.dp)
+        }
+    val rowTopPadding =
+        if (bellInColumn && topInsetOverlap > 0.dp) {
+            (availableContentHeight - contentHeight).coerceAtLeast(0.dp)
+        } else {
+            topSafeArea
+        }
     // raft-ui phone head: the frame layer (Source Yellow in light) with a 1dp seam. The seam is
     // flattened onto the canvas like RaftTopPageHeader's, so it reads the same grey on every tab
     // (an alpha seam over the yellow frame came out yellow-brown).
     // The frame runs up under the status bar: the host's status bar icons follow it.
     RaftStatusBarBackdropClaim(background, enabled = topSafeArea > 0.dp)
     // Web names (`data-slot`/`data-testid`) on the head's parts, for the visual-testing component comparison.
-    Box(modifier = Modifier.raftSlot("panel-section-header").fillMaxWidth().height(homeShellHeaderHeight(topSafeArea, topInsetOverlap, headHeight)).background(background)) {
+    Box(modifier = Modifier.raftSlot("panel-section-header").fillMaxWidth().height(totalHeight).background(background)) {
         // Beside the Duo side column the switcher line is the page's first line, on paper, with the
         // same seam as every top-level head.
         Box(
@@ -6845,7 +6860,7 @@ private fun HomeTitlebar(
         androidx.compose.foundation.layout.Row(
             modifier =
                 Modifier
-                    .padding(top = topSafeArea)
+                    .padding(top = rowTopPadding)
                     .height(contentHeight)
                     // The frame runs edge to edge; the identity and bell stay in the safe area.
                     .raftSafeAreaHorizontalPadding()

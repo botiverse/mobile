@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
@@ -37,6 +38,7 @@ import build.raft.app.data.ArtifactsHomeView
 import build.raft.app.data.RaftEventBus
 import build.raft.app.data.RealtimeSubscription
 import build.raft.app.data.stringDescLocaleType
+import build.raft.app.markdown.ThreadMarkdownTagKind
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.raftEpochDayForDate
 import build.raft.app.resources.StringDesc
@@ -49,7 +51,6 @@ import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.ThreadHeaderDisplayModel
 import build.raft.app.thread.ThreadMessageCard
 import build.raft.app.thread.ThreadPageHeader
-import build.raft.app.thread.key
 import build.raft.app.thread.raftMessageBodyTextStyle
 import build.raft.designsystem.components.RaftSideColumnKeepOut
 import build.raft.designsystem.text.RaftText
@@ -103,7 +104,7 @@ class ShortPhoneHeaderScreenshotTest {
 
     @Test
     @Config(sdk = [34], qualifiers = "w375dp-h667dp-xhdpi")
-    fun iphoneSeChannel() = capture("short-phone.se.channel") { SamplePhoneChannel(topSafeArea = 20.dp) }
+    fun iphoneSeChannel() = capture("short-phone.se.channel") { SamplePhoneChannel(applyTopSafeArea = false) }
 
     @Test
     @Config(sdk = [34], qualifiers = "w375dp-h667dp-xhdpi")
@@ -132,7 +133,7 @@ class ShortPhoneHeaderScreenshotTest {
 
     @Test
     @Config(sdk = [34], qualifiers = "w375dp-h667dp-xhdpi")
-    fun tmpBeforeIphoneSeChannel() = capture("tmp-before.se.channel", shortHead = false) { SamplePhoneChannel(topSafeArea = 20.dp) }
+    fun tmpBeforeIphoneSeChannel() = capture("tmp-before.se.channel", shortHead = false) { SamplePhoneChannel(applyTopSafeArea = false) }
 
     @Test
     @Config(sdk = [34], qualifiers = "w375dp-h667dp-xhdpi")
@@ -167,7 +168,7 @@ class ShortPhoneHeaderScreenshotTest {
             LocalThreadHeaderMenuEventBus provides QuietEventBus,
             LocalRaftTimeContextProvider provides RaftTimeContextProvider(shortPhoneScreenshotTime),
         ) {
-            RaftDesignSystemTheme(shortHead = shortHead) {
+            RaftDesignSystemTheme(forceDark = false, shortHead = shortHead) {
                 Box(Modifier.fillMaxSize().background(RaftColor.Canvas)) {
                     content()
                 }
@@ -217,7 +218,7 @@ private val shortPhoneServers =
     )
 
 @Composable
-private fun SamplePhoneHome(topSafeArea: androidx.compose.ui.unit.Dp) {
+private fun SamplePhoneHome(topSafeArea: Dp) {
     RaftStructuralHomeShell(
         currentServerName = shortPhoneServers.first().name,
         currentServerId = shortPhoneServers.first().id,
@@ -246,7 +247,7 @@ private fun SamplePhoneHome(topSafeArea: androidx.compose.ui.unit.Dp) {
 }
 
 @Composable
-private fun SamplePhoneChannel(topSafeArea: androidx.compose.ui.unit.Dp) {
+private fun SamplePhoneChannel(applyTopSafeArea: Boolean) {
     val payload =
         RaftThreadScreenPayload(
             instanceId = "se-channel",
@@ -272,8 +273,7 @@ private fun SamplePhoneChannel(topSafeArea: androidx.compose.ui.unit.Dp) {
                     surfaceKind = RaftThreadSurfaceKind.Channel,
                     channelKind = "channel",
                 ),
-            applyTopSafeArea = false,
-            topSafeAreaOverride = topSafeArea,
+            applyTopSafeArea = applyTopSafeArea,
             onBack = {},
             onOpenInChannel = {},
             onOpenMemberProfile = {},
@@ -281,50 +281,45 @@ private fun SamplePhoneChannel(topSafeArea: androidx.compose.ui.unit.Dp) {
             onShowMembers = {},
             onShowSettings = {},
         )
-        Column(Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp)) {
-            val msgs =
-                listOf(
-                    RaftThreadMessageItem(
-                        id = "m1",
-                        authorId = "agent-kirby",
-                        authorName = "Kirby",
-                        authorKind = "agent",
-                        isOwn = false,
-                        avatarLabel = "K",
-                        seq = 1,
-                        timestampLabel = "2026-10-28T09:11:00Z",
-                        body = "Phone screens under 700pt tall take the 48pt short header.",
-                    ),
-                    RaftThreadMessageItem(
-                        id = "m2",
-                        authorId = "agent-reef",
-                        authorName = "Reef",
-                        authorKind = "agent",
-                        isOwn = false,
-                        avatarLabel = "R",
-                        seq = 2,
-                        timestampLabel = "2026-10-28T09:12:00Z",
-                        body = "Updated Home, conversations, and Artifacts together.",
-                    ),
-                )
-            val bodyStyle = raftMessageBodyTextStyle()
-            msgs.forEach { msg ->
+        Column(Modifier.weight(1f).fillMaxWidth().padding(top = RaftAppSpacing.Sm)) {
+            listOf(
+                RaftThreadMessageItem(
+                    id = "m1",
+                    authorId = "agent-kirby",
+                    authorName = "Kirby",
+                    authorKind = "agent",
+                    isOwn = false,
+                    avatarLabel = "K",
+                    seq = 1,
+                    timestampLabel = "2026-10-28T09:11:00Z",
+                    body = "Phone screens under 700pt tall take the 48pt short header.",
+                ),
+                RaftThreadMessageItem(
+                    id = "m2",
+                    authorId = "agent-reef",
+                    authorName = "Reef",
+                    authorKind = "agent",
+                    isOwn = false,
+                    avatarLabel = "R",
+                    seq = 2,
+                    timestampLabel = "2026-10-28T09:12:00Z",
+                    body = "Updated Home, conversations, and Artifacts together.",
+                ),
+            ).forEach { message ->
                 ThreadMessageCard(
-                    message = msg,
-                    currentUserId = null,
-                    currentUserDisplayName = null,
-                    messageBodyStyle = bodyStyle,
-                    showHeader = true,
-                    showReplyTrigger = false,
-                    showReactions = false,
-                    highlighted = false,
-                    onClick = {},
-                    onLongPress = {},
-                    onReply = {},
-                    onToggleReaction = { _ -> },
-                    onAddReaction = {},
-                    onAttachmentClick = {},
-                    onOpenLink = {},
+                    message = message,
+                    messageBodyTextStyle = raftMessageBodyTextStyle("md"),
+                    isMarkdownTagValid = { tag -> tag.kind == ThreadMarkdownTagKind.UserMention },
+                    timestampLabel = "9:${message.timestampLabel.substring(14, 16)} AM",
+                    onShowActions = {},
+                    onOpenMember = {},
+                    onOpenThread = {},
+                    onOpenTask = {},
+                    onOpenTaskStatusMenu = {},
+                    onToggleReaction = {},
+                    onOpenAttachment = {},
+                    onOpenMarkdownTag = { _, _ -> },
+                    onOpenMarkdownUrl = {},
                 )
             }
         }
@@ -393,7 +388,7 @@ private fun SampleArtifactsHome() {
 }
 
 @Composable
-private fun SampleArtifactViewer(topSafeArea: androidx.compose.ui.unit.Dp) {
+private fun SampleArtifactViewer(topSafeArea: Dp) {
     RaftArtifactViewerFrame(
         title = "q4-launch-plan.html",
         onBack = {},
@@ -403,7 +398,7 @@ private fun SampleArtifactViewer(topSafeArea: androidx.compose.ui.unit.Dp) {
         topSafeAreaOverride = topSafeArea,
     ) {
         Box(
-            modifier = Modifier.fillMaxSize().background(RaftTheme.colors.layerPanel),
+            modifier = Modifier.fillMaxSize().background(RaftTheme.colors.layerSidebar),
             contentAlignment = Alignment.Center,
         ) {
             Column(
