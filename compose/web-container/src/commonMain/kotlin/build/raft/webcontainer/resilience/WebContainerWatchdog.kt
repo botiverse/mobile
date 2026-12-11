@@ -240,6 +240,9 @@ class WebContainerWatchdog(
                 if (phase == WebContainerPhase.Loading) {
                     loadStartedAtMs = -1L
                     phase = if (hasPreviouslyCommitted) WebContainerPhase.Ready else WebContainerPhase.Idle
+                } else if (phase == WebContainerPhase.Committed) {
+                    // Handed off before it finished (its trailing finish is ignored): not a commit stall.
+                    commitStallReportedForGen = activeGeneration
                 }
                 WebContainerWatchdogAction.None
             }

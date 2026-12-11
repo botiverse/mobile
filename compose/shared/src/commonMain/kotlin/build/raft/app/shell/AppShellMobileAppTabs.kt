@@ -1450,6 +1450,9 @@ private fun AppShellMobileAppTabWebView(
     // a blank error): logs the load (`RaftWebViewLoad page=mobile_app_tab host=...`) and detects a
     // page that finished loading but stays blank ([appShellMobileAppTabShowsBlankError]).
     var loadAttempt by remember(sessionKey, effectiveLaunchUrl) { mutableIntStateOf(0) }
+    // Retry / Reload / Home start their load after the attempt is bumped, from a live page: the next
+    // watchdog waits for that load to start. A re-arm after a stall follows a load already started.
+    var nextAttemptAwaitsLoadStart by remember(sessionKey, effectiveLaunchUrl) { mutableStateOf(false) }
     val loadWatchdog =
         remember(sessionKey, effectiveLaunchUrl, storageResolution, loadAttempt) {
             if (effectiveLaunchUrl != null && storageResolution is RaftMobileWebPanelLaunchResolution.OpenInPanel) {
@@ -1459,7 +1462,7 @@ private fun AppShellMobileAppTabWebView(
                     retry = loadAttempt,
                     stallTimeoutMs = AppShellMobileAppTabBlankTimeoutMs,
                     probeUntilContent = true,
-                    awaitLoadStart = loadAttempt > 0,
+                    awaitLoadStart = loadAttempt > 0 && nextAttemptAwaitsLoadStart,
                     stallShowsError = ::appShellMobileAppTabShowsBlankError,
                 )
             } else {
@@ -1556,6 +1559,7 @@ private fun AppShellMobileAppTabWebView(
 
     fun reloadCurrentPage() {
         loadError = null
+        nextAttemptAwaitsLoadStart = true
         loadAttempt += 1
         if (signInUiState.declinedAuthorizeUrl != null) {
             signInHost.session.dismissDeclinedNotice()
@@ -1575,6 +1579,7 @@ private fun AppShellMobileAppTabWebView(
     fun loadAppHomepage() {
         val home = latestHomepageUrl.trim().takeIf { it.isNotEmpty() } ?: return
         loadError = null
+        nextAttemptAwaitsLoadStart = true
         loadAttempt += 1
         if (signInUiState.declinedAuthorizeUrl != null) {
             signInHost.session.dismissDeclinedNotice()
@@ -1869,6 +1874,7 @@ private fun AppShellMobileAppTabWebView(
                                 // shown, or a slow load that kept its loading bar): guard it with a fresh
                                 // attempt, once. A load stuck below 100% never rises again, so never re-arms.
                                 restartedAfterStall = guardedLoad
+                                nextAttemptAwaitsLoadStart = false
                                 loadAttempt += 1
                             }
                             navigationState = nextState

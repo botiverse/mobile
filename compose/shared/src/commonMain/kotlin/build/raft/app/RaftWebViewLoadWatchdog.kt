@@ -305,7 +305,8 @@ internal class RaftWebViewLoadWatchdog(
 
     fun onNavigationState(navigation: RaftWebViewNavigationState) {
         val loading = navigation.isLoading
-        if (loading) awaitingLoadStart = false
+        // Loading, or (a load whose start this watchdog missed) finished: the new document's state.
+        if (loading || navigation.progress >= 100) awaitingLoadStart = false
         if (loading && !lastLoading) dispatch(RaftWebViewLoadEvent.NavigationStarted)
         lastLoading = loading
         if (!loading && navigation.progress >= 100) dispatch(RaftWebViewLoadEvent.Finished)
