@@ -162,6 +162,7 @@ class RaftSizeTokens0119UiTest {
                         ),
                     selectedKey = "board",
                     onSelect = {},
+                    label = "View as",
                 ),
             primary = RaftFitToolbarPrimary(text = "New task", onClick = {}),
             wrap = wrap,
