@@ -50,7 +50,8 @@ class ThreadTaskHeadEditAnchorUiTest {
 
     private class Harness {
         val editing = mutableStateOf(false)
-        val listHeightDp = mutableStateOf(800)
+        // Below the window's height (800dp less the system bars), so every change reaches the list.
+        val listHeightDp = mutableStateOf(600)
         lateinit var viewport: ThreadListViewport
         lateinit var scope: CoroutineScope
         var dpPx = 1f
@@ -106,7 +107,7 @@ class ThreadTaskHeadEditAnchorUiTest {
     }
 
     /** The keyboard comes up over [frames] frames, taking [keyboardDp] off the list. */
-    private fun ComposeUiTest.keyboardUp(harness: Harness, keyboardDp: Int = 360, frames: Int = 6, eachFrame: (Int?) -> Unit = {}) {
+    private fun ComposeUiTest.keyboardUp(harness: Harness, keyboardDp: Int = 300, frames: Int = 6, eachFrame: (Int?) -> Unit = {}) {
         val start = harness.listHeightDp.value
         for (frame in 1..frames) {
             oneFrame { harness.listHeightDp.value = start - keyboardDp * frame / frames }
@@ -127,7 +128,7 @@ class ThreadTaskHeadEditAnchorUiTest {
 
             // The keyboard going down again: still at the top (nothing above the head to show).
             for (frame in 1..3) {
-                oneFrame { harness.listHeightDp.value = 440 + 120 * frame }
+                oneFrame { harness.listHeightDp.value = 300 + 100 * frame }
                 assertEquals(before, headTop(harness), "the head moved while the keyboard went down")
             }
         }
@@ -141,7 +142,7 @@ class ThreadTaskHeadEditAnchorUiTest {
 
             keyboardUp(harness)
 
-            val keyboardPx = (360 * harness.dpPx).toInt()
+            val keyboardPx = (300 * harness.dpPx).toInt()
             val after = assertNotNull(headTop(harness))
             assertTrue(after <= -keyboardPx + 2, "the head should have slid up by the keyboard ($keyboardPx px), at $after")
         }
