@@ -136,6 +136,7 @@ import build.raft.app.data.TaskConversationDetailsState
 import build.raft.app.data.TaskConversationDetailsViewModel
 import build.raft.app.data.TaskConversationHeaderEvent
 import build.raft.app.data.TaskConversationHeaderState
+import build.raft.app.data.TaskConversationChannelRef
 import build.raft.app.data.TaskConversationHeaderViewModel
 import build.raft.app.data.TasksUiState
 import build.raft.app.data.SharedTasksScope
@@ -2078,6 +2079,25 @@ internal data class ThreadTaskConversationState(
     val detailsState: TaskConversationDetailsState,
 )
 
+/**
+ * Seeds [headerViewModel] from what this process already knows ([ref] from the task conversation ref
+ * cache, its task from the channel's shared task projection); no I/O, nothing without a cached ref.
+ */
+internal fun seedTaskConversationHeader(
+    headerViewModel: TaskConversationHeaderViewModel,
+    ref: TaskConversationChannelRef?,
+    serverId: String?,
+    tasksDataStore: SharedTasksDataStore?,
+) {
+    if (ref == null) return
+    val task =
+        tasksDataStore
+            ?.projection(serverId, SharedTasksScope.Channel(ref.parentChannelId))
+            ?.tasks
+            ?.firstOrNull { it.id == ref.taskId }
+    headerViewModel.seed(ref, task)
+}
+
 @Composable
 private fun rememberThreadTaskConversationState(
     payload: RaftThreadScreenPayload,
@@ -2090,6 +2110,7 @@ private fun rememberThreadTaskConversationState(
     storeScope: RaftShellStoreScope,
     bridge: build.raft.app.base.BridgeModule,
     currentServerId: String?,
+    currentSession: StoredAuthSession?,
     onBack: () -> Unit,
 ): ThreadTaskConversationState {
     // Task v2 (web TaskConversationBar): a task conversation's bar resolves the task and its channel
@@ -2153,15 +2174,32 @@ private fun rememberThreadTaskConversationState(
                         .loadChannelTaskByNumber(ServerId(serverId), parentChannelId, taskNumber, DataRequestPriority.Background)
                         .map { it.task }
                 },
-            )
+            ).also { headerViewModel ->
+                // #proj-mobile:#269: a task conversation this process already resolved builds its head
+                // in the push's first frame (seeded ref and task), not in the middle of the slide.
+                seedTaskConversationHeader(
+                    headerViewModel = headerViewModel,
+                    ref = dataSource.peekTaskConversationRef(taskConversationId, currentSession),
+                    serverId = currentServerId,
+                    tasksDataStore = tasksDataStore,
+                )
+            }
         }
     val taskConversationHeaderState by taskConversationHeaderViewModel.state.collectAsState()
+    // The ref (task and parent channel) still resolves at once: the composer's gates read its parent
+    // channel. An unseeded open's head waits for the channel's task list, loaded after the slide.
     LaunchedEffect(taskConversationHeaderViewModel) { taskConversationHeaderViewModel.start() }
     val taskConversationParentChannelId = taskConversationHeaderState.ref?.parentChannelId
     taskParentChannelIdRef.value = taskConversationParentChannelId?.value
     // The task channel's tasks store, shared with the pending task page ([TaskOpenSurfaceHost]).
     val taskConversationTasksViewModel: SharedTasksViewModel? =
-        rememberTaskChannelTasksViewModel(taskConversationParentChannelId, authStore, tasksDataSource, tasksDataStore) { bridge.log(it) }
+        rememberTaskChannelTasksViewModel(
+            taskConversationParentChannelId,
+            authStore,
+            tasksDataSource,
+            tasksDataStore,
+            startAfterMotion = true,
+        ) { bridge.log(it) }
     val taskConversationTasksState = taskConversationTasksViewModel?.state?.collectAsState()?.value
     val taskConversationListedTask =
         taskConversationHeaderState.ref?.taskId?.let { taskId ->
@@ -3116,7 +3154,13 @@ private fun SharedThreadRouteContentContent(
     TaskOpenSurfaceIncomingNavigationEffect(taskOpenSurfaceFlow, foregroundBannerStore.incomingNavigation)
     val taskOpenGate = remember(threadInstanceKey) { TaskOpenGate() }
     val pendingThreadFollowMessageIdsState = remember(threadInstanceKey) { mutableStateOf<Set<String>>(emptySet()) }
-    val markdownReferencePending by markdownRefOpenStore.state.collectAsState()
+    // #proj-mobile:#269: only the busy chip is drawn from this store. Its other fields change when the
+    // page is covered by the push it opened (updateRouteInteractive cancels the open), which must not
+    // recompose the covered conversation mid slide.
+    val markdownReferencePendingActionId by
+        remember(markdownRefOpenStore) {
+            markdownRefOpenStore.state.map { it.busyActionId }.distinctUntilChanged()
+        }.collectAsState(markdownRefOpenStore.state.value.busyActionId)
     val textSelectionMessageState = remember(threadInstanceKey) { mutableStateOf<RaftThreadMessageItem?>(null) }
     val viewContextMessageState = remember(threadInstanceKey) { mutableStateOf<RaftThreadMessageItem?>(null) }
     val createAgentDialogStateHolder = remember(threadInstanceKey) { mutableStateOf<ThreadCreateAgentActionDialogState?>(null) }
@@ -3334,6 +3378,7 @@ private fun SharedThreadRouteContentContent(
             storeScope = storeScope,
             bridge = bridge,
             currentServerId = currentServerId,
+            currentSession = currentSession,
             onBack = onBack,
         )
     val taskParentChannelId = taskConversation.parentChannelId?.value
@@ -4676,6 +4721,8 @@ private fun SharedThreadRouteContentContent(
     // (no remembered lambdas here). data and callbacks are immutable: data.bridge is `bridge`.
     val settingsPageLinkKey = "thread-settings:$threadInstanceKey"
     val syncCorePrefetchMemory = rememberThreadSyncCorePrefetchViewportMemory()
+    val deferredReplyReads = rememberThreadDeferredReplyReads(threadViewModel)
+    val stackPageCover = build.raft.app.nav.LocalRaftStackPageCover.current
     fun buildThreadRouteEventHandler(): ThreadRouteEventHandler =
         ThreadRouteEventHandler(
             bridge = data.bridge,
@@ -4734,6 +4781,8 @@ private fun SharedThreadRouteContentContent(
             renderedThread = renderedThread,
             linkNavigator = linkNavigator,
             syncCorePrefetchMemory = syncCorePrefetchMemory,
+            deferredReplyReads = deferredReplyReads,
+            stackPageCover = stackPageCover,
             renderedTimelineSlice = renderedTimelineSlice,
             filesViewModel = filesViewModel,
             routeAuthRequiredFn = { result -> routeAuthRequired(result) },
@@ -5249,7 +5298,7 @@ private fun SharedThreadRouteContentContent(
             },
             onComposerPixelProbe = stableSuspendCallbacks.onComposerPixelProbe,
             pendingActionCardIds = pendingActionCardIds,
-            markdownReferencePendingActionId = markdownReferencePending.busyActionId,
+            markdownReferencePendingActionId = markdownReferencePendingActionId,
             attachmentOpenStates = attachmentOpenStates,
             composerSendKeyEnabled = composerSendKeyEnabled,
             composerSendKey = composerSendKey,

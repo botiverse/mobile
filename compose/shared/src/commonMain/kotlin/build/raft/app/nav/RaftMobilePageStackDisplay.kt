@@ -132,6 +132,7 @@ fun RaftMobilePageStackDisplay(
                 } else {
                     NavEntry(page, contentKey = page.contentKey, metadata = raftMobileStackEntryMetadata(page)) {
                         RaftStackPageViewModels {
+                            val pageCover = remember(page) { RaftStackPageCover(stack, motion, page) }
                             val top = stack.pages.lastOrNull() === page
                             val settled = motion.settledTop == page.contentKey
                             // Popped or replaced: still composed while it slides out, never shown again.
@@ -149,6 +150,7 @@ fun RaftMobilePageStackDisplay(
                             CompositionLocalProvider(
                                 LocalRaftStackPageInMotion provides (top && !settled),
                                 LocalRaftStackPageLeaving provides leaving,
+                                LocalRaftStackPageCover provides pageCover,
                             ) {
                                 RaftProvideStackPageHostImeInsets(active = hostImeActive) {
                                     RaftStackPageActivity(resumed = top, active = top && settled, toastAvoidActive = top) { pageContent(page) }
@@ -328,6 +330,75 @@ internal enum class RaftStackRootPushOutcome {
 
 /** The root page's [RaftStackRootCover]; null outside the root page of the phone page stack. */
 internal val LocalRaftStackRootCover = staticCompositionLocalOf<RaftStackRootCover?> { null }
+
+/** Where a page of the phone page stack (not the root page) stands relative to the pushes over it. */
+internal enum class RaftStackPageCoverState {
+    /** The page is the stack's top page. */
+    OnTop,
+
+    /** A page pushed over it is still sliding in (its scene has not settled). */
+    CoveredInPush,
+
+    /** The pages over it have settled. */
+    Covered,
+
+    /** The page is no longer on the stack. */
+    Gone,
+}
+
+/**
+ * A stack page's view of the pushes over it ([RaftStackRootCover] for any page but the root), for
+ * work a page starts as it pushes another one and that must not change what it draws during the
+ * slide (#proj-mobile:#269: the reply parent's inline unread badge). Provided to every non-root page
+ * of the phone page stack; null on every other host.
+ */
+@Stable
+internal class RaftStackPageCover(
+    private val stack: RaftPageStack,
+    private val motion: RaftMobileStackMotion,
+    private val page: RaftStackPage,
+) {
+    /** Snapshot-read: where [page] stands now. */
+    val state: RaftStackPageCoverState
+        get() {
+            val pages = stack.pages
+            val index = pages.indexOfFirst { it === page }
+            return when {
+                index < 0 -> RaftStackPageCoverState.Gone
+                index == pages.lastIndex -> RaftStackPageCoverState.OnTop
+                motion.settledTop == pages.last().contentKey -> RaftStackPageCoverState.Covered
+                else -> RaftStackPageCoverState.CoveredInPush
+            }
+        }
+
+    /**
+     * Suspends until the push this page just asked for has settled over it
+     * ([RaftStackRootPushOutcome.Settled]), was undone mid slide or took the page with it
+     * ([RaftStackRootPushOutcome.Undone]); [RaftStackRootPushOutcome.NotStarted] when nothing covers
+     * the page within [startWithinMillis] (the open was refused, or went elsewhere), and
+     * [RaftStackRootPushOutcome.TimedOut] after [settleWithinMillis] once it started.
+     */
+    suspend fun awaitPushSettled(
+        startWithinMillis: Long = RaftStackRootCoverStartMillis,
+        settleWithinMillis: Long = RaftMobileStackSettleFallbackMillis,
+    ): RaftStackRootPushOutcome {
+        val started =
+            withTimeoutOrNull(startWithinMillis) { snapshotFlow { state }.first { it != RaftStackPageCoverState.OnTop } }
+                ?: return RaftStackRootPushOutcome.NotStarted
+        val ended =
+            if (started == RaftStackPageCoverState.CoveredInPush) {
+                withTimeoutOrNull(settleWithinMillis) {
+                    snapshotFlow { state }.first { it != RaftStackPageCoverState.CoveredInPush }
+                } ?: return RaftStackRootPushOutcome.TimedOut
+            } else {
+                started
+            }
+        return if (ended == RaftStackPageCoverState.Covered) RaftStackRootPushOutcome.Settled else RaftStackRootPushOutcome.Undone
+    }
+}
+
+/** The page's [RaftStackPageCover]; null outside the non-root pages of the phone page stack. */
+internal val LocalRaftStackPageCover = staticCompositionLocalOf<RaftStackPageCover?> { null }
 
 /** How long a push asked for by the root page may take to start covering it (its first frame). */
 private const val RaftStackRootCoverStartMillis = 500L
