@@ -38,6 +38,14 @@ class WebNavigationChainState(
         private set
     private val hops = mutableListOf<String>()
 
+    /**
+     * The chain's current load was cancelled and re-issued with `loadUrl` ([WebNavigationDecision.ReissueWithHeader] /
+     * [WebNavigationDecision.ReissueWithoutHeader]) and the re-issued load has not started yet. Android WebView still
+     * reports `onPageFinished` for the cancelled load (nothing committed); that callback is not a commit of this chain.
+     */
+    var awaitingReissuedLoad: Boolean = false
+        private set
+
     fun currentHops(): List<String> = hops.toList()
 
     fun configureBudget(reissueBudget: Int) {
@@ -57,6 +65,7 @@ class WebNavigationChainState(
         carriesScopedHeader = carriesHeader
         remainingReissues = defaultReissueBudget
         this.starter = starter
+        awaitingReissuedLoad = false
         hops.clear()
         if (initialHop != null) {
             recordHop(initialHop)
@@ -76,11 +85,22 @@ class WebNavigationChainState(
         return true
     }
 
+    /** The chain's load was cancelled and re-issued: see [awaitingReissuedLoad]. */
+    fun markReissued() {
+        awaitingReissuedLoad = true
+    }
+
+    /** The re-issued load started (or another decision replaced it): callbacks are this chain's again. */
+    fun clearReissued() {
+        awaitingReissuedLoad = false
+    }
+
     fun markCommitted() {
         hasCommittedDocument = true
         carriesScopedHeader = false
         remainingReissues = defaultReissueBudget
         starter = WebNavigationStarter.Page
+        awaitingReissuedLoad = false
         hops.clear()
     }
 
@@ -88,6 +108,7 @@ class WebNavigationChainState(
         carriesScopedHeader = false
         remainingReissues = defaultReissueBudget
         starter = WebNavigationStarter.Other
+        awaitingReissuedLoad = false
         hops.clear()
         if (clearCommitted) {
             hasCommittedDocument = false

@@ -1603,6 +1603,7 @@ internal class WebContainerAndroidView(
                             else -> Unit
                         }
                     }
+                    chainState.clearReissued()
                     if (target.startsWith("http://", ignoreCase = true) || target.startsWith("https://", ignoreCase = true)) {
                         chainState.recordHop(target)
                         emitInAppBrowserNavTelemetry(action = "page_started", rawUrl = target)
@@ -1673,6 +1674,14 @@ internal class WebContainerAndroidView(
                     if (isCurrentLoadHostCancelled(target)) {
                         currentLoading = false
                         notifyNavigationState()
+                        return
+                    }
+                    if (chainState.awaitingReissuedLoad) {
+                        // The finish of the load cancelled for a re-issue (e.g. a launch redirect re-issued with
+                        // Raft-Host): nothing committed and the re-issued load is still on its way. Marking the chain
+                        // committed here would turn its Launch starter into Page with no committed page, so the App's
+                        // own sign-in redirect that follows was refused as other_site (Hands 2b62b65d).
+                        emitInAppBrowserNavTelemetry(action = "page_finished_reissued", rawUrl = target)
                         return
                     }
                     currentUrl = target.ifBlank { currentUrl }
@@ -1942,6 +1951,8 @@ internal class WebContainerAndroidView(
         webView.setDownloadListener(
             DownloadListener { url, _, contentDisposition, mimeType, _ ->
                 if (destroyed) return@DownloadListener
+                // A re-issued load that turned out to be a download never starts a page: its finish is its own.
+                chainState.clearReissued()
                 advanceMainFrameNavigationEpoch()
                 if (speculativeLinkLoading) {
                     clearSpeculativeMainFrameLoading(stopLoadingState = true)
@@ -2116,10 +2127,12 @@ internal class WebContainerAndroidView(
                     method = method,
                     isRedirect = isRedirect,
                 )
+                chainState.clearReissued()
                 markHostCancelledNavigation(view = view, targetUrl = decision.url, stopLoading = false)
                 true
             }
             is WebNavigationDecision.Block -> {
+                chainState.clearReissued()
                 advanceMainFrameNavigationEpoch()
                 if (speculativeLinkLoading) {
                     clearSpeculativeMainFrameLoading(stopLoadingState = true)
@@ -2142,6 +2155,7 @@ internal class WebContainerAndroidView(
                 ) {
                     startSpeculativeMainFrameLoading()
                 }
+                chainState.markReissued()
                 view?.loadUrl(
                     decision.url,
                     buildReissueWithHeaderHeaders(decision.headerName, decision.headerValue, requestHeaders),
@@ -2162,6 +2176,7 @@ internal class WebContainerAndroidView(
                 ) {
                     startSpeculativeMainFrameLoading()
                 }
+                chainState.markReissued()
                 view?.loadUrl(decision.url)
                 true
             }
