@@ -246,6 +246,18 @@ import kotlinx.coroutines.launch
         _state.update { it.reduce(intent) }
     }
 
+    /**
+     * #proj-mobile:#269: the conversation's task and channel as this process already knows them (the
+     * ref cache, the channel's task projection), so a reopened task conversation builds its head in
+     * the page's first frame instead of mid push slide. Ignored once the ref resolved or failed.
+     */
+    fun seed(ref: TaskConversationChannelRef, task: TaskSummary?) {
+        val current = _state.value
+        if (current.refStatus != TaskConversationRefStatus.Loading || ref.conversationChannelId != current.conversationChannelId) return
+        dispatch(TaskConversationHeaderIntent.RefLoaded(DataResult.Content(ref)))
+        if (task != null) dispatch(TaskConversationHeaderIntent.TaskSeen(task))
+    }
+
     /** Resolves the conversation's task and channel once (again after a failure). */
     fun start() {
         val current = _state.value

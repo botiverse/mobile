@@ -641,4 +641,89 @@ class SharedThreadStoreRealtimeUpdateAndReadTest {
         assertNull(cached?.firstUnreadReplyMessageId)
         scope.cancel()
     }
+
+    @Test
+    fun replyThreadReadOfAnAlreadyReadParentKeepsThePayloadInstance() = runTest {
+        // #proj-mobile:#269: opening the replies of a parent with nothing unread changes nothing, so
+        // the covered parent list must see no new payload (no emission, no recomposition).
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val dataSource =
+            testSharedThreadDataSource(
+                storeScope = backgroundScope,
+                networkApi = FakeThreadApi(failChannelMessages = true),
+                sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                cacheEnvironmentIdProvider = { TestThreadEnvironmentId }
+            )
+        dataSource.cachePayloadForTest(
+            basePayload().copy(
+                status = "content",
+                messages =
+                    listOf(
+                        RaftThreadMessageItem(
+                            id = "m1",
+                            authorId = "u1",
+                            authorName = "Artin",
+                            body = "parent",
+                            threadChannelId = "thread-1",
+                            replyCount = 2,
+                        )
+                    )
+            )
+        )
+        val store = SharedThreadStore(dataSource = dataSource, scope = scope)
+        store.accept(SharedThreadIntent.Start(basePayload()))
+        val before = store.state.value
+
+        store.applyReplyThreadReadNow(parentMessageId = "m1", threadChannelId = "thread-1")
+        assertTrue(before === store.state.value, "a clean parent emits no new state")
+        store.applyReplyThreadReadNow(parentMessageId = "m1", threadChannelId = null)
+        assertTrue(before === store.state.value, "an unknown thread channel changes nothing either")
+
+        // A thread channel the parent did not name yet is still written.
+        store.applyReplyThreadReadNow(parentMessageId = "m1", threadChannelId = "thread-2")
+        assertEquals("thread-2", store.state.value.payload.messages.single().threadChannelId)
+        scope.cancel()
+    }
+
+    @Test
+    fun replyThreadReadAppliedNowLandsEvenAfterThePageScopeEnded() = runTest {
+        // #proj-mobile:#269: the read deferred past the push slide is applied when the parent page
+        // leaves (its scope already cancelled): state and payload cache both lose the unread badge.
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val dataSource =
+            testSharedThreadDataSource(
+                storeScope = backgroundScope,
+                networkApi = FakeThreadApi(failChannelMessages = true),
+                sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                cacheEnvironmentIdProvider = { TestThreadEnvironmentId }
+            )
+        dataSource.cachePayloadForTest(
+            basePayload().copy(
+                status = "content",
+                messages =
+                    listOf(
+                        RaftThreadMessageItem(
+                            id = "m1",
+                            authorId = "u1",
+                            authorName = "Artin",
+                            body = "parent",
+                            threadChannelId = "thread-1",
+                            replyCount = 2,
+                            unreadReplyCount = 1,
+                            firstUnreadReplyMessageId = "reply-1"
+                        )
+                    )
+            )
+        )
+        val store = SharedThreadStore(dataSource = dataSource, scope = scope)
+        store.accept(SharedThreadIntent.Start(basePayload()))
+        scope.cancel()
+
+        store.applyReplyThreadReadNow(parentMessageId = "m1", threadChannelId = "thread-1")
+
+        val message = store.state.value.payload.messages.single()
+        assertEquals(0, message.unreadReplyCount)
+        assertNull(message.firstUnreadReplyMessageId)
+        assertEquals(0, dataSource.cachedPayload("channel-1")?.messages?.single()?.unreadReplyCount)
+    }
 }
