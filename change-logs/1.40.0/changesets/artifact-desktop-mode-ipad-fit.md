@@ -2,7 +2,7 @@
 type: fixed
 area: artifacts
 platforms: [android, ios, desktop]
-pull_request: 0
+pull_request: 6741
 rollout: full
 ---
 
