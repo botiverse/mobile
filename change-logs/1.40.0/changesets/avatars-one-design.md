@@ -2,7 +2,7 @@
 type: changed
 area: avatars
 platforms: [android, ios, desktop]
-pull_request: 0
+pull_request: 6738
 rollout: full
 ---
 
