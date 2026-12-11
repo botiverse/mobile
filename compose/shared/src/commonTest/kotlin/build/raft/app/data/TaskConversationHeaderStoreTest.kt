@@ -396,6 +396,84 @@ class TaskConversationHeaderStoreTest {
             viewModel.onTaskSeen(task(TaskStatus.InProgress).copy(conversationFollowed = false))
         }
 
+    @Test
+    fun aSeededHeaderShowsItsTaskInTheFirstFrameWithoutALoad() = runTest {
+        // #proj-mobile:#269: a reopened task conversation (ref cached, task in the channel's projection)
+        // has its head from the first frame; start() loads nothing.
+        var loads = 0
+        val viewModel =
+            TaskConversationHeaderViewModel(
+                conversationChannelId = ChannelId("conv-1"),
+                loadRef = {
+                    loads++
+                    DataResult.Content(TaskConversationChannelRef(it, ChannelId("channel-1"), TaskId("task-1")))
+                },
+                follow = { DataResult.Content(ThreadActionResult(it, changed = true)) },
+                unfollow = { DataResult.Content(ThreadActionResult(it, changed = true)) },
+                scopeOverride = this,
+            )
+        val ref = TaskConversationChannelRef(ChannelId("conv-1"), ChannelId("channel-1"), TaskId("task-1"))
+        val seededTask = task(TaskStatus.InProgress)
+        build.raft.app.thread.seedTaskConversationHeader(viewModel, ref = null, serverId = "server-1", tasksDataStore = null)
+        assertEquals(TaskConversationRefStatus.Loading, viewModel.state.value.refStatus, "nothing cached: nothing seeded")
+
+        viewModel.seed(ref, seededTask)
+        assertEquals(ref, viewModel.state.value.ref)
+        assertEquals(TaskConversationRefStatus.Resolved, viewModel.state.value.refStatus)
+        assertEquals(seededTask, viewModel.state.value.barTask(listed = null), "the head has its task at once")
+
+        viewModel.start()
+        advanceUntilIdle()
+        assertEquals(0, loads, "a seeded ref is not loaded again")
+        viewModel.seed(TaskConversationChannelRef(ChannelId("conv-1"), ChannelId("channel-2"), TaskId("task-2")), null)
+        assertEquals(ref, viewModel.state.value.ref, "a later seed changes nothing")
+    }
+
+    @Test
+    fun anUnseededHeaderResolvesOnStartAndHasNoTaskUntilItsListLoads() = runTest {
+        // #proj-mobile:#269: a first open (nothing cached) shows no head until the channel's task list
+        // (loaded after the slide) has the task; a ref cached without its task seeds the ref only.
+        var loads = 0
+        val viewModel =
+            TaskConversationHeaderViewModel(
+                conversationChannelId = ChannelId("conv-1"),
+                loadRef = {
+                    loads++
+                    DataResult.Content(TaskConversationChannelRef(it, ChannelId("channel-1"), TaskId("task-1")))
+                },
+                follow = { DataResult.Content(ThreadActionResult(it, changed = true)) },
+                unfollow = { DataResult.Content(ThreadActionResult(it, changed = true)) },
+                scopeOverride = this,
+            )
+        viewModel.seed(TaskConversationChannelRef(ChannelId("conv-other"), ChannelId("channel-1"), TaskId("task-1")), task(TaskStatus.InProgress))
+        assertEquals(TaskConversationRefStatus.Loading, viewModel.state.value.refStatus, "another conversation's ref is not seeded")
+        assertNull(viewModel.state.value.barTask(listed = null))
+
+        viewModel.start()
+        advanceUntilIdle()
+        assertEquals(1, loads)
+        assertEquals(TaskConversationRefStatus.Resolved, viewModel.state.value.refStatus)
+        assertNull(viewModel.state.value.barTask(listed = null), "no head before the channel's list has the task")
+        assertEquals(task(TaskStatus.InProgress), viewModel.state.value.barTask(listed = task(TaskStatus.InProgress)))
+
+        val refOnly =
+            TaskConversationHeaderViewModel(
+                conversationChannelId = ChannelId("conv-1"),
+                loadRef = { error("not loaded") },
+                follow = { DataResult.Content(ThreadActionResult(it, changed = true)) },
+                unfollow = { DataResult.Content(ThreadActionResult(it, changed = true)) },
+                scopeOverride = this,
+            )
+        build.raft.app.thread.seedTaskConversationHeader(
+            refOnly,
+            ref = TaskConversationChannelRef(ChannelId("conv-1"), ChannelId("channel-1"), TaskId("task-1")),
+            serverId = "server-1",
+            tasksDataStore = null,
+        )
+        assertEquals(TaskConversationRefStatus.Resolved, refOnly.state.value.refStatus)
+        assertNull(refOnly.state.value.barTask(listed = null), "no cached task: the head waits for the list")
+    }
+
     private fun task(status: TaskStatus): TaskSummary =
         parseSharedServerTasksPayload("""{"tasks":[${taskDtoJson(conversationFollowed = null)}]}""")
             ?.tasks

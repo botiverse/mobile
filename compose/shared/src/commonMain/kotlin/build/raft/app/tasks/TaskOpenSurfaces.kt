@@ -627,7 +627,7 @@ internal fun TaskPendingSurfaceContent(
         val currentEditing by rememberUpdatedState(editing)
         val currentOnConversationArrived by rememberUpdatedState(onConversationArrived)
         val channelTasks =
-            editing?.let { rememberTaskChannelTasksViewModel(task.channelId, it.authStore, it.tasksDataSource, it.tasksDataStore, it.log) }
+            editing?.let { rememberTaskChannelTasksViewModel(task.channelId, it.authStore, it.tasksDataSource, it.tasksDataStore, log = it.log) }
         val channelTasksState = channelTasks?.state?.collectAsState()?.value
         val listed = channelTasksState?.currentTaskSummary(task.id.value)
         // The page follows the task channel's copy (an edit's optimistic value, its rollback, a
@@ -795,6 +795,8 @@ internal fun rememberTaskChannelTasksViewModel(
     authStore: RaftAuthSessionStore,
     tasksDataSource: SharedTasksDataSource,
     tasksDataStore: SharedTasksDataStore?,
+    /** Load the list once the page's push slide has settled (a task conversation's bar), not at once. */
+    startAfterMotion: Boolean = false,
     log: (String) -> Unit,
 ): SharedTasksViewModel? {
     val viewModel =
@@ -809,7 +811,12 @@ internal fun rememberTaskChannelTasksViewModel(
                 )
             }
         }
-    LaunchedEffect(viewModel) { viewModel?.dispatch(SharedTasksRouteIntent.Start) }
+    if (startAfterMotion) {
+        // #proj-mobile:#269: the channel's task list loads once the page's push slide has settled.
+        build.raft.app.thread.ThreadAfterMotionEffect(viewModel) { viewModel?.dispatch(SharedTasksRouteIntent.Start) }
+    } else {
+        LaunchedEffect(viewModel) { viewModel?.dispatch(SharedTasksRouteIntent.Start) }
+    }
     return viewModel
 }
 
