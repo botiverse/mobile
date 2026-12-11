@@ -1951,6 +1951,8 @@ internal class WebContainerAndroidView(
         webView.setDownloadListener(
             DownloadListener { url, _, contentDisposition, mimeType, _ ->
                 if (destroyed) return@DownloadListener
+                // A re-issued load that turned out to be a download never starts a page: its finish is its own.
+                chainState.clearReissued()
                 advanceMainFrameNavigationEpoch()
                 if (speculativeLinkLoading) {
                     clearSpeculativeMainFrameLoading(stopLoadingState = true)
