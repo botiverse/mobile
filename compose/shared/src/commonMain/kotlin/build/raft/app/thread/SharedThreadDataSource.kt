@@ -1902,6 +1902,26 @@ internal class SharedThreadDataSource(
     suspend fun loadTaskConversationTitle(conversationChannelId: ChannelId): String? =
         itemActions.loadTaskConversationTitle(conversationChannelId)
 
+    /**
+     * The task and parent channel behind [conversationChannelId] when this process already resolved
+     * them for [session] ([loadTaskConversationRef]'s cache); no I/O, null when not cached.
+     */
+    fun peekTaskConversationRef(
+        conversationChannelId: ChannelId,
+        session: StoredAuthSession?,
+    ): TaskConversationChannelRef? {
+        val readerSession = session ?: return null
+        val serverId = readerSession.currentServerId?.takeIf { it.isNotBlank() } ?: return null
+        return payloadCache.cachedTaskConversationRef(
+            SharedTaskConversationRefKey(
+                environmentId = cacheEnvironmentIdProvider(),
+                principalId = readerSession.user.id,
+                serverId = serverId,
+                conversationChannelId = conversationChannelId.value,
+            )
+        )
+    }
+
     /** Task v2: the task and parent channel behind a task conversation channel. */
     suspend fun loadTaskConversationRef(conversationChannelId: ChannelId): DataResult<TaskConversationChannelRef> {
         val repository =

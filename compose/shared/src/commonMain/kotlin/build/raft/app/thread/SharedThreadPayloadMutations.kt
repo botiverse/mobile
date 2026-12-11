@@ -511,6 +511,16 @@ internal fun RaftThreadScreenPayload.withReplyThreadRead(
     val cleanParentMessageId = parentMessageId.trim()
     if (cleanParentMessageId.isBlank()) return this
     val cleanThreadChannelId = threadChannelId?.trim()?.takeIf { it.isNotBlank() }
+    // #proj-mobile:#269: a parent already read (and already naming this thread channel) keeps the
+    // same payload, so the store emits nothing and the covered parent list does not recompose.
+    fun RaftThreadMessageItem.readChangesParent(): Boolean =
+        id == cleanParentMessageId &&
+            (
+                unreadReplyCount != 0 ||
+                    firstUnreadReplyMessageId != null ||
+                    (cleanThreadChannelId != null && this.threadChannelId != cleanThreadChannelId)
+            )
+    if (messages.none { it.readChangesParent() } && originMessage?.readChangesParent() != true) return this
     fun RaftThreadMessageItem.clearIfParent(): RaftThreadMessageItem {
         if (id != cleanParentMessageId) return this
         return copy(

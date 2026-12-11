@@ -4554,6 +4554,14 @@ internal class SharedThreadStore(
         }
     }
 
+    /**
+     * Clears [parentMessageId]'s inline unread replies at once, on the calling (main) thread. The
+     * reply-open read deferred to after the push slide ([ThreadDeferredReplyReads]) runs through
+     * here so it also lands when the page has left and its scope is cancelled.
+     */
+    fun applyReplyThreadReadNow(parentMessageId: String, threadChannelId: String?) =
+        applyReplyThreadRead(parentMessageId, threadChannelId)
+
     private fun applyReplyThreadRead(parentMessageId: String, threadChannelId: String?) {
         reducePayloadPatch(cachePayload = true) { payload ->
             payload.withReplyThreadRead(parentMessageId, threadChannelId)
@@ -5314,6 +5322,11 @@ internal class SharedThreadViewModel(
 
     fun dispatch(intent: SharedThreadIntent) {
         store.dispatch(intent)
+    }
+
+    /** [SharedThreadStore.applyReplyThreadReadNow]: the reply-open read, applied synchronously. */
+    fun applyReplyThreadReadNow(parentMessageId: String, threadChannelId: String?) {
+        store.applyReplyThreadReadNow(parentMessageId, threadChannelId)
     }
 
     fun setFreshnessObserver(

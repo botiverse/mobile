@@ -147,6 +147,10 @@ internal class ThreadRouteEventHandler(
     val onJointSurface: Boolean = false,
     /** #proj-mobile:#604: the page's last prefetch viewport report (kept across compositions). */
     val syncCorePrefetchMemory: ThreadSyncCorePrefetchViewportMemory? = null,
+    /** #proj-mobile:#269: reply-open reads applied once the push over this page settles; null applies after a fixed wait. */
+    val deferredReplyReads: ThreadDeferredReplyReads? = null,
+    /** This page's view of the pushes over it (phone page stack only). */
+    val stackPageCover: build.raft.app.nav.RaftStackPageCover? = null,
 ) {
     val renderSlice by renderSliceState
     var pendingReactionKeys by pendingReactionKeysState
@@ -851,19 +855,30 @@ internal class ThreadRouteEventHandler(
                             "loadingInstance=${loadingPayload.resolveThreadRouteIdentity().instanceKey}"
                     )
                     onOpenThreadPayload(loadingPayload)
-                    // Defer mutating the departing parent thread's inline unread badge until after
-                    // the 300ms push slide settles so the covered parent row does not recompose
-                    // concurrently with the incoming reply thread's slide frames (#proj-mobile:#269).
+                    // Defer mutating the departing parent thread's inline unread badge until the push
+                    // slide has settled so the covered parent row does not recompose concurrently with
+                    // the incoming reply thread's slide frames (#proj-mobile:#269). Applied exactly once,
+                    // also when the reader comes back or the parent page closes first.
                     val readParentMessageId = parentMessage.id
                     val readThreadChannelId = parentReplyMetadata.threadChannelId
-                    coroutineScope.launch {
-                        kotlinx.coroutines.delay(350L)
-                        threadViewModel.dispatch(
-                            SharedThreadIntent.ApplyReplyThreadRead(
-                                parentMessageId = readParentMessageId,
-                                threadChannelId = readThreadChannelId
-                            )
+                    val reads = deferredReplyReads
+                    if (reads != null) {
+                        reads.deferUntilPushSettled(
+                            scope = coroutineScope,
+                            cover = stackPageCover,
+                            parentMessageId = readParentMessageId,
+                            threadChannelId = readThreadChannelId,
                         )
+                    } else {
+                        coroutineScope.launch {
+                            kotlinx.coroutines.delay(ThreadReplyReadFallbackDelayMillis)
+                            threadViewModel.dispatch(
+                                SharedThreadIntent.ApplyReplyThreadRead(
+                                    parentMessageId = readParentMessageId,
+                                    threadChannelId = readThreadChannelId
+                                )
+                            )
+                        }
                     }
                     readThreadChannelId
                         ?.takeIf { it.isNotBlank() }
