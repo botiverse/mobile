@@ -187,7 +187,7 @@ class ShortPhoneHeaderUiTest {
                                     title = "Drafts",
                                     subtitle = "3 unsent messages",
                                     onBack = {},
-                                    topSafeAreaOverride = raftTopSafeAreaPadding(),
+                                    topSafeArea = raftTopSafeAreaPadding(),
                                 )
                             }
                         }
