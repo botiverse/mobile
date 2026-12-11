@@ -20,10 +20,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -66,6 +64,7 @@ import androidx.compose.ui.zIndex
 import build.raft.app.RaftAppAvatarSticker
 import build.raft.app.shell.RaftAppBottomTabBarHostZIndex
 import build.raft.app.RaftAvatarKind
+import build.raft.app.RaftAvatarWithStatus
 import build.raft.app.RaftContentLucideIcon
 import build.raft.app.RaftFloatingPillEdge
 import build.raft.app.shell.RaftHorizontalSafeArea
@@ -1178,8 +1177,15 @@ internal fun AgentVoiceCallEdgePill(
                 } else {
                     Modifier.padding(AgentVoiceCallSpeakingRingPadding)
                 }
-            Box {
-                Box(modifier = ringModifier) {
+            Box(modifier = ringModifier) {
+                // The avatar's own presence light (the square pixel in its corner, cut out of the
+                // pill), not a round dot of the pill's.
+                RaftAvatarWithStatus(
+                    statusColor = statusDotColor,
+                    avatarSize = RaftAvatarSize.Sm.edge,
+                    cutoutColor = colors.layerPopover,
+                    statusModifier = Modifier.testTag(AgentVoiceCallPillStatusDotTestTag),
+                ) {
                     RaftAppAvatarSticker(
                         kind = RaftAvatarKind.Agent,
                         avatarWireValue = call.agent.avatarWireValue,
@@ -1189,18 +1195,6 @@ internal fun AgentVoiceCallEdgePill(
                         cacheServerId = call.serverId,
                     )
                 }
-                Box(
-                    modifier =
-                        Modifier
-                            .align(Alignment.BottomEnd)
-                            .testTag(AgentVoiceCallPillStatusDotTestTag)
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(colors.layerPopover, CircleShape)
-                            .padding(1.5.dp)
-                            .clip(CircleShape)
-                            .background(statusDotColor, CircleShape),
-                )
             }
             if (showMutedBadge) {
                 CompositionLocalProvider(LocalRaftContentColor provides colors.dangerStrong) {

@@ -728,7 +728,6 @@ private fun SendPromptAgentAvatar(
         avatarWireValue = agent.avatar?.wireValue,
         label = agent.avatarLabel,
         avatarSize = size,
-        borderWidth = 0.dp,
         cacheSubject = agent.raftAvatarCacheSubject(),
         cacheServerId = serverId,
     )
@@ -874,7 +873,6 @@ private fun SendPromptPreviewMessageRow(
                 avatarWireValue = message.senderAvatarWireValue,
                 label = message.senderAvatarLabel,
                 avatarSize = SendPromptMessageAvatarSize,
-                borderWidth = 0.dp,
                 cacheServerId = serverId,
             )
         } else {

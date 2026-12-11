@@ -177,13 +177,7 @@ fun RaftAvatar(
         ) {
             if (image == null || showFallbackBehindImage) {
                 if (!initials.isNullOrBlank()) {
-                    RaftText(
-                        text = initials,
-                        style = raftAvatarInitialsStyle(size, RaftTheme.typography),
-                        color = if (type == RaftAvatarType.Server) RaftTheme.colors.brand else RaftUiPalette.stickerInk,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                    RaftAvatarInitialsText(initials, type, size)
                 } else {
                     RaftAvatarPlaceholderIcon(Modifier.size(size.iconSize))
                 }
@@ -193,6 +187,22 @@ fun RaftAvatar(
             }
         }
     }
+}
+
+/**
+ * [RaftAvatar]'s initials face on its own, for an [RaftAvatar] `image` that falls back to the
+ * initials when it fails to load (a server's image): the same text the avatar draws without an
+ * image, so a failed image never puts a second sticker inside the first.
+ */
+@Composable
+fun RaftAvatarInitialsText(initials: String, type: RaftAvatarType, size: RaftAvatarSize) {
+    RaftText(
+        text = initials,
+        style = raftAvatarInitialsStyle(size, RaftTheme.typography),
+        color = if (type == RaftAvatarType.Server) RaftTheme.colors.brand else RaftUiPalette.stickerInk,
+        maxLines = 1,
+        softWrap = false,
+    )
 }
 
 private fun raftAvatarInitialsStyle(size: RaftAvatarSize, typography: RaftTypography): TextStyle =

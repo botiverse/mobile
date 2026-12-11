@@ -99,6 +99,8 @@ import build.raft.designsystem.components.RaftTextField
 import build.raft.designsystem.components.RaftTextFieldClearAction
 import build.raft.designsystem.components.RaftTextLink
 import build.raft.designsystem.components.raftClickable
+import build.raft.designsystem.components.RaftAvatarTrigger
+import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.rememberRaftPreviewCardState
 import build.raft.designsystem.components.RaftSeparator
 import build.raft.designsystem.components.RaftSheet
@@ -1715,6 +1717,7 @@ private fun AgentMigrationAgentAvatar(agent: MemberProfile, source: AgentMigrati
         }
     ) {
         // A screen reader's activation opens the profile as a click does.
+        val faceSource = rememberRaftInteractionSource()
         Row(
             Modifier
                 .raftClickable(
@@ -1724,10 +1727,15 @@ private fun AgentMigrationAgentAvatar(agent: MemberProfile, source: AgentMigrati
                     },
                     onClickLabel = name,
                     shape = RoundedCornerShape(4.dp),
+                    // No clip: it cut the presence light's overhang and the dark die-cut ring.
+                    // The press darkens the face instead ([RaftAvatarTrigger]).
+                    tier = RaftHoverTier.None,
+                    interactionSource = faceSource,
+                    clipToShape = false,
                 )
                 .semantics { contentDescription = name }
         ) {
-            AgentMigrationAgentFace(agent, status)
+            RaftAvatarTrigger(faceSource) { AgentMigrationAgentFace(agent, status) }
         }
     }
 }

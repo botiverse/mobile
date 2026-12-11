@@ -74,6 +74,9 @@ import build.raft.designsystem.components.RaftDialogSheet
 import build.raft.designsystem.components.RaftTab
 import build.raft.designsystem.components.RaftTabs
 import build.raft.designsystem.components.raftClickable
+import build.raft.designsystem.components.RaftAvatarTrigger
+import build.raft.designsystem.components.RaftHoverTier
+import build.raft.designsystem.components.rememberRaftInteractionSource
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
@@ -168,6 +171,7 @@ internal fun HumanAvatarEditMenu(
     val uploadLabel = stringResource(Res.string.avatar_edit_upload)
     val buildLabel = stringResource(Res.string.avatar_edit_build)
     val canOpenMenu = enabled && !busy && (onUpload != null || builderUi != null)
+    val triggerSource = rememberRaftInteractionSource()
 
     Box(
         modifier =
@@ -179,13 +183,18 @@ internal fun HumanAvatarEditMenu(
                     enabled = canOpenMenu,
                     role = Role.Button,
                     shape = RoundedCornerShape(RaftRadius.Sticker),
+                    // The avatar's own look: no clip (it cut the Xl hard shadow and the dark
+                    // die-cut ring), and the press darkens the face ([RaftAvatarTrigger]).
+                    tier = RaftHoverTier.None,
+                    interactionSource = triggerSource,
+                    clipToShape = false,
                     onClick = {
                         menuAnchor = anchorRef.resolve(RaftPopoverLocalPoint.BottomStart)
                     },
                 ),
         contentAlignment = Alignment.Center,
     ) {
-        avatar()
+        RaftAvatarTrigger(triggerSource) { avatar() }
     }
 
     val anchor = menuAnchor

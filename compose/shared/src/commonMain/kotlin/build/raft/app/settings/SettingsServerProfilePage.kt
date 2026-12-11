@@ -13,6 +13,7 @@ import build.raft.designsystem.components.RaftReadOnlyField
 import build.raft.designsystem.components.RaftAvatar
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftAvatarType
+import build.raft.designsystem.components.RaftAvatarInitialsText
 import build.raft.app.data.RaftAvatarCacheSubject
 import build.raft.designsystem.components.raftCopyable
 import build.raft.designsystem.components.RaftBanner
@@ -492,9 +493,12 @@ private fun SettingsServerProfileAvatar(
     }
 }
 
+/** A failed image's face: the initial on the avatar's own face, never a second sticker inside it. */
 @Composable
 private fun SettingsServerProfileAvatarInitial(initial: String) {
-    RaftAvatar(type = RaftAvatarType.Server, size = RaftAvatarSize.Lg, initials = initial)
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        RaftAvatarInitialsText(initial, RaftAvatarType.Server, RaftAvatarSize.Lg)
+    }
 }
 
 @Composable
