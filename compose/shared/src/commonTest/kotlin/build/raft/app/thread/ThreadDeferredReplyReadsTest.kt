@@ -31,12 +31,12 @@ class ThreadDeferredReplyReadsTest {
         assertTrue(recorder.reads.applyPending("m1"))
         assertFalse(recorder.reads.applyPending("m1"), "the wait ending twice applies nothing more")
         recorder.reads.applyAll()
-        assertEquals(listOf("m1" to "thread-1"), recorder.applied, "the page leaving after the wait adds nothing")
+        assertEquals(listOf<Pair<String, String?>>("m1" to "thread-1"), recorder.applied, "the page leaving after the wait adds nothing")
 
         recorder.reads.defer("m2", null)
         recorder.reads.applyAll()
         assertFalse(recorder.reads.applyPending("m2"), "the wait ending after the page left applies nothing more")
-        assertEquals(listOf("m1" to "thread-1", "m2" to null), recorder.applied)
+        assertEquals(listOf<Pair<String, String?>>("m1" to "thread-1", "m2" to null), recorder.applied)
     }
 
     @Test
@@ -47,7 +47,7 @@ class ThreadDeferredReplyReadsTest {
         recorder.reads.defer("m1", " ".trim())
         assertEquals(1, recorder.reads.pendingCount, "one read per parent")
         recorder.reads.applyAll()
-        assertEquals(listOf("m1" to "thread-1"), recorder.applied)
+        assertEquals(listOf<Pair<String, String?>>("m1" to "thread-1"), recorder.applied)
     }
 
     @Test
@@ -61,7 +61,7 @@ class ThreadDeferredReplyReadsTest {
         assertTrue(recorder.applied.isEmpty(), "not before the wait")
         advanceTimeBy(2)
         runCurrent()
-        assertEquals(listOf("m1" to "thread-1"), recorder.applied)
+        assertEquals(listOf<Pair<String, String?>>("m1" to "thread-1"), recorder.applied)
         recorder.reads.applyAll()
         assertEquals(1, recorder.applied.size, "applied once")
         scope.cancel()
@@ -78,6 +78,6 @@ class ThreadDeferredReplyReadsTest {
         recorder.reads.applyAll()
         advanceTimeBy(ThreadReplyReadFallbackDelayMillis * 2)
         runCurrent()
-        assertEquals(listOf("m1" to "thread-1"), recorder.applied)
+        assertEquals(listOf<Pair<String, String?>>("m1" to "thread-1"), recorder.applied)
     }
 }
