@@ -204,7 +204,7 @@ fun RaftRuntimeChip(
         text = text,
         // Web `RUNTIME_CHIP_CLASS` on the soft `information` Badge: Space Mono at 400.
         look =
-            raftBadgeLook(RaftBadgeAppearance.Soft, RaftBadgeVariant.Information, enabled = true, colors = RaftTheme.colors)
+            raftBadgeLook(RaftBadgeAppearance.Soft, RaftBadgeVariant.Information, enabled = true, colors = RaftTheme.colors, controls = RaftTheme.controls)
                 .copy(mono = true, weight = FontWeight.Normal),
         appearance = RaftBadgeAppearance.Soft,
         modifier = if (onClick == null) modifier.raftCopyable(copyText) else modifier,
@@ -228,7 +228,7 @@ fun RaftJointServerBadge(
     RaftBadgeFrame(
         text = text,
         look =
-            raftBadgeLook(RaftBadgeAppearance.Soft, RaftBadgeVariant.Information, enabled = true, colors = RaftTheme.colors)
+            raftBadgeLook(RaftBadgeAppearance.Soft, RaftBadgeVariant.Information, enabled = true, colors = RaftTheme.colors, controls = RaftTheme.controls)
                 .copy(mono = true, weight = FontWeight.Normal),
         appearance = RaftBadgeAppearance.Soft,
         modifier = modifier,

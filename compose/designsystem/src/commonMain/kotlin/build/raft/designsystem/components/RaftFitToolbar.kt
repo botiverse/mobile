@@ -309,9 +309,11 @@ fun RaftFitToolbar(
     val fine = RaftTheme.pointerInput == RaftPointerInput.Fine
     // `control-height-small`: 32 with a finger, the 34 control height on a desktop.
     val controlHeight = RaftTheme.sizes.controlHeightSmall
-    // raft-design Spacing › Heights: the header air round the controls, less the seam below.
-    val airTop = if (fine) 5.dp else 8.dp
-    val airBottom = if (fine) 4.dp else 8.dp
+    // raft-design Spacing › Heights (raft-ui 0.117.0, #1658): 8dp (`list-toolbar-air`) above and
+    // below on touch (49dp 1-line, 89dp 2-line); 5dp/4dp on desktop 1-line (44dp with seam).
+    val air = RaftTheme.sizes.listToolbarAir
+    val airTop = if (fine) 5.dp else air
+    val airBottom = if (fine) 4.dp else air
     val seam = RaftTheme.colors.lineSeam
     val placeholderStyle = RaftTheme.typography.field
     val measurer = rememberTextMeasurer()

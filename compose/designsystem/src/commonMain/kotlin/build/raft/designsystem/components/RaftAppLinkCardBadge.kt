@@ -69,7 +69,7 @@ fun RaftAppLinkCardBadge(
     surface: RaftAppLinkCardBadgeSurface = RaftAppLinkCardBadgeSurface.Card,
 ) {
     val colors = RaftTheme.colors
-    val soft = raftBadgeLook(RaftBadgeAppearance.Soft, variant, enabled = true, colors = colors)
+    val soft = raftBadgeLook(RaftBadgeAppearance.Soft, variant, enabled = true, colors = colors, controls = RaftTheme.controls)
     val appFill = raftParseHexColor(fill)
     val look =
         if (appFill == null) {

@@ -737,13 +737,13 @@ fun RaftButton(
         interactionSource = interactionSource,
         // A button under 44dp (md 32, the frame's 36) always takes touches up to 44 (#proj-mobile:#547).
         widenTouchTarget = widenTouchTarget || metrics.height < RaftTouchTargetSize,
-        // `lg` rounds at `--control-radius` (10, 8 under a fine pointer); `md` and `xl` keep
-        // `radius-control`; `compact` `radius-chip`, `md:pointer-fine:rounded-sticker` (the desktop
-        // context, the only one with a shared row height).
+        // `lg` rounds at `--control-radius` (10, 8 on desktop); `md` and `xl` keep
+        // `radius-control`; `compact` rounds at `--control-radius-compact` (6, 4 on desktop;
+        // raft-ui 0.117.0, raft-design #1658).
         cornerRadius =
             when (size) {
                 RaftButtonSize.Lg -> controls.controlRadius
-                RaftButtonSize.Compact -> if (controls.rowHeight != null) RaftRadius.Sticker else RaftRadius.Chip
+                RaftButtonSize.Compact -> controls.compactRadius
                 else -> null
             },
     ) {

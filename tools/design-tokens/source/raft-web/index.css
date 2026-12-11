@@ -87,6 +87,14 @@
     user-select: none;
   }
 
+  /* A field's placeholder is a hint, not text anyone wrote. Chromium leaves it
+     out of the highlight but still copies it when a drag from the content above
+     runs past the field (#triage:#797, the composer below the last message). */
+  ::placeholder {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
 
   /* The page canvas is paper (white / #1b1b19) on html, body and #root alike:
      on a phone every screen sits on paper, and the app wrapper paints the
@@ -1350,23 +1358,16 @@
   color: var(--shiki-dark-color, inherit);
 }
 
+/* raft-ui's CodeBlock shows its actions (hover or focus with a mouse, always
+   on touch); the icon itself is quiet until its own hover. */
 .r-code-copy {
   color: var(--color-code-foreground);
-  opacity: 0;
-}
-
-.group:hover .r-code-copy,
-.r-code-copy:focus-visible {
   opacity: 0.55;
 }
 
 .r-code-copy:hover,
 .r-code-copy.r-code-copy--copied {
   opacity: 1;
-}
-
-@media (hover: none) {
-  .r-code-copy { opacity: 0.55; }
 }
 
 /* Touch: a long-press anywhere on a message opens the message menu, so the
