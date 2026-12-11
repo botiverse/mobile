@@ -124,7 +124,6 @@ class RaftCloseButtonRulesTest {
                 "app/activity/ActivityToAnswerList.kt" to Allowed(1, "Close card, $MenuRow"),
                 "app/agents/AgentMigrationSection.kt" to Allowed(1, "a failed move's dismiss, $Dismiss"),
                 "app/agents/AgentMigrationTargetControls.kt" to Allowed(1, "Clear runtime filter, $Clear"),
-                "app/agents/SharedCreateAgentDialog.kt" to Allowed(1, "an environment variable row's remove, $Remove"),
                 "app/artifact/ArtifactsHomeScreen.kt" to Allowed(1, "Clear filters on a phone, $Clear"),
                 "app/artifact/RaftArtifactViewerPage.kt" to Allowed(1, TextButton),
                 "app/assistant/ThreadAssistantContext.kt" to Allowed(1, "a context chip's remove, $Remove"),
