@@ -71,8 +71,9 @@ import org.robolectric.annotation.GraphicsMode
  *    over the native tab bar's 260pt (a grey stand-in: iOS draws it); a camera band (the darker
  *    stand-in) at the column's top.
  *  - outer screen, a channel: Back first in the column, Search and Settings under it; the white
- *    56dp header keeps the title and the subtitle, from the 16dp margin, without Back and icon
- *    buttons; the messages and the composer end at the column's inner edge. No tab bar.
+ *    48dp short header (#proj-mobile:#596, screen height 678 < 700pt) keeps the title from the
+ *    16dp margin (dropping the subtitle when the 12pt top inset leaves no room), without Back and
+ *    icon buttons; the messages and the composer end at the column's inner edge. No tab bar.
  *  - inner screen held sideways (951x669), the apps' desktop mode without the top bar
  *    (page-structure "The inner screen"): the rail's header tile is the server switcher (with the
  *    other-server attention light), Search is its first destination, the bell (with its attention
@@ -97,8 +98,9 @@ class DuoSideColumnScreenshotTest {
             HomeList(serverSwitcherInTopBar = false, topSafeArea = raftTopSafeAreaPadding())
         }
 
-    // #proj-mobile:#595 (artin): the side column's 12pt top inset is the head's air above, so the
-    // chat head is 56 in all, its avatar still 12pt+ below the screen's top edge.
+    // #proj-mobile:#595 & #596 (artin / Kirby): the outer screen (678pt < 700pt) uses the 48pt
+    // short head, with the side column's 12pt top inset standing in for the head's air above so
+    // the chat head is 48pt in all and drops the description line when it no longer fits.
     @Test
     @Config(sdk = [34], qualifiers = "w466dp-h678dp-xhdpi")
     fun outerScreenChannelDark() =

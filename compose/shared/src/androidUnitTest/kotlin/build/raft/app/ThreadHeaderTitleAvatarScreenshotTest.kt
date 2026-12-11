@@ -121,7 +121,8 @@ class ThreadHeaderTitleAvatarScreenshotTest {
                 LocalThreadHeaderMenuEventBus provides QuietEventBus,
                 LocalThreadHeaderOriginalState provides state,
             ) {
-                RaftDesignSystemTheme {
+                // Cropped 120dp strip of a standard 390dp phone head (not a short phone screen).
+                RaftDesignSystemTheme(shortHead = false) {
                     Column(Modifier.fillMaxSize().background(RaftColor.SurfaceWhite)) {
                         ThreadPageHeader(
                             payload = Payload,

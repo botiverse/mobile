@@ -72,6 +72,7 @@ import build.raft.app.RaftStatusIndicator
 import build.raft.app.RaftStatusIndicatorTokens
 import build.raft.app.RaftTaskColumnHeadActions
 import build.raft.app.RaftThreadSurfaceKind
+import build.raft.app.RaftHeaderStackedLines
 import build.raft.app.RaftTopPageHeader
 import build.raft.app.RaftTopPageHeaderContentEndPadding
 import build.raft.app.RaftType
@@ -1059,13 +1060,14 @@ internal fun ThreadPageHeader(
                             subtitle = { subtitleContent(Modifier.layoutId("subtitle")) },
                         )
                     } else {
-                        Column(
+                        // raft-ui `PanelHeaderContent`: the 22dp title line sits straight on the 18dp meta line;
+                        // when the header has no room for both (e.g. a 48dp short head beside the Duo side column
+                        // or large text), the subtitle/description line drops cleanly (Kirby #proj-mobile:e87c283e).
+                        RaftHeaderStackedLines(
                             modifier = headModifier,
-                            // raft-ui `PanelHeaderContent`: the 22dp title line sits straight on the 18dp meta line.
-                            verticalArrangement = Arrangement.Top
+                            secondary = if (hasSubtitle) ({ subtitleContent(Modifier) }) else null,
                         ) {
                             titleRowContent(Modifier.fillMaxWidth())
-                            if (hasSubtitle) subtitleContent(Modifier)
                         }
                     }
                 }

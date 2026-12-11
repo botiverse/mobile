@@ -139,7 +139,8 @@ internal fun PageHoverHost(appearance: RaftAppAppearance, content: @Composable (
     val pager =
         remember { object : Pager() {}.apply { pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) }) } }
     CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
-        RaftDesignSystemTheme {
+        // Cropped 240-320dp strip of a standard 390dp phone (not a short phone screen).
+        RaftDesignSystemTheme(shortHead = false) {
             RaftTheme(appearance = if (appearance == RaftAppAppearance.Dark) RaftAppearance.Dark else RaftAppearance.Light) {
                 Column(Modifier.fillMaxSize().background(RaftColor.Canvas)) { content() }
             }

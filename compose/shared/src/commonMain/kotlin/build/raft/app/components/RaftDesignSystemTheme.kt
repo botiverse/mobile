@@ -49,11 +49,11 @@ import build.raft.designsystem.theme.RaftTheme
  * inside this wrapper: outside any designsystem theme that read throws.
  */
 @Composable
-internal fun RaftDesignSystemTheme(content: @Composable () -> Unit) = RaftDesignSystemTheme(forceDark = false, content = content)
-
-/** [RaftDesignSystemTheme]; [forceDark]: dark tokens whatever the app's appearance (chrome over a photo viewer's dark backdrop). */
-@Composable
-internal fun RaftDesignSystemTheme(forceDark: Boolean, content: @Composable () -> Unit) {
+internal fun RaftDesignSystemTheme(
+    forceDark: Boolean = false,
+    shortHead: Boolean? = null,
+    content: @Composable () -> Unit,
+) {
     RaftProvideResourceEnvironment {
         RaftProvidePixelAvatarData {
             val appearance = if (forceDark || RaftAppThemeState.isDark) RaftAppearance.Dark else RaftAppearance.Light
@@ -72,6 +72,7 @@ internal fun RaftDesignSystemTheme(forceDark: Boolean, content: @Composable () -
                 localeList = RaftUiTextLocaleState.localeList,
                 raftTheme = RaftAppThemeState.raftTheme,
                 decor = RaftAppThemeState.decor,
+                shortHead = shortHead,
             ) {
                 // The app's own RaftType roles follow the scale this theme resolved (wide from the wide
                 // breakpoint, by window width alone), as the page host already set it for the page; kept

@@ -122,7 +122,9 @@ internal fun workingNowFixtureSource(): RaftWorkingNowSource =
 
 @Composable
 private fun PhoneHome(open: Boolean) {
-    Box(Modifier.fillMaxSize()) {
+    // Cropped 560dp viewport of a standard 390dp phone Home bar (not a short phone screen).
+    build.raft.app.components.RaftDesignSystemTheme(shortHead = false) {
+        Box(Modifier.fillMaxSize()) {
         RaftStructuralHomeShell(
             currentServerName = "Raft",
             currentServerId = "server-1",
@@ -146,6 +148,7 @@ private fun PhoneHome(open: Boolean) {
             // The popover as it opens: 4dp under the bar, its end on the summary's end (the bell's
             // 44dp target starts 48dp from the window's edge; the summary ends where it starts).
             WorkingNowOpenPanel(top = RaftAppSize.PageHeaderHeight + 4.dp, end = 48.dp)
+        }
         }
     }
 }

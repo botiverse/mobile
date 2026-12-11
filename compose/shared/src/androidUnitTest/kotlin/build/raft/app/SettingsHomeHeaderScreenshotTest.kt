@@ -78,7 +78,8 @@ class SettingsHomeHeaderScreenshotTest {
                 }
             val backdrop = remember { RaftStatusBarBackdrop().also { backdropRef = it } }
             CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager), LocalRaftStatusBarBackdrop provides backdrop) {
-                RaftDesignSystemTheme { page() }
+                // Cropped 640dp viewport of a standard 390dp phone head (not a short phone screen).
+                RaftDesignSystemTheme(shortHead = false) { page() }
             }
             SideEffect { canvas = RaftColor.Canvas }
         }

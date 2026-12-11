@@ -1977,10 +1977,11 @@ internal fun TaskConversationBarTitle(chrome: TaskConversationHeaderChrome, modi
         }
         return
     }
-    Column(modifier.then(toggle), verticalArrangement = Arrangement.Top) {
-        if (refLine) {
-            refLink(Modifier)
-        }
+    RaftHeaderStackedLines(
+        modifier = modifier.then(toggle),
+        secondaryFirst = true,
+        secondary = if (refLine) ({ refLink(Modifier) }) else null,
+    ) {
         if (chrome.summarized) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 RaftText(label, style = typography.subhead.copy(fontWeight = FontWeight.Bold), color = colors.foreground, maxLines = 1)

@@ -63,6 +63,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -403,13 +405,30 @@ internal fun RaftTopPageHeader(
                         }
                     }
                 } else {
-                    Column(
+                    val stackedSecondary: (@Composable () -> Unit)? =
+                        when {
+                            subtitleContent != null -> ({ Box(Modifier.raftSlot("panel-meta")) { subtitleContent() } })
+                            shownSubtitle != null -> ({
+                                Text(
+                                    text = shownSubtitle,
+                                    modifier = Modifier.raftSlot("panel-meta"),
+                                    // raft-ui PanelMeta: font-sans text-caption (12/16 500).
+                                    style = RaftType.Caption,
+                                    color = RaftColor.ForegroundHint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            })
+                            else -> null
+                        }
+                    RaftHeaderStackedLines(
                         modifier =
                             Modifier
                                 .raftSlot("panel-header-content")
                                 .weight(1f)
                                 .then(if (subtitleContent == null) titleTapModifier else Modifier),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        gap = 2.dp,
+                        secondary = stackedSecondary,
                     ) {
                         Text(
                             text = title,
@@ -424,23 +443,6 @@ internal fun RaftTopPageHeader(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (subtitleContent != null) {
-                            Box(Modifier.raftSlot("panel-meta")) {
-                                subtitleContent()
-                            }
-                        } else {
-                            shownSubtitle?.let {
-                                Text(
-                                    text = it,
-                                    modifier = Modifier.raftSlot("panel-meta"),
-                                    // raft-ui PanelMeta: font-sans text-caption (12/16 500).
-                                    style = RaftType.Caption,
-                                    color = RaftColor.ForegroundHint,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
                     }
                 }
             }
@@ -930,3 +932,66 @@ internal fun raftHeaderIconTileSize(): Dp =
 @ReadOnlyComposable
 internal fun raftHeaderIconGlyphSize(): Dp =
     if (RaftTheme.controls.headAvatar == RaftAvatarSize.Sm) 14.dp else 18.dp
+
+/**
+ * Stacks [primary] and [secondary] (separated by [gap]) while both fit vertically inside the
+ * header's bounded content height; omits [secondary] cleanly when they do not (e.g. a 48dp short
+ * phone head whose Duo side-column top inset leaves 35dp, or large Dynamic Type; Kirby 2026-12-08,
+ * #proj-mobile:e87c283e). When [secondaryFirst] is true, [secondary] sits above [primary] while
+ * [primary] still stays if only one line fits.
+ */
+@Composable
+internal fun RaftHeaderStackedLines(
+    modifier: Modifier = Modifier,
+    gap: Dp = 0.dp,
+    secondaryFirst: Boolean = false,
+    secondary: (@Composable () -> Unit)? = null,
+    primary: @Composable () -> Unit,
+) {
+    Layout(
+        content = {
+            Box(Modifier.layoutId("primary")) { primary() }
+            if (secondary != null) {
+                Box(Modifier.layoutId("secondary")) { secondary() }
+            }
+        },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val primaryPlaceable = measurables.first { it.layoutId == "primary" }.measure(loose)
+        val secondaryMeasurable = measurables.firstOrNull { it.layoutId == "secondary" }
+        val gapPx = gap.roundToPx()
+        val secondaryPlaceable = secondaryMeasurable?.measure(loose)
+        val fitsBoth =
+            secondaryPlaceable != null &&
+                secondaryPlaceable.height > 0 &&
+                (!constraints.hasBoundedHeight || primaryPlaceable.height + gapPx + secondaryPlaceable.height <= constraints.maxHeight)
+        val rawWidth =
+            if (fitsBoth) {
+                maxOf(primaryPlaceable.width, secondaryPlaceable!!.width)
+            } else {
+                primaryPlaceable.width
+            }
+        val rawHeight =
+            if (fitsBoth) {
+                primaryPlaceable.height + gapPx + secondaryPlaceable!!.height
+            } else {
+                primaryPlaceable.height
+            }
+        val width = rawWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
+        val height = rawHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
+        layout(width, height) {
+            if (fitsBoth) {
+                if (secondaryFirst) {
+                    secondaryPlaceable!!.placeRelative(0, 0)
+                    primaryPlaceable.placeRelative(0, secondaryPlaceable.height + gapPx)
+                } else {
+                    primaryPlaceable.placeRelative(0, 0)
+                    secondaryPlaceable!!.placeRelative(0, primaryPlaceable.height + gapPx)
+                }
+            } else {
+                primaryPlaceable.placeRelative(0, 0)
+            }
+        }
+    }
+}

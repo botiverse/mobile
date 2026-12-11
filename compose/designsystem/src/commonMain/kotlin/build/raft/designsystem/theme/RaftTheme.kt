@@ -187,6 +187,11 @@ val LocalRaftSurfaceColor = staticCompositionLocalOf { Color.Unspecified }
  * trackpad, as the Web's desktop; 44dp with a finger, and with a mouse in a narrow window. Pass
  * either to pin it for the subtree (tests, previews).
  *
+ * [shortHead] pins whether a phone layout ([RaftScale.Compact]) takes the 48dp short head
+ * (`header-height-short`, raft-design #1644 `short-head:`). Null (the default) inherits the
+ * enclosing theme's, or auto-detects from the platform screen height (`< 700dp`, e.g. iPhone SE
+ * 667 and iPhone Duo outer 678).
+ *
  * This is not a Material theme: components read [RaftTheme], never `MaterialTheme`.
  */
 @Composable
@@ -197,6 +202,7 @@ fun RaftTheme(
     localeList: LocaleList? = null,
     scale: RaftScale? = null,
     pointerInput: RaftPointerInput? = null,
+    shortHead: Boolean? = null,
     content: @Composable () -> Unit,
 ) {
     SideEffect { state.onSystemDarkChanged(systemDark) }
@@ -208,6 +214,10 @@ fun RaftTheme(
     val resolvedFonts = fonts ?: rememberRaftFonts()
     val resolvedScale = scale ?: LocalRaftScale.current ?: raftAutoScale()
     val resolvedPointerInput = pointerInput ?: LocalRaftPointerInput.current ?: RaftPointerInputState.current
+    val resolvedShortHead =
+        shortHead
+            ?: (if (scale == null) LocalRaftShortHead.current else null)
+            ?: raftAutoShortHead(resolvedScale)
     // raft-ui styles.css "Desktop type" (raft-design #601): desktop sizes only on a wide window
     // with a mouse or trackpad; a phone, and a touch screen at any width, keep the phone scale.
     val typeScale = raftTypeScale(resolvedScale, resolvedPointerInput)
@@ -218,8 +228,9 @@ fun RaftTheme(
         LocalRaftScale provides resolvedScale,
         LocalRaftTypeScale provides typeScale,
         LocalRaftPointerInput provides resolvedPointerInput,
+        LocalRaftShortHead provides resolvedShortHead,
         LocalRaftComponentTokens provides raftComponentTokens(resolvedScale, resolvedPointerInput),
-        LocalRaftControls provides raftControlMetrics(resolvedScale, resolvedPointerInput),
+        LocalRaftControls provides raftControlMetrics(resolvedScale, resolvedPointerInput, resolvedShortHead),
         LocalRaftShapes provides RaftShapes(),
         LocalRaftIsDark provides dark,
         LocalRaftThemeId provides raftTheme,
@@ -254,10 +265,20 @@ fun RaftTheme(
     decor: Boolean = false,
     scale: RaftScale? = null,
     pointerInput: RaftPointerInput? = null,
+    shortHead: Boolean? = null,
     content: @Composable () -> Unit,
 ) {
     val state = remember(appearance, raftTheme, decor) { RaftThemeState(appearance, raftTheme, decor) }
-    RaftTheme(state = state, systemDark = systemDark, fonts = fonts, localeList = localeList, scale = scale, pointerInput = pointerInput, content = content)
+    RaftTheme(
+        state = state,
+        systemDark = systemDark,
+        fonts = fonts,
+        localeList = localeList,
+        scale = scale,
+        pointerInput = pointerInput,
+        shortHead = shortHead,
+        content = content,
+    )
 }
 
 /** Read access to the enclosing [RaftTheme]. */
