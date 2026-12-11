@@ -309,6 +309,52 @@ class RaftBrowserSignInRulesTest {
         assertEquals(Initiator, raftSignInAskRefusal(firstLoad.copy(hops = emptyList())), "a load straight to the authorize address")
     }
 
+    /**
+     * Hands 2b62b65d (Notes App tab, Android web container): `/` answered `302 /login/raft?next=%2F` to the
+     * Raft-Host launch, the container re-issued that with the header, and `/login/raft` answered `302` to the
+     * setup page with Notes' own callback as `return_to`. The aborted first load's `onPageFinished` had
+     * marked the chain committed, so the ask reached the rules as a page start with no page: other_site.
+     */
+    @Test
+    fun anAppTabsFirstLoadRedirectedToItsOwnSetupEntryMayAsk() {
+        val notes = "https://raft-notes.botiverse-play.workers.dev"
+        val request =
+            assertNotNull(
+                entry(
+                    "$web/login-with-raft/setup?client_id=raft-notes" +
+                        "&return_to=https%3A%2F%2Fraft-notes.botiverse-play.workers.dev%2Flogin%2Fraft%2Fcallback" +
+                        "&scope=openid+profile",
+                ),
+            )
+        assertEquals("$notes/login/raft/callback", request.redirectUri)
+        val launch =
+            RaftSignInAsk(
+                redirectUri = request.redirectUri,
+                starter = RaftSignInStarter.Launch,
+                page = "",
+                committed = false,
+                hops = listOf("$notes/"),
+                pageVisible = true,
+                appForeground = true,
+            )
+        assertNull(raftSignInAskRefusal(launch), "the ask the container builds now")
+        assertNull(raftSignInAskRefusal(launch.copy(hops = listOf("$notes/", "$notes/login/raft?next=%2F"))))
+        assertEquals(
+            OtherSite,
+            raftSignInAskRefusal(launch.copy(starter = RaftSignInStarter.Page)),
+            "the ask 1.39.1 built: a page start with no committed page",
+        )
+        // What stays refused for the same first load.
+        assertEquals(OtherSite, raftSignInAskRefusal(launch.copy(hops = listOf("$notes/", "https://evil.example/go"))))
+        assertEquals(OtherSite, raftSignInAskRefusal(launch.copy(hops = listOf("https://evil.example/"))))
+        assertEquals(OtherSite, raftSignInAskRefusal(launch.copy(redirectUri = "https://evil.example/login/raft/callback")))
+        assertEquals(Initiator, raftSignInAskRefusal(launch.copy(hops = emptyList())))
+        assertEquals(Initiator, raftSignInAskRefusal(launch.copy(committed = true, page = "$notes/")))
+        assertEquals(Initiator, raftSignInAskRefusal(launch.copy(starter = RaftSignInStarter.Other)))
+        assertEquals(HiddenPage, raftSignInAskRefusal(launch.copy(pageVisible = false)))
+        assertEquals(Background, raftSignInAskRefusal(launch.copy(appForeground = false)))
+    }
+
     @Test
     fun theServerAcceptsWithA302ToTheSetupAddressForTheReturnAddressThePageNamed() {
         assertEquals(

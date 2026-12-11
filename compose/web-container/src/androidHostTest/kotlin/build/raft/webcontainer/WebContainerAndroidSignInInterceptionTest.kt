@@ -603,6 +603,132 @@ class WebContainerAndroidSignInInterceptionTest {
         assertEquals(listOf(consentLoginUrl), caught.single().priorHops)
     }
 
+    /**
+     * Hands 2b62b65d (Notes App tab): `/` answers the Raft-Host launch with `302 /login/raft?next=%2F`, the
+     * container re-issues that with the header, and Android WebView then reports `onPageFinished` for the
+     * aborted first load (no `onPageStarted`, nothing committed). That finish must not commit the chain: the
+     * setup redirect that follows is still the launch's (starter Launch, the launch address as its hop).
+     */
+    @Test
+    fun abortedFinishAfterLaunchRedirectReissueKeepsLaunchStarterForTheAppsOwnSignInRedirect() {
+        val notesOrigin = parseWebContainerOrigin("https://raft-notes.botiverse-play.workers.dev")!!
+        val launchUrl = "https://raft-notes.botiverse-play.workers.dev/"
+        val loginUrl = "https://raft-notes.botiverse-play.workers.dev/login/raft?next=%2F"
+        val setupUrl =
+            "https://app.raft.build/login-with-raft/setup?client_id=raft-notes" +
+                "&return_to=https%3A%2F%2Fraft-notes.botiverse-play.workers.dev%2Flogin%2Fraft%2Fcallback&scope=openid+profile"
+        val caught = mutableListOf<WebMainFrameInterceptContext>()
+        var commits = 0
+        var successes = 0
+        val navEvents = mutableListOf<WebContainerTelemetryEvent.MainFrameNavigation>()
+
+        val host =
+            createAttachedHost(
+                initialUrl = launchUrl,
+                surfaceId = "mobile_app_tab",
+                telemetrySink =
+                    WebContainerTelemetrySink { event ->
+                        if (event is WebContainerTelemetryEvent.MainFrameNavigation) navEvents += event
+                    },
+                requestHeaderRule =
+                    WebRequestHeaderRule(
+                        headerName = "Raft-Host",
+                        headerValue = "android",
+                        allowedOrigin = notesOrigin,
+                        maxSameOriginReissues = 5,
+                    ),
+                events =
+                    WebContainerEvents(
+                        onLoadCommit = { commits += 1 },
+                        onLoadSuccess = { successes += 1 },
+                        catchesMainFrameNavigation = { ctx ->
+                            if (ctx.url == setupUrl) {
+                                caught += ctx
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                    ),
+            )
+        val webView = host.getChildAt(0) as WebView
+        val client = shadowOf(webView).webViewClient
+        assertEquals(launchUrl, shadowOf(webView).lastLoadedUrl)
+
+        // 1) `/` -> 302 /login/raft?next=%2F: re-issued with Raft-Host.
+        assertTrue(client.shouldOverrideUrlLoading(webView, fakeRequest(loginUrl, isRedirect = true)))
+        assertEquals(loginUrl, shadowOf(webView).lastLoadedUrl)
+        assertEquals(mapOf("Raft-Host" to "android"), shadowOf(webView).lastAdditionalHttpHeaders)
+
+        // 2) The aborted first load's finish: no commit, no load success.
+        client.onPageFinished(webView, launchUrl)
+        assertEquals(0, commits)
+        assertEquals(0, successes, "the cancelled load's finish is not a load success")
+        assertTrue(navEvents.any { it.action == "page_finished_reissued" })
+
+        // 3) /login/raft -> 302 setup: still the launch, with the launch address as its hop.
+        assertTrue(client.shouldOverrideUrlLoading(webView, fakeRequest(setupUrl, isRedirect = true)))
+        assertEquals(1, caught.size)
+        assertEquals(WebNavigationStarter.Launch, caught.single().starter)
+        assertEquals(listOf(launchUrl), caught.single().priorHops)
+    }
+
+    @Test
+    fun reissuedLaunchLoadThatStartsCommitsAndFinishesNormally() {
+        val notesOrigin = parseWebContainerOrigin("https://raft-notes.botiverse-play.workers.dev")!!
+        val launchUrl = "https://raft-notes.botiverse-play.workers.dev/"
+        val homeUrl = "https://raft-notes.botiverse-play.workers.dev/home"
+        val setupUrl =
+            "https://app.raft.build/login-with-raft/setup?client_id=raft-notes" +
+                "&return_to=https%3A%2F%2Fraft-notes.botiverse-play.workers.dev%2Flogin%2Fraft%2Fcallback"
+        val caught = mutableListOf<WebMainFrameInterceptContext>()
+        var commits = 0
+        var successes = 0
+
+        val host =
+            createAttachedHost(
+                initialUrl = launchUrl,
+                requestHeaderRule =
+                    WebRequestHeaderRule(
+                        headerName = "Raft-Host",
+                        headerValue = "android",
+                        allowedOrigin = notesOrigin,
+                        maxSameOriginReissues = 5,
+                    ),
+                events =
+                    WebContainerEvents(
+                        onLoadCommit = { commits += 1 },
+                        onLoadSuccess = { successes += 1 },
+                        catchesMainFrameNavigation = { ctx ->
+                            if (ctx.url == setupUrl) {
+                                caught += ctx
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                    ),
+            )
+        val webView = host.getChildAt(0) as WebView
+        val client = shadowOf(webView).webViewClient
+
+        assertTrue(client.shouldOverrideUrlLoading(webView, fakeRequest(homeUrl, isRedirect = true)))
+        client.onPageFinished(webView, launchUrl)
+        assertEquals(0, successes)
+
+        // The re-issued load starts, commits and finishes: a real commit and load success.
+        client.onPageStarted(webView, homeUrl, null)
+        client.onPageCommitVisible(webView, homeUrl)
+        client.onPageFinished(webView, homeUrl)
+        assertEquals(1, commits)
+        assertEquals(1, successes)
+
+        // A sign-in from the committed page is the page's, as before.
+        assertFalse(client.shouldOverrideUrlLoading(webView, fakeRequest("$homeUrl/login", hasGesture = true)))
+        assertTrue(client.shouldOverrideUrlLoading(webView, fakeRequest(setupUrl, isRedirect = true)))
+        assertEquals(WebNavigationStarter.Link, caught.single().starter)
+    }
+
     @Test
     fun postFormSubmissionAndServerRedirectsShowImmediateLoadingAndNeverStickAcrossRacesOrBlocks() {
         val observedStates = mutableListOf<WebNavigationState>()
