@@ -69,10 +69,12 @@ internal sealed interface TaskHeadEditProblem {
  * both did ([TaskAmendPatch.TitleAndDescription]). The drafts never go away on a failed save: a
  * refused, stale or failed write leaves what was typed with the reason under it.
  *
- * Someone else's edit is caught by the fields themselves, not the revision (status and assignee
- * changes move it too): each field's text when editing opened is its base, and a save that finds
- * a changed field's text on the task no longer its base says so and sends nothing; saving again
- * replaces their text. The revision still goes along, so a race not yet seen comes back as a 409
+ * A field is ours to write only when its draft differs from the text it had when the editor
+ * opened (and from what the task says now): a field the reader never touched is never sent, even
+ * after someone else changed it. Someone else's edit is caught by the fields themselves, not the
+ * revision (status and assignee changes move it too): each field's text when editing opened is
+ * also its base, and a save that finds a changed field's text on the task no longer its base says
+ * so and sends nothing; saving again replaces their text. The revision still goes along, so a race not yet seen comes back as a 409
  * and the same warning, and the retry goes against the revision the server reported.
  */
 @Stable
@@ -94,7 +96,11 @@ internal class TaskHeadEditState {
     var problem by mutableStateOf<TaskHeadEditProblem?>(null)
         private set
 
-    /** Each field's text this edit started from; null after a 409 (the next save takes the task's text then). */
+    /** Each field's text when the editor opened: a draft still equal to it is not the reader's edit. */
+    private var openedTitle: String = ""
+    private var openedDescription: String = ""
+
+    /** Each field's text this edit is against; null after a 409 (the next save takes the task's text then). */
     private var titleBase: String? = null
     private var descriptionBase: String? = null
     private var retryRevision: Long? = null
@@ -105,8 +111,10 @@ internal class TaskHeadEditState {
         taskId = task.id
         titleDraft = task.title
         descriptionDraft = task.description.orEmpty()
-        titleBase = task.titleValue()
-        descriptionBase = task.descriptionValue()
+        openedTitle = task.titleValue()
+        openedDescription = task.descriptionValue()
+        titleBase = openedTitle
+        descriptionBase = openedDescription
         retryRevision = null
         problem = null
     }
@@ -139,9 +147,11 @@ internal class TaskHeadEditState {
         val currentDescription = task.descriptionValue()
         val titleFrom = titleBase ?: currentTitle
         val descriptionFrom = descriptionBase ?: currentDescription
-        // Nothing of ours to write in a field left as it was, or already what the task says.
-        val titleChanged = title != titleFrom && title != currentTitle
-        val descriptionChanged = description != descriptionFrom && description != currentDescription
+        // Nothing of ours to write in a field left as it opened, or already what the task says. Not
+        // against the base: after a stale warning or a 409 the base is the task's newer text, and an
+        // untouched draft would then look changed and write the old text back over theirs.
+        val titleChanged = title != openedTitle && title != currentTitle
+        val descriptionChanged = description != openedDescription && description != currentDescription
         if (!titleChanged && !descriptionChanged) {
             close()
             return

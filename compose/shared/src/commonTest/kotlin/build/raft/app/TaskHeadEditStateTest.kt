@@ -185,6 +185,52 @@ class TaskHeadEditStateTest {
         assertNull(edit.problem)
     }
 
+    /**
+     * Lagoon's review of #6737: the reader edits only the description while someone else changes
+     * both. The stale warning, then the second save writes our description only, never the old
+     * title back over theirs.
+     */
+    @Test
+    fun anUntouchedFieldIsNeverWrittenBackAfterAStaleWarning() = runTest {
+        val sender = Sender(TaskAmendResult.Saved(task.copy(title = "Theirs", description = "Mine", revision = 9L)))
+        val edit = TaskHeadEditState()
+        edit.open(task)
+        edit.onDescriptionChange("Mine")
+        val theirs = task.copy(title = "Theirs", description = "Their description", revision = 8L)
+
+        edit.save(theirs, sender::send)
+        assertEquals(TaskHeadEditProblem.Stale, edit.problem)
+        assertTrue(sender.sent.isEmpty())
+
+        edit.save(theirs, sender::send)
+        assertEquals(TaskAmendPatch.Description("Mine") to 8L, sender.sent.single())
+        assertFalse(edit.isOpen)
+    }
+
+    /** The same after a 409: the retry sends our description only, against the server's revision. */
+    @Test
+    fun anUntouchedFieldIsNeverWrittenBackAfterARevisionConflict() = runTest {
+        val sender =
+            Sender(
+                TaskAmendResult.Stale(currentRevision = 11L),
+                TaskAmendResult.Saved(task.copy(title = "Theirs", description = "Mine", revision = 12L)),
+            )
+        val edit = TaskHeadEditState()
+        edit.open(task)
+        edit.onDescriptionChange("Mine")
+
+        edit.save(task, sender::send)
+        assertEquals(TaskHeadEditProblem.Stale, edit.problem)
+        assertEquals(TaskAmendPatch.Description("Mine") to 7L, sender.sent.single())
+
+        // The 409's winner renamed the task; the reader never touched the title.
+        val theirs = task.copy(title = "Theirs", revision = 11L)
+        edit.save(theirs, sender::send)
+        assertEquals(TaskAmendPatch.Description("Mine") to 11L, sender.sent.last())
+        assertEquals(2, sender.sent.size)
+        assertFalse(edit.isOpen)
+    }
+
     /** A 409 race: the warning, then the retry goes against the revision the server reported. */
     @Test
     fun aRevisionConflictRetriesAgainstTheServersRevision() = runTest {
