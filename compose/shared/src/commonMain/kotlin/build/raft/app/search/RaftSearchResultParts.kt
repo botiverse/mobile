@@ -45,6 +45,7 @@ import build.raft.designsystem.components.RaftEmptyStateDefaults
 import build.raft.designsystem.components.RaftSearchRowDefaults
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftPointerInput
+import build.raft.designsystem.tokens.RaftUiComponentTokens
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -80,18 +81,18 @@ internal object RaftSearchMetrics {
     /** search-entity: `gap-3` between the leading slot and the text. */
     val EntityGap = 12.dp
 
-    /** search-entity under a mouse or trackpad: at least 64dp, as before raft-ui 0.65 (`max-md:min-h-16`). */
-    val EntityMinHeight = 64.dp
+    /** search-entity under a mouse or trackpad: `list-row.min-height` (0dp, no floor; raft-ui 0.117.0). */
+    val EntityMinHeight = RaftUiComponentTokens.Fine.listRowMinHeight
 
     /**
-     * A search-entity row's least height under [pointer]: with a finger the design system's
-     * [RaftSearchRowDefaults.TouchMinHeight] (raft-ui 0.65 `pointer-coarse:min-h-14`, 56dp), so a
-     * title over its subtitle is the web's 62dp; [EntityMinHeight] under a mouse or trackpad.
+     * A search-entity row's least height under [pointer]: `list-row.min-height` — 56dp with a
+     * finger ([RaftSearchRowDefaults.TouchMinHeight]) and no floor (0dp, [EntityMinHeight]) under
+     * a mouse or trackpad (raft-ui 0.117.0 search-entity.recipe).
      */
     fun entityMinHeight(pointer: RaftPointerInput): Dp =
         if (pointer == RaftPointerInput.Fine) EntityMinHeight else RaftSearchRowDefaults.TouchMinHeight
 
-    /** A search-entity row's padding above and below under [pointer]: 8dp with a finger (`pointer-coarse:py-2`), else 12. */
+    /** A search-entity row's padding above and below under [pointer]: 8dp (`list-row.inset`) on every pointer. */
     fun entityPaddingVertical(pointer: RaftPointerInput): Dp = RaftSearchRowDefaults.paddingVertical(pointer)
 
     /** Avatar `sm` / IconTile `sm`. */

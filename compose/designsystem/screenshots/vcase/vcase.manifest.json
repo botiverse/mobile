@@ -369,7 +369,7 @@
     {
       "id": "ds.dialog-header.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1309",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1315",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -396,7 +396,7 @@
     {
       "id": "ds.dialog-sheet.fit",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1072",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1073",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -414,7 +414,7 @@
     {
       "id": "ds.drawer-canvas.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1209",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1215",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -423,7 +423,7 @@
     {
       "id": "ds.drawer-detents.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1238",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1244",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -432,7 +432,7 @@
     {
       "id": "ds.drawer.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1181",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1187",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -663,7 +663,7 @@
     {
       "id": "ds.large-font.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1411",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1417",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -708,7 +708,7 @@
     {
       "id": "ds.menu-popup.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1338",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1344",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -1156,7 +1156,7 @@
     {
       "id": "ds.popover-surface.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1274",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1280",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -1379,7 +1379,7 @@
     {
       "id": "ds.select-popup-actions.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1365",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1371",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -1446,7 +1446,7 @@
     {
       "id": "ds.sheet-close-row-actions.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1134",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1140",
       "fixture": null,
       "axes": {},
       "parity": [],

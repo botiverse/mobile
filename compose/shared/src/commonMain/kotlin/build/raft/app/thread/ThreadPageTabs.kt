@@ -17,6 +17,7 @@ import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.components.raftToastAvoid
+import build.raft.designsystem.theme.RaftTheme
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.RAFT_ADAPTIVE_DETAIL_IDENTITY_KEY
 import build.raft.app.shell.RAFT_ADAPTIVE_DETAIL_READY_EVENT
@@ -1181,7 +1182,7 @@ internal fun ThreadTaskDetailDialog(
                                 .padding(start = 6.dp)
                                 .widthIn(max = 160.dp),
                             trailingIconName = RaftLucideIconName.Pencil,
-                            minHeight = 22.dp,
+                            minHeight = RaftTheme.controls.compactHeight,
                             horizontalPadding = 6.dp,
                             verticalPadding = 0.dp,
                             labelFontSize = 12.sp,
@@ -1193,10 +1194,10 @@ internal fun ThreadTaskDetailDialog(
                         )
                     }
                     task.creator?.let { creator ->
-                        // The status/assignee chips' 22dp (the task card's) so all three
-                        // wrap units center-align on a shared FlowRow line.
+                        // The status/assignee chips' compact height (`control-height-compact`) so
+                        // all three wrap units center-align on a shared FlowRow line.
                         Row(
-                            modifier = Modifier.height(22.dp),
+                            modifier = Modifier.height(RaftTheme.controls.compactHeight),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(

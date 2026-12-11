@@ -510,8 +510,8 @@ fun RaftListRow(
 private val RaftListRowPaddingY = 12.dp
 
 /**
- * The least height of a [RaftListRow] under [pointer] (a default row is 56dp by touch, 64dp under
- * a mouse or trackpad): an attached interactive plain row stays a [controlHeight] target.
+ * The least height of a [RaftListRow] under [pointer] (a default row is 56dp by touch, no floor
+ * (0dp) under a mouse or trackpad): an attached interactive plain row stays a [controlHeight] target.
  */
 internal fun raftListRowMinHeight(
     variant: RaftListRowVariant,

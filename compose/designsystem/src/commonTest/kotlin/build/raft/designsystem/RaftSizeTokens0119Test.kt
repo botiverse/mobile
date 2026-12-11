@@ -6,6 +6,7 @@ import build.raft.designsystem.components.RaftBadgeVariant
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftListRowVariant
+import build.raft.designsystem.components.RaftSearchRowDefaults
 import build.raft.designsystem.components.raftBadgeLook
 import build.raft.designsystem.components.raftButtonMetrics
 import build.raft.designsystem.components.raftListRowMinHeight
@@ -69,6 +70,12 @@ class RaftSizeTokens0119Test {
         assertEquals(8.dp, raftListRowPaddingY(RaftListRowVariant.Default, pointer = RaftPointerInput.Fine))
         // Plain rows keep 12dp vertical padding.
         assertEquals(12.dp, raftListRowPaddingY(RaftListRowVariant.Plain, pointer = RaftPointerInput.Fine))
+
+        // SearchEntity shares the same `list-row` density tokens (56dp touch, 0dp mouse, 8dp inset).
+        assertEquals(56.dp, RaftSearchRowDefaults.minHeight(RaftPointerInput.Touch))
+        assertEquals(0.dp, RaftSearchRowDefaults.minHeight(RaftPointerInput.Fine))
+        assertEquals(8.dp, RaftSearchRowDefaults.paddingVertical(RaftPointerInput.Touch))
+        assertEquals(8.dp, RaftSearchRowDefaults.paddingVertical(RaftPointerInput.Fine))
     }
 
     @Test

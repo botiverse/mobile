@@ -43,7 +43,6 @@ import build.raft.designsystem.components.raftPointerHover
 import build.raft.designsystem.components.raftTouchTarget
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
-import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.components.rememberRaftInteractionSource
 
 // The conversation the personal assistant was opened from (web assistant/AssistantContextChip.tsx,
@@ -270,7 +269,7 @@ internal fun ThreadAssistantContextChip(
     val label = assistantContextChipLabel(context)
     val remove = stringResource(Res.string.assistant_context_remove, label)
     val attached = stringResource(Res.string.assistant_context_attached, label)
-    val shape = RoundedCornerShape(RaftRadius.Chip)
+    val shape = RoundedCornerShape(RaftTheme.controls.compactRadius)
     Column(
         modifier.testTag(ThreadAssistantContextChipTestTag),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -278,7 +277,7 @@ internal fun ThreadAssistantContextChip(
     ) {
         Row(
             Modifier
-                .height(22.dp)
+                .height(RaftTheme.controls.compactHeight)
                 .background(if (context.threadExcerpt != null) colors.infoSoft else colors.attentionSoft, shape)
                 .padding(horizontal = 6.dp)
                 // Web `role="group"` named "Attached: …"; the × stays its own button.

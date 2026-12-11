@@ -1175,7 +1175,7 @@ internal fun ThreadMessageFooterMeta(
                     iconColorArgb = raftArgbHex(selectedStatus.status.threadTaskChipStrong()),
                     borderWidth = if (statusOutline != null) 1.dp else 0.dp,
                     borderColor = statusOutline,
-                    minHeight = 22.dp,
+                    minHeight = RaftTheme.controls.compactHeight,
                     horizontalPadding = 7.dp,
                     labelFontSize = 12.sp,
                     labelLineHeight = 16.sp,

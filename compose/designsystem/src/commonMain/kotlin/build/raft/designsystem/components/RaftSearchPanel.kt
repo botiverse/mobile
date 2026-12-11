@@ -57,6 +57,7 @@ import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
+import build.raft.designsystem.tokens.RaftUiComponentTokens
 
 /**
  * The key glyphs a [RaftKbd] shows (web `searchConstants` / `SearchOverlay`): not translated.
@@ -320,18 +321,21 @@ object RaftSearchRowDefaults {
     /** `--cell-pad-x`: the content's padding inside the shape. */
     val CellPadding: Dp = 12.dp
 
-    /** `py-3`: above and below the content under a mouse or trackpad. */
-    val PaddingVertical: Dp = 12.dp
+    /** `py-list-row-inset` (raft-ui 0.117.0): 8dp above and below the content under a mouse or trackpad. */
+    val PaddingVertical: Dp = RaftUiComponentTokens.Fine.listRowInset
 
-    /** `pointer-coarse:py-2`: above and below the content with a finger. */
-    val TouchPaddingVertical: Dp = 8.dp
+    /** `py-list-row-inset`: 8dp above and below the content with a finger. */
+    val TouchPaddingVertical: Dp = RaftUiComponentTokens.Touch.listRowInset
+
+    /** `min-h-list-row` (`list-row.min-height`, 0dp under a mouse or trackpad): no floor. */
+    val FineMinHeight: Dp = RaftUiComponentTokens.Fine.listRowMinHeight
 
     /**
-     * `pointer-coarse:min-h-14` (raft-ui 0.65 touch density): the least height with a finger.
+     * `min-h-list-row` (`list-row.min-height`, 56dp on touch): the least height with a finger.
      * With [TouchPaddingVertical] a title over its description is 8 + 24 + 2 + 20 + 8 = 62dp and
      * a title alone 56dp, as on the web (search-entity.recipe).
      */
-    val TouchMinHeight: Dp = 56.dp
+    val TouchMinHeight: Dp = RaftUiComponentTokens.Touch.listRowMinHeight
 
     /** `gap-3` between the leading slot and the text. */
     val Gap: Dp = 12.dp
@@ -340,16 +344,16 @@ object RaftSearchRowDefaults {
     val IconTile: Dp = 27.dp
     val IconGlyph: Dp = 14.dp
 
-    /** The padding above and below a row's content under [pointer]: 8dp with a finger, else 12dp. */
+    /** The padding above and below a row's content under [pointer]: 8dp (`list-row.inset`) on every pointer. */
     fun paddingVertical(pointer: RaftPointerInput): Dp =
         if (pointer == RaftPointerInput.Fine) PaddingVertical else TouchPaddingVertical
 
     /**
-     * A [RaftSearchResultRow]'s least height under [pointer]: [TouchMinHeight] with a finger,
-     * [RaftSearchPanelDefaults.RowMinHeight] under a mouse or trackpad.
+     * A [RaftSearchResultRow]'s least height under [pointer]: [TouchMinHeight] (56dp) with a finger,
+     * [FineMinHeight] (0dp, no floor) under a mouse or trackpad (raft-ui 0.117.0).
      */
     fun minHeight(pointer: RaftPointerInput): Dp =
-        if (pointer == RaftPointerInput.Fine) RaftSearchPanelDefaults.RowMinHeight else TouchMinHeight
+        if (pointer == RaftPointerInput.Fine) FineMinHeight else TouchMinHeight
 }
 
 /**
@@ -362,9 +366,9 @@ object RaftSearchRowDefaults {
  * - [selected]: the keyboard cursor is on it ([raftSearchRowSelected], the web's yellow row).
  * - A press lays `fill-cell-press` on the same shape; a mouse or trackpad over it
  *   `fill-cell-hover` ([raftSearchRowHover]), never on the cursor's row.
- * - With a finger it is the web's touch row: 8dp above and below, at least 56dp
- *   ([RaftSearchRowDefaults.TouchMinHeight]), 62dp with a description. Under a mouse or trackpad
- *   it keeps 12dp and at least [RaftSearchPanelDefaults.RowMinHeight].
+ * - Uses the shared `list-row` density tokens (raft-ui 0.117.0): 8dp above and below on every
+ *   pointer, at least 56dp ([RaftSearchRowDefaults.TouchMinHeight]) with a finger and no floor
+ *   (0dp) under a mouse or trackpad.
  */
 @Composable
 fun RaftSearchResultRow(

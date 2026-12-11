@@ -2575,7 +2575,7 @@ private fun SharedTaskCard(
                         anchorOwnerIdentity = tasksStatusMenuOwnerIdentity(task.id.value),
                         modifier = Modifier.widthIn(max = SharedTaskCardAssigneeChipMaxWidth),
                         trailingIconName = RaftLucideIconName.Pencil,
-                        minHeight = 22.dp,
+                        minHeight = RaftTheme.controls.compactHeight,
                         horizontalPadding = 6.dp,
                         verticalPadding = 0.dp,
                         labelFontSize = 12.sp,
@@ -2671,7 +2671,7 @@ internal fun RaftTaskStatusChip(
         // Backlog's chip is outlined (`line-hairline`, no tint); the tinted statuses have no edge.
         borderWidth = if (status.raftTaskStatusOutline(colors) != null) 1.dp else 0.dp,
         borderColor = status.raftTaskStatusOutline(colors),
-        minHeight = 22.dp,
+        minHeight = RaftTheme.controls.compactHeight,
         horizontalPadding = 6.dp,
         verticalPadding = 0.dp,
         labelFontSize = 12.sp,
