@@ -958,12 +958,13 @@ internal fun RaftHeaderStackedLines(
         val primaryWidth = primaryPlaceables.maxOfOrNull { it.width } ?: 0
         val primaryHeight = primaryPlaceables.maxOfOrNull { it.height } ?: 0
         val gapPx = gap.roundToPx()
-        // Two stacked header lines need ~38sp..40sp (22sp title + 16..18sp subtitle, or 16sp ref +
-        // 20sp task title) plus gap. Checking against 38.sp scaled by fontScale drops the subtitle
-        // on Duo outer (35dp < 38dp) and on iPhone SE at large Dynamic Type (46.5dp < 38 * 1.25 =
-        // 47.5dp), keeps both lines on iPhone SE at normal text (46.5dp >= 38..40dp), and stays
-        // deterministic under Robolectric 1x legacy stub font metrics.
-        val minTwoLinePx = with(density) { 38.sp.roundToPx() } + gapPx
+        // Two stacked header lines need 22sp (title) + 16..18sp (subtitle) plus gap. Convert the
+        // two line sizes separately so Android 14+ non-linear font scaling scales each line the
+        // way Text does (a single 38.sp gets compressed by the non-linear curve). Drops the
+        // subtitle on Duo outer (34dp < 38dp) and on iPhone SE at large Dynamic Type (46dp <
+        // 22sp + 16sp at >=1.25x), keeps both lines on iPhone SE at normal text (46dp >= 38..40dp),
+        // and stays deterministic under Robolectric 1x legacy stub font metrics.
+        val minTwoLinePx = with(density) { 22.sp.roundToPx() + 16.sp.roundToPx() } + gapPx
         val fitsRoom = !shortHead || !constraints.hasBoundedHeight || constraints.maxHeight >= minTwoLinePx
         val secondaryPlaceables =
             if (secondary != null && fitsRoom) {
@@ -978,7 +979,7 @@ internal fun RaftHeaderStackedLines(
         val rawHeight = if (showSecondary) primaryHeight + gapPx + secondaryHeight else primaryHeight
         val width = rawWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
         val height = rawHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
-        val topOffset = ((height - rawHeight) / 2).coerceAtLeast(0)
+        val topOffset = (height - rawHeight) / 2
         layout(width, height) {
             if (showSecondary) {
                 if (secondaryFirst) {
