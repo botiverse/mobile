@@ -433,6 +433,7 @@ internal fun rememberRaftArtifactOpener(
                                 }
                                 if (!raftWebViewKeepAlivePromote(prewarmKey, slotKey)) return@launch
                                 RaftArtifactViewerMemory.cache.promoteKeptSlot(scope, prewarmKey, slotKey)
+                                val warmOffersDesktop = raftArtifactViewerHostMenuOffersDesktop(warmKept.src)
                                 val script =
                                     raftArtifactViewerNavigateScript(
                                         scope.webOrigin,
@@ -442,12 +443,21 @@ internal fun rememberRaftArtifactOpener(
                                         hostHead,
                                         langTag,
                                         cleanOpening,
+                                        desktopModeOffered = warmOffersDesktop,
                                     )
                                 if (raftWebViewEvaluateInKept(slotKey, scope.webOrigin, script)) {
                                     RaftArtifactViewerMemory.cache.rememberKeptDocument(
                                         scope,
                                         target,
-                                        raftArtifactViewerEmbeddedPageUrl(host.webBaseUrl, target, conversation, hostHead, langTag, cleanOpening),
+                                        raftArtifactViewerEmbeddedPageUrl(
+                                            host.webBaseUrl,
+                                            target,
+                                            conversation,
+                                            hostHead,
+                                            langTag,
+                                            cleanOpening,
+                                            desktopModeOffered = warmOffersDesktop,
+                                        ),
                                         session.accessToken,
                                         slotKey = slotKey,
                                         renderedArtifact = false,
@@ -563,9 +573,10 @@ internal fun RaftArtifactViewerPrewarmRuntime(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     if (!pagerAppeared || !foreground) return
+    val desktopModeOffered = raftArtifactViewerOffersDesktopModeHere()
     val desktopMode =
         desktopModeOverride
-            ?: (raftArtifactViewerOffersDesktopModeHere() && remember { raftArtifactViewerDesktopModePreference()?.read() == true })
+            ?: (desktopModeOffered && remember { raftArtifactViewerDesktopModePreference()?.read() == true })
     val snapshot = rememberSettingsWebViewAuthSnapshot(authStore, processAuthEvents)
     val controller = rememberRaftWebViewController()
     val binding = rememberSettingsWebViewHostAuthBinding(snapshot, controller)
@@ -583,7 +594,7 @@ internal fun RaftArtifactViewerPrewarmRuntime(
     val canvasBackgroundArgb = RaftColor.Canvas.toArgb()
     val insetMode = rememberRaftArtifactWebViewInsetMode()
     val config =
-        remember(settled, scope, snapshot.session?.accessToken, binding?.webViewGeneration, desktopMode, conversation, head, langTag, canvasBackgroundArgb, insetMode) {
+        remember(settled, scope, snapshot.session?.accessToken, binding?.webViewGeneration, desktopMode, desktopModeOffered, conversation, head, langTag, canvasBackgroundArgb, insetMode) {
             val session = snapshot.session
             if (!settled || scope == null || session == null || session.user.id.trim() != scope.accountId) {
                 null
@@ -599,7 +610,7 @@ internal fun RaftArtifactViewerPrewarmRuntime(
             } else {
                 RaftArtifactViewerMemory.cache.markKeptWarm(scope, session.accessToken, conversation, head, langTag, slotKey = scope.keepAliveKey)
                 raftArtifactViewerWebViewConfig(
-                    url = raftArtifactViewerWarmUrl(webBaseUrl, conversation, head, langTag),
+                    url = raftArtifactViewerWarmUrl(webBaseUrl, conversation, head, langTag, desktopModeOffered),
                     scope = scope,
                     injectedJavaScript =
                         raftArtifactViewerInjectedScript(scope.webOrigin, raftArtifactViewerSessionScript(scope, session, binding), desktopMode),
@@ -657,6 +668,9 @@ internal object RaftArtifactViewerPrewarmSignal {
  */
 internal const val RAFT_ARTIFACT_VIEWER_PREWARM_DELAY_MS = 3_500L
 
+/** How long Desktop Mode's offer must hold changed (a resize settled) before the shown document is reloaded for it. */
+internal const val RAFT_ARTIFACT_VIEWER_DESKTOP_OFFER_SETTLE_MS = 600L
+
 /** After this long without the document shown, the viewer logs where its load stands. */
 internal const val RAFT_ARTIFACT_VIEWER_SLOW_LOAD_MS = 10_000L
 
@@ -713,7 +727,7 @@ private sealed interface RaftArtifactViewerBodyState {
      * A reused kept document wandered off on its own ([RaftArtifactViewerLeaveAction.ReloadFresh]):
      * once its WebView left the screen, it is dropped and the Artifact loads in a new one.
      */
-    data class ReloadingFresh(val to: String) : RaftArtifactViewerBodyState
+    data class ReloadingFresh(val to: String, val reason: String = "self_navigation") : RaftArtifactViewerBodyState
 
     /**
      * The page signed itself out ([RaftArtifactViewerLeaveAction.RecoverSession], #300): the App's
@@ -804,11 +818,23 @@ private fun RaftArtifactViewerScreen() {
     val langTag = remember(params.toString()) { raftEmbeddedWebLangTag() }
     val initialSession = remember(params.toString(), host, scope) { scope?.let(host::inMemorySessionForScope) }
     val activeOpening = opening.takeIf { bodyTarget.key == target.key }
+    // Whether Desktop Mode was offered when this WebView body's document was made: its `hostMenu` names Desktop Mode
+    // only then, and the web latches that list for the document ([raftArtifactViewerHostMenu]). A change of the offer
+    // while it is shown (the column or window resized across the desktop width) reloads it below.
+    val documentDesktopModeOffered = remember(params.toString(), webRetry) { desktopModeOffered }
     // With Desktop Mode's state and the head height at open; the App keeps both current in the address afterwards.
     val embeddedPageUrl =
-        remember(webBaseUrl, bodyTarget, conversationId, langTag, activeOpening) {
+        remember(webBaseUrl, bodyTarget, conversationId, langTag, activeOpening, documentDesktopModeOffered) {
             raftArtifactViewerWithHostDesktop(
-                raftArtifactViewerEmbeddedPageUrl(webBaseUrl, bodyTarget, conversationId, hostHead, langTag, activeOpening),
+                raftArtifactViewerEmbeddedPageUrl(
+                    webBaseUrl,
+                    bodyTarget,
+                    conversationId,
+                    hostHead,
+                    langTag,
+                    activeOpening,
+                    desktopModeOffered = documentDesktopModeOffered,
+                ),
                 hostDesktop,
             )
         }
@@ -840,6 +866,7 @@ private fun RaftArtifactViewerScreen() {
     val initialWarmBarReady =
         remember(params.toString(), scope, target, initialSession?.accessToken, conversationId, hostHead, langTag, useMultiSlot, activeOpening) {
             raftArtifactViewerInitialWarmBarReady(
+                desktopModeOffered = desktopModeOffered,
                 scope = scope,
                 target = target,
                 accessToken = initialSession?.accessToken,
@@ -888,6 +915,20 @@ private fun RaftArtifactViewerScreen() {
         }
         raftLogInfo(RAFT_ARTIFACT_VIEWER_DIAGNOSTICS_TAG, "artifact_viewer_summary result=${raftArtifactViewerSummaryLogToken(answer)}")
     }
+    // Desktop Mode's offer changed while the document is shown (the Artifact column or the window resized across the
+    // desktop width): the page's ⋯ still has the `hostMenu` it latched, with a Desktop Mode item that would now do
+    // nothing (or none where it now works). Once the size settles, the document is loaded anew with the list that holds
+    // here (its slot dropped, as a fresh reload's), so an item the page shows always works.
+    LaunchedEffect(desktopModeOffered, documentDesktopModeOffered, bodyState, scope) {
+        if (scope == null || bodyState != RaftArtifactViewerBodyState.Viewing) return@LaunchedEffect
+        if (desktopModeOffered == documentDesktopModeOffered) return@LaunchedEffect
+        kotlinx.coroutines.delay(RAFT_ARTIFACT_VIEWER_DESKTOP_OFFER_SETTLE_MS)
+        raftLogInfo(
+            RAFT_ARTIFACT_VIEWER_DIAGNOSTICS_TAG,
+            "artifact_viewer_desktop_offer_changed offered=$desktopModeOffered action=reload",
+        )
+        bodyState = RaftArtifactViewerBodyState.ReloadingFresh(to = "same", reason = "desktop_mode_offer_changed")
+    }
     LaunchedEffect(bodyState) {
         // After the WebView left the screen (and was parked), so surgical eviction destroys only this slot.
         if (bodyState == RaftArtifactViewerBodyState.Unavailable) {
@@ -908,7 +949,7 @@ private fun RaftArtifactViewerScreen() {
                 RaftArtifactViewerMemory.cache.forgetKeptDocument(scope)
                 raftWebViewKeepAliveClear()
             }
-            host.bridge.log("artifact_viewer_kept_reload reason=self_navigation to=${reloading.to}")
+            host.bridge.log("artifact_viewer_kept_reload reason=${reloading.reason} to=${reloading.to}")
             // A new load: a new opening for the splash, as the page's own starts again.
             splashOpenedAt = kotlin.time.TimeSource.Monotonic.markNow()
             webOverlayHeader = true
@@ -1025,7 +1066,14 @@ private fun RaftArtifactViewerScreen() {
         val addressedTarget = ArtifactLinkTarget(shown.id, addressed?.version ?: shown.version)
         val entryEmbeddedUrl =
             raftArtifactViewerWithHostDesktop(
-                raftArtifactViewerEmbeddedPageUrl(webBaseUrl, addressedTarget, conversationId, bootHostHead, langTag),
+                raftArtifactViewerEmbeddedPageUrl(
+                    webBaseUrl,
+                    addressedTarget,
+                    conversationId,
+                    bootHostHead,
+                    langTag,
+                    desktopModeOffered = documentDesktopModeOffered,
+                ),
                 hostDesktop,
             )
         RaftFloatingWindowCoordinator.process.floatArtifactInMiniWindow(
@@ -1114,6 +1162,7 @@ private fun RaftArtifactViewerScreen() {
                             controller = controller,
                             desktopMode = desktopMode,
                             hostDesktop = hostDesktop,
+                            desktopModeOffered = documentDesktopModeOffered,
                             retry = webRetry,
                             onRetry = {
                                 webOverlayHeader = true
@@ -1225,6 +1274,8 @@ private fun RaftArtifactViewerWebBody(
     desktopMode: Boolean,
     /** `hostDesktop` the address keeps ([raftArtifactViewerHostDesktopScript]); null: not offered. */
     hostDesktop: Boolean?,
+    /** Whether Desktop Mode was offered when this body was made: its document's `hostMenu` ([raftArtifactViewerHostMenu]). */
+    desktopModeOffered: Boolean,
     retry: Int,
     onRetry: () -> Unit,
     onStay: (RaftArtifactViewerNavigation.Stay) -> Unit,
@@ -1291,6 +1342,7 @@ private fun RaftArtifactViewerWebBody(
                 langTag = langTag,
                 useMultiSlot = useMultiSlot,
                 reloadIfShowsTarget = normalizedOpening?.commentId != null,
+                desktopModeOffered = desktopModeOffered,
                 onDroppedReason = { reason ->
                     if (reason.contains("embed_contract_missing")) {
                         raftLogWarn(RAFT_ARTIFACT_VIEWER_DIAGNOSTICS_TAG, "artifact_viewer_kept_dropped reason=$reason")
@@ -1471,7 +1523,7 @@ private fun RaftArtifactViewerWebBody(
             RaftArtifactViewerMemory.cache.rememberKeptDocument(
                 scope,
                 switched,
-                raftArtifactViewerEmbeddedPageUrl(host.webBaseUrl, switched, conversationId, documentHostHead, langTag),
+                raftArtifactViewerEmbeddedPageUrl(host.webBaseUrl, switched, conversationId, documentHostHead, langTag, desktopModeOffered = desktopModeOffered),
                 currentAppToken,
                 slotKey = nextSlotKey,
                 renderedArtifact = true,
@@ -1582,6 +1634,7 @@ private fun RaftArtifactViewerWebBody(
                 hostHead,
                 langTag,
                 opening,
+                desktopModeOffered = desktopModeOffered,
             )
         if (controller.evaluateJavaScript(script)) {
             // The kept page routes to this Artifact now: its splash counts from here, so the App's does too.
@@ -1760,7 +1813,7 @@ private fun RaftArtifactViewerWebBody(
                 RaftArtifactViewerMemory.cache.rememberKeptDocument(
                     scope,
                     effectiveTarget,
-                    raftArtifactViewerEmbeddedPageUrl(host.webBaseUrl, effectiveTarget, conversationId, documentHostHead, langTag),
+                    raftArtifactViewerEmbeddedPageUrl(host.webBaseUrl, effectiveTarget, conversationId, documentHostHead, langTag, desktopModeOffered = desktopModeOffered),
                     currentAppToken,
                     slotKey = slotKey,
                     renderedArtifact = true,
@@ -1940,6 +1993,7 @@ private fun RaftArtifactViewerWebBody(
                                         conversationId,
                                         hostHead,
                                         raftEmbeddedWebLangTag(),
+                                        desktopModeOffered = desktopModeOffered,
                                     )
                                 )
                             }
