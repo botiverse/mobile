@@ -166,8 +166,8 @@ class RaftAndroidBackgroundConnectionControlsTest {
         val play = File("src/play/AndroidManifest.xml").readText()
         assertTrue(main.contains("android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING"))
         assertTrue(main.contains(".shared.RaftBackgroundConnectionService"))
-        // FOREGROUND_SERVICE itself stays on Play: the agent voice call's microphone service (#wg-mobile-sync:#480).
-        assertFalse(
+        // Play declares no foreground service at all, FOREGROUND_SERVICE itself included (no Play Console FGS declaration).
+        assertTrue(
             Regex("""android:name="android\.permission\.FOREGROUND_SERVICE"\s+tools:node="remove"""").containsMatchIn(play)
         )
         assertTrue(
@@ -212,9 +212,8 @@ class RaftAndroidBackgroundConnectionControlsTest {
             ),
             declaredMainFgsPermissions,
         )
-        // Play keeps exactly the agent voice call's microphone type (and FOREGROUND_SERVICE it needs).
-        val playKept = setOf("android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MICROPHONE")
-        for (permission in declaredMainFgsPermissions - playKept) {
+        // Play strips every FOREGROUND_SERVICE* the main manifest declares, the voice call's microphone type included.
+        for (permission in declaredMainFgsPermissions) {
             assertTrue(
                 "Play manifest must remove $permission",
                 Regex("""android:name="${Regex.escape(permission)}"\s+tools:node="remove"""").containsMatchIn(play),
@@ -222,6 +221,9 @@ class RaftAndroidBackgroundConnectionControlsTest {
         }
         assertTrue(
             Regex("""android:name="build\.raft\.app\.shared\.RaftDownloadForegroundService"\s+tools:node="remove"""").containsMatchIn(play)
+        )
+        assertTrue(
+            Regex("""android:name="build\.raft\.app\.AndroidCodexRealtimeCallService"\s+tools:node="remove"""").containsMatchIn(play)
         )
     }
 
