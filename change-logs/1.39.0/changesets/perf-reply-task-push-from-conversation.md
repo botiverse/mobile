@@ -3,6 +3,7 @@ type: fixed
 area: thread
 platforms: [android, ios]
 rollout: full
+pull_request: 6719
 ---
 
 ## zh-CN
