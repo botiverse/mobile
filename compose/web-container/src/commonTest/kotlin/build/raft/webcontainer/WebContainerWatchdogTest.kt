@@ -60,6 +60,19 @@ class WebContainerWatchdogTest {
     }
 
     @Test
+    fun aHostProbeBeforeTheLoadFinishedLeavesTheStallTimeoutInCharge() {
+        val watchdog = WebContainerWatchdog(WebContainerWatchdogPolicy(stallTimeoutMs = 5_000L))
+        watchdog.onEvent(WebContainerWatchdogEvent.LoadStarted(1), 0L)
+        assertEquals(
+            WebContainerWatchdogAction.None,
+            watchdog.onEvent(WebContainerWatchdogEvent.DomProbeResult(1, hasVisibleContent = false), 500L),
+        )
+        assertEquals(WebContainerPhase.Loading, watchdog.phase)
+        val terminal = assertIs<WebContainerWatchdogAction.EmitTerminalError>(watchdog.onEvent(WebContainerWatchdogEvent.Tick, 5_000L))
+        assertEquals("load_stall_timeout", terminal.reason)
+    }
+
+    @Test
     fun aPolledBlankDocumentIsReportedOnceAndContentLaterMakesItReady() {
         val watchdog = WebContainerWatchdog(WebContainerWatchdogPolicy(blankProbeDelayMs = 0L))
         watchdog.onEvent(WebContainerWatchdogEvent.LoadStarted(1), 0L)

@@ -171,6 +171,9 @@ class WebContainerWatchdog(
 
             is WebContainerWatchdogEvent.DomProbeResult -> {
                 if (event.generation != activeGeneration) return WebContainerWatchdogAction.None
+                // A host asking before the load finished (the App tab probes from the start): the
+                // stall timeout owns a load that never finishes; blank detection starts at the finish.
+                if (finishedAtMs < 0L) return WebContainerWatchdogAction.None
                 if (event.hasVisibleContent != false) {
                     // `true` (content present) or `null` (scripts disabled / probe unavailable -> fail open).
                     phase = WebContainerPhase.Ready

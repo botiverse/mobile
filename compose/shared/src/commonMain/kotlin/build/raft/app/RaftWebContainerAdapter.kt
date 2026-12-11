@@ -603,6 +603,8 @@ internal fun formatWebContainerTelemetryLog(event: WebContainerTelemetryEvent): 
                 buildString {
                     append("web_container_watchdog_terminal surface=${event.surfaceId} reason=${event.reason}")
                     if (!event.engine.isNullOrBlank()) append(" engine=${event.engine}")
+                    if (event.requestedHosts.isNotEmpty()) append(" hosts=${event.requestedHosts.joinToString(",")}")
+                    if (!event.lastRequestedHost.isNullOrBlank()) append(" lastHost=${event.lastRequestedHost}")
                 }
         is WebContainerTelemetryEvent.JsbCallCompleted ->
             (!event.success) to "web_container_jsb surface=${event.surfaceId} method=${event.method} ok=${event.success} code=${event.errorCode ?: "ok"} durationMs=${event.durationMs}"

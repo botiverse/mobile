@@ -162,19 +162,41 @@ internal const val AppShellMobileAppTabDiagnosticsSurface: String = "mobile_app_
 
 /**
  * Visible milliseconds an App tab's page gets, from the start of its load, to show content before
- * a page that finished loading but is still blank gets the error view with Retry. Generous so an
- * app that renders late (slow API, big bundle) is never flagged: the content probe keeps asking
- * every 500 ms until then, and any answer with content makes the page ready.
+ * a page that is still blank gets the error view with Retry, whether or not the platform reported
+ * the load finished (a render-blocking stylesheet whose request never returns keeps Chromium blank
+ * and "loading" with no error and no script run). Generous so an app that renders late (slow API,
+ * big bundle) is never flagged: the content probe asks every 500 ms from the start of the load, any
+ * answer with content makes the page ready, and content arriving after the error clears it.
  */
 internal const val AppShellMobileAppTabBlankTimeoutMs: Long = 20_000L
 
 /**
- * Whether the App tab replaces its page with the load error view and Retry: the page finished
- * loading, kept answering the content probe with a blank document, and its time ran out. A page
- * still loading when the time runs out keeps its loading bar (a slow network is not a blank page).
+ * Whether the App tab replaces its page with the load error view and Retry: its time ran out and
+ * the last content probe found the document blank, finished loading or not. A page that shows
+ * anything is never covered, even if a request still holds its load open.
  */
 internal fun appShellMobileAppTabShowsBlankError(state: RaftWebViewLoadState): Boolean =
-    state.phase == RaftWebViewLoadPhase.Stalled && state.finished && state.probedBlank
+    state.phase == RaftWebViewLoadPhase.Stalled && state.probedBlank
+
+/**
+ * Whether the App tab covers its page with the loading spinner ([RaftMobileWebPanelLoadingPlaceholder],
+ * the in-app browser's): from the start of the first load until the page shows content (the content
+ * probe, not the platform's commit or progress, which a page held blank by a render-blocking request
+ * passes without drawing anything), then never again for this tab. A load error, sign-in overlay or
+ * the blank error view ([appShellMobileAppTabShowsBlankError], after the time runs out) replaces it.
+ */
+internal fun appShellMobileAppTabShowsLoadingPlaceholder(
+    loadState: RaftWebViewLoadState,
+    hasShownContent: Boolean,
+    hasLoadError: Boolean,
+    isSignInResolving: Boolean,
+    hasDeclinedSignIn: Boolean,
+): Boolean =
+    !hasShownContent &&
+        loadState.phase == RaftWebViewLoadPhase.Loading &&
+        !hasLoadError &&
+        !isSignInResolving &&
+        !hasDeclinedSignIn
 
 /** [raw] (a platform load failure reason) as one log token: never spaces, a URL's query or more than 64 chars. */
 private fun raftMobileAppTabLogToken(raw: String): String =
@@ -1436,6 +1458,7 @@ private fun AppShellMobileAppTabWebView(
                     url = effectiveLaunchUrl,
                     retry = loadAttempt,
                     stallTimeoutMs = AppShellMobileAppTabBlankTimeoutMs,
+                    probeUntilContent = true,
                     stallShowsError = ::appShellMobileAppTabShowsBlankError,
                 )
             } else {
@@ -1443,13 +1466,20 @@ private fun AppShellMobileAppTabWebView(
             }
         }
     val blankAfterLoad = loadWatchdog != null && appShellMobileAppTabShowsBlankError(loadWatchdog.state)
+    // Latched once any attempt in this tab showed content: later loads keep the page and the loading
+    // bar instead of covering it with the first-load spinner again.
+    var hasShownContent by remember(sessionKey, effectiveLaunchUrl) { mutableStateOf(false) }
+    val loadReady = loadWatchdog?.state?.phase == RaftWebViewLoadPhase.Ready
+    LaunchedEffect(loadReady) {
+        if (loadReady) hasShownContent = true
+    }
     // The stalled watchdog a new load already replaced (callbacks before the next recomposition still see it).
     var restartedAfterStall by remember(sessionKey, effectiveLaunchUrl) { mutableStateOf<RaftWebViewLoadWatchdog?>(null) }
     LaunchedEffect(loadWatchdog, blankAfterLoad) {
         if (blankAfterLoad) {
             bridge.logWarn(
                 "mobile_app_tab_blank clientId=${slot.clientId} host=${raftWebViewLogHost(effectiveLaunchUrl.orEmpty())} " +
-                    "attempt=${loadAttempt + 1} timeoutMs=$AppShellMobileAppTabBlankTimeoutMs",
+                    "attempt=${loadAttempt + 1} finished=${loadWatchdog?.state?.finished} timeoutMs=$AppShellMobileAppTabBlankTimeoutMs",
             )
         }
     }
@@ -1878,15 +1908,25 @@ private fun AppShellMobileAppTabWebView(
             }
 
             val showInitialLoadingPlaceholder =
-                shouldShowRaftMobileWebPanelLoadingPlaceholder(
-                    hasLaunchUrl = effectiveLaunchUrl != null,
-                    hasVisualCommit = hasVisualCommit,
-                    hasLoadError = loadError != null || blankAfterLoad,
-                    isSignInResolving = signInUiState.resolving,
-                    hasDeclinedSignIn = signInUiState.declinedAuthorizeUrl != null,
-                    isLoading = navigationState.isLoading,
-                    progress = navigationState.progress,
-                )
+                if (loadWatchdog != null) {
+                    appShellMobileAppTabShowsLoadingPlaceholder(
+                        loadState = loadWatchdog.state,
+                        hasShownContent = hasShownContent,
+                        hasLoadError = loadError != null,
+                        isSignInResolving = signInUiState.resolving,
+                        hasDeclinedSignIn = signInUiState.declinedAuthorizeUrl != null,
+                    )
+                } else {
+                    shouldShowRaftMobileWebPanelLoadingPlaceholder(
+                        hasLaunchUrl = effectiveLaunchUrl != null,
+                        hasVisualCommit = hasVisualCommit,
+                        hasLoadError = loadError != null,
+                        isSignInResolving = signInUiState.resolving,
+                        hasDeclinedSignIn = signInUiState.declinedAuthorizeUrl != null,
+                        isLoading = navigationState.isLoading,
+                        progress = navigationState.progress,
+                    )
+                }
             if (showInitialLoadingPlaceholder) {
                 RaftMobileWebPanelLoadingPlaceholder(
                     modifier = Modifier.padding(top = topSafeArea),

@@ -51,6 +51,7 @@ import build.raft.webcontainer.pool.WebContainerPoolKey
 import build.raft.webcontainer.pool.WebContainerTelemetryEvent
 import build.raft.webcontainer.pool.WebContainerTelemetrySink
 import build.raft.webcontainer.pool.WEB_CONTAINER_CONSOLE_ERROR_LOG_LIMIT
+import build.raft.webcontainer.pool.WebContainerLoadHostTrail
 import build.raft.webcontainer.pool.webContainerConsoleErrorMessage
 import build.raft.webcontainer.pool.webContainerLogsConsoleErrors
 import build.raft.webcontainer.pool.webContainerLogsMainFrameNavigations
@@ -661,6 +662,9 @@ internal class WebContainerAndroidView(
 
     /** [WebContainerTelemetryEvent.ConsoleError]s reported for the current main-frame load. */
     private var consoleErrorsLogged: Int = 0
+
+    /** Resource hosts of the current main-frame load (main thread only), for the watchdog's terminal line. */
+    private val loadHostTrail = WebContainerLoadHostTrail()
     private var desktopModeScaleApplied: Boolean = false
     private var desktopModeScaleRetryScheduled: Boolean = false
 
@@ -1613,6 +1617,7 @@ internal class WebContainerAndroidView(
                     lastSuccessfulUrl = ""
                     loadGeneration += 1
                     consoleErrorsLogged = 0
+                    loadHostTrail.reset()
                     resetSampledSafeAreaColors()
                     watchdog.onEvent(
                         WebContainerWatchdogEvent.LoadStarted(loadGeneration),
@@ -1696,6 +1701,12 @@ internal class WebContainerAndroidView(
                     syncWebViewPauseState()
                     events.onUrlChange(currentUrl)
                     notifyNavigationState()
+                }
+
+                override fun onLoadResource(view: WebView?, url: String?) {
+                    super.onLoadResource(view, url)
+                    if (destroyed || url.isNullOrBlank()) return
+                    if (webContainerLogsMainFrameNavigations(config.surfaceId)) loadHostTrail.record(url)
                 }
 
                 @Deprecated("Deprecated in Java")
@@ -2919,6 +2930,8 @@ internal class WebContainerAndroidView(
                             surfaceId = config.surfaceId,
                             reason = action.reason,
                             engine = ANDROID_WEBVIEW_ENGINE,
+                            requestedHosts = loadHostTrail.requestedHosts,
+                            lastRequestedHost = loadHostTrail.lastHost,
                         ),
                     )
                 }

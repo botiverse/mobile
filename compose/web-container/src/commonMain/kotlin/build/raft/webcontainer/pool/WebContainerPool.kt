@@ -488,6 +488,15 @@ sealed interface WebContainerTelemetryEvent {
         val surfaceId: String,
         val reason: String,
         val engine: String? = null,
+        /**
+         * Hosts the page requested resources from during the load, in first-request order
+         * ([WebContainerLoadHostTrail]; [webContainerLogsMainFrameNavigations] surfaces on Android
+         * only): a stylesheet host that never answered (fonts.googleapis.com from mainland China)
+         * shows up here when the page stays blank.
+         */
+        val requestedHosts: List<String> = emptyList(),
+        /** The host of the last resource request the page started, or null. */
+        val lastRequestedHost: String? = null,
     ) : WebContainerTelemetryEvent
 
     data class JsbCallCompleted(
@@ -556,6 +565,37 @@ sealed interface WebContainerTelemetryEvent {
         val line: Int,
     ) : WebContainerTelemetryEvent
 }
+
+/**
+ * The distinct hosts (never paths or queries) one main-frame load requested resources from, in
+ * first-request order, at most [WEB_CONTAINER_LOAD_HOST_TRAIL_LIMIT], plus the last one requested.
+ * Fed from the engine's resource-load callback; [reset] at each main-frame load start.
+ */
+class WebContainerLoadHostTrail {
+    private val hosts = LinkedHashSet<String>()
+
+    var lastHost: String? = null
+        private set
+
+    val requestedHosts: List<String> get() = hosts.toList()
+
+    fun record(url: String) {
+        val host = parseWebContainerOriginHost(url) ?: return
+        lastHost = host
+        if (host !in hosts && hosts.size < WEB_CONTAINER_LOAD_HOST_TRAIL_LIMIT) hosts += host
+    }
+
+    fun reset() {
+        hosts.clear()
+        lastHost = null
+    }
+}
+
+/** Hosts kept by [WebContainerLoadHostTrail] per load. */
+const val WEB_CONTAINER_LOAD_HOST_TRAIL_LIMIT: Int = 8
+
+private fun parseWebContainerOriginHost(url: String): String? =
+    build.raft.webcontainer.parseWebContainerOrigin(url)?.host?.takeIf { it.isNotBlank() }
 
 /** Console errors per main-frame load reported as [WebContainerTelemetryEvent.ConsoleError]. */
 const val WEB_CONTAINER_CONSOLE_ERROR_LOG_LIMIT: Int = 5
