@@ -13,7 +13,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** The task head's title / description editor (web `TaskHeadFieldEditor`, slock #14114). */
+/** The task head's one title and description editor (artin 2026-12-11; web `TaskHeadFieldEditor`, slock #14114). */
 class TaskHeadEditStateTest {
     private val task =
         TaskSummary(
@@ -36,32 +36,97 @@ class TaskHeadEditStateTest {
     }
 
     @Test
-    fun aSavedTitleClosesTheEditor() = runTest {
+    fun theEditorOpensOnBothFields() {
+        val edit = TaskHeadEditState()
+        edit.open(task)
+        assertTrue(edit.isOpen)
+        assertEquals("Old title", edit.titleDraft)
+        assertEquals("Why it matters", edit.descriptionDraft)
+
+        // No description yet: its field opens empty (the placeholder shows).
+        edit.open(task.copy(description = null))
+        assertEquals("", edit.descriptionDraft)
+    }
+
+    @Test
+    fun aSavedTitleClosesTheEditorAndSendsOnlyTheTitle() = runTest {
         val sender = Sender(TaskAmendResult.Saved(task.copy(title = "New title", revision = 8L)))
         val edit = TaskHeadEditState()
-        edit.open(task, TaskHeadEditField.Title)
-        assertEquals("Old title", edit.draft)
+        edit.open(task)
 
-        edit.onDraftChange("  New title ")
+        edit.onTitleChange("  New title ")
         edit.save(task, sender::send)
 
         assertEquals(listOf<Pair<TaskAmendPatch, Long?>>(TaskAmendPatch.Title("New title") to 7L), sender.sent)
-        assertNull(edit.field)
+        assertFalse(edit.isOpen)
         assertNull(edit.problem)
     }
 
     @Test
-    fun aRefusalKeepsTheDraftWithTheServerSentence() = runTest {
+    fun onlyTheDescriptionChangedSendsOnlyTheDescription() = runTest {
+        val sender = Sender(TaskAmendResult.Saved(task.copy(description = "Rewritten", revision = 8L)))
+        val edit = TaskHeadEditState()
+        edit.open(task)
+        edit.onDescriptionChange("Rewritten ")
+        edit.save(task, sender::send)
+        assertEquals(listOf<Pair<TaskAmendPatch, Long?>>(TaskAmendPatch.Description("Rewritten") to 7L), sender.sent)
+        assertFalse(edit.isOpen)
+    }
+
+    @Test
+    fun bothChangedGoInOnePatch() = runTest {
+        val sender = Sender(TaskAmendResult.Saved(task.copy(title = "New title", description = "Rewritten", revision = 8L)))
+        val edit = TaskHeadEditState()
+        edit.open(task)
+        edit.onTitleChange("New title")
+        edit.onDescriptionChange("Rewritten")
+        edit.save(task, sender::send)
+        assertEquals(
+            listOf<Pair<TaskAmendPatch, Long?>>(TaskAmendPatch.TitleAndDescription("New title", "Rewritten") to 7L),
+            sender.sent,
+        )
+        assertFalse(edit.isOpen)
+    }
+
+    @Test
+    fun nothingChangedSendsNothingAndCloses() = runTest {
+        val sender = Sender()
+        val edit = TaskHeadEditState()
+        edit.open(task)
+        edit.onTitleChange(" Old title ")
+        edit.save(task, sender::send)
+        assertTrue(sender.sent.isEmpty())
+        assertFalse(edit.isOpen)
+    }
+
+    @Test
+    fun anEmptyTitleIsRefusedBeforeSending() = runTest {
+        val sender = Sender()
+        val edit = TaskHeadEditState()
+        edit.open(task)
+        edit.onTitleChange("   ")
+        edit.onDescriptionChange("Rewritten")
+        edit.save(task, sender::send)
+        assertTrue(sender.sent.isEmpty())
+        assertEquals(TaskHeadEditProblem.TitleRequired, edit.problem)
+        assertTrue(edit.isOpen)
+        // Typing in the title takes the warning away.
+        edit.onTitleChange("T")
+        assertNull(edit.problem)
+    }
+
+    @Test
+    fun aRefusalKeepsTheDraftsWithTheServerSentence() = runTest {
         val refusal = ScreenError(code = "tasks_amend_403", retryable = false, serverMessage = "You must join this channel to modify tasks", traceId = "0123456789abcdef0123456789abcdef")
         val sender = Sender(TaskAmendResult.Failed(refusal))
         val edit = TaskHeadEditState()
-        edit.open(task, TaskHeadEditField.Description)
-        edit.onDraftChange("Rewritten")
+        edit.open(task)
+        edit.onDescriptionChange("Rewritten")
 
         edit.save(task, sender::send)
 
-        assertEquals(TaskHeadEditField.Description, edit.field)
-        assertEquals("Rewritten", edit.draft)
+        assertTrue(edit.isOpen)
+        assertEquals("Rewritten", edit.descriptionDraft)
         assertEquals(TaskHeadEditProblem.Failed(refusal), edit.problem)
         assertFalse(edit.busy)
     }
@@ -70,19 +135,30 @@ class TaskHeadEditStateTest {
     fun aBlankDescriptionIsSentToClearIt() = runTest {
         val sender = Sender(TaskAmendResult.Saved(task.copy(description = null, revision = 8L)))
         val edit = TaskHeadEditState()
-        edit.open(task, TaskHeadEditField.Description)
-        edit.onDraftChange("  ")
+        edit.open(task)
+        edit.onDescriptionChange("  ")
         edit.save(task, sender::send)
         assertEquals(TaskAmendPatch.Description(""), sender.sent.single().first)
-        assertNull(edit.field)
+        assertFalse(edit.isOpen)
+    }
+
+    @Test
+    fun cancelPutsTheTextBackAndSendsNothing() {
+        val edit = TaskHeadEditState()
+        edit.open(task)
+        edit.onTitleChange("Something else")
+        edit.cancel()
+        assertFalse(edit.isOpen)
+        edit.open(task)
+        assertEquals("Old title", edit.titleDraft)
     }
 
     @Test
     fun someoneElsesChangeWarnsFirstThenTheNextSaveReplacesIt() = runTest {
         val sender = Sender(TaskAmendResult.Saved(task.copy(title = "Mine", revision = 9L)))
         val edit = TaskHeadEditState()
-        edit.open(task, TaskHeadEditField.Title)
-        edit.onDraftChange("Mine")
+        edit.open(task)
+        edit.onTitleChange("Mine")
         val theirs = task.copy(title = "Theirs", revision = 8L)
 
         edit.save(theirs, sender::send)
@@ -91,7 +167,98 @@ class TaskHeadEditStateTest {
 
         edit.save(theirs, sender::send)
         assertEquals(TaskAmendPatch.Title("Mine") to 8L, sender.sent.single())
-        assertNull(edit.field)
+        assertFalse(edit.isOpen)
+    }
+
+    /** Someone else changed the description only: our title-only edit goes through, theirs stays. */
+    @Test
+    fun someoneElsesChangeToTheOtherFieldIsNotOverwritten() = runTest {
+        val sender = Sender(TaskAmendResult.Saved(task.copy(title = "Mine", description = "Theirs", revision = 9L)))
+        val edit = TaskHeadEditState()
+        edit.open(task)
+        edit.onTitleChange("Mine")
+        val theirs = task.copy(description = "Theirs", revision = 8L)
+
+        edit.save(theirs, sender::send)
+
+        assertEquals(TaskAmendPatch.Title("Mine") to 8L, sender.sent.single())
+        assertNull(edit.problem)
+    }
+
+    /**
+     * Lagoon's review of #6737: the reader edits only the description while someone else changes
+     * both. The stale warning, then the second save writes our description only, never the old
+     * title back over theirs.
+     */
+    @Test
+    fun anUntouchedFieldIsNeverWrittenBackAfterAStaleWarning() = runTest {
+        val sender = Sender(TaskAmendResult.Saved(task.copy(title = "Theirs", description = "Mine", revision = 9L)))
+        val edit = TaskHeadEditState()
+        edit.open(task)
+        edit.onDescriptionChange("Mine")
+        val theirs = task.copy(title = "Theirs", description = "Their description", revision = 8L)
+
+        edit.save(theirs, sender::send)
+        assertEquals(TaskHeadEditProblem.Stale, edit.problem)
+        assertTrue(sender.sent.isEmpty())
+
+        edit.save(theirs, sender::send)
+        assertEquals(TaskAmendPatch.Description("Mine") to 8L, sender.sent.single())
+        assertFalse(edit.isOpen)
+    }
+
+    /** The same after a 409: the retry sends our description only, against the server's revision. */
+    @Test
+    fun anUntouchedFieldIsNeverWrittenBackAfterARevisionConflict() = runTest {
+        val sender =
+            Sender(
+                TaskAmendResult.Stale(currentRevision = 11L),
+                TaskAmendResult.Saved(task.copy(title = "Theirs", description = "Mine", revision = 12L)),
+            )
+        val edit = TaskHeadEditState()
+        edit.open(task)
+        edit.onDescriptionChange("Mine")
+
+        edit.save(task, sender::send)
+        assertEquals(TaskHeadEditProblem.Stale, edit.problem)
+        assertEquals(TaskAmendPatch.Description("Mine") to 7L, sender.sent.single())
+
+        // The 409's winner renamed the task; the reader never touched the title.
+        val theirs = task.copy(title = "Theirs", revision = 11L)
+        edit.save(theirs, sender::send)
+        assertEquals(TaskAmendPatch.Description("Mine") to 11L, sender.sent.last())
+        assertEquals(2, sender.sent.size)
+        assertFalse(edit.isOpen)
+    }
+
+    /** A 409 race: the warning, then the retry goes against the revision the server reported. */
+    @Test
+    fun aRevisionConflictRetriesAgainstTheServersRevision() = runTest {
+        val sender =
+            Sender(
+                TaskAmendResult.Stale(currentRevision = 11L),
+                TaskAmendResult.Saved(task.copy(title = "Mine", description = "Also mine", revision = 12L)),
+            )
+        val edit = TaskHeadEditState()
+        edit.open(task)
+        edit.onTitleChange("Mine")
+        edit.onDescriptionChange("Also mine")
+
+        edit.save(task, sender::send)
+        assertEquals(TaskHeadEditProblem.Stale, edit.problem)
+        assertTrue(edit.isOpen)
+
+        edit.save(task, sender::send)
+        assertEquals(TaskAmendPatch.TitleAndDescription("Mine", "Also mine") to 11L, sender.sent.last())
+        assertFalse(edit.isOpen)
+    }
+
+    @Test
+    fun onePencilOnceTheDescriptionIsLoadedAndNotWhileOpen() {
+        assertTrue(taskHeadEditOffered(canEdit = true, descriptionLoaded = true, editorOpen = false))
+        assertFalse(taskHeadEditOffered(canEdit = false, descriptionLoaded = true, editorOpen = false))
+        assertFalse(taskHeadEditOffered(canEdit = true, descriptionLoaded = false, editorOpen = false))
+        assertFalse(taskHeadEditOffered(canEdit = true, descriptionLoaded = true, editorOpen = true))
     }
 
     @Test

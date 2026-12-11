@@ -51,9 +51,8 @@ import org.robolectric.annotation.Config
 
 /**
  * The compact task head (web slock #15639), as the conversation page composes it (its first row,
- * for a reader who may edit the task): with no description, Add a description is an icon button
- * beside the title's pencil, not a row of its own, and opens the description's editor; with one,
- * the description keeps its own pencil. There is no Created at row: Created by carries when the
+ * for a reader who may edit the task): one pencil beside the title opens the title and the
+ * description together (artin 2026-12-11), with no Add a description of its own. There is no Created at row: Created by carries when the
  * task was created for screen readers (and as its tooltip under a pointer).
  */
 @OptIn(ExperimentalTestApi::class)
@@ -93,29 +92,38 @@ class TaskHeadCompactUiTest {
         )
 
     @Test
-    fun withNoDescriptionAddADescriptionSitsBesideTheTitlesPencilAndOpensTheEditor() =
+    fun onePencilBesideTheTitleOpensTheTitleAndTheDescriptionTogether() =
         runRobolectricComposeUiTest {
             val scrollState = TaskHeadScrollState()
             setContent { Host { Head(task, scrollState) } }
 
-            val pencil = onNodeWithTag(TaskHeadTitleEditTestTag, useUnmergedTree = true).getBoundsInRoot()
-            val add = onNodeWithTag(TaskHeadAddDescriptionTestTag, useUnmergedTree = true).getBoundsInRoot()
-            // An icon button named for screen readers, in the title's row after its pencil.
-            onNodeWithContentDescription("Add a description").assertExists()
-            assertEquals(pencil.top, add.top, "Add a description is not on the title's line")
-            assertTrue(add.left >= pencil.right, "Add a description is not after the title's pencil: pencil=$pencil add=$add")
-            // Not a row of its own (the button's words), and no description to edit yet.
+            val title = onNodeWithText("Compact task head").getBoundsInRoot()
+            val pencil = onNodeWithTag(TaskHeadEditTestTag, useUnmergedTree = true).getBoundsInRoot()
+            // An icon button named for screen readers, on the title's line after it.
+            onNodeWithContentDescription("Edit title and description").assertExists()
+            assertTrue(pencil.left >= title.right, "the pencil is not after the title: title=$title pencil=$pencil")
+            // No Add a description of any kind beside it, nor a row of its own.
+            onNodeWithContentDescription("Add a description").assertDoesNotExist()
             onNodeWithText("Add a description").assertDoesNotExist()
-            onNodeWithTag(TaskHeadDescriptionEditTestTag, useUnmergedTree = true).assertDoesNotExist()
 
-            onNodeWithTag(TaskHeadAddDescriptionTestTag, useUnmergedTree = true).performClick()
+            onNodeWithTag(TaskHeadEditTestTag, useUnmergedTree = true).performClick()
             waitForIdle()
 
-            assertEquals(TaskHeadEditField.Description, scrollState.edit.field)
-            onNodeWithTag(TaskHeadDescriptionInputTestTag, useUnmergedTree = true).assertExists()
-            // While it is open, no button offers another edit.
-            onNodeWithTag(TaskHeadAddDescriptionTestTag, useUnmergedTree = true).assertDoesNotExist()
-            onNodeWithTag(TaskHeadTitleEditTestTag, useUnmergedTree = true).assertDoesNotExist()
+            assertTrue(scrollState.edit.isOpen)
+            val titleInput = onNodeWithTag(TaskHeadTitleInputTestTag, useUnmergedTree = true).getBoundsInRoot()
+            val descriptionInput = onNodeWithTag(TaskHeadDescriptionInputTestTag, useUnmergedTree = true).getBoundsInRoot()
+            assertTrue(descriptionInput.top >= titleInput.bottom, "the description's field is not under the title's")
+            // No description yet: its field shows the placeholder.
+            onNodeWithText("Add a description…", useUnmergedTree = true).assertExists()
+            // While it is open, the pencil is gone.
+            onNodeWithTag(TaskHeadEditTestTag, useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun noPencilBeforeTheDescriptionIsLoaded() =
+        runRobolectricComposeUiTest {
+            setContent { Host { Head(task.copy(descriptionLoaded = false), remember { TaskHeadScrollState() }) } }
+            onNodeWithTag(TaskHeadEditTestTag, useUnmergedTree = true).assertDoesNotExist()
         }
 
     @Test
@@ -205,8 +213,7 @@ class TaskHeadCompactUiTest {
                 "Back to top button should sit at the far right of the title row: title=$titleBounds button=$buttonBounds",
             )
             // No edit buttons appear in the pull-down placement.
-            onNodeWithTag(TaskHeadTitleEditTestTag, useUnmergedTree = true).assertDoesNotExist()
-            onNodeWithTag(TaskHeadAddDescriptionTestTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(TaskHeadEditTestTag, useUnmergedTree = true).assertDoesNotExist()
 
             // Task head body is NOT whole-card clickable; tapping the title does not dismiss or scroll.
             onNodeWithText("Compact task head").performClick()

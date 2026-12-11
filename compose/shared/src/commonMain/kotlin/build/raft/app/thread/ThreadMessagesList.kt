@@ -2680,7 +2680,7 @@ private fun ThreadMessagesListContent(
                     // (artin, Android 1.39.0; see RaftThreadImeLayout.kt).
                     .raftThreadTaskHeadEditAnchor(
                         listState = listState,
-                        editing = { taskHeadRow?.scrollState?.edit?.field != null },
+                        editing = { taskHeadRow?.scrollState?.edit?.isOpen == true },
                         headKey = ThreadOlderMessagesListItemKey,
                         imeProgrammaticViewportPolicy = imeProgrammaticViewportPolicy,
                     )

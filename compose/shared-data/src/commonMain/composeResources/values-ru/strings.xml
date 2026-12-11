@@ -2608,9 +2608,8 @@
     <string name="task_head_month_12">дек.</string>
     <string name="task_head_medium_date_time">%2$d %1$s %3$d г., %4$s</string>
     <string name="task_head_unknown">Неизвестно</string>
-    <string name="task_amend_edit_title">Изменить название</string>
-    <string name="task_amend_edit_description">Изменить описание</string>
-    <string name="task_amend_add_description">Добавить описание</string>
+    <string name="task_amend_edit">Изменить название и описание</string>
+    <string name="task_amend_description_placeholder">Добавить описание…</string>
     <string name="task_amend_title_label">Название задачи</string>
     <string name="task_amend_description_label">Описание задачи</string>
     <string name="task_amend_title_required">У задачи должно быть название.</string>
