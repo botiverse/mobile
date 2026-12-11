@@ -5876,7 +5876,8 @@ private fun ComposerSuggestionSoftBadge(label: String) {
     Box(
         modifier =
             Modifier
-                .height(RaftTheme.controls.compactHeight)
+                // At least the chip's height: large text grows it instead of clipping the label.
+                .heightIn(min = RaftTheme.controls.compactHeight)
                 .background(RaftColor.InactiveSoft, RoundedCornerShape(RaftTheme.controls.compactRadius))
                 .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center
@@ -7040,7 +7041,8 @@ private fun ComposerTextChip(
                 Modifier
                     // Web PendingMentionActionStripRow (slock#18819): sunken fill, no edge,
                     // `h-control-compact rounded-(--control-radius-compact) px-2`.
-                    .height(RaftTheme.controls.compactHeight)
+                    // At least the chip's height: large text grows it instead of clipping the label.
+                    .heightIn(min = RaftTheme.controls.compactHeight)
                     .background(colors.fillMuted, RoundedCornerShape(RaftTheme.controls.compactRadius))
                     .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
