@@ -665,11 +665,10 @@ jobs:
             echo "APK must not declare unused LiveKit ScreenCaptureService" >&2
             exit 1
           fi
-          # Play declares one foreground service type: microphone, for the agent voice call (Play Console
-          # declaration filed with the release). Every other FOREGROUND_SERVICE_* stays out of Play.
-          PLAY_FGS_TYPES="$(grep -Eo "android\.permission\.FOREGROUND_SERVICE_[A-Z_]+" aapt-permissions.log | grep -Fvx "android.permission.FOREGROUND_SERVICE_MICROPHONE" || true)"
-          if [ "${{ needs.resolve.outputs.android_variant }}" = "play" ] && [ -n "${PLAY_FGS_TYPES}" ]; then
-            echo "Play APK must not declare any FOREGROUND_SERVICE_* permission but FOREGROUND_SERVICE_MICROPHONE" >&2
+          # Play declares no foreground service (no Play Console FGS declaration); the agent voice call's
+          # microphone service is stripped from the Play manifest until that declaration is filed.
+          if [ "${{ needs.resolve.outputs.android_variant }}" = "play" ] && grep -Eq "android\.permission\.FOREGROUND_SERVICE([_']|$)" aapt-permissions.log; then
+            echo "Play APK must not declare any FOREGROUND_SERVICE* permission" >&2
             exit 1
           fi
           "${BT}/aapt" dump badging "${APK}" 2>&1 | tee aapt-badging.log

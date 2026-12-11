@@ -7,6 +7,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -80,6 +81,12 @@ class AndroidCodexRealtimeCallService : Service() {
         /** True when the start was accepted; a refusal (background start) only costs the background. */
         fun start(context: Context): Boolean {
             val appContext = context.applicationContext
+            // The Play build strips this service from its manifest (no Play Console FGS declaration yet):
+            // the call then runs in the foreground only, and no foreground service is started.
+            if (!isDeclared(appContext)) {
+                RaftAppLog.i(LOG_TAG, "call_service_not_declared foreground_only=true")
+                return false
+            }
             wanted = true
             return runCatching {
                 ContextCompat.startForegroundService(
@@ -91,6 +98,16 @@ class AndroidCodexRealtimeCallService : Service() {
                 RaftAppLog.w(LOG_TAG, "call_service_request_failed errorType=${error::class.simpleName}")
             }.isSuccess
         }
+
+        /** Whether this build's merged manifest declares the service (Hands builds yes, Play no). */
+        internal fun isDeclared(context: Context): Boolean =
+            runCatching {
+                @Suppress("DEPRECATION")
+                context.packageManager.getServiceInfo(
+                    ComponentName(context, AndroidCodexRealtimeCallService::class.java),
+                    0,
+                )
+            }.isSuccess
 
         /** Never `stopService` here: a start still pending would crash; it stops itself once promoted. */
         fun stop(context: Context) {
