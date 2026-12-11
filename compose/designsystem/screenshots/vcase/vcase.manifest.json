@@ -412,6 +412,15 @@
       "divergences": []
     },
     {
+      "id": "ds.disclosure.states",
+      "kind": "component",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/FormLayoutCases.kt:82",
+      "fixture": null,
+      "axes": {},
+      "parity": [],
+      "divergences": []
+    },
+    {
       "id": "ds.drawer-canvas.gallery",
       "kind": "component",
       "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1215",
@@ -523,6 +532,15 @@
           "fine"
         ]
       },
+      "parity": [],
+      "divergences": []
+    },
+    {
+      "id": "ds.form.runtime-config",
+      "kind": "component",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/FormLayoutCases.kt:106",
+      "fixture": null,
+      "axes": {},
       "parity": [],
       "divergences": []
     },
@@ -655,6 +673,15 @@
       "id": "ds.key-hints.gallery",
       "kind": "component",
       "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/SearchPanelCases.kt:99",
+      "fixture": null,
+      "axes": {},
+      "parity": [],
+      "divergences": []
+    },
+    {
+      "id": "ds.key-value-list.states",
+      "kind": "component",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/FormLayoutCases.kt:64",
       "fixture": null,
       "axes": {},
       "parity": [],
