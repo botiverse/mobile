@@ -8,9 +8,17 @@
     <!--
         The no-Play-services background connection only runs where FCM is impossible, i.e. never on a device
         that installs from Google Play. Keep its remoteMessaging foreground service and the battery-optimization
-        prompt out of the Play build (both need Play Console declarations). FOREGROUND_SERVICE itself stays: the
-        agent voice call's microphone foreground service runs on Play too (declared in Play Console).
+        prompt out of the Play build (both need Play Console declarations).
+        Play declares no foreground service at all in 1.39.0, the agent voice call's microphone service included:
+        no Play Console FGS declaration is filed for it yet. Drop the FOREGROUND_SERVICE, FOREGROUND_SERVICE_MICROPHONE
+        and AndroidCodexRealtimeCallService removals below together with filing that declaration when mobile calls launch.
     -->
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"
+        tools:node="remove" />
     <uses-permission
         android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING"
         tools:node="remove" />
@@ -27,6 +35,10 @@
             tools:node="remove" />
         <service
             android:name="build.raft.app.shared.RaftDownloadForegroundService"
+            tools:node="remove" />
+        <!-- Agent voice call microphone service: no FGS on Play (see above); a call there runs in the foreground only. -->
+        <service
+            android:name="build.raft.app.AndroidCodexRealtimeCallService"
             tools:node="remove" />
     </application>
 </manifest>
