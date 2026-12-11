@@ -542,7 +542,44 @@ sealed interface WebContainerTelemetryEvent {
         val isRedirect: Boolean = false,
         val carriesHeader: Boolean = false,
     ) : WebContainerTelemetryEvent
+
+    /**
+     * One of the page's first [WEB_CONTAINER_CONSOLE_ERROR_LOG_LIMIT] console errors of a load, on
+     * [webContainerLogsConsoleErrors] surfaces only: [message] on one line, cut to
+     * [WEB_CONTAINER_CONSOLE_ERROR_MESSAGE_CHARS]; [sanitizedSource] is the script URL without query or fragment.
+     */
+    data class ConsoleError(
+        val surfaceId: String,
+        val message: String,
+        val sanitizedSource: String,
+        val line: Int,
+    ) : WebContainerTelemetryEvent
 }
+
+/** Console errors per main-frame load reported as [WebContainerTelemetryEvent.ConsoleError]. */
+const val WEB_CONTAINER_CONSOLE_ERROR_LOG_LIMIT: Int = 5
+
+/** Characters of a console error's message kept in [WebContainerTelemetryEvent.ConsoleError]. */
+const val WEB_CONTAINER_CONSOLE_ERROR_MESSAGE_CHARS: Int = 160
+
+/**
+ * Surfaces whose main-frame navigations ([WebContainerTelemetryEvent.MainFrameNavigation]) reach the
+ * diagnostics log: the in-app browser and the top-level App tab (`mobile_app_tab`), which load pages
+ * Raft does not own and would otherwise leave no trace of what was loaded.
+ */
+fun webContainerLogsMainFrameNavigations(surfaceId: String): Boolean =
+    surfaceId.startsWith("in_app_browser") || surfaceId == "mobile_app_tab"
+
+/**
+ * Surfaces whose page console errors ([WebContainerTelemetryEvent.ConsoleError]) reach the
+ * diagnostics log: the top-level App tab (`mobile_app_tab`), where a third-party app whose script
+ * fails on an older WebView would otherwise just stay blank.
+ */
+fun webContainerLogsConsoleErrors(surfaceId: String): Boolean = surfaceId == "mobile_app_tab"
+
+/** [raw] console message on one line, cut to [WEB_CONTAINER_CONSOLE_ERROR_MESSAGE_CHARS]. */
+fun webContainerConsoleErrorMessage(raw: String): String =
+    raw.replace('\n', ' ').replace('\r', ' ').trim().take(WEB_CONTAINER_CONSOLE_ERROR_MESSAGE_CHARS)
 
 /** Host-provided sink receiving [WebContainerTelemetryEvent]s for logging or metrics export. */
 fun interface WebContainerTelemetrySink {

@@ -283,6 +283,8 @@ internal fun RaftSandboxWebView(
     keepAliveKey: String? = null,
     /** Guards this WebView's load ([RaftWebViewLoadWatchdog]): wired to its events, timer and probe run here. */
     loadWatchdog: RaftWebViewLoadWatchdog? = null,
+    /** False while the host keeps this WebView alive but hidden: [loadWatchdog]'s timer and probe pause. */
+    loadWatchdogHostVisible: Boolean = true,
     /** A file the page saves (see [RaftWebViewEvents.onDownloadRequested]); null: as a blocked navigation. */
     onDownloadRequested: ((RaftWebViewDownload) -> Unit)? = null,
     /** A new top-level document routed as a link (see [RaftWebViewEvents.routesMainFrameNavigation]); null: loaded. */
@@ -420,7 +422,7 @@ internal fun RaftSandboxWebView(
         }
         onContentProcessGone?.invoke(reason)
     }
-    if (loadWatchdog != null) RaftWebViewLoadWatchdogEffect(loadWatchdog, controller)
+    if (loadWatchdog != null) RaftWebViewLoadWatchdogEffect(loadWatchdog, controller, hostVisible = loadWatchdogHostVisible)
     val resolvedBackgroundArgb = backgroundArgb ?: RaftTheme.colors.layerCanvas.toArgb()
     val allowedNavigationSchemesValue = allowedNavigationSchemes.toRaftWebViewAllowedNavigationSchemesValue()
     val config =
@@ -639,6 +641,8 @@ internal fun RaftWebView(
     onNavigationStateChange: (RaftWebViewNavigationState) -> Unit = {},
     onHostMessage: (String, JSONObject) -> Unit = { _, _ -> },
     loadWatchdog: RaftWebViewLoadWatchdog? = null,
+    /** [RaftSandboxWebView]'s `loadWatchdogHostVisible`. */
+    loadWatchdogHostVisible: Boolean = true,
     /** A new top-level document routed as a link (see [RaftWebViewEvents.routesMainFrameNavigation]); null: loaded. */
     routesMainFrameNavigation: ((String) -> Boolean)? = null,
     /** Context-aware variant of [routesMainFrameNavigation] (see [RaftWebViewEvents.routesMainFrameNavigationWithContext]). */
@@ -689,6 +693,7 @@ internal fun RaftWebView(
         injectedJavaScript = injectedJavaScript,
         hostEventsEnabled = hostEventsEnabled,
         loadWatchdog = loadWatchdog,
+        loadWatchdogHostVisible = loadWatchdogHostVisible,
         onLoadCommit = onLoadCommit,
         onLoadSuccess = onLoadSuccess,
         onLoadFailure = onLoadFailure,

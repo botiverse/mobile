@@ -629,6 +629,10 @@ internal fun formatWebContainerTelemetryLog(event: WebContainerTelemetryEvent): 
                     if (event.missingKeys.isNotEmpty()) append(" missingKeys=${event.missingKeys.joinToString(",")}")
                     append(" mainFrame=${event.isMainFrame} origin=${event.origin}")
                 }
+        is WebContainerTelemetryEvent.ConsoleError ->
+            true to
+                "web_container_console_error surface=${event.surfaceId} line=${event.line} " +
+                "source=${event.sanitizedSource.ifBlank { "-" }} message=${event.message}"
         is WebContainerTelemetryEvent.MainFrameNavigation ->
             false to
                 buildString {

@@ -175,6 +175,10 @@ class WebContainerWatchdog(
                     // `true` (content present) or `null` (scripts disabled / probe unavailable -> fail open).
                     phase = WebContainerPhase.Ready
                     WebContainerWatchdogAction.None
+                } else if (phase == WebContainerPhase.BlankSuspected) {
+                    // A host polling the same blank document (the App tab's load watchdog asks every
+                    // 500 ms): already reported for this generation.
+                    WebContainerWatchdogAction.None
                 } else {
                     phase = WebContainerPhase.BlankSuspected
                     WebContainerWatchdogAction.EmitTerminalError("blank_screen_detected")

@@ -280,18 +280,24 @@ internal class RaftWebViewLoadWatchdog(
 /**
  * Runs the stall timer and the content probe of [watchdog]. Called by [RaftSandboxWebView] for
  * the WebView it composes, so the timer lives exactly as long as the WebView. Both pause while the
- * host lifecycle is below [Lifecycle.State.STARTED] (backgrounded or covered) so background dwell
- * never consumes the stall budget.
+ * host lifecycle is below [Lifecycle.State.STARTED] (backgrounded or covered), or while
+ * [hostVisible] is false, so background dwell never consumes the stall budget.
  */
 @Composable
-internal fun RaftWebViewLoadWatchdogEffect(watchdog: RaftWebViewLoadWatchdog, controller: RaftWebViewController) {
+internal fun RaftWebViewLoadWatchdogEffect(
+    watchdog: RaftWebViewLoadWatchdog,
+    controller: RaftWebViewController,
+    hostVisible: Boolean = true,
+) {
     val lifecycleOwner = LocalLifecycleOwner.current
     var foreground by remember(lifecycleOwner) {
-        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        mutableStateOf(hostVisible && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
     }
-    DisposableEffect(lifecycleOwner, watchdog) {
+    // A host that keeps its WebView alive while hidden (a top-level App tab behind a built-in tab)
+    // passes hostVisible = false: the hidden time counts like background dwell.
+    DisposableEffect(lifecycleOwner, watchdog, hostVisible) {
         fun syncLifecycle() {
-            val active = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            val active = hostVisible && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
             foreground = active
             if (active) watchdog.onForegrounded() else watchdog.onBackgrounded()
         }
@@ -335,14 +341,17 @@ internal const val RAFT_WEB_VIEW_LOAD_DIAGNOSTICS_TAG = "RaftWebViewLoad"
 /**
  * Whether the top-level document shows anything: rendered text, or a media / form element. A
  * page whose bundle never ran has only its empty mount point and `<script>` tags (not rendered,
- * so not in `innerText`). Answers `'1'` / `'0'` as a string (the one result type every engine
+ * so not in `innerText`). An element with a shadow root (a web component, whose text `innerText`
+ * and `querySelector` do not see) counts as content. Answers `'1'` / `'0'` as a string (the one result type every engine
  * returns the same way); a script error answers `'1'` (fail open: never an error state because
  * the probe itself broke).
  */
 internal const val RaftWebViewContentProbeScript =
     "(function(){try{var b=document.body;if(!b)return '0';" +
         "if((b.innerText||'').trim().length>0)return '1';" +
-        "return b.querySelector('img,svg,canvas,video,iframe,input,button,textarea,select')?'1':'0'}catch(e){return '1'}})()"
+        "if(b.querySelector('img,svg,canvas,video,iframe,input,button,textarea,select'))return '1';" +
+        "var all=b.getElementsByTagName('*');for(var i=0;i<all.length&&i<5000;i++){if(all[i].shadowRoot)return '1'}" +
+        "return '0'}catch(e){return '1'}})()"
 
 /** The probe's answer as the engine returned it (`1`, `"1"`, ...): true / false, or null when unreadable. */
 internal fun raftWebViewDecodeContentProbe(raw: String?): Boolean? =

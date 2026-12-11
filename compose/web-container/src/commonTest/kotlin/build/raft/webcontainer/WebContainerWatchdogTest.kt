@@ -60,6 +60,30 @@ class WebContainerWatchdogTest {
     }
 
     @Test
+    fun aPolledBlankDocumentIsReportedOnceAndContentLaterMakesItReady() {
+        val watchdog = WebContainerWatchdog(WebContainerWatchdogPolicy(blankProbeDelayMs = 0L))
+        watchdog.onEvent(WebContainerWatchdogEvent.LoadStarted(1), 0L)
+        watchdog.onEvent(WebContainerWatchdogEvent.PageFinished(1), 100L)
+        assertIs<WebContainerWatchdogAction.EmitTerminalError>(
+            watchdog.onEvent(WebContainerWatchdogEvent.DomProbeResult(1, hasVisibleContent = false), 150L),
+        )
+
+        // A host asking again every 500 ms while the page stays blank: no second report.
+        assertEquals(
+            WebContainerWatchdogAction.None,
+            watchdog.onEvent(WebContainerWatchdogEvent.DomProbeResult(1, hasVisibleContent = false), 650L),
+        )
+        assertEquals(WebContainerPhase.BlankSuspected, watchdog.phase)
+
+        // The page renders late: ready.
+        assertEquals(
+            WebContainerWatchdogAction.None,
+            watchdog.onEvent(WebContainerWatchdogEvent.DomProbeResult(1, hasVisibleContent = true), 1_150L),
+        )
+        assertEquals(WebContainerPhase.Ready, watchdog.phase)
+    }
+
+    @Test
     fun stallTimeoutTriggersTerminalError() {
         val watchdog = WebContainerWatchdog(WebContainerWatchdogPolicy(stallTimeoutMs = 5_000L))
         watchdog.onEvent(WebContainerWatchdogEvent.LoadStarted(1), 1_000L)
