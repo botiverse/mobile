@@ -125,35 +125,6 @@ class ShortPhoneHeaderScreenshotTest {
             SampleArtifactViewer(topSafeArea = raftTopSafeAreaPadding())
         }
 
-    // Temporary before-change (56dp) captures for side-by-side comparison screenshots to artin;
-    // removed before PR merge once artifacts are collected.
-    @Test
-    @Config(sdk = [34], qualifiers = "w375dp-h667dp-xhdpi")
-    fun tmpBeforeIphoneSeHome() = capture("tmp-before.se.home", shortHead = false) { SamplePhoneHome(topSafeArea = 20.dp) }
-
-    @Test
-    @Config(sdk = [34], qualifiers = "w375dp-h667dp-xhdpi")
-    fun tmpBeforeIphoneSeChannel() = capture("tmp-before.se.channel", shortHead = false) { SamplePhoneChannel(applyTopSafeArea = false) }
-
-    @Test
-    @Config(sdk = [34], qualifiers = "w375dp-h667dp-xhdpi")
-    fun tmpBeforeIphoneSeArtifacts() = capture("tmp-before.se.artifacts", shortHead = false) { SampleArtifactsHome() }
-
-    @Test
-    @Config(sdk = [34], qualifiers = "w375dp-h667dp-xhdpi")
-    fun tmpBeforeIphoneSeArtifactViewer() = capture("tmp-before.se.artifact-viewer", shortHead = false) { SampleArtifactViewer(topSafeArea = 20.dp) }
-
-    @Test
-    @Config(sdk = [34], qualifiers = "w466dp-h678dp-xhdpi")
-    fun tmpBeforeDuoOuterArtifacts() = captureDuoOuter("tmp-before.duo-outer.artifacts", shortHead = false) { SampleArtifactsHome() }
-
-    @Test
-    @Config(sdk = [34], qualifiers = "w466dp-h678dp-xhdpi")
-    fun tmpBeforeDuoOuterArtifactViewer() =
-        captureDuoOuter("tmp-before.duo-outer.artifact-viewer", shortHead = false) {
-            SampleArtifactViewer(topSafeArea = raftTopSafeAreaPadding())
-        }
-
     private fun capture(
         name: String,
         shortHead: Boolean? = null,

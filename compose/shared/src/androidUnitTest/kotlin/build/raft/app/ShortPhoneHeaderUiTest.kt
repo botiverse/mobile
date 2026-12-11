@@ -14,7 +14,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.Density
@@ -143,7 +142,7 @@ class ShortPhoneHeaderUiTest {
                 }
             }
             onNodeWithText("proj-mobile").assertIsDisplayed()
-            onNodeWithText("Mobile app releases and Duo layout").assertIsNotDisplayed()
+            onNodeWithText("Mobile app releases and Duo layout").assertDoesNotExist()
         }
 
     @Test
@@ -169,7 +168,7 @@ class ShortPhoneHeaderUiTest {
             assertEquals(48.dp, resolvedHeadHeight)
             assertNearDp(48f, headerHeightDp, "Duo outer total header height (12pt top inset inside 48pt)")
             onNodeWithText("proj-mobile").assertIsDisplayed()
-            onNodeWithText("Mobile app releases and Duo layout").assertIsNotDisplayed()
+            onNodeWithText("Mobile app releases and Duo layout").assertDoesNotExist()
         }
 
     @Test
@@ -196,7 +195,7 @@ class ShortPhoneHeaderUiTest {
             }
             assertNearDp(48f, headerHeightDp, "Duo outer RaftPanelBackHeader height")
             onNodeWithText("Drafts").assertIsDisplayed()
-            onNodeWithText("3 unsent messages").assertIsNotDisplayed()
+            onNodeWithText("3 unsent messages").assertDoesNotExist()
         }
 
     @Test
@@ -225,7 +224,7 @@ class ShortPhoneHeaderUiTest {
             }
             assertEquals(48.dp, resolvedHeadHeight)
             onNodeWithText("Artifacts").assertIsDisplayed()
-            onNodeWithTag(ArtifactsHomeTags.Count).assertIsNotDisplayed()
+            onNodeWithTag(ArtifactsHomeTags.Count).assertDoesNotExist()
         }
 
     @Test

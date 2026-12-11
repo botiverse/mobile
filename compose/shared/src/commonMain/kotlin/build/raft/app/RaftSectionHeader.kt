@@ -63,8 +63,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -936,10 +936,11 @@ internal fun raftHeaderIconGlyphSize(): Dp =
 
 /**
  * Stacks [primary] and [secondary] (separated by [gap]) while both fit vertically inside the
- * header's bounded content height; omits [secondary] cleanly when they do not (e.g. a 48dp short
- * phone head whose Duo side-column top inset leaves 35dp, or large Dynamic Type; Kirby 2026-12-08,
- * #proj-mobile:e87c283e). When [secondaryFirst] is true, [secondary] sits above [primary] while
- * [primary] still stays if only one line fits.
+ * header's bounded content height; omits [secondary] from composition when a short header
+ * (`< 56dp`, e.g. a 48dp short phone head whose Duo side-column top inset leaves 35dp, or large
+ * Dynamic Type on a 48dp short phone head; Kirby 2026-12-08, #proj-mobile:e87c283e) cannot fit
+ * both lines. Standard 56dp phone headers always keep both lines. When [secondaryFirst] is true,
+ * [secondary] sits above [primary] while [primary] still stays if only one line fits.
  */
 @Composable
 internal fun RaftHeaderStackedLines(
@@ -949,52 +950,46 @@ internal fun RaftHeaderStackedLines(
     secondary: (@Composable () -> Unit)? = null,
     primary: @Composable () -> Unit,
 ) {
-    Layout(
-        content = {
-            Box(Modifier.layoutId("primary")) { primary() }
-            if (secondary != null) {
-                Box(Modifier.layoutId("secondary")) { secondary() }
-            }
-        },
-        modifier = modifier,
-    ) { measurables, constraints ->
+    val shortHead = RaftTheme.controls.headHeight < RaftAppSize.PageHeaderHeight
+    val density = LocalDensity.current
+    SubcomposeLayout(modifier = modifier) { constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val primaryPlaceable = measurables.first { it.layoutId == "primary" }.measure(loose)
-        val secondaryMeasurable = measurables.firstOrNull { it.layoutId == "secondary" }
+        val primaryPlaceables = subcompose("primary", primary).map { it.measure(loose) }
+        val primaryWidth = primaryPlaceables.maxOfOrNull { it.width } ?: 0
+        val primaryHeight = primaryPlaceables.maxOfOrNull { it.height } ?: 0
         val gapPx = gap.roundToPx()
-        // Measure secondary with unbounded maxHeight so an empty primary cannot clamp secondary
-        // to maxHeight and falsely report that both lines fit.
-        val secondaryPlaceable = secondaryMeasurable?.measure(loose.copy(maxHeight = Constraints.Infinity))
-        val fitsBoth =
-            secondaryPlaceable != null &&
-                secondaryPlaceable.height > 0 &&
-                (!constraints.hasBoundedHeight || primaryPlaceable.height + gapPx + secondaryPlaceable.height <= constraints.maxHeight)
-        val rawWidth =
-            if (fitsBoth) {
-                maxOf(primaryPlaceable.width, secondaryPlaceable!!.width)
+        // Two stacked header lines need ~38sp..40sp (22sp title + 16..18sp subtitle, or 16sp ref +
+        // 20sp task title) plus gap. Checking against 38.sp scaled by fontScale drops the subtitle
+        // on Duo outer (35dp < 38dp) and on iPhone SE at large Dynamic Type (46.5dp < 38 * 1.25 =
+        // 47.5dp), keeps both lines on iPhone SE at normal text (46.5dp >= 38..40dp), and stays
+        // deterministic under Robolectric 1x legacy stub font metrics.
+        val minTwoLinePx = with(density) { 38.sp.roundToPx() } + gapPx
+        val fitsRoom = !shortHead || !constraints.hasBoundedHeight || constraints.maxHeight >= minTwoLinePx
+        val secondaryPlaceables =
+            if (secondary != null && fitsRoom) {
+                subcompose("secondary", secondary).map { it.measure(loose.copy(maxHeight = Constraints.Infinity)) }
             } else {
-                primaryPlaceable.width
+                emptyList()
             }
-        val rawHeight =
-            if (fitsBoth) {
-                primaryPlaceable.height + gapPx + secondaryPlaceable!!.height
-            } else {
-                primaryPlaceable.height
-            }
+        val secondaryWidth = secondaryPlaceables.maxOfOrNull { it.width } ?: 0
+        val secondaryHeight = secondaryPlaceables.maxOfOrNull { it.height } ?: 0
+        val showSecondary = secondaryPlaceables.isNotEmpty() && secondaryHeight > 0
+        val rawWidth = if (showSecondary) maxOf(primaryWidth, secondaryWidth) else primaryWidth
+        val rawHeight = if (showSecondary) primaryHeight + gapPx + secondaryHeight else primaryHeight
         val width = rawWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
         val height = rawHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
         val topOffset = ((height - rawHeight) / 2).coerceAtLeast(0)
         layout(width, height) {
-            if (fitsBoth) {
+            if (showSecondary) {
                 if (secondaryFirst) {
-                    secondaryPlaceable!!.placeRelative(0, topOffset)
-                    primaryPlaceable.placeRelative(0, topOffset + secondaryPlaceable.height + gapPx)
+                    secondaryPlaceables.forEach { it.placeRelative(0, topOffset) }
+                    primaryPlaceables.forEach { it.placeRelative(0, topOffset + secondaryHeight + gapPx) }
                 } else {
-                    primaryPlaceable.placeRelative(0, topOffset)
-                    secondaryPlaceable!!.placeRelative(0, topOffset + primaryPlaceable.height + gapPx)
+                    primaryPlaceables.forEach { it.placeRelative(0, topOffset) }
+                    secondaryPlaceables.forEach { it.placeRelative(0, topOffset + primaryHeight + gapPx) }
                 }
             } else {
-                primaryPlaceable.placeRelative(0, topOffset)
+                primaryPlaceables.forEach { it.placeRelative(0, topOffset) }
             }
         }
     }
