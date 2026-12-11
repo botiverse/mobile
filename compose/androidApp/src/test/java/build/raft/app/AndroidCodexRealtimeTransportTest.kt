@@ -168,7 +168,7 @@ class AndroidCodexRealtimeTransportTest {
     }
 
     @Test
-    fun manifestsDeclareTheMicrophoneServiceOnEveryBuild() {
+    fun manifestsDeclareTheMicrophoneServiceOnHandsBuildsOnly() {
         val main = manifest("main")
         assertTrue(main.contains("android.permission.FOREGROUND_SERVICE_MICROPHONE"))
         assertTrue(main.contains("android.permission.MODIFY_AUDIO_SETTINGS"))
@@ -178,11 +178,19 @@ class AndroidCodexRealtimeTransportTest {
                     """android:foregroundServiceType="microphone""""
             ).containsMatchIn(main)
         )
-        // Play keeps FOREGROUND_SERVICE itself (the voice call), and strips every other foreground service type.
+        // Play declares no foreground service (no Play Console FGS declaration yet): the merged Play manifest drops
+        // FOREGROUND_SERVICE, the microphone type and the call service; a call there stays foreground-only.
         val play = manifest("play")
-        assertFalse(Regex("""android:name="android\.permission\.FOREGROUND_SERVICE"\s""").containsMatchIn(play))
-        assertFalse(play.contains("FOREGROUND_SERVICE_MICROPHONE"))
-        assertFalse(play.contains("AndroidCodexRealtimeCallService"))
+        for (name in listOf(
+            "android.permission.FOREGROUND_SERVICE",
+            "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+            "build.raft.app.AndroidCodexRealtimeCallService",
+        )) {
+            assertTrue(
+                "Play manifest must remove $name",
+                Regex("""android:name="${Regex.escape(name)}"\s+tools:node="remove"""").containsMatchIn(play),
+            )
+        }
     }
 
     private fun manifest(sourceSet: String): String {

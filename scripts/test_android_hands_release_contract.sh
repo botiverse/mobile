@@ -267,7 +267,7 @@ ruby -e '
   unless release_verify.include?("android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION") &&
       release_verify.include?("android\\.permission\\.CAMERA") &&
       release_verify.include?("io.livekit.android.room.track.screencapture.ScreenCaptureService") &&
-      release_verify.include?("Play APK must not declare any FOREGROUND_SERVICE_* permission but FOREGROUND_SERVICE_MICROPHONE")
+      release_verify.include?("Play APK must not declare any FOREGROUND_SERVICE* permission")
     raise "release workflow bypasses the FGS, CAMERA, and LiveKit ScreenCaptureService manifest verification contract"
   end
 
@@ -281,11 +281,14 @@ ruby -e '
   play_manifest = File.read("compose/androidApp/src/play/AndroidManifest.xml")
   %w[
     android.permission.REQUEST_INSTALL_PACKAGES
+    android.permission.FOREGROUND_SERVICE
+    android.permission.FOREGROUND_SERVICE_MICROPHONE
     android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING
     android.permission.FOREGROUND_SERVICE_DATA_SYNC
     android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
     build.raft.app.shared.RaftBackgroundConnectionService
     build.raft.app.shared.RaftDownloadForegroundService
+    build.raft.app.AndroidCodexRealtimeCallService
   ].each do |node_name|
     unless play_manifest.match?(/android:name="#{Regexp.escape(node_name)}"\s+tools:node="remove"/)
       raise "Play manifest does not remove #{node_name}"
