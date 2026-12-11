@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -159,6 +160,11 @@ fun RaftField(
     enabled: Boolean = true,
     optional: Boolean = false,
     required: Boolean = false,
+    /**
+     * The description with inline text links ([appendRaftTextLink]), such as server copy that
+     * holds `[text](https://…)`: drawn in [description]'s place and look (it wins over [description]).
+     */
+    linkedDescription: AnnotatedString? = null,
     labelSize: RaftFieldLabelSize = RaftFieldLabelSize.Md,
     labelTrailing: (@Composable () -> Unit)? = null,
     saveStatus: RaftSaveStatusState? = null,
@@ -168,8 +174,9 @@ fun RaftField(
     content: @Composable () -> Unit,
 ) {
     val invalid = error != null
-    val descriptionBelowLabel = description.takeIf { descriptionPosition == RaftFieldDescriptionPosition.BelowLabel }
-    val descriptionBelowControl = description.takeIf { descriptionPosition == RaftFieldDescriptionPosition.BelowControl }
+    val descriptionText = RaftFieldDescriptionText.of(description, linkedDescription)
+    val descriptionBelowLabel = descriptionText.takeIf { descriptionPosition == RaftFieldDescriptionPosition.BelowLabel }
+    val descriptionBelowControl = descriptionText.takeIf { descriptionPosition == RaftFieldDescriptionPosition.BelowControl }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (labelTrailing != null) {
             Row(
@@ -191,7 +198,7 @@ fun RaftField(
         } else if (label != null) {
             RaftFieldLabel(label, size = labelSize, enabled = enabled, optional = optional && !required)
         }
-        if (descriptionBelowLabel != null) RaftFieldDescription(descriptionBelowLabel, enabled = enabled)
+        if (descriptionBelowLabel != null) RaftFieldDescription(descriptionBelowLabel, Modifier, enabled)
         CompositionLocalProvider(
             LocalRaftFieldState provides RaftFieldState(invalid = invalid, enabled = enabled, label = label, error = error, required = required, inField = true),
         ) {
@@ -210,8 +217,28 @@ fun RaftField(
         } else if (error != null) {
             RaftFieldError(error, enabled = enabled)
         } else if (descriptionBelowControl != null) {
-            RaftFieldDescription(descriptionBelowControl, enabled = enabled)
+            RaftFieldDescription(descriptionBelowControl, Modifier, enabled)
         }
+    }
+}
+
+/** A [RaftField]'s description: plain text, or text with inline links. */
+private sealed interface RaftFieldDescriptionText {
+    data class Plain(val text: String) : RaftFieldDescriptionText
+
+    data class Linked(val text: AnnotatedString) : RaftFieldDescriptionText
+
+    companion object {
+        fun of(plain: String?, linked: AnnotatedString?): RaftFieldDescriptionText? =
+            linked?.let(::Linked) ?: plain?.let(::Plain)
+    }
+}
+
+@Composable
+private fun RaftFieldDescription(text: RaftFieldDescriptionText, modifier: Modifier, enabled: Boolean) {
+    when (text) {
+        is RaftFieldDescriptionText.Plain -> RaftFieldDescription(text.text, modifier, enabled = enabled)
+        is RaftFieldDescriptionText.Linked -> RaftFieldDescription(text.text, modifier, enabled = enabled)
     }
 }
 
@@ -223,7 +250,7 @@ private val RaftFieldMessageMinHeight = 16.dp
 
 /** The error in place of the description, and the counter at the end, on one held-open line. */
 @Composable
-private fun RaftFieldMessageRow(description: String?, error: String?, counter: String?, enabled: Boolean) {
+private fun RaftFieldMessageRow(description: RaftFieldDescriptionText?, error: String?, counter: String?, enabled: Boolean) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = RaftFieldMessageMinHeight),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -232,7 +259,7 @@ private fun RaftFieldMessageRow(description: String?, error: String?, counter: S
         val messageModifier = Modifier.weight(1f)
         when {
             error != null -> RaftFieldError(error, messageModifier, enabled = enabled)
-            description != null -> RaftFieldDescription(description, messageModifier, enabled = enabled)
+            description != null -> RaftFieldDescription(description, messageModifier, enabled)
             else -> Spacer(messageModifier)
         }
         if (counter != null) {
@@ -403,6 +430,18 @@ internal fun Modifier.raftFieldSemantics(label: String?, invalid: Boolean, enabl
 /** raft-ui `FieldDescription`: one line of help text under the control. */
 @Composable
 fun RaftFieldDescription(text: String, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    val colors = RaftTheme.colors
+    RaftText(
+        text,
+        modifier,
+        style = RaftTheme.typography.caption,
+        color = if (enabled) colors.foregroundHint else colors.foregroundDisabled,
+    )
+}
+
+/** [RaftFieldDescription] with inline text links ([appendRaftTextLink]). */
+@Composable
+fun RaftFieldDescription(text: AnnotatedString, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val colors = RaftTheme.colors
     RaftText(
         text,

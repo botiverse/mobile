@@ -90,6 +90,15 @@ enum class RaftGlyph(internal vararg val paths: String) {
     CircleCheck(circle(12f, 12f, 10f), "m9 12 2 2 4-4"),
     AtSign(circle(12f, 12f, 4f), "M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"),
     Plus("M5 12h14", "M12 5v14"),
+
+    /** Lucide `trash-2`: remove a row of a [RaftKeyValueList] (web KeyValueInputRow). */
+    Trash2(
+        "M10 11v6",
+        "M14 11v6",
+        "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6",
+        "M3 6h18",
+        "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2",
+    ),
     Hash("M4 9h16", "M4 15h16", "M10 3 8 21", "M16 3l-2 18"),
     /** Lucide `lock`: something locked (no access, a setting you can't change). Private is [Private]. */
     Lock("M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z", "M7 11V7a5 5 0 0 1 10 0v4"),
