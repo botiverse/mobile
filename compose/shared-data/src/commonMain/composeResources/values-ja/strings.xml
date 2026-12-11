@@ -2774,8 +2774,8 @@
     <string name="agent_create_label_description">説明</string>
     <string name="agent_create_label_computer">コンピューター</string>
     <string name="agent_create_label_runtime">ランタイム</string>
-    <string name="agent_create_label_key">キー</string>
-    <string name="agent_create_label_value">値</string>
+    <string name="agent_create_label_key">環境変数名</string>
+    <string name="agent_create_label_value">%1$s の値</string>
     <string name="agent_create_label_environment_variables">環境変数</string>
     <string name="agent_create_placeholder_name">例: Alice</string>
     <string name="agent_create_placeholder_select_computer">コンピューターを選択</string>
@@ -2867,7 +2867,11 @@
     <string name="agent_create_error_name_mixed_script">1 種類の文字体系の文字のみを使用してください。英字は中国語・日本語・韓国語の文字と組み合わせられます</string>
     <string name="agent_create_error_name_confusable">エージェント名は既存の名前に似すぎています。別の名前を選択してください。</string>
     <string name="agent_create_label_advanced">詳細設定</string>
-    <string name="agent_create_action_add_env_var">+ 環境変数を追加</string>
+    <string name="agent_create_action_add_env_var">変数を追加</string>
+    <string name="agent_create_action_remove_env_var">環境変数を削除</string>
+    <string name="agent_create_env_var_fallback">環境変数</string>
+    <string name="agent_create_env_var_key_placeholder">キー</string>
+    <string name="agent_create_env_var_value_placeholder">値</string>
     <string name="agent_runtime_config_copy_from_agent">エージェントからコピー</string>
     <string name="agent_runtime_config_copy_from_agent_aria">エージェントから環境変数をコピー</string>
     <string name="agent_runtime_config_copy_from_agent_heading">%1$s 上のエージェント</string>

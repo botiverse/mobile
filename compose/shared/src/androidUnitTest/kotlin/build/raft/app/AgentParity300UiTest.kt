@@ -113,7 +113,7 @@ class AgentParity300UiTest {
                 }
             }
             onNodeWithTag("env-vars-copy-from-agent").assertDoesNotExist()
-            onNodeWithText("+ Add env var").assertExists()
+            onNodeWithText("Add variable").assertExists()
         }
 
     @Test

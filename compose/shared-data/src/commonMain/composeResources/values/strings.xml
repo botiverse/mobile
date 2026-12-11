@@ -2775,8 +2775,8 @@
     <string name="agent_create_label_description">Description</string>
     <string name="agent_create_label_computer">Computer</string>
     <string name="agent_create_label_runtime">Runtime</string>
-    <string name="agent_create_label_key">Key</string>
-    <string name="agent_create_label_value">Value</string>
+    <string name="agent_create_label_key">Environment variable name</string>
+    <string name="agent_create_label_value">Value for %1$s</string>
     <string name="agent_create_label_environment_variables">Environment variables</string>
     <string name="agent_create_placeholder_name">e.g. Alice</string>
     <string name="agent_create_placeholder_select_computer">Select computer</string>
@@ -2868,7 +2868,11 @@
     <string name="agent_create_error_name_mixed_script">Use letters from one script only; Latin can be combined with Chinese, Japanese or Korean</string>
     <string name="agent_create_error_name_confusable">Agent name is too similar to an existing name. Choose another name.</string>
     <string name="agent_create_label_advanced">Advanced</string>
-    <string name="agent_create_action_add_env_var">+ Add env var</string>
+    <string name="agent_create_action_add_env_var">Add variable</string>
+    <string name="agent_create_action_remove_env_var">Remove environment variable</string>
+    <string name="agent_create_env_var_fallback">environment variable</string>
+    <string name="agent_create_env_var_key_placeholder">KEY</string>
+    <string name="agent_create_env_var_value_placeholder">value</string>
     <string name="agent_runtime_config_copy_from_agent">Copy from an agent</string>
     <string name="agent_runtime_config_copy_from_agent_aria">Copy environment variables from an agent</string>
     <string name="agent_runtime_config_copy_from_agent_heading">Agents on %1$s</string>

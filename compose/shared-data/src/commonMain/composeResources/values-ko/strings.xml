@@ -2771,8 +2771,8 @@
     <string name="agent_create_label_description">설명</string>
     <string name="agent_create_label_computer">컴퓨터</string>
     <string name="agent_create_label_runtime">런타임</string>
-    <string name="agent_create_label_key">키</string>
-    <string name="agent_create_label_value">값</string>
+    <string name="agent_create_label_key">환경 변수 이름</string>
+    <string name="agent_create_label_value">%1$s 값</string>
     <string name="agent_create_label_environment_variables">환경 변수</string>
     <string name="agent_create_placeholder_name">예: Alice</string>
     <string name="agent_create_placeholder_select_computer">컴퓨터 선택</string>
@@ -2864,7 +2864,11 @@
     <string name="agent_create_error_name_mixed_script">한 가지 문자 체계의 글자만 사용할 수 있어요. 영문자는 한자, 일본어, 한글과 함께 쓸 수 있어요</string>
     <string name="agent_create_error_name_confusable">에이전트 이름이 기존 이름과 너무 비슷해요. 다른 이름을 선택해 주세요.</string>
     <string name="agent_create_label_advanced">고급</string>
-    <string name="agent_create_action_add_env_var">+ 환경 변수 추가</string>
+    <string name="agent_create_action_add_env_var">변수 추가</string>
+    <string name="agent_create_action_remove_env_var">환경 변수 제거</string>
+    <string name="agent_create_env_var_fallback">환경 변수</string>
+    <string name="agent_create_env_var_key_placeholder">KEY</string>
+    <string name="agent_create_env_var_value_placeholder">value</string>
     <string name="agent_runtime_config_copy_from_agent">에이전트에서 복사</string>
     <string name="agent_runtime_config_copy_from_agent_aria">에이전트에서 환경 변수 복사</string>
     <string name="agent_runtime_config_copy_from_agent_heading">%1$s의 에이전트</string>

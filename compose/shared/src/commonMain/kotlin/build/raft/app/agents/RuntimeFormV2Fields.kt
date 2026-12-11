@@ -27,11 +27,11 @@ import androidx.compose.runtime.setValue
 import build.raft.app.components.RaftDesignSystemEditor
 import build.raft.app.components.rememberRaftDesignSystemEditor
 import build.raft.designsystem.components.RaftField
-import build.raft.designsystem.components.RaftFieldState
-import build.raft.designsystem.components.LocalRaftFieldState
+import build.raft.designsystem.components.RaftDisclosure
+import build.raft.designsystem.components.RaftFormSpacing
+import build.raft.designsystem.components.RaftFormStack
 import build.raft.designsystem.components.RaftSpinner
 import build.raft.designsystem.components.RaftSpinnerSize
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.Placeholder
@@ -48,9 +48,6 @@ import build.raft.designsystem.components.RaftCard
 import build.raft.designsystem.components.RaftCardVariant
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import build.raft.designsystem.tokens.RaftStroke
 import build.raft.app.data.DataResult
 import build.raft.app.data.runtimeform.v2.RuntimeFormV2Access
 import build.raft.app.data.runtimeform.v2.RuntimeFormV2Choice
@@ -128,6 +125,11 @@ internal fun RuntimeFormV2Fields(
     envVarsCopy: RuntimeEnvVarsCopySource? = null,
     /** #17086: selected Computer & runtime context for unified model-field CLI upgrade hints. */
     upgradeTarget: RuntimeModelUpgradeTarget? = null,
+    /**
+     * The gap between fields: [RaftFormSpacing.Dense] in the Create Agent dialog (web `stack-y-1`),
+     * [RaftFormSpacing.Form] in the runtime editor (web `<form className="stack-y-4">`).
+     */
+    spacing: RaftFormSpacing = RaftFormSpacing.Dense,
 ) {
     val focusManager = LocalFocusManager.current
     val visible = loaded.form.fields.filter {
@@ -148,8 +150,8 @@ internal fun RuntimeFormV2Fields(
     val connectionOwnedHint = stringResource(Res.string.runtime_form_v2_connection_owned, connection?.label.orEmpty())
     val managedHint = connectionOwnedHint.takeIf { connection != null }
 
-    // Web: StableFields stacked `stack-y-1`; each keeps its own message line open, so 4dp apart.
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    // Web: StableFields, each keeping its own message line open, [spacing] apart.
+    RaftFormStack(spacing = spacing) {
         if (loaded.form.blockingFieldKeys.isNotEmpty()) {
             Text(
                 text = stringResource(Res.string.runtime_form_v2_update_required_blocking),
@@ -175,36 +177,26 @@ internal fun RuntimeFormV2Fields(
         // take the field (and its IME composition) away from under the caret (#proj-mobile:#519).
         var heldOpenByError by remember(loaded.form.runtimeId) { mutableStateOf(false) }
         if (advanced.isNotEmpty()) {
-            AdvancedToggleButton(advancedOpen) {
-                focusManager.clearFocus(force = true)
-                heldOpenByError = false
-                onAdvancedOpenChange(!advancedOpen)
-            }
             // A field with an error opens the group so the error is never hidden.
             val forcedOpen = advanced.any { it.key in errors || it.key in serverErrorKeys }
             if (forcedOpen && !heldOpenByError) heldOpenByError = true
-            if (advancedOpen || forcedOpen || heldOpenByError) {
-                // Web: the group's fields sit behind a hairline on their left (`border-l pl-3 stack-y-3`).
-                val hairline = RaftTheme.colors.lineHairline
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        // Web `mt-3`: 12dp under the toggle (8 + the column's 4).
-                        .padding(top = 8.dp)
-                        .drawBehind {
-                            val x = RaftStroke.Hairline.toPx() / 2f
-                            drawLine(hairline, Offset(x, 0f), Offset(x, size.height), strokeWidth = RaftStroke.Hairline.toPx())
-                        }
-                        .padding(start = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
+            // Web RuntimeDisclosureToggle + `mt-3 stack-y-3 border-l border-line-hairline pl-3`.
+            RaftDisclosure(
+                title = stringResource(Res.string.agent_create_label_advanced),
+                open = advancedOpen || forcedOpen || heldOpenByError,
+                onOpenChange = {
+                    focusManager.clearFocus(force = true)
+                    heldOpenByError = false
+                    // The toggle flips the caller's state (a group held open by an error then stays open).
+                    onAdvancedOpenChange(!advancedOpen)
+                },
+            ) {
                 advanced.forEach { field ->
                     key(field.key) {
                         RuntimeFormV2FieldRow(field, loaded, values, onChange, runtimeFormV2ErrorText(field, loaded, values, errors, serverErrorKeys, serverMessage), runtimeFormV2FieldEditing(field, errors, editing), enabled, sourceRefresh, managedHint, envVarsCopy, upgradeTarget) {
                             focusManager.clearFocus(force = true)
                         }
                     }
-                }
                 }
             }
         }
@@ -561,32 +553,24 @@ private fun RuntimeFormV2FieldRow(
             }
             // Web RuntimeEnvVarsField: a StableField that adopts no control (`adopt={false}`): the rows keep
             // their own look when the group has an error, which takes the reserved line under them.
-            RaftField(
-                label = null,
-                modifier = Modifier.fillMaxWidth(),
-                error = error?.takeIf { it.isNotBlank() },
+            EnvVarsEditor(
+                entries = entries,
+                onChange = { next ->
+                    entries = next
+                    val map = runtimeFormV2StringMapOf(next)
+                    sent += map
+                    if (sent.size > 32) sent.removeAt(0)
+                    onChange(field.key, JsonObject(map.mapValues { (_, value) -> JsonPrimitive(value) }))
+                },
                 enabled = fieldEnabled,
+                label = field.label,
+                required = required,
+                // Web RuntimeEnvVarsField: the hint under the label, above the rows.
+                hint = hint?.let { { RuntimeFormV2HintText(it) } },
+                copySource = if (field.key == "envVars") envVarsCopy else null,
+                error = error?.takeIf { it.isNotBlank() },
                 reserveMessage = true
-            ) {
-                CompositionLocalProvider(LocalRaftFieldState provides RaftFieldState()) {
-                EnvVarsEditor(
-                    entries = entries,
-                    onChange = { next ->
-                        entries = next
-                        val map = runtimeFormV2StringMapOf(next)
-                        sent += map
-                        if (sent.size > 32) sent.removeAt(0)
-                        onChange(field.key, JsonObject(map.mapValues { (_, value) -> JsonPrimitive(value) }))
-                    },
-                    enabled = fieldEnabled,
-                    label = field.label,
-                    required = required,
-                    // Web RuntimeEnvVarsField: the hint under the label, above the rows.
-                    hint = hint?.let { { RuntimeFormV2HintText(it) } },
-                    copySource = if (field.key == "envVars") envVarsCopy else null
-                )
-                }
-            }
+            )
         }
         RuntimeFormV2FieldKind.Select,
         RuntimeFormV2FieldKind.DependentSelect,
@@ -1438,6 +1422,8 @@ internal fun RuntimeFormV2RuntimeSection(
     serverSelectable: (String) -> Boolean? = { null },
     options: List<SharedCreateAgentRuntimeOption>? = null,
     isMachineOffline: Boolean = false,
+    /** The gap between the runtime field and the fields under it (as [RuntimeFormV2Fields]' `spacing`). */
+    spacing: RaftFormSpacing = RaftFormSpacing.Dense,
     content: @Composable () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
@@ -1455,7 +1441,7 @@ internal fun RuntimeFormV2RuntimeSection(
             isMachineOffline = isMachineOffline
         )
     val hint = rows.selectedCapabilityHint(runtime).takeIf { runtimeAvailabilityError == null }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    RaftFormStack(spacing = spacing) {
         // Web StableField: its message line is always there.
         RaftField(
             label = stringResource(Res.string.agent_create_label_runtime),
@@ -1604,9 +1590,8 @@ private fun rememberRuntimeFormV2HintText(hint: String): androidx.compose.ui.tex
 }
 
 /**
- * [RaftField] for runtime form v2 controls: a [description] with inline https links is drawn by the form
- * (the design-system description is plain text), in the description's place and look; an error still
- * replaces it.
+ * [RaftField] for runtime form v2 controls: a [description] with inline https links is the field's
+ * `linkedDescription` (TextLinks that open as any other link in the app); an error still replaces it.
  */
 @Composable
 private fun RuntimeFormV2FieldFrame(
@@ -1619,44 +1604,21 @@ private fun RuntimeFormV2FieldFrame(
     reserveMessage: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    if (description == null || !runtimeFormV2HintHasLinks(description)) {
-        RaftField(
-            label = label,
-            modifier = Modifier.fillMaxWidth(),
-            description = description,
-            error = error,
-            enabled = enabled,
-            required = required,
-            labelTrailing = labelTrailing,
-            // Web StableField: the line under the control is always there unless a below-control status/upgrade
-            // line replaces the reserved slot.
-            reserveMessage = reserveMessage,
-            content = content
-        )
-        return
-    }
-    // A hint with links: its line is always taken (by the hint, or by the error in its place), so
-    // nothing below moves either.
-    val linked = rememberRuntimeFormV2HintText(description)
-    // RaftField's own 6dp gap between the control and its description.
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        RaftField(
-            label = label,
-            modifier = Modifier.fillMaxWidth(),
-            error = error,
-            enabled = enabled,
-            required = required,
-            labelTrailing = labelTrailing,
-            content = content
-        )
-        if (error == null) {
-            RaftText(
-                linked,
-                style = RaftTheme.typography.caption,
-                color = if (enabled) RaftTheme.colors.foregroundHint else RaftTheme.colors.foregroundDisabled
-            )
-        }
-    }
+    val linked = description?.takeIf { runtimeFormV2HintHasLinks(it) }?.let { rememberRuntimeFormV2HintText(it) }
+    RaftField(
+        label = label,
+        modifier = Modifier.fillMaxWidth(),
+        description = description.takeIf { linked == null },
+        linkedDescription = linked,
+        error = error,
+        enabled = enabled,
+        required = required,
+        labelTrailing = labelTrailing,
+        // Web StableField: the line under the control is always there unless a below-control status/upgrade
+        // line replaces the reserved slot.
+        reserveMessage = reserveMessage,
+        content = content
+    )
 }
 
 /** The rows a StringMap field sends: keys trimmed, rows without a key left out, in row order. */

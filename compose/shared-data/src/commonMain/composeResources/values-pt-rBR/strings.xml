@@ -2771,8 +2771,8 @@
     <string name="agent_create_label_description">Descrição</string>
     <string name="agent_create_label_computer">Computador</string>
     <string name="agent_create_label_runtime">Runtime</string>
-    <string name="agent_create_label_key">Chave</string>
-    <string name="agent_create_label_value">Valor</string>
+    <string name="agent_create_label_key">Nome da variável de ambiente</string>
+    <string name="agent_create_label_value">Valor de %1$s</string>
     <string name="agent_create_label_environment_variables">Variáveis de ambiente</string>
     <string name="agent_create_placeholder_name">ex.: Alice</string>
     <string name="agent_create_placeholder_select_computer">Selecionar computador</string>
@@ -2864,7 +2864,11 @@
     <string name="agent_create_error_name_mixed_script">Use letras de um único sistema de escrita; o latino pode ser combinado com chinês, japonês ou coreano</string>
     <string name="agent_create_error_name_confusable">O nome do agente é parecido demais com um nome existente. Escolha outro nome.</string>
     <string name="agent_create_label_advanced">Avançado</string>
-    <string name="agent_create_action_add_env_var">+ Adicionar variável de ambiente</string>
+    <string name="agent_create_action_add_env_var">Adicionar variável</string>
+    <string name="agent_create_action_remove_env_var">Remover variável de ambiente</string>
+    <string name="agent_create_env_var_fallback">variável de ambiente</string>
+    <string name="agent_create_env_var_key_placeholder">CHAVE</string>
+    <string name="agent_create_env_var_value_placeholder">valor</string>
     <string name="agent_runtime_config_copy_from_agent">Copiar de um agente</string>
     <string name="agent_runtime_config_copy_from_agent_aria">Copiar variáveis de ambiente de um agente</string>
     <string name="agent_runtime_config_copy_from_agent_heading">Agentes em %1$s</string>
