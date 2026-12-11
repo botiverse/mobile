@@ -282,7 +282,8 @@ class RaftAndroidWebViewWarmupTest {
         RaftAndroidWebViewWarmup.onAppShown()
         assertEquals(listOf(warmSentinel), resumed)
 
-        // Warmup completing after app already moved to background must pause immediately.
+        // Idle slot firing after the app moved to the background: no construction while hidden
+        // (bd7b5d01 background ANR); it runs on the next idle slot after the app is shown.
         RaftAndroidWebViewWarmup.resetForTest()
         RaftAndroidWebViewWarmup.log = { }
         RaftAndroidWebViewWarmup.resolveContext = { context }
@@ -301,7 +302,123 @@ class RaftAndroidWebViewWarmupTest {
         RaftAndroidWebViewWarmup.scheduleForTest(context)
         RaftAndroidWebViewWarmup.onAppHidden()
         assertEquals(1, paused.size)
-        pendingTask?.invoke()
-        assertEquals(listOf(warmSentinel, deferredWarmSentinel), paused)
+        pendingTask!!.also { pendingTask = null }.invoke()
+        assertEquals(null, RaftAndroidWebViewWarmup.warmInstanceForTest)
+        RaftAndroidWebViewWarmup.onAppShown()
+        pendingTask!!.invoke()
+        assertEquals(deferredWarmSentinel, RaftAndroidWebViewWarmup.warmInstanceForTest)
+        assertEquals(listOf(warmSentinel), paused)
+    }
+
+    /** Idle slots queued by `dispatch`, run by the test like the main looper would. */
+    private val idleQueue = ArrayDeque<() -> Unit>()
+
+    private fun installQueuedDispatch(warmCreations: AtomicInteger) {
+        RaftAndroidWebViewWarmup.resolveContext = { context }
+        RaftAndroidWebViewWarmup.resolveAsyncStartupPreferred = { false }
+        RaftAndroidWebViewWarmup.dispatchMain = { task -> task() }
+        RaftAndroidWebViewWarmup.pauseWarmInstance = { }
+        RaftAndroidWebViewWarmup.resumeWarmInstance = { }
+        RaftAndroidWebViewWarmup.dispatch = { task ->
+            idleQueue.addLast(task)
+            true
+        }
+        RaftAndroidWebViewWarmup.createWarmInstance = {
+            warmCreations.incrementAndGet()
+            Any()
+        }
+    }
+
+    private fun drainIdle() {
+        while (idleQueue.isNotEmpty()) idleQueue.removeFirst().invoke()
+    }
+
+    @Test
+    fun hiddenAtIdleDoesNotConstructThenShownConstructsOnce() {
+        val warmCreations = AtomicInteger(0)
+        installQueuedDispatch(warmCreations)
+
+        RaftAndroidWebViewWarmup.scheduleForTest(context)
+        RaftAndroidWebViewWarmup.onAppHidden()
+        drainIdle()
+        assertEquals("no WebView construction while hidden", 0, warmCreations.get())
+
+        RaftAndroidWebViewWarmup.onAppShown()
+        assertEquals("construction waits for the next idle slot", 0, warmCreations.get())
+        drainIdle()
+        assertEquals(1, warmCreations.get())
+
+        RaftAndroidWebViewWarmup.onAppHidden()
+        RaftAndroidWebViewWarmup.onAppShown()
+        drainIdle()
+        assertEquals(1, warmCreations.get())
+    }
+
+    @Test
+    fun hiddenAtScheduleDefersAsyncStartupAndConstructionUntilShown() {
+        val warmCreations = AtomicInteger(0)
+        val asyncStarts = AtomicInteger(0)
+        installQueuedDispatch(warmCreations)
+        RaftAndroidWebViewWarmup.resolveAsyncStartupPreferred = { true }
+        RaftAndroidWebViewWarmup.runAsyncStartup = { _, onCompleted ->
+            asyncStarts.incrementAndGet()
+            onCompleted(true, null)
+            true
+        }
+
+        RaftAndroidWebViewWarmup.onAppHidden()
+        RaftAndroidWebViewWarmup.scheduleForTest(context)
+        drainIdle()
+        assertEquals(0, asyncStarts.get())
+        assertEquals(0, warmCreations.get())
+        assertTrue(RaftAndroidWebViewWarmup.hasScheduled())
+
+        RaftAndroidWebViewWarmup.onAppShown()
+        drainIdle()
+        assertEquals(1, asyncStarts.get())
+        assertEquals(1, warmCreations.get())
+    }
+
+    @Test
+    fun shownThroughoutConstructsOnceOnFirstIdleSlot() {
+        val warmCreations = AtomicInteger(0)
+        installQueuedDispatch(warmCreations)
+
+        RaftAndroidWebViewWarmup.onAppShown()
+        RaftAndroidWebViewWarmup.scheduleForTest(context)
+        assertEquals(0, warmCreations.get())
+        drainIdle()
+        assertEquals(1, warmCreations.get())
+        RaftAndroidWebViewWarmup.scheduleForTest(context)
+        RaftAndroidWebViewWarmup.onAppShown()
+        drainIdle()
+        assertEquals(1, warmCreations.get())
+    }
+
+    @Test
+    fun visibilityFlappingConstructsAtMostOnce() {
+        val warmCreations = AtomicInteger(0)
+        installQueuedDispatch(warmCreations)
+
+        RaftAndroidWebViewWarmup.scheduleForTest(context)
+        repeat(5) {
+            RaftAndroidWebViewWarmup.onAppHidden()
+            drainIdle()
+            assertEquals(0, warmCreations.get())
+            RaftAndroidWebViewWarmup.onAppShown()
+            RaftAndroidWebViewWarmup.onAppShown()
+            RaftAndroidWebViewWarmup.onAppHidden()
+            drainIdle()
+            assertEquals(0, warmCreations.get())
+            RaftAndroidWebViewWarmup.onAppShown()
+        }
+        drainIdle()
+        assertEquals(1, warmCreations.get())
+        repeat(3) {
+            RaftAndroidWebViewWarmup.onAppHidden()
+            RaftAndroidWebViewWarmup.onAppShown()
+            drainIdle()
+        }
+        assertEquals(1, warmCreations.get())
     }
 }
