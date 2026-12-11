@@ -73,6 +73,18 @@ class WebContainerWatchdogTest {
     }
 
     @Test
+    fun aCommittedLoadThatNeverFinishesIsReportedOnce() {
+        val watchdog = WebContainerWatchdog(WebContainerWatchdogPolicy(stallTimeoutMs = 5_000L))
+        watchdog.onEvent(WebContainerWatchdogEvent.LoadStarted(1), 0L)
+        watchdog.onEvent(WebContainerWatchdogEvent.PageCommitted(1), 300L)
+        assertEquals(WebContainerWatchdogAction.None, watchdog.onEvent(WebContainerWatchdogEvent.Tick, 4_999L))
+        val terminal = assertIs<WebContainerWatchdogAction.EmitTerminalError>(watchdog.onEvent(WebContainerWatchdogEvent.Tick, 5_000L))
+        assertEquals("commit_stall_timeout", terminal.reason)
+        assertEquals(WebContainerWatchdogAction.None, watchdog.onEvent(WebContainerWatchdogEvent.Tick, 5_500L))
+        assertEquals(WebContainerPhase.Committed, watchdog.phase)
+    }
+
+    @Test
     fun aPolledBlankDocumentIsReportedOnceAndContentLaterMakesItReady() {
         val watchdog = WebContainerWatchdog(WebContainerWatchdogPolicy(blankProbeDelayMs = 0L))
         watchdog.onEvent(WebContainerWatchdogEvent.LoadStarted(1), 0L)

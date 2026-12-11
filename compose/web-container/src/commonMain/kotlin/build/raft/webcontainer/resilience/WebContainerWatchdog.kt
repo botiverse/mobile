@@ -91,6 +91,7 @@ class WebContainerWatchdog(
     private var finishedAtMs: Long = -1L
     private var backgroundedAtMs: Long = -1L
     private var probeRequestedForGen: Int = -1
+    private var commitStallReportedForGen: Int = -1
     private var hasPreviouslyCommitted: Boolean = false
     private val recentRecoveryTimestampsMs = ArrayDeque<Long>()
 
@@ -202,6 +203,17 @@ class WebContainerWatchdog(
 
                     WebContainerPhase.Committed -> {
                         if (
+                            finishedAtMs < 0L &&
+                            loadStartedAtMs >= 0L &&
+                            commitStallReportedForGen != activeGeneration &&
+                            nowMs - loadStartedAtMs >= policy.stallTimeoutMs
+                        ) {
+                            // Committed but never finished (a render-blocking request that never
+                            // answers): reported once, so the load still leaves a trace; the page
+                            // may yet finish, so the phase stays.
+                            commitStallReportedForGen = activeGeneration
+                            WebContainerWatchdogAction.EmitTerminalError("commit_stall_timeout")
+                        } else if (
                             finishedAtMs >= 0L &&
                             probeRequestedForGen != activeGeneration &&
                             nowMs - finishedAtMs >= policy.blankProbeDelayMs

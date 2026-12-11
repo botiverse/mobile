@@ -1459,6 +1459,7 @@ private fun AppShellMobileAppTabWebView(
                     retry = loadAttempt,
                     stallTimeoutMs = AppShellMobileAppTabBlankTimeoutMs,
                     probeUntilContent = true,
+                    awaitLoadStart = loadAttempt > 0,
                     stallShowsError = ::appShellMobileAppTabShowsBlankError,
                 )
             } else {

@@ -250,6 +250,11 @@ internal class RaftWebViewLoadWatchdog(
     val stallTimeoutMs: Long = RAFT_WEB_VIEW_LOAD_STALL_TIMEOUT_MS,
     /** [RaftWebViewLoadState.probeUntilContent]. */
     probeUntilContent: Boolean = false,
+    /**
+     * The WebView already shows a document (a Reload or Home in a live page): content probes count
+     * only once a navigation state reports the new load loading, never the old page's answer.
+     */
+    awaitLoadStart: Boolean = false,
     /** Whether the host shows its error for a stalled [state] (load metrics' `uiErrorShown`); most hosts always do. */
     private val stallShowsError: (RaftWebViewLoadState) -> Boolean = { true },
     private val clock: () -> Long = raftWebViewMonotonicClock(),
@@ -275,7 +280,11 @@ internal class RaftWebViewLoadWatchdog(
 
     fun onLoadFinished() = dispatch(RaftWebViewLoadEvent.Finished)
 
-    fun onContentProbe(hasContent: Boolean?) = dispatch(RaftWebViewLoadEvent.Probed(hasContent))
+    fun onContentProbe(hasContent: Boolean?) {
+        // The WebView still shows the previous document until the new load starts: its answer is not this load's.
+        if (awaitingLoadStart) return
+        dispatch(RaftWebViewLoadEvent.Probed(hasContent))
+    }
 
     fun onPageReadyMessage() = dispatch(RaftWebViewLoadEvent.PageReadyMessage)
 
@@ -291,8 +300,12 @@ internal class RaftWebViewLoadWatchdog(
 
     private var lastLoading: Boolean = true
 
+    /** [awaitLoadStart] until the first navigation state that is loading. */
+    private var awaitingLoadStart: Boolean = awaitLoadStart
+
     fun onNavigationState(navigation: RaftWebViewNavigationState) {
         val loading = navigation.isLoading
+        if (loading) awaitingLoadStart = false
         if (loading && !lastLoading) dispatch(RaftWebViewLoadEvent.NavigationStarted)
         lastLoading = loading
         if (!loading && navigation.progress >= 100) dispatch(RaftWebViewLoadEvent.Finished)
@@ -357,7 +370,8 @@ internal fun RaftWebViewLoadWatchdogEffect(
     }
     LaunchedEffect(watchdog, state.attempt, state.probing, foreground) {
         if (!foreground || !state.probing) return@LaunchedEffect
-        while (true) {
+        var stalledProbes = 0
+        while (watchdog.state.phase != RaftWebViewLoadPhase.Stalled || stalledProbes++ < RAFT_WEB_VIEW_STALLED_CONTENT_PROBE_LIMIT) {
             // Unbound (no native view yet): nothing to ask; the next round asks again.
             controller.probeDocumentContent()
             delay(
@@ -376,6 +390,9 @@ internal const val RAFT_WEB_VIEW_CONTENT_PROBE_INTERVAL_MS = 500L
 
 /** Probe interval after a stall ([RaftWebViewLoadState.probeUntilContent] hosts): watching for a late render. */
 internal const val RAFT_WEB_VIEW_STALLED_CONTENT_PROBE_INTERVAL_MS = 2_000L
+
+/** Probes after a stall before the host stops watching (about 2 minutes; Retry starts a new attempt). */
+internal const val RAFT_WEB_VIEW_STALLED_CONTENT_PROBE_LIMIT = 60
 internal const val RAFT_WEB_VIEW_LOAD_DIAGNOSTICS_TAG = "RaftWebViewLoad"
 
 /**

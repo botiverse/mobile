@@ -3,6 +3,7 @@ package build.raft.app.shell
 import build.raft.app.RaftWebViewLoadLogEntry
 import build.raft.app.RaftWebViewLoadPhase
 import build.raft.app.RaftWebViewLoadWatchdog
+import build.raft.app.RaftWebViewNavigationState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -26,6 +27,7 @@ class MobileAppTabBlankRecoveryTest {
             retry = retry,
             stallTimeoutMs = AppShellMobileAppTabBlankTimeoutMs,
             probeUntilContent = true,
+            awaitLoadStart = retry > 0,
             stallShowsError = ::appShellMobileAppTabShowsBlankError,
             clock = { now },
             logger = { logs += it },
@@ -137,6 +139,20 @@ class MobileAppTabBlankRecoveryTest {
     }
 
     @Test
+    fun aReloadNeverCountsTheOldPagesContentAsTheNewLoads() {
+        // Reload from a page that showed content: until the reload reports loading, the WebView
+        // still answers for the old document.
+        val reload = appTabWatchdog(retry = 1)
+        reload.onContentProbe(true)
+        assertEquals(RaftWebViewLoadPhase.Loading, reload.state.phase)
+
+        reload.onNavigationState(RaftWebViewNavigationState(isLoading = true, progress = 10))
+        reload.onContentProbe(false)
+        reload.runOutOfTime()
+        assertTrue(appShellMobileAppTabShowsBlankError(reload.state))
+    }
+
+    @Test
     fun theSpinnerIsForTheFirstLoadOnly() {
         val dog = appTabWatchdog()
         assertTrue(dog.showsSpinner())
@@ -154,6 +170,7 @@ class MobileAppTabBlankRecoveryTest {
         assertFalse(appShellMobileAppTabShowsBlankError(retried.state))
         assertTrue(retried.showsSpinner())
         assertTrue(logs.last().message.startsWith("webview_load_started reason=retry attempt=1 retry=1 "))
+        retried.onNavigationState(RaftWebViewNavigationState(isLoading = true, progress = 10))
         retried.onContentProbe(true)
         assertFalse(appShellMobileAppTabShowsBlankError(retried.state))
         assertFalse(retried.showsSpinner())
