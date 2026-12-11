@@ -204,9 +204,12 @@ private fun AttachmentCommentsHeader(filename: String, onClose: (() -> Unit)?) {
                         metaText(Modifier.weight(1f).alignByBaseline())
                     }
                 } else {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    RaftHeaderStackedLines(
+                        modifier = Modifier.weight(1f),
+                        gap = 2.dp,
+                        secondary = { metaText(Modifier) },
+                    ) {
                         titleText(Modifier)
-                        metaText(Modifier)
                     }
                 }
                 if (onClose != null) {

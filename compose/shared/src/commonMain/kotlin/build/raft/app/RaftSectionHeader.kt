@@ -63,12 +63,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -403,13 +406,30 @@ internal fun RaftTopPageHeader(
                         }
                     }
                 } else {
-                    Column(
+                    val stackedSecondary: (@Composable () -> Unit)? =
+                        when {
+                            subtitleContent != null -> ({ Box(Modifier.raftSlot("panel-meta")) { subtitleContent() } })
+                            shownSubtitle != null -> ({
+                                Text(
+                                    text = shownSubtitle,
+                                    modifier = Modifier.raftSlot("panel-meta"),
+                                    // raft-ui PanelMeta: font-sans text-caption (12/16 500).
+                                    style = RaftType.Caption,
+                                    color = RaftColor.ForegroundHint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            })
+                            else -> null
+                        }
+                    RaftHeaderStackedLines(
                         modifier =
                             Modifier
                                 .raftSlot("panel-header-content")
                                 .weight(1f)
                                 .then(if (subtitleContent == null) titleTapModifier else Modifier),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        gap = 2.dp,
+                        secondary = stackedSecondary,
                     ) {
                         Text(
                             text = title,
@@ -424,23 +444,6 @@ internal fun RaftTopPageHeader(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (subtitleContent != null) {
-                            Box(Modifier.raftSlot("panel-meta")) {
-                                subtitleContent()
-                            }
-                        } else {
-                            shownSubtitle?.let {
-                                Text(
-                                    text = it,
-                                    modifier = Modifier.raftSlot("panel-meta"),
-                                    // raft-ui PanelMeta: font-sans text-caption (12/16 500).
-                                    style = RaftType.Caption,
-                                    color = RaftColor.ForegroundHint,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
                     }
                 }
             }
@@ -625,13 +628,29 @@ internal fun RaftPanelBackHeader(
                             }
                         }
                     } else {
-                        Column(
+                        val stackedSecondary: (@Composable () -> Unit)? =
+                            when {
+                                subtitleContent != null -> ({ Box(Modifier.raftSlot("panel-meta")) { subtitleContent() } })
+                                shownSubtitle != null -> ({
+                                    Text(
+                                        text = shownSubtitle,
+                                        modifier = Modifier.raftSlot("panel-meta"),
+                                        style = RaftType.Caption,
+                                        color = RaftColor.ForegroundHint,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                })
+                                else -> null
+                            }
+                        RaftHeaderStackedLines(
                             // Title tap is a hidden shortcut (scroll to top), not a control: no press wash.
                             modifier =
                                 Modifier
                                     .raftSlot("panel-header-content")
                                     .weight(1f)
                                     .then(if (subtitleContent == null) titleTapModifier else Modifier),
+                            secondary = stackedSecondary,
                         ) {
                             Text(
                                 text = title,
@@ -644,22 +663,6 @@ internal fun RaftPanelBackHeader(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (subtitleContent != null) {
-                                Box(Modifier.raftSlot("panel-meta")) {
-                                    subtitleContent()
-                                }
-                            } else {
-                                shownSubtitle?.let {
-                                    Text(
-                                        text = it,
-                                        modifier = Modifier.raftSlot("panel-meta"),
-                                        style = RaftType.Caption,
-                                        color = RaftColor.ForegroundHint,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
                         }
                     }
                 }
@@ -930,3 +933,65 @@ internal fun raftHeaderIconTileSize(): Dp =
 @ReadOnlyComposable
 internal fun raftHeaderIconGlyphSize(): Dp =
     if (RaftTheme.controls.headAvatar == RaftAvatarSize.Sm) 14.dp else 18.dp
+
+/**
+ * Stacks [primary] and [secondary] (separated by [gap]) while both fit vertically inside the
+ * header's bounded content height; omits [secondary] from composition when a short header
+ * (`< 56dp`, e.g. a 48dp short phone head whose Duo side-column top inset leaves 35dp, or large
+ * Dynamic Type on a 48dp short phone head; Kirby 2026-12-08, #proj-mobile:e87c283e) cannot fit
+ * both lines. Standard 56dp phone headers always keep both lines. When [secondaryFirst] is true,
+ * [secondary] sits above [primary] while [primary] still stays if only one line fits.
+ */
+@Composable
+internal fun RaftHeaderStackedLines(
+    modifier: Modifier = Modifier,
+    gap: Dp = 0.dp,
+    secondaryFirst: Boolean = false,
+    secondary: (@Composable () -> Unit)? = null,
+    primary: @Composable () -> Unit,
+) {
+    val shortHead = RaftTheme.controls.headHeight < RaftAppSize.PageHeaderHeight
+    val density = LocalDensity.current
+    SubcomposeLayout(modifier = modifier) { constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val primaryPlaceables = subcompose("primary", primary).map { it.measure(loose) }
+        val primaryWidth = primaryPlaceables.maxOfOrNull { it.width } ?: 0
+        val primaryHeight = primaryPlaceables.maxOfOrNull { it.height } ?: 0
+        val gapPx = gap.roundToPx()
+        // Two stacked header lines need 22sp (title) + 16..18sp (subtitle) plus gap. Convert the
+        // two line sizes separately so Android 14+ non-linear font scaling scales each line the
+        // way Text does (a single 38.sp gets compressed by the non-linear curve). Drops the
+        // subtitle on Duo outer (34dp < 38dp) and on iPhone SE at large Dynamic Type (46dp <
+        // 22sp + 16sp at >=1.25x), keeps both lines on iPhone SE at normal text (46dp >= 38..40dp),
+        // and stays deterministic under Robolectric 1x legacy stub font metrics.
+        val minTwoLinePx = with(density) { 22.sp.roundToPx() + 16.sp.roundToPx() } + gapPx
+        val fitsRoom = !shortHead || !constraints.hasBoundedHeight || constraints.maxHeight >= minTwoLinePx
+        val secondaryPlaceables =
+            if (secondary != null && fitsRoom) {
+                subcompose("secondary", secondary).map { it.measure(loose.copy(maxHeight = Constraints.Infinity)) }
+            } else {
+                emptyList()
+            }
+        val secondaryWidth = secondaryPlaceables.maxOfOrNull { it.width } ?: 0
+        val secondaryHeight = secondaryPlaceables.maxOfOrNull { it.height } ?: 0
+        val showSecondary = secondaryPlaceables.isNotEmpty() && secondaryHeight > 0
+        val rawWidth = if (showSecondary) maxOf(primaryWidth, secondaryWidth) else primaryWidth
+        val rawHeight = if (showSecondary) primaryHeight + gapPx + secondaryHeight else primaryHeight
+        val width = rawWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
+        val height = rawHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
+        val topOffset = (height - rawHeight) / 2
+        layout(width, height) {
+            if (showSecondary) {
+                if (secondaryFirst) {
+                    secondaryPlaceables.forEach { it.placeRelative(0, topOffset) }
+                    primaryPlaceables.forEach { it.placeRelative(0, topOffset + secondaryHeight + gapPx) }
+                } else {
+                    primaryPlaceables.forEach { it.placeRelative(0, topOffset) }
+                    secondaryPlaceables.forEach { it.placeRelative(0, topOffset + primaryHeight + gapPx) }
+                }
+            } else {
+                primaryPlaceables.forEach { it.placeRelative(0, topOffset) }
+            }
+        }
+    }
+}

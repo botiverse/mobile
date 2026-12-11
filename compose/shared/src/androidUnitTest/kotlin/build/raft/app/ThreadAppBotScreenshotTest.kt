@@ -65,7 +65,8 @@ class ThreadAppBotScreenshotTest {
                 LocalActivity provides RaftPageActivity(pager),
                 LocalRaftMemberAppBotResolver provides appBots,
             ) {
-                RaftDesignSystemTheme {
+                // Cropped 360dp strip of a standard 390dp phone head (not a short phone screen).
+                RaftDesignSystemTheme(forceDark = false, shortHead = false) {
                     Column(Modifier.fillMaxSize().background(RaftColor.Canvas)) { content() }
                 }
             }

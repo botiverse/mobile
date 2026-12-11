@@ -67,7 +67,8 @@ class RaftMinBuildGateScreenshotTest {
             reportDir = "build/reports/home-screenshots",
             activities = activities,
         ) {
-            RaftDesignSystemTheme {
+            // Cropped 640dp viewport of a standard 390dp phone (not a short phone screen).
+            RaftDesignSystemTheme(forceDark = false, shortHead = false) {
                 RaftMinBuildGateFrame(
                     decision = decision,
                     dismissedBannerThreshold = null,
@@ -101,19 +102,22 @@ class RaftMinBuildGateScreenshotTest {
             reportDir = "build/reports/home-screenshots",
             activities = activities,
         ) {
-            MinBuildGateTestPage(windowId = "test:min-build-gate-screenshot") {
-                RaftMinBuildGateFrame(
-                    decision = banner,
-                    dismissedBannerThreshold = null,
-                    signingOut = false,
-                    onUpdate = {},
-                    onSendFeedback = {},
-                    onSignOut = {},
-                    onDismissBanner = {},
-                    bannerTopInset = raftMinBuildGateBannerTopInset(),
-                    bannerHorizontalInsets = raftMinBuildGateBannerHorizontalInsets(),
-                    content = page,
-                )
+            // Cropped 640dp viewport of a standard 390dp phone (not a short phone screen).
+            RaftDesignSystemTheme(forceDark = false, shortHead = false) {
+                MinBuildGateTestPage(windowId = "test:min-build-gate-screenshot") {
+                    RaftMinBuildGateFrame(
+                        decision = banner,
+                        dismissedBannerThreshold = null,
+                        signingOut = false,
+                        onUpdate = {},
+                        onSendFeedback = {},
+                        onSignOut = {},
+                        onDismissBanner = {},
+                        bannerTopInset = raftMinBuildGateBannerTopInset(),
+                        bannerHorizontalInsets = raftMinBuildGateBannerHorizontalInsets(),
+                        content = page,
+                    )
+                }
             }
         }
 }

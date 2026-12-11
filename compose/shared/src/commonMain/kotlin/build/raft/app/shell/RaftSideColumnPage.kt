@@ -139,10 +139,11 @@ internal val RaftSideColumnTopInset: Dp = 12.dp
 /**
  * How much of a head's [topSafeArea] its own height takes in (#proj-mobile:#595): on a phone-sized
  * window beside the system's side column (iPhone Duo's outer screen), [RaftSideColumnTopInset]
- * stands in for the head's air above its content instead of adding to it, so the head is 56 tall
- * in all and its first control still starts 12pt below the screen's top edge (artin: the 12 + 56
- * head read as a blank band). 0 everywhere else; a wide window (the inner screen held sideways)
- * keeps its heads as they are, so the rail's header and the columns' heads stay on one seam.
+ * stands in for the head's air above its content instead of adding to it, so the head keeps its
+ * own total height (48pt on a short phone under 700pt, #proj-mobile:#596; 56pt otherwise) and its
+ * first control still starts 12pt below the screen's top edge (artin: the 12 + 56 head read as a
+ * blank band). 0 everywhere else; a wide window (the inner screen held sideways) keeps its heads
+ * as they are, so the rail's header and the columns' heads stay on one seam.
  */
 @Composable
 internal fun raftHeadTopInsetOverlap(topSafeArea: Dp): Dp =

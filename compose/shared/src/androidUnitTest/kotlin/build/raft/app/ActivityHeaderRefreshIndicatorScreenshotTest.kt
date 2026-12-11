@@ -39,7 +39,8 @@ class ActivityHeaderRefreshIndicatorScreenshotTest {
         RaftRobolectricScreenshot.capture(name, appearance, reportDir = "build/reports/home-screenshots", activities = activities) {
             val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
             CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
-                RaftDesignSystemTheme {
+                // Cropped 96dp strip of a standard 390dp phone head (not a short phone screen).
+                RaftDesignSystemTheme(forceDark = false, shortHead = false) {
                     Box(Modifier.fillMaxSize().background(RaftColor.SurfaceWhite)) {
                         SharedActivityHeader(
                             totalCount = 24,

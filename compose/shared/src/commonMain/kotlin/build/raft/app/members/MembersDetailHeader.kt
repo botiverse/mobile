@@ -77,6 +77,7 @@ import build.raft.app.RaftAppAvatarSticker
 import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftColor
 import build.raft.app.RaftContentLucideIcon
+import build.raft.app.RaftHeaderStackedLines
 import build.raft.app.RaftDialogFooter
 import build.raft.app.RaftLiveRootAnchorRef
 import build.raft.app.RaftLucideIcon
@@ -260,7 +261,19 @@ internal fun MembersHumanDetailHeader(
                     )
                 }
             } else {
-                Column(modifier = Modifier.weight(1f)) {
+                RaftHeaderStackedLines(
+                    modifier = Modifier.weight(1f),
+                    secondary = {
+                        RaftText(
+                            text = member.detailHandle,
+                            style = typography.monoMeta,
+                            color = colors.foregroundHint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.raftCopyable(member.detailHandle)
+                        )
+                    },
+                ) {
                     RaftText(
                         text = member.displayName,
                         style = typography.headline,
@@ -268,14 +281,6 @@ internal fun MembersHumanDetailHeader(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.raftCopyable(member.displayName)
-                    )
-                    RaftText(
-                        text = member.detailHandle,
-                        style = typography.monoMeta,
-                        color = colors.foregroundHint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.raftCopyable(member.detailHandle)
                     )
                 }
             }
@@ -517,8 +522,21 @@ internal fun MembersDetailHeader(
                                 )
                             }
                         } else {
-                            Column(
-                                modifier = Modifier.raftSlot("panel-header-content").weight(1f)
+                            RaftHeaderStackedLines(
+                                modifier = Modifier.raftSlot("panel-header-content").weight(1f),
+                                secondary =
+                                    headerMetaLabel?.takeIf { it.isNotBlank() }?.let { meta ->
+                                        {
+                                            RaftText(
+                                                text = meta,
+                                                modifier = Modifier.raftSlot("panel-meta"),
+                                                style = if (deleted) typography.caption else typography.monoMeta.copy(lineHeight = typography.caption.lineHeight),
+                                                color = if (deleted) colors.dangerStrong else colors.foregroundHint,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    },
                             ) {
                                 RaftText(
                                     text = member.displayName,
@@ -528,16 +546,6 @@ internal fun MembersDetailHeader(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (!headerMetaLabel.isNullOrBlank()) {
-                                    RaftText(
-                                        text = headerMetaLabel,
-                                        modifier = Modifier.raftSlot("panel-meta"),
-                                        style = if (deleted) typography.caption else typography.monoMeta.copy(lineHeight = typography.caption.lineHeight),
-                                        color = if (deleted) colors.dangerStrong else colors.foregroundHint,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
                             }
                         }
                     }

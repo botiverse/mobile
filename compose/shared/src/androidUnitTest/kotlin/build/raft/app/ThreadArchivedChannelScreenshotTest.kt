@@ -62,7 +62,8 @@ class ThreadArchivedChannelScreenshotTest {
                     object : Pager() {}.apply { pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) }) }
                 }
             CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
-                RaftDesignSystemTheme {
+                // Cropped 460dp strip of a standard 390dp phone head (not a short phone screen).
+                RaftDesignSystemTheme(forceDark = false, shortHead = false) {
                     Column(Modifier.fillMaxSize().background(RaftColor.Canvas)) {
                         ArchivedChannelHead()
                         ArchivedFooter(canUnarchive = true)

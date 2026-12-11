@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.RaftHeaderStackedLines
 import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftTraceIdNote
@@ -261,7 +262,20 @@ private fun AssistantConversationView(
 private fun RowScope.AssistantConversationTitle(name: String, subtitle: String, paused: Boolean) {
     val colors = RaftTheme.colors
     AssistantHeadFace()
-    Column(Modifier.weight(1f).padding(start = 8.dp)) {
+    RaftHeaderStackedLines(
+        modifier = Modifier.weight(1f).padding(start = 8.dp),
+        secondary = {
+            // Web AssistantSubtitle: one line, cut with an ellipsis where it does not fit.
+            RaftText(
+                subtitle,
+                Modifier.testTag(AssistantPageTags.Subtitle),
+                style = RaftTheme.typography.caption,
+                color = colors.foregroundHint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             RaftText(
                 name,
@@ -273,15 +287,6 @@ private fun RowScope.AssistantConversationTitle(name: String, subtitle: String, 
             )
             if (paused) AssistantPausedChip()
         }
-        // Web AssistantSubtitle: one line, cut with an ellipsis where it does not fit.
-        RaftText(
-            subtitle,
-            Modifier.testTag(AssistantPageTags.Subtitle),
-            style = RaftTheme.typography.caption,
-            color = colors.foregroundHint,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

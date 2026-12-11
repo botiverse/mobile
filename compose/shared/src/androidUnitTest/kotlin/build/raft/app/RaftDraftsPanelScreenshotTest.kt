@@ -52,7 +52,11 @@ class RaftDraftsPanelScreenshotTest {
         RaftRobolectricScreenshot.capture(name, appearance, reportDir = "build/reports/home-screenshots", activities = activities) {
             val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) }) } }
             CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
-                RaftTheme(appearance = if (appearance == RaftAppAppearance.Dark) RaftAppearance.Dark else RaftAppearance.Light) {
+                // Cropped 560dp viewport of a standard 390dp phone (not a short phone screen).
+                RaftTheme(
+                    appearance = if (appearance == RaftAppAppearance.Dark) RaftAppearance.Dark else RaftAppearance.Light,
+                    shortHead = false,
+                ) {
                     content()
                 }
             }

@@ -262,7 +262,22 @@ private fun RowScope.ArtifactsHomeTitle(state: ArtifactsHomeState) {
             }
         }
     } else {
-        Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
+        RaftHeaderStackedLines(
+            modifier = Modifier.weight(1f),
+            secondary =
+                countText?.let { text ->
+                    {
+                        RaftText(
+                            text,
+                            modifier = Modifier.testTag(ArtifactsHomeTags.Count),
+                            style = RaftTheme.typography.footnote,
+                            color = RaftTheme.colors.foregroundMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
+        ) {
             RaftText(
                 stringResource(Res.string.artifacts_dashboard_title),
                 style = RaftTheme.typography.headline,
@@ -270,16 +285,6 @@ private fun RowScope.ArtifactsHomeTitle(state: ArtifactsHomeState) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (countText != null) {
-                RaftText(
-                    countText,
-                    modifier = Modifier.testTag(ArtifactsHomeTags.Count),
-                    style = RaftTheme.typography.footnote,
-                    color = RaftTheme.colors.foregroundMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
         }
     }
 }
