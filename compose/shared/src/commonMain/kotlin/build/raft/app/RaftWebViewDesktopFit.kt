@@ -48,7 +48,8 @@ internal fun raftWebViewDesktopFitPlan(
     if (!currentZoom.isFinite() || currentZoom <= 0.0) return null
     val ceiling = if (maxZoom.isFinite() && maxZoom > 0.0) maxZoom else Double.MAX_VALUE
     val zoom = fit.coerceAtMost(ceiling)
-    val restingX = -insetLeft
+    // 0.0 - x, not -x: no negative zero for a view without an inset.
+    val restingX = 0.0 - insetLeft
     val zoomOff = abs(currentZoom - zoom) > RAFT_WEBVIEW_VIEWPORT_ZOOM_EPSILON
     val offsetOff = abs(offsetX - restingX) > RAFT_WEBVIEW_VIEWPORT_OFFSET_EPSILON
     if (!zoomOff && !offsetOff) return null
