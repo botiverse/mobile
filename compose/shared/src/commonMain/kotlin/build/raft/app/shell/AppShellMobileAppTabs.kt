@@ -1829,12 +1829,14 @@ private fun AppShellMobileAppTabWebView(
                             val guardedLoad = loadWatchdog
                             if (
                                 nextState.isLoading &&
+                                !navigationState.isLoading &&
                                 guardedLoad != null &&
                                 guardedLoad.state.phase == RaftWebViewLoadPhase.Stalled &&
                                 restartedAfterStall !== guardedLoad
                             ) {
-                                // A new load after this attempt ran out of time (blank error shown, or a
-                                // slow load that kept its loading bar): guard it with a fresh attempt, once.
+                                // A new load (loading rose) after this attempt ran out of time (blank error
+                                // shown, or a slow load that kept its loading bar): guard it with a fresh
+                                // attempt, once. A load stuck below 100% never rises again, so never re-arms.
                                 restartedAfterStall = guardedLoad
                                 loadAttempt += 1
                             }
