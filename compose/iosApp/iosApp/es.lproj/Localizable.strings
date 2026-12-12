@@ -65,3 +65,4 @@
 "push.body.app_removed_by_maker" = "Ya no tiene acceso a este servidor: sus inicios de sesión, los inicios de sesión de agentes y el bot han terminado.";
 "push.title.mcp_sign_in_again" = "Vuelve a iniciar sesión en %1$@";
 "push.body.mcp_shared_sign_in_again" = "Los agentes de %1$@ no pueden usar %2$@ hasta que alguien vuelva a iniciar sesión: se rechazó su inicio de sesión. Configuración › Apps › %2$@.";
+"push.title.agent_migration_completed" = "%1$@ terminó de mudarse";

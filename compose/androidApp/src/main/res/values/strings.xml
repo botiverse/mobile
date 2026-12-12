@@ -114,6 +114,8 @@
     <!-- Shared MCP App connection needs signing in again notice (preview key set 8, slock #18268). -->
     <string name="push_title_mcp_sign_in_again">Sign in to %1$s again</string>
     <string name="push_body_mcp_shared_sign_in_again">Agents on %1$s can’t use %2$s until someone signs in again: its sign-in was rejected. Settings › Apps › %2$s.</string>
+    <!-- Agent migration finished notice (preview key set 9, slock #18923). -->
+    <string name="push_title_agent_migration_completed">%1$s finished moving</string>
     <string name="notification_unread_general_channel_name">Unread messages</string>
     <string name="notification_unread_general_channel_description">General unread Raft message notifications.</string>
     <string name="notification_unread_channel_channel_name">Channel unread messages</string>

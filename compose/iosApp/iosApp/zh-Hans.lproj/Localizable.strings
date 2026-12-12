@@ -63,3 +63,4 @@
 "push.body.app_removed_by_maker" = "它已无法再访问此服务器：它的登录、Agent 登录和 Bot 都已失效。";
 "push.title.mcp_sign_in_again" = "重新登录 %1$@";
 "push.body.mcp_shared_sign_in_again" = "%1$@ 上的 Agent 无法使用 %2$@，直到有人重新登录：它的登录已被拒绝。设置 › 应用 › %2$@。";
+"push.title.agent_migration_completed" = "%1$@ 已迁移完成";
