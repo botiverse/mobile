@@ -13,9 +13,13 @@ import build.raft.app.data.RaftLinkCardButtonVariant
 import build.raft.app.data.RaftLinkCardV2Element
 import build.raft.app.thread.ThreadAppLinkCardActionHost
 import build.raft.app.thread.ThreadAppLinkCardPress
+import build.raft.app.thread.linkCardPressWorkScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -243,5 +247,34 @@ class ThreadAppLinkCardPressFlushTest {
         assertTrue(recorder.executes.isEmpty())
         assertEquals(listOf("changed"), recorder.toasts)
         assertFalse(press.busy)
+    }
+
+    @Test
+    fun aCardLeavesNoJobBehindInTheSendScopeOnceItsWorkIsDone() = runTest {
+        val sendScope = CoroutineScope(SupervisorJob())
+        val sendJob = sendScope.coroutineContext[Job]!!
+        try {
+            // A card that is shown and leaves without a press adds nothing to the send scope.
+            val idle = press(linkCardPressWorkScope(this, sendScope), Recorder())
+            idle.leave()
+            assertTrue(sendJob.children.none(), "a card that was only shown leaves no job")
+
+            val recorder = Recorder()
+            val read = CompletableDeferred<Boolean>()
+            val press = press(linkCardPressWorkScope(this, sendScope), recorder, readAt = 0L, reread = { read.await() })
+            press.click()
+            runCurrent()
+            assertEquals(1, sendJob.children.count(), "the re-read runs under the send scope")
+            press.leave()
+            runCurrent()
+            assertEquals(1, sendJob.children.count(), "leaving does not cancel the re-read")
+            read.complete(true)
+            advanceUntilIdle()
+            assertEquals(listOf("h-fresh"), recorder.executes)
+            assertTrue(sendJob.children.none(), "after leave() and its work, the card has no job left in the send scope")
+            assertTrue(sendJob.isActive, "the send scope itself goes on")
+        } finally {
+            sendScope.cancel()
+        }
     }
 }

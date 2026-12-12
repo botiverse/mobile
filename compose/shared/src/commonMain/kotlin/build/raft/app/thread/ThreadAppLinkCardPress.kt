@@ -230,13 +230,19 @@ internal fun rememberThreadAppLinkCardPress(
 
 /**
  * Where a card's pressed work runs: the composition's dispatcher (state writes stay where they were)
- * under a job of the process's send scope ([RaftSharedStoreProvider.threadSendScope]), not the
- * card's, so the card leaving never cancels a re-read before the countdown, an execute on its way,
- * or the reads after it (web: presses are module state, not the hover card's).
+ * under the process's send scope's own job ([RaftSharedStoreProvider.threadSendScope], a
+ * SupervisorJob), not the card's, so the card leaving never cancels a re-read before the countdown,
+ * an execute on its way, or the reads after it (web: presses are module state, not the hover
+ * card's). No job is made per card: each launch is a child of the send scope's job only while it
+ * runs, so a card that scrolls by leaves nothing behind (#proj-stamp:#270 review).
  */
-private fun linkCardPressWorkScope(compositionScope: CoroutineScope): CoroutineScope {
-    val parent = RaftSharedStoreRegistry.currentOrNull()?.threadSendScope?.coroutineContext?.get(Job)
-    return CoroutineScope(compositionScope.coroutineContext.minusKey(Job) + SupervisorJob(parent))
+internal fun linkCardPressWorkScope(
+    compositionScope: CoroutineScope,
+    sendScope: CoroutineScope? = RaftSharedStoreRegistry.currentOrNull()?.threadSendScope,
+): CoroutineScope {
+    // No shared stores (previews, fixtures): a root SupervisorJob nothing holds on to.
+    val job = sendScope?.coroutineContext?.get(Job) ?: SupervisorJob()
+    return CoroutineScope(compositionScope.coroutineContext.minusKey(Job) + job)
 }
 
 /**
