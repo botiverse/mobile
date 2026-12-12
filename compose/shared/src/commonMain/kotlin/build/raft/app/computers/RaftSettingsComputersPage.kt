@@ -3907,7 +3907,29 @@ private fun RaftComputerDetailBody(
                     Item(stringResource(Res.string.settings_computers_label_version), raftComputerVersionLine(computer), mono = true)
                     // Web MachineRuntimeChips: the detected runtimes (and the ones this computer
                     // predates); the not-installed ones only after "Show all supported".
-                    Item(stringResource(Res.string.settings_computers_label_runtimes)) {
+                    // Web MachineDetailPanel / MachineInfoSection (slock #18922): one rescan for the
+                    // detection line's Retry and the Rescan beside the label; an older Computer
+                    // (no runtimeDetection) ends its wait as done, and a change of online status
+                    // ends a rescan too.
+                    val runtimeDetection = snapshot.computer.runtimeDetection
+                    val runtimeRescan =
+                        rememberComputerRuntimeRescanController(
+                            machineId = machineId,
+                            answerKey = computerRuntimeRescanPageAnswerKey(runtimeDetection, computer.online, snapshot.computer.statusVersion),
+                            answers = runtimeDetection != null,
+                            onRescan = onRescanRuntimes,
+                        )
+                    // Endpoint-equivalent eligibility (the rescan route: controller or editMachines) is canEdit.
+                    val rescanShown = computerRuntimeRescanShown(computer.online, canEdit, runtimeDetection, runtimeRescan?.state)
+                    Item(
+                        stringResource(Res.string.settings_computers_label_runtimes),
+                        termAccessory =
+                            if (runtimeRescan != null && rescanShown) {
+                                { ComputerRuntimeRescanButton(runtimeRescan) }
+                            } else {
+                                null
+                            },
+                    ) {
                         val chips = raftComputerRuntimeChips(computer.runtimes, runtimeCatalog)
                         val hasNotInstalled = chips.any { it.availability == RaftComputerRuntimeAvailability.NotInstalled }
                         val hasDetectedCard =
@@ -3938,12 +3960,11 @@ private fun RaftComputerDetailBody(
                         val install = rememberComputerRuntimeInstallController(installAccess, machineId, readNow = showAllRuntimes)
                         // #587 site 4 (slock #16477): pending or incomplete runtime detection above the chips.
                         ComputerRuntimeDetectionLine(
-                            machineId = machineId,
                             online = computer.online,
-                            detection = snapshot.computer.runtimeDetection,
+                            detection = runtimeDetection,
                             canRescan = canEdit,
                             runtimeCatalog = runtimeCatalog,
-                            onRescan = onRescanRuntimes,
+                            controller = runtimeRescan,
                         )
                         // Usage runtimes open their account usage (web RuntimeAccountUsageGateChip).
                         ComputerRuntimeUsageChips(

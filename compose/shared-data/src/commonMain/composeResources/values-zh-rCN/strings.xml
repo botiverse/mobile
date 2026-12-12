@@ -2771,6 +2771,8 @@
     <string name="agent_create_label_description">描述</string>
     <string name="agent_create_label_computer">计算机</string>
     <string name="agent_create_label_runtime">运行时</string>
+    <string name="agent_create_runtime_rescan_label">重新扫描此 Computer 上的运行时</string>
+    <string name="agent_create_runtime_rescan_tooltip">立即询问此 Computer 已安装哪些运行时</string>
     <string name="agent_create_label_key">环境变量名</string>
     <string name="agent_create_label_value">%1$s 的值</string>
     <string name="agent_create_label_environment_variables">环境变量</string>
@@ -7386,6 +7388,7 @@
     <string name="settings_computers_runtime_detection_pending">正在检测运行时…下方是上一次确认的列表。</string>
     <string name="settings_computers_runtime_detection_incomplete">没能检测完 %1$s，显示的是它们上次的状态。</string>
     <string name="settings_computers_runtime_detection_incomplete_none">没能检测完运行时，下方是上一次确认的列表。</string>
+    <string name="settings_computers_runtime_detection_rescan">重新扫描</string>
     <string name="settings_computers_runtime_detection_rescan_not_allowed">请让该计算机的创建者，或服务器所有者、管理员重试。</string>
     <string name="settings_computers_runtime_detection_rescan_failed_generic">重新检测没成功，请重试。</string>
     <string name="settings_computers_runtime_detection_rescan_failed_offline">Computer 离线，无法检测。</string>

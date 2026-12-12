@@ -64,6 +64,10 @@ import build.raft.app.RuntimeFormV2Fields
 import build.raft.app.RuntimeFormV2RuntimeSection
 import build.raft.designsystem.components.RaftFormSpacing
 import build.raft.app.RuntimeQuotaMachine
+import build.raft.app.rememberRuntimeFieldRescan
+import build.raft.app.rememberRuntimeRescanViewer
+import build.raft.app.runtimeRescanMachineOf
+import build.raft.app.runtimeRescanRequest
 import build.raft.app.components.RaftSlotIcon
 import androidx.compose.foundation.layout.widthIn
 
@@ -111,6 +115,11 @@ internal fun MembersAgentRuntimeFormV2Dialog(
     envVarsCopyOverride: RuntimeEnvVarsCopySource? = null,
     /** True when the agent's Computer is offline or unknown (slock #16973: omit "(not installed)" on current runtime). */
     isMachineOffline: Boolean = false,
+    /**
+     * The agent's Computer as the computers store has it (online, `runtimeDetection`, who controls
+     * it), for the runtime field's ↻ (slock #18922); null (unknown) offers none.
+     */
+    machineStatus: MembersMachineStatusRow.Machine? = null,
     /**
      * [newSession]: the change runs on a new session (a runtime switch, or a Codex model change),
      * so Restart now resets the session (web AgentProfileInfo `newSession`, botiverse/slock #13372).
@@ -173,6 +182,30 @@ internal fun MembersAgentRuntimeFormV2Dialog(
             serverId = access.serverId.value,
             machineId = machineId,
             runtimeId = (current ?: form)?.form?.runtimeId?.takeIf { it.isNotBlank() } ?: selectedRuntimeId,
+        )
+    // The runtime field's ↻ (web AgentRuntimeConfigEditor useRuntimeFormRescan, slock #18922): the
+    // agent's Computer online, a viewer the rescan route lets ask; then the models with refresh.
+    val rescanViewer = rememberRuntimeRescanViewer(createAgentFormStore, access.serverId.value)
+    val runtimeRescan =
+        rememberRuntimeFieldRescan(
+            machine =
+                machineId?.let { id ->
+                    machineStatus?.let { status ->
+                        runtimeRescanMachineOf(
+                            machineId = id,
+                            online = status.online,
+                            runtimeDetection = status.runtimeDetection,
+                            controlledByCurrentUser = status.controlledByCurrentUser,
+                            attachedByCurrentUser = status.attachedByCurrentUser,
+                            creatorId = status.creatorId,
+                            currentUserId = rescanViewer.currentUserId,
+                        )
+                    }
+                },
+            canEditMachines = rescanViewer.canEditMachines,
+            request = createAgentFormStore?.runtimeRescanRequest(access.serverId.value),
+            loaded = current,
+            sourceRefresh = sourceRefresh,
         )
     val envVarsCopy =
         envVarsCopyOverride
@@ -279,7 +312,8 @@ internal fun MembersAgentRuntimeFormV2Dialog(
                         options = membersRuntimeSwitchRows(agentRuntimeOptions, machineId),
                         isMachineOffline = isMachineOffline,
                         // Web AgentRuntimeConfigEditor: `<form className="stack-y-4">`.
-                        spacing = RaftFormSpacing.Form
+                        spacing = RaftFormSpacing.Form,
+                        rescan = runtimeRescan
                     ) {
                         if (load == MembersRuntimeFormV2EditLoad.Loading) {
                             Text(

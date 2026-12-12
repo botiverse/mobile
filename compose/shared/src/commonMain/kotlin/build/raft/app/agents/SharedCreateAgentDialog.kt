@@ -726,6 +726,20 @@ internal fun SharedCreateAgentDialog(
             v2Values = runtimeFormV2ValuesAfterSourceReload(updated.form, updated.sources, v2Values, sourceId)
         }
     val v2Errors = v2Form?.let { validateRuntimeFormV2(it.form, it.sources, v2Values) }.orEmpty()
+    // The runtime field's ↻ (web useRuntimeFormRescan, slock #18922): the selected Computer online,
+    // a viewer the rescan route lets ask (its controller, or editMachines); then the models with refresh.
+    val rescanViewer = rememberRuntimeRescanViewer(createAgentFormStore, cleanCreateAgentServerId)
+    val runtimeRescan =
+        rememberRuntimeFieldRescan(
+            machine =
+                machines.firstOrNull { it.id == availableSelectedMachineId }
+                    ?.takeIf { !skipsComputer }
+                    ?.runtimeRescanMachine(currentUserId = rescanViewer.currentUserId),
+            canEditMachines = rescanViewer.canEditMachines,
+            request = createAgentFormStore?.runtimeRescanRequest(cleanCreateAgentServerId),
+            loaded = v2Form,
+            sourceRefresh = v2SourceRefresh,
+        )
 
     LaunchedEffect(machines, requiredComputer, suggestedComputer, initialComputer, selectedMachineId) {
         if (skipsComputer) return@LaunchedEffect
@@ -1096,7 +1110,8 @@ internal fun SharedCreateAgentDialog(
                             },
                             machineRuntimeIds = selectedMachineRuntimeIds,
                             runtimeAvailabilityError = runtimeAvailabilityError,
-                            enabled = !submitting
+                            enabled = !submitting,
+                            rescan = runtimeRescan
                         ) {
                             CreateAgentSuggestedRuntimeNotice(
                                 suggestedRuntime = cleanSuggestedRuntime,

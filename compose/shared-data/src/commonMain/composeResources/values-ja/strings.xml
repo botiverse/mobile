@@ -2773,6 +2773,8 @@
     <string name="agent_create_label_description">説明</string>
     <string name="agent_create_label_computer">コンピューター</string>
     <string name="agent_create_label_runtime">ランタイム</string>
+    <string name="agent_create_runtime_rescan_label">このコンピューターのランタイムを再スキャン</string>
+    <string name="agent_create_runtime_rescan_tooltip">このコンピューターにインストールされているランタイムを今すぐ確認</string>
     <string name="agent_create_label_key">環境変数名</string>
     <string name="agent_create_label_value">%1$s の値</string>
     <string name="agent_create_label_environment_variables">環境変数</string>
@@ -7386,6 +7388,7 @@
     <string name="settings_computers_runtime_detection_pending">ランタイムを検出中…以下は前回確認されたリストです。</string>
     <string name="settings_computers_runtime_detection_incomplete">%1$s の確認を完了できませんでした。前回確認時の状態を表示しています。</string>
     <string name="settings_computers_runtime_detection_incomplete_none">ランタイムの確認を完了できませんでした。以下は前回確認されたリストです。</string>
+    <string name="settings_computers_runtime_detection_rescan">再スキャン</string>
     <string name="settings_computers_runtime_detection_rescan_not_allowed">コンピューターの作成者、またはサーバーのオーナーか管理者に再試行を依頼してください。</string>
     <string name="settings_computers_runtime_detection_rescan_failed_generic">再チェックできませんでした。もう一度お試しください。</string>
     <string name="settings_computers_runtime_detection_rescan_failed_offline">コンピューターがオフラインのため、検出できません。</string>

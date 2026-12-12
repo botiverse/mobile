@@ -2774,6 +2774,8 @@
     <string name="agent_create_label_description">Description</string>
     <string name="agent_create_label_computer">Computer</string>
     <string name="agent_create_label_runtime">Runtime</string>
+    <string name="agent_create_runtime_rescan_label">Rescan runtimes on this computer</string>
+    <string name="agent_create_runtime_rescan_tooltip">Ask this computer which runtimes are installed, right now</string>
     <string name="agent_create_label_key">Environment variable name</string>
     <string name="agent_create_label_value">Value for %1$s</string>
     <string name="agent_create_label_environment_variables">Environment variables</string>
@@ -7387,6 +7389,7 @@
     <string name="settings_computers_runtime_detection_pending">Detecting runtimes… the list below is the last confirmed one.</string>
     <string name="settings_computers_runtime_detection_incomplete">Couldn't finish checking %1$s. Their last known state is shown.</string>
     <string name="settings_computers_runtime_detection_incomplete_none">Couldn't finish checking runtimes. The list below is the last confirmed one.</string>
+    <string name="settings_computers_runtime_detection_rescan">Rescan</string>
     <string name="settings_computers_runtime_detection_rescan_not_allowed">Ask the Computer's creator, or a server owner or admin, to retry.</string>
     <string name="settings_computers_runtime_detection_rescan_failed_generic">Checking again didn't work. Try again.</string>
     <string name="settings_computers_runtime_detection_rescan_failed_offline">The Computer is offline, so it can't detect runtimes.</string>

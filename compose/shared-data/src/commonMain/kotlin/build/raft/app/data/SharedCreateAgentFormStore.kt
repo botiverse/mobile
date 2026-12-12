@@ -64,7 +64,9 @@ import kotlinx.coroutines.sync.withLock
     /** Whether [ANTIPROTON_HOSTED_RUNTIME_FEATURE_FLAG_KEY] is on for a server. */
     private val hostedRuntimeFlag: (ServerId) -> Boolean = { false },
     /** Whether the current viewer has server-wide agent edit permission (`editAgents`) on a server. */
-    private val canEditAgentsProvider: suspend (ServerId) -> Boolean = { false }
+    private val canEditAgentsProvider: suspend (ServerId) -> Boolean = { false },
+    /** Whether the current viewer holds `editMachines` (owner / admin) on a server: the runtime field's rescan. */
+    private val canEditMachinesProvider: suspend (ServerId) -> Boolean = { false }
 ) {
     /** Signed-in viewer's user id, for checking creator ownership on env-var copy candidates. */
     suspend fun currentUserId(): String? =
@@ -74,6 +76,25 @@ import kotlinx.coroutines.sync.withLock
     suspend fun canEditAgents(serverId: String): Boolean {
         val cleanServerId = serverId.trim().takeIf { it.isNotBlank() } ?: return false
         return runCatchingPreservingCancellation { canEditAgentsProvider(ServerId(cleanServerId)) }.getOrDefault(false)
+    }
+
+    /** Whether the signed-in viewer holds `editMachines` on [serverId] (web `useCanRescanRuntimes`). */
+    suspend fun canEditMachines(serverId: String): Boolean {
+        val cleanServerId = serverId.trim().takeIf { it.isNotBlank() } ?: return false
+        return runCatchingPreservingCancellation { canEditMachinesProvider(ServerId(cleanServerId)) }.getOrDefault(false)
+    }
+
+    /**
+     * Asks [machineId] to detect its runtimes again (`POST servers/:id/machines/:machineId/runtimes/rescan`,
+     * the runtime field's ↻, slock #18922). The 200 only says the request reached the Computer; its
+     * answer comes later as the machine's `runtimeDetection`.
+     */
+    suspend fun rescanMachineRuntimes(serverId: String, machineId: String): ComputerRuntimeRescanResult {
+        val cleanServerId = serverId.trim().takeIf { it.isNotBlank() } ?: return ComputerRuntimeRescanResult.NotSent
+        val cleanMachineId = machineId.trim().takeIf { it.isNotBlank() } ?: return ComputerRuntimeRescanResult.NotSent
+        val result = computersApiClient.rescanMachineRuntimes(ServerId(cleanServerId), cleanMachineId)
+        logger("runtime_rescan result=${result.name}")
+        return result
     }
 
     /**

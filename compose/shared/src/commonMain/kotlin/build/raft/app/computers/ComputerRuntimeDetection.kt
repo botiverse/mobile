@@ -4,6 +4,7 @@ import build.raft.app.resources.*
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -14,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,6 +27,7 @@ import build.raft.app.data.SettingsComputerRuntimeDetection
 import build.raft.app.data.SettingsComputerRuntimeDetectionStatus
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
+import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftSpinner
 import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.text.RaftText
@@ -69,6 +72,9 @@ internal fun computerRuntimeDetectionAnswerKey(detection: SettingsComputerRuntim
  * the Computer reports a different [computerRuntimeDetectionAnswerKey], or early failure (403
  * Forbidden, 409 Offline, network NotSent, HTTP Failed, or 10 s NoResult). A newer answer key
  * clears both `Running` and any prior `Failed` state.
+ *
+ * [answers] false (slock #18922): the Computer never reports `runtimeDetection` (an older one), so
+ * no answer can come; the 10 s wait then ends `Idle` (done), not `NoResult`.
  */
 internal class ComputerRuntimeRescanController(
     private val scope: CoroutineScope,
@@ -76,6 +82,9 @@ internal class ComputerRuntimeRescanController(
     private val noResultTimeoutMillis: Long = COMPUTER_RUNTIME_RESCAN_NO_RESULT_MILLIS,
 ) {
     private data class Pressed(val state: ComputerRuntimeRescanState, val answerKey: String)
+
+    /** Whether this Computer reports `runtimeDetection` at all; read when the wait runs out. */
+    var answers: Boolean = true
 
     private var currentAnswerKey by mutableStateOf("none")
     private var pressed by mutableStateOf<Pressed?>(null)
@@ -112,7 +121,12 @@ internal class ComputerRuntimeRescanController(
                     ComputerRuntimeRescanResult.Accepted -> {
                         delay(noResultTimeoutMillis)
                         if (attempt == mine && currentAnswerKey == keyAtPress) {
-                            pressed = Pressed(ComputerRuntimeRescanState.Failed(ComputerRuntimeRescanError.NoResult), keyAtPress)
+                            pressed =
+                                if (answers) {
+                                    Pressed(ComputerRuntimeRescanState.Failed(ComputerRuntimeRescanError.NoResult), keyAtPress)
+                                } else {
+                                    null
+                                }
                         }
                     }
                     ComputerRuntimeRescanResult.Forbidden ->
@@ -138,14 +152,107 @@ internal const val COMPUTER_RUNTIME_DETECTION_TAG = "machine-runtime-detection"
 internal const val COMPUTER_RUNTIME_DETECTION_RETRY_TAG = "machine-runtime-detection-rescan"
 internal const val COMPUTER_RUNTIME_DETECTION_ERROR_TAG = "machine-runtime-detection-rescan-error"
 internal const val COMPUTER_RUNTIME_DETECTION_HINT_TAG = "machine-runtime-detection-rescan-hint"
+/** Web `machine-runtime-rescan`: Rescan beside "Detected runtimes" (slock #18922). */
+internal const val COMPUTER_RUNTIME_RESCAN_TAG = "machine-runtime-rescan"
 
 /**
- * Web `MachineInfoSection` runtime detection line (#587 site 4, slock #16477): shown while the
- * Computer is online and its last runtime detection is `pending` or `incomplete`. Pressing Retry
- * enters one "Detecting runtimes…" state until the Computer pushes a new detection report or the
- * request/timeout fails.
+ * The Computer page's answer key (web MachineDetailPanel `rescanAnswerKey`, slock #18922): the
+ * detection report, and the Computer's online status with its version. A change of online status
+ * ends a rescan too (a refused one included): an older Computer has no detection report to say so.
  */
-@OptIn(ExperimentalLayoutApi::class)
+internal fun computerRuntimeRescanPageAnswerKey(
+    detection: SettingsComputerRuntimeDetection?,
+    online: Boolean,
+    statusVersion: Long,
+): String = "${computerRuntimeDetectionAnswerKey(detection)}|${if (online) "online" else "offline"}@$statusVersion"
+
+/**
+ * One [ComputerRuntimeRescanController] per Computer for as long as [onRescan] is offered. The
+ * request is read at press time, so a caller that rebuilds its lambda on every frame keeps the
+ * same controller (and its running press). [answers]: the Computer reports `runtimeDetection`.
+ */
+@Composable
+internal fun rememberComputerRuntimeRescanController(
+    machineId: String,
+    answerKey: String,
+    answers: Boolean,
+    onRescan: (suspend () -> ComputerRuntimeRescanResult)?,
+): ComputerRuntimeRescanController? {
+    val scope = rememberCoroutineScope()
+    val latestRescan by rememberUpdatedState(onRescan)
+    val offered = onRescan != null
+    val controller =
+        remember(machineId, offered) {
+            if (!offered) {
+                null
+            } else {
+                ComputerRuntimeRescanController(
+                    scope = scope,
+                    request = { latestRescan?.invoke() ?: ComputerRuntimeRescanResult.NotSent },
+                )
+            }
+        }
+    SideEffect {
+        controller?.answers = answers
+        controller?.updateAnswerKey(answerKey)
+    }
+    DisposableEffect(controller) { onDispose { controller?.dispose() } }
+    return controller
+}
+
+/** Web MachineInfoSection `detectionLineShown` (slock #18922). */
+internal fun computerRuntimeDetectionLineShown(
+    online: Boolean,
+    detection: SettingsComputerRuntimeDetection?,
+    rescanState: ComputerRuntimeRescanState,
+): Boolean {
+    val incomplete = detection != null && detection.status != SettingsComputerRuntimeDetectionStatus.Complete
+    val detecting = detection?.status == SettingsComputerRuntimeDetectionStatus.Pending || rescanState == ComputerRuntimeRescanState.Running
+    val failed = !detecting && rescanState is ComputerRuntimeRescanState.Failed
+    return online && (incomplete || detecting || failed)
+}
+
+/**
+ * Web MachineInfoSection `rescanShown` (slock #18922): Rescan beside "Detected runtimes" whenever
+ * the Computer is online, the viewer may rescan, and the detection line is not showing its own
+ * control (Retry, or whom to ask).
+ */
+internal fun computerRuntimeRescanShown(
+    online: Boolean,
+    canRescan: Boolean,
+    detection: SettingsComputerRuntimeDetection?,
+    rescanState: ComputerRuntimeRescanState?,
+): Boolean =
+    rescanState != null &&
+        online &&
+        canRescan &&
+        !computerRuntimeDetectionLineShown(online, detection, rescanState)
+
+/**
+ * Rescan in the "Detected runtimes" label (web MachineInfoSection, slock #18922): asks an online
+ * Computer to detect its runtimes again, such as after a CLI was upgraded outside Raft. Once
+ * pressed, the detection line takes over ("Detecting runtimes…", then its Retry), and Rescan comes
+ * back when the Computer has answered. Outlined compact, 8dp after the label.
+ */
+@Composable
+internal fun ComputerRuntimeRescanButton(controller: ComputerRuntimeRescanController) {
+    // The term row pulls an accessory 5dp in towards the label (for a ghost help button); this one
+    // is outlined, so it stands 8dp off (6dp gap - 5dp + 7dp).
+    Box(Modifier.padding(start = 7.dp)) {
+        RaftButton(
+            size = RaftButtonSize.Compact,
+            variant = RaftButtonVariant.Default,
+            text = stringResource(Res.string.settings_computers_runtime_detection_rescan),
+            onClick = { controller.rescan() },
+            modifier = Modifier.testTag(COMPUTER_RUNTIME_RESCAN_TAG),
+        )
+    }
+}
+
+/**
+ * Web `MachineInfoSection` runtime detection line (#587 site 4, slock #16477), with its own
+ * controller: the standalone form, for a page that has no Rescan button.
+ */
 @Composable
 internal fun ComputerRuntimeDetectionLine(
     machineId: String,
@@ -155,18 +262,43 @@ internal fun ComputerRuntimeDetectionLine(
     runtimeCatalog: ServerRuntimeCatalog,
     onRescan: (suspend () -> ComputerRuntimeRescanResult)?,
 ) {
-    if (!online || detection == null || detection.status == SettingsComputerRuntimeDetectionStatus.Complete) return
-    val scope = rememberCoroutineScope()
-    val answerKey = computerRuntimeDetectionAnswerKey(detection)
     val controller =
-        remember(machineId, onRescan) {
-            if (onRescan == null) null else ComputerRuntimeRescanController(scope = scope, request = onRescan)
-        }
-    SideEffect { controller?.updateAnswerKey(answerKey) }
-    DisposableEffect(controller) { onDispose { controller?.dispose() } }
+        rememberComputerRuntimeRescanController(
+            machineId = machineId,
+            answerKey = computerRuntimeDetectionAnswerKey(detection),
+            answers = detection != null,
+            onRescan = onRescan,
+        )
+    ComputerRuntimeDetectionLine(
+        online = online,
+        detection = detection,
+        canRescan = canRescan,
+        runtimeCatalog = runtimeCatalog,
+        controller = controller,
+    )
+}
+
+/**
+ * Web `MachineInfoSection` runtime detection line (#587 site 4, slock #16477; slock #18922): shown
+ * while the Computer is online and its last runtime detection is `pending` or `incomplete`, or a
+ * rescan ([controller], shared with [ComputerRuntimeRescanButton]) is running or failed. Pressing
+ * Retry or Rescan enters one "Detecting runtimes…" state until the Computer pushes a new detection
+ * report or the request/timeout fails.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ComputerRuntimeDetectionLine(
+    online: Boolean,
+    detection: SettingsComputerRuntimeDetection?,
+    canRescan: Boolean,
+    runtimeCatalog: ServerRuntimeCatalog,
+    controller: ComputerRuntimeRescanController?,
+) {
     val rescanState = controller?.state ?: ComputerRuntimeRescanState.Idle
+    if (!computerRuntimeDetectionLineShown(online, detection, rescanState)) return
+    val detectionIncomplete = detection != null && detection.status != SettingsComputerRuntimeDetectionStatus.Complete
     val detecting =
-        detection.status == SettingsComputerRuntimeDetectionStatus.Pending ||
+        detection?.status == SettingsComputerRuntimeDetectionStatus.Pending ||
             rescanState == ComputerRuntimeRescanState.Running
     val failure = if (!detecting) (rescanState as? ComputerRuntimeRescanState.Failed)?.error else null
     val canRetry =
@@ -177,9 +309,10 @@ internal fun ComputerRuntimeDetectionLine(
     val bodyText =
         when {
             detecting -> stringResource(Res.string.settings_computers_runtime_detection_pending)
-            detection.unfinishedRuntimes.isNotEmpty() -> {
+            !detectionIncomplete -> null
+            detection?.unfinishedRuntimes.orEmpty().isNotEmpty() -> {
                 val names =
-                    detection.unfinishedRuntimes.joinToString(", ") { id ->
+                    detection?.unfinishedRuntimes.orEmpty().joinToString(", ") { id ->
                         (runtimeCatalog.entry(id) ?: build.raft.app.data.bundledRuntimeEntry(id))
                             ?.displayName?.takeIf { it.isNotBlank() } ?: id
                     }
@@ -197,9 +330,9 @@ internal fun ComputerRuntimeDetectionLine(
         if (detecting) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 RaftSpinner(size = RaftSpinnerSize.Sm)
-                RaftText(bodyText, style = RaftTheme.typography.footnote, color = RaftTheme.colors.foregroundMuted)
+                bodyText?.let { RaftText(it, style = RaftTheme.typography.footnote, color = RaftTheme.colors.foregroundMuted) }
             }
-        } else {
+        } else if (bodyText != null) {
             RaftText(bodyText, style = RaftTheme.typography.footnote, color = RaftTheme.colors.foregroundMuted)
         }
         if (failure != null && failure != ComputerRuntimeRescanError.Forbidden) {
@@ -219,7 +352,8 @@ internal fun ComputerRuntimeDetectionLine(
                 color = RaftTheme.colors.warningStrong,
             )
         }
-        if (!detecting && (!canRescan || failure == ComputerRuntimeRescanError.Forbidden)) {
+        // No permission (on an incomplete detection), or the server said so (403): whom to ask.
+        if (!detecting && ((detectionIncomplete && !canRescan) || failure == ComputerRuntimeRescanError.Forbidden)) {
             RaftText(
                 stringResource(Res.string.settings_computers_runtime_detection_rescan_not_allowed),
                 modifier =

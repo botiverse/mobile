@@ -2770,6 +2770,8 @@
     <string name="agent_create_label_description">Описание</string>
     <string name="agent_create_label_computer">Компьютер</string>
     <string name="agent_create_label_runtime">Среда выполнения</string>
+    <string name="agent_create_runtime_rescan_label">Повторить поиск сред выполнения на этом компьютере</string>
+    <string name="agent_create_runtime_rescan_tooltip">Прямо сейчас запросить у этого компьютера список установленных сред выполнения</string>
     <string name="agent_create_label_key">Имя переменной окружения</string>
     <string name="agent_create_label_value">Значение: %1$s</string>
     <string name="agent_create_label_environment_variables">Переменные окружения</string>
@@ -7385,6 +7387,7 @@
     <string name="settings_computers_runtime_detection_pending">Поиск сред выполнения… Ниже — последний подтверждённый список.</string>
     <string name="settings_computers_runtime_detection_incomplete">Не удалось до конца проверить: %1$s. Для них показано последнее известное состояние.</string>
     <string name="settings_computers_runtime_detection_incomplete_none">Не удалось до конца проверить среды выполнения. Ниже — последний подтверждённый список.</string>
+    <string name="settings_computers_runtime_detection_rescan">Повторить поиск</string>
     <string name="settings_computers_runtime_detection_rescan_not_allowed">Попросите создателя компьютера или владельца либо администратора сервера повторить попытку.</string>
     <string name="settings_computers_runtime_detection_rescan_failed_generic">Не удалось проверить снова. Попробуйте ещё раз.</string>
     <string name="settings_computers_runtime_detection_rescan_failed_offline">Компьютер не в сети, поиск невозможен.</string>

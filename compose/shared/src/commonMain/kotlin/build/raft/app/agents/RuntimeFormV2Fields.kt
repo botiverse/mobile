@@ -1424,6 +1424,8 @@ internal fun RuntimeFormV2RuntimeSection(
     isMachineOffline: Boolean = false,
     /** The gap between the runtime field and the fields under it (as [RuntimeFormV2Fields]' `spacing`). */
     spacing: RaftFormSpacing = RaftFormSpacing.Dense,
+    /** The ↻ at the end of the Runtime label ([rememberRuntimeFieldRescan], slock #18922); null: none. */
+    rescan: RuntimeFieldRescan? = null,
     content: @Composable () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
@@ -1446,6 +1448,12 @@ internal fun RuntimeFormV2RuntimeSection(
         RaftField(
             label = stringResource(Res.string.agent_create_label_runtime),
             modifier = Modifier.fillMaxWidth(),
+            labelTrailing =
+                if (rescan != null && rescan.onRescan != null) {
+                    { RuntimeFieldRescanButton(rescan) }
+                } else {
+                    null
+                },
             error =
                 runtimeAvailabilityError?.let { error ->
                     if (error == CREATE_AGENT_NO_MACHINE_RUNTIMES_ERROR) {
