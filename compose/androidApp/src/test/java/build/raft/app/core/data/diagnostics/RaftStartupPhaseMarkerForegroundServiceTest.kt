@@ -128,4 +128,20 @@ class RaftStartupPhaseMarkerForegroundServiceTest {
         assertEquals("none", foregroundServiceTypeLabel(0))
         assertEquals("RaftBackgroundConnectionService:none", foregroundServiceEntry("build.raft.app.shared.RaftBackgroundConnectionService", 0))
     }
+
+    @Test
+    fun aServiceStartedBeforeTheRecordExistsIsKept() {
+        RaftStartupPhaseMarker.resetForTest()
+        RaftStartupPhaseMarker.foregroundServiceStarted("RaftBackgroundConnectionService", ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
+        RaftStartupPhaseMarker.foregroundServiceStarted("AndroidCodexRealtimeCallService", ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        // Stopped before the record exists: gone again.
+        RaftStartupPhaseMarker.foregroundServiceStopped("AndroidCodexRealtimeCallService")
+        RaftStartupPhaseMarker.startForTest(filesDir, pid = pid, processStartMillis = 2_000L, processName = mainProcess, nowMillis = 2_050L)
+        assertEquals(listOf("RaftBackgroundConnectionService:remoteMessaging"), onDisk().foregroundServices)
+        assertEquals(listOf("RaftBackgroundConnectionService:remoteMessaging"), RaftStartupPhaseMarker.current()?.foregroundServices)
+
+        // Applied once: a later record of the process starts from what is running, not the old pending list.
+        RaftStartupPhaseMarker.foregroundServiceStopped("RaftBackgroundConnectionService")
+        assertEquals(emptyList<String>(), onDisk().foregroundServices)
+    }
 }

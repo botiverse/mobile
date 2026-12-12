@@ -348,6 +348,13 @@ internal fun backfillStartInfo(
     exit: SystemKillExit,
     history: List<HistoricalProcessStart>?,
     clock: StartHistoryClock,
+    /**
+     * Whether the exited process left no startup record at all. It then died before
+     * `Application.attachBaseContext`, seconds after its start: an entry whose latest possible start
+     * is more than [NoRecordMaxStartAgeMillis] before the exit is an older process with the same pid
+     * and is dropped (neither a match nor a blocker).
+     */
+    noStartupRecord: Boolean = false,
 ): StartInfoBackfill {
     if (history == null) return StartInfoBackfill(null, StartInfoBackfill.Outcome.Unavailable)
     if (exit.timestampMillis < clock.bootWallMillis) return StartInfoBackfill(null, StartInfoBackfill.Outcome.OtherBoot)
@@ -370,6 +377,8 @@ internal fun backfillStartInfo(
         val latest = stamp?.let(clock::latestWallMillisOf)
         val earliest = stamp?.let(clock::earliestWallMillisOf)
         when {
+            // No startup record: the exited process started just before it died; this one is older.
+            noStartupRecord && latest != null && latest < exit.timestampMillis - NoRecordMaxStartAgeMillis -> Unit
             latest != null && latest + StartHistoryClock.ClockToleranceMillis <= exit.timestampMillis -> {
                 before = start
                 beforeCount++
@@ -385,5 +394,8 @@ internal fun backfillStartInfo(
         else -> StartInfoBackfill(null, StartInfoBackfill.Outcome.None)
     }
 }
+
+/** How long before its exit a process that wrote no startup record can have started ([backfillStartInfo]). */
+internal const val NoRecordMaxStartAgeMillis = 5 * 60_000L
 
 private fun <T : Any> sameWhenKnown(a: T?, b: T?): Boolean = a == null || b == null || a == b

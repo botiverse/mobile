@@ -326,4 +326,29 @@ class AndroidSystemKillReportStartBackfillTest {
         assertEquals(StartInfoBackfill.Outcome.Matched, matched.outcome)
         assertEquals(pushStart, matched.facts)
     }
+
+    @Test
+    fun withNoStartupRecordAnOlderSamePidStartIsDropped() {
+        // The exited process wrote no startup record: it died seconds after it started.
+        val kill = exit(pid = 4242, at = 1_000_400_000L)
+        // A: an older process with the same pid, name and uid, 380 s before the exit (> 5 min).
+        val older = history(pid = 4242, startWall = 1_000_020_000L, facts = userLaunch)
+        val dropped = backfillStartInfo(kill, listOf(older), clock, noStartupRecord = true)
+        assertEquals(StartInfoBackfill.Outcome.None, dropped.outcome)
+        assertNull(dropped.facts)
+        // With a record (only its start info missing) the process may have lived long: A still fits.
+        assertEquals(StartInfoBackfill.Outcome.Matched, backfillStartInfo(kill, listOf(older), clock).outcome)
+
+        // The real start, 30 s before the exit, matches; the dropped older one no longer makes it ambiguous.
+        val recent = history(pid = 4242, startWall = 1_000_370_000L, facts = pushStart)
+        val matched = backfillStartInfo(kill, listOf(recent, older), clock, noStartupRecord = true)
+        assertEquals(StartInfoBackfill.Outcome.Matched, matched.outcome)
+        assertEquals(pushStart, matched.facts)
+
+        // A start that cannot be excluded still blocks: 1 s before the exit.
+        val overlapping = history(pid = 4242, startWall = 1_000_399_000L, facts = pushStart)
+        val blocked = backfillStartInfo(kill, listOf(overlapping, older), clock, noStartupRecord = true)
+        assertEquals(StartInfoBackfill.Outcome.Ambiguous, blocked.outcome)
+        assertNull(blocked.facts)
+    }
 }
