@@ -1,5 +1,6 @@
 package build.raft.app.core.data.diagnostics
 
+import android.app.ActivityManager
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
@@ -72,9 +73,23 @@ internal object RaftStartupPhaseMarker {
                 processStartMillis = startWall,
                 processName = processName,
                 nowMillis = nowWall,
+                startImportance = readOwnImportance(),
             )
         }
     }
+
+    /**
+     * This process's importance now ([ActivityManager.getMyMemoryState]), as Sentry's
+     * `ContextUtils.isForegroundImportance` and Firebase Performance's `AppStartCause` read it at
+     * startup: `IMPORTANCE_FOREGROUND` (100) when the system started the process to show an Activity.
+     * -1 when it cannot be read.
+     */
+    private fun readOwnImportance(): Int =
+        runCatching {
+            val info = ActivityManager.RunningAppProcessInfo()
+            ActivityManager.getMyMemoryState(info)
+            info.importance
+        }.getOrDefault(-1)
 
     @Synchronized
     internal fun startForTest(
@@ -83,6 +98,7 @@ internal object RaftStartupPhaseMarker {
         processStartMillis: Long,
         processName: String,
         nowMillis: Long,
+        startImportance: Int = -1,
     ) {
         startInternal(
             targetDir = File(filesDir, DirName),
@@ -90,6 +106,7 @@ internal object RaftStartupPhaseMarker {
             processStartMillis = processStartMillis,
             processName = processName,
             nowMillis = nowMillis,
+            startImportance = startImportance,
         )
     }
 
@@ -110,6 +127,7 @@ internal object RaftStartupPhaseMarker {
         processStartMillis: Long,
         processName: String,
         nowMillis: Long,
+        startImportance: Int,
     ) {
         dir = targetDir
         record =
@@ -119,6 +137,7 @@ internal object RaftStartupPhaseMarker {
                 processName = processName,
                 phase = Phase.AttachBaseContext,
                 phaseAtMillis = nowMillis,
+                startImportance = startImportance,
             )
         writeLocked()
     }
@@ -135,7 +154,7 @@ internal object RaftStartupPhaseMarker {
     }
 
     private fun defaultElapsedSinceProcessStartMillis(phase: Phase): Long {
-        if (phase != Phase.ActivityCreated) return -1L
+        if (phase != Phase.ActivityCreated && phase != Phase.FirstFrame) return -1L
         return runCatching {
             (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()).coerceAtLeast(0L)
         }.getOrDefault(-1L)
@@ -250,6 +269,13 @@ internal data class StartupPhaseRecord(
     val stickyServiceRestart: Boolean = false,
     /** Why the system started this process (Android 15+, [RaftProcessStartInfo]); null when not recorded. */
     val start: ProcessStartFacts? = null,
+    /**
+     * This process's importance read in `Application.attachBaseContext` (all API levels this record
+     * exists on); -1 when not read (records written before format v5, or the read failed).
+     */
+    val startImportance: Int = -1,
+    /** Monotonic elapsed millis from process start to [RaftStartupPhaseMarker.Phase.FirstFrame]; -1 when none. */
+    val firstFrameAfterStartMs: Long = -1L,
 ) {
     /**
      * Advances to [nextPhase] when it is strictly further than [phase]; returns null otherwise.
@@ -272,23 +298,32 @@ internal data class StartupPhaseRecord(
             } else {
                 firstActivityAfterStartMs
             }
+        val frameOffset =
+            if (nextPhase == RaftStartupPhaseMarker.Phase.FirstFrame && firstFrameAfterStartMs < 0L) {
+                elapsedSinceProcessStartMillis.coerceAtLeast(-1L)
+            } else {
+                firstFrameAfterStartMs
+            }
         return copy(
             phase = nextPhase,
             phaseAtMillis = nowMillis,
             firstActivityAtMillis = activityAt,
             firstActivityAfterStartMs = activityOffset,
+            firstFrameAfterStartMs = frameOffset,
         )
     }
 
     /**
-     * `4|pid|start|phase|phaseAt|firstActivityAt|firstActivityAfterStartMs|sticky|` +
+     * `5|pid|start|phase|phaseAt|firstActivityAt|firstActivityAfterStartMs|sticky|` +
+     * `startImportance|firstFrameAfterStartMs|` +
      * `startReason|startType|startupState|forceStopped|startComponent|processName`
      * (start fields empty when not recorded; process name last: it may contain anything but a
      * newline, including `|`).
      */
     fun encode(): String =
-        "4|$pid|$processStartMillis|${phase.label}|$phaseAtMillis|$firstActivityAtMillis|" +
+        "5|$pid|$processStartMillis|${phase.label}|$phaseAtMillis|$firstActivityAtMillis|" +
             "$firstActivityAfterStartMs|${if (stickyServiceRestart) 1 else 0}|" +
+            "$startImportance|$firstFrameAfterStartMs|" +
             "${start?.encode() ?: EmptyStartFields}|${processName.replace('\n', ' ')}"
 
     companion object {
@@ -366,6 +401,29 @@ internal data class StartupPhaseRecord(
                         stickyServiceRestart = sticky,
                         start = ProcessStartFacts.decode(parts.subList(8, 13)),
                         processName = parts[13],
+                    )
+                }
+                "5" -> {
+                    val parts = trimmed.split('|', limit = 16)
+                    if (parts.size != 16) return null
+                    val sticky =
+                        when (parts[7]) {
+                            "0" -> false
+                            "1" -> true
+                            else -> return null
+                        }
+                    StartupPhaseRecord(
+                        pid = parts[1].toIntOrNull()?.takeIf { it > 0 } ?: return null,
+                        processStartMillis = parts[2].toLongOrNull() ?: return null,
+                        phase = RaftStartupPhaseMarker.Phase.fromLabel(parts[3]) ?: return null,
+                        phaseAtMillis = parts[4].toLongOrNull() ?: return null,
+                        firstActivityAtMillis = parts[5].toLongOrNull()?.takeIf { it >= -1L } ?: return null,
+                        firstActivityAfterStartMs = parts[6].toLongOrNull()?.takeIf { it >= -1L } ?: return null,
+                        stickyServiceRestart = sticky,
+                        startImportance = parts[8].toIntOrNull()?.takeIf { it >= -1 } ?: return null,
+                        firstFrameAfterStartMs = parts[9].toLongOrNull()?.takeIf { it >= -1L } ?: return null,
+                        start = ProcessStartFacts.decode(parts.subList(10, 15)),
+                        processName = parts[15],
                     )
                 }
                 else -> null

@@ -1541,6 +1541,14 @@ internal fun startupPhaseExtras(
                 put("crash_start_force_stopped", start.wasForceStopped)
                 start.component?.let { put("crash_start_component", it) }
             }
+            // User launch or background start, decided like Sentry / Firebase Performance (RaftStartClass).
+            val foreground = startForeground(start?.reason, startup.startImportance)
+            startup.startImportance.takeIf { it > 0 }?.let { put("crash_start_importance", it) }
+            put("crash_start_foreground_source", foreground.source)
+            put("crash_start_activity", if (startup.openedActivity()) "opened" else "never")
+            startup.firstActivityMs()?.let { put("crash_first_activity_after_start_ms", it) }
+            startup.firstFrameAfterStartMs.takeIf { it >= 0L }?.let { put("crash_first_frame_after_start_ms", it) }
+            put("crash_start_class", startup.startClass().label)
         }
         val updated = reporter?.packageUpdatedMillis?.takeIf { it > 0L }
         if (updated != null) {
@@ -1971,6 +1979,15 @@ internal fun systemKillMessage(
                 start.component?.let { append(", ").append(it) }
                 append(')')
             }
+            append("\nstart class ").append(startup.startClass().label)
+            append(" (importance=").append(startup.startImportance)
+            val activityMs = startup.firstActivityMs()
+            when {
+                activityMs != null -> append(", first activity ").append(activityMs).append(" ms after start")
+                startup.openedActivity() -> append(", activity opened")
+                else -> append(", no activity")
+            }
+            append(')')
         }
         if (restart != null) {
             append("\nrestart ").append(restart.restartKind)
