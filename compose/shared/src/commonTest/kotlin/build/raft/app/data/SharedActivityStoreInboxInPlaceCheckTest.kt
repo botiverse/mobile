@@ -1236,6 +1236,38 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         )
     }
 
+    /**
+     * #raft-architecture:#67 (follow-up rule 2, web and mobile): a `served_ahead` follow-up whose row
+     * moved past the covering answer here (a live message that answer does not have) cannot tell
+     * whether the row converged. It waits for an answer that has the row's message instead of
+     * recording a position conflict, on the list and the row path alike; one that never gets it
+     * expires `cause=local_ahead`, not `followup_missing`. Both say `followup_rule=2`.
+     */
+    @Test
+    fun aServedAheadFollowupWaitsWhileTheRowIsAheadOfTheAnswer() {
+        var now = 1_000L
+        val drift = ActivityInPlaceDriftCheck(nowMillis = { now }, nextCheckId = { "chk" })
+        val local = channelRow.copy(latestActivitySeq = "11", unreadCount = 1)
+        val served12 = channelRow.copy(latestActivitySeq = "12", unreadCount = 2)
+        val local13 = channelRow.copy(latestActivitySeq = "13", unreadCount = 3)
+
+        drift.notePatched(local, InboxRefreshTrigger.MessageNew)
+        assertEquals("served_ahead", drift.check(local = listOf(local, otherRow), served = listOf(served12, otherRow)).single().result)
+        assertEquals(emptyList<ActivityInPlaceCheck>(), drift.check(local = listOf(local13, otherRow), served = listOf(served12, otherRow)))
+        val followup = drift.check(local = listOf(local13, otherRow), served = listOf(local13, otherRow)).single()
+        assertEquals("served_ahead_followup" to true, followup.result to followup.converged, followup.outcomeDetail)
+        assertEquals("2", followup.fields()["followup_rule"])
+
+        drift.notePatched(local, InboxRefreshTrigger.MessageNew)
+        assertEquals("served_ahead", drift.checkSyncRow("channel-1", local, served12)!!.result)
+        assertNull(drift.settleServedAheadFollowupForRow("channel-1", local13, served12), "the row is past this answer")
+        now += ActivityServedAheadFollowupTtlMillis + 1L
+        val expired = drift.expireServedAheadFollowups(forceAll = false).single()
+        assertEquals("served_ahead_expired", expired.result)
+        assertEquals(ActivityAuditNotJudgedCause.LocalAhead, expired.notJudgedCause)
+        assertEquals("local_ahead" to "2", expired.fields()["cause"] to expired.fields()["followup_rule"])
+    }
+
     @Test
     fun servedAheadExpiresAfterFiveMinutesOrSurfaceHideWithFollowupMissing() = runTest {
         val aheadServed = channelRow.copy(latestActivitySeq = "12", unreadCount = 3)
