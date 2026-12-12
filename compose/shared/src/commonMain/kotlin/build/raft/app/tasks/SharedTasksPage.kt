@@ -236,11 +236,21 @@ internal fun SharedTasksScreen(
     loungesEnabled: Boolean = false,
     /** Live followed-task-unread state matching web `threadStore.followedThreads` (`#proj-mobile:#576`). */
     followedTaskUnread: SharedFollowedTaskUnreadState = SharedFollowedTaskUnreadState(),
+    /** Optional live store so rows subscribe individually instead of recomposing [SharedTasksScreen] (`#proj-mobile:#638`). */
+    followedTaskUnreadStore: SharedFollowedTaskUnreadStore? = null,
 ) {
+    val followedTaskUnreadContext =
+        remember(serverId, followedTaskUnread, followedTaskUnreadStore) {
+            SharedFollowedTaskUnreadContext(
+                serverId = serverId,
+                state = followedTaskUnread,
+                store = followedTaskUnreadStore,
+            )
+        }
     CompositionLocalProvider(
         LocalSharedTasksOpenTaskId provides openTaskId,
         LocalTaskChannelWriteCheck provides canWriteTaskChannel,
-        LocalSharedFollowedTaskUnread provides SharedFollowedTaskUnreadContext(serverId = serverId, state = followedTaskUnread),
+        LocalSharedFollowedTaskUnread provides followedTaskUnreadContext,
     ) {
     SharedTasksPanel(
         state = state,

@@ -5005,9 +5005,17 @@ private fun RaftAppShellReadyContent(
         currentUserId = readySession?.user?.id,
         pageVisibleTick = pageVisibleTick,
     )
-    val followedTaskUnreadState by sharedStores.followedTaskUnreadStore.state.collectAsState()
-    val tasksHasUnread =
-        readyServerId != null && followedTaskUnreadState.hasUnreadFor(readyServerId)
+    // #proj-mobile:#638: collect only the derived unread-dot boolean at shell root so
+    // `rememberTaskConversationMapping` on `openTaskPage` does not recompose the full AppShell
+    // mid-push; `SharedTasksScreen` passes `followedTaskUnreadStore` so rows subscribe individually.
+    val tasksHasUnread by
+        remember(sharedStores.followedTaskUnreadStore, readyServerId) {
+            sharedStores.followedTaskUnreadStore.state
+                .map { state -> readyServerId != null && state.hasUnreadFor(readyServerId) }
+                .distinctUntilChanged()
+        }.collectAsState(
+            initial = readyServerId != null && sharedStores.followedTaskUnreadStore.state.value.hasUnreadFor(readyServerId)
+        )
     // Something new in More / Settings (app update -> About; an offline/outdated machine not yet
     // seen -> Computers; a feedback reply not read yet -> Feedback; pending App admin review -> Apps);
     // it dots the rail/panel entries and the matching Settings rows from this one set.
@@ -7134,12 +7142,20 @@ private fun RaftAppShellReadyContent(
                                 return
                             }
                             // Remember local conversationChannelId -> taskId (including joint-channel
-                            // local conversations) so read receipts clear the task's unread pixel immediately.
+                            // local conversations) so read receipts clear the task's unread pixel immediately,
+                            // and pre-seed the task conversation header ref + TaskSummary (#proj-mobile:#638)
+                            // so the pushed task conversation builds its header on Frame 1.
                             (resolvedConversationChannelId ?: task.conversationChannelId)?.let { convId ->
                                 sharedStores.followedTaskUnreadStore.rememberTaskConversationMapping(
                                     serverId = latestTasksOpenServerId,
                                     conversationId = convId,
                                     taskId = task.id,
+                                )
+                                sharedStores.seedTaskConversationHeaderHint(
+                                    serverId = latestTasksOpenServerId,
+                                    principalId = liveNav.liveReadySession()?.user?.id,
+                                    conversationChannelId = convId,
+                                    task = task,
                                 )
                             }
                             // page_viewed: the thread page this opens counts as `task`.
@@ -7493,7 +7509,7 @@ private fun RaftAppShellReadyContent(
                             serverId = readyServerId,
                             conversationDirectory = appShellConversationDirectory,
                             loungesEnabled = tasksLoungesEnabled,
-                            followedTaskUnread = followedTaskUnreadState,
+                            followedTaskUnreadStore = sharedStores.followedTaskUnreadStore,
                         )
                         TaskCreateMessageDialogHost(
                             flow = taskCreateMessageFlow,

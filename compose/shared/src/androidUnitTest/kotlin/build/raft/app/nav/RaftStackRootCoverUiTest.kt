@@ -56,8 +56,12 @@ class RaftStackRootCoverUiTest {
     }
 
     @Composable
-    private fun Host(stack: RaftPageStack, probe: Probe) {
-        RaftMobilePageStackDisplay(stack) { page ->
+    private fun Host(
+        stack: RaftPageStack,
+        probe: Probe,
+        transitions: RaftStackTransitionListener? = null,
+    ) {
+        RaftMobilePageStackDisplay(stack, transitions = transitions) { page ->
             if (page === stack.pages.first()) {
                 val owner = LocalLifecycleOwner.current
                 probe.shellLifecycle = owner.lifecycle
@@ -142,6 +146,64 @@ class RaftStackRootCoverUiTest {
             )
             assertFalse(probe.shellShown, "settled: the covered shell no longer shows its content")
             assertTrue(probe.awaited, "awaitPushSettled returns once the push settled")
+            assertEquals(RaftStackRootPushOutcome.Settled, probe.outcome)
+        }
+
+    @Test
+    fun aPushKeepsTheCoveredShellTabUnrecomposedThroughOnTransitionEndedThenStopsAfterSettle() =
+        runRobolectricComposeUiTest {
+            // #proj-mobile:#638: on the final slide frame (slide.value == 0f), motion.rootShown must
+            // stay true until LaunchedEffect sets motion.settledTop and closes transitions.onSettled,
+            // so the covered shell tab does not run its LocalRaftPageShown=false teardown inside the
+            // transition measurement window (shell_tab_recompositions == 0 at onTransitionEnded).
+            val stack = RaftPageStack()
+            val probe = Probe()
+            var compositionsAtStart = -1
+            var compositionsAtEnd = -1
+            var endedOutcome: RaftStackTransitionOutcome? = null
+            val listener =
+                object : RaftStackTransitionListener {
+                    override fun onTransitionStarted(
+                        kind: RaftStackTransitionKind,
+                        fromPage: String,
+                        toPage: String,
+                        fromSurface: String?,
+                        toSurface: String?,
+                    ) {
+                        if (kind == RaftStackTransitionKind.Push) {
+                            compositionsAtStart = probe.shownReaderCompositions
+                        }
+                    }
+
+                    override fun onTransitionEnded(outcome: RaftStackTransitionOutcome) {
+                        endedOutcome = outcome
+                        compositionsAtEnd = probe.shownReaderCompositions
+                    }
+                }
+            setContent { Host(stack, probe, transitions = listener) }
+            waitForIdle()
+            probe.shellEvents.clear()
+
+            runOnIdle {
+                probe.awaitRequested = true
+                stack.open("about", JsonObject(emptyMap()), from = stack.pages.first())
+            }
+            waitForIdle()
+
+            assertEquals(RaftStackTransitionOutcome.Completed, endedOutcome, "push transition must complete")
+            assertTrue(compositionsAtStart >= 1, "initial shell composition recorded")
+            assertEquals(
+                compositionsAtStart,
+                compositionsAtEnd,
+                "covered shell tab must not recompose (LocalRaftPageShown=false) before onTransitionEnded",
+            )
+            // After the post-settle frame runs, the covered shell is cleanly stopped and hidden.
+            assertFalse(probe.shellShown, "post-settle: covered shell is hidden")
+            assertFalse(
+                probe.shellLifecycle!!.currentState.isAtLeast(Lifecycle.State.STARTED),
+                "post-settle: covered shell is stopped, ${probe.shellLifecycle!!.currentState}",
+            )
+            assertTrue(probe.awaited)
             assertEquals(RaftStackRootPushOutcome.Settled, probe.outcome)
         }
 
