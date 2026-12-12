@@ -3722,8 +3722,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     /**
      * Flag on: a live message for a listed row, by the per-row rule (web `receiveLiveByPosition`).
      * Non-null: taken (applied, a repeat, or its row re-read), no list re-read. Null: not this path's
-     * (no row listed, a joint row, the reader's own message with mentions: it may add a mention row);
-     * the caller goes on as before. [reply] is a `thread:updated` frame's latest reply.
+     * (no row listed, a joint row); the caller goes on as before. [reply] is a `thread:updated` frame's
+     * latest reply. The reader's own message is judged here with or without mentions, as web's
+     * `receiveLiveByPosition` does: the old patch path never applies "an own send reads through", so
+     * an own @-message left the row's earlier unread on the phone while the server read it. The
+     * server produces no `mention_action` row from a message (its pending mention actions come with
+     * the send's answer; web `inboxInsertedThreadRow.ts`), so there is no row for a list re-read to bring.
      */
     private fun applyLiveByPositionLocked(
         message: Message,
@@ -3748,7 +3752,6 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         if (!existing.isActivityPositionRow()) return null
         val scopeId = existing.activityRowScopeId() ?: return null
         val own = message.author.kind == MemberKind.Human && message.author.id.value == inPlace.principalId
-        if (own && message.mentions.isNotEmpty()) return null
         val readOnArrival = isActiveActivityConversation(streamChannelId.value, inPlace.activeConversationId, snapshot)
         val verdict =
             activityRowLiveVerdict(
