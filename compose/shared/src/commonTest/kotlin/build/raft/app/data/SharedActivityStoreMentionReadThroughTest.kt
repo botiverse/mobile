@@ -1,6 +1,6 @@
 package build.raft.app.data
 
-import build.raft.app.home.activityOpenReadIntent
+import build.raft.app.activityOpenReadIntent
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MessageId
 import build.raft.app.model.MessageMention
