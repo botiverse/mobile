@@ -126,9 +126,24 @@ internal data class BackgroundCpuSummary(
     val windowUptimeMs: Long,
     val topEpisode: List<ThreadCpuShare>,
     val topWindow: List<ThreadCpuShare>,
-    /** "sampling", "foreground", "time_cap" or "cached_cap". */
+    /**
+     * "sampling", "foreground", "time_cap" or "cached_cap"; "watch" for a sample of the low-rate watch
+     * that follows "time_cap" (one every [RaftBackgroundCpuSampler.WatchIntervalMillis]).
+     */
     val state: String,
+    /**
+     * The latest any tick of the episode ran after it was due, in uptime ms (a frozen process or a
+     * blocked telemetry thread; deep sleep stops uptime, so it does not count). -1 when unknown
+     * (a summary written before this field).
+     */
+    val maxTickLatenessMs: Long = -1L,
+    /** Uptime since the episode began when the dense sampling stopped at the time cap; -1 when it has not (or unknown). */
+    val capUptimeMs: Long = -1L,
 ) {
+    /**
+     * Encoded as `[encode]` plus a separate `[encodeTiming]` ring item, so a 1.39 reader (exactly
+     * [FieldCount] fields, version 1) still decodes the summary and drops the timing item.
+     */
     fun encode(): String =
         listOf(
             EncodingVersion,
@@ -149,6 +164,9 @@ internal data class BackgroundCpuSummary(
             state,
         ).joinToString("|")
 
+    /** `t|pid|processStartMillis|maxTickLatenessMs|capUptimeMs`: the fields 1.39's encoding has no room for. */
+    fun encodeTiming(): String = listOf(TimingTag, pid, processStartMillis, maxTickLatenessMs, capUptimeMs).joinToString("|")
+
     /** `key=value` fields for a local log line about the exited process. */
     fun formatForExit(exitTimestampMillis: Long): String =
         "state=$state start=$episodeStart samples=$samples cachedSamples=$cachedSamples importance=$lastImportance " +
@@ -156,12 +174,24 @@ internal data class BackgroundCpuSummary(
             "episodePct=${ThreadCpuStats.percent(episodeCpuMs, episodeUptimeMs)} " +
             "windowCpuMs=$windowCpuMs windowUptimeMs=$windowUptimeMs " +
             "windowPct=${ThreadCpuStats.percent(windowCpuMs, windowUptimeMs)} " +
-            "sampleAgeMs=${exitTimestampMillis - lastSampleAtMillis} " +
+            "sampleAgeMs=${exitTimestampMillis - lastSampleAtMillis} maxLateMs=$maxTickLatenessMs capUptimeMs=$capUptimeMs " +
             "top=${ThreadCpuStats.format(topEpisode)} windowTop=${ThreadCpuStats.format(topWindow)}"
 
     companion object {
         private const val EncodingVersion = 1
         private const val FieldCount = 16
+        private const val TimingTag = "t"
+
+        /** A decoded [encodeTiming] item: (pid, processStartMillis) to (maxTickLatenessMs, capUptimeMs). */
+        fun decodeTiming(encoded: String): Pair<Pair<Int, Long>, Pair<Long, Long>>? {
+            val parts = encoded.split('|')
+            if (parts.size != 5 || parts[0] != TimingTag) return null
+            val pid = parts[1].toIntOrNull() ?: return null
+            val start = parts[2].toLongOrNull() ?: return null
+            val late = parts[3].toLongOrNull() ?: return null
+            val cap = parts[4].toLongOrNull() ?: return null
+            return (pid to start) to (late to cap)
+        }
 
         fun decode(encoded: String?): BackgroundCpuSummary? {
             val parts = encoded?.split('|') ?: return null
@@ -192,10 +222,18 @@ internal data class BackgroundCpuSummary(
 internal object BackgroundCpuSummaryRing {
     const val Capacity = 4
 
-    fun decode(encoded: String?): List<BackgroundCpuSummary> =
-        encoded.orEmpty().split(';').mapNotNull(BackgroundCpuSummary::decode)
+    fun decode(encoded: String?): List<BackgroundCpuSummary> {
+        val items = encoded.orEmpty().split(';')
+        val timings = items.mapNotNull(BackgroundCpuSummary::decodeTiming).toMap()
+        return items.mapNotNull(BackgroundCpuSummary::decode).map { summary ->
+            timings[summary.pid to summary.processStartMillis]
+                ?.let { (late, cap) -> summary.copy(maxTickLatenessMs = late, capUptimeMs = cap) }
+                ?: summary
+        }
+    }
 
-    fun encode(summaries: List<BackgroundCpuSummary>): String = summaries.joinToString(";") { it.encode() }
+    fun encode(summaries: List<BackgroundCpuSummary>): String =
+        summaries.joinToString(";") { "${it.encode()};${it.encodeTiming()}" }
 
     fun merge(others: List<BackgroundCpuSummary>, current: BackgroundCpuSummary): List<BackgroundCpuSummary> =
         (others.filterNot { it.pid == current.pid && it.processStartMillis == current.processStartMillis } + current)
@@ -224,6 +262,8 @@ internal fun backgroundCpuExtras(summary: BackgroundCpuSummary?, exitTimestampMi
         "crash_bg_cpu_window_ms" to summary.windowCpuMs,
         "crash_bg_cpu_window_uptime_ms" to summary.windowUptimeMs,
         "crash_bg_cpu_sample_age_ms" to exitTimestampMillis - summary.lastSampleAtMillis,
+        "crash_bg_cpu_max_late_ms" to summary.maxTickLatenessMs,
+        "crash_bg_cpu_cap_uptime_ms" to summary.capUptimeMs,
         "crash_bg_cpu_top" to ThreadCpuStats.format(summary.topEpisode),
         "crash_bg_cpu_window_top" to ThreadCpuStats.format(summary.topWindow),
     )
@@ -238,6 +278,197 @@ internal fun backgroundCpuMessageLine(summary: BackgroundCpuSummary?): String? =
             "${it.cachedSamples} cached), top ${ThreadCpuStats.format(it.topEpisode.take(3))}"
     }
 
+/** What [BackgroundCpuEpisodes] needs from the device: clocks, proc reads, one pending tick, the ring and the log. */
+internal interface BackgroundCpuHost {
+    fun uptimeMillis(): Long
+
+    fun currentTimeMillis(): Long
+
+    fun processTicks(): Long?
+
+    fun threads(): List<ThreadCpuStat>
+
+    fun importance(): Int
+
+    /** Replaces the pending tick, if any, with one [delayMillis] of uptime from now. */
+    fun scheduleTick(delayMillis: Long)
+
+    fun cancelTick()
+
+    fun persist(summary: BackgroundCpuSummary)
+
+    fun log(level: String, message: String)
+}
+
+/**
+ * The background episodes of one process: a dense phase (a sample every
+ * [RaftBackgroundCpuSampler.IntervalMillis]) that ends at [RaftBackgroundCpuSampler.MaxEpisodeMillis]
+ * or [RaftBackgroundCpuSampler.MaxCachedSamples], then, after the time cap only, a low-rate watch
+ * (a sample every [RaftBackgroundCpuSampler.WatchIntervalMillis]) until the app comes to the
+ * foreground or the process dies. Cached excessive-CPU kills came hours into the background (one
+ * after 7.7 h), long after the dense phase stopped. The watch persists the summary only and logs a
+ * line only for a window at [RaftBackgroundCpuSampler.LoudWindowPercent] percent CPU or more.
+ */
+internal class BackgroundCpuEpisodes(
+    private val host: BackgroundCpuHost,
+    private val pid: Int,
+    private val processStartMillis: Long,
+    private val ticksPerSecond: Long,
+) {
+    private var episode: Episode? = null
+
+    private class Episode(
+        val startedAtMillis: Long,
+        val startedAtUptime: Long,
+        val start: String,
+        val baselineProcessTicks: Long,
+        var lastProcessTicks: Long,
+        var lastUptime: Long,
+        var threads: Map<Int, ThreadCpuStat>,
+        /** Uptime the pending tick is due at. */
+        var dueUptime: Long,
+        var samples: Int = 0,
+        var cachedSamples: Int = 0,
+        var top: List<ThreadCpuShare> = emptyList(),
+        var summary: BackgroundCpuSummary? = null,
+        var maxLatenessMs: Long = 0L,
+        /** Uptime since [startedAtUptime] when the dense phase hit the time cap; -1 while dense. */
+        var capUptimeMs: Long = -1L,
+    ) {
+        val watching: Boolean get() = capUptimeMs >= 0L
+    }
+
+    fun start(start: String) {
+        if (episode != null) return
+        runCatching {
+            val processTicks = host.processTicks() ?: return
+            val now = host.uptimeMillis()
+            episode =
+                Episode(
+                    startedAtMillis = host.currentTimeMillis(),
+                    startedAtUptime = now,
+                    start = start,
+                    baselineProcessTicks = processTicks,
+                    lastProcessTicks = processTicks,
+                    lastUptime = now,
+                    threads = host.threads().associateBy { it.tid },
+                    dueUptime = now + RaftBackgroundCpuSampler.IntervalMillis,
+                )
+            host.scheduleTick(RaftBackgroundCpuSampler.IntervalMillis)
+        }
+    }
+
+    fun stop(reason: String) {
+        host.cancelTick()
+        val current = episode ?: return
+        episode = null
+        // An episode that never sampled has nothing to say (a short trip away from the app).
+        val summary = current.summary ?: return
+        host.persist(summary.copy(state = reason))
+        // The watch logs nothing routine; its stop line was the time cap's.
+        if (!current.watching) logStop(reason, current, summary)
+    }
+
+    private fun logStop(reason: String, current: Episode, summary: BackgroundCpuSummary) {
+        host.log(
+            "info",
+            "bg_cpu_stop reason=$reason start=${current.start} samples=${current.samples} cachedSamples=${current.cachedSamples} " +
+                "episodeCpuMs=${summary.episodeCpuMs} episodeUptimeMs=${summary.episodeUptimeMs} " +
+                "episodePct=${ThreadCpuStats.percent(summary.episodeCpuMs, summary.episodeUptimeMs)} " +
+                "maxLateMs=${current.maxLatenessMs} capUptimeMs=${current.capUptimeMs} top=${ThreadCpuStats.format(summary.topEpisode)}",
+        )
+    }
+
+    fun tick() {
+        val current = episode ?: return
+        runCatching { sample(current) }
+            .onFailure { error -> host.log("warn", "bg_cpu_sample_failed class=${error.javaClass.name}") }
+        if (episode !== current) return
+        when {
+            current.watching -> schedule(current, RaftBackgroundCpuSampler.WatchIntervalMillis)
+            host.uptimeMillis() - current.startedAtUptime >= RaftBackgroundCpuSampler.MaxEpisodeMillis -> startWatch(current)
+            current.cachedSamples >= RaftBackgroundCpuSampler.MaxCachedSamples -> stop("cached_cap")
+            else -> schedule(current, RaftBackgroundCpuSampler.IntervalMillis)
+        }
+    }
+
+    private fun schedule(current: Episode, delayMillis: Long) {
+        current.dueUptime = host.uptimeMillis() + delayMillis
+        host.scheduleTick(delayMillis)
+    }
+
+    /** The dense phase hit the time cap: say so once (the stop line it always had), then keep a low-rate watch. */
+    private fun startWatch(current: Episode) {
+        current.capUptimeMs = host.uptimeMillis() - current.startedAtUptime
+        current.summary?.let { summary ->
+            val capped = summary.copy(state = "time_cap", capUptimeMs = current.capUptimeMs)
+            current.summary = capped
+            host.persist(capped)
+            logStop("time_cap", current, capped)
+        }
+        schedule(current, RaftBackgroundCpuSampler.WatchIntervalMillis)
+    }
+
+    private fun sample(current: Episode) {
+        val nowUptime = host.uptimeMillis()
+        current.maxLatenessMs = maxOf(current.maxLatenessMs, nowUptime - current.dueUptime)
+        val processTicks = host.processTicks() ?: current.lastProcessTicks
+        val threads = host.threads()
+        val importance = host.importance()
+        val cached = importance >= RaftBackgroundCpuSampler.CachedImportance
+        val windowTop =
+            ThreadCpuStats.topByName(ThreadCpuStats.deltas(current.threads, threads), ticksPerSecond, RaftBackgroundCpuSampler.TopThreads)
+        val windowCpuMs = ThreadCpuStats.ticksToMs((processTicks - current.lastProcessTicks).coerceAtLeast(0L), ticksPerSecond)
+        val windowUptimeMs = nowUptime - current.lastUptime
+        current.samples += 1
+        if (cached) current.cachedSamples += 1
+        // Kept per name across the episode, a little wider than shown so a steady second thread is not lost.
+        current.top = ThreadCpuStats.mergeTop(current.top, windowTop, RaftBackgroundCpuSampler.TopThreads * 2)
+        current.threads = threads.associateBy { it.tid }
+        current.lastProcessTicks = processTicks
+        current.lastUptime = nowUptime
+        val summary =
+            BackgroundCpuSummary(
+                pid = pid,
+                processStartMillis = processStartMillis,
+                episodeStartMillis = current.startedAtMillis,
+                episodeStart = current.start,
+                lastSampleAtMillis = host.currentTimeMillis(),
+                samples = current.samples,
+                cachedSamples = current.cachedSamples,
+                lastImportance = importance,
+                episodeCpuMs =
+                    ThreadCpuStats.ticksToMs((processTicks - current.baselineProcessTicks).coerceAtLeast(0L), ticksPerSecond),
+                episodeUptimeMs = nowUptime - current.startedAtUptime,
+                windowCpuMs = windowCpuMs,
+                windowUptimeMs = windowUptimeMs,
+                topEpisode = current.top.take(RaftBackgroundCpuSampler.TopThreads),
+                topWindow = windowTop,
+                state = if (current.watching) "watch" else "sampling",
+                maxTickLatenessMs = current.maxLatenessMs,
+                capUptimeMs = current.capUptimeMs,
+            )
+        current.summary = summary
+        host.persist(summary)
+        val loud = windowUptimeMs > 0L && windowCpuMs * 100L >= windowUptimeMs * RaftBackgroundCpuSampler.LoudWindowPercent
+        val routine =
+            !current.watching &&
+                (
+                    current.samples % RaftBackgroundCpuSampler.QuietLogEvery == 1 ||
+                        (cached && current.cachedSamples <= RaftBackgroundCpuSampler.VerboseCachedSamples)
+                )
+        if (loud || routine) {
+            host.log(
+                "info",
+                "bg_cpu_sample n=${current.samples} importance=$importance threads=${threads.size} " +
+                    "sinceStartMs=${summary.episodeUptimeMs} windowMs=$windowUptimeMs windowCpuMs=$windowCpuMs " +
+                    "windowPct=${ThreadCpuStats.percent(windowCpuMs, windowUptimeMs)} " +
+                    "lateMs=${nowUptime - current.dueUptime} top=${ThreadCpuStats.format(windowTop)}",
+            )
+        }
+    }
+}
+
 /**
  * Per-thread CPU sampling while the app is in the background (#375).
  *
@@ -251,11 +482,12 @@ internal fun backgroundCpuMessageLine(summary: BackgroundCpuSummary?): String? =
  *
  * Cheap on purpose: it runs on the memory telemetry thread with `Handler.postDelayed` (uptime: it
  * never wakes the device, takes no wakelock, and does not run while the process is frozen), reads
- * at most [MaxThreads] small proc files per sample, stops as soon as an activity starts, after
- * [MaxEpisodeMillis] in the background or after [MaxCachedSamples] samples taken while cached.
+ * at most [MaxThreads] small proc files per sample, stops as soon as an activity starts or after
+ * [MaxCachedSamples] samples taken while cached, and drops to one sample every
+ * [WatchIntervalMillis] after [MaxEpisodeMillis] in the background ([BackgroundCpuEpisodes]).
  * A line is logged for the first [VerboseCachedSamples] samples while cached, every [QuietLogEvery]th
- * sample otherwise, and whenever the window used at least [LoudWindowPercent] percent CPU (the
- * system's cached limit).
+ * sample otherwise (none in the watch), and whenever the window used at least [LoudWindowPercent]
+ * percent CPU (the system's cached limit).
  */
 internal object RaftBackgroundCpuSampler {
     private const val Tag = "RaftBackgroundCpu"
@@ -263,6 +495,7 @@ internal object RaftBackgroundCpuSampler {
     private const val RingKey = "summary-ring"
     internal const val IntervalMillis = 60_000L
     internal const val MaxEpisodeMillis = 120 * 60_000L
+    internal const val WatchIntervalMillis = 20 * 60_000L
     internal const val MaxCachedSamples = 90
     internal const val VerboseCachedSamples = 25
     internal const val MaxThreads = 512
@@ -270,31 +503,42 @@ internal object RaftBackgroundCpuSampler {
     internal const val QuietLogEvery = 5
     internal const val LoudWindowPercent = 2
 
-    private const val CachedImportance = ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED
+    internal const val CachedImportance = ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED
 
     // Handler-thread state.
     private var handler: Handler? = null
     private var preferences: SharedPreferences? = null
     private var others: List<BackgroundCpuSummary> = emptyList()
-    private var processStartMillis = -1L
-    private var ticksPerSecond = 100L
-    private var episode: Episode? = null
+    private var episodes: BackgroundCpuEpisodes? = null
 
-    private class Episode(
-        val startedAtMillis: Long,
-        val startedAtUptime: Long,
-        val start: String,
-        val baselineProcessTicks: Long,
-        var lastProcessTicks: Long,
-        var lastUptime: Long,
-        var threads: Map<Int, ThreadCpuStat>,
-        var samples: Int = 0,
-        var cachedSamples: Int = 0,
-        var top: List<ThreadCpuShare> = emptyList(),
-        var summary: BackgroundCpuSummary? = null,
-    )
+    private val tick = Runnable { episodes?.tick() }
 
-    private val tick = Runnable { sample() }
+    private val host =
+        object : BackgroundCpuHost {
+            override fun uptimeMillis(): Long = SystemClock.uptimeMillis()
+
+            override fun currentTimeMillis(): Long = System.currentTimeMillis()
+
+            override fun processTicks(): Long? = readProcessTicks()
+
+            override fun threads(): List<ThreadCpuStat> = readThreads()
+
+            override fun importance(): Int = readImportance()
+
+            override fun scheduleTick(delayMillis: Long) {
+                val handler = handler ?: return
+                handler.removeCallbacks(tick)
+                handler.postDelayed(tick, delayMillis)
+            }
+
+            override fun cancelTick() {
+                handler?.removeCallbacks(tick)
+            }
+
+            override fun persist(summary: BackgroundCpuSummary) = this@RaftBackgroundCpuSampler.persist(summary)
+
+            override fun log(level: String, message: String) = this@RaftBackgroundCpuSampler.log(level, message)
+        }
 
     /**
      * Runs on the telemetry [handler] once, after [RaftMemoryTelemetry] loaded its ring. Starts an
@@ -305,13 +549,13 @@ internal object RaftBackgroundCpuSampler {
         if (this.handler != null) return
         runCatching {
             this.handler = handler
-            this.processStartMillis = processStartMillis
-            ticksPerSecond = Os.sysconf(OsConstants._SC_CLK_TCK).takeIf { it > 0L } ?: 100L
+            val ticksPerSecond = Os.sysconf(OsConstants._SC_CLK_TCK).takeIf { it > 0L } ?: 100L
             val prefs = context.getSharedPreferences(PreferencesName, Context.MODE_PRIVATE)
             preferences = prefs
             others = BackgroundCpuSummaryRing.decode(prefs.getString(RingKey, null))
                 .filterNot { it.pid == Process.myPid() && it.processStartMillis == processStartMillis }
-            startEpisode("process_start")
+            episodes = BackgroundCpuEpisodes(host, Process.myPid(), processStartMillis, ticksPerSecond)
+                .also { it.start("process_start") }
         }.onFailure { error -> log("warn", "bg_cpu_install_failed class=${error.javaClass.name}") }
     }
 
@@ -325,103 +569,8 @@ internal object RaftBackgroundCpuSampler {
 
     /** Runs on the telemetry handler on every foreground change [RaftMemoryTelemetry] decides. */
     fun onForegroundChanged(foreground: Boolean) {
-        if (handler == null) return
-        if (foreground) stopEpisode("foreground") else startEpisode("background")
-    }
-
-    private fun startEpisode(start: String) {
-        val handler = handler ?: return
-        if (episode != null) return
-        runCatching {
-            val processTicks = readProcessTicks() ?: return
-            episode =
-                Episode(
-                    startedAtMillis = System.currentTimeMillis(),
-                    startedAtUptime = SystemClock.uptimeMillis(),
-                    start = start,
-                    baselineProcessTicks = processTicks,
-                    lastProcessTicks = processTicks,
-                    lastUptime = SystemClock.uptimeMillis(),
-                    threads = readThreads().associateBy { it.tid },
-                )
-            handler.removeCallbacks(tick)
-            handler.postDelayed(tick, IntervalMillis)
-        }
-    }
-
-    private fun stopEpisode(reason: String) {
-        handler?.removeCallbacks(tick)
-        val current = episode ?: return
-        episode = null
-        // An episode that never sampled has nothing to say (a short trip away from the app).
-        val summary = current.summary ?: return
-        persist(summary.copy(state = reason))
-        log(
-            "info",
-            "bg_cpu_stop reason=$reason start=${current.start} samples=${current.samples} cachedSamples=${current.cachedSamples} " +
-                "episodeCpuMs=${summary.episodeCpuMs} episodeUptimeMs=${summary.episodeUptimeMs} " +
-                "episodePct=${ThreadCpuStats.percent(summary.episodeCpuMs, summary.episodeUptimeMs)} " +
-                "top=${ThreadCpuStats.format(summary.topEpisode)}",
-        )
-    }
-
-    private fun sample() {
-        val current = episode ?: return
-        runCatching {
-            val nowUptime = SystemClock.uptimeMillis()
-            val nowMillis = System.currentTimeMillis()
-            val processTicks = readProcessTicks() ?: current.lastProcessTicks
-            val threads = readThreads()
-            val importance = readImportance()
-            val cached = importance >= CachedImportance
-            val windowTop = ThreadCpuStats.topByName(ThreadCpuStats.deltas(current.threads, threads), ticksPerSecond, TopThreads)
-            val windowCpuMs = ThreadCpuStats.ticksToMs((processTicks - current.lastProcessTicks).coerceAtLeast(0L), ticksPerSecond)
-            val windowUptimeMs = nowUptime - current.lastUptime
-            current.samples += 1
-            if (cached) current.cachedSamples += 1
-            // Kept per name across the episode, a little wider than shown so a steady second thread is not lost.
-            current.top = ThreadCpuStats.mergeTop(current.top, windowTop, TopThreads * 2)
-            current.threads = threads.associateBy { it.tid }
-            current.lastProcessTicks = processTicks
-            current.lastUptime = nowUptime
-            val summary =
-                BackgroundCpuSummary(
-                    pid = Process.myPid(),
-                    processStartMillis = processStartMillis,
-                    episodeStartMillis = current.startedAtMillis,
-                    episodeStart = current.start,
-                    lastSampleAtMillis = nowMillis,
-                    samples = current.samples,
-                    cachedSamples = current.cachedSamples,
-                    lastImportance = importance,
-                    episodeCpuMs =
-                        ThreadCpuStats.ticksToMs((processTicks - current.baselineProcessTicks).coerceAtLeast(0L), ticksPerSecond),
-                    episodeUptimeMs = nowUptime - current.startedAtUptime,
-                    windowCpuMs = windowCpuMs,
-                    windowUptimeMs = windowUptimeMs,
-                    topEpisode = current.top.take(TopThreads),
-                    topWindow = windowTop,
-                    state = "sampling",
-                )
-            current.summary = summary
-            persist(summary)
-            val loud = windowUptimeMs > 0L && windowCpuMs * 100L >= windowUptimeMs * LoudWindowPercent
-            if (loud || current.samples % QuietLogEvery == 1 || (cached && current.cachedSamples <= VerboseCachedSamples)) {
-                log(
-                    "info",
-                    "bg_cpu_sample n=${current.samples} importance=$importance threads=${threads.size} " +
-                        "sinceStartMs=${summary.episodeUptimeMs} windowMs=$windowUptimeMs windowCpuMs=$windowCpuMs " +
-                        "windowPct=${ThreadCpuStats.percent(windowCpuMs, windowUptimeMs)} " +
-                        "top=${ThreadCpuStats.format(windowTop)}",
-                )
-            }
-        }.onFailure { error -> log("warn", "bg_cpu_sample_failed class=${error.javaClass.name}") }
-        when {
-            episode !== current -> Unit
-            SystemClock.uptimeMillis() - current.startedAtUptime >= MaxEpisodeMillis -> stopEpisode("time_cap")
-            current.cachedSamples >= MaxCachedSamples -> stopEpisode("cached_cap")
-            else -> handler?.postDelayed(tick, IntervalMillis)
-        }
+        val episodes = episodes ?: return
+        if (foreground) episodes.stop("foreground") else episodes.start("background")
     }
 
     private fun persist(summary: BackgroundCpuSummary) {
