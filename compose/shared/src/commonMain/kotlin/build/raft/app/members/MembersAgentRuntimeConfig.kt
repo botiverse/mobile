@@ -637,8 +637,8 @@ internal fun MembersAgentRuntimeConfigSection(
         }
     }
     if (session != null && runtimeEditorDialog == MembersRuntimeEditorDialog.FormV2) {
-        val isMachineOffline =
-            (machineStatusRow(session.machineId) as? MembersMachineStatusRow.Machine)?.online != true
+        val sessionMachineStatus = machineStatusRow(session.machineId) as? MembersMachineStatusRow.Machine
+        val isMachineOffline = sessionMachineStatus?.online != true
         MembersAgentRuntimeFormV2Dialog(
             access = checkNotNull(session.formV2Access),
             agentId = member.id,
@@ -668,6 +668,7 @@ internal fun MembersAgentRuntimeConfigSection(
             createAgentFormStore = createAgentFormStore,
             machineName = (summary?.machineName ?: member.membersComputerName)?.takeIf { it.isNotBlank() },
             isMachineOffline = isMachineOffline,
+            machineStatus = sessionMachineStatus,
             onSave = ::saveRuntimeConfigV2
         )
     }

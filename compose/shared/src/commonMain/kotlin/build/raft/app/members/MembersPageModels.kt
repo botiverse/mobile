@@ -1,5 +1,6 @@
 package build.raft.app.members
 
+import build.raft.app.data.SettingsComputerRuntimeDetection
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
 import build.raft.app.settings.matches
@@ -488,7 +489,13 @@ internal sealed interface MembersMachineStatusRow {
         val online: Boolean,
         val runLabel: MembersMachineRunLabel,
         /** The requester attached this machine's Computer (web `computerAttachedByCurrentUser`). */
-        val attachedByCurrentUser: Boolean = false
+        val attachedByCurrentUser: Boolean = false,
+        /** Server `runtimeDetection` (slock #16477); null when the Computer never reports it. */
+        val runtimeDetection: SettingsComputerRuntimeDetection? = null,
+        /** Server `controlledByCurrentUser` (slock #15002); null from older servers. */
+        val controlledByCurrentUser: Boolean? = null,
+        /** The Computer's `creator` id (web `isMachineController`). */
+        val creatorId: String? = null
     ) : MembersMachineStatusRow
 }
 
@@ -528,7 +535,10 @@ internal fun membersMachineStatusRow(
     return MembersMachineStatusRow.Machine(
         online = machine.status == ComputerStatus.Online,
         runLabel = membersMachineRunLabel(machine),
-        attachedByCurrentUser = machine.attachedByCurrentUser
+        attachedByCurrentUser = machine.attachedByCurrentUser,
+        runtimeDetection = machine.runtimeDetection,
+        controlledByCurrentUser = machine.controlledByCurrentUser,
+        creatorId = machine.creator?.id
     )
 }
 

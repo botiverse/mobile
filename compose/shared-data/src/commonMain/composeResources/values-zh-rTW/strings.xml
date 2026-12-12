@@ -2770,6 +2770,8 @@
     <string name="agent_create_label_description">說明</string>
     <string name="agent_create_label_computer">電腦</string>
     <string name="agent_create_label_runtime">執行環境</string>
+    <string name="agent_create_runtime_rescan_label">重新掃描這台電腦上的執行環境</string>
+    <string name="agent_create_runtime_rescan_tooltip">立即詢問這台電腦安裝了哪些執行環境</string>
     <string name="agent_create_label_key">環境變數名稱</string>
     <string name="agent_create_label_value">%1$s 的值</string>
     <string name="agent_create_label_environment_variables">環境變數</string>
@@ -7385,6 +7387,7 @@
     <string name="settings_computers_runtime_detection_pending">正在偵測執行環境…下方是上次確認的清單。</string>
     <string name="settings_computers_runtime_detection_incomplete">無法完成 %1$s 的檢查，顯示的是它們上次已知的狀態。</string>
     <string name="settings_computers_runtime_detection_incomplete_none">無法完成執行環境檢查。下方是上次確認的清單。</string>
+    <string name="settings_computers_runtime_detection_rescan">重新掃描</string>
     <string name="settings_computers_runtime_detection_rescan_not_allowed">請這台電腦的建立者，或伺服器擁有者、管理員重試。</string>
     <string name="settings_computers_runtime_detection_rescan_failed_generic">重新偵測沒有成功，請再試一次。</string>
     <string name="settings_computers_runtime_detection_rescan_failed_offline">Computer 離線，無法偵測。</string>

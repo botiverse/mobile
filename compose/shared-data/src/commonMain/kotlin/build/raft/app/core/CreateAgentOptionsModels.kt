@@ -18,6 +18,13 @@ package build.raft.app
     val runtimeVersions: Map<String, String> = emptyMap(),
     /** Raft Computer version (`computerVersion`, falling back to `daemonVersion`; botiverse/slock #18264). */
     val computerVersion: String? = null,
+    /**
+     * Server `runtimeDetection` (slock #16477): what the Computer last reported about detecting its
+     * runtimes; null from a Computer that never reports it. The runtime field's rescan waits on it.
+     */
+    val runtimeDetection: build.raft.app.data.SettingsComputerRuntimeDetection? = null,
+    /** Server `controlledByCurrentUser` (slock #15002); null from older servers. */
+    val controlledByCurrentUser: Boolean? = null,
 )
 
 @RaftCoreInternalApi data class SharedCreateAgentRuntimeModelOption(

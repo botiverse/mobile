@@ -4873,6 +4873,24 @@ internal class RaftSharedStoreProvider private constructor(
                             ?.canManageSettings == true
                     }
                 },
+                canEditMachinesProvider = { serverId ->
+                    val livePermissions =
+                        (homeStores.get(scope)?.state?.value?.content as? SharedHomeContentState.Content)
+                            ?.snapshot
+                            ?.takeIf { it.server.id == serverId }
+                            ?.server
+                            ?.permissions
+                    if (livePermissions != null) {
+                        livePermissions.canManageMachines
+                    } else {
+                        shellAuthStore.readSession()
+                            ?.servers
+                            ?.firstOrNull { it.id == serverId.value }
+                            ?.toServerSummary()
+                            ?.permissions
+                            ?.canManageMachines == true
+                    }
+                },
                 ownerProvider = {
                     shellAuthStore.readSession()?.let { session ->
                         sharedCreateAgentFormOwner(

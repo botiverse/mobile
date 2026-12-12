@@ -2770,6 +2770,8 @@
     <string name="agent_create_label_description">Descrição</string>
     <string name="agent_create_label_computer">Computador</string>
     <string name="agent_create_label_runtime">Runtime</string>
+    <string name="agent_create_runtime_rescan_label">Verificar novamente os runtimes deste computador</string>
+    <string name="agent_create_runtime_rescan_tooltip">Perguntar agora a este computador quais runtimes estão instalados</string>
     <string name="agent_create_label_key">Nome da variável de ambiente</string>
     <string name="agent_create_label_value">Valor de %1$s</string>
     <string name="agent_create_label_environment_variables">Variáveis de ambiente</string>
@@ -7385,6 +7387,7 @@
     <string name="settings_computers_runtime_detection_pending">Detectando runtimes… A lista abaixo é a última confirmada.</string>
     <string name="settings_computers_runtime_detection_incomplete">Não foi possível terminar de verificar %1$s. Exibindo o último estado conhecido deles.</string>
     <string name="settings_computers_runtime_detection_incomplete_none">Não foi possível terminar de verificar os runtimes. A lista abaixo é a última confirmada.</string>
+    <string name="settings_computers_runtime_detection_rescan">Verificar novamente</string>
     <string name="settings_computers_runtime_detection_rescan_not_allowed">Peça a quem criou o computador, ou a um proprietário ou administrador do servidor, para tentar de novo.</string>
     <string name="settings_computers_runtime_detection_rescan_failed_generic">Não foi possível verificar de novo. Tente de novo.</string>
     <string name="settings_computers_runtime_detection_rescan_failed_offline">O computador está offline, então não é possível detectar.</string>
