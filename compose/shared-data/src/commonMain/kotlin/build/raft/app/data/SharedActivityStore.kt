@@ -141,9 +141,29 @@ private enum class RealtimeRowPatch {
 
 /**
  * Who reads (`principalId`) and the conversation open on screen, which a live message there does
- * not make unread (web `liveActivityUnread`).
+ * not make unread (web `liveActivityUnread`). [readThrough]: the scope's accepted read seq (the
+ * per-receiver read checkpoint's `maxReadSeq`), null where none is known (web `getAcceptedReadState`).
  */
-private class InPlaceUnreadContext(val principalId: String, val activeConversationId: String?)
+private class InPlaceUnreadContext(
+    val principalId: String,
+    val activeConversationId: String?,
+    val readThrough: (String) -> Long? = { null },
+)
+
+/**
+ * Web `liveMessageReadBefore` (#raft-architecture:#67, slock contract cases `live_at_or_below_read_seq_*`):
+ * the row's accepted read (a read from another device can land before the message's `message:new`)
+ * already covers [message], so it neither counts nor lights the @. The checkpoint keeps no Mark as Unread
+ * flag; a counted mark rewinds its cursor, so a late message above it still counts. After a flag-only mark
+ * (cursor kept) a late message at or below it stays uncounted here, as the server counts it; web and the
+ * position path count it (the shared ceiling). Rare (Tenny ac2d6317).
+ */
+private fun InPlaceUnreadContext.readBefore(row: InboxItem, message: Message): Boolean {
+    val seq = message.seq?.takeIf { it >= 0L } ?: return false
+    val scopeId = row.activityRowScopeId() ?: return false
+    val read = readThrough(scopeId) ?: return false
+    return seq <= read
+}
 
 /**
  * Web `InboxLiveUnread` + `liveUnreadFields`: [counts] one more unread, [mention] the message
@@ -211,6 +231,8 @@ private fun InPlaceUnreadContext.unreadFor(
         live &&
             countsUnread &&
             !(thread && message.messageType == MessageType.System && !threadSystemMessageCounts(row, provenance, principalId))
+    // Already read here (the shared rule's live message at or below the row's read seq).
+    if (readBefore(row, message)) return InPlaceLiveUnread(counts = false, mention = false)
     return InPlaceLiveUnread(counts = counts, mention = live && message.mentions.mentionsUser(principalId))
 }
 
@@ -2426,7 +2448,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val seq = message.seq?.takeIf { it >= 0L }?.toString() ?: return false
         val keptSeq = kept.latestActivitySeq ?: return false
         if (compareActivitySeq(seq, keptSeq) <= 0) return false
-        val context = InPlaceUnreadContext(principalId, readOnArrivalConversationId(intent.activeConversationId, snapshot))
+        val context =
+            InPlaceUnreadContext(principalId, readOnArrivalConversationId(intent.activeConversationId, snapshot), acceptedReadThroughLocked(current))
         val unread = context.unreadFor(kept, message, snapshot, (event as? MessageNew)?.systemProvenance)
         if (unread == null || (!unread.counts && !unread.mention)) return false
         val patch =
@@ -2518,7 +2541,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         advanceReplyThreadContent(existing, patched, realtimeMessageId = message.id.value)
         rememberRealtimeHighWater(patched, seq = incomingSeq, inPlaceUnread = unread != null)
         applyPatchedActivityItem(patched, existingIndex, current, snapshot, intent)
-        if (unread != null) inPlaceDriftCheck.notePatched(patched, intent.inPlaceTrigger())
+        if (unread != null) inPlaceDriftCheck.notePatched(patched, intent.inPlaceTrigger(), readBefore = inPlace?.readBefore(existing, message) == true)
         return if (inPlace == null || unread != null) RealtimeRowPatch.Patched else RealtimeRowPatch.NeedsRead
     }
 
@@ -2601,7 +2624,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 inPlaceUnread = unread != null
             )
         applyPatchedActivityItem(patched, existingIndex, current, snapshot, intent)
-        if (unread != null) inPlaceDriftCheck.notePatched(patched, intent.inPlaceTrigger())
+        if (unread != null) inPlaceDriftCheck.notePatched(patched, intent.inPlaceTrigger(), readBefore = inPlace?.readBefore(existing, message) == true)
         return if (inPlace == null || unread != null) RealtimeRowPatch.Patched else RealtimeRowPatch.NeedsRead
     }
 
@@ -3380,7 +3403,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         if (current.selectedFilter != InboxFilter.All || current.snapshot == null) return null
         if (!inboxInPlaceOnLocked()) return null
         val principalId = current.ownerUserId?.trim()?.takeIf { it.isNotBlank() } ?: return null
-        return InPlaceUnreadContext(principalId, readOnArrivalConversationId(intent.activeConversationId, current.snapshot))
+        return InPlaceUnreadContext(
+            principalId,
+            readOnArrivalConversationId(intent.activeConversationId, current.snapshot),
+            acceptedReadThroughLocked(current),
+        )
     }
 
     /**
@@ -3761,6 +3788,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 peopleActivityRows = peopleActivityRowsOn(current.ownerServerId),
             )
         val seq = message.seq?.takeIf { it >= 0L }?.toString()
+        // The read seq first: a read accepted before this message (another device's) makes it read (web, #raft-architecture:#67).
+        foldLedgerRead(scopeId)
         val before = rowPositions.stateOf(existing)
         val live = reduceActivityRow(before, ActivityRowEvent.Live(seq.orEmpty(), verdict.counts, verdict.mention, verdict.moves))
         if (live.reread) {
@@ -3805,7 +3834,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         } else {
             replaceActivityItemInPlace(patched, index, current, snapshot, intent)
         }
-        inPlaceDriftCheck.notePatched(patched, trigger, ActivityInPlaceRereadPosition, existing.inPlaceCauseDetail(message, own, readOnArrival))
+        inPlaceDriftCheck.notePatched(
+            patched,
+            trigger,
+            ActivityInPlaceRereadPosition,
+            existing.inPlaceCauseDetail(message, own, readOnArrival),
+            readBefore = inPlace.readBefore(existing, message),
+        )
         if (!rereadAsked) auditLiveAppliedLocked(scopeId, patched)
         return RealtimeRowPatch.Patched
     }
@@ -5087,6 +5122,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         }
     }
 
+    /** [InPlaceUnreadContext.readThrough]: the accepted read seq per scope (acceptedReadStateLookupLocked). */
+    private fun acceptedReadThroughLocked(current: SharedActivityState): (String) -> Long? {
+        val lookup = acceptedReadStateLookupLocked(current)
+        return { scopeId -> lookup(scopeId)?.maxReadSeq }
+    }
+
     /**
      * Web `foldLedgerReadByPosition` (botiverse/slock #15307): the read state the ledger holds for the
      * conversation, accepted since the last fold by any path, into its row's read seq
@@ -5288,7 +5329,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 activeConversationId = activeConversationId,
                 activityMuted = activityMuted,
             )
-        val inPlace = InPlaceUnreadContext(currentUserId, readOnArrivalConversationId(activeConversationId, snapshot))
+        val inPlace =
+            InPlaceUnreadContext(currentUserId, readOnArrivalConversationId(activeConversationId, snapshot), acceptedReadThroughLocked(_state.value))
         val patch =
             when (event) {
                 is MessageNew ->
