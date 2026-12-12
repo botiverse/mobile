@@ -5,7 +5,7 @@ import build.raft.app.canRetainThreadPageFor
 import build.raft.app.data.DataResult
 import build.raft.app.data.isAuthSessionError
 import build.raft.app.data.isOlderMessageCardRevision
-import build.raft.app.data.isRegressingActionCardState
+import build.raft.app.data.isOlderActionCardCopy
 import build.raft.app.data.EmptyReason
 import build.raft.app.data.MessageMutationSummary
 import build.raft.app.data.MessageReactionSummary
@@ -743,7 +743,7 @@ internal fun RaftThreadMessageItem.mergeRealtimeUpdate(
         metadata =
             when {
                 update.metadata.isEmpty() -> metadata
-                isRegressingActionCardState(held = metadata, incoming = update.metadata) -> metadata
+                isOlderActionCardCopy(held = metadata, incoming = update.metadata) -> update.metadata.withHeldActionCardKeys(metadata)
                 else -> update.metadata
             },
         body = update.body.ifBlank { body },

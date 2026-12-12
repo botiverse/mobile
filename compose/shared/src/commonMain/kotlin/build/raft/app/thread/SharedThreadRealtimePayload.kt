@@ -3,7 +3,7 @@ package build.raft.app.thread
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.ThreadRouteIdentity
 import build.raft.app.data.ThreadActionCard
-import build.raft.app.data.isTerminalState
+import build.raft.app.data.isNewerThan
 import build.raft.app.data.ThreadCandidateProofGate
 import build.raft.app.data.ThreadIdentityProof
 import build.raft.app.data.ThreadRouteId
@@ -830,14 +830,13 @@ internal fun RaftThreadScreenPayload.withActionCard(messageId: String, card: Thr
     )
 
 private fun RaftThreadMessageItem.withActionCard(card: ThreadActionCard): RaftThreadMessageItem {
-    // A card the client rebuilt after its execute/mark-executed call (no server `executedAt`) must
-    // not replace a done card the server already sent (realtime `message_updated` can land before
-    // the HTTP answer): that would drop the committed-by line and the result.
+    // An older card never replaces the one held ([isNewerThan]): an open copy never reopens an ended
+    // card, and a card the client rebuilt after its execute/mark-executed call (no server
+    // `executedAt`, no result) never replaces the done card the server already sent (realtime
+    // `message_updated` can land before the HTTP answer): that would drop the committed-by line
+    // and the result, and fold an answered question card open again (Hands 2d3ecca4).
     val current = threadActionCard()
-    if (current != null && current.isTerminalState && !card.isTerminalState) {
-        return this
-    }
-    if (current != null && current.isExecuted && current.executedAt != null && card.isExecuted && card.executedAt == null) {
+    if (current != null && current.isNewerThan(card)) {
         return this
     }
     return copy(metadata = metadata.filterKeys { !it.startsWith("actionCard.") } + card.toMessageMetadata())
