@@ -2,7 +2,10 @@
 
 package build.raft.messagesync.core.js
 
+import build.raft.messagesync.core.ActionCardFacts as CoreActionCardFacts
+import build.raft.messagesync.core.ActionCardMergeOutcome as CoreActionCardMergeOutcome
 import build.raft.messagesync.core.InboxPreviewExtractInput as CoreInboxPreviewExtractInput
+import build.raft.messagesync.core.MentionSpanFact as CoreMentionSpanFact
 import build.raft.messagesync.core.MessageFactCompleteness as CoreMessageFactCompleteness
 import build.raft.messagesync.core.MessageLatticeMergeResult as CoreMessageLatticeMergeResult
 import build.raft.messagesync.core.MessageLatticeSnapshot as CoreMessageLatticeSnapshot
@@ -216,7 +219,75 @@ external interface MessageLatticeSnapshotInput {
         get() = definedExternally
     val hasTaskMetadata: Boolean?
         get() = definedExternally
+    val deletedBy: String?
+        get() = definedExternally
+    val systemSubtype: String?
+        get() = definedExternally
+    /** When set, drives the action card rule instead of `actionCardState` / `actionCardConfirmationVersion`. */
+    val actionCard: ActionCardFactsInput?
+        get() = definedExternally
+    /** Omitted (undefined) when the copy omits its spans. */
+    val externalMentionSpans: Array<MentionSpanInput>?
+        get() = definedExternally
+    /** Omitted (undefined) when the copy omits its attachments. */
+    val attachmentCommentCounts: Array<AttachmentCommentCountInput>?
+        get() = definedExternally
 }
+
+/** Plain JS/TS object input for an action card's merge facts (core `ActionCardFacts`). */
+@JsExport
+external interface ActionCardFactsInput {
+    val state: String?
+        get() = definedExternally
+    val confirmationVersion: Int?
+        get() = definedExternally
+    val executedAt: String?
+        get() = definedExternally
+    val hasResult: Boolean?
+        get() = definedExternally
+    /** Names of the one-way optional card keys this copy carries (`expiresAt`, `closedAt`, ...). */
+    val optionalKeys: Array<String>?
+        get() = definedExternally
+}
+
+/** Plain JS/TS object input for an external mention span (UTF-16 offsets into the body). */
+@JsExport
+external interface MentionSpanInput {
+    val id: String
+    val label: String
+    val start: Int
+    val end: Int
+}
+
+/** Plain JS/TS object input for one attachment's comment count. */
+@JsExport
+external interface AttachmentCommentCountInput {
+    val attachmentId: String
+    val commentCount: Int
+}
+
+/** An external mention span in a [MessageLatticeMergeResult]. */
+@JsExport
+class MentionSpan(
+    val id: String,
+    val label: String,
+    val start: Int,
+    val end: Int,
+)
+
+/** One attachment's comment count in a [MessageLatticeMergeResult]. */
+@JsExport
+class AttachmentCommentCount(
+    val attachmentId: String,
+    val commentCount: Int,
+)
+
+/** D4: two copies disagree on `seq`; the held one stays. */
+@JsExport
+class MessageSeqConflict(
+    val heldSeq: Long,
+    val incomingSeq: Long,
+)
 
 /** Deterministic merge decision & field-preservation result produced by [mergeMessageLattice]. */
 @JsExport
@@ -256,6 +327,17 @@ class MessageLatticeMergeResult(
     val preserveStoredForwardBundle: Boolean,
     val preserveStoredCommentRef: Boolean,
     val preserveStoredTaskMetadata: Boolean,
+    val rejectedWholeCopy: Boolean,
+    val keptHeldBodyForOlderRevision: Boolean,
+    val deletedBy: String?,
+    val systemSubtype: String?,
+    /** One of `"no_card"`, `"keep_held"`, `"take_incoming"`, `"take_incoming_with_held_optional_keys"`. */
+    val actionCardOutcome: String,
+    val heldActionCardOptionalKeys: Array<String>,
+    val olderSameStateActionCard: Boolean,
+    val externalMentionSpans: Array<MentionSpan>?,
+    val attachmentCommentCounts: Array<AttachmentCommentCount>?,
+    val seqConflict: MessageSeqConflict?,
 )
 
 /** Outcome of [evaluateThreadIdNonBodyEvolution]. */
@@ -318,8 +400,33 @@ private fun MessageLatticeSnapshotInput.toCore(): CoreMessageLatticeSnapshot {
         hasForwardBundle = hasForwardBundle ?: false,
         hasCommentRef = hasCommentRef ?: false,
         hasTaskMetadata = hasTaskMetadata ?: false,
+        deletedBy = deletedBy,
+        systemSubtype = systemSubtype,
+        actionCard =
+            actionCard?.let { card ->
+                CoreActionCardFacts(
+                    state = card.state,
+                    confirmationVersion = card.confirmationVersion,
+                    executedAt = card.executedAt,
+                    hasResult = card.hasResult ?: false,
+                    optionalKeys = card.optionalKeys?.toSet().orEmpty(),
+                )
+            },
+        externalMentionSpans =
+            externalMentionSpans?.map { span ->
+                CoreMentionSpanFact(id = span.id, label = span.label, start = span.start, end = span.end)
+            },
+        attachmentCommentCounts = attachmentCommentCounts?.associate { it.attachmentId to it.commentCount },
     )
 }
+
+private fun CoreActionCardMergeOutcome.toJs(): String =
+    when (this) {
+        CoreActionCardMergeOutcome.NoCard -> "no_card"
+        CoreActionCardMergeOutcome.KeepHeld -> "keep_held"
+        CoreActionCardMergeOutcome.TakeIncoming -> "take_incoming"
+        CoreActionCardMergeOutcome.TakeIncomingWithHeldOptionalKeys -> "take_incoming_with_held_optional_keys"
+    }
 
 private fun CoreMessageLatticeMergeResult.toJs(): MessageLatticeMergeResult =
     MessageLatticeMergeResult(
@@ -358,6 +465,18 @@ private fun CoreMessageLatticeMergeResult.toJs(): MessageLatticeMergeResult =
         preserveStoredForwardBundle = preserveStoredForwardBundle,
         preserveStoredCommentRef = preserveStoredCommentRef,
         preserveStoredTaskMetadata = preserveStoredTaskMetadata,
+        rejectedWholeCopy = rejectedWholeCopy,
+        keptHeldBodyForOlderRevision = keptHeldBodyForOlderRevision,
+        deletedBy = deletedBy,
+        systemSubtype = systemSubtype,
+        actionCardOutcome = actionCardOutcome.toJs(),
+        heldActionCardOptionalKeys = heldActionCardOptionalKeys.toTypedArray(),
+        olderSameStateActionCard = olderSameStateActionCard,
+        externalMentionSpans =
+            externalMentionSpans?.map { MentionSpan(id = it.id, label = it.label, start = it.start, end = it.end) }?.toTypedArray(),
+        attachmentCommentCounts =
+            attachmentCommentCounts?.map { (id, count) -> AttachmentCommentCount(attachmentId = id, commentCount = count) }?.toTypedArray(),
+        seqConflict = seqConflict?.let { MessageSeqConflict(heldSeq = it.heldSeq, incomingSeq = it.incomingSeq) },
     )
 
 /**

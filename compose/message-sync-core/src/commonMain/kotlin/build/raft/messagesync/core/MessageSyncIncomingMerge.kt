@@ -9,10 +9,15 @@ package build.raft.messagesync.core
  *   `executed`, `closed`, `withdrawn`, `expired`, `declined` never regress to non-terminal states
  *   unless a reconfirmation bumps `confirmationVersion` strictly higher)
  * - Non-body `threadId` evolution ([evaluateThreadIdNonBodyEvolution])
- * - Immutable (`seq`, `createdAt`, `authorId`), view-private (`isSaved`, `isThreadFollowed`,
- *   `hiddenForMe`, `unreadReplyCount`, `firstUnreadReplyMessageId`), and sticky/body-coupled field
- *   preservation (`reactions`, `attachments`, `resolvedQuotes`, `externalMentionSpans`,
- *   `forwardBundle`, `commentRef`, `taskMetadata`, `delegatedBy`)
+ * - Immutable (`seq`, `createdAt`, `authorId`, `systemSubtype`), one-way (`deletedAt`/`deletedBy`,
+ *   `hiddenForMe`), view-private (`isSaved`, `isThreadFollowed`, `unreadReplyCount`,
+ *   `firstUnreadReplyMessageId`), and sticky/body-coupled field preservation (`reactions`,
+ *   `attachments`, `resolvedQuotes`, `externalMentionSpans`, `forwardBundle`, `commentRef`,
+ *   `taskMetadata`, `delegatedBy`)
+ * - The thread screen's per-message rules (#378 step 0, Tenny's D1-D4): the whole action card rule
+ *   ([mergeActionCardFacts]), slice-checked mention spans ([mergeMentionSpans]), attachment comment
+ *   counts, D3's narrow older-body rule ([MessageLatticeMergeResult.keptHeldBodyForOlderRevision]) and
+ *   D4's seq conflict ([MessageLatticeMergeResult.seqConflict])
  *
  * Strictly pure `kotlin-stdlib` (zero Android, iOS, Compose, SQLDelight, Coroutines, or
  * Serialization imports), shared 1:1 between Mobile and Web (`mergeIncomingMessage` shadow).
@@ -54,7 +59,8 @@ fun isTerminalActionCardState(state: String?): Boolean =
 /**
  * True when [storedState] is a terminal Action Card state and [incomingState] would regress it to
  * a non-terminal state (such as `prepared` or `frozen`), unless an explicit reconfirmation bumped
- * [incomingConfirmationVersion] strictly above [storedConfirmationVersion].
+ * [incomingConfirmationVersion] strictly above [storedConfirmationVersion] (D1). Both copies must
+ * carry a version (web slock#18926): a copy without one never reopens an ended card.
  */
 fun isRegressingActionCardState(
     storedState: String?,
@@ -113,6 +119,19 @@ data class MessageLatticeSnapshot(
     val hasForwardBundle: Boolean = false,
     val hasCommentRef: Boolean = false,
     val hasTaskMetadata: Boolean = false,
+    /** Who retracted it (`author` / `owner`); sticky like [deletedAt]. */
+    val deletedBy: String? = null,
+    /** Server-authored system row subtype (`worker.ended`, ...); immutable once known. */
+    val systemSubtype: String? = null,
+    /**
+     * The action card's facts. When set, it drives the card rule ([mergeActionCardFacts]) instead of
+     * [actionCardState] / [actionCardConfirmationVersion].
+     */
+    val actionCard: ActionCardFacts? = null,
+    /** External mention spans; null when the copy omits them (a sparse patch, a durable frame). */
+    val externalMentionSpans: List<MentionSpanFact>? = null,
+    /** Comment counts by attachment id; null when the copy omits its attachments. */
+    val attachmentCommentCounts: Map<String, Int>? = null,
 )
 
 /**
@@ -156,9 +175,42 @@ data class MessageLatticeMergeResult(
     val preserveStoredForwardBundle: Boolean,
     val preserveStoredCommentRef: Boolean,
     val preserveStoredTaskMetadata: Boolean,
+    /**
+     * The whole incoming copy is refused (a retracted held copy, an older card revision, or a copy the
+     * version lattice ranks below the held one for a reason other than an older body): only
+     * one-way facts may still come from it (`hiddenForMe`, an empty `seq`, `systemSubtype`).
+     */
+    val rejectedWholeCopy: Boolean = false,
+    /**
+     * D3: the incoming body is older (`bodyRevision`, or `editedAt` when either side lacks a revision).
+     * The held body and the fields tied to it stay; every other field follows its own rule.
+     */
+    val keptHeldBodyForOlderRevision: Boolean = false,
+    val deletedBy: String? = null,
+    val systemSubtype: String? = null,
+    /** The action card rule's outcome ([mergeActionCardFacts]); [ActionCardMergeOutcome.NoCard] without cards. */
+    val actionCardOutcome: ActionCardMergeOutcome = ActionCardMergeOutcome.NoCard,
+    /** Held optional card keys to copy onto the incoming card ([ActionCardMergeOutcome.TakeIncomingWithHeldOptionalKeys]). */
+    val heldActionCardOptionalKeys: Set<String> = emptySet(),
+    /** The incoming card has the held terminal state but lacks its `executedAt` or result (#6746). */
+    val olderSameStateActionCard: Boolean = false,
+    /** Spans after the slice-checked merge; null when neither copy modelled spans. */
+    val externalMentionSpans: List<MentionSpanFact>? = null,
+    val attachmentCommentCounts: Map<String, Int>? = null,
+    /** D4: both copies carry a different `seq`; the held one stays and the caller reports this. */
+    val seqConflict: MessageSeqConflict? = null,
 )
 
 private fun String?.cleanOrNull(): String? = this?.trim()?.takeIf { it.isNotEmpty() }
+
+/** [MessageLatticeSnapshot.actionCard], else the card the legacy state fields describe, else null. */
+private fun MessageLatticeSnapshot.actionCardFactsOrNull(): ActionCardFacts? =
+    actionCard
+        ?: actionCardState.cleanOrNull()?.let { state ->
+            ActionCardFacts(state = state, confirmationVersion = actionCardConfirmationVersion)
+        }
+
+private fun Long?.knownSeqOrNull(): Long? = this?.takeIf { it > 0L }
 
 private fun MessageLatticeSnapshot.toVersionSnapshot(): MessageVersionSnapshot {
     val cleanDeleted = normalizeCanonicalRetraction(deletedAt)
@@ -196,8 +248,8 @@ fun mergeMessageLattice(
     val incomingCreated = normalizeCanonicalTimestamp(incoming.createdAt)
     val incomingAuthor = incoming.authorId.cleanOrNull()
     val incomingThreadId = incoming.threadId.cleanOrNull()
-    val incomingActionState = incoming.actionCardState.cleanOrNull()
-    val incomingActionConfVer = incoming.actionCardConfirmationVersion?.takeIf { it >= 0 }
+    val incomingActionState = incoming.actionCardFactsOrNull()?.state.cleanOrNull()
+    val incomingActionConfVer = incoming.actionCardFactsOrNull()?.confirmationVersion?.takeIf { it >= 0 }
     val incomingFirstUnread = incoming.firstUnreadReplyMessageId.cleanOrNull()
     val incomingDelegatedBy = incoming.delegatedBy.cleanOrNull()
 
@@ -240,6 +292,11 @@ fun mergeMessageLattice(
             preserveStoredForwardBundle = false,
             preserveStoredCommentRef = false,
             preserveStoredTaskMetadata = false,
+            deletedBy = incoming.deletedBy.cleanOrNull(),
+            systemSubtype = incoming.systemSubtype.cleanOrNull(),
+            actionCardOutcome = mergeActionCardFacts(held = null, incoming = incoming.actionCardFactsOrNull()).outcome,
+            externalMentionSpans = incoming.externalMentionSpans,
+            attachmentCommentCounts = incoming.attachmentCommentCounts,
         )
     }
 
@@ -251,13 +308,15 @@ fun mergeMessageLattice(
     val storedUpdated = storedVersion.updatedAt
     val storedCreated = normalizeCanonicalTimestamp(stored.createdAt)
     val storedAuthor = stored.authorId.cleanOrNull()
-    val storedActionState = stored.actionCardState.cleanOrNull()
-    val storedActionConfVer = stored.actionCardConfirmationVersion?.takeIf { it >= 0 }
+    val storedCardFacts = stored.actionCardFactsOrNull()
+    val incomingCardFacts = incoming.actionCardFactsOrNull()
+    val storedActionState = storedCardFacts?.state.cleanOrNull()
+    val storedActionConfVer = storedCardFacts?.confirmationVersion?.takeIf { it >= 0 }
     val storedFirstUnread = stored.firstUnreadReplyMessageId.cleanOrNull()
     val storedDelegatedBy = stored.delegatedBy.cleanOrNull()
     val storedContent = stored.content ?: ""
-    val storedHasCard = stored.hasActionCard || storedActionState != null || storedCardRev != null
-    val incomingHasCard = incoming.hasActionCard || incomingActionState != null || incomingCardRev != null
+    val storedHasCard = stored.hasActionCard || storedCardFacts != null || storedCardRev != null
+    val incomingHasCard = incoming.hasActionCard || incomingCardFacts != null || incomingCardRev != null
 
     val rawVersionDecision = evaluateVersionFirstMerge(stored = storedVersion, incoming = incomingVersion)
 
@@ -301,16 +360,51 @@ fun mergeMessageLattice(
                 incomingConfirmationVersion = incomingActionConfVer,
             )
 
+    // D3 (Tenny, #378): an older body keeps the held body and the fields tied to it; every other field
+    // of the copy follows its own rule. Older means a lower bodyRevision, or an older editedAt when
+    // either side lacks a revision. Any other reason the lattice keeps the stored copy refuses it whole.
+    val incomingEditedIsOlder =
+        bodyRevCmp == null &&
+            run {
+                val storedMs = parseIso8601EpochMillisOrNull(storedEdited)
+                val incomingMs = parseIso8601EpochMillisOrNull(incomingEdited)
+                storedMs != null && incomingMs != null && incomingMs < storedMs
+            }
+    val keptHeldBodyForOlderRevision =
+        effectiveVersionDecision is MessageVersionMergeDecision.KeepStored &&
+            !isTombstoneRejection &&
+            !rejectedByOlderCardRevision &&
+            ((bodyRevCmp != null && bodyRevCmp < 0) || incomingEditedIsOlder)
+
+    // #6746: the same terminal state without the server's executedAt or result is an older copy.
+    val olderSameStateActionCard =
+        !blockedActionCardRegression &&
+            storedCardFacts != null &&
+            incomingCardFacts != null &&
+            mergeActionCardFacts(storedCardFacts, incomingCardFacts).olderSameStateCopy
+
     val incomingAdvancesCard =
         when {
             isTombstoneRejection -> false
             rejectedByOlderCardRevision -> false
             blockedActionCardRegression -> false
+            olderSameStateActionCard -> false
             !incomingHasCard -> false
             cardRevCmp != null && cardRevCmp > 0 -> true
             !isTerminalActionCardState(storedActionState) && isTerminalActionCardState(incomingActionState) -> true
             effectiveVersionDecision !is MessageVersionMergeDecision.KeepStored -> true
+            keptHeldBodyForOlderRevision -> true
             else -> false
+        }
+    val actionCardFactsMerge =
+        if (incomingAdvancesCard) {
+            mergeActionCardFacts(storedCardFacts, incomingCardFacts)
+        } else {
+            ActionCardFactsMerge(
+                outcome = if (storedCardFacts != null) ActionCardMergeOutcome.KeepHeld else ActionCardMergeOutcome.NoCard,
+                blockedRegression = blockedActionCardRegression,
+                olderSameStateCopy = olderSameStateActionCard,
+            )
         }
 
     val preserveStoredActionCard = storedHasCard && !incomingAdvancesCard
@@ -399,7 +493,10 @@ fun mergeMessageLattice(
     }
 
     val bodyChanged = effectiveContent != storedContent
-    val staleBodyAndMetadata = effectiveVersionDecision is MessageVersionMergeDecision.KeepStored
+    // The whole copy is refused (D3 narrows this to body fields when only the body is older).
+    val staleBodyAndMetadata =
+        effectiveVersionDecision is MessageVersionMergeDecision.KeepStored && !keptHeldBodyForOlderRevision
+    val staleBody = effectiveVersionDecision is MessageVersionMergeDecision.KeepStored
 
     // Non-body threadId evolution (RFC v9 §7): allowed unless rejected by tombstone, older card
     // revision, or strictly older bodyRevision.
@@ -422,11 +519,21 @@ fun mergeMessageLattice(
         }
 
     // Immutable & view-private / sticky field resolution.
+    // D4: seq is immutable once known; an empty held seq may be filled; a different incoming seq is
+    // reported (seqConflict), never taken and never dropped silently.
+    val storedKnownSeq = stored.seq.knownSeqOrNull()
+    val incomingKnownSeq = incoming.seq.knownSeqOrNull()
     val effectiveSeq =
         when {
-            stored.seq != null && stored.seq > 0L -> stored.seq
-            !staleBodyAndMetadata && incoming.seq != null -> incoming.seq
+            storedKnownSeq != null -> storedKnownSeq
+            incoming.seq != null -> incoming.seq
             else -> stored.seq
+        }
+    val seqConflict =
+        if (storedKnownSeq != null && incomingKnownSeq != null && storedKnownSeq != incomingKnownSeq) {
+            MessageSeqConflict(heldSeq = storedKnownSeq, incomingSeq = incomingKnownSeq)
+        } else {
+            null
         }
     val effectiveCreatedAt = storedCreated ?: if (!staleBodyAndMetadata) incomingCreated else null
     val acceptIncomingAuthorPresentation =
@@ -439,8 +546,13 @@ fun mergeMessageLattice(
         if (staleBodyAndMetadata) stored.isSaved else (incoming.isSaved ?: stored.isSaved)
     val effectiveIsThreadFollowed =
         if (staleBodyAndMetadata) stored.isThreadFollowed else (incoming.isThreadFollowed ?: stored.isThreadFollowed)
+    // D2: delete for me is one-way (slock has no unhide route): any copy saying hidden keeps it hidden.
     val effectiveHiddenForMe =
-        if (staleBodyAndMetadata) stored.hiddenForMe else (incoming.hiddenForMe ?: stored.hiddenForMe)
+        when {
+            stored.hiddenForMe == true || incoming.hiddenForMe == true -> true
+            staleBodyAndMetadata -> stored.hiddenForMe
+            else -> incoming.hiddenForMe ?: stored.hiddenForMe
+        }
     val effectiveReplyCount =
         if (staleBodyAndMetadata) stored.replyCount else (incoming.replyCount ?: stored.replyCount)
     val effectiveUnreadReplyCount =
@@ -450,21 +562,43 @@ fun mergeMessageLattice(
     val effectiveDelegatedBy =
         if (staleBodyAndMetadata) storedDelegatedBy else (incomingDelegatedBy ?: storedDelegatedBy)
 
+    // A refused copy brings no aggregate back, even one the held copy lacks (a retracted message has
+    // no reactions or attachments): "preserve stored" then means keep the held value, empty or not.
     val preserveStoredReactions =
-        stored.hasReactions && (staleBodyAndMetadata || !incoming.hasReactions)
+        staleBodyAndMetadata || (stored.hasReactions && !incoming.hasReactions)
     val preserveStoredAttachments =
-        stored.hasAttachments && (staleBodyAndMetadata || !incoming.hasAttachments)
+        staleBodyAndMetadata || (stored.hasAttachments && !incoming.hasAttachments)
     val preserveStoredForwardBundle =
-        stored.hasForwardBundle && (staleBodyAndMetadata || !incoming.hasForwardBundle)
+        staleBodyAndMetadata || (stored.hasForwardBundle && !incoming.hasForwardBundle)
     val preserveStoredCommentRef =
-        stored.hasCommentRef && (staleBodyAndMetadata || !incoming.hasCommentRef)
+        staleBodyAndMetadata || (stored.hasCommentRef && !incoming.hasCommentRef)
     val preserveStoredTaskMetadata =
-        stored.hasTaskMetadata && (staleBodyAndMetadata || !incoming.hasTaskMetadata)
+        staleBodyAndMetadata || (stored.hasTaskMetadata && !incoming.hasTaskMetadata)
     // Body-coupled sticky fields (slock#17299): preserved on sparse patches only while body text is unchanged.
     val preserveStoredResolvedQuotes =
-        stored.hasResolvedQuotes && (staleBodyAndMetadata || (!incoming.hasResolvedQuotes && !bodyChanged))
+        staleBody || (stored.hasResolvedQuotes && !incoming.hasResolvedQuotes && !bodyChanged)
     val preserveStoredExternalMentionSpans =
-        stored.hasExternalMentionSpans && (staleBodyAndMetadata || (!incoming.hasExternalMentionSpans && !bodyChanged))
+        staleBody || (stored.hasExternalMentionSpans && !incoming.hasExternalMentionSpans && !bodyChanged)
+    val effectiveExternalMentionSpans =
+        when {
+            stored.externalMentionSpans == null && incoming.externalMentionSpans == null -> null
+            staleBody -> stored.externalMentionSpans.orEmpty().filter { it.matchesBodySlice(effectiveContent) }
+            else ->
+                mergeMentionSpans(
+                    incomingBody = incoming.content,
+                    incomingSpans = incoming.externalMentionSpans,
+                    heldBody = storedContent,
+                    heldSpans = stored.externalMentionSpans,
+                )
+        }
+    val effectiveDeletedBy =
+        if (staleBodyAndMetadata) stored.deletedBy.cleanOrNull() else (incoming.deletedBy.cleanOrNull() ?: stored.deletedBy.cleanOrNull())
+    val effectiveAttachmentCommentCounts =
+        if (staleBodyAndMetadata) {
+            stored.attachmentCommentCounts
+        } else {
+            mergeAttachmentCommentCounts(held = stored.attachmentCommentCounts, incoming = incoming.attachmentCommentCounts)
+        }
 
     return MessageLatticeMergeResult(
         versionDecision = effectiveVersionDecision,
@@ -502,5 +636,15 @@ fun mergeMessageLattice(
         preserveStoredForwardBundle = preserveStoredForwardBundle,
         preserveStoredCommentRef = preserveStoredCommentRef,
         preserveStoredTaskMetadata = preserveStoredTaskMetadata,
+        rejectedWholeCopy = staleBodyAndMetadata,
+        keptHeldBodyForOlderRevision = keptHeldBodyForOlderRevision,
+        deletedBy = effectiveDeletedBy,
+        systemSubtype = stored.systemSubtype.cleanOrNull() ?: incoming.systemSubtype.cleanOrNull(),
+        actionCardOutcome = actionCardFactsMerge.outcome,
+        heldActionCardOptionalKeys = actionCardFactsMerge.heldOptionalKeys,
+        olderSameStateActionCard = olderSameStateActionCard,
+        externalMentionSpans = effectiveExternalMentionSpans,
+        attachmentCommentCounts = effectiveAttachmentCommentCounts,
+        seqConflict = seqConflict,
     )
 }
