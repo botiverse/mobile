@@ -341,6 +341,12 @@ internal fun raftMonoFamilyForWeight(fontWeight: FontWeight?): FontFamily =
 internal val RaftMonoFamily: FontFamily
     get() = raftMonoFamilyForWeight(FontWeight.Normal)
 
+/** Is this the code face (Space Mono, or a span asking for monospace)? Code keeps no CJK/Latin gaps. */
+internal fun isRaftMonoFamily(fontFamily: FontFamily?): Boolean =
+    fontFamily != null &&
+        (fontFamily == FontFamily.Monospace || fontFamily == SpaceMonoRegular || fontFamily == SpaceMonoBold ||
+            fontFamily == RaftMonoMultiWeightFamily)
+
 private fun TextStyle.withRaftRenderedFontWeight(): TextStyle {
     val family = fontFamily?.takeIf { isRaftEncodedFamily(it) } ?: return this
     return copy(fontWeight = renderedSpaceGroteskWeight(family, fontWeight ?: FontWeight.Normal))

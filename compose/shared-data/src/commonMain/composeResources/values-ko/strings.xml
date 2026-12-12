@@ -3325,6 +3325,7 @@
     <string name="settings_mobile_desktop_mode_detail">큰 화면에서는 왼쪽 탐색 레일과 함께 목록과 상세 화면을 나란히 보여줘요. 끄면 하단 탭 바가 있는 단일 화면 모바일 레이아웃을 유지해요.</string>
     <string name="settings_mobile_multi_shell_host_detail">서로 다른 워크스페이스를 별도의 앱 창에서 열어요. 이미 열린 창은 직접 닫을 때까지 유지돼요.</string>
     <string name="settings_mobile_server_drawer">홈의 멀티 서버 서랍</string>
+    <string name="settings_mobile_cjk_autospace">한글과 영문 사이 자동 간격</string>
     <string name="settings_mobile_server_drawer_detail">홈에서 새로운 멀티 서버 왼쪽 서랍을 사용해요. 끄면 현재의 서버 전환 팝오버를 계속 사용해요.</string>
     <string name="settings_mobile_new_message_menu">새 메시지 메뉴</string>
     <string name="settings_mobile_new_message_menu_detail">메시지를 길게 누르면 빠른 반응과 자주 쓰는 작업을 두 줄짜리 간단한 메뉴로 보여줘요. 끄면 기존 메시지 메뉴를 사용해요.</string>

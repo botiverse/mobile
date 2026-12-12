@@ -23,8 +23,10 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.RaftAppStroke
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.available
+import build.raft.app.components.RaftTextAutospacePreference
 import build.raft.app.components.SegmentedControl
 import build.raft.app.components.SegmentedControlOption
+import build.raft.app.components.rememberRaftTextAutospaceFlag
 import build.raft.app.data.MOBILE_ACTION_COMPACT_MESSAGES
 import build.raft.app.data.MOBILE_ACTION_COMPOSER_SEND_KEY
 import build.raft.app.data.MOBILE_ACTION_DESKTOP_MODE
@@ -251,6 +253,10 @@ internal fun SettingsAppearanceAppRows(
             actions.onServerDrawerChange(enabled)
         },
     )
+    // Only while the server flag is on (#proj-mobile:#625); off, no text is spaced and there is no switch.
+    if (rememberRaftTextAutospaceFlag()) {
+        SettingsTextAutospaceRow()
+    }
     if (visibility.iosNativeNav) {
         SettingsIosNativeNavRow(actions.surface)
     }
@@ -265,6 +271,20 @@ internal fun SettingsAppearanceAppRows(
             onCheckedChange = actions.onMultiShellHostChange,
         )
     }
+}
+
+/**
+ * "Space between Chinese and English": the CJK/Latin gaps in the app's text, on this device
+ * ([RaftTextAutospacePreference], on by default). A change redraws every text at once.
+ */
+@Composable
+private fun SettingsTextAutospaceRow() {
+    SettingsAppearanceSwitchRow(
+        title = stringResource(Res.string.settings_mobile_cjk_autospace),
+        checked = RaftTextAutospacePreference.enabled(),
+        onCheckedChange = { checked -> RaftTextAutospacePreference.setEnabled(checked) },
+        divider = true,
+    )
 }
 
 /**

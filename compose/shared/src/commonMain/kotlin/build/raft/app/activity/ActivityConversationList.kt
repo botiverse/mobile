@@ -1,5 +1,6 @@
 package build.raft.app
 
+import build.raft.designsystem.text.rememberRaftAutospaced
 import build.raft.app.data.ActivityObjectRow
 import build.raft.app.data.ActivityObjectEventVerb
 import build.raft.app.data.ArtifactKind
@@ -2185,6 +2186,9 @@ internal fun ActivityExcerptBesideMarks(
             else -> LocalRaftContentColor.current
         }
     val resolvedStyle = style.copy(color = ink).forCjkLineBox(text)
+    // CJK/Latin gaps (RaftAutospace.kt) in what is measured and drawn alike, so the line split and
+    // the ellipsis follow the gaps; the text read out stays [text].
+    val laidOut = rememberRaftAutospaced(text, resolvedStyle)
     val measurer = rememberTextMeasurer()
     val semanticText = remember(text, accessibilityText) { accessibilityText?.let(::AnnotatedString) ?: text }
     SubcomposeLayout(Modifier.fillMaxWidth()) { constraints ->
@@ -2203,7 +2207,7 @@ internal fun ActivityExcerptBesideMarks(
             val wordMarksWidth =
                 subcompose("marks-measure") { Box(Modifier.clearAndSetSemantics {}) { marks() } }
                     .sumOf { it.measure(Constraints()).width }
-            val prefix = text.subSequence(0, prefixLength.coerceIn(0, text.length))
+            val prefix = laidOut.subSequence(0, prefixLength.coerceIn(0, laidOut.length))
             val prefixWidth =
                 if (prefix.isEmpty()) {
                     0
@@ -2233,7 +2237,7 @@ internal fun ActivityExcerptBesideMarks(
         val plan =
             planActivityExcerptLayout(
                 measurer = measurer,
-                text = text,
+                text = laidOut,
                 style = resolvedStyle,
                 inlineContent = inlineContent,
                 width = width,

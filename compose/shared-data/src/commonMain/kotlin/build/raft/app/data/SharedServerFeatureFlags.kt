@@ -241,6 +241,15 @@ const val MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY: String = "mobile_web_contain
 const val MOBILE_REALTIME_PULL_REFRESH_OFF_FEATURE_FLAG_KEY: String = "mobile_realtime_pull_refresh_off_v0"
 
 /**
+ * CJK/Latin auto spacing in the app's text (#proj-mobile:#625, web `text-autospace`): mobile-only
+ * key, per server, default OFF (unresolved or missing evaluates false). Read for the session's
+ * current server like [MOBILE_REALTIME_PULL_REFRESH_OFF_FEATURE_FLAG_KEY]. On, the Appearance switch
+ * "Space between Chinese and English" shows and decides; off, no text is spaced and the switch is
+ * hidden.
+ */
+const val MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY: String = "mobile_text_autospace_v0"
+
+/**
  * Android dual-engine push: end-to-end silent FCM reachability probe + automatic direct-APK
  * foreground-service fallback/recovery + probed-reachability local notification gating + Play
  * dismissible notice (`#proj-mobile:#379`). Per server, default OFF (unresolved evaluates false).
@@ -637,6 +646,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY,
     // Pull-to-refresh off on pages realtime keeps current (#proj-mobile:#501, default OFF).
     MOBILE_REALTIME_PULL_REFRESH_OFF_FEATURE_FLAG_KEY,
+    // CJK/Latin auto spacing in text and its Appearance switch (#proj-mobile:#625, default OFF).
+    MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY,
     // Android silent FCM reachability probe + dual-engine fallback (#proj-mobile:#379, default OFF).
     MOBILE_FCM_PROBE_FEATURE_FLAG_KEY,
     // Long-lived Early access visibility & default-channel gates (#proj-mobile:e48030bc, default OFF).

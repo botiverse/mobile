@@ -1,5 +1,6 @@
 package build.raft.app
 
+import build.raft.designsystem.text.rememberRaftAutospaced
 import build.raft.app.components.enabled
 import build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode
 import build.raft.app.components.silent
@@ -9347,12 +9348,14 @@ internal fun HomeSidebarChannelRow(
                     (if (wideRow != null) RaftTheme.typography.subhead else RaftTheme.typography.body)
                         .copy(fontWeight = titleWeight)
                 val measurer = rememberTextMeasurer()
+                // The title as RaftText draws it, CJK/Latin gaps included (RaftAutospace.kt).
+                val measuredTitle = rememberRaftAutospaced(title, titleStyle)
                 SubcomposeLayout(itemModifier) { constraints ->
                     val compact =
                         if (constraints.hasBoundedWidth) {
                             val fullTitleWidth =
                                 measurer.measure(
-                                    text = title,
+                                    text = measuredTitle,
                                     style = titleStyle,
                                     softWrap = false,
                                     maxLines = 1,

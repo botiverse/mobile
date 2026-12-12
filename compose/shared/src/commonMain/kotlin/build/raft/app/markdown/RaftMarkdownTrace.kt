@@ -143,6 +143,8 @@ internal object RaftMarkdownTraceNames {
     const val PARSE = "markdown.parse"
     const val ANNOTATE = "markdown.annotate"
     const val LAYOUT = "markdown.layout"
+    // #proj-mobile:#625: CJK/Latin gaps of one paragraph (one scan, once per paragraph text).
+    const val AUTOSPACE = "markdown.autospace"
     // #192 / long-body investigation: sub-traces for the markdown.layout phase
     // so we can localize 5-10ms spikes on long bodies (1000+ chars). Each fires
     // once per RaftMarkdownBody recomposition. bodyLength tag is the body length.
