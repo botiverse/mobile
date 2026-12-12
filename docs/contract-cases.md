@@ -9,7 +9,7 @@ commit it was copied from. Do not edit a copy by hand: re-vendor it with its scr
 | `unread` | `packages/shared/contract-cases/unread/` | `scripts/sync_slock_contract_cases.py --set unread` | `UnreadContractCasesTest` |
 | `activity-row` | `packages/shared/contract-cases/activity-row/` | `scripts/sync_slock_contract_cases.py --set activity-row` | `ActivityRowContractCasesTest`, `ActivityRowContractCaseReducerTest` |
 | `activity-done` | `packages/shared/contract-cases/activity-done/` | `scripts/sync_slock_contract_cases.py --set activity-done` | `ActivityDoneContractCasesTest` |
-| `notification-levels` | `docs/contracts/fixtures/notification-levels.json` | `scripts/sync_slock_notification_levels.py` | `NotificationLevelContractCasesTest` |
+| `notification-levels` | `packages/shared/src/notification-levels.json` (older commits: `docs/contracts/fixtures/`) | `scripts/sync_slock_notification_levels.py` | `NotificationLevelContractCasesTest` |
 | `runtime-raft-capabilities` | `packages/shared/src/runtimeCatalog.ts` (parsed) | `scripts/sync_slock_runtime_capabilities.py` | `RuntimeRaftCapabilitiesContractTest` (also update `RuntimeRaftCapabilityTable` and its `SLOCK_SHA` by hand) |
 
 `server-enums` and `voice-dictation-dictionary` have their own refresh scripts and READMEs. They

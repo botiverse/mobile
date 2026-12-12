@@ -49,7 +49,7 @@ on:
       - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/ActivityRowPosition.kt"
       - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/ActivityUnreadPredicate.kt"
       - "scripts/sync_slock_contract_cases.py"
-      # Notification level fixture (slock docs/contracts/fixtures/notification-levels.json).
+      # Notification level fixture (slock packages/shared/src/notification-levels.json; docs/contracts/fixtures/ before).
       - "compose/shared/src/androidUnitTest/kotlin/build/raft/app/contract/NotificationLevelContractCasesTest.kt"
       - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/RaftNotificationContract.kt"
       - "scripts/sync_slock_notification_levels.py"
