@@ -149,6 +149,41 @@ internal object RaftProcessStartInfo {
         }
     }
 
+    /** How many history entries the exit report reads (the system keeps a bounded number per package). */
+    private const val MaxStartsForBackfill = 32
+
+    /**
+     * The system's start history for this package, for [backfillStartInfo]; null below Android 15 or
+     * when the call fails. A binder call: off the main thread.
+     */
+    fun readHistory(context: Context): List<HistoricalProcessStart>? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return null
+        return runCatching {
+            val activityManager = context.getSystemService(ActivityManager::class.java) ?: return null
+            activityManager.getHistoricalProcessStartReasons(MaxStartsForBackfill)
+                .map { it.toHistoricalStart(context.packageName) }
+        }.getOrNull()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
+    private fun ApplicationStartInfo.toHistoricalStart(ownPackage: String): HistoricalProcessStart =
+        HistoricalProcessStart(
+            pid = pid,
+            realUid = realUid,
+            packageUid = packageUid,
+            processName = processName.orEmpty(),
+            // System timestamps only: an app may add its own from START_TIMESTAMP_RESERVED_RANGE_DEVELOPER_START on.
+            startElapsedNanos =
+                runCatching {
+                    startupTimestamps
+                        .filterKeys { it < ApplicationStartInfo.START_TIMESTAMP_RESERVED_RANGE_DEVELOPER_START }
+                        .values
+                        .filter { it > 0L }
+                        .minOrNull()
+                }.getOrNull(),
+            facts = toFacts(ownPackage),
+        )
+
     @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
     private fun record(context: Context, info: ApplicationStartInfo, stage: String) {
         val facts = info.toFacts(context.packageName)
@@ -175,3 +210,98 @@ internal object RaftProcessStartInfo {
         )
     }
 }
+
+/**
+ * One entry of [ActivityManager.getHistoricalProcessStartReasons] as the exit report uses it to
+ * backfill the start of a process that died before it wrote its own startup record
+ * (#wg-mobile-feedback:#383: Huawei importance-100 SIGKILLs right after fork, before
+ * `Application.attachBaseContext`).
+ */
+internal data class HistoricalProcessStart(
+    val pid: Int,
+    /** [ApplicationStartInfo.getRealUid]; null when unavailable. */
+    val realUid: Int?,
+    /** [ApplicationStartInfo.getPackageUid]; null when unavailable. */
+    val packageUid: Int?,
+    /** [ApplicationStartInfo.getProcessName]; "" when the system gave none. */
+    val processName: String,
+    /**
+     * When the process started, [android.os.SystemClock.elapsedRealtimeNanos] based (the earliest of
+     * the fork / launch / bind-application timestamps in [ApplicationStartInfo.getStartupTimestamps]);
+     * null when the record carries none. Without it the start cannot be placed before or after an exit.
+     */
+    val startElapsedNanos: Long?,
+    val facts: ProcessStartFacts,
+)
+
+/** The device clocks at the moment the history was read, to place boot-relative start times on the wall clock. */
+internal data class StartHistoryClock(val nowWallMillis: Long, val nowElapsedMillis: Long) {
+    /** Wall-clock time of this boot. */
+    val bootWallMillis: Long get() = nowWallMillis - nowElapsedMillis
+
+    /** [elapsedNanos] (this boot) on the wall clock; null when it lies in the future. */
+    fun wallMillisOf(elapsedNanos: Long): Long? {
+        val elapsedMillis = elapsedNanos / 1_000_000L
+        if (elapsedNanos < 0L || elapsedMillis > nowElapsedMillis) return null
+        return nowWallMillis - (nowElapsedMillis - elapsedMillis)
+    }
+}
+
+/**
+ * Where an exit report's start info came from (`crash_start_info_source`), or why none was backfilled
+ * (`crash_start_info_backfill`).
+ */
+internal data class StartInfoBackfill(val facts: ProcessStartFacts?, val outcome: Outcome) {
+    enum class Outcome(val label: String) {
+        /** Exactly one history entry fits the exit by pid, uid, process name and time. */
+        Matched("matched"),
+        /** No history entry fits (none with this pid, or only starts after the exit / of another process). */
+        None("none"),
+        /** More than one entry fits (pid reuse, or several starts recorded for one process): left unknown. */
+        Ambiguous("ambiguous"),
+        /** The exit predates this boot: boot-relative start times cannot be compared with it. */
+        OtherBoot("other_boot"),
+        /** The history could not be read (below Android 15, or the call failed). */
+        Unavailable("unavailable"),
+    }
+}
+
+/**
+ * The start of the process [exit] belongs to, from the system's start history, only when exactly one
+ * entry is credible:
+ * - same pid; same process name, real uid and package uid whenever both sides know them;
+ * - a start time that places it at or before the exit, in this boot (an exit before this boot is not
+ *   compared at all: [StartInfoBackfill.Outcome.OtherBoot]);
+ * - an entry without a start time cannot be placed and is never used.
+ *
+ * A start after the exit is a later process (pid reuse, or the launch that followed the kill) and is
+ * never attributed to it. Two or more entries that fit leave the start unknown
+ * ([StartInfoBackfill.Outcome.Ambiguous]): the pid was reused within the boot, or one process recorded
+ * several starts (warm / hot starts carry the same pid), and which one started the exited process
+ * cannot be told. Residual: an entry kept from a previous boot is placed as if in this boot; when the
+ * real entry is also there the two are ambiguous, when it is missing the old one could fit. The
+ * process name, uids and the `start <= exit` bound keep that rare.
+ */
+internal fun backfillStartInfo(
+    exit: SystemKillExit,
+    history: List<HistoricalProcessStart>?,
+    clock: StartHistoryClock,
+): StartInfoBackfill {
+    if (history == null) return StartInfoBackfill(null, StartInfoBackfill.Outcome.Unavailable)
+    if (exit.timestampMillis < clock.bootWallMillis) return StartInfoBackfill(null, StartInfoBackfill.Outcome.OtherBoot)
+    val fits =
+        history.filter { start ->
+            start.pid == exit.pid &&
+                sameWhenKnown(start.processName.ifEmpty { null }, exit.processName.ifEmpty { null }) &&
+                sameWhenKnown(start.realUid, exit.realUid) &&
+                sameWhenKnown(start.packageUid, exit.packageUid) &&
+                start.startElapsedNanos?.let(clock::wallMillisOf)?.let { it <= exit.timestampMillis } == true
+        }
+    return when (fits.size) {
+        0 -> StartInfoBackfill(null, StartInfoBackfill.Outcome.None)
+        1 -> StartInfoBackfill(fits.single().facts, StartInfoBackfill.Outcome.Matched)
+        else -> StartInfoBackfill(null, StartInfoBackfill.Outcome.Ambiguous)
+    }
+}
+
+private fun <T : Any> sameWhenKnown(a: T?, b: T?): Boolean = a == null || b == null || a == b

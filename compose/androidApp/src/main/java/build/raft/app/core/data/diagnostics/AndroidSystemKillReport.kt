@@ -544,6 +544,8 @@ internal data class SystemKillExit(
     val isolatedProcess: Boolean? = null,
     /** [ApplicationExitInfo.getPackageUid]: the uid assigned at install; null when unavailable. */
     val packageUid: Int? = null,
+    /** [ApplicationExitInfo.getRealUid]; null when unavailable. Matches the exit to its start history entry ([backfillStartInfo]). */
+    val realUid: Int? = null,
     /**
      * [ApplicationExitInfo.getDefiningUid]; null when unavailable. The docs say it differs from the
      * real and package uids "if an external service has the `useAppZygote` set to `true` and was
@@ -1523,28 +1525,40 @@ internal fun startupPhaseExtras(
     exit: SystemKillExit,
     startup: StartupPhaseRecord?,
     reporter: SystemKillReporterBuild?,
+    /** The start history's answer when the process's own record has no start info ([backfillStartInfo]); null when not looked up. */
+    startBackfill: StartInfoBackfill? = null,
 ): Map<String, Any?> =
     buildMap {
         val at = exit.timestampMillis
         put("crash_startup_marker", if (startup == null) "none" else "matched")
+        // Why the system started the exited process (Android 15+ ApplicationStartInfo, RaftProcessStartInfo):
+        // its own record first; else the one start-history entry that fits it by pid and time (#383).
+        val selfStart = startup?.start
+        val start = selfStart ?: startBackfill?.facts
+        if (start != null) {
+            put("crash_start_info", "recorded")
+            put("crash_start_info_source", if (selfStart != null) "self" else "backfill")
+            put("crash_start_reason", start.reason)
+            put("crash_start_type", start.startType)
+            put("crash_startup_state", start.startupState)
+            put("crash_start_force_stopped", start.wasForceStopped)
+            start.component?.let { put("crash_start_component", it) }
+        } else if (startup != null) {
+            put("crash_start_info", "none")
+        }
+        if (selfStart == null) startBackfill?.let { put("crash_start_info_backfill", it.outcome.label) }
         // No startup record matched (lost or never written): the class is unknown, not a guess.
         if (startup == null) put("crash_start_class", RaftStartClass.Unknown.label)
         if (startup != null) {
             put("crash_startup_phase", startup.phase.label)
             put("crash_ms_from_process_start", (at - startup.processStartMillis).coerceAtLeast(0L))
             put("crash_startup_phase_age_ms", at - startup.phaseAtMillis)
-            // Why the system started the exited process (Android 15+ ApplicationStartInfo, RaftProcessStartInfo).
-            val start = startup.start
-            put("crash_start_info", if (start == null) "none" else "recorded")
-            if (start != null) {
-                put("crash_start_reason", start.reason)
-                put("crash_start_type", start.startType)
-                put("crash_startup_state", start.startupState)
-                put("crash_start_force_stopped", start.wasForceStopped)
-                start.component?.let { put("crash_start_component", it) }
-            }
+            // The app's own foreground services running when the record was last written (#383):
+            // `Name:type` by class simple name, comma separated; empty when none.
+            put("crash_fgs", startup.foregroundServices.joinToString(","))
             // User launch or background start, decided like Sentry / Firebase Performance (RaftStartClass).
-            val foreground = startForeground(start?.reason, start?.startupState, startup.startImportance)
+            // The start class reads the process's own start info only, as before #383.
+            val foreground = startForeground(selfStart?.reason, selfStart?.startupState, startup.startImportance)
             startup.startImportance.takeIf { it > 0 }?.let { put("crash_start_importance", it) }
             put("crash_start_foreground_source", foreground.source)
             put("crash_start_activity", if (startup.openedActivity()) "opened" else "never")
@@ -1807,6 +1821,8 @@ internal fun systemKillExtras(
     startup: StartupPhaseRecord? = null,
     /** How the app restarted and outage duration until UI recovery ([resolveSystemKillRestart]); omitted when null. */
     restart: SystemKillRestartInfo? = null,
+    /** The start history's answer for this exit ([backfillStartInfo]); null when not looked up. */
+    startBackfill: StartInfoBackfill? = null,
 ): Map<String, Any?> =
     buildMap {
         installId?.let { put("crash_exit_event_id", systemKillExitEventId(it, exit)) }
@@ -1868,7 +1884,7 @@ internal fun systemKillExtras(
         }
         put("crash_memory_sample", if (telemetry == null) "none" else "matched")
         exit.summaryState?.let { put("crash_exit_summary", it.label) }
-        putAll(startupPhaseExtras(exit, startup, reporter))
+        putAll(startupPhaseExtras(exit, startup, reporter, startBackfill))
         putAll(systemKillRestartExtras(restart))
         // The app's recent foreground evidence (see classifySystemKill), next to the raw fields:
         // crash_exit_importance, crash_foreground (the exit importance) and crash_trim are never
@@ -1963,6 +1979,7 @@ internal fun systemKillMessage(
     telemetry: MemoryTelemetrySnapshot?,
     startup: StartupPhaseRecord? = null,
     restart: SystemKillRestartInfo? = null,
+    startBackfill: StartInfoBackfill? = null,
 ): String =
     buildString {
         val at = exit.timestampMillis
@@ -1970,16 +1987,20 @@ internal fun systemKillMessage(
         append(" (reasonCode=").append(exit.reasonCode)
         append(" status=").append(exit.status)
         append(" importance=").append(exit.importance).append(')')
+        (startup?.start ?: startBackfill?.facts)?.let { start ->
+            append("\nstarted for ").append(start.reason)
+            append(" (").append(start.startType).append(", ").append(start.startupState)
+            if (start.wasForceStopped) append(", after force stop")
+            start.component?.let { append(", ").append(it) }
+            append(')')
+            if (startup?.start == null) append(" [from start history]")
+        }
         if (startup != null) {
             append("\nstartup reached ").append(startup.phase.label)
             append(" (").append(beforeExit(at, startup.phaseAtMillis)).append("), ")
             append((at - startup.processStartMillis).coerceAtLeast(0L)).append(" ms after process start")
-            startup.start?.let { start ->
-                append("\nstarted for ").append(start.reason)
-                append(" (").append(start.startType).append(", ").append(start.startupState)
-                if (start.wasForceStopped) append(", after force stop")
-                start.component?.let { append(", ").append(it) }
-                append(')')
+            if (startup.foregroundServices.isNotEmpty()) {
+                append("\nfgs=").append(startup.foregroundServices.joinToString(","))
             }
             append("\nstart class ").append(startup.startClass().label)
             append(" (importance=").append(startup.startImportance)
@@ -2160,6 +2181,10 @@ internal object AndroidSystemKillReporter {
         val startupRecords = runCatching { RaftStartupPhaseMarker.readAll(context.filesDir) }.getOrDefault(emptyList())
         // Background per-thread CPU of earlier processes (RaftBackgroundCpuSampler, #375), joined to exits by pid.
         val backgroundCpuSummaries = RaftBackgroundCpuSampler.readSummaries(context)
+        // The system's start history (Android 15+), read once: backfills the start of an exited
+        // process that died before writing its own (#wg-mobile-feedback:#383). Clocks read with it.
+        val startHistory = RaftProcessStartInfo.readHistory(context)
+        val startHistoryClock = StartHistoryClock(System.currentTimeMillis(), SystemClock.elapsedRealtime())
         val fallbackCurrentProcessStartMillis =
             now - (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime())
         // The SDK's own native-crash records still on disk (read-only; see HandsNativeExitCorrelation.kt).
@@ -2205,6 +2230,16 @@ internal object AndroidSystemKillReporter {
             },
             buildReport = { item ->
                 val startup = startupRecordForExit(startupRecords, item.exit.pid, item.exit.timestampMillis)
+                val startBackfill =
+                    if (startup?.start == null) backfillStartInfo(item.exit, startHistory, startHistoryClock) else null
+                startBackfill?.let {
+                    RaftAndroidLocalDiagnostics.recordLog(
+                        "info",
+                        Tag,
+                        "start_info_backfill timestampMillis=${item.exit.timestampMillis} outcome=${it.outcome.label}" +
+                            (it.facts?.let { facts -> " reason=${facts.reason}" } ?: ""),
+                    )
+                }
                 val current = RaftStartupPhaseMarker.current()
                 val restart =
                     resolveSystemKillRestart(
@@ -2226,7 +2261,7 @@ internal object AndroidSystemKillReporter {
                             it.formatForExit(item.exit.timestampMillis),
                     )
                 }
-                val message = systemKillMessage(item.exit, item.telemetry, startup, restart)
+                val message = systemKillMessage(item.exit, item.telemetry, startup, restart, startBackfill)
                 listOfNotNull(message, backgroundCpuMessageLine(backgroundCpu)).joinToString("\n") to
                     systemKillExtras(
                         item.exit,
@@ -2235,6 +2270,7 @@ internal object AndroidSystemKillReporter {
                         reporter = reporter,
                         startup = startup,
                         restart = restart,
+                        startBackfill = startBackfill,
                     ) + backgroundCpuExtras(backgroundCpu, item.exit.timestampMillis)
             },
             newBatchId = { UUID.randomUUID().toString() },
@@ -2391,6 +2427,7 @@ internal fun ApplicationExitInfo.toSystemKillExit(): SystemKillExit =
         // realUid/packageUid/definingUid are API 30, like the reporter (start() returns below R).
         isolatedProcess = realUid != packageUid,
         packageUid = packageUid,
+        realUid = realUid,
         definingUid = definingUid,
     )
 

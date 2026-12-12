@@ -16,6 +16,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import build.raft.app.core.data.diagnostics.RaftAppLog
+import build.raft.app.core.data.diagnostics.RaftStartupPhaseMarker
 import build.raft.app.data.CodexRealtimeTransportRegistry
 import java.util.concurrent.atomic.AtomicReference
 
@@ -45,6 +46,7 @@ class AndroidCodexRealtimeCallService : Service() {
                 } else {
                     startForeground(NOTIFICATION_ID, notification)
                 }
+                RaftStartupPhaseMarker.foregroundServiceStarted(this)
             }.onFailure { error ->
                 RaftAppLog.w(LOG_TAG, "call_service_start_failed errorType=${error::class.simpleName}")
             }.isSuccess
@@ -56,6 +58,7 @@ class AndroidCodexRealtimeCallService : Service() {
     }
 
     override fun onDestroy() {
+        RaftStartupPhaseMarker.foregroundServiceStopped(this)
         instance.compareAndSet(this, null)
         super.onDestroy()
     }
@@ -63,6 +66,7 @@ class AndroidCodexRealtimeCallService : Service() {
     private fun stopNow() {
         instance.compareAndSet(this, null)
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        RaftStartupPhaseMarker.foregroundServiceStopped(this)
         stopSelf()
     }
 

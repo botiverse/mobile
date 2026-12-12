@@ -185,6 +185,25 @@ reconnect / push / notification, artifact viewer / WebView, feedback and
 diagnostics lines. The build stamp (Version / Version code / Build / Source) is in
 the summary file.
 
+## Android system-kill tickets: what started the process, what held it
+
+Android `crash_type=system_kill` tickets (one per `ApplicationExitInfo`) carry
+the exited process's start and foreground-service facts:
+
+| Extra | Meaning |
+| --- | --- |
+| `crash_start_info` | `recorded` when a start is known; `none` when the process's startup record has none (below Android 15, or killed before it read it). Absent with no startup record and no backfill. |
+| `crash_start_info_source` | `self`: the process read its own `ApplicationStartInfo` into its startup record. `backfill` (1.40.x+): the record had none (often no record at all: a SIGKILL before `Application.attachBaseContext`), so the next launch took it from `getHistoricalProcessStartReasons`. |
+| `crash_start_reason`, `crash_start_type`, `crash_startup_state`, `crash_start_force_stopped`, `crash_start_component` | The start itself: reason (`push`, `service`, `launcher`, ...), `cold`/`warm`/`hot`, `started`/`first_frame_drawn`/`error`, force-stopped before, and the app's own started component class. |
+| `crash_start_info_backfill` | Only when the process had no start of its own: `matched`, `none` (no history entry fits), `ambiguous` (more than one fits: pid reuse, or several starts of one process), `other_boot` (the exit predates the current boot), `unavailable` (below Android 15). |
+| `crash_fgs` | The app's own foreground services running when the startup record was last written: `SimpleName:type` (manifest type spelling, e.g. `RaftBackgroundConnectionService:remoteMessaging`), comma separated; empty when none; absent with no startup record. |
+
+A backfill is used only when exactly one history entry has the exit's pid,
+process name and uids (when known) and a start, converted from boot-relative
+time, at or before the exit. A start after the exit (a later process, or the
+launch that followed the kill) is never attributed to it. The start class
+(`crash_start_class`) still reads only the process's own start info.
+
 ## Triage tips
 
 The log is high-volume; filter aggressively. From 1.25, a routine line missing

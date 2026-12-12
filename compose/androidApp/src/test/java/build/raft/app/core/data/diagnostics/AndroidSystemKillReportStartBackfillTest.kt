@@ -1,0 +1,230 @@
+package build.raft.app.core.data.diagnostics
+
+import android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+import android.app.ApplicationExitInfo
+import android.app.ApplicationStartInfo
+import build.raft.app.core.data.diagnostics.RaftStartupPhaseMarker.Phase
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The start of a process that died before writing its own startup record, backfilled from the
+ * system's start history by pid and time (#wg-mobile-feedback:#383): only when exactly one entry is
+ * credible, never a later process's start.
+ */
+class AndroidSystemKillReportStartBackfillTest {
+    private val mainProcess = "build.raft.app"
+    private val uid = 10_123
+
+    // Booted at wall 1_000_000_000; history read at wall 1_000_500_000 (elapsed 500_000 ms).
+    private val clock = StartHistoryClock(nowWallMillis = 1_000_500_000L, nowElapsedMillis = 500_000L)
+
+    /** Elapsed nanos of wall-clock millis [wall] in this boot. */
+    private fun elapsedNanosAt(wall: Long): Long = (wall - clock.bootWallMillis) * 1_000_000L
+
+    private val pushStart =
+        ProcessStartFacts(
+            reason = startReasonLabel(ApplicationStartInfo.START_REASON_PUSH),
+            startType = startTypeLabel(ApplicationStartInfo.START_TYPE_COLD),
+            startupState = startupStateLabel(ApplicationStartInfo.STARTUP_STATE_STARTED),
+            wasForceStopped = false,
+            component = "com.google.firebase.iid.FirebaseInstanceIdReceiver",
+        )
+
+    private val userLaunch =
+        ProcessStartFacts(
+            reason = startReasonLabel(ApplicationStartInfo.START_REASON_LAUNCHER),
+            startType = "cold",
+            startupState = "first_frame_drawn",
+            wasForceStopped = false,
+            component = "build.raft.app.MainActivity",
+        )
+
+    private fun exit(pid: Int, at: Long) =
+        SystemKillExit(
+            pid = pid,
+            timestampMillis = at,
+            reasonCode = ApplicationExitInfo.REASON_SIGNALED,
+            status = 9,
+            importance = IMPORTANCE_FOREGROUND,
+            pssKb = 0L,
+            rssKb = 0L,
+            build = null,
+            processName = mainProcess,
+            packageUid = uid,
+            realUid = uid,
+        )
+
+    private fun history(
+        pid: Int,
+        startWall: Long?,
+        facts: ProcessStartFacts = pushStart,
+        processName: String = mainProcess,
+        realUid: Int? = uid,
+    ) = HistoricalProcessStart(
+        pid = pid,
+        realUid = realUid,
+        packageUid = uid,
+        processName = processName,
+        startElapsedNanos = startWall?.let(::elapsedNanosAt),
+        facts = facts,
+    )
+
+    private fun record(pid: Int, start: Long, facts: ProcessStartFacts?) =
+        StartupPhaseRecord(
+            pid = pid,
+            processStartMillis = start,
+            processName = mainProcess,
+            phase = Phase.ApplicationCreated,
+            phaseAtMillis = start + 400L,
+            start = facts,
+        )
+
+    @Test
+    fun theOneEntryWithTheExitsPidStartedBeforeItIsBackfilled() {
+        val kill = exit(pid = 4242, at = 1_000_100_000L)
+        val backfill =
+            backfillStartInfo(
+                kill,
+                listOf(history(pid = 4242, startWall = 1_000_099_800L), history(pid = 4300, startWall = 1_000_050_000L)),
+                clock,
+            )
+        assertEquals(StartInfoBackfill.Outcome.Matched, backfill.outcome)
+        assertEquals(pushStart, backfill.facts)
+
+        // The process died before Application.attachBaseContext: no startup record at all.
+        val extras = systemKillExtras(kill, telemetry = null, startup = null, startBackfill = backfill)
+        assertEquals("recorded", extras["crash_start_info"])
+        assertEquals("backfill", extras["crash_start_info_source"])
+        assertEquals("push", extras["crash_start_reason"])
+        assertEquals("cold", extras["crash_start_type"])
+        assertEquals("started", extras["crash_startup_state"])
+        assertEquals(false, extras["crash_start_force_stopped"])
+        assertEquals("com.google.firebase.iid.FirebaseInstanceIdReceiver", extras["crash_start_component"])
+        assertEquals("matched", extras["crash_start_info_backfill"])
+        assertEquals("none", extras["crash_startup_marker"])
+        val message = systemKillMessage(kill, telemetry = null, startup = null, startBackfill = backfill)
+        assertTrue(message, message.contains("started for push (cold, started, com.google.firebase.iid.FirebaseInstanceIdReceiver) [from start history]"))
+
+        // A record without start info (killed before it read its start) is backfilled the same way.
+        val withRecord = systemKillExtras(kill, telemetry = null, startup = record(4242, 1_000_099_800L, null), startBackfill = backfill)
+        assertEquals("backfill", withRecord["crash_start_info_source"])
+        assertEquals("push", withRecord["crash_start_reason"])
+    }
+
+    @Test
+    fun noEntryWithThePidLeavesTheStartUnknown() {
+        val kill = exit(pid = 4242, at = 1_000_100_000L)
+        val backfill = backfillStartInfo(kill, listOf(history(pid = 4300, startWall = 1_000_050_000L)), clock)
+        assertEquals(StartInfoBackfill.Outcome.None, backfill.outcome)
+        assertNull(backfill.facts)
+
+        val extras = systemKillExtras(kill, telemetry = null, startup = null, startBackfill = backfill)
+        assertFalse(extras.containsKey("crash_start_info"))
+        assertFalse(extras.containsKey("crash_start_info_source"))
+        assertFalse(extras.containsKey("crash_start_reason"))
+        assertEquals("none", extras["crash_start_info_backfill"])
+        assertFalse(systemKillMessage(kill, telemetry = null, startBackfill = backfill).contains("started for"))
+
+        // A record whose own start is missing still says none.
+        val withRecord = systemKillExtras(kill, telemetry = null, startup = record(4242, 1_000_099_800L, null), startBackfill = backfill)
+        assertEquals("none", withRecord["crash_start_info"])
+        assertFalse(withRecord.containsKey("crash_start_reason"))
+
+        // Below Android 15 (or the history call failed): said so, nothing guessed.
+        val unavailable = backfillStartInfo(kill, null, clock)
+        assertEquals(StartInfoBackfill.Outcome.Unavailable, unavailable.outcome)
+        assertNull(unavailable.facts)
+    }
+
+    @Test
+    fun pidReuseWithTwoFittingStartsStaysUnknown() {
+        val kill = exit(pid = 4242, at = 1_000_100_000L)
+        // Pid 4242 was used by an earlier process too: both starts are before the exit.
+        val backfill =
+            backfillStartInfo(
+                kill,
+                listOf(history(pid = 4242, startWall = 1_000_099_800L), history(pid = 4242, startWall = 1_000_020_000L, facts = userLaunch)),
+                clock,
+            )
+        assertEquals(StartInfoBackfill.Outcome.Ambiguous, backfill.outcome)
+        assertNull(backfill.facts)
+        val extras = systemKillExtras(kill, telemetry = null, startBackfill = backfill)
+        assertEquals("ambiguous", extras["crash_start_info_backfill"])
+        assertFalse(extras.containsKey("crash_start_reason"))
+    }
+
+    @Test
+    fun severalStartsRecordedForOneProcessStayUnknown() {
+        val kill = exit(pid = 4242, at = 1_000_100_000L)
+        // One process, a cold start and then a warm start (same pid): which one started it cannot be told apart.
+        val backfill =
+            backfillStartInfo(
+                kill,
+                listOf(
+                    history(pid = 4242, startWall = 1_000_090_000L, facts = pushStart),
+                    history(pid = 4242, startWall = 1_000_095_000L, facts = userLaunch.copy(startType = "warm")),
+                ),
+                clock,
+            )
+        assertEquals(StartInfoBackfill.Outcome.Ambiguous, backfill.outcome)
+        assertNull(backfill.facts)
+    }
+
+    @Test
+    fun aStartAfterTheExitIsNeverAttributedToIt() {
+        // Three exits (pids 100, 200, 300) and the one user launch that followed them all, in a new
+        // process: none of them takes the later launch's start (c1e08fd9 / b9db8ebf / cd002bc9).
+        val exits = listOf(exit(100, 1_000_100_000L), exit(200, 1_000_110_000L), exit(300, 1_000_120_000L))
+        val laterLaunch = history(pid = 400, startWall = 1_000_400_000L, facts = userLaunch)
+        for (kill in exits) {
+            val backfill = backfillStartInfo(kill, listOf(laterLaunch), clock)
+            assertEquals(StartInfoBackfill.Outcome.None, backfill.outcome)
+            assertNull(backfill.facts)
+        }
+        // The later launch reused one exit's pid: still a later process, never this exit's start.
+        val reused = history(pid = 200, startWall = 1_000_400_000L, facts = userLaunch)
+        for (kill in exits) {
+            assertNull(backfillStartInfo(kill, listOf(reused), clock).facts)
+        }
+        // ...and next to the exited process's own entry it does not make that one ambiguous.
+        val own = history(pid = 200, startWall = 1_000_105_000L)
+        val backfill = backfillStartInfo(exits[1], listOf(reused, own), clock)
+        assertEquals(StartInfoBackfill.Outcome.Matched, backfill.outcome)
+        assertEquals(pushStart, backfill.facts)
+    }
+
+    @Test
+    fun anEntryThatCannotBePlacedOrIsAnotherProcessIsNotUsed() {
+        val kill = exit(pid = 4242, at = 1_000_100_000L)
+        // No start timestamp: cannot be placed before the exit.
+        assertNull(backfillStartInfo(kill, listOf(history(pid = 4242, startWall = null)), clock).facts)
+        // Same pid, another process of the app (":remote") or another uid.
+        assertNull(backfillStartInfo(kill, listOf(history(pid = 4242, startWall = 1_000_099_000L, processName = "build.raft.app:remote")), clock).facts)
+        assertNull(backfillStartInfo(kill, listOf(history(pid = 4242, startWall = 1_000_099_000L, realUid = 99_000)), clock).facts)
+        // A start time past "now" in this boot (clock mismatch): not placed.
+        assertNull(backfillStartInfo(kill, listOf(history(pid = 4242, startWall = 1_000_600_000L)), clock).facts)
+        // An exit before this boot: boot-relative start times cannot be compared with it.
+        val beforeBoot = backfillStartInfo(exit(4242, 999_000_000L), listOf(history(pid = 4242, startWall = 1_000_000_100L)), clock)
+        assertEquals(StartInfoBackfill.Outcome.OtherBoot, beforeBoot.outcome)
+        assertNull(beforeBoot.facts)
+    }
+
+    @Test
+    fun theProcesssOwnStartInfoWinsOverTheHistory() {
+        val kill = exit(pid = 4242, at = 1_000_100_000L)
+        val own = record(4242, 1_000_099_800L, pushStart)
+        // Even when a (different) history answer is passed, the record's own start is reported.
+        val backfill = StartInfoBackfill(userLaunch, StartInfoBackfill.Outcome.Matched)
+        val extras = systemKillExtras(kill, telemetry = null, startup = own, startBackfill = backfill)
+        assertEquals("self", extras["crash_start_info_source"])
+        assertEquals("push", extras["crash_start_reason"])
+        assertFalse(extras.containsKey("crash_start_info_backfill"))
+        val message = systemKillMessage(kill, telemetry = null, startup = own, startBackfill = backfill)
+        assertTrue(message, message.contains("started for push"))
+        assertFalse(message, message.contains("[from start history]"))
+    }
+}
