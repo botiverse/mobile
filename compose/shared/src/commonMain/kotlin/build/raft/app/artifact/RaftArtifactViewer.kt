@@ -521,12 +521,14 @@ internal fun raftArtifactViewerInitialWarmBarReady(
     readKept: (String) -> RaftWebViewKeptDocument? = ::raftWebViewKeptDocument,
     /** Whether Desktop Mode is offered here: a kept document must have latched the same `hostMenu`; null: not checked. */
     desktopModeOffered: Boolean? = null,
+    /** Whether the float window is offered here ([raftArtifactViewerOffersFloatWindow]); checked with [desktopModeOffered]. */
+    floatWindowOffered: Boolean = true,
 ): Boolean {
     if (reloadIfShowsTarget || scope == null || accessToken.isNullOrBlank()) return false
     val slotKey = raftArtifactViewerSlotKey(scope, target, conversationId, hostHead, langTag, useMultiSlot)
     val kept = readKept(slotKey) ?: return false
     if (!raftArtifactViewerKeptDocumentHasEmbedContract(kept)) return false
-    if (desktopModeOffered != null && !raftArtifactViewerKeptDocumentHostMenuMatches(kept, desktopModeOffered)) return false
+    if (desktopModeOffered != null && !raftArtifactViewerKeptDocumentHostMenuMatches(kept, desktopModeOffered, floatWindowOffered)) return false
     if (!cache.keptDocumentUsable(scope, accessToken, conversationId, hostHead, langTag, slotKey)) return false
     if (!raftArtifactViewerKeptUrlMatchesTarget(kept.currentUrl, scope.webOrigin, target)) return false
     return raftArtifactViewerKeptPageDrewBar(kept.currentUrl)
@@ -560,6 +562,8 @@ internal fun resolveRaftArtifactViewerKeptSlot(
      * ([raftArtifactViewerKeptDocumentHostMenuMatches]) is dropped; null: not checked.
      */
     desktopModeOffered: Boolean? = null,
+    /** Whether the float window is offered where it opens ([raftArtifactViewerOffersFloatWindow]); checked with [desktopModeOffered]. */
+    floatWindowOffered: Boolean = true,
 ): RaftArtifactKeptResolution {
     val primarySlotKey = raftArtifactViewerSlotKey(scope, target, conversationId, hostHead, langTag, useMultiSlot)
     val directCandidate = readKept(primarySlotKey)
@@ -568,7 +572,7 @@ internal fun resolveRaftArtifactViewerKeptSlot(
             onDroppedReason("embed_contract_missing")
             cache.forgetKeptDocument(scope, primarySlotKey)
             dropKept(primarySlotKey)
-        } else if (desktopModeOffered != null && !raftArtifactViewerKeptDocumentHostMenuMatches(directCandidate, desktopModeOffered)) {
+        } else if (desktopModeOffered != null && !raftArtifactViewerKeptDocumentHostMenuMatches(directCandidate, desktopModeOffered, floatWindowOffered)) {
             onDroppedReason("host_menu_changed")
             cache.forgetKeptDocument(scope, primarySlotKey)
             dropKept(primarySlotKey)
@@ -613,7 +617,7 @@ internal fun resolveRaftArtifactViewerKeptSlot(
                 onDroppedReason("prewarm_embed_contract_missing")
                 cache.forgetKeptDocument(scope, prewarmKey)
                 dropKept(prewarmKey)
-            } else if (desktopModeOffered != null && !raftArtifactViewerKeptDocumentHostMenuMatches(warmCandidate, desktopModeOffered)) {
+            } else if (desktopModeOffered != null && !raftArtifactViewerKeptDocumentHostMenuMatches(warmCandidate, desktopModeOffered, floatWindowOffered)) {
                 // Left warm (as one for another conversation is): a viewer where the offer matches may still take it.
                 onDroppedReason("prewarm_host_menu_skipped")
             } else if (isWarmRoute && cache.keptDocumentUsable(scope, accessToken, conversationId, hostHead, langTag, prewarmKey)) {
@@ -697,12 +701,12 @@ internal fun raftArtifactViewerPagePath(target: ArtifactLinkTarget): String =
  * contract as `#panel=` (no bridge). Proposed to the web (2026-11-10); a web that does not know it
  * ignores it, and the App's own bar keeps Back meanwhile.
  */
-internal fun raftArtifactViewerBaseEmbedQuery(desktopModeOffered: Boolean = true): String =
+internal fun raftArtifactViewerBaseEmbedQuery(desktopModeOffered: Boolean = true, floatWindowOffered: Boolean = true): String =
     "embed=$SharedSettingsEmbedContract&shell=$SharedSettingsEmbedHostShell&back=$RAFT_ARTIFACT_VIEWER_HOST_BACK" +
-        "&$RAFT_ARTIFACT_VIEWER_HOST_MENU_PARAM=${raftArtifactViewerHostMenu(desktopModeOffered)}" +
+        "&$RAFT_ARTIFACT_VIEWER_HOST_MENU_PARAM=${raftArtifactViewerHostMenu(desktopModeOffered, floatWindowOffered)}" +
         "&$RAFT_ARTIFACT_VIEWER_HOST_OPEN_PARAM=$RAFT_ARTIFACT_VIEWER_HOST_OPEN_MESSAGE"
 
-/** [raftArtifactViewerBaseEmbedQuery] where Desktop Mode is offered (every App item in `hostMenu`). */
+/** [raftArtifactViewerBaseEmbedQuery] where Desktop Mode and the float window are offered (every App item in `hostMenu`). */
 internal val RaftArtifactViewerEmbedQuery: String = raftArtifactViewerBaseEmbedQuery(desktopModeOffered = true)
 
 /**
@@ -795,34 +799,70 @@ internal const val RAFT_ARTIFACT_VIEWER_HOST_MENU_WITHOUT_DESKTOP = "copy-link,s
 
 /**
  * The `hostMenu` a document is booted with (agreed with the web owner, 1.40.0): `desktop-mode` only where Desktop Mode
- * is offered here ([desktopModeOffered], [raftArtifactViewerOffersDesktopMode]). The web draws its ⋯ strictly by this
- * list and latches it once per document, so an item it shows must work: the App ignores `#host=desktop-mode` where it
- * is not offered, and a document booted with the other list is not reused ([raftArtifactViewerKeptDocumentHostMenuMatches])
- * and is reloaded when the offer changes while it is shown (a column resized across [RaftFilePreviewDesktopViewportWidth]).
+ * is offered here ([desktopModeOffered], [raftArtifactViewerOffersDesktopMode]), `float-window` only where the float
+ * window is ([floatWindowOffered], [raftArtifactViewerOffersFloatWindow]: not in the Artifact column). The web draws its
+ * ⋯ strictly by this list and latches it once per document, so an item it shows must work: the App ignores
+ * `#host=desktop-mode` / `#host=float-window` where it is not offered, and a document booted with another list is not
+ * reused ([raftArtifactViewerKeptDocumentHostMenuMatches]) and is reloaded when the offer changes while it is shown (a
+ * column resized across [RaftFilePreviewDesktopViewportWidth]).
  */
-internal fun raftArtifactViewerHostMenu(desktopModeOffered: Boolean): String =
-    if (desktopModeOffered) RAFT_ARTIFACT_VIEWER_HOST_MENU else RAFT_ARTIFACT_VIEWER_HOST_MENU_WITHOUT_DESKTOP
+internal fun raftArtifactViewerHostMenu(desktopModeOffered: Boolean, floatWindowOffered: Boolean = true): String =
+    RaftArtifactViewerHostAction.entries
+        .filter {
+            when (it) {
+                RaftArtifactViewerHostAction.DesktopMode -> desktopModeOffered
+                RaftArtifactViewerHostAction.FloatWindow -> floatWindowOffered
+                else -> true
+            }
+        }
+        .joinToString(",") { it.wireName }
 
 /**
- * Whether the `hostMenu` in [url]'s query names Desktop Mode (false: none, or one without it). The commas may come back
- * encoded (`%2C`) from an address the page rewrote (`URLSearchParams`).
+ * Whether the float window is offered for a viewer: not in the Artifact column (the column has no float window; the
+ * App ignores `#host=float-window` there), and only where the platform has the in-app browser it floats in. Only what
+ * is known when the document boots: `hostMenu` is latched then.
  */
-internal fun raftArtifactViewerHostMenuOffersDesktop(url: String): Boolean =
+internal fun raftArtifactViewerOffersFloatWindow(inColumn: Boolean, supportsInAppBrowser: Boolean): Boolean =
+    !inColumn && supportsInAppBrowser
+
+/**
+ * The App items the `hostMenu` in [url]'s query names (empty: none). The commas may come back encoded (`%2C`) from an
+ * address the page rewrote (`URLSearchParams`).
+ */
+private fun raftArtifactViewerHostMenuNames(url: String): List<String> =
     raftArtifactViewerQueryParam(url, RAFT_ARTIFACT_VIEWER_HOST_MENU_PARAM)
         ?.replace("%2C", ",")
         ?.replace("%2c", ",")
         ?.split(',')
-        ?.any { it.trim() == RaftArtifactViewerHostAction.DesktopMode.wireName } == true
+        ?.map { it.trim() }
+        .orEmpty()
+
+/** Whether the `hostMenu` in [url]'s query names Desktop Mode (false: none, or one without it). */
+internal fun raftArtifactViewerHostMenuOffersDesktop(url: String): Boolean =
+    RaftArtifactViewerHostAction.DesktopMode.wireName in raftArtifactViewerHostMenuNames(url)
+
+/** Whether the `hostMenu` in [url]'s query names the float window (false: none, or one without it). */
+internal fun raftArtifactViewerHostMenuOffersFloatWindow(url: String): Boolean =
+    RaftArtifactViewerHostAction.FloatWindow.wireName in raftArtifactViewerHostMenuNames(url)
+
+/** The address the kept document [kept] booted from: its WebView's configured source, else its current address. */
+private fun raftArtifactViewerKeptBootUrl(kept: RaftWebViewKeptDocument): String =
+    kept.src.takeUnless { it.isBlank() || it == "about:blank" } ?: kept.currentUrl
 
 /**
- * Whether the kept document [kept] latched the `hostMenu` wanted now ([desktopModeOffered]): the web reads it from the
- * document's first address, which is the WebView's configured source ([RaftWebViewKeptDocument.src]; its current
- * address when none is known). One booted with the other list would show a Desktop Mode item that does nothing, or
- * none where it is offered.
+ * Whether the kept document [kept] latched the `hostMenu` wanted now ([desktopModeOffered], [floatWindowOffered]): the
+ * web reads it from the document's first address, which is the WebView's configured source ([RaftWebViewKeptDocument.src];
+ * its current address when none is known). One booted with another list would show a Desktop Mode or float window item
+ * that does nothing (a page document taken into the Artifact column), or none where it is offered.
  */
-internal fun raftArtifactViewerKeptDocumentHostMenuMatches(kept: RaftWebViewKeptDocument, desktopModeOffered: Boolean): Boolean {
-    val bootUrl = kept.src.takeUnless { it.isBlank() || it == "about:blank" } ?: kept.currentUrl
-    return raftArtifactViewerHostMenuOffersDesktop(bootUrl) == desktopModeOffered
+internal fun raftArtifactViewerKeptDocumentHostMenuMatches(
+    kept: RaftWebViewKeptDocument,
+    desktopModeOffered: Boolean,
+    floatWindowOffered: Boolean = true,
+): Boolean {
+    val bootUrl = raftArtifactViewerKeptBootUrl(kept)
+    return raftArtifactViewerHostMenuOffersDesktop(bootUrl) == desktopModeOffered &&
+        raftArtifactViewerHostMenuOffersFloatWindow(bootUrl) == floatWindowOffered
 }
 
 /** What [url]'s fragment asks the App for (`#host=<request>`: the text after `host=`), or null when it asks for nothing. */
@@ -1069,8 +1109,9 @@ internal fun raftArtifactViewerEmbedQuery(
     hostHead: Int? = null,
     langTag: String? = null,
     desktopModeOffered: Boolean = true,
+    floatWindowOffered: Boolean = true,
 ): String =
-    raftArtifactViewerBaseEmbedQuery(desktopModeOffered) +
+    raftArtifactViewerBaseEmbedQuery(desktopModeOffered, floatWindowOffered) +
         (raftArtifactViewerHostConversationOrNull(conversationId)?.let { "&$RAFT_ARTIFACT_VIEWER_HOST_CONVERSATION_PARAM=$it" } ?: "") +
         (raftArtifactViewerHostHeadOrNull(hostHead)?.let { "&$RAFT_ARTIFACT_VIEWER_HOST_HEAD_PARAM=$it" } ?: "") +
         (raftEmbeddedWebLangOrNull(langTag)?.let { "&$RAFT_EMBEDDED_WEB_LANG_PARAM=$it" } ?: "")
@@ -1087,6 +1128,7 @@ internal fun raftArtifactViewerEmbeddedUrl(
     hostHead: Int? = null,
     langTag: String? = null,
     desktopModeOffered: Boolean = true,
+    floatWindowOffered: Boolean = true,
 ): String {
     val fragment = url.indexOf('#').let { if (it < 0) "" else url.substring(it) }
     val beforeFragment = url.removeSuffix(fragment)
@@ -1095,7 +1137,7 @@ internal fun raftArtifactViewerEmbeddedUrl(
         beforeFragment.substringAfter('?', missingDelimiterValue = "")
             .split('&')
             .filter { it.isNotEmpty() && it.substringBefore('=') !in RaftArtifactViewerEmbedKeys }
-    return path + "?" + (kept + raftArtifactViewerEmbedQuery(conversationId, hostHead, langTag, desktopModeOffered)).joinToString("&") + fragment
+    return path + "?" + (kept + raftArtifactViewerEmbedQuery(conversationId, hostHead, langTag, desktopModeOffered, floatWindowOffered)).joinToString("&") + fragment
 }
 
 /** What the Artifact page's address asks it to open with (slock `artifactPageOpening.ts`). */
@@ -1160,8 +1202,10 @@ internal fun raftArtifactViewerEmbeddedPageUrl(
     opening: RaftArtifactViewerOpening? = null,
     /** Whether Desktop Mode is offered where it opens: `hostMenu` names it only then ([raftArtifactViewerHostMenu]). */
     desktopModeOffered: Boolean = true,
+    /** Whether the float window is offered where it opens: `hostMenu` names it only then ([raftArtifactViewerHostMenu]). */
+    floatWindowOffered: Boolean = true,
 ): String =
-    raftArtifactViewerEmbeddedUrl(raftArtifactViewerPageUrl(webBaseUrl, target), conversationId, hostHead, langTag, desktopModeOffered) +
+    raftArtifactViewerEmbeddedUrl(raftArtifactViewerPageUrl(webBaseUrl, target), conversationId, hostHead, langTag, desktopModeOffered, floatWindowOffered) +
         raftArtifactViewerOpeningQuery(opening)
 
 /**
@@ -1178,6 +1222,7 @@ internal fun raftArtifactViewerWarmUrl(
     hostHead: Int? = null,
     langTag: String? = null,
     desktopModeOffered: Boolean = true,
+    floatWindowOffered: Boolean = true,
 ): String =
     raftArtifactViewerEmbeddedUrl(
         webBaseUrl.trim().trimEnd('/') + "/artifacts/" + RAFT_ARTIFACT_VIEWER_WARM_SEGMENT,
@@ -1185,6 +1230,7 @@ internal fun raftArtifactViewerWarmUrl(
         hostHead,
         langTag,
         desktopModeOffered,
+        floatWindowOffered,
     )
 
 internal const val RAFT_ARTIFACT_VIEWER_WARM_SEGMENT = "raft-app-warm"
@@ -1220,6 +1266,7 @@ internal fun raftArtifactViewerNavigateScript(
     opening: RaftArtifactViewerOpening? = null,
     /** The `hostMenu` the kept document latched ([raftArtifactViewerHostMenu]): the address names the same one. */
     desktopModeOffered: Boolean = true,
+    floatWindowOffered: Boolean = true,
 ): String {
     val cleanOpening = opening.normalizedOrNull()
     val path = Json.encodeToString(String.serializer(), raftArtifactViewerPagePath(target))
@@ -1230,7 +1277,7 @@ internal fun raftArtifactViewerNavigateScript(
         Json.encodeToString(
             String.serializer(),
             raftArtifactViewerPagePath(target) + "?" +
-                raftArtifactViewerEmbedQuery(conversationId, hostHead, langTag, desktopModeOffered) +
+                raftArtifactViewerEmbedQuery(conversationId, hostHead, langTag, desktopModeOffered, floatWindowOffered) +
                 raftArtifactViewerOpeningQuery(cleanOpening),
         )
     val samePathPanelClause =
