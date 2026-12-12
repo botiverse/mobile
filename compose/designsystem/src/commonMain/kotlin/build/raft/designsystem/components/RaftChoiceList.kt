@@ -133,7 +133,8 @@ class RaftChoiceListGroup(val value: String, val label: String)
  *   600) and its description lines (`text-footnote` `foreground-muted`), each cut off on its
  *   own line. 44dp for one line (12dp above and below the name), each line adding its own
  *   height. The whole row chooses; `brand-soft` under a mouse, the press overlay on press.
- *   Disabled rows take the disabled ink and choose nothing.
+ *   Disabled rows choose nothing: the mark and name take the disabled ink, the media fades and the
+ *   lines under the name drop only to `foreground-hint` (raft-ui 0.116.2).
  * - [action]: a button at the row's end (a 32dp ghost [RaftIconButton] "Studio Mac details"),
  *   centred on the name's line, outside the row's selectable node, so pressing it chooses
  *   nothing and it is not read into the radio's name. Rows keep 44dp at their end for it.
@@ -599,7 +600,9 @@ private fun <T> ChoiceListRow(
                     RaftText(
                         line,
                         style = typography.footnote,
-                        color = if (enabled) colors.foregroundMuted else colors.foregroundDisabled,
+                        // raft-ui 0.116.2 (#1638): a disabled row's lines under the name drop only to
+                        // `foreground-hint`, so the reason it can't be chosen stays readable.
+                        color = if (enabled) colors.foregroundMuted else colors.foregroundHint,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
