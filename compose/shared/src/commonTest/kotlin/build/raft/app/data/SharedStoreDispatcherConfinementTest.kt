@@ -23,6 +23,7 @@ import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -316,17 +317,26 @@ class SharedStoreDispatcherConfinementTest {
                 lastMessagePreview = "initial",
                 latestActivitySeq = "10",
             )
+        val inboxReads = MutableStateFlow(0)
+        val servedSnapshot =
+            MutableStateFlow(
+                InboxSnapshot(
+                    server = ServerSummary(ServerId("server-1"), "One", unreadCount = 2),
+                    items = listOf(initialRow),
+                    totalUnreadCount = 2,
+                    hasMore = false,
+                )
+            )
         val inbox =
             FakeInboxRepository(
+                // Every read answers what the server holds at that moment ([servedSnapshot]).
                 initialSnapshots =
-                    listOf(
-                        InboxSnapshot(
-                            server = ServerSummary(ServerId("server-1"), "One", unreadCount = 2),
-                            items = listOf(initialRow),
-                            totalUnreadCount = 2,
-                            hasMore = false,
-                        )
-                    )
+                    object : AbstractList<InboxSnapshot>() {
+                        override val size: Int get() = 1
+
+                        override fun get(index: Int): InboxSnapshot = servedSnapshot.value
+                    },
+                beforeInitialLoad = { callNumber -> inboxReads.value = callNumber },
             )
         val store =
             activityStore(
@@ -452,16 +462,40 @@ class SharedStoreDispatcherConfinementTest {
             }
 
             // 6. Filter change via dispatch() from simulated main thread, then applyRemoteDoneOnStore from worker.
+            // From here the server answers the row as the writes above left it (confirmed send m-12, read):
+            // a read must never serve a copy older than the row shown, which the Done hold reads as newer
+            // activity and lets back in.
+            servedSnapshot.value =
+                InboxSnapshot(
+                    server = ServerSummary(ServerId("server-1"), "One", unreadCount = 0),
+                    items =
+                        listOf(
+                            initialRow.copy(
+                                unreadCount = 0,
+                                lastMessageId = MessageId("m-12"),
+                                lastMessagePreview = "optimistic activity send",
+                                latestActivitySeq = "12",
+                            )
+                        ),
+                    totalUnreadCount = 0,
+                    hasMore = false,
+                )
             withContext(simulatedMain) {
                 store.dispatch(SharedActivityIntent.SetFilter(InboxFilter.Unread))
             }
             withTimeout(5_000L) {
                 store.state.first { it.selectedFilter == InboxFilter.Unread && it.loaded && !it.loading && !it.refreshing }
             }
+            // SetFilter(All) shows the cached All page at once (loaded, not loading, not refreshing)
+            // and its load only marks refreshing once it runs: wait for that load to reach the
+            // repository before waiting for the settled state, so the remote Done below cannot land
+            // ahead of the load's answer.
+            val readsBeforeAll = inboxReads.value
             withContext(simulatedMain) {
                 store.dispatch(SharedActivityIntent.SetFilter(InboxFilter.All))
             }
             withTimeout(5_000L) {
+                inboxReads.first { it > readsBeforeAll }
                 store.state.first {
                     it.selectedFilter == InboxFilter.All && it.loaded && !it.loading && !it.refreshing && it.items.size == 1
                 }
