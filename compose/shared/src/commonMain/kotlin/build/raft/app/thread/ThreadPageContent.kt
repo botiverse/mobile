@@ -156,6 +156,8 @@ internal data class ThreadPageContentData(
     val lounge: ThreadPageLounge? = null,
     /** Raft Agent Voice: starts a voice call for an eligible 1:1 Agent DM; null elsewhere. */
     val onStartCall: (() -> Unit)? = null,
+    /** Non-null only for 1:1 Agent DMs; resolved inside the header slot (#proj-mobile:#637). */
+    val dmVoiceCallSource: build.raft.app.agents.ThreadDmAgentVoiceCallSource? = null,
     val agentFollowersHeader: @Composable () -> Unit,
     /** Task v2: the task conversation's status / assignee / follow bar under the header; null elsewhere. */
     val taskConversationBar: (@Composable () -> Unit)? = null,
@@ -293,6 +295,8 @@ fun rememberThreadPageContentScaffoldSlots(
     lounge: ThreadPageLounge? = null,
     /** Raft Agent Voice: starts a voice call for an eligible 1:1 Agent DM; null elsewhere. */
     onStartCall: (() -> Unit)? = null,
+    /** Non-null only for 1:1 Agent DMs; resolved inside the header slot (#proj-mobile:#637). */
+    dmVoiceCallSource: build.raft.app.agents.ThreadDmAgentVoiceCallSource? = null,
     agentFollowersHeader: @Composable () -> Unit = {},
     taskConversationBar: (@Composable () -> Unit)? = null,
     channelConversionStrip: (@Composable () -> Unit)? = null,
@@ -418,6 +422,7 @@ fun rememberThreadPageContentScaffoldSlots(
             ThreadPageContentData(
                 lounge = lounge,
                 onStartCall = onStartCall,
+                dmVoiceCallSource = dmVoiceCallSource,
                 agentFollowersHeader = agentFollowersHeader,
                 taskConversationBar = taskConversationBar,
                 channelConversionStrip = channelConversionStrip,
@@ -1324,7 +1329,11 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                         onThreadEvent("openMembersPager", null, null, null)
                     },
                     lounge = data.lounge,
-                    onStartCall = data.onStartCall,
+                    onStartCall =
+                        data.onStartCall
+                            ?: data.dmVoiceCallSource?.let { source ->
+                                build.raft.app.agents.rememberThreadDmAgentVoiceCallAction(source)
+                            },
                     onShowSettings = showSettings,
                     settingsOpen = channelDetailsOpen,
                     onTitleClick =

@@ -4820,6 +4820,8 @@ private fun SharedThreadRouteContentContent(
     val threadRouteEventHandler = buildThreadRouteEventHandler()
     ThreadSyncCorePrefetchRefreshEffect(
         flagRevision = sharedStores.syncCorePrefetchQueue.flagRevision,
+        serverId = currentServerId,
+        enabled = sharedStores.syncCorePrefetchQueue::isEnabled,
         linkedTasks = linkedTasksProjection,
         handler = threadRouteEventHandler,
         memory = syncCorePrefetchMemory,
@@ -5102,7 +5104,7 @@ private fun SharedThreadRouteContentContent(
                 build.raft.app.agents.StandaloneAgentVoiceCallOverlay()
             },
             lounge = threadLounge,
-            onStartCall = threadLoungeSelectionQuote.onStartCall,
+            dmVoiceCallSource = threadLoungeSelectionQuote.dmVoiceCallSource,
                 initialComposerKeyboardInsetDp =
                     androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
                         adaptivePageKeyboardInsetDp
