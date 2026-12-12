@@ -4491,6 +4491,16 @@ internal class SharedThreadStore(
                 // row may already read "failed" here. Drop it from the stability baseline too, or
                 // the failed-row retention would resurrect it beside the delivered message even
                 // when the canonical response carries no random-id echo (feedback 03e9a2f6).
+                // #wg-mobile-feedback:#379: a page whose message this timeline filtered out (another
+                // thread's row, an unreadable row) does not prove the send is on screen: the local
+                // row stays until the sent message itself arrives (live echo or refresh).
+                val sentOnScreen =
+                    page.messages.any { sent ->
+                        sent.id.isNotBlank() && appended.messages.any { it.id == sent.id }
+                    }
+                if (!sentOnScreen) {
+                    return@reducePayloadPatch payload
+                }
                 val selected =
                     appended
                         .withoutLocalSendMessage(messageId)
@@ -4595,7 +4605,19 @@ internal class SharedThreadStore(
             if (!routeStillCurrent(currentPayload, "thread_reaction", "mutation_apply", payload)) {
                 return@reducePayloadPatch payload
             }
-            payload.withThreadContentProjectionFrom(selected)
+            // A send or a live message that landed while the cache write was suspended is on
+            // [payload], not on the snapshot: apply the mutation to the timeline on screen now
+            // (#wg-mobile-feedback:#379).
+            val rebased =
+                if (payload === currentPayload) {
+                    selected
+                } else {
+                    payload
+                        .withMessageMutationSummary(summary, currentUserId, currentUserName)
+                        .withRouteContext(payload)
+                        .preserveStableTimelineFrom(payload, preserveSelectedReactions = false)
+                }
+            payload.withThreadContentProjectionFrom(rebased)
         }
     }
 

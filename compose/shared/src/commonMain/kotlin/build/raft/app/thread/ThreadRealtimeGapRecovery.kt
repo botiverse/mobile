@@ -997,30 +997,41 @@ internal class ThreadRealtimeGapRecovery(
                                 viewportFollowsLatest = viewportFollowsLatest,
                             )
                         val currentIds = currentPayload.messages.mapTo(mutableSetOf()) { it.id }
-                        val next =
+                        when (decision) {
+                            GapCatchUpDecision.MergeAtNewestEdge,
+                            GapCatchUpDecision.ReplaceWithLatestPage -> detachedTailNewerHintSeq = null
+                            GapCatchUpDecision.DetachFromTail -> {
+                                val observedHeadSeq =
+                                    pageMessages.mapNotNull { it.seq }.maxOrNull()
+                                        ?: ((requestPayload.messages.mapNotNull { it.seq }.maxOrNull() ?: 0L) + 1L)
+                                detachedTailNewerHintSeq = maxOf(detachedTailNewerHintSeq ?: 0L, observedHeadSeq)
+                            }
+                        }
+                        // The decision applied to a base timeline. Pure: it runs again at write time
+                        // against the timeline on screen then, should a send or a live message have
+                        // landed while the cache write below was suspended (#wg-mobile-feedback:#379).
+                        fun nextOnto(base: RaftThreadScreenPayload): RaftThreadScreenPayload =
                             when (decision) {
                                 GapCatchUpDecision.MergeAtNewestEdge -> {
-                                    detachedTailNewerHintSeq = null
                                     val merged =
-                                        currentPayload
+                                        base
                                             .mergePagedMessages(
                                                 pageMessages = pageMessages,
                                                 before = false,
                                                 pageSize = catchUpResult.data.requestedPageSize
                                             )
-                                            .preserveStableTimelineFrom(currentPayload)
+                                            .preserveStableTimelineFrom(base)
                                     merged.copy(
                                         canLoadMoreAfter = false,
                                         newerMessagesStatus = "idle",
                                     )
                                 }
                                 GapCatchUpDecision.ReplaceWithLatestPage -> {
-                                    detachedTailNewerHintSeq = null
                                     // Messages that reached this timeline by realtime WHILE the request
                                     // was in flight (not on screen when it was made, not on the page)
                                     // are newer than the page snapshot: keep them on top of it.
                                     val arrivedDuringFetch =
-                                        currentPayload.messages.filter { message ->
+                                        base.messages.filter { message ->
                                             message.id !in requestMessageIds &&
                                                 message.seq != null &&
                                                 pageMessages.none { it.id == message.id }
@@ -1040,19 +1051,15 @@ internal class ThreadRealtimeGapRecovery(
                                             olderMessagesStatus = "idle",
                                         )
                                         .withRouteContext(initial)
-                                        .preserveStableTimelineFrom(currentPayload)
+                                        .preserveStableTimelineFrom(base)
                                 }
-                                GapCatchUpDecision.DetachFromTail -> {
-                                    val observedHeadSeq =
-                                        pageMessages.mapNotNull { it.seq }.maxOrNull()
-                                            ?: ((requestPayload.messages.mapNotNull { it.seq }.maxOrNull() ?: 0L) + 1L)
-                                    detachedTailNewerHintSeq = maxOf(detachedTailNewerHintSeq ?: 0L, observedHeadSeq)
-                                    currentPayload.copy(
+                                GapCatchUpDecision.DetachFromTail ->
+                                    base.copy(
                                         canLoadMoreAfter = true,
                                         newerMessagesStatus = "idle",
                                     )
-                                }
                             }
+                        val next = nextOnto(currentPayload)
                         val selected =
                             (if (next.durableLastKnown) next else dataSource.cacheCanonicalPayload(next, visiblePayloadOwnerScopeId))
                                 .withRouteContext(initial)
@@ -1078,7 +1085,17 @@ internal class ThreadRealtimeGapRecovery(
                                 return@reducePayloadPatch latestPayload
                             }
                             applied = true
-                            latestPayload.withThreadContentProjectionFrom(selected)
+                            // Rows that landed during the suspension above are on [latestPayload],
+                            // not on [currentPayload]: apply the catch-up to the timeline on screen now.
+                            val rebased =
+                                if (latestPayload === currentPayload) {
+                                    selected
+                                } else {
+                                    nextOnto(latestPayload)
+                                        .withRouteContext(initial)
+                                        .preserveStableTimelineFrom(latestPayload)
+                                }
+                            latestPayload.withThreadContentProjectionFrom(rebased)
                         }
                         val added = pageMessages.count { message -> message.id !in currentIds }
                         diagnosticsLogger?.invoke(
