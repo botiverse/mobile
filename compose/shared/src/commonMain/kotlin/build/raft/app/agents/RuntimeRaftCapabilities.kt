@@ -15,7 +15,7 @@ import org.jetbrains.compose.resources.StringResource
  * slock's table moves on (`scripts/sync_slock_runtime_capabilities.py --check`). Update both together.
  */
 internal object RuntimeRaftCapabilityTable {
-    const val SLOCK_SHA = "304b42b31ca226479f36c0287cc0bf7752f33098"
+    const val SLOCK_SHA = "adf294b30c0a37b1c306da6a7c36f77f15ab8eca"
 
     val recommendedRuntimeIds: List<String> = listOf("claude", "codex")
 
@@ -39,7 +39,8 @@ internal object RuntimeRaftCapabilityTable {
             "dsh" to RuntimeRaftCapabilities(midTurnSteering = true, subagents = true, compactionReported = true),
             "bottega" to RuntimeRaftCapabilities(midTurnSteering = true, subagents = false, compactionReported = false),
             "muse" to RuntimeRaftCapabilities(midTurnSteering = true, subagents = true, compactionReported = false),
-            "devin" to RuntimeRaftCapabilities(midTurnSteering = true, subagents = false, compactionReported = false)
+            "devin" to RuntimeRaftCapabilities(midTurnSteering = true, subagents = false, compactionReported = false),
+            "minimax-code" to RuntimeRaftCapabilities(midTurnSteering = false, subagents = false, compactionReported = false)
         )
 }
 

@@ -21,6 +21,10 @@ import build.raft.app.resources.Res
 import build.raft.app.resources.settings_computers_runtime_auth_bottega_credentials
 import build.raft.app.resources.settings_computers_runtime_auth_devin_credentials
 import build.raft.app.resources.settings_computers_runtime_auth_dsh_credentials
+import build.raft.app.resources.settings_computers_runtime_auth_region_international
+import build.raft.app.resources.settings_computers_runtime_auth_region_mainland_china
+import build.raft.app.resources.settings_computers_runtime_auth_region_minimax_china
+import build.raft.app.resources.settings_computers_runtime_auth_region_minimax_global
 import build.raft.app.model.RuntimeAuthAccountLabel
 import build.raft.app.model.RuntimeAuthLoginEventPushed
 import build.raft.app.model.RuntimeAuthLoginOutcome
@@ -72,6 +76,52 @@ class ComputerRuntimeAuthSessionTest {
         session.close()
         runCurrent()
         assertTrue(ops.calls.none { it.startsWith("cancel") }, "an ended login is not cancelled")
+    }
+
+    @Test
+    fun minimaxCodeSignInPreselectsGlobalRegionWhileKimiStartsUnselected() = runTest {
+        val kimiOps = FakeAuthOps()
+        val kimi = signIn(RuntimeAuthRuntime.Kimi, kimiOps)
+        kimi.open()
+        runCurrent()
+        assertTrue(kimi.state.choosingRegion)
+        assertNull(kimi.state.region, "Kimi has no preselected region")
+        assertTrue(kimiOps.calls.isEmpty())
+
+        val defaultOps = FakeAuthOps()
+        val minimaxDefault = signIn(RuntimeAuthRuntime.MinimaxCode, defaultOps)
+        minimaxDefault.open()
+        runCurrent()
+        assertTrue(minimaxDefault.state.choosingRegion)
+        assertEquals(RuntimeAuthLoginRegion.Global, minimaxDefault.state.region, "MiniMax Code preselects Global")
+        assertTrue(defaultOps.calls.isEmpty(), "does not start before Continue")
+        minimaxDefault.continueWithRegion()
+        runCurrent()
+        assertEquals(listOf("start minimax-code region=global provider=null"), defaultOps.calls)
+        defaultOps.start.complete(RuntimeAuthCall.Done(LOGIN))
+        runCurrent()
+        minimaxDefault.close()
+        runCurrent()
+
+        val chinaOps = FakeAuthOps()
+        val minimaxChina = signIn(RuntimeAuthRuntime.MinimaxCode, chinaOps)
+        minimaxChina.open()
+        minimaxChina.chooseRegion(RuntimeAuthLoginRegion.MainlandCn)
+        assertEquals(RuntimeAuthLoginRegion.MainlandCn, minimaxChina.state.region)
+        minimaxChina.continueWithRegion()
+        runCurrent()
+        assertEquals(listOf("start minimax-code region=mainland-cn provider=null"), chinaOps.calls)
+        minimaxChina.retry()
+        runCurrent()
+        assertEquals(
+            listOf("start minimax-code region=mainland-cn provider=null", "start minimax-code region=mainland-cn provider=null"),
+            chinaOps.calls,
+            "Try Again keeps the chosen region",
+        )
+        chinaOps.start.complete(RuntimeAuthCall.Done(LOGIN))
+        runCurrent()
+        minimaxChina.close()
+        runCurrent()
     }
 
     @Test
@@ -283,6 +333,47 @@ class ComputerRuntimeAuthSessionTest {
         assertEquals(RuntimeAuthRuntime.Devin, RuntimeAuthRuntime.forRaftRuntime("devin"))
         assertEquals(RuntimeAuthRuntime.Devin, RuntimeAuthRuntime.fromWire("devin"))
         assertEquals("curl -fsSL https://cli.devin.ai/install.sh | bash", RUNTIME_INSTALL_COMMANDS["devin"])
+        // MiniMax Code (slock #18945, #18952): device-code login (Global preselected, or China), no logout, `unknown` once installed.
+        assertEquals(
+            ComputerRuntimeAuthAction.SignIn,
+            action(
+                RuntimeAuthRuntime.MinimaxCode,
+                RuntimeAuthStatus.Unknown,
+                VIEW.copy(runtimes = listOf(RuntimeAuthRuntime.MinimaxCode), logoutRuntimes = emptyList()),
+            ),
+        )
+        assertNull(
+            action(
+                RuntimeAuthRuntime.MinimaxCode,
+                RuntimeAuthStatus.LoggedIn(),
+                VIEW.copy(runtimes = listOf(RuntimeAuthRuntime.MinimaxCode), logoutRuntimes = emptyList()),
+            ),
+            "MiniMax Code has no sign-out",
+        )
+        assertEquals(
+            ComputerRuntimeAuthAction.Unavailable(RuntimeAuthUnavailableReason.NotInstalled),
+            action(
+                RuntimeAuthRuntime.MinimaxCode,
+                RuntimeAuthStatus.Unavailable(RuntimeAuthUnavailableReason.NotInstalled),
+                VIEW.copy(runtimes = listOf(RuntimeAuthRuntime.MinimaxCode), logoutRuntimes = emptyList()),
+            ),
+        )
+        assertEquals(
+            Res.string.settings_computers_runtime_auth_region_minimax_global,
+            runtimeAuthLoginRegionLabel(RuntimeAuthRuntime.MinimaxCode, RuntimeAuthLoginRegion.Global),
+        )
+        assertEquals(
+            Res.string.settings_computers_runtime_auth_region_minimax_china,
+            runtimeAuthLoginRegionLabel(RuntimeAuthRuntime.MinimaxCode, RuntimeAuthLoginRegion.MainlandCn),
+        )
+        assertEquals(
+            Res.string.settings_computers_runtime_auth_region_mainland_china,
+            runtimeAuthLoginRegionLabel(RuntimeAuthRuntime.Kimi, RuntimeAuthLoginRegion.MainlandCn),
+        )
+        assertEquals(
+            Res.string.settings_computers_runtime_auth_region_international,
+            runtimeAuthLoginRegionLabel(RuntimeAuthRuntime.Kimi, RuntimeAuthLoginRegion.Global),
+        )
         assertEquals(
             ComputerRuntimeAuthAction.Unavailable(RuntimeAuthUnavailableReason.NotInstalled),
             action(RuntimeAuthRuntime.Claude, RuntimeAuthStatus.Unavailable(RuntimeAuthUnavailableReason.NotInstalled)),

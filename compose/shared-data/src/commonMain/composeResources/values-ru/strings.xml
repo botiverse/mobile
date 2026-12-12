@@ -6761,6 +6761,8 @@
     <string name="settings_computers_runtime_auth_region_prompt">Выберите аккаунт %1$s.</string>
     <string name="settings_computers_runtime_auth_region_mainland_china">Kimi Code (kimi.com/code)</string>
     <string name="settings_computers_runtime_auth_region_international">Kimi Code (kimi.ai/code)</string>
+    <string name="settings_computers_runtime_auth_region_minimax_global">MiniMax Global</string>
+    <string name="settings_computers_runtime_auth_region_minimax_china">MiniMax Китай</string>
     <string name="settings_computers_runtime_auth_region_search">Поиск регионов</string>
     <string name="settings_computers_runtime_auth_continue">Продолжить</string>
     <string name="settings_computers_runtime_auth_starting">Запуск входа (%1$s)…</string>
