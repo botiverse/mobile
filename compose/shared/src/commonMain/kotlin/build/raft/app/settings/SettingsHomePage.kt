@@ -180,6 +180,7 @@ import build.raft.app.shell.AppShellMobileAppTabEffects
 import build.raft.app.shell.AppShellMobileAppTabHost
 import build.raft.app.shell.AppShellMobileAppTabShellEnv
 import build.raft.app.shell.appShellHandleMobileAppTabBack
+import build.raft.app.shell.appShellHomeSidebarOrderFor
 import build.raft.app.shell.appShellResolveMobileAppTabServerName
 import build.raft.app.shell.appShellTryOpenMobileAppTab
 import build.raft.app.shell.appShellTrySelectMobileAppTab
@@ -5137,7 +5138,7 @@ private fun RaftAppShellReadyContent(
     val useNativeMobileRailPlaces = mobilePlacesShell.enabled && !mobilePlacesShell.isDesktopHost && navRailActive
     val useDesktopRailPlaces = railPlacesEnabled && !useNativeMobileRailPlaces
     val activeRailPlacesSnapshot = if (useDesktopRailPlaces) railPlacesState.activeSnapshot else null
-    val homeSidebarOrder = (homeState.content as? SharedHomeContentState.Content)?.snapshot?.sidebarOrder
+    val homeSidebarOrder = appShellHomeSidebarOrderFor(homeState.content, readyServerId)
     AppShellRailPlacesEffects(
         bridge = bridge,
         readySession = readySession,
