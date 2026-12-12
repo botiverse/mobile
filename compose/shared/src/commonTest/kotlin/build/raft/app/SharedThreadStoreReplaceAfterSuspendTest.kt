@@ -18,6 +18,7 @@ import build.raft.app.thread.SharedThreadDataSource
 import build.raft.app.thread.SharedThreadIntent
 import build.raft.app.thread.SharedThreadStore
 import build.raft.app.thread.ThreadMessageDeliverySending
+import build.raft.app.thread.ThreadMessageDeliverySent
 import build.raft.app.thread.ThreadTransientLocalSendIdPrefix
 import build.raft.app.thread.resolveThreadRouteIdentity
 import kotlin.test.Test
@@ -228,6 +229,9 @@ class SharedThreadStoreReplaceAfterSuspendTest {
         val ids = store.state.value.payload.messages.map { it.id }
         assertTrue("server-sent" !in ids, ids.toString())
         assertTrue(localSendId in ids, "the sent message is not on screen, so its local row stays: $ids")
+        val localRow = store.state.value.payload.messages.single { it.id == localSendId }
+        assertEquals(ThreadMessageDeliverySent, localRow.deliveryState, "the server accepted it: delivered, not sending")
+        assertEquals(null, localRow.pendingSendContext, "nothing left for a retry to resend")
         scope.cancel()
     }
 

@@ -4492,14 +4492,17 @@ internal class SharedThreadStore(
                 // the failed-row retention would resurrect it beside the delivered message even
                 // when the canonical response carries no random-id echo (feedback 03e9a2f6).
                 // #wg-mobile-feedback:#379: a page whose message this timeline filtered out (another
-                // thread's row, an unreadable row) does not prove the send is on screen: the local
-                // row stays until the sent message itself arrives (live echo or refresh).
+                // thread's row, an unreadable row) does not prove the send is on screen, so the
+                // local row stays. The server has accepted it and its journal entry is cleared
+                // below, so the row is marked delivered: it must not spin as "sending" or time out
+                // to "failed" with a retry that would send an already delivered message again
+                // (the echo and the refresh are filtered the same way, so nothing replaces it).
                 val sentOnScreen =
                     page.messages.any { sent ->
                         sent.id.isNotBlank() && appended.messages.any { it.id == sent.id }
                     }
                 if (!sentOnScreen) {
-                    return@reducePayloadPatch payload
+                    return@reducePayloadPatch payload.withLocalSendMarkedDelivered(messageId)
                 }
                 val selected =
                     appended
@@ -5556,4 +5559,23 @@ private fun mergeDurableOverlayMessages(
         }
     }
     return byId.values.toList().sortedByThreadTimeline()
+}
+
+/**
+ * #wg-mobile-feedback:#379: the local row of [localMessageId] as delivered (the server accepted the
+ * send) when the sent message cannot be shown in this timeline: no "sending" spinner, no failed
+ * retry, no pending-send context the drainer could resend.
+ */
+internal fun RaftThreadScreenPayload.withLocalSendMarkedDelivered(localMessageId: String): RaftThreadScreenPayload {
+    if (messages.none { it.id == localMessageId }) return this
+    return copy(
+        messages =
+            messages.map { message ->
+                if (message.id == localMessageId) {
+                    message.copy(deliveryState = ThreadMessageDeliverySent, pendingSendContext = null)
+                } else {
+                    message
+                }
+            }
+    )
 }
