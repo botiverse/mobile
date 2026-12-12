@@ -495,6 +495,11 @@ private fun InboxItem.isConversationRow(): Boolean =
         var readState: Boolean = false,
         /** Answers not judged as their read was behind the accepted one (web `readBehind`, `;read_behind=N`). */
         var readBehind: Int = 0,
+        /**
+         * Web `live.readBefore` (#raft-architecture:#67): at the patch the message's seq was at or below the
+         * scope's accepted read (the read landed before the message), `;read_before=1`; absent otherwise.
+         */
+        val readBefore: Boolean = false,
     )
 
     private class PendingServedAheadFollowup(
@@ -534,9 +539,12 @@ private fun InboxItem.isConversationRow(): Boolean =
     }
 
     /** A row patched in place by a live message. */
-    fun notePatched(row: InboxItem, trigger: InboxRefreshTrigger, reread: String? = null, cause: String = "") {
+    fun notePatched(row: InboxItem, trigger: InboxRefreshTrigger, reread: String? = null, cause: String = "", readBefore: Boolean = false) {
         val scopeId = row.inPlaceScopeId() ?: return
-        remember(scopeId, Expectation(trigger, existed = true, seq = row.latestActivitySeq, until = 0L, reread = reread, cause = cause))
+        remember(
+            scopeId,
+            Expectation(trigger, existed = true, seq = row.latestActivitySeq, until = 0L, reread = reread, cause = cause, readBefore = readBefore),
+        )
     }
 
     /** An unlisted followed thread inserted live in place from `thread:updated` (web `noteInsertedRow` + `noteInPlaceRow`). */
@@ -591,7 +599,8 @@ private fun InboxItem.isConversationRow(): Boolean =
                 until = now + ActivityInPlaceCheckTtlMillis,
                 reread = expected.reread,
                 at = now,
-                cause = expected.cause
+                cause = expected.cause,
+                readBefore = expected.readBefore,
             )
         if (expectations.size <= ActivityInPlaceExpectationsCap) return
         expectations.entries.removeAll { (_, known) -> now > known.until }
@@ -1206,12 +1215,13 @@ private fun InboxItem.isConversationRow(): Boolean =
     /**
      * Web `outcomeDetail` past the result: `;reread=`, the event's cause, `;age_ms=` (since the row
      * was patched), `;read_state=` and `;read_behind=N` (when an answer was behind the read, and
-     * always for an expired check).
+     * always for an expired check), then `;read_before=1` when the live message was already read at the patch.
      */
     private fun webListSuffix(expected: Expectation, now: Long, readBehindAlways: Boolean): String =
         (expected.reread?.let { ";reread=$it" } ?: "") + expected.cause +
             ";age_ms=${now - expected.at};read_state=${if (expected.readState) 1 else 0}" +
-            if (readBehindAlways || expected.readBehind > 0) ";read_behind=${expected.readBehind}" else ""
+            (if (readBehindAlways || expected.readBehind > 0) ";read_behind=${expected.readBehind}" else "") +
+            if (expected.readBefore) ";read_before=1" else ""
 
     /**
      * Web `emitExpired`: a note no answer judged within the stale-list bound, `result=expired`,

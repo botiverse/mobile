@@ -177,7 +177,12 @@ private fun applyLive(row: ActivityRowState, event: ActivityRowEvent.Live): Acti
     val counts = event.counts ?: return reread(row, ActivityRowRereadReason.Unjudged)
     val highest = row.applied.lastOrNull()?.seq ?: position
     val inversion = compareActivityRowSeq(event.seq, highest) < 0
-    val entry = ActivityRowAppliedSeq(event.seq, counts = counts, mention = event.mentionsViewer, moves = !stays)
+    // Already read (#raft-architecture:#67, slock live_at_or_below_read_seq_*): a read from another device
+    // reached the row before the message did. Recorded (a repeat is still a repeat; it moves the row as any
+    // message does) but it neither counts nor lights the @. After a Mark as Unread `readSeq` is cleared (only
+    // the ceiling is kept), so a message then counts as usual.
+    val read = row.readSeq != null && compareActivityRowSeq(event.seq, row.readSeq) <= 0
+    val entry = ActivityRowAppliedSeq(event.seq, counts = !read && counts, mention = !read && event.mentionsViewer, moves = !stays)
     val applied = (row.applied + entry).sortedWith { a, b -> compareActivityRowSeq(a.seq, b.seq) }
     val next =
         row.withVerdict(entry.counts, entry.mention).copy(applied = applied, inversionObserved = row.inversionObserved || inversion)

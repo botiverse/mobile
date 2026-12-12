@@ -1258,4 +1258,41 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         assertEquals(ActivityInPlaceDriftField.Both, both.field)
         assertEquals("both", both.stateTransitionTraceAttrs().getValue("inbox.inplace.field").jsonPrimitive.content)
     }
+
+    @Test
+    fun aLiveMessageAnotherDevicesReadAlreadyCoversAddsNoUnreadOrMention() = runTest {
+        // #raft-architecture:#67 (slock live_at_or_below_read_seq_read_first / _equal): the read through 11
+        // lands (read_state:updated) before message:new of 11.
+        val f = loadedStore(listOf(listOf(otherRow, channelRow)))
+        readStates.writeReadStateCheckpoint(
+            ServerId("server-1"),
+            MemberId("user-1"),
+            ChannelId("channel-1"),
+            PerReceiverReadStateCheckpoint(version = 5L, maxReadSeq = 11L)
+        )
+
+        f.store.dispatch(live("m-11", channelId = "channel-1", seq = 11L, mentionsMe = true))
+        val read = f.store.state.value.items.single { it.key == channelRow.key }
+        assertEquals("11", read.latestActivitySeq, "the row still moves")
+        assertEquals(0, read.unreadCount)
+        assertFalse(read.hasMention)
+
+        // A message past the read counts as usual.
+        f.store.dispatch(live("m-12", channelId = "channel-1", seq = 12L))
+        assertEquals(1, f.store.state.value.items.single { it.key == channelRow.key }.unreadCount)
+    }
+
+    @Test
+    fun aPatchOfAMessageAlreadyReadCarriesReadBefore() {
+        val drift = ActivityInPlaceDriftCheck(nowMillis = { 0L })
+        val row = channelRow.copy(latestActivitySeq = "11")
+
+        drift.notePatched(row, InboxRefreshTrigger.MessageNew, readBefore = true)
+        val readBefore = drift.check(local = listOf(row, otherRow), served = listOf(row.copy(unreadCount = 1), otherRow)).single()
+        assertEquals("1", readBefore.fields()["read_before"])
+
+        drift.notePatched(row, InboxRefreshTrigger.MessageNew)
+        val unread = drift.check(local = listOf(row, otherRow), served = listOf(row.copy(unreadCount = 1), otherRow)).single()
+        assertNull(unread.fields()["read_before"], "absent when the message was not read at the patch")
+    }
 }
