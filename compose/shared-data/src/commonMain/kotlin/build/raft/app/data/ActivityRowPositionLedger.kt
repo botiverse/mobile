@@ -107,10 +107,11 @@ import kotlinx.atomicfu.locks.synchronized
             unreadCount = row.unreadCount,
             hasMention = row.hasMention,
             position = if (valid) kept!!.position else shown?.takeIf(::isCanonicalActivitySeq),
-            // #raft-architecture:#67 (slock read_below_uncounted_mention_keeps_at): an @ on an applied line that did
-            // not move the row sits above its position, so the row is not mention-only for it (the reducer keeps
-            // `mentionOnly` false there too): a read through the position keeps that @, one through the @ clears it.
-            mentionOnly = row.unreadCount == 0 && row.hasMention && applied.none { it.mention && !it.moves },
+            // #raft-architecture:#67 (slock read_below_uncounted_mention_keeps_at): a line applied without moving the
+            // row (an @ past the mute) only stays put on a row that was not mention-only, and the reducer keeps
+            // `mentionOnly` false after it; so does this. A read through the position keeps that @, and one through
+            // the @ clears it (also once the ledger's fold has already read the line).
+            mentionOnly = row.unreadCount == 0 && row.hasMention && applied.none { !it.moves },
             applied = applied,
             inversionObserved = if (valid) kept!!.inversionObserved else false,
             readSeq = readSeq,
