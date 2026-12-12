@@ -19,6 +19,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.jetbrains.compose.resources.StringResource
 import build.raft.app.data.APP_LINK_HANDLE_FRESH_MILLIS
 import build.raft.app.data.AppLinkActionResult
@@ -33,6 +36,7 @@ import build.raft.app.data.RaftLinkCardButtonVariant
 import build.raft.app.data.RaftLinkCardSealTo
 import build.raft.app.data.RaftLinkCardV2Element
 import build.raft.app.data.RaftMessageCardForm
+import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.RaftSealedInputsBinding
 import build.raft.app.data.RaftSealedInputsBindingInputs
 import build.raft.app.data.appLinkClientRequestId
@@ -56,6 +60,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -151,7 +156,7 @@ internal fun rememberThreadAppLinkCardPress(
     /** What the press lives as long as: the link (a link card), or the message (a card message, RFC 086). */
     key: Any? = card.url,
 ): ThreadAppLinkCardPress {
-    val scope = rememberCoroutineScope()
+    val compositionScope = rememberCoroutineScope()
     val failed = stringResource(Res.string.thread_link_preview_action_failed)
     val undo = stringResource(Res.string.common_undo)
     val refreshFailed = stringResource(Res.string.thread_link_preview_refresh_failed)
@@ -171,7 +176,7 @@ internal fun rememberThreadAppLinkCardPress(
             ThreadAppLinkCardPress(
                 card = card,
                 actions = actions,
-                scope = scope,
+                scope = linkCardPressWorkScope(compositionScope),
                 failedText = failed,
                 undoLabel = undo,
                 refreshFailedText = refreshFailed,
@@ -196,6 +201,23 @@ internal fun rememberThreadAppLinkCardPress(
         }
     // The card is read again after a press: its handles and revision are the latest one's.
     press.card = card
+    // An Undo window never ends with nothing sent (web `hold()` in linkCardExecute.tsx executes
+    // "whatever the hover card does meanwhile"): the card leaving (another page, scrolled away, a
+    // new press for new actions) or the app going to the background sends it at once.
+    DisposableEffect(press) { onDispose { press.leave() } }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(press, lifecycleOwner) {
+        val observer =
+            LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_STOP -> press.background()
+                    Lifecycle.Event.ON_START -> press.foreground()
+                    else -> Unit
+                }
+            }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val activity = actions?.activity
     if (activity != null) {
         DisposableEffect(activity, press) {
@@ -204,6 +226,17 @@ internal fun rememberThreadAppLinkCardPress(
         }
     }
     return press
+}
+
+/**
+ * Where a card's pressed work runs: the composition's dispatcher (state writes stay where they were)
+ * under a job of the process's send scope ([RaftSharedStoreProvider.threadSendScope]), not the
+ * card's, so the card leaving never cancels a re-read before the countdown, an execute on its way,
+ * or the reads after it (web: presses are module state, not the hover card's).
+ */
+private fun linkCardPressWorkScope(compositionScope: CoroutineScope): CoroutineScope {
+    val parent = RaftSharedStoreRegistry.currentOrNull()?.threadSendScope?.coroutineContext?.get(Job)
+    return CoroutineScope(compositionScope.coroutineContext.minusKey(Job) + SupervisorJob(parent))
 }
 
 /**
@@ -224,10 +257,18 @@ internal fun rememberThreadAppLinkCardPress(
  * A `read` button (Refresh) reads the card again (web `pressLinkCardButton`): while it reads it
  * shows its spinner and the card's other buttons wait; a read that fails, or that Raft rate
  * limits, says so in a toast and the card stays as it was.
+ *
+ * A press is never lost to the card going away (web `hold()` in `linkCardExecute.tsx`: the undo
+ * window executes once when it ends, whatever the hover card does meanwhile). [scope] outlives the
+ * card, so a re-read before the countdown, the execute and the reads after it finish after the
+ * card has left; [leave] (the card leaves the screen) and [background] (the app stops) send a
+ * counting Undo window at once, and a countdown that would start after either sends at once too:
+ * nobody would be there to Undo it. It is sent once; Undo after that is gone.
  */
 internal class ThreadAppLinkCardPress(
     var card: AppLinkResult.Card,
     private val actions: ThreadAppLinkCardActionHost?,
+    /** Where presses run: a scope that outlives the card (see [rememberThreadAppLinkCardPress]). */
     private val scope: CoroutineScope,
     private val failedText: String,
     private val undoLabel: String,
@@ -254,7 +295,24 @@ internal class ThreadAppLinkCardPress(
 
     /** The action whose undo window is counting down. */
     private var undoing by mutableStateOf<String?>(null)
-    private var undoJob: Job? = null
+
+    /** The Undo window counting down: what it sends when it ends (or is flushed), and its timer. */
+    private class HeldExecute(
+        val id: String,
+        val handle: String,
+        val requestId: String,
+        val inputs: Map<String, String>?,
+    ) {
+        var timer: Job? = null
+    }
+
+    private var holding: HeldExecute? = null
+
+    /** The card left the screen for good: no Undo window counts down any more. */
+    private var left = false
+
+    /** The app is in the background (ON_STOP until ON_START): no Undo window counts down. */
+    private var stopped = false
     private var confirming by mutableStateOf<PendingConfirmation?>(null)
 
     /**
@@ -334,7 +392,7 @@ internal class ThreadAppLinkCardPress(
                 scope.launch {
                     val read =
                         try {
-                            host.reread(card.url)
+                            rereadOrFalse(host)
                         } finally {
                             running = null
                         }
@@ -441,15 +499,76 @@ internal class ThreadAppLinkCardPress(
         requestId: String,
         inputs: Map<String, String>? = null,
     ) {
+        val hold = HeldExecute(id, handle, requestId, inputs)
+        holding = hold
         undoing = id
-        undoJob =
+        // Nobody is there to Undo it (the card left, or the app is in the background): send now.
+        if (left || stopped) {
+            flushHeld()
+            return
+        }
+        hold.timer =
             scope.launch {
                 delay(windowMs ?: DefaultUndoWindowMs)
-                undoing = null
-                undoJob = null
-                run(host, id, handle, null, requestId, inputs, sealedInputs = null)
+                sendHeld(host, takeHeld() ?: return@launch)
             }
     }
+
+    /** The Undo window's execute, taken so it goes once whichever comes first (its end, a flush, or Undo). */
+    private fun takeHeld(): HeldExecute? {
+        val hold = holding ?: return null
+        holding = null
+        undoing = null
+        return hold
+    }
+
+    private suspend fun sendHeld(host: ThreadAppLinkCardActionHost, hold: HeldExecute) {
+        run(host, hold.id, hold.handle, null, hold.requestId, hold.inputs, sealedInputs = null)
+    }
+
+    /** Send a counting Undo window at once (web parity: the window ends with one execute, never none). */
+    private fun flushHeld() {
+        val host = actions ?: return
+        val hold = takeHeld() ?: return
+        hold.timer?.cancel()
+        // The button reads Working… from now, without a gap before the execute goes out.
+        running = hold.id
+        scope.launch { sendHeld(host, hold) }
+    }
+
+    /**
+     * The card left the screen (another page, scrolled out of the list, its press replaced): an Undo
+     * window counting down is sent now, and one a re-read is about to start is sent when it starts.
+     * Work already on its way goes on in [scope].
+     */
+    internal fun leave() {
+        left = true
+        flushHeld()
+    }
+
+    /** The app went to the background (Lifecycle ON_STOP): send a counting Undo window now, as [leave]. */
+    internal fun background() {
+        stopped = true
+        flushHeld()
+    }
+
+    /** The app is in the foreground again (ON_START): later presses count down their Undo window again. */
+    internal fun foreground() {
+        stopped = false
+    }
+
+    /**
+     * [ThreadAppLinkCardActionHost.reread] where a failure is a failed read (the card stays as it was,
+     * the person is told), never an exception that ends the press with its button still Working….
+     */
+    private suspend fun rereadOrFalse(host: ThreadAppLinkCardActionHost): Boolean =
+        try {
+            host.reread(card.url)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            false
+        }
 
     /** The button for [button], or null where it cannot be pressed (no handle, none of Raft's sending: not drawn). */
     fun button(button: RaftLinkCardV2Element.Button, action: RaftLinkCardButtonAction.Execute): RaftPreviewCardButton? {
@@ -495,7 +614,7 @@ internal class ThreadAppLinkCardPress(
         scope.launch {
             val read =
                 try {
-                    host.reread(card.url)
+                    rereadOrFalse(host)
                 } finally {
                     running = null
                 }
@@ -504,9 +623,7 @@ internal class ThreadAppLinkCardPress(
     }
 
     private fun cancelUndo() {
-        undoJob?.cancel()
-        undoJob = null
-        undoing = null
+        takeHeld()?.timer?.cancel()
     }
 
     private fun press(id: String, label: String, action: RaftLinkCardButtonAction.Execute, handle: String) {
@@ -525,7 +642,7 @@ internal class ThreadAppLinkCardPress(
         scope.launch {
             val read =
                 try {
-                    host.reread(card.url)
+                    rereadOrFalse(host)
                 } finally {
                     running = null
                 }
@@ -631,7 +748,7 @@ internal class ThreadAppLinkCardPress(
             if (!executed.isOpen) {
                 // Keep `running = id` through the post-execute reread so the pressed button never
                 // flashes back to an idle stale state before the refreshed card renders.
-                host.reread(card.url)
+                rereadOrFalse(host)
                 return
             }
             // Open operation (`sent` / `accepted`): hand off to `pendingOperationActionId` before
@@ -640,7 +757,7 @@ internal class ThreadAppLinkCardPress(
             pendingOperationActionId = id
             running = null
             try {
-                host.reread(card.url)
+                rereadOrFalse(host)
                 followOpenOperation(host, executed, hintChannel)
             } finally {
                 pendingOperationActionId = null
@@ -669,7 +786,7 @@ internal class ThreadAppLinkCardPress(
         if (status == null) {
             for (wait in RereadWaitsMs) {
                 delay(wait)
-                host.reread(card.url)
+                rereadOrFalse(host)
             }
             return
         }
@@ -700,14 +817,14 @@ internal class ThreadAppLinkCardPress(
                         shownState = answer.state
                     }
                     if (answer.isTerminal) {
-                        host.reread(card.url)
+                        rereadOrFalse(host)
                         true
                     } else {
                         false
                     }
                 }
                 is AppLinkOperationStatus.Closed -> {
-                    if (answer.reread) host.reread(card.url)
+                    if (answer.reread) rereadOrFalse(host)
                     true
                 }
                 AppLinkOperationStatus.Open -> false
@@ -731,12 +848,12 @@ internal class ThreadAppLinkCardPress(
             if (checkStatus()) return
         }
         // Bounded follow window ended without a terminal receipt: read the card once more before unlocking.
-        host.reread(card.url)
+        rereadOrFalse(host)
     }
 
     private suspend fun failure(host: ThreadAppLinkCardActionHost, failed: AppLinkActionResult.Failed) {
         host.errorToast(failed.message ?: failedText, failed.traceId)
-        if (failed.outOfDate) host.reread(card.url)
+        if (failed.outOfDate) rereadOrFalse(host)
     }
 
     /**
