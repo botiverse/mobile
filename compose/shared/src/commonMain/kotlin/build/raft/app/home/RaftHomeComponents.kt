@@ -3524,7 +3524,6 @@ private fun RaftStructuralHomeShellContent(
                                                         hasNew = pinned.hasNew,
                                                         mentioned = pinned.mentioned,
                                                         followedThreadUnreadCount = pinned.followedThreadUnreadCount,
-                                                        toAnswerWaitingCount = LocalToAnswerWaitingIndex.current.waitingInChannelForServer(currentServerId, pinned.id),
                                                         interactionIdentity = homeSidebarInteractionIdentity("pinned", pinnedRow.key),
                                                         selected = !selectionMode && pinnedSelected,
                                                         menuOpen = pinnedMenuOpen,
@@ -3640,7 +3639,6 @@ private fun RaftStructuralHomeShellContent(
                                                     hasNew = channel.hasNew,
                                                     mentioned = channel.mentioned,
                                                     followedThreadUnreadCount = channel.followedThreadUnreadCount,
-                                                    toAnswerWaitingCount = LocalToAnswerWaitingIndex.current.waitingInChannelForServer(currentServerId, channel.id),
                                                     interactionIdentity = homeSidebarInteractionIdentity("joint", channel.id),
                                                     selected = !selectionMode && jointSelected,
                                                     menuOpen = activePinMenuConversationId == channel.id && activeMenuSection == RaftHomeSortSection.JointChannels,
@@ -3774,7 +3772,6 @@ private fun RaftStructuralHomeShellContent(
                                                     hasNew = channel.hasNew,
                                                     mentioned = channel.mentioned,
                                                     followedThreadUnreadCount = channel.followedThreadUnreadCount,
-                                                    toAnswerWaitingCount = LocalToAnswerWaitingIndex.current.waitingInChannelForServer(currentServerId, channel.id),
                                                     interactionIdentity = homeSidebarInteractionIdentity("channel", channel.id),
                                                     selected = !selectionMode && channelSelected,
                                                     menuOpen = activePinMenuConversationId == channel.id && activeMenuSection == RaftHomeSortSection.Channels,
@@ -4152,7 +4149,6 @@ private fun RaftStructuralHomeShellContent(
                                                         hasNew = item.hasNew,
                                                         mentioned = item.mentioned,
                                                         followedThreadUnreadCount = item.followedThreadUnreadCount,
-                                                        toAnswerWaitingCount = LocalToAnswerWaitingIndex.current.waitingInChannelForServer(currentServerId, item.id),
                                                         interactionIdentity = homeSidebarInteractionIdentity("custom", customRowKey),
                                                         selected = !selectionMode && customSelected,
                                                         menuOpen = customMenuOpen,
@@ -8183,7 +8179,6 @@ private fun HomeServerDrawerConversationRow(
                 hasNew = item.hasNew,
                 mentioned = item.mentioned,
                 followedThreadUnreadCount = item.followedThreadUnreadCount,
-                toAnswerWaitingCount = LocalToAnswerWaitingIndex.current.waitingInChannelForServer(row.serverId, item.id),
                 interactionIdentity = identity,
                 onClick = onClick.takeIf { enabled },
                 modifier = Modifier.padding(horizontal = HomeServerDrawerConversationHorizontalPadding)
@@ -9206,8 +9201,6 @@ internal fun HomeSidebarChannelRow(
     hasNew: Boolean = false,
     mentioned: Boolean = false,
     followedThreadUnreadCount: Int = 0,
-    /** Cards in this channel, its threads, or its tasks waiting on the reader (To answer, slock #18642). */
-    toAnswerWaitingCount: Int = 0,
     hasDraft: Boolean = false,
     bridgeProvider: String? = null,
     bridgeSyncProblem: RaftBridgeSyncProblem? = null,
@@ -9259,16 +9252,13 @@ internal fun HomeSidebarChannelRow(
             }
             else -> null
         }
-    // Web ChannelRow (#17858 / #18642): @mention, then waiting-on-you square light, then stopped-sync Badge, then count / dot / pencil.
+    // Web ChannelRow (#17858): @mention, then stopped-sync Badge at the row's end, then count / dot / pencil.
     val mentionDescription = if (marks.mention) stringResource(Res.string.activity_list_mentioned_you) else null
     val trailingForCompact: (Boolean, Boolean) -> (@Composable RowScope.() -> Unit)? = { compactSyncBadge, forMeasurement ->
-        if (marks.mention || toAnswerWaitingCount > 0 || bridgeSyncProblem != null || aside != null) {
+        if (marks.mention || bridgeSyncProblem != null || aside != null) {
             {
                 if (marks.mention) {
                     RaftMentionMarker(contentDescription = mentionDescription)
-                }
-                if (toAnswerWaitingCount > 0) {
-                    ToAnswerWaitingChannelMarker(count = toAnswerWaitingCount)
                 }
                 if (bridgeSyncProblem != null) {
                     RaftBridgeSyncBadge(
