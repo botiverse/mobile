@@ -2045,24 +2045,59 @@ internal fun computerRuntimeUsageCreditsText(line: RuntimeAccountUsageCreditsLin
     }
 
 /**
- * Web runtimeUsageCredits.ts: a plain integer balance (`^-?\d{1,15}$`) is shown with the locale's digit
- * grouping ("30,784"); anything else is shown as the runtime sent it. Separators follow the web's ICU output
- * for the app's languages: "," (en, zh, ja, ko), "." (es, pt), a no-break space (ru); Spanish keeps four digits ungrouped.
+ * Web runtimeUsageCredits.ts (#triage:#829): the runtime sends the balance as text, often with many decimals
+ * ("62495.5163125000"):
+ * - 1 or more: rounded to the nearest whole number, as the Codex CLI's /status does, with the locale's digit
+ *   grouping ("62,496").
+ * - Between 0 and 1: at most two significant digits, rounded down, so it never reads 0 ("0.51", "0.0004").
+ * - 0: "0".
+ * - Anything else (not a plain decimal number, or negative with decimals): as the runtime sent it.
+ * Separators follow the web's ICU output for the app's languages: grouping "," (en, zh, ja, ko), "." (es, pt),
+ * a no-break space (ru), and Spanish keeps four digits ungrouped; the decimal mark is "," in es, pt and ru, else ".".
  */
 internal fun computerRuntimeUsageCreditsBalanceDisplay(balance: String, language: String): String {
-    if (!Regex("^-?\\d{1,15}$").matches(balance)) return balance
-    val negative = balance.startsWith("-")
-    val digits = balance.removePrefix("-").trimStart('0').ifEmpty { "0" }
-    val separator =
-        when (language.lowercase()) {
-            "es", "pt" -> "."
-            "ru" -> " "
-            else -> ","
-        }
+    val match = Regex("^(-?)(\\d{1,15})(?:\\.(\\d+))?$").matchEntire(balance) ?: return balance
+    val negative = match.groupValues[1] == "-"
+    val digits = match.groupValues[2].trimStart('0').ifEmpty { "0" }
+    val fraction = match.groupValues[3]
+    val lang = language.lowercase()
+    if (digits == "0") {
+        val firstSignificant = fraction.indexOfFirst { it != '0' }
+        if (firstSignificant < 0) return "0"
+        if (negative) return balance
+        val kept = fraction.take(firstSignificant + 2).trimEnd('0')
+        val decimalMark = if (lang == "es" || lang == "pt" || lang == "ru") "," else "."
+        return "0$decimalMark$kept"
+    }
+    if (negative && fraction.isNotEmpty()) return balance
+    val whole = if (fraction.firstOrNull()?.let { it >= '5' } == true) incrementDecimalDigits(digits) else digits
     // ICU's Spanish leaves a four-digit number ungrouped ("1234", "12.345").
-    if (language.lowercase() == "es" && digits.length == 4) return balance.trimStart('0').ifEmpty { "0" }.let { if (negative) "-${it.removePrefix("-")}" else it }
-    val grouped = digits.reversed().chunked(3).joinToString(separator).reversed()
-    return if (negative && grouped != "0") "-$grouped" else grouped
+    val grouped =
+        if (lang == "es" && whole.length == 4) {
+            whole
+        } else {
+            val separator =
+                when (lang) {
+                    "es", "pt" -> "."
+                    "ru" -> "\u00A0"
+                    else -> ","
+                }
+            whole.reversed().chunked(3).joinToString(separator).reversed()
+        }
+    return if (negative) "-$grouped" else grouped
+}
+
+/** "999" -> "1000": adds one to a string of decimal digits of any length. */
+private fun incrementDecimalDigits(digits: String): String {
+    val out = digits.toCharArray()
+    for (i in out.indices.reversed()) {
+        if (out[i] != '9') {
+            out[i] = out[i] + 1
+            return out.concatToString()
+        }
+        out[i] = '0'
+    }
+    return "1" + out.concatToString()
 }
 
 internal const val COMPUTER_RUNTIME_USAGE_CONTENTS_TAG = "runtime-usage-contents"
