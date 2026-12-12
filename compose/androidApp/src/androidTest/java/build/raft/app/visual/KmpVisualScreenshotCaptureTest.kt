@@ -2262,7 +2262,10 @@ class KmpVisualScreenshotCaptureTest {
             caseId = "components.runtime-form.create.kimi-sdk",
             pageName = "compose_runtime_form_visual",
             pageData = JSONObject().put("caseId", "components.runtime-form.create.kimi-sdk"),
-            crop = FULL_VIEWPORT_CROP
+            // Kimi's form is only the Model field and Advanced: the web baseline is 98.5% white
+            // too, so the one-colour proxy rejects a correct frame. Require the ink, the muted
+            // ink and the field's line instead.
+            crop = FULL_VIEWPORT_CROP.copy(minSolidContentColors = 3)
         )
     }
 
