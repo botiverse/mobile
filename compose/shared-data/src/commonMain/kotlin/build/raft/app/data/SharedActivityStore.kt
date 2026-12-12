@@ -142,14 +142,29 @@ private enum class RealtimeRowPatch {
 
 /**
  * Who reads (`principalId`) and the conversation open on screen, which a live message there does
- * not make unread (web `liveActivityUnread`). [readThrough]: the scope's accepted read seq (the
- * per-receiver read checkpoint's `maxReadSeq`), null where none is known (web `getAcceptedReadState`).
+ * not make unread (web `liveActivityUnread`). [activeConversationId] is set only while a page reads
+ * it on sight (shown, at its live tail, following the latest message, its read saved).
+ * [readThrough]: the scope's accepted read seq (the per-receiver read checkpoint's `maxReadSeq`), null
+ * where none is known (web `getAcceptedReadState`). [queuedReadSeqs]: the highest seq a read has queued
+ * or in flight, by stream channel (web `getPendingReadSeq`).
  */
 private class InPlaceUnreadContext(
     val principalId: String,
     val activeConversationId: String?,
     val readThrough: (String) -> Long? = { null },
-)
+    val queuedReadSeqs: Map<String, Long> = emptyMap(),
+) {
+    /**
+     * #raft-architecture:#67 (web `liveActivityUnread`): a live message is read on arrival only when
+     * its conversation is read on sight, or a read already queued passes its seq. Otherwise it counts
+     * and lights its @ as the server does, until a read that passes it clears them.
+     */
+    fun readsOnArrival(streamChannelId: String, seq: Long?, snapshot: InboxSnapshot): Boolean {
+        if (isActiveActivityConversation(streamChannelId, activeConversationId, snapshot)) return true
+        val queued = queuedReadSeqs[streamChannelId] ?: return false
+        return seq != null && seq >= 0L && queued >= seq
+    }
+}
 
 /**
  * Web `liveMessageReadBefore` (#raft-architecture:#67, slock contract cases `live_at_or_below_read_seq_*`):
@@ -220,7 +235,7 @@ private fun InPlaceUnreadContext.unreadFor(
     val streamChannelId = (message.channelId ?: message.threadChannelId)?.value ?: return null
     val live =
         message.author.id.value != principalId &&
-            !isActiveActivityConversation(streamChannelId, activeConversationId, snapshot) &&
+            !readsOnArrival(streamChannelId, message.seq, snapshot) &&
             !row.isUnfollowedActivityThread
     val countsUnread =
         message.countsUnread &&
@@ -2450,7 +2465,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val keptSeq = kept.latestActivitySeq ?: return false
         if (compareActivitySeq(seq, keptSeq) <= 0) return false
         val context =
-            InPlaceUnreadContext(principalId, readOnArrivalConversationId(intent.activeConversationId, snapshot, event), acceptedReadThroughLocked(current))
+            InPlaceUnreadContext(
+                principalId,
+                readOnArrivalConversationId(intent.activeConversationId, snapshot, event),
+                acceptedReadThroughLocked(current),
+                queuedReadSeqsLocked()
+            )
         val unread = context.unreadFor(kept, message, snapshot, (event as? MessageNew)?.systemProvenance)
         if (unread == null || (!unread.counts && !unread.mention)) return false
         val patch =
@@ -3370,6 +3390,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
 
     private enum class ReconcileStep { Load, Again, Stop }
 
+    /** #raft-architecture:#67: the reads queued or in flight for the list's reader ([ReadReceiptCoordinator.queuedReadSeqs]). */
+    private fun queuedReadSeqsLocked(): Map<String, Long> {
+        val current = _state.value
+        val serverId = current.ownerServerId ?: return emptyMap()
+        val userId = current.ownerUserId ?: return emptyMap()
+        val owner = readReceiptOwnerFactory?.invoke(serverId, userId) ?: return emptyMap()
+        return readReceiptCoordinator?.queuedReadSeqs(owner).orEmpty().mapKeys { (channelId, _) -> channelId.value }
+    }
+
     /**
      * The shell's selected conversation ([activeConversationId]) as the one whose live messages are
      * read on arrival: only while a page reads it on sight ([conversationsReadOnSight]). Selected
@@ -3420,6 +3449,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             principalId,
             readOnArrivalConversationId(intent.activeConversationId, current.snapshot, intent.event),
             acceptedReadThroughLocked(current),
+            queuedReadSeqsLocked()
         )
     }
 
@@ -3792,7 +3822,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         if (!existing.isActivityPositionRow()) return null
         val scopeId = existing.activityRowScopeId() ?: return null
         val own = message.author.kind == MemberKind.Human && message.author.id.value == inPlace.principalId
-        val readOnArrival = isActiveActivityConversation(streamChannelId.value, inPlace.activeConversationId, snapshot)
+        val readOnArrival = inPlace.readsOnArrival(streamChannelId.value, message.seq, snapshot)
         val verdict =
             activityRowLiveVerdict(
                 row = existing,
@@ -4049,7 +4079,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         if (hasLocalRowHoldLocked(current, key) && !replyPassesReadHoldLocked(current, key, reply)) return false
         val context = resolveUnlistedThreadContextLocked(serverId, event)
         if (context.follow != ActivityKnownThreadFollow.Followed) return false
-        val readOnArrival = isActiveActivityConversation(event.threadChannelId.value, inPlace.activeConversationId, snapshot)
+        val readOnArrival = inPlace.readsOnArrival(event.threadChannelId.value, reply?.seq, snapshot)
         val built =
             buildInsertedThreadRow(
                 event = event,
@@ -5346,7 +5376,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 activityMuted = activityMuted,
             )
         val inPlace =
-            InPlaceUnreadContext(currentUserId, readOnArrivalConversationId(activeConversationId, snapshot, event), acceptedReadThroughLocked(_state.value))
+            InPlaceUnreadContext(
+                currentUserId,
+                readOnArrivalConversationId(activeConversationId, snapshot, event),
+                acceptedReadThroughLocked(_state.value),
+                queuedReadSeqsLocked()
+            )
         val patch =
             when (event) {
                 is MessageNew ->
@@ -7990,8 +8025,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     private fun markRead(item: InboxItem, fromOpen: Boolean = false) {
-        // A row marked unread with no count is read like any unread row: the read clears the mark.
-        if (item.isUnfollowedActivityThread || !item.showsUnread) return
+        // A row marked unread with no count is read like any unread row: the read clears the mark. A
+        // mention-only row too: the read clears the @ the server keeps until a read passes it
+        // (#raft-architecture:#67, a task's assignment receipt counts no unread but carries the @).
+        val mentionOnly = item.hasMention && item.kind != InboxItemKind.MentionAction
+        if (item.isUnfollowedActivityThread || !(item.showsUnread || mentionOnly)) return
         val flipSource = if (fromOpen) ActivityUnreadFlipSource.OpenRead else ActivityUnreadFlipSource.UserAction
         if (fromOpen) {
             unreadFlipTrace.noteOpened(item)
@@ -8168,9 +8206,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             val previousRevision = readPredictionRevisions[prediction.channelId]
             if (previousRevision != null && previousRevision >= prediction.revision) return@synchronized
             val snapshot = current.snapshot ?: return@synchronized
+            // #raft-architecture:#67: a read clears a row's @ only up to where it goes. A read to a seq
+            // below the row's latest message may leave the @ after it (a task's assignment receipt that
+            // came in after the page's read), and the server keeps that @: the row stays as it is
+            // until the server's own answer says otherwise.
             val matchingUnread =
                 snapshot.items.filter { item ->
-                    item.showsUnread && item.readReceiptChannelId() == prediction.channelId
+                    item.showsUnread && item.readReceiptChannelId() == prediction.channelId &&
+                        coversRowMentionLocked(prediction, item)
                 }
             // Web inboxStore clearReadForChannel (conversationReadInboxItem, slock #14805): the read
             // covers every mention up to it, also one the unread does not count (a task lifecycle
@@ -8180,7 +8223,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 snapshot.items
                     .filter { item ->
                         !item.showsUnread && item.hasUncountedMention &&
-                            item.readReceiptChannelId() == prediction.channelId && current.keepsReadRow(item.key)
+                            item.readReceiptChannelId() == prediction.channelId && current.keepsReadRow(item.key) &&
+                            coversRowMentionLocked(prediction, item)
                     }.mapTo(mutableSetOf(), InboxItem::key)
             readPredictionRevisions = readPredictionRevisions + (prediction.channelId to prediction.revision)
             if (matchingUnread.isEmpty() && uncountedMentionKeys.isEmpty()) {
@@ -9452,6 +9496,23 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             .filter { it.unreadCount > 0 }
             .mapNotNull { item -> readOverlay.remember(owner, item, readThroughSeq = appliedThroughLocked(item))?.let { item.key to it } }
             .toMap()
+    }
+
+    /**
+     * #raft-architecture:#67: whether [prediction]'s read reaches [item]'s @. A read of the whole
+     * conversation does; a read to a seq does when it is at or past the newest message the row is
+     * known to hold (its served read-state latest activity, or a live message applied since). The
+     * message carrying the @ is at or before that. A row with no @, or with no known position,
+     * is read as before.
+     */
+    private fun coversRowMentionLocked(prediction: ReadReceiptPrediction, item: InboxItem): Boolean {
+        if (!item.hasMention) return true
+        val readSeq = (prediction.target as? ReadReceiptTarget.ToSeq)?.seq ?: return true
+        val rowSeq =
+            listOfNotNull(item.readStateLatestActivitySeq?.takeIf(::isCanonicalActivitySeq), appliedThroughLocked(item))
+                .maxWithOrNull { a, b -> compareActivitySeq(a, b) }
+                ?: return true
+        return compareActivitySeq(readSeq.toString(), rowSeq) >= 0
     }
 
     /**

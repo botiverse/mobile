@@ -86,6 +86,48 @@ class ReadReceiptCoordinatorTest {
     }
 
     @Test
+    fun queuedReadSeqsListTheHighestSeqQueuedOrInFlight() = runBlocking {
+        // #raft-architecture:#67 (web getPendingReadSeq): Activity reads a live message on arrival when a
+        // read already queued passes its seq.
+        val repository = FakeReadReceiptRepository()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val coordinator = ReadReceiptCoordinator(scope = scope, repository = repository)
+        val channelId = ChannelId("channel-queued")
+
+        assertEquals(emptyMap(), coordinator.queuedReadSeqs(testOwner))
+        coordinator.markReadToSeq(testOwner, channelId, 10L)
+        assertEquals(mapOf(channelId to 10L), coordinator.queuedReadSeqs(testOwner), "in flight")
+        coordinator.markReadToSeq(testOwner, channelId, 12L)
+        assertEquals(mapOf(channelId to 12L), coordinator.queuedReadSeqs(testOwner), "queued behind it")
+        assertEquals(emptyMap(), coordinator.queuedReadSeqs(ReadReceiptOwner("production", "user-2", "server-1")))
+
+        repository.completeNext()
+        repository.completeNext()
+        assertEquals(emptyMap(), coordinator.queuedReadSeqs(testOwner), "both answered")
+        scope.cancel()
+    }
+
+    @Test
+    fun aQueuedReadAllIsNotReplacedByALowerSeq() = runBlocking {
+        // #raft-architecture:#67 review: a read-all queued behind one in flight covers any later
+        // read-to-seq, which joins it; the read-all still goes out.
+        val repository = FakeReadReceiptRepository()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val coordinator = ReadReceiptCoordinator(scope = scope, repository = repository)
+        val channelId = ChannelId("channel-all")
+
+        coordinator.markReadToSeq(testOwner, channelId, 10L)
+        coordinator.markReadAll(testOwner, channelId)
+        coordinator.markReadToSeq(testOwner, channelId, 5L)
+        coordinator.markReadToSeq(testOwner, channelId, 20L)
+        repository.completeNext()
+        repository.completeNext()
+
+        assertEquals(listOf<ReadCall>(ReadCall.ToSeq(channelId, 10L), ReadCall.All(channelId)), repository.calls)
+        scope.cancel()
+    }
+
+    @Test
     fun duplicateSeqAfterFailureCanRetryLater() = runBlocking {
         val repository = FakeReadReceiptRepository()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
