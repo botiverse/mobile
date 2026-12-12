@@ -2214,7 +2214,7 @@ private fun rememberRaftMarkdownAutospaced(text: AnnotatedString, style: TextSty
     val base = raftAutospaceBaseEm(style.fontSize, style.letterSpacing)
     return remember(text, base, autospace) {
         traceMarkdownSectionNonComposable(RaftMarkdownTraceNames.AUTOSPACE) {
-            text.withRaftAutospace(base, autospace.isCode, RAFT_RICHTEXT_INLINE_CODE_ANNOTATION_TAG)
+            text.withRaftAutospace(base, autospace.isCode, RAFT_RICHTEXT_INLINE_CODE_ANNOTATION_TAG, autospace.chinese)
         }
     }
 }
@@ -2225,8 +2225,8 @@ private fun rememberRaftMarkdownAutospacedOrNull(text: String, style: TextStyle)
     val autospace = LocalRaftTextAutospace.current ?: return null
     if (autospace.isCode(style.toSpanStyle())) return null
     val base = raftAutospaceBaseEm(style.fontSize, style.letterSpacing)
-    return remember(text, base) {
-        traceMarkdownSectionNonComposable(RaftMarkdownTraceNames.AUTOSPACE) { raftAutospacedOrNull(text, base) }
+    return remember(text, base, autospace) {
+        traceMarkdownSectionNonComposable(RaftMarkdownTraceNames.AUTOSPACE) { raftAutospacedOrNull(text, base, autospace.chinese) }
     }
 }
 

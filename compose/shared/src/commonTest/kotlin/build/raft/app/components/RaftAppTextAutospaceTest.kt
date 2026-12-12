@@ -11,6 +11,7 @@ import build.raft.app.data.REGISTERED_SERVER_FEATURE_FLAG_KEYS
 import build.raft.app.data.SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS
 import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.SyncTestPreferences
+import build.raft.app.format.RaftFormatLocale
 import build.raft.app.model.ServerId
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
@@ -123,6 +124,18 @@ class RaftAppTextAutospaceTest {
         assertSame(RaftAppTextAutospace, resolveRaftTextAutospace(flagOn = true, settingOn = true))
         assertNull(resolveRaftTextAutospace(flagOn = true, settingOn = false))
         assertNull(resolveRaftTextAutospace(flagOn = false, settingOn = true))
+    }
+
+    @Test
+    fun aChineseUiSpacesNarrowPunctuationAsTheWebsZhLangDoes() {
+        assertSame(RaftAppTextAutospaceChinese, resolveRaftTextAutospace(flagOn = true, settingOn = true, chineseUi = true))
+        assertNull(resolveRaftTextAutospace(flagOn = true, settingOn = false, chineseUi = true))
+        assertTrue(RaftAppTextAutospaceChinese.chinese)
+        assertFalse(RaftAppTextAutospace.chinese)
+        assertTrue(RaftAppTextAutospaceChinese.isCode(SpanStyle(fontFamily = RaftMonoFamily)))
+        assertTrue(isRaftChineseUi(RaftFormatLocale.SimplifiedChinese))
+        assertTrue(isRaftChineseUi(RaftFormatLocale.TraditionalChinese))
+        RaftFormatLocale.entries.filter { !it.languageTag.startsWith("zh") }.forEach { assertFalse(isRaftChineseUi(it), it.name) }
     }
 
     @Test
