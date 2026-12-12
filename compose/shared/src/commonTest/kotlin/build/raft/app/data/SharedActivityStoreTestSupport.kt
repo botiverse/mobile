@@ -211,6 +211,8 @@ internal class FakeInboxRepository(
     val loadMoreOffsets = mutableListOf<Int>()
     val doneChannelIds = mutableListOf<ChannelId>()
     val doneFrontiers = mutableListOf<InboxDoneFrontier>()
+    /** The server each Done named (null: the selected server), in [doneChannelIds] order. */
+    val doneServerIds = mutableListOf<ServerId?>()
 
     override suspend fun loadInitial(
         serverId: ServerId,
@@ -235,6 +237,15 @@ internal class FakeInboxRepository(
     ): DataResult<InboxSnapshot> {
         loadMoreOffsets += offset
         return DataResult.Content(moreSnapshots.getOrElse(moreLoadCount++) { moreSnapshots.last() })
+    }
+
+    override suspend fun markDone(
+        serverId: ServerId?,
+        channelId: ChannelId,
+        frontier: InboxDoneFrontier,
+    ): DataResult<InboxDoneResult> {
+        doneServerIds += serverId
+        return markDone(channelId, frontier)
     }
 
     override suspend fun markDone(channelId: ChannelId, frontier: InboxDoneFrontier): DataResult<InboxDoneResult> {
@@ -363,6 +374,17 @@ internal class FakeConversationRepository : ConversationRepository {
     }
 
     var markThreadDoneResult: DataResult<ThreadActionResult>? = null
+    /** The server each thread Done named (null: the selected server). */
+    val doneThreadServerIds = mutableListOf<ServerId?>()
+
+    override suspend fun markThreadDone(
+        serverId: ServerId?,
+        threadChannelId: ChannelId,
+        frontier: InboxDoneFrontier,
+    ): DataResult<ThreadActionResult> {
+        doneThreadServerIds += serverId
+        return markThreadDone(threadChannelId, frontier)
+    }
 
     override suspend fun markThreadDone(threadChannelId: ChannelId, frontier: InboxDoneFrontier): DataResult<ThreadActionResult> {
         doneThreadChannelIds += threadChannelId

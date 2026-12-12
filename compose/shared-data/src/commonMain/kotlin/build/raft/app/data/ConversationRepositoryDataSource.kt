@@ -236,9 +236,12 @@ private suspend fun RaftNetworkClient.unfollowThread(
 
 private suspend fun RaftNetworkClient.markThreadDone(
     priority: DataRequestPriority,
-    bodyText: String
+    bodyText: String,
+    serverId: ServerId? = null,
 ): HomeNetworkResponse =
-    retryingReadMutationBusy { request(priority, "channels/threads/done", method = "POST", bodyText = bodyText) }
+    retryingReadMutationBusy {
+        request(priority, "channels/threads/done", method = "POST", serverIdOverride = serverId, bodyText = bodyText)
+    }
 
 private suspend fun RaftNetworkClient.markThreadUndone(
     priority: DataRequestPriority,
@@ -1510,6 +1513,28 @@ class RealConversationRepository private constructor(
             networkClient.markThreadDone(DataRequestPriority.Foreground, threadChannelId.toThreadDoneBody(frontier))
         }
 
+    override suspend fun markThreadDone(
+        serverId: ServerId?,
+        threadChannelId: ChannelId,
+        frontier: InboxDoneFrontier,
+    ): DataResult<ThreadActionResult> {
+        if (serverId == null) return markThreadDone(threadChannelId, frontier)
+        // The thread's own server, which must be one of the signed-in account's.
+        val context = sessionStore.readSession()?.toNetworkServerContext(serverId) ?: return authRequired()
+        return threadAction(
+            fallbackThreadChannelId = threadChannelId,
+            fallbackParentMessageId = null,
+            source = "thread_done",
+            requireSelectedServer = false,
+        ) {
+            networkClient.markThreadDone(
+                DataRequestPriority.Foreground,
+                threadChannelId.toThreadDoneBody(frontier),
+                context.server.id,
+            )
+        }
+    }
+
     override suspend fun markThreadUndone(threadChannelId: ChannelId): DataResult<ThreadActionResult> =
         threadAction(threadChannelId, source = "thread_undone") {
             networkClient.markThreadUndone(DataRequestPriority.Foreground, threadChannelId.toThreadActionBody())
@@ -2120,9 +2145,10 @@ class RealConversationRepository private constructor(
         fallbackThreadChannelId: ChannelId?,
         fallbackParentMessageId: MessageId?,
         source: String,
+        requireSelectedServer: Boolean = true,
         block: suspend () -> HomeNetworkResponse
     ): DataResult<ThreadActionResult> {
-        currentContext() ?: return authRequired()
+        if (requireSelectedServer) currentContext() ?: return authRequired()
         return executeConversation(
             emptyReason = EmptyReason.NoInboxItems,
             block = block,
