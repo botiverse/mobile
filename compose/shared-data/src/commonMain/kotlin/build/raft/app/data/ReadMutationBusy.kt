@@ -46,8 +46,8 @@ private val readMutationBusyJson = Json { ignoreUnknownKeys = true }
             payload
                 ?.let { runCatching { readMutationBusyJson.decodeFromString(ReadMutationBusyResponseDto.serializer(), it) }.getOrNull() }
                 ?.retryAfterSeconds
-                ?.takeIf { it > 0L && it <= ReadMutationBusyMaxRetryAfterMillis / 1_000L }
-                ?.times(1_000L)
+                ?.takeIf { it > 0L }
+                ?.let { seconds -> minOf(seconds, ReadMutationBusyMaxRetryAfterMillis / 1_000L) * 1_000L }
         } else {
             null
         }
