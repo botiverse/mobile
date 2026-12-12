@@ -32,6 +32,7 @@ import build.raft.app.data.SharedHomeState
 import build.raft.app.data.SharedMobileRailPlacesState
 import build.raft.app.data.SharedMobileRailPlacesStore
 import build.raft.app.data.SharedPreferenceStore
+import build.raft.app.data.SharedRailPlacesState
 import build.raft.app.data.SharedRailPlacesStore
 import build.raft.app.data.SharedRailTabOrderIntent
 import build.raft.app.data.SharedRailTabOrderStore
@@ -412,6 +413,19 @@ internal fun appShellMobilePlacesSnapshotFor(
     state: SharedMobileRailPlacesState,
     serverId: String?,
 ): RaftMobilePlacesSnapshot? {
+    val cleanServerId = serverId?.takeIf { it.isNotBlank() } ?: return null
+    return state.byServer[cleanServerId]?.snapshot
+}
+
+/**
+ * The desktop rail places snapshot of [serverId] itself (dm:@artin:#223), read by server id for the
+ * same reason as [appShellMobilePlacesSnapshotFor]: the store's `activeServerId` follows a
+ * server switch one frame late, so [SharedRailPlacesState.activeSnapshot] would draw A's rail on B.
+ */
+internal fun appShellRailPlacesSnapshotFor(
+    state: SharedRailPlacesState,
+    serverId: String?,
+): RaftRailPlacesSnapshot? {
     val cleanServerId = serverId?.takeIf { it.isNotBlank() } ?: return null
     return state.byServer[cleanServerId]?.snapshot
 }

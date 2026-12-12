@@ -7,10 +7,13 @@ import build.raft.app.data.MobilePlacesPatchField
 import build.raft.app.data.MobilePlacesSaveWireResult
 import build.raft.app.data.RaftMobilePlacesSnapshot
 import build.raft.app.data.RaftRailPlace
+import build.raft.app.data.RaftRailPlacesSnapshot
+import build.raft.app.data.ServerRailPlacesEntry
 import build.raft.app.data.ScreenError
 import build.raft.app.data.SettingsServerSidebarOrderSnapshot
 import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.SharedMobileRailPlacesStore
+import build.raft.app.data.SharedRailPlacesState
 import build.raft.app.data.StoredAuthServer
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.StoredAuthUser
@@ -116,6 +119,25 @@ class AppShellMobilePlacesServerSwitchTest {
             store.reload(serverB)
             assertSame(customA, store.state.value.byServer[serverB]?.snapshot)
         }
+
+    @Test
+    fun desktopRailIsReadForTheReadyServerNotTheStoresLaggingActiveServer() {
+        val railA = RaftRailPlacesSnapshot(places = listOf("chat", "activity", "tasks").map(RaftRailPlace::builtIn), placesVersion = 4)
+        val railB = RaftRailPlacesSnapshot(places = listOf("chat", "activity").map(RaftRailPlace::builtIn), placesVersion = 0)
+        // Right after switching to B the store still names A as active.
+        val state =
+            SharedRailPlacesState(
+                activeServerId = serverA,
+                byServer = mapOf(serverA to ServerRailPlacesEntry(railA, loadedAtMs = 1L)),
+            )
+        assertSame(railA, state.activeSnapshot)
+        assertNull(appShellRailPlacesSnapshotFor(state, serverB))
+        assertSame(railA, appShellRailPlacesSnapshotFor(state, serverA))
+        assertNull(appShellRailPlacesSnapshotFor(state, " "))
+
+        val loaded = state.copy(byServer = state.byServer + (serverB to ServerRailPlacesEntry(railB, loadedAtMs = 2L)))
+        assertSame(railB, appShellRailPlacesSnapshotFor(loaded, serverB))
+    }
 
     private fun barKeys(snapshot: RaftMobilePlacesSnapshot?): List<String> =
         appShellDynamicPhoneTabKeys(
