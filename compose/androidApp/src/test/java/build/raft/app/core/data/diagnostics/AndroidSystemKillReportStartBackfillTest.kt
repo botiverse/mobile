@@ -328,10 +328,10 @@ class AndroidSystemKillReportStartBackfillTest {
     }
 
     @Test
-    fun withNoStartupRecordAnOlderSamePidStartIsDropped() {
+    fun withNoStartupRecordALoneOldSamePidStartIsVetoed() {
         // The exited process wrote no startup record: it died seconds after it started.
         val kill = exit(pid = 4242, at = 1_000_400_000L)
-        // A: an older process with the same pid, name and uid, 380 s before the exit (> 5 min).
+        // A: a lone start with the same pid, name and uid, 380 s before the exit (> 5 min): another process.
         val older = history(pid = 4242, startWall = 1_000_020_000L, facts = userLaunch)
         val dropped = backfillStartInfo(kill, listOf(older), clock, noStartupRecord = true)
         assertEquals(StartInfoBackfill.Outcome.None, dropped.outcome)
@@ -339,11 +339,19 @@ class AndroidSystemKillReportStartBackfillTest {
         // With a record (only its start info missing) the process may have lived long: A still fits.
         assertEquals(StartInfoBackfill.Outcome.Matched, backfillStartInfo(kill, listOf(older), clock).outcome)
 
-        // The real start, 30 s before the exit, matches; the dropped older one no longer makes it ambiguous.
+        // A recent start on its own (30 s before the exit) matches.
         val recent = history(pid = 4242, startWall = 1_000_370_000L, facts = pushStart)
-        val matched = backfillStartInfo(kill, listOf(recent, older), clock, noStartupRecord = true)
+        val matched = backfillStartInfo(kill, listOf(recent), clock, noStartupRecord = true)
         assertEquals(StartInfoBackfill.Outcome.Matched, matched.outcome)
         assertEquals(pushStart, matched.facts)
+
+        // A 6 min before and B 30 s before, both before the exit: ambiguous without the window, and the
+        // window must not make B the unique match (it only vetoes a lone old match).
+        val sixMinutes = history(pid = 4242, startWall = 1_000_040_000L, facts = userLaunch)
+        assertEquals(StartInfoBackfill.Outcome.Ambiguous, backfillStartInfo(kill, listOf(sixMinutes, recent), clock).outcome)
+        val both = backfillStartInfo(kill, listOf(sixMinutes, recent), clock, noStartupRecord = true)
+        assertEquals(StartInfoBackfill.Outcome.Ambiguous, both.outcome)
+        assertNull(both.facts)
 
         // A start that cannot be excluded still blocks: 1 s before the exit.
         val overlapping = history(pid = 4242, startWall = 1_000_399_000L, facts = pushStart)
