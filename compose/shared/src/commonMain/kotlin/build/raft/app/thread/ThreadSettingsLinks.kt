@@ -360,8 +360,12 @@ internal fun rememberThreadSettingsLinks(
 internal class ThreadLoungeSelectionQuote(
     val threadLounge: ThreadPageLounge,
     val selectionQuoteTarget: ThreadSelectTextQuoteTarget,
-    /** Starts a voice call from a callable 1:1 agent DM (#wg-mobile-sync:#480); null elsewhere. */
-    val onStartCall: (() -> Unit)? = null,
+    /**
+     * Non-null only for a 1:1 agent DM with a known server (#proj-mobile:#637): resolved inside the
+     * isolated header slot so channels, human DMs, reply threads and task conversations never
+     * subscribe to members, computers or voice feature-flag stores.
+     */
+    val dmVoiceCallSource: build.raft.app.agents.ThreadDmAgentVoiceCallSource? = null,
 )
 
 /** Agent Lounge and the selection quote: see [ThreadLoungeSelectionQuote]. */
@@ -473,8 +477,8 @@ internal fun rememberThreadLoungeSelectionQuote(
         inPlaceTextSelectionHost.quoteIntoComposer = inPlaceSelectionQuote
         inPlaceTextSelectionHost.insertQuoteIntoComposer = inPlaceSelectionQuoteInsert
     }
-    val onStartCall =
-        build.raft.app.agents.rememberThreadDmAgentVoiceCallAction(
+    val dmVoiceCallSource =
+        build.raft.app.agents.threadDmAgentVoiceCallSourceOrNull(
             payload = renderedThread,
             sharedStores = sharedStores,
             storeScope = storeScope,
@@ -487,6 +491,6 @@ internal fun rememberThreadLoungeSelectionQuote(
     return ThreadLoungeSelectionQuote(
         threadLounge = threadLounge,
         selectionQuoteTarget = selectionQuoteTarget,
-        onStartCall = onStartCall,
+        dmVoiceCallSource = dmVoiceCallSource,
     )
 }

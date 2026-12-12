@@ -629,6 +629,13 @@ internal fun rememberThreadProvidedValues(
                 ),
             LocalThreadQuoteReplyHost provides quoteReplyHost,
             LocalThreadVoiceDictationHost provides voiceDictationHost,
+            LocalThreadSyncCorePrefetchGate provides
+                remember(sharedStores.syncCorePrefetchQueue, currentServerId) {
+                    ThreadSyncCorePrefetchGate(
+                        flagRevision = sharedStores.syncCorePrefetchQueue.flagRevision,
+                        isEnabled = { sharedStores.syncCorePrefetchQueue.isEnabled(currentServerId) },
+                    )
+                },
             LocalRaftViewerServerLogos provides viewerServerLogos,
             LocalRaftChannelJointServers provides channelJointServers,
             // One channel-kind glyph per channel (forward targets, composer suggestions). Read

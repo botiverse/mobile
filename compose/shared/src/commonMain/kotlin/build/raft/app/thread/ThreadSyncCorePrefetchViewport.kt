@@ -2,9 +2,15 @@ package build.raft.app.thread
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import build.raft.app.messages
+import build.raft.app.nav.LocalRaftStackPageInMotion
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -179,8 +185,66 @@ internal fun rememberThreadSyncCorePrefetchViewportMemory(): ThreadSyncCorePrefe
     remember { ThreadSyncCorePrefetchViewportMemory() }
 
 /**
+ * Leaf-scoped flag gate for Sync Core P1 viewport prefetch (#proj-mobile:#637): carried down
+ * through [LocalThreadSyncCorePrefetchGate] without subscribing the thread page or list content
+ * to [flagRevision].
+ */
+@Stable
+internal class ThreadSyncCorePrefetchGate(
+    val flagRevision: StateFlow<Long>,
+    private val isEnabled: () -> Boolean,
+) {
+    fun currentEnabled(): Boolean = isEnabled()
+}
+
+internal val LocalThreadSyncCorePrefetchGate =
+    compositionLocalOf<ThreadSyncCorePrefetchGate?> { null }
+
+/**
+ * Leaf composable that reports visible message IDs for Sync Core P1 prefetch only when the
+ * feature flag is enabled AND the page push transition has settled (`!LocalRaftStackPageInMotion`)
+ * (#proj-mobile:#637). Isolated here so reading [LocalRaftStackPageInMotion] or collecting
+ * [ThreadSyncCorePrefetchGate.flagRevision] never invalidates [ThreadMessagesListContent].
+ */
+@Composable
+internal fun ThreadSyncCorePrefetchViewportEffect(
+    threadInstanceKey: String,
+    renderPayload: ThreadTimelineSlice,
+    listState: ThreadListViewport,
+    onThreadEvent: ThreadEventHandler,
+    gate: ThreadSyncCorePrefetchGate? = LocalThreadSyncCorePrefetchGate.current,
+) {
+    if (LocalRaftStackPageInMotion.current) return
+    if (gate == null) return
+    val revision by gate.flagRevision.collectAsState()
+    val enabled = remember(gate, revision) { gate.currentEnabled() }
+    if (!enabled) return
+    val currentSyncCorePrefetchPayload = rememberUpdatedState(renderPayload)
+    val currentOnThreadEvent = rememberUpdatedState(onThreadEvent)
+    LaunchedEffect(threadInstanceKey) {
+        snapshotFlow {
+            val payload = currentSyncCorePrefetchPayload.value
+            threadVisibleSyncCorePrefetchRowKeys(
+                visibleListItemIndexes = listState.layoutInfo.visibleItemsInfo.map { item -> item.index },
+                firstMessageListItemIndex = payload.firstMessageListItemIndex(),
+                messages = payload.messages,
+            )
+        }
+            .distinctUntilChanged()
+            .collect { rowKeys ->
+                // The page's handler is stable and reads the latest route state.
+                val ids = rowKeys.map { key -> key.substringBefore('|') }
+                currentOnThreadEvent.value(ThreadSyncCorePrefetchViewportAction, encodeThreadSyncCorePrefetchViewport(ids))
+            }
+    }
+}
+
+/**
  * Builds the page's last viewport report again when what its targets depend on changes outside the list:
  * the flag ([flagRevision] ticks: turned on, the viewport is queued without a scroll) or the linked tasks.
+ *
+ * #proj-mobile:#637: gated on `!LocalRaftStackPageInMotion` and [enabled] inside this leaf composable
+ * so idle flag-off opens and in-flight push slides launch no effect.
  */
 @Composable
 internal fun ThreadSyncCorePrefetchRefreshEffect(
@@ -188,23 +252,51 @@ internal fun ThreadSyncCorePrefetchRefreshEffect(
     linkedTasks: ThreadLinkedTasksProjection,
     handler: ThreadRouteEventHandler,
     memory: ThreadSyncCorePrefetchViewportMemory,
+    serverId: String? = null,
+    enabled: (String?) -> Boolean = { true },
 ) {
-    val currentLinkedTasks = rememberUpdatedState(linkedTasks)
     val currentHandler = rememberUpdatedState(handler)
+    ThreadSyncCorePrefetchRefreshEffect(
+        flagRevision = flagRevision,
+        linkedTasks = linkedTasks,
+        memory = memory,
+        serverId = serverId,
+        enabled = enabled,
+        onReportViewport = { visibleMessageIds ->
+            currentHandler.value.handle(
+                action = ThreadSyncCorePrefetchViewportAction,
+                itemId = encodeThreadSyncCorePrefetchViewport(visibleMessageIds),
+                attachmentId = null,
+                tab = null,
+                markdownActionId = null,
+                eventThreadChannelId = null,
+            )
+        },
+    )
+}
+
+@Composable
+internal fun ThreadSyncCorePrefetchRefreshEffect(
+    flagRevision: StateFlow<Long>,
+    linkedTasks: ThreadLinkedTasksProjection,
+    memory: ThreadSyncCorePrefetchViewportMemory,
+    serverId: String? = null,
+    enabled: (String?) -> Boolean = { true },
+    onReportViewport: (List<String>) -> Unit,
+) {
+    if (LocalRaftStackPageInMotion.current) return
+    val revision by flagRevision.collectAsState()
+    val isEnabled = remember(flagRevision, revision, serverId, enabled) { enabled(serverId) }
+    if (!isEnabled) return
+    val currentLinkedTasks = rememberUpdatedState(linkedTasks)
+    val currentOnReportViewport = rememberUpdatedState(onReportViewport)
     LaunchedEffect(flagRevision, memory) {
-        combine(flagRevision, snapshotFlow { currentLinkedTasks.value }) { revision, tasks -> revision to tasks }
+        combine(flagRevision, snapshotFlow { currentLinkedTasks.value }) { rev, tasks -> rev to tasks }
             .distinctUntilChanged()
             .drop(1)
             .collect {
                 if (memory.visibleMessageIds.isEmpty()) return@collect
-                currentHandler.value.handle(
-                    action = ThreadSyncCorePrefetchViewportAction,
-                    itemId = encodeThreadSyncCorePrefetchViewport(memory.visibleMessageIds),
-                    attachmentId = null,
-                    tab = null,
-                    markdownActionId = null,
-                    eventThreadChannelId = null,
-                )
+                currentOnReportViewport.value(memory.visibleMessageIds)
             }
     }
 }

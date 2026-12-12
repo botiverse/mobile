@@ -1,9 +1,13 @@
 package build.raft.app.agents
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.agentLoungeDmAgentId
 import build.raft.app.data.AgentDetailSnapshot
@@ -14,6 +18,9 @@ import build.raft.app.data.ComputerSummary
 import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.RaftShellStoreScope
+import build.raft.app.data.SharedAgentVoiceCallStore
+import build.raft.app.data.SharedComputersState
+import build.raft.app.data.SharedServerMembersState
 import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.data.codexRealtimeVoiceCallEntryEligibility
 import build.raft.app.data.loungeAgentDisplayName
@@ -25,7 +32,9 @@ import build.raft.app.members.rememberRaftMemberAvatarWireValue
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.ServerId
+import build.raft.app.nav.LocalRaftStackPageInMotion
 import build.raft.app.thread.RaftThreadScreenPayload
+import kotlinx.coroutines.flow.StateFlow
 
 // "Call" entry points for Codex Realtime voice calls (#wg-mobile-sync:#480), mirroring slock
 // `packages/web/src/features/agent/agentVoiceCallEntry.ts`: the agent profile header and the 1:1 agent DM header.
@@ -135,6 +144,55 @@ internal fun rememberAgentVoiceCallAction(
 }
 
 /**
+ * Inputs for resolving the 1:1 agent DM header Call action (#proj-mobile:#637). Constructed only
+ * when the page is a 1:1 agent DM on a non-blank server so non-DM conversations never subscribe to
+ * members, computers or voice feature-flag stores.
+ */
+@Stable
+internal data class ThreadDmAgentVoiceCallSource(
+    val dmAgentId: String,
+    val titleFallback: String,
+    val sharedStores: RaftSharedStoreProvider,
+    val storeScope: RaftShellStoreScope,
+    val serverId: String,
+    val serverRole: String?,
+    val viewerUserId: String?,
+    val serverMembersStore: SharedServerMembersStore?,
+    val memberAvatarResolver: RaftMemberAvatarResolver,
+)
+
+/**
+ * Pure gate before any Compose store subscription: returns a [ThreadDmAgentVoiceCallSource] only
+ * for a 1:1 agent DM with a non-blank server ID, and null for channels, human DMs, lounges, reply
+ * threads and task conversations.
+ */
+internal fun threadDmAgentVoiceCallSourceOrNull(
+    payload: RaftThreadScreenPayload,
+    sharedStores: RaftSharedStoreProvider,
+    storeScope: RaftShellStoreScope,
+    serverId: String?,
+    serverRole: String?,
+    viewerUserId: String?,
+    serverMembersStore: SharedServerMembersStore?,
+    memberAvatarResolver: RaftMemberAvatarResolver,
+): ThreadDmAgentVoiceCallSource? {
+    if (payload.surfaceKind != RaftThreadSurfaceKind.DirectMessage) return null
+    val dmAgentId = payload.agentLoungeDmAgentId()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return ThreadDmAgentVoiceCallSource(
+        dmAgentId = dmAgentId,
+        titleFallback = payload.title,
+        sharedStores = sharedStores,
+        storeScope = storeScope,
+        serverId = cleanServerId,
+        serverRole = serverRole,
+        viewerUserId = viewerUserId,
+        serverMembersStore = serverMembersStore,
+        memberAvatarResolver = memberAvatarResolver,
+    )
+}
+
+/**
  * The Call action of a 1:1 agent DM header; null for channels, human DMs, lounges, reply threads, task
  * conversations and agents the viewer can't call.
  */
@@ -149,55 +207,202 @@ internal fun rememberThreadDmAgentVoiceCallAction(
     serverMembersStore: SharedServerMembersStore?,
     memberAvatarResolver: RaftMemberAvatarResolver,
 ): (() -> Unit)? {
-    val dmAgentId =
-        if (payload.surfaceKind == RaftThreadSurfaceKind.DirectMessage) payload.agentLoungeDmAgentId() else null
-    val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
-    val membersState = serverMembersStore?.state?.collectAsState()?.value
+    val source =
+        threadDmAgentVoiceCallSourceOrNull(
+            payload = payload,
+            sharedStores = sharedStores,
+            storeScope = storeScope,
+            serverId = serverId,
+            serverRole = serverRole,
+            viewerUserId = viewerUserId,
+            serverMembersStore = serverMembersStore,
+            memberAvatarResolver = memberAvatarResolver,
+        ) ?: return null
+    return rememberThreadDmAgentVoiceCallAction(source)
+}
+
+/**
+ * Composes the members, computers, avatar and feature-flag subscriptions solely for a confirmed
+ * 1:1 agent DM ([ThreadDmAgentVoiceCallSource]). Intended to be invoked inside the isolated header
+ * slot so store emissions never invalidate the enclosing thread body (#proj-mobile:#637).
+ */
+@Composable
+internal fun rememberThreadDmAgentVoiceCallAction(source: ThreadDmAgentVoiceCallSource): (() -> Unit)? =
+    rememberThreadDmAgentVoiceCallActionForFlows(
+        dmAgentId = source.dmAgentId,
+        titleFallback = source.titleFallback,
+        cleanServerId = source.serverId,
+        serverRole = source.serverRole,
+        viewerUserId = source.viewerUserId,
+        membersStateFlow = source.serverMembersStore?.state,
+        computersStateFlow = {
+            remember(source.sharedStores, source.storeScope) { source.sharedStores.computersStore(source.storeScope) }.state
+        },
+        memberAvatarResolver = source.memberAvatarResolver,
+        featureEnabled = { cleanServerId ->
+            rememberServerFeatureLatched(
+                flags = source.sharedStores.serverFeatureFlags,
+                serverId = ServerId(cleanServerId),
+                key = CODEX_REALTIME_VOICE_FEATURE_FLAG_KEY,
+            )
+        },
+        startCallFactory = { cleanServerId, cleanAgentId, resolvedName, avatarWireValue ->
+            remember(source.sharedStores, source.storeScope, cleanServerId, cleanAgentId, resolvedName, avatarWireValue) {
+                {
+                    source.sharedStores.agentVoiceCallStore.startCall(
+                        agent = AgentVoiceCallee(id = cleanAgentId, name = resolvedName, avatarWireValue = avatarWireValue),
+                        serverId = cleanServerId,
+                        events = source.sharedStores.agentVoiceCallEventSource(source.storeScope),
+                    )
+                }
+            }
+        },
+    )
+
+/**
+ * Resolves the 1:1 agent DM Call action from state flows, gated before any store subscription
+ * (#proj-mobile:#637). Returns null without collecting [membersStateFlow], [computersStateFlow],
+ * [memberAvatarResolver] or [featureEnabled] for channels, human DMs, lounges, reply threads,
+ * task conversations or blank server IDs.
+ */
+@Composable
+internal fun rememberThreadDmAgentVoiceCallActionForPayload(
+    payload: RaftThreadScreenPayload,
+    serverId: String?,
+    serverRole: String?,
+    viewerUserId: String?,
+    membersStateFlow: StateFlow<SharedServerMembersState>?,
+    computersStateFlow: @Composable () -> StateFlow<SharedComputersState>,
+    memberAvatarResolver: RaftMemberAvatarResolver,
+    featureEnabled: @Composable (String) -> Boolean,
+    transportSupported: Boolean = build.raft.app.data.CodexRealtimeTransportRegistry.isSupported(),
+    startCallFactory: @Composable (
+        cleanServerId: String,
+        cleanAgentId: String,
+        resolvedName: String,
+        avatarWireValue: String?,
+    ) -> (() -> Unit),
+): (() -> Unit)? {
+    if (payload.surfaceKind != RaftThreadSurfaceKind.DirectMessage) return null
+    val dmAgentId = payload.agentLoungeDmAgentId()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return rememberThreadDmAgentVoiceCallActionForFlows(
+        dmAgentId = dmAgentId,
+        titleFallback = payload.title,
+        cleanServerId = cleanServerId,
+        serverRole = serverRole,
+        viewerUserId = viewerUserId,
+        membersStateFlow = membersStateFlow,
+        computersStateFlow = computersStateFlow,
+        memberAvatarResolver = memberAvatarResolver,
+        featureEnabled = featureEnabled,
+        transportSupported = transportSupported,
+        startCallFactory = startCallFactory,
+    )
+}
+
+@Composable
+private fun rememberThreadDmAgentVoiceCallActionForFlows(
+    dmAgentId: String,
+    titleFallback: String,
+    cleanServerId: String,
+    serverRole: String?,
+    viewerUserId: String?,
+    membersStateFlow: StateFlow<SharedServerMembersState>?,
+    computersStateFlow: @Composable () -> StateFlow<SharedComputersState>,
+    memberAvatarResolver: RaftMemberAvatarResolver,
+    featureEnabled: @Composable (String) -> Boolean,
+    transportSupported: Boolean = build.raft.app.data.CodexRealtimeTransportRegistry.isSupported(),
+    startCallFactory: @Composable (
+        cleanServerId: String,
+        cleanAgentId: String,
+        resolvedName: String,
+        avatarWireValue: String?,
+    ) -> (() -> Unit),
+): (() -> Unit)? {
+    val membersState = membersStateFlow?.collectAsState()?.value
     val memberProfile =
         remember(membersState, cleanServerId, dmAgentId) {
-            if (cleanServerId != null && dmAgentId != null) {
-                membersState?.entryFor(ServerId(cleanServerId))?.members?.firstOrNull { it.id.value == dmAgentId }
-            } else {
-                null
-            }
+            membersState?.entryFor(ServerId(cleanServerId))?.members?.firstOrNull { it.id.value == dmAgentId }
         }
-    val computersStore = remember(sharedStores, storeScope) { sharedStores.computersStore(storeScope) }
-    val computersState by computersStore.state.collectAsState()
+    val computersState by computersStateFlow().collectAsState()
     val machines =
         remember(computersState, cleanServerId) {
-            if (cleanServerId != null) computersState.selectComputerServerSlice(cleanServerId).machines else emptyList()
+            computersState.selectComputerServerSlice(cleanServerId).machines
         }
     val machineId = memberProfile?.membersComputerId
     val resolvedAvatar = rememberRaftMemberAvatarWireValue(memberAvatarResolver, dmAgentId)
     val agentName =
         loungeAgentDisplayName(memberProfile?.displayName)
-            ?: loungeAgentDisplayName(payload.title.trim().removePrefix("@"))
-    return rememberAgentVoiceCallAction(
-        sharedStores = sharedStores,
-        storeScope = storeScope,
-        serverId = cleanServerId,
-        serverRole = serverRole,
-        canManageAgent = viewerMayCallAgent(serverRole, viewerUserId, memberProfile?.agentCreatorUserId),
-        agentId = dmAgentId,
-        agentName = agentName,
-        avatarWireValue = resolvedAvatar,
-        deletedAt = memberProfile?.agentDeletedAt,
-        managedByAppInstallId = memberProfile?.managedByAppInstallId,
-        agentStatus = memberProfile?.agentLifecycleStatus,
-        machineId = machineId,
-        computerOffline = isComputerOfflineForVoiceCall(machineId, machines),
-        computerTakesCalls = computerTakesCodexRealtimeCalls(machineId, machines),
-        agentRuntime = resolveAgentRuntimeForVoiceCall(detail = null, member = memberProfile),
-    )
+            ?: loungeAgentDisplayName(titleFallback.trim().removePrefix("@"))
+    val flagOn = featureEnabled(cleanServerId)
+    val eligible =
+        codexRealtimeVoiceCallEntryEligibility(
+            featureEnabled = flagOn,
+            serverId = cleanServerId,
+            serverRole = serverRole,
+            canManageAgent = viewerMayCallAgent(serverRole, viewerUserId, memberProfile?.agentCreatorUserId),
+            agentId = dmAgentId,
+            deletedAt = memberProfile?.agentDeletedAt,
+            managedByAppInstallId = memberProfile?.managedByAppInstallId,
+            agentStatus = memberProfile?.agentLifecycleStatus,
+            machineId = machineId,
+            computerOffline = isComputerOfflineForVoiceCall(machineId, machines),
+            computerTakesCalls = computerTakesCodexRealtimeCalls(machineId, machines),
+            agentRuntime = resolveAgentRuntimeForVoiceCall(detail = null, member = memberProfile),
+            transportSupported = transportSupported,
+        )
+    if (!eligible) return null
+    val resolvedName = agentName?.trim()?.takeIf { it.isNotEmpty() } ?: dmAgentId
+    return startCallFactory(cleanServerId, dmAgentId, resolvedName, resolvedAvatar)
 }
 
 /**
  * [AgentVoiceCallOverlayHost] on pushed pages outside the app shell (phone thread, member detail). Nothing
  * when the shell already mounts it.
+ *
+ * #proj-mobile:#637: while idle during a push slide (`LocalRaftStackPageInMotion`), skip subscribing
+ * and mounting the overlay host altogether; once settled, keep the host unmounted while idle until a
+ * call actually exists (and once a call has appeared on this page, keep the host mounted through its
+ * close so [AgentVoiceCallOverlayHost] clears floating position/state). If a call is already active
+ * when the page pushes in, mount immediately so the floating card never disappears mid-slide.
  */
 @Composable
 internal fun StandaloneAgentVoiceCallOverlay() {
     if (LocalAgentVoiceCallHostMounted.current) return
     val store = remember { RaftSharedStoreRegistry.currentOrNull()?.agentVoiceCallStore }
-    AgentVoiceCallOverlayHost(store = store)
+    StandaloneAgentVoiceCallOverlay(store = store)
+}
+
+@Composable
+internal fun StandaloneAgentVoiceCallOverlay(
+    store: SharedAgentVoiceCallStore?,
+    overlayContent: @Composable (SharedAgentVoiceCallStore) -> Unit = { AgentVoiceCallOverlayHost(store = it) },
+) {
+    if (LocalAgentVoiceCallHostMounted.current) return
+    if (store == null) return
+    var hadCall by remember(store) { mutableStateOf(store.call.value != null) }
+    val inMotion = LocalRaftStackPageInMotion.current
+    if (inMotion && store.call.value == null && !hadCall) return
+    StandaloneAgentVoiceCallOverlayBody(
+        store = store,
+        hadCall = hadCall,
+        onSawCall = { hadCall = true },
+        overlayContent = overlayContent,
+    )
+}
+
+@Composable
+private fun StandaloneAgentVoiceCallOverlayBody(
+    store: SharedAgentVoiceCallStore,
+    hadCall: Boolean,
+    onSawCall: () -> Unit,
+    overlayContent: @Composable (SharedAgentVoiceCallStore) -> Unit,
+) {
+    val call by store.call.collectAsState()
+    if (call != null && !hadCall) {
+        SideEffect(onSawCall)
+    }
+    if (call == null && !hadCall) return
+    overlayContent(store)
 }
