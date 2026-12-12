@@ -46,6 +46,9 @@ import build.raft.webcontainer.WebJsDialogKind
 import build.raft.webcontainer.WebJsDialogRequest
 import build.raft.webcontainer.WebJsDialogResult
 import build.raft.webcontainer.WebJsDialogTracker
+import build.raft.webcontainer.WEB_MEDIA_PAUSE_FRAMES_SCRIPT
+import build.raft.webcontainer.WEB_MEDIA_PAUSE_SCRIPT
+import build.raft.webcontainer.WebMediaFramePauseListenerAndroid
 import build.raft.webcontainer.WebMediaSilencerAndroid
 import build.raft.webcontainer.WebPageSafeAreaColors
 import build.raft.webcontainer.decodeWebContainerSafeAreaColorProbe
@@ -238,8 +241,20 @@ internal class RaftAndroidSandboxWebView(
     private var parkedForKeepAlive: Boolean = false
     private var webViewPaused: Boolean = false
     internal val isWebViewPaused: Boolean get() = webViewPaused
+    /** [RaftWebViewConfig.frameHosts]: origins of the sub-frames that get [framePauseListener]. */
+    private var frameHosts: Set<String> = emptySet()
+    /**
+     * #222: the Artifact's cross-origin content frame pauses its own media when the page is
+     * silenced (`setAudioMuted` alone only mutes it). Registered for [frameHosts], scripts on.
+     */
+    private val framePauseListener = WebMediaFramePauseListenerAndroid()
     /** #222: parked or off screen, the page is paused and muted ([WebMediaSilenceGate]). */
-    private val mediaSilence = WebMediaSilencerAndroid()
+    private val mediaSilence =
+        WebMediaSilencerAndroid(
+            pauseScript = {
+                if (framePauseListener.isInstalledOn(webView)) WEB_MEDIA_PAUSE_FRAMES_SCRIPT else WEB_MEDIA_PAUSE_SCRIPT
+            },
+        )
     internal val isMediaSilenced: Boolean get() = mediaSilence.silenced
     /**
      * The app's light/dark mode the WebView was built in. Its page reads `prefers-color-scheme`
@@ -403,6 +418,11 @@ internal class RaftAndroidSandboxWebView(
         mediaSilence.sync(activeWebView, shouldSilence) { allowScripts && lastSuccessfulUrl.isNotBlank() }
     }
 
+    /** Registers (or drops) [framePauseListener] on the current WebView for [frameHosts]. */
+    private fun syncFramePauseListener() {
+        framePauseListener.sync(webView, frameHosts, enabled = !destroyed && allowScripts)
+    }
+
     private fun isForegroundWindow(): Boolean =
         isAttachedToWindow && latestWindowVisibility == View.VISIBLE
 
@@ -518,6 +538,7 @@ internal class RaftAndroidSandboxWebView(
         pendingRuntimeJavaScript = ""
         val target = dead ?: webView
         if (target === webView) {
+            framePauseListener.clear()
             webView = null
             webViewPaused = false
             mediaSilence.reset()
@@ -568,6 +589,9 @@ internal class RaftAndroidSandboxWebView(
         if (destroyed) return
         updateStoragePartition(config.effectiveStoragePartition)
         updateAllowScripts(config.allowScripts)
+        // Before src (last), so the content frame of the page it loads gets the listener.
+        frameHosts = config.frameHosts
+        syncFramePauseListener()
         updateAllowNavigation(config.allowNavigation)
         updateDomStorageEnabled(config.domStorageEnabled)
         updateCacheEnabled(config.cacheEnabled)
@@ -672,6 +696,7 @@ internal class RaftAndroidSandboxWebView(
         removeHostMessageListener()
         removeDownloadSupport()
         removeDocumentStartScript()
+        framePauseListener.clear()
         webView = null
         webViewPaused = false
         mediaSilence.reset()
@@ -859,6 +884,7 @@ internal class RaftAndroidSandboxWebView(
         parkedForKeepAlive = false
         webViewPaused = false
         mediaSilence.reset()
+        framePauseListener.clear()
         mainFrameNavigationEpoch += 1
         shareMainHandler.removeCallbacks(speculativeLoadingTimeoutRunnable)
         cancelPendingSafeAreaColorProbes()
@@ -924,6 +950,7 @@ internal class RaftAndroidSandboxWebView(
         resetNavigationChain()
         webViewPaused = false
         mediaSilence.reset()
+        framePauseListener.clear()
         val nextWebView = WebView(context)
         webView = nextWebView
         prepareWebViewProfile(nextWebView)
@@ -936,7 +963,10 @@ internal class RaftAndroidSandboxWebView(
         addView(nextWebView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         configureWebView(nextWebView)
         ViewCompat.requestApplyInsets(nextWebView)
+        // Before the restored document loads: the content frame it makes gets the listener.
+        syncFramePauseListener()
         if (restoreCurrentDocument) restoreCurrentDocumentAfterRecreation(restoreUrl)
+        // The new WebView starts unmuted: parked or in the background, it is silenced at once.
         syncWebViewPauseState()
     }
 

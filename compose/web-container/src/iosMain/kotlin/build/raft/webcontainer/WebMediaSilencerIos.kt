@@ -9,6 +9,11 @@ import platform.WebKit.WKWebView
  * playback" until lifted; every frame) and, still silenced [WEB_MEDIA_PAUSE_GRACE_MS] later, paused
  * (`pauseAllMediaPlayback`) with fullscreen / picture-in-picture closed (`closeAllMediaPresentations`),
  * so lifting the suspension plays nothing. Main thread only.
+ *
+ * Going to the background silences the page too, so a picture-in-picture video the page started
+ * is closed when the app leaves the screen. By design: none of our web surfaces offers background
+ * playback (no media session, no system controls), and a PiP window would keep the page's sound
+ * going after it was closed or left.
  */
 class WebMediaSilencerIos {
     private val gate = WebMediaSilenceGate()
