@@ -392,7 +392,7 @@ internal class ThreadAppLinkCardPress(
                 scope.launch {
                     val read =
                         try {
-                            rereadOrFalse(host)
+                            pressReread(host)
                         } finally {
                             running = null
                         }
@@ -400,8 +400,8 @@ internal class ThreadAppLinkCardPress(
                     val freshHandle = fresh?.handles?.get(pending.actionId)
                     val formChanged = fresh != null && fresh.forms[pending.actionId] != pending.form
                     when {
-                        !read || fresh == null -> host.toast(refreshFailedText)
-                        freshHandle == null || formChanged -> host.toast(changedText)
+                        !read || fresh == null -> host.toastWithIntent(refreshFailedText, RaftToastIntent.Warning)
+                        freshHandle == null || formChanged -> host.toastWithIntent(changedText, RaftToastIntent.Warning)
                         else -> {
                             card = fresh
                             startUndoWindow(host, pending.actionId, freshHandle, pending.undoWindowMs, pending.requestId, inputs)
@@ -558,6 +558,15 @@ internal class ThreadAppLinkCardPress(
     }
 
     /**
+     * The re-read a press makes before it uses a handle (an old one, or an undo-window button's
+     * after Raft's confirmation), bounded as the web's `pressReread` (`LINK_CARD_PRESS_READ_MS`):
+     * after [PressReadTimeoutMs] in all it is a failed read (the person is told, the button is
+     * freed) and the read is cancelled, so a late answer sends nothing.
+     */
+    private suspend fun pressReread(host: ThreadAppLinkCardActionHost): Boolean =
+        withTimeoutOrNull(PressReadTimeoutMs) { rereadOrFalse(host) } ?: false
+
+    /**
      * [ThreadAppLinkCardActionHost.reread] where a failure is a failed read (the card stays as it was,
      * the person is told), never an exception that ends the press with its button still Working….
      */
@@ -642,7 +651,7 @@ internal class ThreadAppLinkCardPress(
         scope.launch {
             val read =
                 try {
-                    rereadOrFalse(host)
+                    pressReread(host)
                 } finally {
                     running = null
                 }
@@ -650,8 +659,8 @@ internal class ThreadAppLinkCardPress(
             val freshHandle = fresh?.handles?.get(id)
             val freshFormChanged = fresh != null && fresh.forms[id] != action.form
             when {
-                !read || fresh == null -> host.toast(refreshFailedText)
-                freshHandle == null || freshFormChanged -> host.toast(changedText)
+                !read || fresh == null -> host.toastWithIntent(refreshFailedText, RaftToastIntent.Warning)
+                freshHandle == null || freshFormChanged -> host.toastWithIntent(changedText, RaftToastIntent.Warning)
                 else -> {
                     card = fresh
                     pressWith(host, id, label, action, freshHandle)
@@ -988,6 +997,9 @@ internal class ThreadAppLinkCardPress(
 
         /** What [running] holds while a `read` button reads: no action_id has a ":" (web `READ_BUSY_KEY`). */
         const val ReadBusyKey = ":read"
+
+        /** A press's re-read gives up after this long (web `LINK_CARD_PRESS_READ_MS`). */
+        const val PressReadTimeoutMs = 30_000L
         val StatusPollStepsMs = listOf(1000L, 2000L, 5000L, 15_000L, 30_000L)
         val RereadWaitsMs = listOf(2000L, 5000L, 15_000L)
     }

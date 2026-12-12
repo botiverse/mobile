@@ -210,6 +210,27 @@ class ThreadAppLinkCardPressFlushTest {
     }
 
     @Test
+    fun aPressReadThatDoesNotAnswerIn30SecondsSaysSoAndALateAnswerSendsNothing() = runTest {
+        val recorder = Recorder()
+        val read = CompletableDeferred<Boolean>()
+        val press = press(this, recorder, readAt = 0L, reread = { read.await() })
+        press.click()
+        press.leave()
+        advanceTimeBy(29_999L)
+        runCurrent()
+        assertTrue(press.busy, "still reading just before the bound")
+        assertTrue(recorder.toasts.isEmpty())
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(listOf("refresh failed"), recorder.toasts)
+        assertFalse(press.busy, "never left on Working…")
+        read.complete(true)
+        advanceUntilIdle()
+        assertTrue(recorder.executes.isEmpty(), "the late answer sends nothing")
+        assertEquals(listOf("refresh failed"), recorder.toasts)
+    }
+
+    @Test
     fun aCardThatChangedDuringTheReadSaysSoAfterItLeft() = runTest {
         val recorder = Recorder()
         val read = CompletableDeferred<Boolean>()
