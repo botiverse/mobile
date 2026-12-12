@@ -20,6 +20,11 @@ import kotlin.test.assertTrue
  * - [ThreadIncomingCopy.SparsePatch] against `mergeRealtimeUpdate`.
  * Where a decision deliberately changes today's result, the case names the facts that differ and
  * why; the test checks that they really differ, so the list stays true.
+ *
+ * Not in the corpus: an ended card's reopen at a higher `confirmationVersion` (D1). The screen is not
+ * the baseline for that rule; core follows web slock#18926 (both copies carry a version and the
+ * incoming one is strictly higher), checked by the shared vectors, and the screen gets the same rule
+ * in its own PR (#wg-mobile-sync:#513).
  */
 class ThreadMergeSyncCoreParityTest {
     private val friday = MessageDelegatedBy(id = "agent-friday", name = "Friday")
@@ -150,18 +155,6 @@ class ThreadMergeSyncCoreParityTest {
                 "row 5 (#6746): the same executed state without executedAt",
                 held = row(metadata = card("executed", executedAt = t2)),
                 incoming = row(metadata = card("executed")),
-            ),
-            Case(
-                "row 5 (D1): a reopen with a higher confirmationVersion",
-                held = row(metadata = card("executed", executedAt = t2, confirmationVersion = 1)),
-                incoming = row(metadata = card("prepared", confirmationVersion = 2)),
-            ),
-            Case(
-                "row 5 (D1): a reopen with a version over a card served without one",
-                held = row(metadata = card("executed", executedAt = t2, confirmationVersion = null)),
-                incoming = row(metadata = card("prepared", confirmationVersion = 2)),
-                fullReadChanges = mapOf("metadata" to "D1: an absent version is 1 (slock default), so version 2 reopens the card"),
-                sparseChanges = mapOf("metadata" to "D1: an absent version is 1 (slock default), so version 2 reopens the card"),
             ),
             Case(
                 "row 5: a newer card that omits one-way optional keys",

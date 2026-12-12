@@ -57,18 +57,10 @@ fun isTerminalActionCardState(state: String?): Boolean =
     }
 
 /**
- * The `confirmationVersion` of a card whose copy omits it. The server stores the first version as 1
- * (slock `action_cards.confirmation_version` default) and leaves it out of a served card until a
- * re-confirmation bumps it (web `CreateExternalAgentFromCardDialog.tsx` `INITIAL_CONFIRMATION_VERSION`).
- */
-const val ImplicitActionCardConfirmationVersion: Int = 1
-
-/**
  * True when [storedState] is a terminal Action Card state and [incomingState] would regress it to
  * a non-terminal state (such as `prepared` or `frozen`), unless an explicit reconfirmation bumped
- * [incomingConfirmationVersion] strictly above [storedConfirmationVersion] (D1). A stored copy without
- * a version counts as [ImplicitActionCardConfirmationVersion]; an incoming copy without one never
- * reopens the card.
+ * [incomingConfirmationVersion] strictly above [storedConfirmationVersion] (D1). Both copies must
+ * carry a version (web slock#18926): a copy without one never reopens an ended card.
  */
 fun isRegressingActionCardState(
     storedState: String?,
@@ -81,11 +73,11 @@ fun isRegressingActionCardState(
     if (!isTerminalActionCardState(cleanStored) || isTerminalActionCardState(cleanIncoming)) {
         return false
     }
-    val storedVersion = storedConfirmationVersion ?: ImplicitActionCardConfirmationVersion
     if (
+        storedConfirmationVersion != null &&
         incomingConfirmationVersion != null &&
-        storedVersion >= 0 &&
-        incomingConfirmationVersion > storedVersion
+        storedConfirmationVersion >= 0 &&
+        incomingConfirmationVersion > storedConfirmationVersion
     ) {
         return false
     }

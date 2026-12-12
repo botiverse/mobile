@@ -374,7 +374,7 @@
       "id": "approval-card-reopen-without-confirmation-version-stays-executed",
       "row": "5 action card",
       "decision": "D1",
-      "description": "slock 04c4b1882 packages/server/src/services/agentRuntimeApprovalService.ts:743-763 reopenApprovalCard moves an agent:approve_call card from executed (result unavailable) back to prepared without raising confirmationVersion; these cards carry none (an absent version is 1, the action_cards.confirmation_version default). Server fix: #triage:44c4ff8c. (a) The reopen as the server sends it today (no version) leaves the card executed.",
+      "description": "slock 04c4b1882 packages/server/src/services/agentRuntimeApprovalService.ts:743-763 reopenApprovalCard moves an agent:approve_call card from executed (result unavailable) back to prepared without raising confirmationVersion; these cards carry none. Server fix: #triage:44c4ff8c. (a) The reopen as the server sends it today (no version on either copy) leaves the card executed.",
       "stored": {
         "seq": 53,
         "content": "Allow the call?",
@@ -401,13 +401,14 @@
       "id": "approval-card-reopen-with-same-confirmation-version-stays-executed",
       "row": "5 action card",
       "decision": "D1",
-      "description": "slock 04c4b1882 packages/server/src/services/agentRuntimeApprovalService.ts:743-763 reopenApprovalCard moves an agent:approve_call card from executed (result unavailable) back to prepared without raising confirmationVersion; these cards carry none (an absent version is 1, the action_cards.confirmation_version default). Server fix: #triage:44c4ff8c. (a) A reopen carrying the same version as the held card (absent = 1) leaves the card executed.",
+      "description": "slock 04c4b1882 packages/server/src/services/agentRuntimeApprovalService.ts:743-763 reopenApprovalCard moves an agent:approve_call card from executed (result unavailable) back to prepared without raising confirmationVersion; these cards carry none. Server fix: #triage:44c4ff8c. (a) A reopen carrying the same version as the held card leaves the card executed.",
       "stored": {
         "seq": 53,
         "content": "Allow the call?",
         "actionCard": {
           "state": "executed",
-          "hasResult": true
+          "hasResult": true,
+          "confirmationVersion": 1
         }
       },
       "incoming": {
@@ -426,16 +427,45 @@
       }
     },
     {
-      "id": "approval-card-reopen-with-higher-confirmation-version-reopens",
+      "id": "approval-card-reopen-over-a-held-copy-without-version-stays-executed",
       "row": "5 action card",
       "decision": "D1",
-      "description": "slock 04c4b1882 packages/server/src/services/agentRuntimeApprovalService.ts:743-763 reopenApprovalCard moves an agent:approve_call card from executed (result unavailable) back to prepared without raising confirmationVersion; these cards carry none (an absent version is 1, the action_cards.confirmation_version default). Server fix: #triage:44c4ff8c. (b) Once the server raises the version, the reopen applies: the card is prepared again.",
+      "description": "slock 04c4b1882 packages/server/src/services/agentRuntimeApprovalService.ts:743-763 reopenApprovalCard moves an agent:approve_call card from executed (result unavailable) back to prepared without raising confirmationVersion; these cards carry none. Server fix: #triage:44c4ff8c. (a) Both copies must carry a version (web slock#18926): a held copy without one is never reopened.",
       "stored": {
         "seq": 53,
         "content": "Allow the call?",
         "actionCard": {
           "state": "executed",
           "hasResult": true
+        }
+      },
+      "incoming": {
+        "seq": 53,
+        "content": "Allow the call?",
+        "actionCard": {
+          "state": "prepared",
+          "confirmationVersion": 2
+        },
+        "versionless": false
+      },
+      "expected": {
+        "actionCardOutcome": "keep_held",
+        "blockedActionCardRegression": true,
+        "actionCardState": "executed"
+      }
+    },
+    {
+      "id": "approval-card-reopen-with-higher-confirmation-version-reopens",
+      "row": "5 action card",
+      "decision": "D1",
+      "description": "slock 04c4b1882 packages/server/src/services/agentRuntimeApprovalService.ts:743-763 reopenApprovalCard moves an agent:approve_call card from executed (result unavailable) back to prepared without raising confirmationVersion; these cards carry none. Server fix: #triage:44c4ff8c. (b) Once both copies carry a version and the incoming one is strictly higher, the reopen applies: the card is prepared again.",
+      "stored": {
+        "seq": 53,
+        "content": "Allow the call?",
+        "actionCard": {
+          "state": "executed",
+          "hasResult": true,
+          "confirmationVersion": 1
         }
       },
       "incoming": {
