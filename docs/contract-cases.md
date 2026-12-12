@@ -54,6 +54,21 @@ need a GitHub App token with contents and pull_requests write on botiverse/mobil
 would have to add. A PR opened with `GITHUB_TOKEN` does not start `pull_request` workflows, so CI gate
 would never run on it.
 
+### Who watches the drift issue
+
+Nothing posts the issue to Raft yet; there is no chat hook in this repo. Until there is one, @Lagoon
+(#proj-mobile) checks for an open `slock contract cases drifted` issue every weekday morning
+(Beijing), re-syncs the same day, and posts in #proj-mobile when a re-sync PR turns a contract test
+red. An issue open for more than a day without a linked PR has been missed: ping @Lagoon.
+
+### What is public
+
+botiverse/mobile is public; botiverse/slock is not. The issue body, the step summary and the
+artifact hold only what a re-sync PR publishes anyway: the vendored fixtures, file names, SHAs,
+commands and the scripts' match or drift reports. When a script fails, its output is left out of
+all three, because an error can quote slock source (the runtime catalog parser shows the text it
+could not read). Run the command locally to see it. Keep it that way when you change the job.
+
 ## Re-syncing
 
 From the drift issue, on a branch off `origin/main`:
@@ -88,11 +103,8 @@ Exit codes: 0 match or synced, 1 drift, 2 error (`sync_slock_contract_cases.py`)
 
 Only "CI gate" is required on `main`. Since the check now compares against the recorded commit, it
 is safe to require. Requiring it as it stands would not work, though: its `pull_request` trigger is
-path-filtered, and a required check that never reports blocks the PR. Do one of these first:
+path-filtered, and a required check that never reports blocks the PR.
 
-- drop the path filter. The job takes about a minute on `ubuntu-latest`, but fork PRs have no slock
-  secret, so it would fail for them, or
-- run it inside `test.yml` and add it to CI gate's `needs`.
-
-Then add it to the ruleset plan `.github/rulesets/mobile-main-merge-queue.json` and apply that plan
-(`docs/ci-merge-queue.md`). That needs an admin.
+The agreed plan (Tenny, #proj-mobile:#627) needs no ruleset change. In a separate PR, run the
+`--check --pinned` steps inside `test.yml` as part of what CI gate waits on, and skip them when the
+slock secret is absent, so fork PRs are not blocked.

@@ -7,11 +7,14 @@ the script cannot compare) is then re-vendored from that commit with the same sc
 holds the re-sync and `--out` gets:
 
     contract-cases-resync.patch   `git diff --binary` of the re-vendored copies (empty when nothing drifted)
-    summary.md                    per-set status, the commands to re-sync by hand, every script's output
+    summary.md                    per-set status, the commands to re-sync by hand, the scripts' match /
+                                  drift reports (an error is not shown: it can quote slock source)
     issue-title.txt               "slock contract cases drifted: <sets> @ <slock sha>" (only on drift)
 
 and, under GitHub Actions, `drift=true|false` and `slock_sha=<sha>` in $GITHUB_OUTPUT. The workflow
 turns summary.md into the one drift issue; nothing here opens a pull request or writes to GitHub.
+botiverse/mobile is public and botiverse/slock is not: the patch and the summary carry only the vendored
+fixtures (what a re-sync PR publishes anyway), file names, SHAs and commands, never other slock source.
 
     python3 scripts/ci/contract_cases_resync.py --source-repo <slock checkout> --ref origin/staging --out <dir>
 
@@ -127,6 +130,20 @@ def clip(text: str, limit: int = 4000) -> str:
     return text if len(text) <= limit else text[:limit] + f"\n... ({len(text) - limit} more characters in the run log)"
 
 
+WITHHELD = (
+    "(output not shown: the script failed, and its error can quote botiverse/slock source, which is "
+    "private while this summary is public. Run the command above locally to see it.)"
+)
+
+
+def public_output(code: int, text: str, ok_codes: tuple[int, ...]) -> str:
+    """The script output that may go into the public issue and artifact: a match or drift report (file
+    names, the vendored fixture's own values), never an error, which can quote private slock source."""
+    if code not in ok_codes:
+        return WITHHELD
+    return clip(text or "(no output)")
+
+
 def summary(results: list[Result], sha: str, label: str, stat: str, job: dict[str, str] | None) -> str:
     attention = [r for r in results if r.check_code != 0]
     lines = [MARKER, ""]
@@ -166,9 +183,9 @@ def summary(results: list[Result], sha: str, label: str, stat: str, job: dict[st
             lines += ["", "```", stat, "```"]
     lines += ["", "<details><summary>Script output</summary>", ""]
     for r in results:
-        lines += [f"**{r.case_set.name}** `--check` (exit {r.check_code})", "", "```", clip(r.check_output or "(no output)"), "```"]
+        lines += [f"**{r.case_set.name}** `--check` (exit {r.check_code})", "", "```", public_output(r.check_code, r.check_output, (0, 1)), "```"]
         if r.sync_code is not None:
-            lines += [f"re-vendor (exit {r.sync_code})", "", "```", clip(r.sync_output or "(no output)"), "```"]
+            lines += [f"re-vendor (exit {r.sync_code})", "", "```", public_output(r.sync_code, r.sync_output, (0,)), "```"]
         lines.append("")
     lines.append("</details>")
     return "\n".join(lines) + "\n"
