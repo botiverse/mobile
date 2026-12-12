@@ -114,8 +114,9 @@ private val webMediaFrameHostPattern = Regex("^[a-z0-9-]+(\\.[a-z0-9-]+)+$")
 /**
  * `addDocumentStartJavaScript` origin rules for [WEB_MEDIA_FRAME_PAUSE_LISTENER_SCRIPT] from a
  * page's frame hosts (`RaftWebViewConfig.frameHosts`, e.g. the Artifact content domain): each host
- * and its subdomains, https only (`https://host`, `https://*.host`). A host that is not a plain
- * dotted hostname (scheme, port, path, wildcard, a single label) is skipped.
+ * and its subdomains, https only (`https://host`, and the same with a `*.` wildcard before the
+ * host). A host that is not a plain dotted hostname (scheme, port, path, wildcard, a single label)
+ * is skipped. (No literal wildcard origin here: a slash-star in a KDoc opens a nested comment.)
  */
 fun webMediaFramePauseListenerOriginRules(frameHosts: Set<String>): Set<String> =
     frameHosts
