@@ -367,6 +367,7 @@ internal class SharedThreadStore(
             currentVisiblePayloadOwnerScopeId = { visiblePayloadOwnerScopeId },
             getDeferredReadJob = { deferredReadJob },
             setDeferredReadJob = { deferredReadJob = it },
+            currentViewportFollowsLatest = { viewportFollowsLatest },
         )
     private val _jumpFailures = MutableSharedFlow<ThreadJumpFailure>(extraBufferCapacity = 4)
 
@@ -3957,11 +3958,15 @@ internal class SharedThreadStore(
     /**
      * Viewport fact reported by the thread list (task #168 step 1): `true` while the list follows
      * the latest message (bottom auto-anchor owns the viewport), `false` once the user has scrolled
-     * away from it. Only the large-gap catch-up reads it, to avoid yanking a reader's position.
-     * Starts `true` (a route opens at its bottom).
+     * away from it. The large-gap catch-up reads it, to avoid yanking a reader's position; the
+     * visible read reads a live append on sight only while it is `true`. Starts `true` (a route
+     * opens at its bottom).
      */
     fun setViewportFollowsLatest(followsLatest: Boolean) {
         viewportFollowsLatest = followsLatest
+        // #raft-architecture:#67: a live append no longer becomes the visible tail, so it is not read on
+        // sight; Activity counts it (and lights its @) until the page reads it.
+        if (!followsLatest) threadVisibleRead.viewportStoppedFollowingLatest()
     }
 
     private suspend fun appendSentPage(page: ThreadMessagesPage) {

@@ -274,7 +274,10 @@ private fun applyRead(original: ActivityRowState, seq: String): ActivityRowResul
     if (shown == null) return reread(row, ActivityRowRereadReason.NullPosition)
     if (!seq.isCanonicalSeq()) return reread(row, ActivityRowRereadReason.Unjudged)
     if (row.mentionOnly || compareActivityRowSeq(seq, shown) < 0) return reread(row, ActivityRowRereadReason.PartialRead)
-    return keep(row.copy(unreadCount = 0, hasMention = false))
+    // #raft-architecture:#67: an @ applied past the read (a line that does not move the row, such as a
+    // task's assignment receipt) is still after the cursor: the server keeps it, and so does the row.
+    val mentionAfterRead = row.applied.any { it.mention && compareActivityRowSeq(it.seq, seq) > 0 }
+    return keep(row.copy(unreadCount = 0, hasMention = mentionAfterRead))
 }
 
 /** The applied seqs at or below a read's seq no longer count or light the @ (they stay applied: a repeat is still a repeat). Web `withAppliedRead`. */

@@ -3632,7 +3632,9 @@ internal fun activityPresentationOwnerIdentity(
  */
 internal fun InboxItem.activityOpenReadIntent(): SharedActivityIntent? =
     // A row marked unread with no count (botiverse/slock #11795) is read on open too: that clears the mark.
-    if (showsUnread && !isUnfollowedActivityThread && kind != InboxItemKind.MentionAction) {
+    // So is a mention-only row (no count, an @ on a line the unread does not count, such as a task's
+    // assignment receipt): the server keeps the @ until a read passes it (#raft-architecture:#67).
+    if ((showsUnread || hasMention) && !isUnfollowedActivityThread && kind != InboxItemKind.MentionAction) {
         SharedActivityIntent.MarkRead(this, fromOpen = true)
     } else {
         null

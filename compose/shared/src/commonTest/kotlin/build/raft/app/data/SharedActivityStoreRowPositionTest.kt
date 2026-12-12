@@ -402,6 +402,55 @@ class SharedActivityStoreRowPositionTest {
     }
 
     @Test
+    fun anotherDevicesReadBelowALifecycleMentionKeepsTheAt() = runTest {
+        // #raft-architecture:#67: another device reads the task conversation through 101; the assignment line
+        // at 102 @-mentions the viewer. The server keeps that @ (it is after the cursor), so the row does too,
+        // flag on (a partial read: the row is re-read) and off (the count goes, the @ stays). A read through
+        // 102 clears it.
+        val taskRow =
+            threadItem("task-conv-1", unreadCount = 1).copy(
+                taskConversation = InboxTaskConversation(taskId = TaskId("task-1"), taskTitle = "Ship it"),
+                latestActivityMessageId = MessageId("m-100"),
+                latestActivitySeq = "100",
+                readStateLatestActivitySeq = "100",
+                replyCount = 1,
+            )
+        val receipt =
+            SharedActivityIntent.ApplyRealtimeEvent(
+                MessageNew(
+                    message("m-102", channelId = "task-conv-1", authorId = "system", body = "@User One was assigned", seq = 102L).copy(
+                        messageType = MessageType.System,
+                        mentions = listOf(MessageMention(type = "user", id = "user-1")),
+                        quietForPeople = true,
+                    ),
+                    systemProvenance =
+                        MessageSystemProvenance(
+                            systemSubtype = "task.assignment_receipt",
+                            causalActorType = "user",
+                            causalActorId = "user-2",
+                            countsUnread = true,
+                            quietForPeople = true,
+                        ),
+                )
+            )
+        for (rowPosition in listOf(false, true)) {
+            val label = "inbox_row_position_v1=$rowPosition"
+            val f = loadedStore(listOf(snapshot(listOf(taskRow))), rowPosition = rowPosition)
+            f.store.dispatch(receipt)
+            runCurrent()
+            assertEquals(true, f.row(taskRow.key).hasMention, label)
+
+            f.store.dispatch(readState("task-conv-1", maxReadSeq = 101L, version = 2L))
+            runCurrent()
+            assertEquals(true to MessageId("m-102"), f.row(taskRow.key).let { it.hasMention to it.firstMentionMessageId }, label)
+
+            f.store.dispatch(readState("task-conv-1", maxReadSeq = 102L, version = 3L))
+            runCurrent()
+            assertEquals(0 to false, f.row(taskRow.key).let { it.unreadCount to it.hasMention }, label)
+        }
+    }
+
+    @Test
     fun aServerSwitchDropsTheRowState() = runTest {
         val f = loadedStore(listOf(snapshot(listOf(channelRow))))
         f.store.dispatch(live("m-11", "channel-1", seq = 11L))
