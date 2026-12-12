@@ -17,8 +17,10 @@ import build.raft.app.data.putBoolean
 import build.raft.app.data.raftSharedPreferenceStore
 import build.raft.app.isRaftMonoFamily
 import build.raft.app.model.ServerId
+import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
 import build.raft.app.network.sync.DiagnosticFeatureFlagScope
+import build.raft.app.network.sync.DiagnosticFeatureFlagScopeKind
 import build.raft.app.network.sync.ProcessDiagnosticFeatureFlagOverrides
 import build.raft.designsystem.text.LocalRaftTextAutospace
 import build.raft.designsystem.text.RaftTextAutospace
@@ -77,29 +79,52 @@ internal object RaftTextAutospacePreference {
 /**
  * Whether [MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY] is on: the server's evaluation for [serverId]
  * (false when unresolved, missing or there is no server), then the diagnostics override
- * [registry] (ForceOn / ForceOff win).
+ * [registry] (ForceOn / ForceOff win while diagnostics are entitled).
+ *
+ * Read-only, so it is safe in composition: it never records a decision in [registry]. (Recording,
+ * `registry.decide`, bumps the key's revision whenever the scope is incomplete, e.g. signed out;
+ * a reader keyed on that revision would then recompose forever.)
  */
 internal fun resolveRaftTextAutospaceFlag(
     serverFeatureFlags: SharedServerFeatureFlags?,
     registry: DiagnosticFeatureFlagOverrideRegistry,
-    environmentId: String,
-    accountId: String,
     serverId: String,
 ): Boolean {
     val normalizedServerId = serverId.trim()
     val serverEffective =
         normalizedServerId.isNotEmpty() &&
             serverFeatureFlags?.isEnabled(ServerId(normalizedServerId), MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY) == true
-    return registry.decide(
-        key = MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY,
-        serverEffective = serverEffective,
-        scope =
-            DiagnosticFeatureFlagScope(
-                environmentId = environmentId.trim().trimEnd('/'),
-                accountId = accountId,
-                serverId = normalizedServerId,
-            ),
-    ).finalEffective
+    val snapshot = registry.snapshot(MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY)
+    if (!snapshot.entitled) return serverEffective
+    return when (snapshot.mode) {
+        DiagnosticFeatureFlagOverrideMode.ForceOn -> true
+        DiagnosticFeatureFlagOverrideMode.ForceOff -> false
+        DiagnosticFeatureFlagOverrideMode.Server -> serverEffective
+    }
+}
+
+/**
+ * Records the flag's decision for the diagnostics page (`registry.decide`), only when diagnostics
+ * are entitled and the scope is complete. Call it from an effect, never from composition.
+ */
+internal fun recordRaftTextAutospaceFlagDecision(
+    serverFeatureFlags: SharedServerFeatureFlags?,
+    registry: DiagnosticFeatureFlagOverrideRegistry,
+    environmentId: String,
+    accountId: String,
+    serverId: String,
+) {
+    val scope =
+        DiagnosticFeatureFlagScope(
+            environmentId = environmentId.trim().trimEnd('/'),
+            accountId = accountId.trim(),
+            serverId = serverId.trim(),
+        )
+    if (!scope.isValidFor(DiagnosticFeatureFlagScopeKind.ServerExact)) return
+    if (!registry.snapshot(MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY).entitled) return
+    val serverEffective =
+        serverFeatureFlags?.isEnabled(ServerId(scope.serverId), MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY) == true
+    registry.decide(key = MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY, serverEffective = serverEffective, scope = scope)
 }
 
 /** [MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY] for the session's current server, recomputed when it can change. */
@@ -108,30 +133,37 @@ internal fun rememberRaftTextAutospaceFlag(): Boolean {
     val provider = RaftSharedStoreRegistry.currentOrNull() ?: return false
     val flags = provider.serverFeatureFlags
     val flagRevision by flags.snapshotRevision.collectAsState()
-    val overrideRevision by
-        ProcessDiagnosticFeatureFlagOverrides.registry
-            .revisionFor(MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY)
-            .collectAsState()
-    // A server switch or sign-in/out changes the scope the flag is read for.
+    val overrideRevisions = remember { ProcessDiagnosticFeatureFlagOverrides.registry.revisionFor(MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY) }
+    val overrideRevision by overrideRevisions.collectAsState()
+    // A server switch or sign-in/out changes the server the flag is read for.
     var sessionRevision by remember(provider) { mutableLongStateOf(0L) }
     LaunchedEffect(provider) {
         provider.authStore.sessionChanges.collect { sessionRevision += 1L }
     }
-    return remember(provider, flagRevision, overrideRevision, sessionRevision) {
-        readRaftTextAutospaceFlag(provider)
+    val scope = remember(provider, sessionRevision) { readRaftTextAutospaceScope(provider) }
+    // The diagnostics page's evidence, off composition and only with a complete scope.
+    LaunchedEffect(provider, scope, flagRevision) {
+        recordRaftTextAutospaceFlagDecision(
+            serverFeatureFlags = flags,
+            registry = ProcessDiagnosticFeatureFlagOverrides.registry,
+            environmentId = scope.environmentId,
+            accountId = scope.accountId,
+            serverId = scope.serverId,
+        )
+    }
+    return remember(provider, scope, flagRevision, overrideRevision) {
+        resolveRaftTextAutospaceFlag(flags, ProcessDiagnosticFeatureFlagOverrides.registry, scope.serverId)
     }
 }
 
-private fun readRaftTextAutospaceFlag(provider: RaftSharedStoreProvider): Boolean {
+private fun readRaftTextAutospaceScope(provider: RaftSharedStoreProvider): DiagnosticFeatureFlagScope {
     val session = runCatching { provider.authStore.readCommittedSessionSnapshot() }.getOrNull()
     val serverId =
         session?.currentServerId?.trim()?.takeIf { it.isNotEmpty() }
             ?: session?.servers?.firstOrNull()?.id?.trim().orEmpty()
     val environmentId = runCatching { provider.apiEnvironmentStore.current().apiBaseUrl }.getOrDefault("")
-    return resolveRaftTextAutospaceFlag(
-        serverFeatureFlags = provider.serverFeatureFlags,
-        registry = ProcessDiagnosticFeatureFlagOverrides.registry,
-        environmentId = environmentId,
+    return DiagnosticFeatureFlagScope(
+        environmentId = environmentId.trim().trimEnd('/'),
         accountId = session?.user?.id?.trim().orEmpty(),
         serverId = serverId,
     )

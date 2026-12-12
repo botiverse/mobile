@@ -51,13 +51,7 @@ class RaftAppTextAutospaceTest {
         )
 
     private fun flagOn(flags: SharedServerFeatureFlags?, serverId: String = server.value): Boolean =
-        resolveRaftTextAutospaceFlag(
-            serverFeatureFlags = flags,
-            registry = registry,
-            environmentId = "https://api.example/",
-            accountId = "account-a",
-            serverId = serverId,
-        )
+        resolveRaftTextAutospaceFlag(serverFeatureFlags = flags, registry = registry, serverId = serverId)
 
     @AfterTest
     fun forgetPreference() = RaftTextAutospacePreference.resetForTest()
@@ -100,6 +94,28 @@ class RaftAppTextAutospaceTest {
         assertTrue(flagOn(serverOff))
         registry.setMode(MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff)
         assertFalse(flagOn(serverOff))
+    }
+
+    @Test
+    fun readingTheFlagNeverBumpsItsRevision() = runBlocking {
+        // Each page reads the flag in composition, keyed on this revision: a read that bumped it
+        // would recompose that page forever (signed out, the scope is incomplete).
+        registry.configureEntitlement(true)
+        val serverOff = flags(false)
+        serverOff.prefetch(server)
+        val revision = registry.revisionFor(MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY)
+        val before = revision.value
+        repeat(3) {
+            flagOn(serverOff)
+            flagOn(serverOff, serverId = "")
+            recordRaftTextAutospaceFlagDecision(serverOff, registry, environmentId = "", accountId = "", serverId = "")
+        }
+        assertEquals(before, revision.value)
+        // A complete scope records the decision once; the same decision again changes nothing.
+        recordRaftTextAutospaceFlagDecision(serverOff, registry, "https://api.example/", "account-a", server.value)
+        val recorded = revision.value
+        recordRaftTextAutospaceFlagDecision(serverOff, registry, "https://api.example/", "account-a", server.value)
+        assertEquals(recorded, revision.value)
     }
 
     @Test
