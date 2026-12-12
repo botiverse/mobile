@@ -19,6 +19,7 @@ import build.raft.webcontainer.WebJsDialogRequest
 import build.raft.webcontainer.WebJsDialogResult
 import build.raft.webcontainer.WebJsDialogTracker
 import build.raft.webcontainer.WebMediaCaptureAudioPermissionController
+import build.raft.webcontainer.WebMediaSilencerIos
 import build.raft.webcontainer.WebOsMicrophonePermissionStatus
 import build.raft.webcontainer.WebPageSafeAreaColors
 import build.raft.webcontainer.decodeWebContainerSafeAreaColorProbe
@@ -305,6 +306,12 @@ internal class RaftIosSandboxWebView(
     internal val isMainFrameLoadInFlight: Boolean
         get() = !disposed && !mainFrameLoadFailed && webView != null && src.isNotBlank() && (currentLoading || lastSuccessfulURL.isBlank())
     private var parkedForKeepAlive: Boolean = false
+    /** #222: parked, in the background or covered, the page is not heard ([WebMediaSilencerIos]). */
+    private val mediaSilence = WebMediaSilencerIos()
+    internal val isMediaSilenced: Boolean get() = mediaSilence.silenced
+    internal val isAppInBackground: Boolean get() = appInBackground
+    /** Whether the container was ever in a window: a host not shown yet is not "covered". */
+    private var everInWindow: Boolean = false
     private var allowJsDialogs: Boolean = false
     private val jsDialogTracker = WebJsDialogTracker()
     private var audioCaptureAllowedOrigin: WebContainerOrigin? = null
@@ -351,6 +358,7 @@ internal class RaftIosSandboxWebView(
                     appInBackground = true
                     jsDialogTracker.cancelActive()
                     audioPermissionController.cancelAll("app_backgrounded")
+                    syncMediaSilence()
                 }
             }
         lifecycleObservers +=
@@ -361,6 +369,7 @@ internal class RaftIosSandboxWebView(
             ) { _ ->
                 if (!disposed) {
                     appInBackground = false
+                    syncMediaSilence()
                 }
             }
     }
@@ -767,11 +776,13 @@ internal class RaftIosSandboxWebView(
         boundController = null
         events = RaftWebViewEvents()
         parkedForKeepAlive = true
+        syncMediaSilence()
         container.removeFromSuperview()
     }
 
     internal fun attachFromKeepAlive(nextEvents: RaftWebViewEvents) {
         parkedForKeepAlive = false
+        syncMediaSilence()
         events = nextEvents
         navigationStateRelay.reset()
         webView?.let { activeView ->
@@ -794,6 +805,20 @@ internal class RaftIosSandboxWebView(
             events.onLoadSuccess()
             scheduleSafeAreaColorProbes(RaftIosSafeAreaColorSpaDelaysSeconds)
         }
+    }
+
+    /**
+     * #222: a parked (closed viewer), backgrounded or covered page is not heard: suspended at once,
+     * paused shortly after ([WebMediaSilencerIos]); shown again, nothing is played for it.
+     */
+    private fun syncMediaSilence() {
+        val view = webView
+        if (disposed || view == null) {
+            mediaSilence.reset()
+            return
+        }
+        val covered = everInWindow && !windowAttached
+        mediaSilence.sync(view, shouldSilence = parkedForKeepAlive || appInBackground || covered)
     }
 
     fun dispose() {
@@ -826,6 +851,7 @@ internal class RaftIosSandboxWebView(
         audioPermissionController.cancelAll("webview_torn_down")
         revealTimer?.invalidate()
         revealTimer = null
+        mediaSilence.reset()
         cancelViewportRestore()
         cancelDesktopFit()
         lastViewportSample = null
@@ -954,6 +980,7 @@ internal class RaftIosSandboxWebView(
         currentLoading = false
         currentTitle = ""
         navigationStateRelay.reset()
+        syncMediaSilence()
         if (spare != null && placeholderBackground != 0) {
             // Until this page's document commits, the spare keeps showing its blank warm-up
             // document, which it laid out white (opaque, light): give it the canvas colour first.
@@ -988,10 +1015,12 @@ internal class RaftIosSandboxWebView(
     fun onWindowAttachmentChanged(attached: Boolean) {
         if (disposed) return
         windowAttached = attached
+        if (attached) everInWindow = true
         if (!attached) {
             jsDialogTracker.cancelActive()
             audioPermissionController.cancelAll("window_detached")
         }
+        syncMediaSilence()
         val view = webView ?: return
         if (attached) {
             if (stateTimer == null) {

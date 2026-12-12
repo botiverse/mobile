@@ -676,6 +676,9 @@ internal class WebContainerAndroidView(
     internal val isWatchdogTickScheduled: Boolean get() = watchdogTickScheduled
     private var webViewPaused: Boolean = false
     internal val isWebViewPaused: Boolean get() = webViewPaused
+    /** #222: parked or off screen, the page is paused and muted ([WebMediaSilenceGate]). */
+    private val mediaSilence = WebMediaSilencerAndroid()
+    internal val isMediaSilenced: Boolean get() = mediaSilence.silenced
     private val mainHandler = Handler(Looper.getMainLooper())
     private val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -808,12 +811,32 @@ internal class WebContainerAndroidView(
     }
 
     private fun syncWebViewPauseState() {
+        syncMediaSilence()
         if (destroyed) return
         if (shouldPauseWebView()) {
             pauseWebViewIfActive()
         } else {
             resumeWebViewIfPaused()
         }
+    }
+
+    /**
+     * #222: a parked (closed viewer) or off-screen (app in the background) page is not heard: its
+     * media is paused and the WebView muted ([WebMediaSilencerAndroid]); `onPause()` alone leaves
+     * audio playing. Shown again, the mute is lifted and nothing is played for the page.
+     */
+    private fun syncMediaSilence() {
+        if (destroyed) {
+            mediaSilence.reset()
+            return
+        }
+        val shouldSilence =
+            webMediaShouldSilence(
+                destroyed = destroyed,
+                parkedForKeepAlive = parkedForKeepAlive,
+                onVisibleWindow = isAttachedToWindow && lastWindowVisibility == View.VISIBLE,
+            )
+        mediaSilence.sync(webView, shouldSilence) { config.allowScripts && lastSuccessfulUrl.isNotBlank() }
     }
 
     private fun syncWatchdogLifecycle() {
@@ -1107,6 +1130,7 @@ internal class WebContainerAndroidView(
         destroyed = true
         parkedForKeepAlive = false
         webViewPaused = false
+        mediaSilence.reset()
         advanceMainFrameNavigationEpoch()
         clearSpeculativeMainFrameLoading(stopLoadingState = false)
         jsDialogTracker.cancelActive()
@@ -1217,6 +1241,7 @@ internal class WebContainerAndroidView(
         chainState.reset(clearCommitted = true)
         navigationStateRelay.reset()
         webViewPaused = false
+        mediaSilence.reset()
 
         webView = WebView(context)
         bindInitialProfileToWebView(webView, isolationScope)

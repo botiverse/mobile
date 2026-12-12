@@ -46,6 +46,7 @@ import build.raft.webcontainer.WebJsDialogKind
 import build.raft.webcontainer.WebJsDialogRequest
 import build.raft.webcontainer.WebJsDialogResult
 import build.raft.webcontainer.WebJsDialogTracker
+import build.raft.webcontainer.WebMediaSilencerAndroid
 import build.raft.webcontainer.WebPageSafeAreaColors
 import build.raft.webcontainer.decodeWebContainerSafeAreaColorProbe
 import build.raft.webcontainer.extractAndroidHitTestLinkUrl
@@ -60,6 +61,7 @@ import build.raft.app.thread.key
 import build.raft.app.shell.AppShellMobileAppTabDiagnosticsSurface
 import build.raft.webcontainer.pool.webContainerConsoleErrorMessage
 import build.raft.webcontainer.sanitizeUrlForTelemetryFirstSegment
+import build.raft.webcontainer.webMediaShouldSilence
 import java.io.ByteArrayInputStream
 import java.net.URI
 import kotlinx.coroutines.CoroutineScope
@@ -236,6 +238,9 @@ internal class RaftAndroidSandboxWebView(
     private var parkedForKeepAlive: Boolean = false
     private var webViewPaused: Boolean = false
     internal val isWebViewPaused: Boolean get() = webViewPaused
+    /** #222: parked or off screen, the page is paused and muted ([WebMediaSilenceGate]). */
+    private val mediaSilence = WebMediaSilencerAndroid()
+    internal val isMediaSilenced: Boolean get() = mediaSilence.silenced
     /**
      * The app's light/dark mode the WebView was built in. Its page reads `prefers-color-scheme`
      * from the construction context's theme, which follows the app's choice (androidApp
@@ -378,6 +383,26 @@ internal class RaftAndroidSandboxWebView(
         super.onDetachedFromWindow()
     }
 
+    /**
+     * #222: a parked (closed viewer) or off-screen (app in the background) page is not heard: its
+     * media is paused and the WebView muted, as [WebMediaSilenceGate] describes. `onPause()` alone
+     * leaves audio playing. Shown again, the mute is lifted and nothing is played for the page.
+     */
+    private fun syncMediaSilence() {
+        val activeWebView = webView
+        if (destroyed || activeWebView == null) {
+            mediaSilence.reset()
+            return
+        }
+        val shouldSilence =
+            webMediaShouldSilence(
+                destroyed = destroyed,
+                parkedForKeepAlive = parkedForKeepAlive,
+                onVisibleWindow = isForegroundWindow(),
+            )
+        mediaSilence.sync(activeWebView, shouldSilence) { allowScripts && lastSuccessfulUrl.isNotBlank() }
+    }
+
     private fun isForegroundWindow(): Boolean =
         isAttachedToWindow && latestWindowVisibility == View.VISIBLE
 
@@ -410,6 +435,7 @@ internal class RaftAndroidSandboxWebView(
     }
 
     private fun syncWebViewPauseState() {
+        syncMediaSilence()
         if (destroyed || webView == null) return
         if (shouldPauseWebView()) {
             pauseWebViewIfActive()
@@ -494,6 +520,7 @@ internal class RaftAndroidSandboxWebView(
         if (target === webView) {
             webView = null
             webViewPaused = false
+            mediaSilence.reset()
         }
         runCatching {
             target?.let {
@@ -647,6 +674,7 @@ internal class RaftAndroidSandboxWebView(
         removeDocumentStartScript()
         webView = null
         webViewPaused = false
+        mediaSilence.reset()
         runCatching {
             previous?.let {
                 ViewCompat.setOnApplyWindowInsetsListener(it, null)
@@ -830,6 +858,7 @@ internal class RaftAndroidSandboxWebView(
         destroyed = true
         parkedForKeepAlive = false
         webViewPaused = false
+        mediaSilence.reset()
         mainFrameNavigationEpoch += 1
         shareMainHandler.removeCallbacks(speculativeLoadingTimeoutRunnable)
         cancelPendingSafeAreaColorProbes()
@@ -894,6 +923,7 @@ internal class RaftAndroidSandboxWebView(
         hasCommittedDocument = false
         resetNavigationChain()
         webViewPaused = false
+        mediaSilence.reset()
         val nextWebView = WebView(context)
         webView = nextWebView
         prepareWebViewProfile(nextWebView)

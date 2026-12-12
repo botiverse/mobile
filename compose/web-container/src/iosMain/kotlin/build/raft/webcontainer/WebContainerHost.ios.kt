@@ -807,6 +807,11 @@ internal class WebContainerIosHost(
     private var disposed: Boolean = false
     internal val isDisposed: Boolean get() = disposed
     private var parkedForKeepAlive: Boolean = false
+    /** #222: parked, in the background or covered, the page is not heard ([WebMediaSilencerIos]). */
+    private val mediaSilence = WebMediaSilencerIos()
+    internal val isMediaSilenced: Boolean get() = mediaSilence.silenced
+    /** Whether the container was ever in a window: a host not shown yet is not "covered". */
+    private var everInWindow: Boolean = false
     private var mainFrameLoadFailed: Boolean = false
     override var isolationScope: WebIsolationScope = WebIsolationScope.Ephemeral
         private set
@@ -965,6 +970,7 @@ internal class WebContainerIosHost(
     fun onWindowAttachmentChanged(attached: Boolean) {
         if (disposed) return
         windowAttached = attached
+        if (attached) everInWindow = true
         if (!attached) {
             jsDialogTracker.cancelActive()
             audioPermissionController.cancelAll("window_detached")
@@ -1229,6 +1235,7 @@ internal class WebContainerIosHost(
         activeDownloads.clear()
         activeSchemeHandler?.invalidate()
         activeSchemeHandler = null
+        mediaSilence.reset()
         val previous = webView ?: return
         webView = null
         previous.navigationDelegate = null
@@ -1585,7 +1592,22 @@ internal class WebContainerIosHost(
 
     private fun isWatchdogActive(): Boolean = !disposed && !parkedForKeepAlive && windowAttached && !appInBackground
 
+    /**
+     * #222: a parked (closed viewer), backgrounded or covered page is not heard: suspended at once,
+     * paused shortly after ([WebMediaSilencerIos]); shown again, nothing is played for it.
+     */
+    private fun syncMediaSilence() {
+        val view = webView
+        if (disposed || view == null) {
+            mediaSilence.reset()
+            return
+        }
+        val covered = everInWindow && !windowAttached
+        mediaSilence.sync(view, shouldSilence = parkedForKeepAlive || appInBackground || covered)
+    }
+
     private fun syncWatchdogLifecycle(syncStateOnResume: Boolean = false) {
+        syncMediaSilence()
         if (disposed) {
             stopPolling()
             return
