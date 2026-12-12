@@ -126,4 +126,19 @@ class ActionCardAnsweredCopyMergeTest {
         val answeredOnScreen = payload(row(open)).withActionCard("m-question", answered)
         assertEquals("executed", answeredOnScreen.messages.single().cardState())
     }
+
+    @Test
+    fun anOlderCardCopyStillBringsItsOtherMetadata() {
+        // Tenny on #6746: only the card is the held one's; every other key of the newer read lands.
+        val staleWithMore = row(open).let { it.copy(metadata = it.metadata + ("pinnedBy" to "mei")) }
+
+        val refreshed = payload(staleWithMore).preserveStableTimelineFrom(payload(row(answered))).messages.single()
+        assertEquals("executed", refreshed.cardState())
+        assertNotNull(refreshed.threadActionCard()?.presentationCard?.result)
+        assertEquals("mei", refreshed.metadata["pinnedBy"])
+
+        val live = row(answered).mergeRealtimeUpdate(staleWithMore)
+        assertEquals("executed", live.cardState())
+        assertEquals("mei", live.metadata["pinnedBy"])
+    }
 }
