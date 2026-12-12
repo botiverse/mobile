@@ -88,6 +88,8 @@ internal fun RaftThreadScreenPayload.preserveStableTimelineFrom(
             .withKnownExternalMentionSpansFrom(previous.messages + listOfNotNull(previous.originMessage))
             // RFC 077 PR 2b: a refreshed / restored copy never un-retracts a message.
             .withKnownRetractionsFrom(previous.messages + listOfNotNull(previous.originMessage))
+            // Hands 2d3ecca4: a refreshed / catch-up copy read before an answer never reopens the ended card.
+            .withKnownActionCardsFrom(previous.messages + listOfNotNull(previous.originMessage))
             .preserveStableItemsFrom(previous.messages) { item -> item.id }
     val stableStatus =
         if (stableMessages.any { it.hasLocalSendState() } && status == "empty") {
@@ -122,6 +124,7 @@ internal fun RaftThreadScreenPayload.preserveStableTimelineFrom(
                     .withKnownExternalMentionSpansFrom(known)
                     .withKnownRetractionFrom(known)
                     .withKnownRetractionFrom(originMessage)
+                    .withKnownActionCardFrom(known)
             }
     val stableTasks =
         tasks

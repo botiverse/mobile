@@ -1385,6 +1385,37 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
     return heldCard.isTerminalState && !incomingCard.isTerminalState
 }
 
+/**
+ * True when [incoming] is an older copy of the action card [held] carries, which must not replace
+ * it (Hands 2d3ecca4): an answered question card flickered folded → open → folded as a refresh or
+ * catch-up copy read before the answer landed after it. Older is, against a card that has ended:
+ * - a copy that is not ended ([isRegressingActionCardState]), unless it carries a newer
+ *   `confirmationVersion` (message-sync-core `isRegressingActionCardState`);
+ * - the same ended state without the server's `executedAt` while the held one has it (a card the
+ *   client rebuilt after its own execute);
+ * - the same ended state whose `presentation.card` carries no `result` while the held one does
+ *   (the answers, a question card's record line).
+ * A copy of another ended state (executed vs expired) is the server's word and replaces it.
+ */
+@RaftCoreInternalApi fun isOlderActionCardCopy(held: Map<String, String>, incoming: Map<String, String>): Boolean {
+    val heldCard = actionCardFromMessageMetadata(held) ?: return false
+    val incomingCard = actionCardFromMessageMetadata(incoming) ?: return false
+    return heldCard.isNewerThan(incomingCard)
+}
+
+/** [isOlderActionCardCopy] on cards: whether [this] (held) is newer than [incoming]. */
+@RaftCoreInternalApi fun ThreadActionCard.isNewerThan(incoming: ThreadActionCard): Boolean {
+    if (!isTerminalState) return false
+    if (!incoming.isTerminalState) {
+        val heldVersion = confirmationVersion
+        val incomingVersion = incoming.confirmationVersion
+        return !(heldVersion != null && incomingVersion != null && heldVersion >= 0 && incomingVersion > heldVersion)
+    }
+    if (!state.equals(incoming.state, ignoreCase = true)) return false
+    if (isExecuted && executedAt != null && incoming.executedAt == null) return true
+    return presentationCard?.result != null && incoming.presentationCard?.result == null
+}
+
 @RaftCoreInternalApi fun actionCardFromMessageMetadata(metadata: Map<String, String>): ThreadActionCard? {
     if (metadata["${ActionCardMetadataPrefix}kind"] != "action-card") return null
     val type = metadata["${ActionCardMetadataPrefix}type"]?.takeIf { it.isNotBlank() } ?: return null
