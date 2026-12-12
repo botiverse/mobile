@@ -70,6 +70,18 @@ class AndroidSystemKillReportStartClassTest {
     }
 
     @Test
+    fun aBackgroundStartWhoseFirstFrameCameAfterAMinuteWasStillOpened() {
+        // The one-minute limit is a start-time boundary, not "never opened": a frame at 61 s is an open.
+        val late =
+            record(IMPORTANCE_CACHED, Phase.FirstFrame, firstActivityAfterStartMs = 60_500L, firstFrameAfterStartMs = 61_000L)
+        assertEquals(RaftStartClass.BackgroundThenOpened, late.startClass())
+        val extras = systemKillExtras(kill, telemetry = null, startup = late)
+        assertEquals("background_then_opened", extras["crash_start_class"])
+        assertEquals("opened", extras["crash_start_activity"])
+        assertEquals(61_000L, extras["crash_first_frame_after_start_ms"])
+    }
+
+    @Test
     fun aBackgroundStartIsClassifiedByWhetherItEverOpened() {
         assertEquals(RaftStartClass.BackgroundNeverOpened, record(IMPORTANCE_CACHED).startClass())
         assertEquals(RaftStartClass.BackgroundNeverOpened, record(IMPORTANCE_FOREGROUND_SERVICE).startClass())
@@ -147,9 +159,12 @@ class AndroidSystemKillReportStartClassTest {
         assertEquals(350L, launch["crash_first_activity_after_start_ms"])
         assertEquals(900L, launch["crash_first_frame_after_start_ms"])
 
-        // No startup record matched: nothing is guessed.
+        // No startup record matched (lost or never written): unknown, nothing guessed.
         val unmatched = systemKillExtras(kill, telemetry = null, startup = null)
-        assertFalse(unmatched.containsKey("crash_start_class"))
+        assertEquals("unknown", unmatched["crash_start_class"])
+        assertFalse(unmatched.containsKey("crash_start_activity"))
+        // A record file cut short or malformed does not decode, so its exit is unmatched too.
+        assertNull(StartupPhaseRecord.decode("5|4242|1000|application_created|1400|-1|-1|0|400"))
         // A record from before this field: said so.
         val old = systemKillExtras(kill, telemetry = null, startup = record(-1))
         assertEquals("unknown", old["crash_start_class"])

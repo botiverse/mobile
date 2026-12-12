@@ -1527,6 +1527,8 @@ internal fun startupPhaseExtras(
     buildMap {
         val at = exit.timestampMillis
         put("crash_startup_marker", if (startup == null) "none" else "matched")
+        // No startup record matched (lost or never written): the class is unknown, not a guess.
+        if (startup == null) put("crash_start_class", RaftStartClass.Unknown.label)
         if (startup != null) {
             put("crash_startup_phase", startup.phase.label)
             put("crash_ms_from_process_start", (at - startup.processStartMillis).coerceAtLeast(0L))

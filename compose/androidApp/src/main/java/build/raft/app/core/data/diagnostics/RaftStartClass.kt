@@ -14,10 +14,12 @@ import android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
  *   `push` and `service` a background one; `other` (or unknown) falls back to the importance read at
  *   startup (`ContextUtils.isForegroundImportance`: `IMPORTANCE_FOREGROUND` or not). Firebase
  *   (`AppStartCause.capture`) uses the importance alone on API 34+.
- * - **Opened within one minute?** Both drop an app start whose first Activity `onCreate` came more
- *   than one minute after process start (Sentry `AppStartMetrics.onActivityCreated`, Firebase
- *   `AppStartTrace.MAX_LATENCY_BEFORE_UI_INIT`): the process was already running, so it was not the
- *   user's launch.
+ * - **Opened within one minute?** Both stop treating the process start as this launch's start when
+ *   the first Activity `onCreate` came more than one minute after it (Sentry
+ *   `AppStartMetrics.onActivityCreated` re-times it as a warm start from the Activity, Firebase
+ *   `AppStartTrace.MAX_LATENCY_BEFORE_UI_INIT` skips the app start trace). That is a timing boundary,
+ *   not "the user did not open it": the user may well have opened it then. Here it only decides that
+ *   the process was already running before the open, i.e. `background_then_opened`, never `never_opened`.
  *
  * Neither proves a vendor pre-load: the start reason has no pre-load value, and an alarm, broadcast
  * or provider start also has no Activity. `background_never_opened` is the candidate set; the
@@ -30,7 +32,10 @@ internal enum class RaftStartClass(val label: String) {
     BackgroundThenOpened("background_then_opened"),
     /** Started in the background and never created an Activity. */
     BackgroundNeverOpened("background_never_opened"),
-    /** Neither the start reason nor the importance was recorded (records from builds before this field). */
+    /**
+     * Neither the start reason nor the importance was recorded (records from builds before this field,
+     * or an incomplete record), or no startup record matched the exit.
+     */
     Unknown("unknown"),
 }
 
