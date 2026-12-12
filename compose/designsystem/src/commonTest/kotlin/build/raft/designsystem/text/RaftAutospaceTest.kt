@@ -215,6 +215,63 @@ class RaftAutospaceTest {
         assertEquals((0.05f + RaftAutospaceGapEm).em, spaced.spanStyles.last().item.letterSpacing)
     }
 
+    /** How many boundaries [text] gets, as the Skia (trailing) spans count them. */
+    private fun gaps(text: String, chinese: Boolean): Int =
+        raftAutospaceSpans(text, centered = false, chinese = chinese).size
+
+    @Test
+    fun matchesWhatChromeDraws() {
+        // Measured in Chrome 160 (headless shell), 16px, `text-autospace: normal` against
+        // `no-autospace`, one 2px (1/8 em) gap per boundary: (lang, text, gaps).
+        listOf(
+            Triple("zh", "中a", 1), Triple("en", "中a", 1),
+            Triple("zh", "中,中", 2), Triple("en", "中,中", 0),
+            Triple("zh", "100%的", 1), Triple("en", "100%的", 0),
+            Triple("zh", "中!", 1), Triple("zh", "中§", 1), Triple("zh", "中·", 0),
+            Triple("zh", "ꀀa", 1), Triple("zh", "中𞤀", 1), Triple("zh", "中𐐀", 1), Triple("zh", "中а", 1),
+            Triple("zh", "中e\u0301中", 2), Triple("zh", "中𖿠a", 1),
+            Triple("zh", "中 a", 0), Triple("zh", "中、a", 0), Triple("zh", "中Ａ", 0),
+        ).forEach { (lang, text, expected) -> assertEquals(expected, gaps(text, chinese = lang == "zh"), "$lang $text") }
+    }
+
+    @Test
+    fun yiTangutKhitanAndNushuAreTheIdeographSideAsInChrome() {
+        listOf("ꀀ", "ꒌ", "𗀀", "𖿠", "𘴀", "𛅰").forEach { assertEquals(RaftAutospaceClass.Ideograph, cls(it), it) }
+    }
+
+    @Test
+    fun lettersAboveTheBmpAreTheLatinSide() {
+        // Adlam, Deseret, Osage and a mathematical bold A; the math nabla (a symbol) is not.
+        listOf("𞤀", "𐐀", "𐒰", "𝐀").forEach { assertEquals(RaftAutospaceClass.Alnum, cls(it), it) }
+        assertNull(cls("𝛁"))
+    }
+
+    @Test
+    fun aCombiningMarkAboveTheBmpBelongsToTheCharacterBeforeIt() {
+        // Adlam letter + Adlam vowel length mark (U+1E944): one character, the span covers both.
+        assertTrue(isRaftAutospaceMark(0x1E944))
+        assertEquals(listOf(span(0, 4, 2)), raftAutospaceSpans("𞤀𞥄中", centered = false))
+    }
+
+    @Test
+    fun narrowPunctuationIsTheLatinSideOnlyInChinese() {
+        listOf(",", ".", ":", ";", "!", "?", "%", "#", "&", "@", "\\").forEach {
+            assertNull(raftAutospaceClassOf(it[0].code), it)
+            assertEquals(RaftAutospaceClass.Alnum, raftAutospaceClassOf(it[0].code, chinese = true), it)
+        }
+        // Left out of UTR #59 Conditional, and full-width or CJK punctuation: never a side.
+        listOf("\"", "'", "*", "/", "·", "…", "，", "。", "、", "-", "(").forEach {
+            assertNull(raftAutospaceClassOf(it[0].code, chinese = true), it)
+        }
+        val text = AnnotatedString("你好,Raft的@Lagoon")
+        assertEquals(listOf(6), text.withRaftAutospace(0f, { false }, null, centered = false).spanStyles.map { it.start })
+        // In Chinese 好|, and 的|@ get a gap too: the comma and the @ are the Latin side (, and R get none).
+        assertEquals(
+            listOf(1, 6, 7),
+            text.withRaftAutospace(0f, { false }, null, centered = false, chinese = true).spanStyles.map { it.start },
+        )
+    }
+
     @Test
     fun theGapAddsToTheStylesOwnLetterSpacing() {
         assertEquals(0.02f, raftAutospaceBaseEm(16.sp, 0.02.em))

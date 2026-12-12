@@ -7,6 +7,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.SpanStyle
+import build.raft.app.KmmResourceLocaleRuntime
+import build.raft.app.RaftUiTextLocaleState
 import build.raft.app.data.MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY
 import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.RaftSharedStoreRegistry
@@ -15,6 +18,7 @@ import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.getBoolean
 import build.raft.app.data.putBoolean
 import build.raft.app.data.raftSharedPreferenceStore
+import build.raft.app.format.RaftFormatLocale
 import build.raft.app.isRaftMonoFamily
 import build.raft.app.model.ServerId
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
@@ -34,14 +38,30 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * - while the flag is on, the Settings > Appearance switch "Space between Chinese and English",
  *   stored on this device and on until someone turns it off ([RaftTextAutospacePreference]).
  * [RaftDesignSystemTheme] provides the result as [LocalRaftTextAutospace].
+ *
+ * The language: Chrome puts a gap between an ideograph and narrow punctuation (`,` `.` `:` `!` `%`
+ * ...) only where the text's `lang` is Chinese, and the web sets `<html lang>` to its UI language
+ * (zh-CN, zh-TW under a Chinese UI). The App follows its own UI language the same way.
  */
 
+private val isRaftAppCode: (SpanStyle) -> Boolean = { isRaftMonoFamily(it.fontFamily) }
+
 /** The app's auto spacing: its code face (Space Mono) keeps no gaps, as web code keeps `no-autospace`. */
-internal val RaftAppTextAutospace = RaftTextAutospace(isCode = { isRaftMonoFamily(it.fontFamily) })
+internal val RaftAppTextAutospace = RaftTextAutospace(isCode = isRaftAppCode)
+
+/** [RaftAppTextAutospace] under a Chinese UI: narrow punctuation beside an ideograph gets a gap too. */
+internal val RaftAppTextAutospaceChinese = RaftTextAutospace(isCode = isRaftAppCode, chinese = true)
 
 /** Auto spacing on only when the server flag is on and the Appearance switch is on. */
-internal fun resolveRaftTextAutospace(flagOn: Boolean, settingOn: Boolean): RaftTextAutospace? =
-    if (flagOn && settingOn) RaftAppTextAutospace else null
+internal fun resolveRaftTextAutospace(flagOn: Boolean, settingOn: Boolean, chineseUi: Boolean = false): RaftTextAutospace? =
+    when {
+        !flagOn || !settingOn -> null
+        chineseUi -> RaftAppTextAutospaceChinese
+        else -> RaftAppTextAutospace
+    }
+
+/** Whether [locale], the App's UI language, is Chinese, as Blink's `IsMacrolanguageChinese` reads `lang`. */
+internal fun isRaftChineseUi(locale: RaftFormatLocale): Boolean = locale.languageTag.substringBefore('-').equals("zh", ignoreCase = true)
 
 /** The Appearance switch "Space between Chinese and English": this device, on by default. */
 internal object RaftTextAutospacePreference {
@@ -173,6 +193,11 @@ private fun readRaftTextAutospaceScope(provider: RaftSharedStoreProvider): Diagn
 @Composable
 internal fun rememberRaftAppTextAutospace(): RaftTextAutospace? {
     val flagOn = rememberRaftTextAutospaceFlag()
+    // The UI language: the Language setting, or the device's (re-read on resume, which refreshes
+    // RaftUiTextLocaleState) when it is System.
+    val appLocale by KmmResourceLocaleRuntime.locale.collectAsState()
+    val uiLocaleList = RaftUiTextLocaleState.localeList
+    val chineseUi = remember(appLocale, uiLocaleList) { isRaftChineseUi(RaftFormatLocale.current()) }
     // The stored switch is read only while the flag is on: off, nothing is spaced whatever it says.
-    return resolveRaftTextAutospace(flagOn, flagOn && RaftTextAutospacePreference.observeEnabled())
+    return resolveRaftTextAutospace(flagOn, flagOn && RaftTextAutospacePreference.observeEnabled(), chineseUi)
 }
