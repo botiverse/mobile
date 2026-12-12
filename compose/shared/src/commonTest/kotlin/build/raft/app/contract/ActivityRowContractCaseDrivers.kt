@@ -190,7 +190,14 @@ private class ActivityRowHarness(val store: SharedActivityStore, val inbox: Scri
     fun observed(): ActivityRowObserved? =
         store.state.value.items.firstOrNull { it.key == rowKey }?.let { row ->
             val (readSeq, readSeqCeiling) = store.rowPositionReadSeqForTest(PositionChannel)
-            ActivityRowObserved(row.unreadCount, row.hasMention, row.latestActivitySeq, readSeq, readSeqCeiling)
+            ActivityRowObserved(
+                row.unreadCount,
+                row.hasMention,
+                row.latestActivitySeq,
+                readSeq,
+                readSeqCeiling,
+                mentionOnly = store.rowPositionMentionOnlyForTest(PositionChannel) ?: (row.unreadCount == 0 && row.hasMention),
+            )
         }
 
     fun row(): InboxItem? = store.state.value.items.firstOrNull { it.key == rowKey }

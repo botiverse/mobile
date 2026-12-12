@@ -898,6 +898,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     /** Test hook: the position state kept for a row's conversation. */
     @RaftCoreInternalApi fun rowPositionStateForTest(scopeId: String): ActivityRowClientState? = rowPositions.keptForTest(scopeId)
 
+    /** Whether the reducer takes the listed row of [scopeId] as mention-only (null: not listed). */
+    @RaftCoreInternalApi fun rowPositionMentionOnlyForTest(scopeId: String): Boolean? =
+        _state.value.items.firstOrNull { it.activityRowScopeId() == scopeId }?.let { rowPositions.stateOf(it).mentionOnly }
+
     /** The row's read seq and Mark as Unread ceiling. */
     @RaftCoreInternalApi fun rowPositionReadSeqForTest(scopeId: String): Pair<String?, String?> =
         rowPositions.readSeqForTest(scopeId) to rowPositions.readSeqCeilingForTest(scopeId)

@@ -532,54 +532,41 @@ class SharedActivityStoreRowPositionTest {
     }
 
     @Test
-    fun anotherDevicesReadBelowALifecycleMentionKeepsTheAtThroughALaggingListAnswer() = runTest {
-        // #raft-architecture:#67 (review of mobile#6786), flag off: 100 and 101 unread, the assignment line at 102
-        // @-mentions the viewer, another device reads through 101. A list answer from before the read (both still
-        // unread, the @ lit) is held as read: the hold takes the count and leaves the @ the read did not reach.
-        val taskRow =
-            threadItem("task-conv-1", unreadCount = 2).copy(
-                taskConversation = InboxTaskConversation(taskId = TaskId("task-1"), taskTitle = "Ship it"),
+    fun anotherDevicesReadBelowALiveMentionKeepsTheAtThroughAHeldListAnswer() = runTest {
+        // #raft-architecture:#67 (review of mobile#6786), flag off: 100 and 101 unread, a live @ at 102 patched in
+        // place (the row's read-state frontier stays at the served 101), another device reads through 101. The
+        // read covers the row and keeps its @. A list answer from before the read (still unread, the @ lit) is
+        // held as read: the hold takes the count and leaves the @ the read did not reach.
+        val row =
+            channelRow.copy(
+                unreadCount = 2,
                 firstUnreadMessageId = MessageId("m-100"),
-                latestActivityMessageId = MessageId("m-101"),
                 latestActivitySeq = "101",
                 readStateLatestActivitySeq = "101",
-                replyCount = 2,
             )
-        val receipt =
+        // RecordingInbox reads the list it is given as it is at each read: the held answer is added below.
+        val lists = mutableListOf(snapshot(listOf(row)))
+        val f = loadedStore(lists, rowPosition = false)
+        f.store.dispatch(
             SharedActivityIntent.ApplyRealtimeEvent(
                 MessageNew(
-                    message("m-102", channelId = "task-conv-1", authorId = "system", body = "@User One was assigned", seq = 102L).copy(
-                        messageType = MessageType.System,
-                        mentions = listOf(MessageMention(type = "user", id = "user-1")),
-                        quietForPeople = true,
-                    ),
-                    systemProvenance =
-                        MessageSystemProvenance(
-                            systemSubtype = "task.assignment_receipt",
-                            causalActorType = "user",
-                            causalActorId = "user-2",
-                            countsUnread = true,
-                            quietForPeople = true,
-                        ),
+                    message("m-102", channelId = "channel-1", seq = 102L)
+                        .copy(mentions = listOf(MessageMention(type = "user", id = "user-1")))
                 )
             )
-        // RecordingInbox reads the list it is given as it is at each read: the lagging answer is added below.
-        val lists = mutableListOf(snapshot(listOf(taskRow)))
-        val f = loadedStore(lists, rowPosition = false)
-        f.store.dispatch(receipt)
+        )
         runCurrent()
-        val beforeRead = f.row(taskRow.key)
-        assertEquals(true, beforeRead.hasMention)
+        val beforeRead = f.row(row.key)
+        assertEquals(true to "101", beforeRead.hasMention to beforeRead.readStateLatestActivitySeq)
 
-        f.store.dispatch(readState("task-conv-1", maxReadSeq = 101L))
+        f.store.dispatch(readState("channel-1", maxReadSeq = 101L))
         runCurrent()
-        assertEquals(0 to true, f.row(taskRow.key).let { it.unreadCount to it.hasMention }, "after the read through 101")
+        assertEquals(0 to true, f.row(row.key).let { it.unreadCount to it.hasMention }, "after the read through 101")
 
-        // The list answers as it stood before the read: the same row, still 2 unread with its @.
-        lists += snapshot(listOf(beforeRead.copy(unreadCount = 2)))
+        lists += snapshot(listOf(beforeRead))
         f.store.dispatch(SharedActivityIntent.Refresh)
         runCurrent()
-        assertEquals(0 to true, f.row(taskRow.key).let { it.unreadCount to it.hasMention }, "after the list answer")
+        assertEquals(0 to true, f.row(row.key).let { it.unreadCount to it.hasMention }, "after the list answer")
     }
 
     @Test

@@ -345,8 +345,9 @@ internal data class ActivityRowObserved(
     val position: String?,
     val readSeq: String? = null,
     val readSeqCeiling: String? = null,
+    /** The reducer's `mentionOnly` for the row as the app holds it (default: nothing unread but the @). */
+    val mentionOnly: Boolean = unreadCount == 0 && hasMention,
 ) {
-    val mentionOnly: Boolean get() = unreadCount == 0 && hasMention
 
     fun value(key: String): JsonElement =
         when (key) {
