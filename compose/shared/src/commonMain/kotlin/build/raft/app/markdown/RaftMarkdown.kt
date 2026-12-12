@@ -1,5 +1,9 @@
 package build.raft.app.markdown
 
+import build.raft.designsystem.text.LocalRaftTextAutospace
+import build.raft.designsystem.text.raftAutospaceBaseEm
+import build.raft.designsystem.text.raftAutospacedOrNull
+import build.raft.designsystem.text.withRaftAutospace
 import build.raft.app.links.ParsedRaftPermalink
 import build.raft.app.links.planRaftBlockCards
 import build.raft.app.links.toParsedRaftPermalink
@@ -1729,7 +1733,9 @@ private object RaftMarkdownTextProvider : TextProvider {
                 }
             }
         val findQuery = LocalRaftMarkdownFindQuery.current
-        if (bodyClick == null && raftMarkdownFindRanges(text, findQuery).isEmpty()) {
+        // CJK/Latin gaps (RaftAutospace.kt) as letter-spacing spans: the characters stay as written.
+        val autospaced = rememberRaftMarkdownAutospacedOrNull(text, resolvedStyle.raftMarkdownAutospaceStyle(fontSize, letterSpacing, fontFamily))
+        if (autospaced == null && bodyClick == null && raftMarkdownFindRanges(text, findQuery).isEmpty()) {
             KuiklyText(
                 text = text,
                 modifier = textModifier,
@@ -1751,7 +1757,7 @@ private object RaftMarkdownTextProvider : TextProvider {
             )
         } else {
             KuiklyText(
-                text = AnnotatedString(text).withRaftMarkdownFindMarks(findQuery).withRaftMarkdownBodyClick(bodyClick),
+                text = (autospaced ?: AnnotatedString(text)).withRaftMarkdownFindMarks(findQuery).withRaftMarkdownBodyClick(bodyClick),
                 modifier = textModifier,
                 color = color,
                 fontSize = fontSize,
@@ -1879,7 +1885,13 @@ private object RaftMarkdownTextProvider : TextProvider {
             remember(resolvedText, rawResolvedInlineContent) {
                 resolvedText.withCollapsedSingleCharInlinePlaceholders(rawResolvedInlineContent)
             }
-        val layoutText = collapsedPlaceholders.text
+        // CJK/Latin gaps (RaftAutospace.kt): letter-spacing spans only, so every offset below (links,
+        // mentions, decorations, placeholders) is unchanged; inline code keeps none, as on the web.
+        val layoutText =
+            rememberRaftMarkdownAutospaced(
+                collapsedPlaceholders.text,
+                resolvedStyle.raftMarkdownAutospaceStyle(fontSize, letterSpacing, fontFamily),
+            )
         val resolvedInlineContent = collapsedPlaceholders.inlineContent
         logMarkdownSpike(
             phase = "markdown.diagnostics.rich_text",
@@ -2188,6 +2200,42 @@ internal val RaftMarkdownRendererRichTextCapabilities: RaftRichTextCapabilities
             declaredDivergences = platformCaps.declaredDivergences
         )
     }
+
+/**
+ * A message paragraph with its CJK/Latin gaps ([withRaftAutospace]) where [LocalRaftTextAutospace]
+ * is on: once per paragraph text and style while it stays composed, traced as
+ * [RaftMarkdownTraceNames.AUTOSPACE] (Perfetto; a spike over [MarkdownSpikeThresholdUs] is logged).
+ * Inline code keeps none, as web code keeps `no-autospace`.
+ */
+@Composable
+private fun rememberRaftMarkdownAutospaced(text: AnnotatedString, style: TextStyle): AnnotatedString {
+    val autospace = LocalRaftTextAutospace.current ?: return text
+    if (autospace.isCode(style.toSpanStyle())) return text
+    val base = raftAutospaceBaseEm(style.fontSize, style.letterSpacing)
+    return remember(text, base, autospace) {
+        traceMarkdownSectionNonComposable(RaftMarkdownTraceNames.AUTOSPACE) {
+            text.withRaftAutospace(base, autospace.isCode, RAFT_RICHTEXT_INLINE_CODE_ANNOTATION_TAG)
+        }
+    }
+}
+
+/** [rememberRaftMarkdownAutospaced] for a plain paragraph: null where nothing changes. */
+@Composable
+private fun rememberRaftMarkdownAutospacedOrNull(text: String, style: TextStyle): AnnotatedString? {
+    val autospace = LocalRaftTextAutospace.current ?: return null
+    if (autospace.isCode(style.toSpanStyle())) return null
+    val base = raftAutospaceBaseEm(style.fontSize, style.letterSpacing)
+    return remember(text, base) {
+        traceMarkdownSectionNonComposable(RaftMarkdownTraceNames.AUTOSPACE) { raftAutospacedOrNull(text, base) }
+    }
+}
+
+/** The style a markdown text is laid out with, as far as auto spacing needs it (size, letter spacing, face). */
+private fun TextStyle.raftMarkdownAutospaceStyle(
+    fontSize: TextUnit,
+    letterSpacing: TextUnit,
+    fontFamily: FontFamily?,
+): TextStyle = merge(TextStyle(fontSize = fontSize, letterSpacing = letterSpacing, fontFamily = fontFamily))
 
 internal fun AnnotatedString.withRaftMarkdownSpanFonts(baseStyle: TextStyle): AnnotatedString {
     if (spanStyles.isEmpty()) return this

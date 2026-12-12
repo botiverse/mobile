@@ -85,7 +85,9 @@ import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftStatusDot
 import build.raft.designsystem.components.RaftStatusSize
 import build.raft.designsystem.components.RaftStatusVariant
+import build.raft.designsystem.text.LocalRaftTextAutospace
 import build.raft.designsystem.text.RaftText
+import build.raft.designsystem.text.spacedForMeasure
 import build.raft.designsystem.theme.RaftTheme
 
 // Question cards, redesigned (design lead's choice, 2026-11; the web does the same). Two looks:
@@ -532,16 +534,18 @@ internal fun QuestionCardRecordLine(
             }
         }
     val textMeasurer = rememberTextMeasurer()
+    // The line draws with RaftText, so each try is measured with its CJK/Latin gaps too.
+    val autospace = LocalRaftTextAutospace.current
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val maxWidthPx = constraints.maxWidth
         val display =
-            remember(words, cleanTime, maxWidthPx, lineStyle, timeStyle) {
+            remember(words, cleanTime, maxWidthPx, lineStyle, timeStyle, autospace) {
                 val full = combine(words, ellipsis = false)
                 if (maxWidthPx == Constraints.Infinity || maxWidthPx <= 0) {
                     full
                 } else {
                     val measureConstraints = Constraints(maxWidth = maxWidthPx)
-                    if (!textMeasurer.measure(full, style = lineStyle, maxLines = 2, constraints = measureConstraints).hasVisualOverflow) {
+                    if (!textMeasurer.measure(autospace.spacedForMeasure(full, lineStyle), style = lineStyle, maxLines = 2, constraints = measureConstraints).hasVisualOverflow) {
                         full
                     } else {
                         fun safeEnd(n: Int): Int {
@@ -554,7 +558,7 @@ internal fun QuestionCardRecordLine(
                         while (low < high) {
                             val mid = (low + high + 1) / 2
                             val candidate = combine(words.subSequence(0, safeEnd(mid)), ellipsis = true)
-                            if (!textMeasurer.measure(candidate, style = lineStyle, maxLines = 2, constraints = measureConstraints).hasVisualOverflow) {
+                            if (!textMeasurer.measure(autospace.spacedForMeasure(candidate, lineStyle), style = lineStyle, maxLines = 2, constraints = measureConstraints).hasVisualOverflow) {
                                 low = mid
                             } else {
                                 high = mid - 1

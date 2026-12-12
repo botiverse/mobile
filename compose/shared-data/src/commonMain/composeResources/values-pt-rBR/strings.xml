@@ -3325,6 +3325,7 @@
     <string name="settings_mobile_desktop_mode_detail">Em telas grandes, mostra a barra de navegação à esquerda com a lista e os detalhes lado a lado. Desative para manter o layout móvel de painel único com a barra de abas inferior.</string>
     <string name="settings_mobile_multi_shell_host_detail">Abra espaços de trabalho diferentes em janelas separadas do app. As janelas já abertas continuam abertas até você fechá-las.</string>
     <string name="settings_mobile_server_drawer">Painel lateral multisservidor no Início</string>
+    <string name="settings_mobile_cjk_autospace">Espaço entre chinês e inglês</string>
     <string name="settings_mobile_server_drawer_detail">Use o novo painel lateral esquerdo multisservidor no Início. Desative para manter o seletor de servidores em pop-up atual.</string>
     <string name="settings_mobile_new_message_menu">Novo menu de mensagens</string>
     <string name="settings_mobile_new_message_menu_detail">Toque e segure uma mensagem para ver reações rápidas e ações comuns em um menu compacto de duas linhas. Desative para usar o menu de mensagens clássico.</string>

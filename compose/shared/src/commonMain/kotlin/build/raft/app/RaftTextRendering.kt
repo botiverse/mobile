@@ -1,5 +1,7 @@
 package build.raft.app
 
+import build.raft.app.components.rememberRaftAppTextAutospace
+import build.raft.designsystem.text.LocalRaftTextAutospace
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -172,6 +174,8 @@ internal fun RaftProvideTextRendering(content: @Composable () -> Unit) {
             CompositionLocalProvider(
                 // common-map-compat: allow-nonmap-merge (TextStyle.merge)
                 LocalTextStyle provides LocalTextStyle.current.merge(raftTextRenderingStyle(RaftUiTextLocaleState.localeList)),
+                // CJK/Latin gaps in RaftText and message text: server flag and Appearance switch, once per page.
+                LocalRaftTextAutospace provides rememberRaftAppTextAutospace(),
                 content = content,
             )
         }

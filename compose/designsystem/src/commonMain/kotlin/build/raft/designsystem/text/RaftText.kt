@@ -39,10 +39,27 @@ fun RaftText(
     /** Shrinks the text to fit its bounds (a tab label); null keeps [style]'s size. */
     autoSize: TextAutoSize? = null,
 ) {
+    val resolved = style.resolve(color, textAlign).forCjkLineBox(text)
+    // CJK/Latin gaps (RaftAutospace.kt): spans on the string, so only text that has a boundary
+    // becomes an AnnotatedString.
+    val spaced = rememberRaftAutospacedOrNull(text, resolved)
+    if (spaced != null) {
+        BasicText(
+            text = spaced,
+            modifier = modifier,
+            style = resolved,
+            onTextLayout = onTextLayout,
+            overflow = overflow,
+            softWrap = softWrap,
+            maxLines = maxLines,
+            autoSize = autoSize,
+        )
+        return
+    }
     BasicText(
         text = text,
         modifier = modifier,
-        style = style.resolve(color, textAlign).forCjkLineBox(text),
+        style = resolved,
         onTextLayout = onTextLayout,
         overflow = overflow,
         softWrap = softWrap,
@@ -71,14 +88,17 @@ fun RaftText(
     inlineContent: Map<String, InlineTextContent> = emptyMap(),
 ) {
     val links = remember(text) { raftTextLinks(text) }
+    val resolved = style.resolve(color, textAlign).forCjkLineBox(text)
+    // CJK/Latin gaps (RaftAutospace.kt): letter-spacing spans only, so link ranges stay as found.
+    val spaced = rememberRaftAutospaced(text, resolved)
     if (links.isNotEmpty()) {
-        RaftLinkedText(text, links, modifier, style.resolve(color, textAlign).forCjkLineBox(text), maxLines, overflow, softWrap, onTextLayout)
+        RaftLinkedText(spaced, links, modifier, resolved, maxLines, overflow, softWrap, onTextLayout)
         return
     }
     BasicText(
-        text = text,
+        text = spaced,
         modifier = modifier,
-        style = style.resolve(color, textAlign).forCjkLineBox(text),
+        style = resolved,
         onTextLayout = onTextLayout,
         overflow = overflow,
         softWrap = softWrap,

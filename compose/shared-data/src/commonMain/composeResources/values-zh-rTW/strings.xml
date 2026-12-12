@@ -3325,6 +3325,7 @@
     <string name="settings_mobile_desktop_mode_detail">在大螢幕上顯示左側導覽列，並將清單與詳細資料並排顯示。關閉後維持單欄行動版版面與底部分頁列。</string>
     <string name="settings_mobile_multi_shell_host_detail">在獨立的應用程式視窗中開啟不同工作區。已開啟的視窗會保留到你手動關閉。</string>
     <string name="settings_mobile_server_drawer">首頁多伺服器側邊抽屜</string>
+    <string name="settings_mobile_cjk_autospace">中英文自動間距</string>
     <string name="settings_mobile_server_drawer_detail">在首頁使用新的多伺服器左側抽屜。關閉後繼續使用目前的伺服器切換浮動視窗。</string>
     <string name="settings_mobile_new_message_menu">新版訊息選單</string>
     <string name="settings_mobile_new_message_menu_detail">長按訊息時，以精簡的雙列選單顯示快速表情回應和常用操作；關閉後使用經典訊息選單。</string>

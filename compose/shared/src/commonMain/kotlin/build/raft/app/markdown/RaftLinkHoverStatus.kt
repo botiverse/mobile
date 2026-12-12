@@ -49,7 +49,9 @@ import build.raft.app.raftArgbHex
 import build.raft.app.thread.raftMarkdownUrlOpen
 import build.raft.app.shell.raftOwnLinkRoute
 import build.raft.designsystem.components.raftPointerHoverPosition
+import build.raft.designsystem.text.LocalRaftTextAutospace
 import build.raft.designsystem.text.RaftText
+import build.raft.designsystem.text.spacedForMeasure
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftSpacing
@@ -263,10 +265,12 @@ private fun RaftLinkHoverStatusOverlay(state: RaftLinkHoverStatusState) {
             val textMax = bubbleMax - padX * 2 - if (label.external) iconSize + RaftSpacing.Xs else 0.dp
             val textMaxPx = with(LocalDensity.current) { textMax.roundToPx() }
             val measurer = rememberTextMeasurer()
+            // Drawn with RaftText: measured with its CJK/Latin gaps too.
+            val autospace = LocalRaftTextAutospace.current
             val text =
-                remember(label.text, textMaxPx, style) {
+                remember(label.text, textMaxPx, style, autospace) {
                     raftFitMiddleEllipsis(label.text) { candidate ->
-                        measurer.measure(AnnotatedString(candidate), style, maxLines = 1, softWrap = false).size.width <= textMaxPx
+                        measurer.measure(autospace.spacedForMeasure(candidate, style), style, maxLines = 1, softWrap = false).size.width <= textMaxPx
                     }
                 }
             Row(

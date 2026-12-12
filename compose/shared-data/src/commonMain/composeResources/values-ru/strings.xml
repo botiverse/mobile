@@ -3325,6 +3325,7 @@
     <string name="settings_mobile_desktop_mode_detail">На больших экранах показывать слева панель навигации, а список и подробности — рядом. Если выключить, останется мобильный вид в одну колонку с вкладками внизу.</string>
     <string name="settings_mobile_multi_shell_host_detail">Открывать разные рабочие пространства в отдельных окнах приложения. Уже открытые окна остаются, пока вы их не закроете.</string>
     <string name="settings_mobile_server_drawer">Панель серверов на «Главной»</string>
+    <string name="settings_mobile_cjk_autospace">Пробел между китайским и английским</string>
     <string name="settings_mobile_server_drawer_detail">Использовать новую левую панель со всеми серверами на «Главной». Если выключить, останется текущее всплывающее меню переключения серверов.</string>
     <string name="settings_mobile_new_message_menu">Новое меню сообщения</string>
     <string name="settings_mobile_new_message_menu_detail">При долгом нажатии на сообщение показывать быстрые реакции и частые действия в компактном меню из двух рядов. Если выключить, будет классическое меню сообщения.</string>

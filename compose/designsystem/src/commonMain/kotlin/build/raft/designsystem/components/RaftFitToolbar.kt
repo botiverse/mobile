@@ -53,7 +53,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import build.raft.designsystem.text.LocalRaftTextAutospace
 import build.raft.designsystem.text.RaftText
+import build.raft.designsystem.text.RaftTextAutospace
+import build.raft.designsystem.text.spacedForMeasure
 import build.raft.designsystem.theme.LocalRaftStrings
 import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.designsystem.theme.RaftScale
@@ -319,6 +322,8 @@ fun RaftFitToolbar(
     val seam = RaftTheme.colors.lineSeam
     val placeholderStyle = RaftTheme.typography.field
     val measurer = rememberTextMeasurer()
+    // The placeholder draws with RaftText, so it is measured with its CJK/Latin gaps too.
+    val autospace = LocalRaftTextAutospace.current
     var ownSearchOpen by remember { mutableStateOf(false) }
     val searchOpen = if (search?.onOpenChange != null) search.open else ownSearchOpen
     val setSearchOpen: (Boolean) -> Unit = { open -> search?.onOpenChange?.invoke(open) ?: run { ownSearchOpen = open } }
@@ -370,7 +375,7 @@ fun RaftFitToolbar(
                 0
             } else {
                 val hint = search.placeholder.ifEmpty { search.label }
-                val hintWidth = measurer.measure(hint, placeholderStyle, softWrap = false, maxLines = 1).size.width
+                val hintWidth = measurer.measure(autospace.spacedForMeasure(hint, placeholderStyle), placeholderStyle, softWrap = false, maxLines = 1).size.width
                 minOf(hintWidth + searchChrome, RaftFitToolbarDefaults.SearchMaxLeast.roundToPx())
             }
         // Each part's full form now; a given-way form (icons, +, the scope's Select) only once a
@@ -510,7 +515,7 @@ fun RaftFitToolbar(
                     shown("search", Constraints.fixedWidth(fillerWidth)) {
                         RaftFitToolbarSearchField(
                             search!!,
-                            raftFitSearchHint(search, fillerWidth - searchChrome, measurer, placeholderStyle),
+                            raftFitSearchHint(search, fillerWidth - searchChrome, measurer, placeholderStyle, autospace),
                             collapsed = false,
                             onClose = { setSearchOpen(false) },
                         )
@@ -538,7 +543,7 @@ fun RaftFitToolbar(
                 shown("search", Constraints.fixedWidth(width)) {
                     RaftFitToolbarSearchField(
                         search,
-                        raftFitSearchHint(search, width - searchChrome, measurer, placeholderStyle),
+                        raftFitSearchHint(search, width - searchChrome, measurer, placeholderStyle, autospace),
                         collapsed = true,
                         onClose = { setSearchOpen(false) },
                     )
@@ -587,9 +592,10 @@ private fun raftFitSearchHint(
     room: Int,
     measurer: TextMeasurer,
     style: TextStyle,
+    autospace: RaftTextAutospace?,
 ): String =
     raftFitSearchPlaceholder(search.placeholder) { candidate ->
-        measurer.measure(candidate, style, softWrap = false, maxLines = 1).size.width <= room
+        measurer.measure(autospace.spacedForMeasure(candidate, style), style, softWrap = false, maxLines = 1).size.width <= room
     }
 
 /** The scope as raft-ui SegmentedControl, each segment with its count. */
