@@ -227,6 +227,34 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         assertEquals("1/0" to "0", caughtUp.fields()["order"] to caughtUp.fields()["ahead"])
     }
 
+    /**
+     * slock #18963 `behindServed`, the mirror of `aheadOfServed`: a neighbour the answer has at a
+     * newer message than the list here (one this phone has not received yet) is sorted at its new
+     * place there and its old one here, so it is left out of the order comparison and counted as
+     * `behind=N` (anywhere in the list, not only above the judged row). The judged row itself is never
+     * left out this way: its own lag is `served_ahead`, `behind=0`.
+     */
+    @Test
+    fun neighboursTheAnswerHasNewerAreLeftOutOfTheOrderComparisonAndCountedBehind() {
+        val check = ActivityInPlaceDriftCheck(nowMillis = { 0L })
+        val channel = channelRow.copy(latestActivitySeq = "11", unreadCount = 1)
+        val local = listOf(channel, otherRow, threadRow)
+
+        check.notePatched(channel, InboxRefreshTrigger.MessageNew)
+        val lagging =
+            check.check(
+                local = local,
+                served = listOf(otherRow.copy(latestActivitySeq = "6"), channel, threadRow.copy(latestActivitySeq = "21")),
+            ).single()
+        assertEquals("match", lagging.result, lagging.outcomeDetail)
+        assertEquals(listOf("0/0", "0", "2"), listOf(lagging.fields()["order"], lagging.fields()["ahead"], lagging.fields()["behind"]))
+
+        check.notePatched(channel, InboxRefreshTrigger.MessageNew)
+        val ownLag = check.check(local = listOf(otherRow, channel), served = listOf(channel.copy(latestActivitySeq = "12", unreadCount = 2), otherRow)).single()
+        assertEquals("served_ahead", ownLag.result, ownLag.outcomeDetail)
+        assertEquals("1/0" to "0", ownLag.fields()["order"] to ownLag.fields()["behind"])
+    }
+
     @Test
     fun aThreadSystemMessageCountsInPlaceOnlyAsTheServerCountsIt() = runTest {
         val f = loadedStore(listOf(listOf(otherRow, threadRow)))
@@ -1184,6 +1212,28 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         assertEquals("chk-4", deleteFollowup.checkId)
         assertEquals(true, deleteFollowup.converged)
         assertEquals(rowInitial.sampleRate, deleteFollowup.sampleRate)
+    }
+
+    /**
+     * slock #18963 on the list `served_ahead` follow-up: a neighbour the covering answer has newer
+     * than the list here does not make the converged row an order conflict; the follow-up says the
+     * positions it compared and the neighbours left out (`;position=12/12;ahead=0;behind=1`).
+     */
+    @Test
+    fun aServedAheadListFollowupLeavesOutNeighboursTheAnswerHasNewer() {
+        val drift = ActivityInPlaceDriftCheck(nowMillis = { 1_000L }, nextCheckId = { "chk" })
+        val local = channelRow.copy(latestActivitySeq = "11", unreadCount = 1)
+        val served12 = channelRow.copy(latestActivitySeq = "12", unreadCount = 2)
+
+        drift.notePatched(local, InboxRefreshTrigger.MessageNew)
+        assertEquals("served_ahead", drift.check(local = listOf(local, otherRow), served = listOf(served12, otherRow)).single().result)
+        val followup =
+            drift.check(local = listOf(served12, otherRow), served = listOf(otherRow.copy(latestActivitySeq = "6"), served12)).single()
+        assertEquals("served_ahead_followup" to true, followup.result to followup.converged, followup.outcomeDetail)
+        assertEquals(
+            listOf("0/0", "12/12", "0", "1"),
+            listOf("order", "position", "ahead", "behind").map { followup.fields()[it] },
+        )
     }
 
     @Test

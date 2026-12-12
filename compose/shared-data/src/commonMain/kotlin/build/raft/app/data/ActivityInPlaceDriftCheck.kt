@@ -22,8 +22,11 @@ import kotlinx.serialization.json.putJsonObject
  * `inbox.inplace.sample_rate` (every conflict is sent; one `noop` in [ActivityInPlaceNoopSample]).
  * An answer still behind the patched row judges nothing: the row waits for the next answer, up to
  * [ActivityInPlaceCheckTtlMillis]; past it the check is `result=expired`. Mobile has no
- * persisted-read event yet, so `read_persisted` is never a trigger here. `order` leaves out rows
- * listed here ahead of the answer (`;ahead=N`, web `aheadOfServed`, slock #14247).
+ * persisted-read event yet, so `read_persisted` is never a trigger here. `order` leaves out the
+ * neighbour rows at a different message on the two sides: listed here ahead of the answer
+ * (`;ahead=N`, web `aheadOfServed`, slock #14247) or the answer ahead of the row listed here
+ * (`;behind=N`, web `behindServed`, slock #18963; never the judged row itself, whose own case is
+ * `served_ahead`).
  *
  * As web (#triage:#244), whatever `inbox_row_position_v1` says: an answer only ahead of the patched
  * row that agrees is a match (`;served_ahead=1`), a note no answer judged is `expired`, a row whose
@@ -752,8 +755,7 @@ private fun InboxItem.isConversationRow(): Boolean =
         local: List<InboxItem>,
         served: List<InboxItem>,
         ahead: Set<String>,
-        localKeys: Set<String>,
-        servedKeys: Set<String>,
+        orderOf: (key: String) -> SharedOrder,
         readBehind: Set<String>,
         backend: String?,
         read: ActivityInPlaceRead,
@@ -815,8 +817,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                         drift = listOf("absent")
                         detail = ";absent=1"
                     } else {
-                        val localIndex = sharedIndex(local, servedKeys, localRow.key)
-                        val servedIndex = sharedIndex(served, localKeys, localRow.key)
+                        val (localIndex, servedIndex, behindCount) = orderOf(localRow.key)
                         drift =
                             buildList {
                                 if (servedRow.unreadCount != localRow.unreadCount) add("unread")
@@ -827,7 +828,9 @@ private fun InboxItem.isConversationRow(): Boolean =
                         detail =
                             ";unread=${localRow.unreadCount}/${servedRow.unreadCount}" +
                                 ";mention=${if (localRow.hasMention) 1 else 0}/${if (servedRow.hasMention) 1 else 0}" +
-                                ";order=$localIndex/$servedIndex;ahead=${ahead.size}"
+                                ";order=$localIndex/$servedIndex" +
+                                ";position=${localRow.latestActivitySeq ?: "-"}/${servedRow.latestActivitySeq ?: "-"}" +
+                                ";ahead=${ahead.size};behind=$behindCount"
                     }
                     iterator.remove()
                     val converged = drift.isEmpty()
@@ -929,15 +932,14 @@ private fun InboxItem.isConversationRow(): Boolean =
         if (!hasPendingWork) return emptyList()
         val now = nowMillis()
         val ahead = aheadOfServed(local, served)
-        val localKeys = local.asSequence().map { it.key }.filterTo(HashSet()) { it !in ahead }
-        val servedKeys = served.asSequence().map { it.key }.filterTo(HashSet()) { it !in ahead }
+        val behind = behindOfServed(local, served)
+        val orderOf = { key: String -> sharedOrder(local, served, ahead, behind, key) }
         val checks =
             settleServedAheadFollowupsForList(
                 local = local,
                 served = served,
                 ahead = ahead,
-                localKeys = localKeys,
-                servedKeys = servedKeys,
+                orderOf = orderOf,
                 readBehind = readBehind,
                 backend = backend,
                 read = read,
@@ -982,8 +984,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                     expected.readBehind += 1
                     continue
                 }
-                val localIndex = sharedIndex(local, servedKeys, localRow.key)
-                val servedIndex = sharedIndex(served, localKeys, localRow.key)
+                val (localIndex, servedIndex, behindCount) = orderOf(localRow.key)
                 val drift =
                     buildList {
                         if (servedRow.unreadCount != localRow.unreadCount) add("unread")
@@ -993,6 +994,8 @@ private fun InboxItem.isConversationRow(): Boolean =
                 driftList = drift
                 // Web: an answer at a newer message than the patched row, that agrees on the unread,
                 // the @ and the order (no row ahead of it here), is a match (`;served_ahead=1`).
+                // Neighbours the answer has newer (`behind`) do not stand in the way: they are the
+                // same lag of this list, not a row here past the answer.
                 val servedAheadOnly = seqOrder > 0 && drift.isEmpty() && ahead.isEmpty()
                 servedAheadDrift = seqOrder > 0 && !servedAheadOnly
                 result =
@@ -1006,6 +1009,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                         ";mention=${if (localRow.hasMention) 1 else 0}/${if (servedRow.hasMention) 1 else 0}" +
                         ";order=$localIndex/$servedIndex" +
                         ";ahead=${ahead.size}" +
+                        ";behind=$behindCount" +
                         if (servedAheadOnly) ";served_ahead=1" else ""
             }
             iterator.remove()
@@ -1417,9 +1421,49 @@ private fun InboxItem.isConversationRow(): Boolean =
             .mapTo(HashSet()) { it.key }
     }
 
+    /**
+     * Web `behindServed` (slock #18963), the mirror of [aheadOfServed]: keys of the rows the answer
+     * has at a newer message than the one listed here (a message this list has not received or
+     * applied). The answer sorts them at their new place, the list here at their old one, so as
+     * neighbours they too are left out of the order comparison ([sharedOrder]).
+     */
+    private fun behindOfServed(local: List<InboxItem>, served: List<InboxItem>): Set<String> {
+        val localSeq = local.filter { it.isConversationRow() }.associate { it.key to it.latestActivitySeq }
+        return served
+            .asSequence()
+            .filter { it.isConversationRow() && it.key in localSeq }
+            .filter { compareActivitySeq(it.latestActivitySeq, localSeq[it.key]) > 0 }
+            .mapTo(HashSet()) { it.key }
+    }
+
+    /**
+     * Web `orderOf` (slock #18963): [key]'s place among the rows both lists have, leaving out the
+     * neighbours [ahead] here and those [behind] here (never [key] itself), and how many of the
+     * latter were left out for it (`;behind=N`).
+     */
+    private fun sharedOrder(
+        local: List<InboxItem>,
+        served: List<InboxItem>,
+        ahead: Set<String>,
+        behind: Set<String>,
+        key: String,
+    ): SharedOrder {
+        val compared = { other: String -> other !in ahead && (other == key || other !in behind) }
+        val localKeys = local.asSequence().map { it.key }.filterTo(HashSet(), compared)
+        val servedKeys = served.asSequence().map { it.key }.filterTo(HashSet(), compared)
+        return SharedOrder(
+            localIndex = sharedIndex(local, servedKeys, key),
+            servedIndex = sharedIndex(served, localKeys, key),
+            behindCount = behind.size - if (key in behind) 1 else 0,
+        )
+    }
+
     /** Index of [key] among the rows both lists have, so a row only one side lists does not shift it. */
     private fun sharedIndex(rows: List<InboxItem>, others: Set<String>, key: String): Int =
         rows.asSequence().map { it.key }.filter { it in others }.indexOf(key)
+
+    /** The judged row's place in each list and the neighbours newer in the answer left out for it. */
+    private data class SharedOrder(val localIndex: Int, val servedIndex: Int, val behindCount: Int)
 }
 
 /** Reads `k=v` from a semicolon-delimited `outcomeDetail` string, or null when absent. */
