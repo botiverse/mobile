@@ -80,6 +80,13 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) BOOL (^raftBackSwipeContentProbe)(CGPoint pointInContent);
 
 /**
+ * Page -> host: asked when an admitted back swipe is about to start the interactive pop (Kotlin
+ * `RaftIosPage.takeBackSwipe`). YES: the page took the swipe as one Back itself and the pop does
+ * not begin. Set by `RaftPageControllerFactory`; nil means the swipe pops as usual.
+ */
+@property (nonatomic, copy, nullable) BOOL (^raftBackSwipeTaker)(void);
+
+/**
  * Host -> page: the page is about to be covered or go (called from -viewWillDisappear:), so the
  * page closes its dialogs, menus and popovers while it still composes (Kotlin
  * `RaftIosPage.pageWillBeCovered`). Backstops pushes the native side makes itself; pushes from

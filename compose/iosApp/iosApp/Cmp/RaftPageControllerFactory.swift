@@ -150,6 +150,10 @@ import shared
         container.raftBackSwipeContentProbe = { point in
             page.contentConsumesBackSwipe(x: Double(point.x), y: Double(point.y))
         }
+        // A back swipe the page takes as one Back itself (no pop while its WebView overlay is open).
+        container.raftBackSwipeTaker = {
+            page.takeBackSwipe()
+        }
         // Covered (a native push, a full-screen presentation): the page closes its overlays.
         container.raftPageWillBeCoveredHook = {
             page.pageWillBeCovered()

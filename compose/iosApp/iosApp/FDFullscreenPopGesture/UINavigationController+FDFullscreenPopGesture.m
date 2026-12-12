@@ -148,6 +148,12 @@ static BOOL RaftInteractivePopHorizontalScrollCanConsumeDirection(
         )) {
         return NO;
     }
+    // The page takes this swipe as one Back itself (the Artifact viewer while its page has an
+    // overlay open): no pop.
+    BOOL (^taker)(void) = self.touchPage.fd_interactivePopTakesBackSwipe;
+    if (taker != nil && taker()) {
+        return NO;
+    }
     return YES;
 }
 
@@ -403,6 +409,16 @@ typedef void (^_FDViewControllerWillAppearInjectBlock)(UIViewController *viewCon
 - (void)setFd_interactivePopContentConsumesBackSwipe:(BOOL (^)(CGPoint))probe
 {
     objc_setAssociatedObject(self, @selector(fd_interactivePopContentConsumesBackSwipe), probe, OBJC_ASSOCIATION_COPY_NONATOMIC);
+}
+
+- (BOOL (^)(void))fd_interactivePopTakesBackSwipe
+{
+    return objc_getAssociatedObject(self, _cmd);
+}
+
+- (void)setFd_interactivePopTakesBackSwipe:(BOOL (^)(void))taker
+{
+    objc_setAssociatedObject(self, @selector(fd_interactivePopTakesBackSwipe), taker, OBJC_ASSOCIATION_COPY_NONATOMIC);
 }
 
 - (CGFloat)fd_interactivePopMaxAllowedInitialDistanceToLeftEdge

@@ -35,7 +35,7 @@ class RaftIosLandscapeLockIosTest {
     @Test
     fun bridgeScriptAdvertisesTheConfiguredCapabilities() {
         val viewer = raftIosHostBridgeScript(raftArtifactViewerHostCapabilities(isPhone = true))
-        assertTrue("capabilities:['viewport:orientation']" in viewer, viewer)
+        assertTrue("capabilities:['viewport:orientation','navigation:back-intercept']" in viewer, viewer)
         assertFalse("raft-feedback-v1" in viewer)
         assertTrue("capabilities:['raft-feedback-v1']" in raftIosHostBridgeScript(RAFT_HOST_DEFAULT_CAPABILITIES))
     }

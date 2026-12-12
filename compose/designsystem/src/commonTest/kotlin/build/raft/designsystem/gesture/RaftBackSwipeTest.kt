@@ -99,4 +99,36 @@ class RaftBackSwipeTest {
         registry.registerWholePage()
         assertFalse(registry.keepsEdgeTouchesAtPoint(10.0, 400.0), "an open overlay keeps back drags, not touches")
     }
+
+    @Test
+    fun backSwipeTakerTakesTheSwipeOnlyWhileItSaysSo() {
+        val regions = RaftBackSwipeRegions()
+        var takes = false
+        var backs = 0
+        // Nothing registered: the swipe pops.
+        assertFalse(regions.takeBackSwipe())
+        val taker = regions.registerBackSwipeTaker(takes = { takes }, onBack = { backs += 1 })
+        assertFalse(regions.takeBackSwipe())
+        assertEquals(0, backs)
+        takes = true
+        // One swipe is one Back and no pop.
+        assertTrue(regions.takeBackSwipe())
+        assertEquals(1, backs)
+        regions.unregisterBackSwipeTaker(taker)
+        assertFalse(regions.takeBackSwipe())
+        assertEquals(1, backs)
+    }
+
+    @Test
+    fun theLatestTakerThatTakesWins() {
+        val regions = RaftBackSwipeRegions()
+        val calls = mutableListOf<String>()
+        regions.registerBackSwipeTaker(takes = { true }, onBack = { calls += "outer" })
+        val inner = regions.registerBackSwipeTaker(takes = { true }, onBack = { calls += "inner" })
+        assertTrue(regions.takeBackSwipe())
+        regions.unregisterBackSwipeTaker(inner)
+        regions.registerBackSwipeTaker(takes = { false }, onBack = { calls += "idle" })
+        assertTrue(regions.takeBackSwipe())
+        assertEquals(listOf("inner", "outer"), calls)
+    }
 }

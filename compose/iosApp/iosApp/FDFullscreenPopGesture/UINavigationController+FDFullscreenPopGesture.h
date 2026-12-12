@@ -67,6 +67,12 @@
 /// reports horizontal-scroll consumption. Nil means nothing consumes.
 @property (nonatomic, copy) BOOL (^fd_interactivePopContentConsumesBackSwipe)(CGPoint locationInView);
 
+/// Asked last, when an admitted back swipe would begin the pop (after the content
+/// and scroll checks). Returning YES means the page took the swipe as one Back
+/// itself (a WebView closing its own overlay): the pop does not begin. Nil means
+/// the swipe pops as usual.
+@property (nonatomic, copy) BOOL (^fd_interactivePopTakesBackSwipe)(void);
+
 /// Max allowed initial distance to the leading edge when you begin the interactive
 /// pop gesture. 0 by default, which means the 40pt default edge strip; swipes that
 /// start in the content area never pop.
