@@ -206,6 +206,7 @@ class ToAnswerWaitingTest {
 
         val loadedForServer1 =
             SharedToAnswerState(
+                serverId = "srv-1",
                 items = listOf(inChannel("c1")),
                 count = 1,
                 status = ToAnswerStatus.Loaded,
