@@ -521,13 +521,21 @@ class VersionedBadgeEngine(
                     anyStaleDropped = true
                     continue
                 }
-                if (existing != null && existing.lastSnapshotReadSeq > 0L && term.readSeq < existing.lastSnapshotReadSeq) {
+                // The server sends readSeq = 0 when its query did not read this server's read revision:
+                // "not read this time", not "read position 0". Keep the stored value and count no regression.
+                val hasIncomingReadSeq = term.readSeq > 0L
+                if (
+                    hasIncomingReadSeq &&
+                    existing != null &&
+                    existing.lastSnapshotReadSeq > 0L &&
+                    term.readSeq < existing.lastSnapshotReadSeq
+                ) {
                     readSeqRegressedCount += 1
                     anyRegressed = true
                 }
                 val laggingLocalReadRaise =
                     existing != null &&
-                        term.readSeq > 0L &&
+                        hasIncomingReadSeq &&
                         existing.localReadSeq > 0L &&
                         term.readSeq < existing.localReadSeq &&
                         term.count > existing.effectiveCount
@@ -559,10 +567,10 @@ class VersionedBadgeEngine(
                     holdsReleased += 1
                 }
                 val nextSnapshotReadSeq =
-                    if (guardedWithoutHold && existing != null) {
-                        maxOf(existing.lastSnapshotReadSeq, term.readSeq)
-                    } else {
-                        term.readSeq
+                    when {
+                        guardedWithoutHold && existing != null -> maxOf(existing.lastSnapshotReadSeq, term.readSeq)
+                        hasIncomingReadSeq -> term.readSeq
+                        else -> existing?.lastSnapshotReadSeq ?: 0L
                     }
                 servers[serverId] =
                     ServerBadgeState(
