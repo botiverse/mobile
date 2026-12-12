@@ -322,6 +322,12 @@ import kotlin.time.TimeSource
         localDoneMeta: ActivityLocalDoneMeta? = null,
         /** A read hold only: the highest live seq the row had applied when it was read (null: none). */
         readThroughSeq: String? = null,
+        /**
+         * A Done whose write waits in its server's Done queue (`#triage:#823`, slock #18914): no
+         * deadline until [startSendCap] runs as the write is sent, so a long queue does not show
+         * the row again.
+         */
+        awaitingSend: Boolean = false,
     ): Long? =
         synchronized(lock) {
             val now = nowMillis()
@@ -337,11 +343,24 @@ import kotlin.time.TimeSource
                 Entry(
                     marker = marker,
                     generation = generation,
-                    expiresAtMillis = now + pendingBackstopMillis,
+                    expiresAtMillis = if (awaitingSend) Long.MAX_VALUE else now + pendingBackstopMillis,
                     localDoneMeta = localDoneMeta,
                     readThroughSeq = readThroughSeq?.takeIf(::isCanonicalActivitySeq),
                 )
             generation
+        }
+
+    /**
+     * The write for [key] remembered with `awaitingSend` is sent now: if still armed for
+     * [generation], its in-flight backstop runs from here. Returns true iff it was.
+     */
+    fun startSendCap(owner: ActivityOverlayOwner, key: String, generation: Long): Boolean =
+        synchronized(lock) {
+            val scoped = entries[owner] ?: return@synchronized false
+            val entry = scoped[key] ?: return@synchronized false
+            if (entry.generation != generation) return@synchronized false
+            scoped[key] = entry.copy(expiresAtMillis = nowMillis() + pendingBackstopMillis)
+            true
         }
 
     /** Server confirmed the write: start this row's hold now. Returns true iff the hold was still armed for [generation]. */

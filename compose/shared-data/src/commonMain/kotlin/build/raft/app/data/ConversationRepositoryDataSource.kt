@@ -238,7 +238,7 @@ private suspend fun RaftNetworkClient.markThreadDone(
     priority: DataRequestPriority,
     bodyText: String
 ): HomeNetworkResponse =
-    request(priority, "channels/threads/done", method = "POST", bodyText = bodyText)
+    retryingReadMutationBusy { request(priority, "channels/threads/done", method = "POST", bodyText = bodyText) }
 
 private suspend fun RaftNetworkClient.markThreadUndone(
     priority: DataRequestPriority,
