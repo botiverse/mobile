@@ -47,7 +47,8 @@ class SharedActivityStoreInboxInPlaceTest {
     private fun TestScope.loadedStore(
         rows: List<InboxItem>,
         inPlace: Boolean,
-        conversationsReadOnSight: () -> Set<String>? = { null }
+        conversationsReadOnSight: () -> Set<String>? = { null },
+        rowPosition: Boolean = false,
     ): Fixture {
         val inbox = RecordingInbox(FakeInboxRepository(initialSnapshots = listOf(snapshot(rows))))
         inbox.now = { testScheduler.currentTime }
@@ -60,6 +61,7 @@ class SharedActivityStoreInboxInPlaceTest {
                 nowMillis = { testScheduler.currentTime },
                 inboxInPlaceEnabled = { inPlace },
                 conversationsReadOnSight = conversationsReadOnSight,
+                inboxRowPositionEnabled = { rowPosition },
                 onSyncPullHint = { serverId, reason -> syncPullHints += serverId to reason }
             )
         store.dispatch(SharedActivityIntent.LoadInitial)
@@ -154,20 +156,36 @@ class SharedActivityStoreInboxInPlaceTest {
      * selected, but no page was reading it (covered by a page opened from it, scrolled up, held
      * unread), so the server counted the reply that the in-place patch had shown as read. A live
      * message is read on arrival only while a page reads its conversation on sight; the selection
-     * may name it by stream channel or by its row key.
+     * may name it by stream channel, by its row key, or (#raft-architecture:#67) as
+     * `parentChannelId:parentMessageId`, the form a reply thread opened from an Activity row or a push
+     * is selected as: that one matched no id of the row, so the reply counted here while the server
+     * read it. Without the registry the selection alone decides, in any of those forms. Both the
+     * old patch path and the per-row position rule.
      */
     @Test
     fun aSelectedThreadReadsLiveRepliesOnArrivalOnlyWhileAPageReadsItOnSight() = runTest {
-        data class Case(val selected: String, val readingOnSight: Set<String>, val readOnArrival: Boolean)
+        data class Case(val selected: String, val readingOnSight: Set<String>?, val readOnArrival: Boolean, val rowPosition: Boolean)
+        val pushForm = "parent-channel:parent-message"
         val cases =
-            listOf(
-                Case(selected = "thread-1", readingOnSight = setOf("thread-1"), readOnArrival = true),
-                Case(selected = threadRow.key, readingOnSight = setOf("thread-1"), readOnArrival = true),
-                Case(selected = "thread-1", readingOnSight = emptySet(), readOnArrival = false),
-                Case(selected = "thread-1", readingOnSight = setOf("channel-2"), readOnArrival = false),
-            )
+            listOf(false, true).flatMap { rowPosition ->
+                listOf(
+                    Case(selected = "thread-1", readingOnSight = setOf("thread-1"), readOnArrival = true, rowPosition),
+                    Case(selected = threadRow.key, readingOnSight = setOf("thread-1"), readOnArrival = true, rowPosition),
+                    Case(selected = pushForm, readingOnSight = setOf("thread-1"), readOnArrival = true, rowPosition),
+                    Case(selected = pushForm, readingOnSight = null, readOnArrival = true, rowPosition),
+                    Case(selected = "thread-1", readingOnSight = emptySet(), readOnArrival = false, rowPosition),
+                    Case(selected = pushForm, readingOnSight = emptySet(), readOnArrival = false, rowPosition),
+                    Case(selected = "thread-1", readingOnSight = setOf("channel-2"), readOnArrival = false, rowPosition),
+                )
+            }
         for (case in cases) {
-            val f = loadedStore(listOf(otherRow, threadRow), inPlace = true, conversationsReadOnSight = { case.readingOnSight })
+            val f =
+                loadedStore(
+                    listOf(otherRow, threadRow.copy(readStateLatestActivitySeq = "20")),
+                    inPlace = true,
+                    conversationsReadOnSight = { case.readingOnSight },
+                    rowPosition = case.rowPosition,
+                )
 
             f.store.dispatch(
                 SharedActivityIntent.ApplyRealtimeEvent(
@@ -188,6 +206,36 @@ class SharedActivityStoreInboxInPlaceTest {
                 row.unreadCount to row.hasMention,
                 "$case: unread and @ follow the server unless a page reads the thread"
             )
+        }
+    }
+
+    /**
+     * #raft-architecture:#67: with thread-1 open from its Activity row (selected as
+     * `parentChannelId:parentMessageId`, read on sight), a reply in another thread still counts.
+     */
+    @Test
+    fun aReplyInAnotherThreadCountsWhileAThreadIsOpenFromActivity() = runTest {
+        val secondThread =
+            threadItem("thread-2").copy(parentMessageId = MessageId("parent-message-2"), latestActivitySeq = "30", readStateLatestActivitySeq = "30")
+        for (rowPosition in listOf(false, true)) {
+            val f =
+                loadedStore(
+                    listOf(otherRow, threadRow.copy(readStateLatestActivitySeq = "20"), secondThread),
+                    inPlace = true,
+                    conversationsReadOnSight = { setOf("thread-1") },
+                    rowPosition = rowPosition,
+                )
+
+            f.store.dispatch(
+                SharedActivityIntent.ApplyRealtimeEvent(
+                    MessageNew(message("r-31", channelId = "thread-2", seq = 31L)),
+                    activeConversationId = "parent-channel:parent-message"
+                )
+            )
+            runCurrent()
+
+            val row = f.store.state.value.items.first { it.key == secondThread.key }
+            assertEquals(MessageId("r-31") to 1, row.latestActivityMessageId to row.unreadCount, "rowPosition=$rowPosition")
         }
     }
 
