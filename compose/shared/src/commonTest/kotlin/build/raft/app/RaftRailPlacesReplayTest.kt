@@ -72,9 +72,31 @@ class RaftRailPlacesReplayTest {
     }
 
     /**
-     * #proj-mobile:#630: with Activity's list collapsed, a conversation opened from it fills the row. Clicking Activity on
-     * the rail again lands on its list (web: a list page lands clean even when it is the page you are on), and the
-     * arrival reopen, already claimed in this visit, does not open the conversation again.
+     * #proj-mobile:#630, artin: with Activity's list collapsed, a conversation opened from it fills the row. Clicking
+     * Activity on the rail brings the list back beside it and the conversation stays open; a click with the list
+     * shown then lands on the list (web: a list page lands clean even when it is the page you are on).
+     */
+    @Test
+    fun reselectingActivityWithItsListCollapsedKeepsTheConversationOpen() {
+        val shell = Shell(rows)
+        shell.openInChat(proj)
+        shell.rail("activity")
+        shell.openFromActivity("dm:dm-ana", dm("dm-ana"))
+
+        shell.rail("activity", listExpanded = true)
+        assertEquals(dm("dm-ana").identity(), shell.open, "the conversation stays open beside the list it brought back")
+
+        shell.rail("activity")
+        assertNull(shell.open, "with the list shown, the click lands on the list")
+
+        shell.rail("home")
+        assertEquals(proj.identity(), shell.open, "Chat's channel is still its place")
+    }
+
+    /**
+     * With Activity's list shown beside a conversation opened from it, clicking Activity on the rail again lands on its
+     * list (web: a list page lands clean even when it is the page you are on), and the arrival reopen, already claimed
+     * in this visit, does not open the conversation again.
      */
     @Test
     fun reselectingActivityClosesWhatItOpenedAndStaysOnItsList() {
@@ -235,11 +257,12 @@ class RaftRailPlacesReplayTest {
         }
 
         /** A rail click: the shell selects the tab (onAppShellTabSelected), then lands on its place. */
-        fun rail(target: String) {
+        /** [listExpanded]: the click brought back the tab's collapsed list column (expandRailClickedColumn). */
+        fun rail(target: String, listExpanded: Boolean = false) {
             val before = shown()
             val openedOn = selectionOpenedOn
             tab = target
-            railPlaces.land(before, target, tab, openedOn, ::restore)
+            railPlaces.land(before, target, tab, openedOn, listExpanded, ::restore)
             compose()
         }
 

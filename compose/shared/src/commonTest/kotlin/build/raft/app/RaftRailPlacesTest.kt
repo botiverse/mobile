@@ -75,6 +75,8 @@ class RaftRailPlacesTest {
         val expected: RaftRailLanding,
         /** The shell's tab after the click; the clicked one unless the click selected nothing. */
         val selectedTab: String = tab,
+        /** The click brought back the tab's collapsed list column (expandRailClickedColumn). */
+        val listExpanded: Boolean = false,
     )
 
     private val cases =
@@ -230,13 +232,43 @@ class RaftRailPlacesTest {
                 expected = RaftRailLanding.Keep,
             ),
             Case(
-                "re-selecting Activity with a conversation open lands on its list: the way back while the list is collapsed",
+                "re-selecting Activity with a conversation open beside its list lands on its list",
                 places = seen(on("home", proj), on("activity"), on("activity", ana)),
                 before = on("activity", ana),
                 tab = "activity",
                 open = ana,
                 openedOn = "activity",
                 expected = RaftRailLanding.Restore(on("activity")),
+            ),
+            Case(
+                "re-selecting Activity while its list is collapsed brings the list back and keeps the conversation open",
+                places = seen(on("home", proj), on("activity"), on("activity", ana)),
+                before = on("activity", ana),
+                tab = "activity",
+                open = ana,
+                openedOn = "activity",
+                expected = RaftRailLanding.Keep,
+                listExpanded = true,
+            ),
+            Case(
+                "re-selecting Chat while its sidebar is collapsed keeps the conversation it shows",
+                places = seen(on("home", proj)),
+                before = on("home", proj),
+                tab = "home",
+                open = proj,
+                openedOn = "home",
+                expected = RaftRailLanding.Keep,
+                listExpanded = true,
+            ),
+            Case(
+                "selecting Activity from Chat with Activity's list collapsed still lands on its list",
+                places = seen(on("home", proj), on("activity")),
+                before = on("home", proj),
+                tab = "activity",
+                open = proj,
+                openedOn = "home",
+                expected = RaftRailLanding.Restore(on("activity")),
+                listExpanded = true,
             ),
             Case(
                 "re-selecting Activity with an Artifact open lands on its list",
@@ -312,7 +344,7 @@ class RaftRailPlacesTest {
             val open = case.open?.toRaftAdaptiveDetailIdentity("s1")
             assertEquals(
                 case.expected,
-                case.places.landing(case.before, case.tab, case.selectedTab, open, case.openedOn),
+                case.places.landing(case.before, case.tab, case.selectedTab, open, case.openedOn, case.listExpanded),
                 case.name,
             )
         }

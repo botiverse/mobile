@@ -119,6 +119,30 @@ internal fun appShellCollapsibleColumn(
 }
 
 /**
+ * A click on rail [tab] on the wide layout brings back that tab's list column when it is collapsed (#proj-mobile:#630,
+ * artin: someone tapping Activity beside the conversation they are reading wants Activity's list, not to lose the
+ * conversation): the column shows again as the rail's Expand Sidebar would show it, and what is open beside it stays
+ * (RaftRailPlaces `landing` with listExpanded). [tab]'s column is [appShellCollapsibleColumn]'s for that tab, the
+ * inline page the click dismisses not counted. Returns whether a column came back. Web's LeftRail does the same.
+ */
+internal fun RaftSidebarCollapseState.expandRailClickedColumn(
+    navRailActive: Boolean,
+    tab: String,
+    selectedHomeDestination: String?,
+): Boolean {
+    val column =
+        appShellCollapsibleColumn(
+            navRailActive = navRailActive,
+            selectedTab = tab,
+            selectedHomeDestination = selectedHomeDestination,
+            railInlineSecondaryDestination = null,
+        ) ?: return false
+    if (!isHidden(column)) return false
+    setHidden(column, false)
+    return true
+}
+
+/**
  * ⌘\ on Apple platforms, Ctrl+\ elsewhere (web `isSidebarToggleShortcut`), with no Shift or Alt.
  * Key repeat is the caller's to ignore.
  */

@@ -566,6 +566,7 @@ import build.raft.app.shell.appShellChatDetailShown
 import build.raft.app.shell.appShellChildPagePrewarmPolicy
 import build.raft.app.shell.appShellCloseDroppedRailAppPanel
 import build.raft.app.shell.appShellCollapsibleColumn
+import build.raft.app.shell.expandRailClickedColumn
 import build.raft.app.shell.appShellForegroundVisibleHomeConversationId
 import build.raft.app.appShellHomeCarriesAssistantRow
 import build.raft.app.shell.appShellHomeListServerId
@@ -6114,9 +6115,12 @@ private fun RaftAppShellReadyContent(
                     // even when the underlying tab is already selected (Activity -> Search
                     // -> Activity must land back on Activity).
                     railInlineSecondaryDestination = null
+                    // #proj-mobile:#630: the tab's collapsed list comes back; on the tab you are on, what is open stays.
+                    val listExpanded = sidebarCollapse.expandRailClickedColumn(navRailActive, key, selectedHomeDestination)
+                    if (listExpanded) bridge.log("app_shell_sidebar_toggle tab=$key hidden=false from=rail_item")
                     onAppShellTabSelected(key)
                     // Then the tab's place (RaftRailPlaces.kt): Chat's conversation, a list with nothing open.
-                    railPlaces.land(latestWideNavShowing, key, selectedTab, railSelectionOpenedOn) { place ->
+                    railPlaces.land(latestWideNavShowing, key, selectedTab, railSelectionOpenedOn, listExpanded) { place ->
                         restoreWideNavEntry(place)
                     }
                 }

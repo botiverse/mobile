@@ -8,6 +8,7 @@ import build.raft.app.settings.AppShellRailSavedKey
 import build.raft.app.settings.AppShellRailSearchKey
 import build.raft.app.shell.RaftSidebarCollapseState
 import build.raft.app.shell.appShellCollapsibleColumn
+import build.raft.app.shell.expandRailClickedColumn
 import build.raft.app.shell.raftSidebarGivesWay
 import build.raft.app.shell.raftSidebarToggleShortcut
 import build.raft.app.shell.raftSidebarToggleShortcutLabel
@@ -66,6 +67,46 @@ class RaftSidebarCollapseTest {
         assertNull(column(tab = "home", homeDestination = "saved"))
         assertNull(column(tab = "home", inline = AppShellRailSearchKey))
         assertNull(column(tab = "activity", inline = AppShellRailSavedKey))
+    }
+
+    /**
+     * #proj-mobile:#630 (artin): with the list collapsed, a rail click on its tab brings the list back, saved as the
+     * rail's Expand Sidebar saves it; it leaves the other column, an expanded one and the phone layout alone.
+     */
+    @Test
+    fun aRailClickBringsBackTheClickedTabsCollapsedList() {
+        val values = InMemoryRaftKeyValueStore()
+        val state = RaftSidebarCollapseState(KeyValueChatLayoutPreferenceStore(values))
+        state.setHidden(RaftCollapsibleColumn.ActivityList, true)
+        state.setHidden(RaftCollapsibleColumn.Sidebar, true)
+
+        assertFalse(state.expandRailClickedColumn(navRailActive = false, tab = "activity", selectedHomeDestination = null))
+        assertTrue(state.isHidden(RaftCollapsibleColumn.ActivityList), "a phone has no list column to bring back")
+        assertFalse(state.expandRailClickedColumn(navRailActive = true, tab = "members", selectedHomeDestination = null))
+        assertFalse(state.expandRailClickedColumn(navRailActive = true, tab = "home", selectedHomeDestination = "saved"))
+        assertTrue(state.isHidden(RaftCollapsibleColumn.Sidebar), "a page pushed over Home has no sidebar to bring back")
+
+        assertTrue(state.expandRailClickedColumn(navRailActive = true, tab = "activity", selectedHomeDestination = null))
+        assertFalse(state.isHidden(RaftCollapsibleColumn.ActivityList))
+        assertTrue(state.isHidden(RaftCollapsibleColumn.Sidebar), "Home's sidebar keeps its own state")
+        assertNull(values.getString("mobile:activity_list_hidden"), "shown again, as the rail's Expand Sidebar saves it")
+        assertFalse(
+            state.expandRailClickedColumn(navRailActive = true, tab = "activity", selectedHomeDestination = null),
+            "an expanded list is left as it is",
+        )
+
+        assertTrue(state.expandRailClickedColumn(navRailActive = true, tab = "home", selectedHomeDestination = null))
+        assertFalse(state.isHidden(RaftCollapsibleColumn.Sidebar))
+    }
+
+    /** #337: a list giving way on a portrait tablet comes back for the click too, kept open until the row has room. */
+    @Test
+    fun aRailClickBringsBackAListGivingWay() {
+        val state = RaftSidebarCollapseState(store = null)
+        state.setGivingWay(RaftCollapsibleColumn.ActivityList, true)
+        assertTrue(state.isHidden(RaftCollapsibleColumn.ActivityList))
+        assertTrue(state.expandRailClickedColumn(navRailActive = true, tab = "activity", selectedHomeDestination = null))
+        assertFalse(state.isHidden(RaftCollapsibleColumn.ActivityList))
     }
 
     @Test

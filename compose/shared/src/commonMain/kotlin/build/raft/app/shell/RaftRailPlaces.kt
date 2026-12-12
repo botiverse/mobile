@@ -17,10 +17,12 @@ import build.raft.app.settings.retainedAppShellSelectedTab
  * - Chat's place is the conversation open in it. A reply thread open over that conversation is a pane of it (its
  *   beside memory comes later): the conversation stays the place. A focused message is a one-shot open: not kept.
  * - The list pages (Activity, Members) land on their list with nothing open beside it, also when the click is on the
- *   page you are on (web: "a list page lands clean even when it is the page you are on"), so the rail brings back
- *   Activity's collapsed list from the conversation it opened. Activity then reopens the conversation opened from it
- *   last time (ActivityArrivalReopen.kt, web activityArrivalOpen) when nothing it opened itself is showing, once per
- *   visit: that conversation is a reading pane, not a place.
+ *   page you are on (web: "a list page lands clean even when it is the page you are on"). Activity then reopens the
+ *   conversation opened from it last time (ActivityArrivalReopen.kt, web activityArrivalOpen) when nothing it opened
+ *   itself is showing, once per visit: that conversation is a reading pane, not a place.
+ * - A click on a tab whose list column is collapsed brings the list back (expandRailClickedColumn) and, on the page
+ *   you are on, leaves what is open beside it as it is: someone tapping Activity beside a conversation wants
+ *   Activity's list, not to lose what they are reading (artin, #proj-mobile:#630).
  * - Tasks already comes back on its list (its task column closes when Tasks is left) and Settings keeps its own page:
  *   a click leaves them as they are, as re-selecting Chat keeps its conversation.
  *
@@ -89,6 +91,7 @@ internal data class RaftRailPlaces(
      * Where a click on rail [tab] lands. [shown] is what the wide layout showed before the click (null off it),
      * [selectedTab] the shell's tab after it (another one when the click selected nothing), [open] the conversation
      * the shared detail holds now and [openedOn] the surface that opened it (rememberRaftSelectionOpenedOn).
+     * [listExpanded]: the click brought back [tab]'s collapsed list column (expandRailClickedColumn).
      */
     fun landing(
         shown: RaftWideNavEntry?,
@@ -96,13 +99,14 @@ internal data class RaftRailPlaces(
         selectedTab: String,
         open: RaftAdaptiveDetailIdentity?,
         openedOn: String?,
+        listExpanded: Boolean = false,
     ): RaftRailLanding {
         val target = retainedAppShellSelectedTab(tab)
         if (shown == null || retainedAppShellSelectedTab(selectedTab) != target) return RaftRailLanding.Keep
         if (shown.surface == target) {
-            // web useRailMode `selectRailMode`: "A list page lands clean even when it is the page you are on". With
-            // Activity's list collapsed, this click is the way back to it from what it opened (#proj-mobile:#630).
-            return if (target in RaftRailListTabs && shown.detail != null) {
+            // web useRailMode `selectRailMode`: "A list page lands clean even when it is the page you are on". Not
+            // while the click brings its collapsed list back: what is open beside it stays (#proj-mobile:#630).
+            return if (!listExpanded && target in RaftRailListTabs && shown.detail != null) {
                 RaftRailLanding.Restore(RaftWideNavEntry(shown.serverId, target))
             } else {
                 RaftRailLanding.Keep
