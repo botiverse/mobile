@@ -1272,4 +1272,127 @@ class RaftVersionedBadgeStoreTest {
         assertEquals(0, caughtUp.heldServerCount)
         assertEquals(1, caughtUp.holdsReleased)
     }
+
+    @Test
+    fun fullSnapshotWithZeroReadSeqKeepsStoredReadSeqAndCountsNoRegression() {
+        val now = 100_000L
+        val engine = newEngine(nowProvider = { now })
+
+        engine.applyFullSnapshot(
+            RaftVersionedBadgeSnapshot(
+                computedAt = 1_000L,
+                total = 3,
+                byServer = listOf(RaftServerBadgeTerm("s1", count = 3, readSeq = 42L)),
+            ),
+            source = RaftVersionedBadgeSource.Http,
+            nowMs = now,
+        )
+
+        // The server sends readSeq = 0 when it did not read this server's read revision this time.
+        val zeroReadSeqSnapshots =
+            listOf(2_000L to RaftVersionedBadgeSource.Realtime, 3_000L to RaftVersionedBadgeSource.Http)
+        for ((computedAt, source) in zeroReadSeqSnapshots) {
+            val result =
+                engine.applyFullSnapshot(
+                    RaftVersionedBadgeSnapshot(
+                        computedAt = computedAt,
+                        total = 2,
+                        byServer = listOf(RaftServerBadgeTerm("s1", count = 2, readSeq = 0L)),
+                    ),
+                    source = source,
+                    nowMs = now,
+                )
+            assertTrue(result.applied)
+            assertFalse(result.readSeqRegressed)
+            assertEquals(2, result.effectiveTotal)
+            assertEquals(42L, engine.serverState("s1")?.lastSnapshotReadSeq)
+        }
+
+        val diag = engine.diagnosticsSnapshot("s1", nowMs = now)
+        assertEquals(42L, diag.snapshotReadSeq)
+        assertEquals(0, diag.readSeqRegressed)
+
+        // A higher positive readSeq still updates the stored value.
+        engine.applyFullSnapshot(
+            RaftVersionedBadgeSnapshot(
+                computedAt = 4_000L,
+                total = 1,
+                byServer = listOf(RaftServerBadgeTerm("s1", count = 1, readSeq = 57L)),
+            ),
+            source = RaftVersionedBadgeSource.Realtime,
+            nowMs = now,
+        )
+        assertEquals(57L, engine.serverState("s1")?.lastSnapshotReadSeq)
+
+        // A positive smaller readSeq is still a regression and is stored as sent.
+        val regressed =
+            engine.applyFullSnapshot(
+                RaftVersionedBadgeSnapshot(
+                    computedAt = 5_000L,
+                    total = 1,
+                    byServer = listOf(RaftServerBadgeTerm("s1", count = 1, readSeq = 50L)),
+                ),
+                source = RaftVersionedBadgeSource.Realtime,
+                nowMs = now,
+            )
+        assertTrue(regressed.readSeqRegressed)
+        assertEquals(50L, engine.serverState("s1")?.lastSnapshotReadSeq)
+        assertEquals(1, engine.diagnosticsSnapshot("s1", nowMs = now).readSeqRegressed)
+    }
+
+    @Test
+    fun fullSnapshotWithZeroReadSeqDoesNotReleaseReadSeqHold() {
+        var now = 100_000L
+        val engine = newEngine(nowProvider = { now })
+
+        engine.applyFullSnapshot(
+            RaftVersionedBadgeSnapshot(
+                computedAt = 1_000L,
+                total = 5,
+                byServer = listOf(RaftServerBadgeTerm("s1", count = 5, readSeq = 42L)),
+            ),
+            source = RaftVersionedBadgeSource.Http,
+            nowMs = now,
+        )
+        now += 1_000L
+        engine.recordLocalLoweringWrite("s1", newLocalCount = 1, readSeq = 50L, isTimeOnlyAction = false, nowMs = now)
+        assertIs<ActiveBadgeHold.ReadSeq>(engine.serverState("s1")?.hold)
+
+        now += 500L
+        val unknownReadSeq =
+            engine.applyFullSnapshot(
+                RaftVersionedBadgeSnapshot(
+                    computedAt = 2_000L,
+                    total = 5,
+                    byServer = listOf(RaftServerBadgeTerm("s1", count = 5, readSeq = 0L)),
+                ),
+                source = RaftVersionedBadgeSource.Http,
+                nowMs = now,
+            )
+        assertTrue(unknownReadSeq.applied)
+        assertFalse(unknownReadSeq.readSeqRegressed)
+        assertEquals(0, unknownReadSeq.holdsReleased)
+        assertEquals(1, unknownReadSeq.heldServerCount)
+        assertEquals(1, unknownReadSeq.effectiveTotal)
+        assertIs<ActiveBadgeHold.ReadSeq>(engine.serverState("s1")?.hold)
+        assertEquals(42L, engine.serverState("s1")?.lastSnapshotReadSeq)
+
+        // A snapshot that has read past the local read releases the hold.
+        now += 500L
+        val caughtUp =
+            engine.applyFullSnapshot(
+                RaftVersionedBadgeSnapshot(
+                    computedAt = 3_000L,
+                    total = 2,
+                    byServer = listOf(RaftServerBadgeTerm("s1", count = 2, readSeq = 50L)),
+                ),
+                source = RaftVersionedBadgeSource.Http,
+                nowMs = now,
+            )
+        assertEquals(42L, assertNotNull(caughtUp.preSnapshot).snapshotReadSeqByServer["s1"])
+        assertEquals(1, caughtUp.holdsReleased)
+        assertEquals(2, caughtUp.effectiveTotal)
+        assertNull(engine.serverState("s1")?.hold)
+        assertEquals(50L, engine.serverState("s1")?.lastSnapshotReadSeq)
+    }
 }
