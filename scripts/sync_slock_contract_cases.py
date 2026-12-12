@@ -33,7 +33,8 @@ depends only on this repo: the pull request check (.github/workflows/contract-ca
 `--check --pinned`, and a PR goes red only for its own change (an edited vendored file, or a
 SOURCE_SHA bump whose files do not match that commit). Drift from slock `staging` is the scheduled
 job's business (.github/workflows/contract-cases-resync.yml, `--check --ref <staging sha>`), which
-files one issue instead of failing pull requests. Exit codes: 0 match / synced, 1 drift, 2 error.
+files one issue instead of failing pull requests. Exit codes: 0 match / synced, 1 drift, 2 error,
+3 slock unavailable (network or access; scripts/slock_source.py).
 The whole flow: docs/contract-cases.md.
 """
 
@@ -45,6 +46,9 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from slock_source import EXIT_ERROR, ensure_commit, failure_code, read_pinned_sha  # noqa: E402
 
 SOURCE_ROOT = "packages/shared/contract-cases"
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -58,9 +62,9 @@ CASE_SETS = {
 SHA_FILE = "SOURCE_SHA"
 
 
-def fail(message: str) -> "NoReturn":  # type: ignore[name-defined]
+def fail(message: str, code: int = EXIT_ERROR) -> "NoReturn":  # type: ignore[name-defined]
     print(f"sync_slock_contract_cases: {message}", file=sys.stderr)
-    sys.exit(2)
+    sys.exit(code)
 
 
 def git(repo: Path, *args: str, binary: bool = False):
@@ -70,7 +74,8 @@ def git(repo: Path, *args: str, binary: bool = False):
         capture_output=True,
     )
     if result.returncode != 0:
-        fail(f"git {' '.join(args)} failed: {result.stderr.decode(errors='replace').strip()}")
+        stderr = result.stderr.decode(errors="replace").strip()
+        fail(f"git {' '.join(args)} failed: {stderr}", failure_code(stderr))
     return result.stdout if binary else result.stdout.decode().strip()
 
 
@@ -84,24 +89,15 @@ def source_repo(arg: str | None) -> Path:
     return repo
 
 
-def ensure_commit(repo: Path, sha: str) -> None:
-    """Make `sha` readable in `repo`, fetching it from `origin` if the checkout lacks it (a shallow CI
-    checkout of staging does not have an older pinned commit; GitHub serves a commit by its SHA)."""
-    present = subprocess.run(
-        ["git", "-C", str(repo), "cat-file", "-e", f"{sha}^{{commit}}"], check=False, capture_output=True
-    )
-    if present.returncode == 0:
-        return
-    shallow = git(repo, "rev-parse", "--is-shallow-repository") == "true"
-    git(repo, "fetch", "--no-tags", "--quiet", *(["--depth=1"] if shallow else []), "origin", sha)
-
-
-def pinned_ref(dest: Path, case_set: str) -> str:
-    sha_path = dest / SHA_FILE
-    sha = sha_path.read_text().strip() if sha_path.is_file() else ""
-    if len(sha) != 40 or any(c not in "0123456789abcdef" for c in sha):
-        fail(f"--pinned: {case_set} {SHA_FILE} ({sha_path}) must hold a full 40-character slock commit SHA, "
-             f"found {sha or 'nothing'!r}")
+def pinned_ref(repo: Path, dest: Path, case_set: str) -> str:
+    """The commit the set's SOURCE_SHA records, fetched into `repo` if it lacks it."""
+    try:
+        sha = read_pinned_sha(dest / SHA_FILE)
+    except ValueError as error:
+        fail(f"--pinned: {case_set}: {error}")
+    code, message = ensure_commit(repo, sha)
+    if code:
+        fail(message, code)
     return sha
 
 
@@ -147,8 +143,7 @@ def sync_set(repo: Path, ref: str | None, case_set: str, dest: Path, check: bool
     source_subdir = f"{SOURCE_ROOT}/{case_set}"
     test_name = CASE_SETS[case_set]
     if pinned:
-        ref = pinned_ref(dest, case_set)
-        ensure_commit(repo, ref)
+        ref = pinned_ref(repo, dest, case_set)
     sha, upstream = read_source(repo, ref, case_set)
     if not upstream.get("case.schema.json") or not any(name.startswith("cases/") for name in upstream):
         fail(f"{source_subdir} at {sha} has no case.schema.json or no cases/")

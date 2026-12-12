@@ -25,7 +25,8 @@ merge, the table does not). If slock moves or reshapes either symbol the parser 
 instead of returning an empty table. The pull request check (.github/workflows/contract-cases-drift.yml)
 runs --check --pinned: the commit SOURCE_SHA records, fetched from origin when the checkout lacks it.
 The scheduled job (.github/workflows/contract-cases-resync.yml) runs --check against slock `staging`
-and files one issue on drift.
+and files one issue on drift. Exit codes: 0 match / synced, 1 drift, 2 error, 3 slock unavailable
+(scripts/slock_source.py).
 """
 
 from __future__ import annotations
@@ -37,6 +38,9 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from slock_source import EXIT_ERROR, ensure_commit, failure_code, path_in_commit, read_pinned_sha  # noqa: E402
 
 SOURCE = "packages/shared/src/runtimeCatalog.ts"
 ROOT = Path(__file__).resolve().parent.parent
@@ -51,30 +55,13 @@ FALLBACK_HOST = "legacy"  # getRuntimeDefaultCapabilityHost's answer for a runti
 RECOMMENDED = re.compile(r"export const RECOMMENDED_RUNTIME_IDS\b[^=]*=\s*\[(?P<body>[^\]]*)\]")
 
 
-def fail(message: str) -> "NoReturn":  # type: ignore[name-defined]
+def fail(message: str, code: int = EXIT_ERROR) -> "NoReturn":  # type: ignore[name-defined]
     print(f"sync_slock_runtime_capabilities: {message}", file=sys.stderr)
-    sys.exit(2)
+    sys.exit(code)
 
 
 def git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True)
-
-
-def pinned_sha() -> str:
-    sha = SHA_FILE.read_text().strip() if SHA_FILE.exists() else ""
-    if len(sha) != 40 or any(c not in "0123456789abcdef" for c in sha):
-        fail(f"--pinned: {SHA_FILE} must hold a full 40-character slock commit SHA, found {sha or 'nothing'!r}")
-    return sha
-
-
-def ensure_commit(repo: Path, sha: str) -> None:
-    """Fetch `sha` from the checkout's origin if it lacks it (a shallow CI checkout of staging)."""
-    if git(repo, "cat-file", "-e", f"{sha}^{{commit}}").returncode == 0:
-        return
-    shallow = git(repo, "rev-parse", "--is-shallow-repository").stdout.decode().strip() == "true"
-    fetched = git(repo, "fetch", "--no-tags", "--quiet", *(["--depth=1"] if shallow else []), "origin", sha)
-    if fetched.returncode != 0:
-        fail(f"cannot fetch slock {sha}: {fetched.stderr.decode(errors='replace').strip()}")
 
 
 def read_source(repo: Path, ref: str | None) -> tuple[str, str]:
@@ -82,9 +69,12 @@ def read_source(repo: Path, ref: str | None) -> tuple[str, str]:
         sha = git(repo, "rev-parse", f"{ref}^{{commit}}")
         if sha.returncode != 0:
             fail(f"cannot resolve {ref} in {repo}")
+        if not path_in_commit(repo, ref, SOURCE):
+            fail(f"{SOURCE} is not in slock {ref}")
         shown = git(repo, "show", f"{ref}:{SOURCE}")
         if shown.returncode != 0:
-            fail(f"{SOURCE} is not in slock {ref}")
+            stderr = shown.stderr.decode(errors="replace").strip()
+            fail(f"cannot read {SOURCE} at {ref}: {stderr}", failure_code(stderr))
         return sha.stdout.decode().strip(), shown.stdout.decode()
     head = git(repo, "rev-parse", "HEAD").stdout.decode().strip() or "worktree"
     path = repo / SOURCE
@@ -206,8 +196,13 @@ def main() -> int:
     if not repo_arg:
         fail("set SLOCK_SOURCE_REPO or pass --source-repo")
     if args.pinned:
-        args.ref = pinned_sha()
-        ensure_commit(Path(repo_arg), args.ref)
+        try:
+            args.ref = read_pinned_sha(SHA_FILE)
+        except ValueError as error:
+            fail(f"--pinned: {error}")
+        code, message = ensure_commit(Path(repo_arg), args.ref)
+        if code:
+            fail(message, code)
     sha, source = read_source(Path(repo_arg), args.ref)
     upstream = parse(source)
     pinned = SHA_FILE.read_text().strip() if SHA_FILE.exists() else "none"

@@ -4,7 +4,8 @@
 The scheduled job .github/workflows/contract-cases-resync.yml runs this against slock `staging`. For
 each set it runs the set's own sync script with `--check --ref <sha>`; every set that differs (or that
 the script cannot compare) is then re-vendored from that commit with the same script, so the work tree
-holds the re-sync and `--out` gets:
+holds the re-sync. A set whose source file is not in the commit at all (slock moved or removed it; the
+script compares nothing and exits 0) counts as drift too, so it cannot go untracked silently. `--out` gets:
 
     contract-cases-resync.patch   `git diff --binary` of the re-vendored copies (empty when nothing drifted)
     summary.md                    per-set status, the commands to re-sync by hand, the scripts' match /
@@ -76,9 +77,19 @@ class Result:
     sync_output: str = ""
 
     @property
+    def missing(self) -> bool:
+        """The script found no source file at this commit and so compared nothing (exit 0). That is how
+        the notification fixture went untracked when slock moved it: it needs attention, like drift."""
+        return self.check_code == 0 and "is not in slock" in self.check_output
+
+    @property
+    def needs_attention(self) -> bool:
+        return self.check_code != 0 or self.missing
+
+    @property
     def status(self) -> str:
-        if self.check_code == 0 and "is not in slock" in self.check_output:
-            return "not in slock at this commit (not compared)"
+        if self.missing:
+            return "**not in slock at this commit** (slock moved or removed it: update the script's source path)"
         if self.check_code == 0:
             return "matches"
         if self.check_code == 1:
@@ -145,7 +156,7 @@ def public_output(code: int, text: str, ok_codes: tuple[int, ...]) -> str:
 
 
 def summary(results: list[Result], sha: str, label: str, stat: str, job: dict[str, str] | None) -> str:
-    attention = [r for r in results if r.check_code != 0]
+    attention = [r for r in results if r.needs_attention]
     lines = [MARKER, ""]
     if attention:
         lines += [
@@ -167,7 +178,10 @@ def summary(results: list[Result], sha: str, label: str, stat: str, job: dict[st
         lines += ["", "### Re-sync by hand", "", "From a mobile checkout on a branch off `origin/main`:", "", "```sh"]
         lines.append("export SLOCK_SOURCE_REPO=<botiverse/slock checkout>  # with this commit fetched")
         for r in attention:
-            lines.append(f"python3 {' '.join(r.case_set.script)} --ref {sha}")
+            if r.missing:
+                lines.append(f"# {r.case_set.name}: find where slock keeps it now and update {r.case_set.script[0]}")
+            else:
+                lines.append(f"python3 {' '.join(r.case_set.script)} --ref {sha}")
         lines += ["```", ""]
         lines.append("Then run " + "; ".join(f"`{r.case_set.tests}`" for r in attention) + ".")
         for r in attention:
@@ -219,7 +233,7 @@ def main() -> int:
     label = f"`{args.ref_label or args.ref}`"
     (args.out / "summary.md").write_text(summary(results, sha, label, stat, run_info))
 
-    attention = [r.case_set.name for r in results if r.check_code != 0]
+    attention = [r.case_set.name for r in results if r.needs_attention]
     title = f"slock contract cases drifted: {', '.join(attention)} @ {sha[:9]}" if attention else ""
     if title:
         (args.out / "issue-title.txt").write_text(title + "\n")

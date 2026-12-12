@@ -75,7 +75,9 @@ jobs:
   plan:
     name: CI path plan + contract
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # 5 plus room for the slock contract cases check below (checkout <= 2 min, scripts <= 4.5 min),
+    # which runs only when a change touches the vendored copies or their scripts.
+    timeout-minutes: 12
     permissions:
       contents: read
       # check_queue_tested.py (main pushes): read the stamp/queue-tested commit status and
@@ -272,6 +274,54 @@ jobs:
             changed_status_b64="$(base64 < "$changed_status" | tr -d '\n')"
           fi
           printf 'changed_status_b64=%s\n' "$changed_status_b64" >> "$GITHUB_OUTPUT"
+
+      # Slock contract cases (#proj-mobile:#627, docs/contract-cases.md): every vendored slock fixture
+      # (compose/shared/src/commonTest/resources/contract-cases/) must equal the slock commit its own
+      # SOURCE_SHA records. The answer depends only on the copies and their scripts, so it runs when a
+      # change touches those (or the changed paths are unknown) and on the nightly. Never against slock's
+      # latest: contract-cases-resync.yml files an issue when slock moves on.
+      # Red on a mismatch or a real error; a WARNING only when slock cannot be read (no secret, as on a
+      # fork pull request; a secret without access; GitHub unreachable or slow), so a slock outage
+      # cannot turn CI gate red for every pull request (scripts/ci/check_pinned_slock_contracts.sh).
+      # On the nightly that case fails instead, so an expired secret cannot switch the check off unseen.
+      - name: Scope slock contract cases check
+        id: slock_contracts
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          pattern='^(compose/shared/src/commonTest/resources/contract-cases/|scripts/slock_source\.py$|scripts/sync_slock_(contract_cases|notification_levels|runtime_capabilities)\.py$|scripts/ci/check_pinned_slock_contracts\.sh$|__CI_CHANGED_PATHS_UNKNOWN__$)'
+          if test "$EVENT_NAME" = schedule || grep -qE "$pattern" "$RUNNER_TEMP/test-changed-paths.txt"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Slock contract cases check skipped: no vendored copy or sync script changed."
+          fi
+
+      - name: Checkout slock source for the contract cases check
+        id: slock_checkout
+        if: ${{ steps.slock_contracts.outputs.run == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/checkout@v7
+        with:
+          repository: botiverse/slock
+          ref: staging
+          token: ${{ secrets.SLOCK_SOURCE_REPO_TOKEN || secrets.SLOCK_GITHUB_PACKAGES_TOKEN }}
+          path: slock-source
+          sparse-checkout: |
+            packages/shared/contract-cases
+
+      - name: Slock contract cases match their recorded slock commit
+        if: ${{ steps.slock_contracts.outputs.run == 'true' }}
+        timeout-minutes: 6
+        env:
+          SLOCK_CHECKOUT: ${{ steps.slock_checkout.outcome }}
+          SLOCK_SOURCE_REPO: ${{ github.workspace }}/slock-source
+          # The nightly fails when slock cannot be read, so an expired secret cannot switch the check
+          # off unnoticed; pull requests only warn.
+          SLOCK_UNAVAILABLE_FAILS: ${{ github.event_name == 'schedule' }}
+        run: scripts/ci/check_pinned_slock_contracts.sh
 
   android:
     name: Android compile & tests

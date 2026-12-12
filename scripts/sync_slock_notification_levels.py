@@ -16,6 +16,8 @@ SOURCE_SHA; NotificationLevelContractCasesTest runs it.
 contract landed, or after slock moved it again) is reported and passes, so the scheduled check against staging is not red for
 it. --pinned (the pull request check, contract-cases-drift.yml) reads the commit SOURCE_SHA records,
 fetching it from origin when the checkout lacks it; there the file must exist.
+
+Exit codes: 0 match / synced, 1 drift, 2 error, 3 slock unavailable (scripts/slock_source.py).
 """
 
 from __future__ import annotations
@@ -25,6 +27,9 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from slock_source import EXIT_ERROR, ensure_commit, failure_code, path_in_commit, read_pinned_sha  # noqa: E402
 
 # Where slock keeps the fixture, newest first: read from the first path the commit has.
 FIXTURES = ("packages/shared/src/notification-levels.json", "docs/contracts/fixtures/notification-levels.json")
@@ -37,21 +42,9 @@ def git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True)
 
 
-def pinned_sha() -> str:
-    sha = SHA_PATH.read_text().strip() if SHA_PATH.exists() else ""
-    if len(sha) != 40 or any(c not in "0123456789abcdef" for c in sha):
-        sys.exit(f"--pinned: {SHA_PATH} must hold a full 40-character slock commit SHA, found {sha or 'nothing'!r}")
-    return sha
-
-
-def ensure_commit(repo: Path, sha: str) -> None:
-    """Fetch `sha` from the checkout's origin if it lacks it (a shallow CI checkout of staging)."""
-    if git(repo, "cat-file", "-e", f"{sha}^{{commit}}").returncode == 0:
-        return
-    shallow = git(repo, "rev-parse", "--is-shallow-repository").stdout.decode().strip() == "true"
-    fetched = git(repo, "fetch", "--no-tags", "--quiet", *(["--depth=1"] if shallow else []), "origin", sha)
-    if fetched.returncode != 0:
-        sys.exit(f"cannot fetch slock {sha}: {fetched.stderr.decode(errors='replace').strip()}")
+def die(message: str, code: int = EXIT_ERROR) -> "NoReturn":  # type: ignore[name-defined]
+    print(f"notification-levels: {message}", file=sys.stderr)
+    sys.exit(code)
 
 
 def read_source(repo: Path, ref: str | None) -> tuple[str, str | None, bytes | None]:
@@ -59,11 +52,17 @@ def read_source(repo: Path, ref: str | None) -> tuple[str, str | None, bytes | N
     if ref:
         sha = git(repo, "rev-parse", f"{ref}^{{commit}}")
         if sha.returncode != 0:
-            sys.exit(f"cannot resolve {ref} in {repo}")
+            die(f"cannot resolve {ref} in {repo}")
         for fixture in FIXTURES:
+            if not path_in_commit(repo, ref, fixture):
+                continue
+            # The tree says the file is there, so a failed read is git failing to get the blob (a lazy
+            # fetch in a blobless clone), not a missing fixture.
             shown = git(repo, "show", f"{ref}:{fixture}")
-            if shown.returncode == 0:
-                return sha.stdout.decode().strip(), fixture, shown.stdout
+            if shown.returncode != 0:
+                stderr = shown.stderr.decode(errors="replace").strip()
+                die(f"cannot read {fixture} at {ref}: {stderr}", failure_code(stderr))
+            return sha.stdout.decode().strip(), fixture, shown.stdout
         return sha.stdout.decode().strip(), None, None
     head = git(repo, "rev-parse", "HEAD").stdout.decode().strip() or "worktree"
     for fixture in FIXTURES:
@@ -82,17 +81,21 @@ def main() -> int:
     args = parser.parse_args()
     repo_arg = args.source_repo or os.environ.get("SLOCK_SOURCE_REPO") or os.environ.get("SLOCK_REACT_REPO_DIR")
     if not repo_arg:
-        sys.exit("set SLOCK_SOURCE_REPO or pass --source-repo")
+        die("set SLOCK_SOURCE_REPO or pass --source-repo")
     repo = Path(repo_arg)
     if args.pinned:
-        args.ref = pinned_sha()
-        ensure_commit(repo, args.ref)
+        try:
+            args.ref = read_pinned_sha(SHA_PATH)
+        except ValueError as error:
+            die(f"--pinned: {error}")
+        code, message = ensure_commit(repo, args.ref)
+        if code:
+            die(message, code)
     sha, fixture, source = read_source(repo, args.ref)
     vendored_path = DEST / "notification-levels.json"
     pinned = (DEST / "SOURCE_SHA").read_text().strip() if (DEST / "SOURCE_SHA").exists() else "none"
     if source is None and args.pinned:
-        print(f"notification-levels: {' / '.join(FIXTURES)} is not in slock {sha}, the commit SOURCE_SHA records")
-        return 1
+        die(f"{' / '.join(FIXTURES)} is not in slock {sha}, the commit SOURCE_SHA records")
     if source is None:
         print(
             f"notification-levels: {' / '.join(FIXTURES)} is not in slock {sha}; "
