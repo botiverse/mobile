@@ -4964,13 +4964,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * Flag on: a persisted read of the listed rows of [channelId] (web `readPersistedByPosition`): the
      * reducer clears a row the read covers, or re-reads the row when the read cannot be split here (a
      * read below the row's shown position, a mention-only row). Returns the rows the read cleared (for
-     * the read hold), or null when no row is the position rule's (the caller goes on as before).
+     * the read hold) and those whose @ it left lit, or null when no row is the position rule's (the caller
+     * goes on as before).
      */
     private fun projectRemoteReadByPositionLocked(
         channelId: String,
         maxReadSeq: Long,
         intent: SharedActivityIntent
-    ): List<InboxItem>? {
+    ): ActivityRemoteReadCleared? {
         if (!rowPositionOnLocked()) return null
         val current = _state.value
         val snapshot = current.snapshot ?: return null
@@ -4981,6 +4982,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val cleared = mutableListOf<InboxItem>()
         val replaced = mutableMapOf<String, InboxItem>()
         val owner = overlayOwner(current)
+        val mentionKept = mutableSetOf<String>()
         rows.forEach { row ->
             val state = rowPositions.stateOf(row)
             val before = if (owner == null) state else state.withHeldReadApplied(readOverlay.heldRead(owner, row.key))
@@ -4996,6 +4998,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             rowPositions.keep(channelId, result.row)
             if (result.row.unreadCount == row.unreadCount && result.row.hasMention == row.hasMention) return@forEach
             if (row.unreadCount > 0) cleared += row
+            if (result.row.hasMention) mentionKept += row.key
             replaced[row.key] = row.withActivityRowUnread(result.row, messageId = null)
         }
         if (replaced.isNotEmpty()) {
@@ -5024,8 +5027,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 )
             )
         }
-        return cleared
+        return ActivityRemoteReadCleared(cleared, mentionKept)
     }
+
+    /** What a remote read cleared by the position rule: the rows (for the read hold) and the ones whose @ it left lit. */
+    private class ActivityRemoteReadCleared(val rows: List<InboxItem>, val mentionKeptKeys: Set<String>)
 
     /** The trigger of a row a live message patched in place (web `InPlaceTrigger`). */
     private fun SharedActivityIntent.ApplyRealtimeEvent.inPlaceTrigger(): InboxRefreshTrigger =
@@ -5531,9 +5537,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         markedUnread: Boolean = false,
     ): Job? {
         projectRemoteReadByPositionLocked(channelId, maxReadSeq, intent)?.let { cleared ->
-            // The read is persisted: the hold keeps a lagging answer from bringing the rows back.
+            // The read is persisted: the hold keeps a lagging answer from bringing the rows back, up to the read's
+            // own seq only (an @ applied past it stays lit through the next answers, #raft-architecture:#67).
             val remoteReadOwner = overlayOwner()
-            readOverlay.confirmAll(remoteReadOwner, rememberUnreadCleared(remoteReadOwner, cleared))
+            readOverlay.confirmAll(
+                remoteReadOwner,
+                rememberUnreadCleared(remoteReadOwner, cleared.rows, readSeq = maxReadSeq, mentionKeptKeys = cleared.mentionKeptKeys)
+            )
             return null
         }
         val current = _state.value
@@ -5564,14 +5574,18 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 frontier != null && compareActivitySeq(readSeq, frontier) >= 0
             }
         if (covered.isNotEmpty()) {
-            // The read is already persisted server-side: start the hold now.
-            val remoteReadOwner = overlayOwner(current)
-            readOverlay.confirmAll(remoteReadOwner, rememberUnreadCleared(remoteReadOwner, covered))
             val coveredKeys = covered.mapTo(mutableSetOf(), InboxItem::key)
             // #raft-architecture:#67: the read clears the count; it clears the @ only when it reaches the
             // newest message the row is known to hold (a live @ applied past its frontier stays lit).
             val mentionKeptKeys =
                 covered.filterNot { item -> coversRowMentionThroughLocked(maxReadSeq, item) }.mapTo(mutableSetOf(), InboxItem::key)
+            // The read is already persisted server-side: start the hold now. It reaches no further than the read
+            // went, and keeps the @ it left lit: a later answer does not take that @ (#raft-architecture:#67).
+            val remoteReadOwner = overlayOwner(current)
+            readOverlay.confirmAll(
+                remoteReadOwner,
+                rememberUnreadCleared(remoteReadOwner, covered, readSeq = maxReadSeq, mentionKeptKeys = mentionKeptKeys)
+            )
             val keepsRows = current.selectedFilter.keepsReadActivityRows()
             val items =
                 snapshot.items.mapNotNull { item ->
@@ -9496,15 +9510,31 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         }
     }
 
-    /** Records a local read for every unread row; returns key -> overlay generation. */
+    /**
+     * Records a local read for every unread row; returns key -> overlay generation. [readSeq]: the seq a read of
+     * another device went to (null: this device's read of the rows as shown). The hold then reaches no further than
+     * that read, so an @ applied above it stays lit through later answers; [mentionKeptKeys] are the rows whose @ the
+     * read left lit (#raft-architecture:#67).
+     */
     private fun rememberUnreadCleared(
         owner: ActivityOverlayOwner?,
-        items: List<InboxItem>
+        items: List<InboxItem>,
+        readSeq: Long? = null,
+        mentionKeptKeys: Set<String> = emptySet(),
     ): Map<String, Long> {
         if (owner == null) return emptyMap()
+        val readCapSeq = readSeq?.takeIf { it >= 0L }?.toString()
         return items
             .filter { it.unreadCount > 0 }
-            .mapNotNull { item -> readOverlay.remember(owner, item, readThroughSeq = appliedThroughLocked(item))?.let { item.key to it } }
+            .mapNotNull { item ->
+                readOverlay.remember(
+                    owner,
+                    item,
+                    readThroughSeq = appliedThroughLocked(item),
+                    readCapSeq = readCapSeq,
+                    keepsMention = item.key in mentionKeptKeys,
+                )?.let { item.key to it }
+            }
             .toMap()
     }
 
@@ -9596,8 +9626,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             } else {
                 suppressedUnreadCount += item.unreadCount
             }
-            val clearedItem = item.copy(unreadCount = 0, firstUnreadMessageId = null, hasMention = false)
-            if (filter.keepsReadActivityRows()) {
+            // #raft-architecture:#67: a read that did not reach the row's @ (another device's, below it) leaves it lit.
+            val keepsMention = item.hasMention && readOverlay.keepsMention(owner, item.key)
+            val clearedItem = item.copy(unreadCount = 0, firstUnreadMessageId = null, hasMention = keepsMention)
+            if (filter.keepsReadActivityRows() || keepsMention) {
                 reconciled += clearedItem
             } else {
                 if (item.kind != InboxItemKind.Object) removedUnreadRows += 1

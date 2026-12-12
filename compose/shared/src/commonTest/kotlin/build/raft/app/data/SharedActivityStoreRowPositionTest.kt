@@ -486,6 +486,161 @@ class SharedActivityStoreRowPositionTest {
     }
 
     @Test
+    fun anotherDevicesReadBelowAnAtPastTheRowKeepsItThroughTheRowAndListAnswersAfter() = runTest {
+        // #raft-architecture:#67 (review of mobile#6786): 100 and 101 unread, then an @ at 102 that does not move
+        // the row (past the Activity mute). Another device reads through 101: the count goes and the @ stays. The
+        // read hold reaches 101 only, so the row answer and the list answer that follow (the view from before the
+        // read) do not take the @ either. Contract case read_below_uncounted_mention_keeps_at is the reducer half.
+        val row =
+            channelRow.copy(
+                unreadCount = 2,
+                firstUnreadMessageId = MessageId("m-100"),
+                latestActivitySeq = "101",
+                readStateLatestActivitySeq = "101",
+            )
+        val f = loadedStore(listOf(snapshot(listOf(row))))
+        f.store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                MessageNew(
+                    message("m-102", channelId = "channel-1", seq = 102L)
+                        .copy(mentions = listOf(MessageMention(type = "user", id = "user-1")))
+                ),
+                allowLocalPatch = false,
+                activityMuted = true
+            )
+        )
+        runCurrent()
+        assertEquals(2 to true, f.row(row.key).let { it.unreadCount to it.hasMention })
+
+        f.store.dispatch(readState("channel-1", maxReadSeq = 101L))
+        runCurrent()
+        assertEquals(0 to true, f.row(row.key).let { it.unreadCount to it.hasMention }, "after the read through 101")
+
+        // A row answer: a live seq at or below the row's position asks for one.
+        f.store.dispatch(live("m-99", "channel-1", seq = 99L))
+        runCurrent()
+        advanceTimeBy(ActivityRowRereadDelayMillis + 1L)
+        runCurrent()
+        assertEquals(listOf("channel-1"), f.inbox.rowReads.last().rowIds)
+        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(row))))
+        runCurrent()
+        assertEquals(0 to true, f.row(row.key).let { it.unreadCount to it.hasMention }, "after the row answer")
+
+        f.store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(0 to true, f.row(row.key).let { it.unreadCount to it.hasMention }, "after the list answer")
+    }
+
+    @Test
+    fun anotherDevicesReadBelowALifecycleMentionKeepsTheAtThroughALaggingListAnswer() = runTest {
+        // #raft-architecture:#67 (review of mobile#6786), flag off: 100 and 101 unread, the assignment line at 102
+        // @-mentions the viewer, another device reads through 101. A list answer from before the read (both still
+        // unread, the @ lit) is held as read: the hold takes the count and leaves the @ the read did not reach.
+        val taskRow =
+            threadItem("task-conv-1", unreadCount = 2).copy(
+                taskConversation = InboxTaskConversation(taskId = TaskId("task-1"), taskTitle = "Ship it"),
+                firstUnreadMessageId = MessageId("m-100"),
+                latestActivityMessageId = MessageId("m-101"),
+                latestActivitySeq = "101",
+                readStateLatestActivitySeq = "101",
+                replyCount = 2,
+            )
+        val receipt =
+            SharedActivityIntent.ApplyRealtimeEvent(
+                MessageNew(
+                    message("m-102", channelId = "task-conv-1", authorId = "system", body = "@User One was assigned", seq = 102L).copy(
+                        messageType = MessageType.System,
+                        mentions = listOf(MessageMention(type = "user", id = "user-1")),
+                        quietForPeople = true,
+                    ),
+                    systemProvenance =
+                        MessageSystemProvenance(
+                            systemSubtype = "task.assignment_receipt",
+                            causalActorType = "user",
+                            causalActorId = "user-2",
+                            countsUnread = true,
+                            quietForPeople = true,
+                        ),
+                )
+            )
+        // RecordingInbox reads the list it is given as it is at each read: the lagging answer is added below.
+        val lists = mutableListOf(snapshot(listOf(taskRow)))
+        val f = loadedStore(lists, rowPosition = false)
+        f.store.dispatch(receipt)
+        runCurrent()
+        val beforeRead = f.row(taskRow.key)
+        assertEquals(true, beforeRead.hasMention)
+
+        f.store.dispatch(readState("task-conv-1", maxReadSeq = 101L))
+        runCurrent()
+        assertEquals(0 to true, f.row(taskRow.key).let { it.unreadCount to it.hasMention }, "after the read through 101")
+
+        // The list answers as it stood before the read: the same row, still 2 unread with its @.
+        lists += snapshot(listOf(beforeRead.copy(unreadCount = 2)))
+        f.store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(0 to true, f.row(taskRow.key).let { it.unreadCount to it.hasMention }, "after the list answer")
+    }
+
+    @Test
+    fun thisDevicesReadBelowARowIsSettledByTheServersEchoOfIt() = runTest {
+        // #raft-architecture:#67 F3 (review of mobile#6786): this device reads through 10, below the row's 11 (an
+        // uncounted line with the @), so the row stays as served and the read's confirmation leaves it so. The
+        // server sends read_state:updated to every socket of the reader, this one included (slock
+        // packages/server/src/routes/channels.ts emitReadStateUpdated: io.to(`user:${userId}`)); that echo is
+        // a read this store cannot split, so it re-reads the row (flag on) or the list (flag off), and the
+        // answer settles it.
+        val row =
+            channelRow.copy(
+                unreadCount = 1,
+                hasMention = true,
+                firstUnreadMessageId = MessageId("m-11"),
+                firstMentionMessageId = MessageId("m-11"),
+                latestActivitySeq = "11",
+                readStateLatestActivitySeq = "11",
+            )
+        val settled = row.copy(unreadCount = 0, firstUnreadMessageId = null)
+        val owner = ReadReceiptOwner("production", "user-1", "server-1")
+        for (rowPosition in listOf(false, true)) {
+            val label = "inbox_row_position_v1=$rowPosition"
+            val f = loadedStore(listOf(snapshot(listOf(row)), snapshot(listOf(settled))), rowPosition = rowPosition)
+            f.store.dispatch(
+                SharedActivityIntent.ApplyReadReceiptPrediction(
+                    ReadReceiptPrediction(owner, ChannelId("channel-1"), 1L, ReadReceiptTarget.ToSeq(10L))
+                )
+            )
+            f.store.dispatch(
+                SharedActivityIntent.ApplyReadReceiptResult(
+                    request = ReadReceiptRequest.ToSeq(channelId = ChannelId("channel-1"), seq = 10L, owner = owner, revision = 1L),
+                    succeeded = true,
+                    maxReadSeq = 10L,
+                )
+            )
+            runCurrent()
+            advanceTimeBy(maxOf(ActivityRealtimeBackgroundRefreshIntervalMillis, ActivityRowRereadDelayMillis) + 1L)
+            runCurrent()
+            assertEquals(1 to true, f.row(row.key).let { it.unreadCount to it.hasMention }, label)
+            assertEquals(emptyList(), f.inbox.rowReads, label)
+            assertEquals(1, f.inbox.listReadCount, "the confirmation alone reads nothing: $label")
+
+            // The echo of this device's own read.
+            f.store.dispatch(readState("channel-1", maxReadSeq = 10L))
+            runCurrent()
+            advanceTimeBy(maxOf(ActivityRealtimeBackgroundRefreshIntervalMillis, ActivityRowRereadDelayMillis) + 1L)
+            runCurrent()
+            if (rowPosition) {
+                assertEquals(listOf(listOf("channel-1")), f.inbox.rowReads.map { it.rowIds }, label)
+                f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(settled))))
+                runCurrent()
+            } else {
+                assertEquals(2, f.inbox.listReadCount, label)
+                assertEquals(InboxRefreshTrigger.RemoteReadOffpage, f.inbox.reads.last().trigger?.trigger, label)
+            }
+            assertEquals(0 to true, f.row(row.key).let { it.unreadCount to it.hasMention }, label)
+        }
+    }
+
+    @Test
     fun aServerSwitchDropsTheRowState() = runTest {
         val f = loadedStore(listOf(snapshot(listOf(channelRow))))
         f.store.dispatch(live("m-11", "channel-1", seq = 11L))
