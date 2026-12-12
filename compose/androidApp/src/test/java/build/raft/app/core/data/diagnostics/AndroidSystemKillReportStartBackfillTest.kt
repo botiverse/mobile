@@ -207,7 +207,7 @@ class AndroidSystemKillReportStartBackfillTest {
     @Test
     fun anEntryThatCannotBePlacedOrIsAnotherProcessIsNotUsed() {
         val kill = exit(pid = 4242, at = 1_000_100_000L)
-        // No start timestamp: cannot be placed before the exit.
+        // No start timestamp: cannot be placed, so it is not used (and blocks, see below).
         assertNull(backfillStartInfo(kill, listOf(history(pid = 4242, startWall = null)), clock).facts)
         // Same pid, another process of the app (":remote") or another uid.
         assertNull(backfillStartInfo(kill, listOf(history(pid = 4242, startWall = 1_000_095_000L, processName = "build.raft.app:remote")), clock).facts)
@@ -255,7 +255,8 @@ class AndroidSystemKillReportStartBackfillTest {
         val uptimeStamp = (launchWall - boot - sleptMillis) * 1_000_000L
         val reusedLaunch = HistoricalProcessStart(4242, uid, uid, mainProcess, uptimeStamp, userLaunch)
         val backfill = backfillStartInfo(exit(4242, exitAt), listOf(reusedLaunch), sleepClock)
-        assertEquals(StartInfoBackfill.Outcome.None, backfill.outcome)
+        // Neither shown before nor after the exit: unknown.
+        assertEquals(StartInfoBackfill.Outcome.Ambiguous, backfill.outcome)
         assertNull(backfill.facts)
 
         // A start earlier than the exit by more than all the sleep since boot is before it on either clock.
@@ -304,5 +305,25 @@ class AndroidSystemKillReportStartBackfillTest {
                 clock.copy(previousAnchor = ClockAnchor(wallMillis = 1_000_050_000L, elapsedMillis = 900_000L)),
             ).outcome,
         )
+    }
+
+    @Test
+    fun aSamePidStartThatCannotBeExcludedBlocksAnOlderOnesMatch() {
+        val kill = exit(pid = 4242, at = 1_000_100_000L)
+        // A: an older process with the same pid, uid and name, well before the exit.
+        val older = history(pid = 4242, startWall = 1_000_020_000L, facts = pushStart)
+        // B: the exited process itself, started 1 s before the exit: inside the margin, not shown before it.
+        val self = history(pid = 4242, startWall = 1_000_099_000L, facts = userLaunch)
+        val backfill = backfillStartInfo(kill, listOf(self, older), clock)
+        assertEquals(StartInfoBackfill.Outcome.Ambiguous, backfill.outcome)
+        assertNull(backfill.facts)
+        // Same with B carrying no timestamp at all.
+        val unplaced = history(pid = 4242, startWall = null, facts = userLaunch)
+        assertNull(backfillStartInfo(kill, listOf(unplaced, older), clock).facts)
+        // B shown after the exit (a later process) does not block A.
+        val later = history(pid = 4242, startWall = 1_000_110_000L, facts = userLaunch)
+        val matched = backfillStartInfo(kill, listOf(later, older), clock)
+        assertEquals(StartInfoBackfill.Outcome.Matched, matched.outcome)
+        assertEquals(pushStart, matched.facts)
     }
 }

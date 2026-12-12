@@ -195,7 +195,7 @@ the exited process's start and foreground-service facts:
 | `crash_start_info` | `recorded` when a start is known; `none` when the process's startup record has none (below Android 15, or killed before it read it). Absent with no startup record and no backfill. |
 | `crash_start_info_source` | `self`: the process read its own `ApplicationStartInfo` into its startup record. `backfill` (1.40.x+): the record had none (often no record at all: a SIGKILL before `Application.attachBaseContext`), so the next launch took it from `getHistoricalProcessStartReasons`. |
 | `crash_start_reason`, `crash_start_type`, `crash_startup_state`, `crash_start_force_stopped`, `crash_start_component` | The start itself: reason (`push`, `service`, `launcher`, ...), `cold`/`warm`/`hot`, `started`/`first_frame_drawn`/`error`, force-stopped before, and the app's own started component class. |
-| `crash_start_info_backfill` | Only when the process had no start of its own: `matched`, `none` (no history entry fits), `ambiguous` (more than one fits: pid reuse, or several starts of one process), `other_boot` (the exit predates the current boot), `clock_unverified` (the wall clock cannot be shown unchanged since before the exit), `unavailable` (below Android 15). |
+| `crash_start_info_backfill` | Only when the process had no start of its own: `matched`, `none` (no history entry fits), `ambiguous` (more than one fits: pid reuse, or several starts of one process; or a same-pid entry can be placed neither before nor after the exit), `other_boot` (the exit predates the current boot), `clock_unverified` (the wall clock cannot be shown unchanged since before the exit), `unavailable` (below Android 15). |
 | `crash_fgs` | The app's own foreground services running when the startup record was last written: `SimpleName:type` (manifest type spelling, e.g. `RaftBackgroundConnectionService:remoteMessaging`), comma separated; empty when none; absent with no startup record. |
 
 A backfill is used only when exactly one history entry has the exit's pid,
@@ -207,7 +207,9 @@ time (boot + stamp + all deep sleep since boot) is at least 2 s before the
 exit. The wall clock must also be shown unchanged: the previous launch's
 (wall, elapsed) anchor, taken before the exit in this boot, must place the boot
 where now does. A start that may be after the exit (a later process, or the
-launch that followed the kill) is never attributed to it. The start class
+launch that followed the kill) is never attributed to it, and a same-pid entry that
+can be shown neither before nor after the exit (it may be the exited process
+itself) blocks the match instead of being skipped. The start class
 (`crash_start_class`) still reads only the process's own start info.
 
 ## Triage tips

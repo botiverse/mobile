@@ -273,6 +273,14 @@ internal data class StartHistoryClock(
         return bootWallMillis + millis + sleptMillis
     }
 
+    /** The earliest wall-clock time [nanos] can stand for (either clock: boot + [nanos]); null when it cannot be placed. */
+    fun earliestWallMillisOf(nanos: Long): Long? {
+        if (nanos < 0L) return null
+        val millis = nanos / 1_000_000L
+        if (millis > nowElapsedMillis) return null
+        return bootWallMillis + millis
+    }
+
     /**
      * Whether a wall-clock time recorded at or before [exitWallMillis] is in the same frame as now:
      * the previous launch's anchor is from this boot (its elapsed time not past now), was taken no
@@ -302,7 +310,10 @@ internal data class StartInfoBackfill(val facts: ProcessStartFacts?, val outcome
         Matched("matched"),
         /** No history entry fits (none with this pid, or only starts that may be after the exit / of another process). */
         None("none"),
-        /** More than one entry fits (pid reuse, or several starts recorded for one process): left unknown. */
+        /**
+         * More than one entry fits (pid reuse, or several starts recorded for one process), or an entry
+         * of the same pid / name / uids can be placed neither before nor after the exit: left unknown.
+         */
         Ambiguous("ambiguous"),
         /** The exit predates this boot: boot-relative start times cannot be compared with it. */
         OtherBoot("other_boot"),
@@ -322,7 +333,9 @@ internal data class StartInfoBackfill(val facts: ProcessStartFacts?, val outcome
  *   is at least [StartHistoryClock.ClockToleranceMillis] before the exit;
  * - the exit in this boot ([StartInfoBackfill.Outcome.OtherBoot] otherwise) and the wall clock
  *   unchanged since before it ([StartInfoBackfill.Outcome.ClockUnverified] otherwise);
- * - an entry without a start time cannot be placed and is never used.
+ * - every other entry with the same pid, name and uids shown to start after the exit; one that
+ *   can be placed neither before nor after it (no timestamp, overlapping the exit) may be the
+ *   exited process itself and leaves the start unknown.
  *
  * A start that may be after the exit (a later process, pid reuse, the launch that followed the kill)
  * is never attributed to it. Two or more entries that fit leave the start unknown
@@ -341,19 +354,35 @@ internal fun backfillStartInfo(
     if (!clock.verifiesWallClockAt(exit.timestampMillis)) {
         return StartInfoBackfill(null, StartInfoBackfill.Outcome.ClockUnverified)
     }
-    val fits =
-        history.filter { start ->
-            start.pid == exit.pid &&
-                sameWhenKnown(start.processName.ifEmpty { null }, exit.processName.ifEmpty { null }) &&
-                sameWhenKnown(start.realUid, exit.realUid) &&
-                sameWhenKnown(start.packageUid, exit.packageUid) &&
-                start.startTimestampNanos?.let(clock::latestWallMillisOf)
-                    ?.let { it + StartHistoryClock.ClockToleranceMillis <= exit.timestampMillis } == true
+    // Every entry that could be the exited process (same pid, name and uids), placed against the exit.
+    // One that can be neither shown before nor shown after it (overlapping the exit, an uptime stamp
+    // within the sleep, no or impossible timestamp) may be the exited process itself, so it blocks a
+    // match: counting only the entries shown before would hand an older same-pid process's start to it.
+    var before: HistoricalProcessStart? = null
+    var beforeCount = 0
+    var undetermined = 0
+    for (start in history) {
+        if (start.pid != exit.pid) continue
+        if (!sameWhenKnown(start.processName.ifEmpty { null }, exit.processName.ifEmpty { null })) continue
+        if (!sameWhenKnown(start.realUid, exit.realUid)) continue
+        if (!sameWhenKnown(start.packageUid, exit.packageUid)) continue
+        val stamp = start.startTimestampNanos
+        val latest = stamp?.let(clock::latestWallMillisOf)
+        val earliest = stamp?.let(clock::earliestWallMillisOf)
+        when {
+            latest != null && latest + StartHistoryClock.ClockToleranceMillis <= exit.timestampMillis -> {
+                before = start
+                beforeCount++
+            }
+            // A later process (pid reuse, the launch after the kill): never this exit's, and no doubt.
+            earliest != null && earliest > exit.timestampMillis + StartHistoryClock.ClockToleranceMillis -> Unit
+            else -> undetermined++
         }
-    return when (fits.size) {
-        0 -> StartInfoBackfill(null, StartInfoBackfill.Outcome.None)
-        1 -> StartInfoBackfill(fits.single().facts, StartInfoBackfill.Outcome.Matched)
-        else -> StartInfoBackfill(null, StartInfoBackfill.Outcome.Ambiguous)
+    }
+    return when {
+        undetermined > 0 || beforeCount > 1 -> StartInfoBackfill(null, StartInfoBackfill.Outcome.Ambiguous)
+        beforeCount == 1 -> StartInfoBackfill(before!!.facts, StartInfoBackfill.Outcome.Matched)
+        else -> StartInfoBackfill(null, StartInfoBackfill.Outcome.None)
     }
 }
 
