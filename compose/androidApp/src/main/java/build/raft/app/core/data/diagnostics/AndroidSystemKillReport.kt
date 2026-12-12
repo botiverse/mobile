@@ -1531,6 +1531,16 @@ internal fun startupPhaseExtras(
             put("crash_startup_phase", startup.phase.label)
             put("crash_ms_from_process_start", (at - startup.processStartMillis).coerceAtLeast(0L))
             put("crash_startup_phase_age_ms", at - startup.phaseAtMillis)
+            // Why the system started the exited process (Android 15+ ApplicationStartInfo, RaftProcessStartInfo).
+            val start = startup.start
+            put("crash_start_info", if (start == null) "none" else "recorded")
+            if (start != null) {
+                put("crash_start_reason", start.reason)
+                put("crash_start_type", start.startType)
+                put("crash_startup_state", start.startupState)
+                put("crash_start_force_stopped", start.wasForceStopped)
+                start.component?.let { put("crash_start_component", it) }
+            }
         }
         val updated = reporter?.packageUpdatedMillis?.takeIf { it > 0L }
         if (updated != null) {
@@ -1557,6 +1567,13 @@ internal data class SystemKillRestartInfo(
      * `restartAtMillis` for direct `user_launch`); null when unknown or clock rolled back.
      */
     val outageMs: Long?,
+    /**
+     * Why the system started that first process after the exit ([ProcessStartFacts.reason], Android 15+);
+     * null when it recorded none.
+     */
+    val restartStartReason: String? = null,
+    /** That process's started component ([ProcessStartFacts.component]); null when none was recorded. */
+    val restartStartComponent: String? = null,
 ) {
     companion object {
         const val KindStickyService = "sticky_service"
@@ -1582,6 +1599,7 @@ private data class RestartCandidateProcess(
     val firstActivityAfterStartMs: Long,
     val stickyServiceRestart: Boolean,
     val reachedActivity: Boolean,
+    val start: ProcessStartFacts? = null,
 )
 
 /**
@@ -1595,6 +1613,7 @@ internal fun resolveSystemKillRestart(
     currentFirstActivityAtMillis: Long = -1L,
     currentFirstActivityAfterStartMs: Long = -1L,
     currentStickyRestart: Boolean = false,
+    currentStart: ProcessStartFacts? = null,
 ): SystemKillRestartInfo {
     val exitAt = exit.timestampMillis
     val candidatesByStart = LinkedHashMap<Long, RestartCandidateProcess>()
@@ -1624,6 +1643,7 @@ internal fun resolveSystemKillRestart(
                 firstActivityAfterStartMs = record.firstActivityAfterStartMs,
                 stickyServiceRestart = record.stickyServiceRestart,
                 reachedActivity = reachedActivity,
+                start = record.start,
             )
         val existing = candidatesByStart[record.processStartMillis]
         candidatesByStart[record.processStartMillis] =
@@ -1647,6 +1667,7 @@ internal fun resolveSystemKillRestart(
                         },
                     stickyServiceRestart = existing.stickyServiceRestart || candidate.stickyServiceRestart,
                     reachedActivity = existing.reachedActivity || candidate.reachedActivity,
+                    start = existing.start ?: candidate.start,
                 )
             }
     }
@@ -1662,6 +1683,7 @@ internal fun resolveSystemKillRestart(
                     firstActivityAfterStartMs = currentFirstActivityAfterStartMs,
                     stickyServiceRestart = currentStickyRestart,
                     reachedActivity = currentReachedActivity,
+                    start = currentStart,
                 )
             } else {
                 existing.copy(
@@ -1675,6 +1697,7 @@ internal fun resolveSystemKillRestart(
                         },
                     stickyServiceRestart = existing.stickyServiceRestart || currentStickyRestart,
                     reachedActivity = existing.reachedActivity || currentReachedActivity,
+                    start = currentStart ?: existing.start,
                 )
             }
     }
@@ -1740,6 +1763,8 @@ internal fun resolveSystemKillRestart(
         restartAtMillis = restartAt,
         restartDelayMs = restartDelayMs,
         outageMs = outageMs,
+        restartStartReason = first.start?.reason,
+        restartStartComponent = first.start?.component,
     )
 }
 
@@ -1751,6 +1776,8 @@ internal fun systemKillRestartExtras(restart: SystemKillRestartInfo?): Map<Strin
         restart.restartAtMillis?.let { put("crash_restart_at", it) }
         restart.restartDelayMs?.let { put("crash_restart_delay_ms", it) }
         restart.outageMs?.let { put("crash_outage_ms", it) }
+        restart.restartStartReason?.let { put("crash_restart_start_reason", it) }
+        restart.restartStartComponent?.let { put("crash_restart_start_component", it) }
     }
 }
 
@@ -1937,12 +1964,21 @@ internal fun systemKillMessage(
             append("\nstartup reached ").append(startup.phase.label)
             append(" (").append(beforeExit(at, startup.phaseAtMillis)).append("), ")
             append((at - startup.processStartMillis).coerceAtLeast(0L)).append(" ms after process start")
+            startup.start?.let { start ->
+                append("\nstarted for ").append(start.reason)
+                append(" (").append(start.startType).append(", ").append(start.startupState)
+                if (start.wasForceStopped) append(", after force stop")
+                start.component?.let { append(", ").append(it) }
+                append(')')
+            }
         }
         if (restart != null) {
             append("\nrestart ").append(restart.restartKind)
             append(" (by_system=").append(restart.restartedBySystem)
             restart.restartDelayMs?.let { append(", delay=").append(it / 1000L).append('s') }
             restart.outageMs?.let { append(", outage=").append(it / 1000L).append('s') }
+            restart.restartStartReason?.let { append(", started for ").append(it) }
+            restart.restartStartComponent?.let { append(" by ").append(it) }
             append(')')
         }
         if (telemetry == null) return@buildString
@@ -2159,6 +2195,7 @@ internal object AndroidSystemKillReporter {
                         currentFirstActivityAtMillis = current?.firstActivityAtMillis ?: -1L,
                         currentFirstActivityAfterStartMs = current?.firstActivityAfterStartMs ?: -1L,
                         currentStickyRestart = current?.stickyServiceRestart ?: false,
+                        currentStart = current?.start,
                     )
                 val backgroundCpu =
                     BackgroundCpuSummaryRing.match(backgroundCpuSummaries, item.exit.pid, item.exit.timestampMillis)

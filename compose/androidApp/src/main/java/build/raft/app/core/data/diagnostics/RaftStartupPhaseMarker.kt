@@ -6,6 +6,8 @@ import android.os.SystemClock
 import build.raft.app.RaftStrictMode
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -46,7 +48,7 @@ internal object RaftStartupPhaseMarker {
     @Volatile private var dir: File? = null
     @Volatile private var record: StartupPhaseRecord? = null
 
-    private val asyncWriter by lazy {
+    private val asyncWriter: ExecutorService by lazy {
         Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "RaftStartupPhaseWriter").apply { isDaemon = true }
         }
@@ -154,6 +156,30 @@ internal object RaftStartupPhaseMarker {
         }
     }
 
+    /**
+     * Records why the system started this process ([RaftProcessStartInfo], Android 15+): in memory at
+     * once, on disk on the background writer. A later call (the start completed) replaces it. Never throws.
+     */
+    fun recordStartFacts(facts: ProcessStartFacts) {
+        runCatching {
+            val changed = recordStartInMemoryLocked(facts)
+            if (changed) {
+                asyncWriter.execute { runCatching { writeCurrentSynchronized() } }
+            }
+        }
+    }
+
+    /** The single background writer thread, also used to read this process's start info off the main thread. */
+    val backgroundExecutor: Executor get() = asyncWriter
+
+    @Synchronized
+    private fun recordStartInMemoryLocked(facts: ProcessStartFacts): Boolean {
+        val current = record ?: return false
+        if (current.start == facts) return false
+        record = current.copy(start = facts)
+        return true
+    }
+
     @Synchronized
     private fun markStickyInMemoryLocked(): Boolean {
         val current = record ?: return false
@@ -222,6 +248,8 @@ internal data class StartupPhaseRecord(
     val firstActivityAfterStartMs: Long = -1L,
     /** True when this process hit the sticky-service restart stop path (`intent == null`). */
     val stickyServiceRestart: Boolean = false,
+    /** Why the system started this process (Android 15+, [RaftProcessStartInfo]); null when not recorded. */
+    val start: ProcessStartFacts? = null,
 ) {
     /**
      * Advances to [nextPhase] when it is strictly further than [phase]; returns null otherwise.
@@ -253,12 +281,15 @@ internal data class StartupPhaseRecord(
     }
 
     /**
-     * `3|pid|start|phase|phaseAt|firstActivityAt|firstActivityAfterStartMs|sticky|processName`
-     * (process name last: it may contain anything but a newline, including `|`).
+     * `4|pid|start|phase|phaseAt|firstActivityAt|firstActivityAfterStartMs|sticky|` +
+     * `startReason|startType|startupState|forceStopped|startComponent|processName`
+     * (start fields empty when not recorded; process name last: it may contain anything but a
+     * newline, including `|`).
      */
     fun encode(): String =
-        "3|$pid|$processStartMillis|${phase.label}|$phaseAtMillis|$firstActivityAtMillis|" +
-            "$firstActivityAfterStartMs|${if (stickyServiceRestart) 1 else 0}|${processName.replace('\n', ' ')}"
+        "4|$pid|$processStartMillis|${phase.label}|$phaseAtMillis|$firstActivityAtMillis|" +
+            "$firstActivityAfterStartMs|${if (stickyServiceRestart) 1 else 0}|" +
+            "${start?.encode() ?: EmptyStartFields}|${processName.replace('\n', ' ')}"
 
     companion object {
         fun decode(text: String): StartupPhaseRecord? {
@@ -316,9 +347,33 @@ internal data class StartupPhaseRecord(
                         processName = parts[8],
                     )
                 }
+                "4" -> {
+                    val parts = trimmed.split('|', limit = 14)
+                    if (parts.size != 14) return null
+                    val sticky =
+                        when (parts[7]) {
+                            "0" -> false
+                            "1" -> true
+                            else -> return null
+                        }
+                    StartupPhaseRecord(
+                        pid = parts[1].toIntOrNull()?.takeIf { it > 0 } ?: return null,
+                        processStartMillis = parts[2].toLongOrNull() ?: return null,
+                        phase = RaftStartupPhaseMarker.Phase.fromLabel(parts[3]) ?: return null,
+                        phaseAtMillis = parts[4].toLongOrNull() ?: return null,
+                        firstActivityAtMillis = parts[5].toLongOrNull()?.takeIf { it >= -1L } ?: return null,
+                        firstActivityAfterStartMs = parts[6].toLongOrNull()?.takeIf { it >= -1L } ?: return null,
+                        stickyServiceRestart = sticky,
+                        start = ProcessStartFacts.decode(parts.subList(8, 13)),
+                        processName = parts[13],
+                    )
+                }
                 else -> null
             }
         }
+
+        /** The five start fields of a record whose start info was not recorded. */
+        private const val EmptyStartFields = "||||"
     }
 }
 
