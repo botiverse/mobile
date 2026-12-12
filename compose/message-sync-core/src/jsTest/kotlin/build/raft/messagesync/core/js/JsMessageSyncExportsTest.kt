@@ -261,6 +261,65 @@ class JsMessageSyncExportsTest {
     }
 
     @Test
+    fun perMessageFactsThroughJsFacade() {
+        // D3: a patch carrying an older bodyRevision and a new reaction keeps the edited body; the reaction lands.
+        val olderBody =
+            mergeMessageLattice(
+                stored = jsObj<MessageLatticeSnapshotInput> {
+                    seq = 9_007_199_254_741_002L
+                    content = "edited text"
+                    bodyRevision = "2"
+                    hasReactions = true
+                },
+                incoming = jsObj<MessageLatticeSnapshotInput> {
+                    seq = 9_007_199_254_741_003L
+                    content = "original text"
+                    bodyRevision = "1"
+                    hasReactions = true
+                },
+            )
+        assertEquals("edited text", olderBody.content)
+        assertTrue(olderBody.keptHeldBodyForOlderRevision)
+        assertFalse(olderBody.rejectedWholeCopy)
+        assertFalse(olderBody.preserveStoredReactions)
+        // D4: the held seq stays and the conflict is reported with exact bigint seqs.
+        assertEquals(9_007_199_254_741_002L, olderBody.seq)
+        val conflict = assertNotNull(olderBody.seqConflict)
+        assertEquals(9_007_199_254_741_003L, conflict.incomingSeq)
+
+        // D1 through the card facts; one-way optional keys; slice-checked spans.
+        val card =
+            mergeMessageLattice(
+                stored = jsObj<MessageLatticeSnapshotInput> {
+                    content = "Hi @Ann"
+                    actionCard = jsObj<ActionCardFactsInput> {
+                        state = "prepared"
+                        optionalKeys = arrayOf("expiresAt")
+                    }
+                    externalMentionSpans = arrayOf(
+                        jsObj<MentionSpanInput> {
+                            id = "ext-ann"
+                            label = "@Ann"
+                            start = 3
+                            end = 7
+                        },
+                    )
+                },
+                incoming = jsObj<MessageLatticeSnapshotInput> {
+                    content = "Hi @Ann"
+                    versionless = false
+                    actionCard = jsObj<ActionCardFactsInput> {
+                        state = "executed"
+                        executedAt = "2026-12-12T10:00:00Z"
+                    }
+                },
+            )
+        assertEquals("take_incoming_with_held_optional_keys", card.actionCardOutcome)
+        assertEquals(listOf("expiresAt"), card.heldActionCardOptionalKeys.toList())
+        assertEquals(listOf("ext-ann"), card.externalMentionSpans?.map { it.id })
+    }
+
+    @Test
     fun loadingArbiterAndCascadeEvictionThroughJsFacade() {
         val loading =
             resolveThreadUnifiedLoadingState(
