@@ -33,6 +33,22 @@ class HomeNotificationPopoverScreenshotTest {
             RaftDesignSystemTheme(forceDark = false, shortHead = false) { HomeNotificationCenterSecurityVisualScreen() }
         }
 
+    /**
+     * artin's 18 notices (#629), in Chinese as reported: at the top the second row's buttons reach
+     * the popover's bottom edge and the list fades out there; scrolled to the end the last row
+     * keeps the list's bottom padding over the border.
+     */
+    @Test @Config(sdk = [34], qualifiers = "zh-rCN-w390dp-h640dp-xxhdpi")
+    fun many() = captureMany("home.notification-popover.many.zh-CN", scrolledToEnd = false)
+
+    @Test @Config(sdk = [34], qualifiers = "zh-rCN-w390dp-h640dp-xxhdpi")
+    fun manyScrolledToEnd() = captureMany("home.notification-popover.many-end.zh-CN", scrolledToEnd = true)
+
+    private fun captureMany(name: String, scrolledToEnd: Boolean) =
+        RaftRobolectricScreenshot.capture(name, RaftAppAppearance.Light, reportDir = ReportDir, activities = activities) {
+            RaftDesignSystemTheme(forceDark = false, shortHead = false) { HomeNotificationCenterManyVisualScreen(scrolledToEnd) }
+        }
+
     private fun capture(name: String, appearance: RaftAppAppearance) =
         RaftRobolectricScreenshot.capture(name, appearance, reportDir = ReportDir, activities = activities) {
             RaftDesignSystemTheme(forceDark = false, shortHead = false) { HomeNotificationCenterVisualScreen() }
