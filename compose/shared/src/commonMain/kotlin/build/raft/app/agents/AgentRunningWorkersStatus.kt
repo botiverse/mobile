@@ -61,7 +61,8 @@ internal fun AgentRunningWorkersDisplay.localizedText(): String =
  * - `error`, `offline`, `disconnected`, `idle`, or unknown status;
  * - external agent, App Bot, guessed `likelyOnline`, paused personal assistant, or held Computer (`blocked`);
  * - holding server readiness (`effectiveHoldingReadiness`);
- * - active `deliveryHold` (`agentDeliveryHoldOf`) or older daemon idle `credentialHold`.
+ * - active `deliveryHold` (`agentDeliveryHoldOf`), older daemon idle `credentialHold`, or a refused
+ *   Raft credential (`raftCredentialHold`, #18895).
  */
 internal fun agentRunningWorkersDisplayOf(
     status: AgentStatus?,
@@ -76,6 +77,7 @@ internal fun agentRunningWorkersDisplayOf(
     readiness: AgentReadiness? = null,
     deliveryHold: AgentDeliveryHold? = null,
     credentialHold: AgentCredentialHoldReason? = null,
+    raftCredentialRefused: Boolean = false,
     detailKind: String? = null,
 ): AgentRunningWorkersDisplay? {
     val count = normalizeAgentRunningWorkers(runningWorkers) ?: return null
@@ -86,6 +88,8 @@ internal fun agentRunningWorkersDisplayOf(
     // Web displayRunningWorkers (#16819): credentialHold is already gated to `idle` at wire ingest,
     // so checking it unconditionally keeps coarse surfaces (withoutActivityDetail) consistent too.
     if (credentialHold != null) return null
+    // Web displayRunningWorkers (#18895): so does the refused Raft credential.
+    if (raftCredentialRefused) return null
     return if (runningWorkersPresenceOnly) {
         AgentRunningWorkersDisplay(count = 1, presenceOnly = true)
     } else {
@@ -112,6 +116,7 @@ internal fun RaftAgentStatusIndicatorState?.busyThroughWorkers(
             readiness = state.readiness,
             deliveryHold = state.deliveryHold,
             credentialHold = state.credentialHold,
+            raftCredentialRefused = state.raftCredentialRefused,
             detailKind = state.detailKind,
         )
     }
@@ -172,6 +177,7 @@ internal fun membersAgentRunningWorkersDisplay(
         readiness = indicator?.readiness,
         deliveryHold = hold,
         credentialHold = credHold,
+        raftCredentialRefused = indicator?.raftCredentialRefused == true || summary?.raftCredentialRefused == true,
         detailKind = detailKind,
     )
 }

@@ -941,6 +941,8 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
     val toolStuck: AgentToolStuck? = null,
     /** Why the daemon holds the agent for an unusable sign-in, with [activityDetailKind] `idle`. */
     val credentialHold: AgentCredentialHoldReason? = null,
+    /** The server refuses the agent's Raft credential and its Computer could not renew it (`raftCredentialHold`, idle only, slock #18895). */
+    val raftCredentialRefused: Boolean = false,
     /** The daemon holds the agent's deliveries (`deliveryHold`, served with any activity, slock #16333). */
     val deliveryHold: AgentDeliveryHold? = null,
     /** Positive count of running Workers on its current Computer (`runningWorkers`, slock #16819). */
@@ -1021,6 +1023,7 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
         activityErrorCode = activityErrorCode,
         toolStuck = toolStuck,
         credentialHold = credentialHold,
+        raftCredentialRefused = raftCredentialRefused,
         deliveryHold = deliveryHold,
         runningWorkers = runningWorkers,
         serviceTier = serviceTier,
@@ -1300,6 +1303,8 @@ private data class AgentWireDto(
     val toolStuck: ToolStuckDto? = null,
     /** Shared `CredentialHoldActivityDiagnostic`, sent with `activityDetailKind` `idle` (botiverse/slock #13276). */
     val credentialHold: CredentialHoldDto? = null,
+    /** Shared `RaftCredentialHoldActivityDiagnostic`, sent with `activityDetailKind` `idle` (botiverse/slock #18895). */
+    val raftCredentialHold: JsonElement? = null,
     /** Shared `DeliveryHoldActivityDiagnostic`, served with any activity (botiverse/slock #16333). */
     val deliveryHold: JsonElement? = null,
     /** Positive count of running Workers on its current Computer (joint peer: 1 or absent, #16819). */
@@ -1467,6 +1472,7 @@ private fun AgentWireDto.toSummary(): AgentSummary? {
         activityErrorCode = AgentRuntimeErrorCode.fromWire(activityErrorCode).takeIf { resolvedActivity?.trim() == "error" },
         toolStuck = toolStuck.toAgentToolStuck(),
         credentialHold = credentialHold.toAgentCredentialHold(activityDetailKind),
+        raftCredentialRefused = parseRaftCredentialRefused(raftCredentialHold, activityDetailKind),
         deliveryHold = parseAgentDeliveryHold(deliveryHold),
         runningWorkers = parseAgentRunningWorkers(runningWorkers),
         serviceTier = parseAgentServiceTier(serviceTier),

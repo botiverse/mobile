@@ -81,6 +81,53 @@ internal fun membersAgentCredentialInvalidReason(
 }
 
 /**
+ * Web `raftCredentialRefusedOf` (utils/activity.ts, botiverse/slock #18895): the server refuses the
+ * agent's Raft credential and its Computer could not get it a new one, so it cannot reach Raft
+ * until it is restarted. From the typed idle carrier only ([raftCredentialRefused], never the
+ * daemon's text): an older daemon sends none, and the status stays Online as before.
+ */
+internal fun agentRaftCredentialRefused(
+    status: AgentStatus?,
+    detailKind: String?,
+    raftCredentialRefused: Boolean,
+): Boolean =
+    status == AgentStatus.Online && detailKind?.trim() == AgentActivityDetailKindIdle && raftCredentialRefused
+
+/**
+ * The agent page status's refused Raft credential (web AgentStatusBadge `raftCredentialRefused`):
+ * none for an external agent, a held one ([blocked]) or one only guessed online. Like
+ * [membersAgentCredentialInvalidReason], the live status and detail kind are the indicator's and
+ * the carrier is the profile's, which the realtime frames keep current. The caller drops it when a
+ * credential reason or a delivery hold already explains the status.
+ */
+internal fun membersAgentRaftCredentialRefused(
+    indicator: RaftAgentStatusIndicatorState?,
+    summary: AgentDetailSummary?,
+    external: Boolean,
+    blocked: AgentBlockedState?,
+): Boolean {
+    if (summary == null || external || blocked != null || indicator?.likelyOnline == true) return false
+    return agentRaftCredentialRefused(
+        status = indicator?.status,
+        detailKind =
+            membersAgentStatusDetailKind(
+                indicator = indicator,
+                summaryStatus = summary.status,
+                summaryActivity = summary.activity,
+                summaryDetailKind = summary.activityDetailKind,
+            ),
+        raftCredentialRefused = summary.raftCredentialRefused,
+    )
+}
+
+/** Web `agent.status.raftCredentialRefused` / `.detail`: the status words, the full sentence when [full]. */
+@Composable
+internal fun agentRaftCredentialRefusedText(full: Boolean): String =
+    stringResource(
+        if (full) Res.string.agent_status_raft_credential_refused_detail else Res.string.agent_status_raft_credential_refused,
+    )
+
+/**
  * Web `formatCredentialInvalidText`: the status words for [reason], naming the agent's runtime
  * (shared `getRuntimeDisplayName`) or model (shared `getModelLabel`).
  */

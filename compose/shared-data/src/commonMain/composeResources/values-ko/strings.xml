@@ -5802,6 +5802,8 @@
     <string name="agent_status_credential_plan_model">플랜에 %1$s이(가) 포함되어 있지 않아요</string>
     <string name="agent_status_credential_plan_default_model">플랜에 이 모델이 포함되어 있지 않아요</string>
     <string name="agent_status_credential_billing">제공업체 잔액이 소진됐어요</string>
+    <string name="agent_status_raft_credential_refused">Raft 자격 증명이 유효하지 않아요</string>
+    <string name="agent_status_raft_credential_refused_detail">Raft 자격 증명이 유효하지 않아요: 이 컴퓨터에서 새 자격 증명을 받지 못했어요. 에이전트를 다시 시작해 주세요.</string>
     <string name="agent_status_cant_respond">답할 수 없음: %1$s</string>
     <string name="agent_status_cant_respond_short">답할 수 없음</string>
     <string name="agent_status_delivery_hold_sign_in">%1$s 로그인을 확인해야 해요</string>

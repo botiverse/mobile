@@ -5772,6 +5772,8 @@
     <string name="agent_status_credential_plan_model">Тариф не включает %1$s</string>
     <string name="agent_status_credential_plan_default_model">Тариф не включает эту модель</string>
     <string name="agent_status_credential_billing">Баланс провайдера исчерпан</string>
+    <string name="agent_status_raft_credential_refused">Учётные данные Raft недействительны</string>
+    <string name="agent_status_raft_credential_refused_detail">Учётные данные Raft недействительны: этот компьютер не смог получить новые. Перезапустите агента.</string>
     <string name="agent_status_cant_respond">Не может ответить: %1$s</string>
     <string name="agent_status_cant_respond_short">Не может ответить</string>
     <string name="agent_status_delivery_hold_sign_in">Требуется внимание ко входу в %1$s</string>

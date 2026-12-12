@@ -31,6 +31,7 @@ import build.raft.app.data.parseAgentDeliveryHold
 import build.raft.app.data.parseAgentDeliveryHoldLogEvent
 import build.raft.app.data.parseAgentRunningWorkers
 import build.raft.app.data.parseAgentServiceTier
+import build.raft.app.data.parseRaftCredentialRefused
 import build.raft.app.commentHostTypeOrNull
 import build.raft.app.commentHostRouteKindOrNull
 import build.raft.app.parseConversationKindOrNull
@@ -1188,6 +1189,8 @@ private data class AgentActivityDto(
     val toolStuck: ToolStuckDto? = null,
     /** Shared `CredentialHoldActivityDiagnostic`, sent with detailKind `idle` (botiverse/slock #13276). */
     val credentialHold: CredentialHoldDto? = null,
+    /** Shared `RaftCredentialHoldActivityDiagnostic`, sent with detailKind `idle` (botiverse/slock #18895). */
+    val raftCredentialHold: JsonElement? = null,
     /** Shared `DeliveryHoldActivityDiagnostic`, on every frame while deliveries are held (botiverse/slock #16333). */
     val deliveryHold: JsonElement? = null,
     /** Positive count of running Workers on its current Computer (joint peer: 1 or absent, #16819). */
@@ -2270,6 +2273,7 @@ private fun AgentActivityDto.toDomain(): MemberPresenceUpdated? {
         wakeCrashLoop = wakeCrashLoop.toAgentWakeCrashLoop(projectedActivity.detailKind),
         spawnFailure = spawnFailure.toAgentSpawnFailure(projectedActivity.detailKind),
         credentialHold = credentialHold.toAgentCredentialHold(projectedActivity.detailKind),
+        raftCredentialRefused = parseRaftCredentialRefused(raftCredentialHold, projectedActivity.detailKind),
         deliveryHold = parseAgentDeliveryHold(deliveryHold),
         runningWorkers = parseAgentRunningWorkers(runningWorkers),
         serviceTier = parseAgentServiceTier(serviceTier),

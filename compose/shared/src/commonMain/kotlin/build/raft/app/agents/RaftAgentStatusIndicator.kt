@@ -107,6 +107,8 @@ internal data class RaftAgentStatusIndicatorState(
     val attention: AgentAttention? = null,
     /** Older daemon idle credential hold (`agent:activity` `credentialHold`, botiverse/slock #13276). */
     val credentialHold: AgentCredentialHoldReason? = null,
+    /** The agent's Raft credential is refused and could not be renewed (`raftCredentialHold`, slock #18895). */
+    val raftCredentialRefused: Boolean = false,
     /** The daemon holds this agent's deliveries on any activity or coarse state (botiverse/slock #16333). */
     val deliveryHold: AgentDeliveryHold? = null,
     /**
@@ -385,6 +387,7 @@ internal fun SharedServerMemberStatus.toRaftAgentStatusIndicatorState(
             readiness = readiness,
             attention = attention,
             credentialHold = credentialHold,
+            raftCredentialRefused = raftCredentialRefused,
             deliveryHold = deliveryHold,
             runningWorkers = runningWorkers,
             runningWorkersPresenceOnly = runningWorkersPresenceOnly,

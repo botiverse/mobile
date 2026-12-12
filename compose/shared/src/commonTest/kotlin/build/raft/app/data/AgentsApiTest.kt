@@ -385,6 +385,35 @@ class AgentsApiTest {
     }
 
     @Test
+    fun agentDetailCarriesTheRefusedRaftCredentialOnTheIdleSnapshotOnly() = runPortableCoroutineTest {
+        // GET /agents/:id (botiverse/slock #18895 routes/agents.ts): `raftCredentialHold` beside an
+        // idle status; viewers get the reason only, and an unknown code still shows the hold.
+        suspend fun detailOf(extra: String): AgentDetailSummary =
+            assertIs<DataResult.Content<AgentSummary>>(
+                RaftAgentsApiClient(
+                    RecordingAgentsApi(agentBody = """{"id":"agent-1","name":"refused","runtime":"claude","model":"sonnet","status":"active",$extra}""")
+                ).agent(MemberId("agent-1"))
+            ).data.toAgentDetailSummary()
+        val idle = """"activity":"online","activityDetail":"refused notice","activityDetailKind":"idle""""
+        assertEquals(true, detailOf("""$idle,"raftCredentialHold":{"reason":"raft_credential_refused"}""").raftCredentialRefused)
+        assertEquals(
+            true,
+            detailOf("""$idle,"raftCredentialHold":{"reason":"raft_credential_refused","code":"some_new_code"}""").raftCredentialRefused,
+            "an unknown code still shows it",
+        )
+        assertEquals(false, detailOf(idle).raftCredentialRefused, "an older server or daemon: none")
+        assertEquals(false, detailOf("""$idle,"raftCredentialHold":{"reason":"other"}""").raftCredentialRefused, "an unknown reason is none")
+        assertEquals(false, detailOf("""$idle,"raftCredentialHold":"raft_credential_refused"""").raftCredentialRefused, "not an object: none")
+        assertEquals(
+            false,
+            detailOf(
+                """"activity":"working","activityDetail":"Running","activityDetailKind":"running_command","raftCredentialHold":{"reason":"raft_credential_refused"}"""
+            ).raftCredentialRefused,
+            "only the idle snapshot carries it",
+        )
+    }
+
+    @Test
     fun agentDetailAndRosterCarryDeliveryHoldAcrossAnyActivity() = runPortableCoroutineTest {
         // GET /agents/:id and GET /agents (botiverse/slock #16333): `deliveryHold` rides any activity.
         suspend fun detailOf(extra: String): AgentDetailSummary =

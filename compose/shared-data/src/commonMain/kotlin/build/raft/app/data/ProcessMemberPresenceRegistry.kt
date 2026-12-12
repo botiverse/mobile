@@ -627,6 +627,8 @@ private data class ProcessPresenceCurrentProjectionStamp(
                         wakeCrashLoop = if (event.statusLabel != null) event.wakeCrashLoop else previous.wakeCrashLoop,
                         spawnFailure = if (event.statusLabel != null) event.spawnFailure else previous.spawnFailure,
                         credentialHold = if (event.statusLabel != null) event.credentialHold else previous.credentialHold,
+                        raftCredentialRefused =
+                            if (event.statusLabel != null) event.raftCredentialRefused else previous.raftCredentialRefused,
                         deliveryHold = if (event.statusLabel != null) event.deliveryHold else previous.deliveryHold,
                         runningWorkers = if (event.statusLabel != null) event.runningWorkers else previous.runningWorkers,
                         serviceTier = if (event.statusLabel != null) event.serviceTier else previous.serviceTier,
@@ -1338,6 +1340,7 @@ private fun <T> Map<ProcessServerMembersOwner, Map<String, T>>.withoutPresenceMe
         wakeCrashLoop == previous.wakeCrashLoop &&
         spawnFailure == previous.spawnFailure &&
         credentialHold == previous.credentialHold &&
+        raftCredentialRefused == previous.raftCredentialRefused &&
         sameAgentDeliveryHold(deliveryHold, previous.deliveryHold) &&
         normalizeAgentRunningWorkers(runningWorkers) == normalizeAgentRunningWorkers(previous.runningWorkers) &&
         normalizeAgentServiceTier(serviceTier) == normalizeAgentServiceTier(previous.serviceTier) &&

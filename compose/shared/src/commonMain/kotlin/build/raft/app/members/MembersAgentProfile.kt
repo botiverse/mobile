@@ -184,6 +184,8 @@ import build.raft.app.RaftUnifiedDialog
 import build.raft.app.RuntimeLoginRequiredSpawnFailure
 import build.raft.app.SharedCreateAgentRuntimeModelCatalog
 import build.raft.app.agentCredentialInvalidText
+import build.raft.app.agentRaftCredentialRefusedText
+import build.raft.app.membersAgentRaftCredentialRefused
 import build.raft.app.agentNeedsManualRestart
 import build.raft.app.agentSpawnFailureCopy
 import build.raft.app.agentSpawnFailureOffersChangeModel
@@ -833,6 +835,19 @@ internal fun MembersAgentProfileStatus(
                 blocked = blocked,
             ) ?: deliveryHold?.takeIf { it.reason == AgentDeliveryHoldReason.CredentialInvalid }?.credentialDetail
         }
+    // Web AgentStatusBadge `raftCredentialRefused` (botiverse/slock #18895): the server refuses the
+    // agent's Raft credential and its Computer could not get it a new one. Every member sees
+    // "Raft credential invalid" with the error light; whoever may restart it gets Retry.
+    val raftCredentialRefused =
+        !appBot &&
+            credentialReason == null &&
+            deliveryHold == null &&
+            membersAgentRaftCredentialRefused(
+                indicator = agentStatusIndicatorState,
+                summary = summary,
+                external = external,
+                blocked = blocked,
+            )
     // Web `runtimeSignInNeededOf` (slock #15282): the runtime is not signed in on the Computer, so
     // the agent cannot start. The error light and "Sign-in needed for {runtime}"; the chip opens
     // the Computer, where the runtime is signed in.
@@ -929,9 +944,10 @@ internal fun MembersAgentProfileStatus(
                 likelyOnline = effectiveIndicator?.likelyOnline == true,
                 credentialReason = credentialReason,
                 deliveryHold = deliveryHold,
+                raftCredentialRefused = raftCredentialRefused,
             )
     // Web: held or not, an invalid credential or delivery hold cannot respond: the error light.
-    val baseErrorLight = credentialReason != null || runtimeSignInNeeded || deliveryHold != null
+    val baseErrorLight = credentialReason != null || raftCredentialRefused || runtimeSignInNeeded || deliveryHold != null
     // Web AgentStatusBadge `workersBusy` (botiverse/slock #16819): online with running Workers
     // shows busy yellow and "Working through a Worker / N Workers" (or presence-only for peers).
     val workersBusy =
@@ -960,6 +976,7 @@ internal fun MembersAgentProfileStatus(
             runtimeSignIn == null &&
             deliveryHoldView == null &&
             credentialReason == null &&
+            !raftCredentialRefused &&
             blocked == null &&
             effectiveIndicator?.likelyOnline != true &&
             workersBusy == null &&
@@ -1006,6 +1023,8 @@ internal fun MembersAgentProfileStatus(
             } else {
                 stringResource(Res.string.member_row_status_error)
             }
+        } else if (raftCredentialRefused) {
+            agentRaftCredentialRefusedText(full = showActivityDetail)
         } else if (workersBusy != null) {
             workersBusy.localizedText()
         } else if (startFailureAttention != null) {

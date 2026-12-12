@@ -5802,6 +5802,8 @@
     <string name="agent_status_credential_plan_model">O plano não inclui %1$s</string>
     <string name="agent_status_credential_plan_default_model">O plano não inclui este modelo</string>
     <string name="agent_status_credential_billing">Saldo do provedor esgotado</string>
+    <string name="agent_status_raft_credential_refused">Credencial do Raft inválida</string>
+    <string name="agent_status_raft_credential_refused_detail">Credencial do Raft inválida: este computador não conseguiu obter uma nova. Reinicie o agente.</string>
     <string name="agent_status_cant_respond">Não pode responder: %1$s</string>
     <string name="agent_status_cant_respond_short">Não pode responder</string>
     <string name="agent_status_delivery_hold_sign_in">O login do %1$s precisa de atenção</string>

@@ -496,6 +496,29 @@ class SharedAgentDetailStoreTest {
     }
 
     @Test
+    fun theRefusedRaftCredentialRidesTheIdleFrameAndTheNextFrameWithoutItDropsIt() {
+        // Web raftCredentialRefused.test.ts (botiverse/slock #18895): kept on the idle status only.
+        val s = store()
+        s.dispatch(SharedAgentDetailIntent.SelectMember(testMemberId))
+        s.dispatch(SharedAgentDetailIntent.SetDetail(testMemberId, detailWithSummary(status = "Online", activity = "Online")))
+        fun push(seq: Long, refused: Boolean, coarse: Boolean = false) =
+            s.dispatch(
+                SharedAgentDetailIntent.ApplyAgentActivityUpdate(
+                    event =
+                        activityEvent(AgentStatus.Online, detail = if (coarse) null else "refused notice", serverSeq = seq)
+                            .copy(detailKind = "idle", raftCredentialRefused = refused, coarseState = coarse),
+                    observedAtMillis = seq * 100L
+                )
+            )
+        push(1L, refused = true)
+        assertTrue(s.state.value.detail?.summary?.raftCredentialRefused == true)
+        push(2L, refused = false, coarse = true)
+        assertTrue(s.state.value.detail?.summary?.raftCredentialRefused == true, "a coarse state keeps it")
+        push(3L, refused = false)
+        assertFalse(s.state.value.detail?.summary?.raftCredentialRefused == true, "the next idle frame without it clears it")
+    }
+
+    @Test
     fun deliveryHoldPersistsAcrossWorkingFramesAndUpdatesOnCoarseFrames() {
         // Web deliveryHoldProjection.test.ts (botiverse/slock #16333): hold survives working frames,
         // updates on coarse agent:activity_state, and drops with the first frame without it.

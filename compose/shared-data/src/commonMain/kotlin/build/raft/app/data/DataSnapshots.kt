@@ -1436,6 +1436,11 @@ data class AgentDetailSummary(
      */
     val credentialHold: build.raft.app.model.AgentCredentialHoldReason? = null,
     /**
+     * The server refuses the agent's Raft credential and its Computer could not get it a new one,
+     * with [activityDetailKind] `idle` (web `activityState.raftCredentialHold`, botiverse/slock #18895).
+     */
+    val raftCredentialRefused: Boolean = false,
+    /**
      * The daemon holds this agent's deliveries on any activity (`deliveryHold`, botiverse/slock #16333);
      * null when not held or from older servers/daemons.
      */

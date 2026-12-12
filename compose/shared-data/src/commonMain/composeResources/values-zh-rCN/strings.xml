@@ -6016,6 +6016,8 @@
     <string name="agent_status_credential_plan_model">套餐不包含 %1$s</string>
     <string name="agent_status_credential_plan_default_model">套餐不包含这个模型</string>
     <string name="agent_status_credential_billing">服务商余额已用完</string>
+    <string name="agent_status_raft_credential_refused">Raft 凭证已失效</string>
+    <string name="agent_status_raft_credential_refused_detail">Raft 凭证已失效：这台计算机没能为它换到新凭证。请重启这个 Agent。</string>
     <string name="agent_status_cant_respond">无法回复：%1$s</string>
     <string name="agent_status_cant_respond_short">无法回复</string>
     <string name="agent_status_delivery_hold_sign_in">%1$s 的登录需要处理</string>

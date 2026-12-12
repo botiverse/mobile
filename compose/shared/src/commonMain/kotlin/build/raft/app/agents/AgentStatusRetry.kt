@@ -58,6 +58,8 @@ private const val RateLimitErrorClass = "RateLimitError"
  *
  * - an invalid credential ([credentialReason], [agentCredentialInvalidReason], botiverse/slock
  *   #13276): held until a restart, whether its own error or another agent's on the same sign-in;
+ * - a refused Raft credential ([raftCredentialRefused], botiverse/slock #18895): a new launch gets
+ *   a new one;
  * - a `quota_exhausted` provider-limit [deliveryHold] (botiverse/slock #17367): allows an
  *   authorized person to release the pool hold early (short automatic `transient_rate_limit`
  *   backoffs keep retrying on their own and do not offer Retry);
@@ -80,9 +82,10 @@ internal fun agentNeedsManualRestart(
     likelyOnline: Boolean,
     credentialReason: AgentCredentialHoldReason? = null,
     deliveryHold: AgentDeliveryHold? = null,
+    raftCredentialRefused: Boolean = false,
 ): Boolean {
     if (external || blocked != null || likelyOnline) return false
-    if (credentialReason != null) return true
+    if (credentialReason != null || raftCredentialRefused) return true
     if (
         deliveryHold?.reason == AgentDeliveryHoldReason.ProviderLimit &&
         deliveryHold.providerLimitDetail == AgentProviderLimitHoldKind.QuotaExhausted
