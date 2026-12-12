@@ -20,6 +20,7 @@ import build.raft.designsystem.components.RaftStatusSize
 import build.raft.designsystem.components.RaftStatusVariant
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import build.raft.designsystem.components.RaftSideActionColumnDefaults
@@ -1607,6 +1608,57 @@ internal fun HomeNotificationCenterVisualScreen() {
 }
 
 private val HomeNotificationVisualBarHeight = 56.dp
+
+/**
+ * artin's case (#629): 18 usage notices with two-line bodies, the popover hung under the Home head
+ * as in the app. At the top the second row's View / Dismiss reach the popover's bottom edge, so the
+ * list's bottom fade shows there is more; [scrolledToEnd] shows the last row with the list's
+ * bottom padding under it.
+ */
+@Composable
+internal fun HomeNotificationCenterManyVisualScreen(scrolledToEnd: Boolean = false) {
+    val notifications = remember { visualManyHomeNotifications() }
+    val scrollState = rememberScrollState(if (scrolledToEnd) Int.MAX_VALUE else 0)
+    Box(modifier = Modifier.width(390.dp).height(640.dp).background(RaftColor.SurfaceWhite)) {
+        HomeTitlebar(
+            serverName = "Raft",
+            hasOtherServerUnread = false,
+            notifications = notifications,
+            notificationCenterExpanded = true,
+            refreshing = false,
+            topSafeArea = 0.dp,
+            onServerBadgeClick = {},
+            onNotificationToggle = {}
+        )
+        HomeNotificationPopover(
+            notifications = notifications,
+            onView = {},
+            onDismiss = {},
+            modifier =
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = homeNotificationPopoverTopOffset(0.dp, RaftTheme.controls.headHeight))
+                    .homeNotificationPopoverPhoneWidth(),
+            minWidth = 0.dp,
+            maxWidth = HomeNotificationPopoverPhoneMaxWidth,
+            scrollState = scrollState
+        )
+    }
+}
+
+private fun visualManyHomeNotifications(): List<RaftHomeNotificationItem> =
+    List(18) { index ->
+        val resumes = if (index == 0) "3 天后恢复" else "${18 - index} 小时后恢复"
+        RaftHomeNotificationItem(
+            id = "visual-usage-limit-$index",
+            title = "Antigravity 已用完",
+            body = "hetzner-ax42-cedar 上的 2 个 Agent 可能会暂停，$resumes。",
+            actionLabel = "查看",
+            kind = RaftHomeNotificationKind.Warning,
+            // Server-backed usage notices, already seen: no unread mark (as in artin's capture).
+            unread = false
+        )
+    }
 
 /**
  * A pending two-step verification reset (web slock #12295): the bell with the shield marker and
@@ -7244,6 +7296,8 @@ internal fun HomeAppUpdateBanner(
  * a 288dp (`h-72`) popover; a 52dp head with the title (`text-headline`) and the count (Space Mono
  * `text-mono-meta`, `foreground-hint`) over a `line-seam` rule; then the rows, scrolling inside it,
  * or the all-clear empty state.
+ *
+ * [scrollState] is the rows' scroll (a visual fixture starts it elsewhere).
  */
 @Composable
 internal fun HomeNotificationPopover(
@@ -7253,6 +7307,7 @@ internal fun HomeNotificationPopover(
     modifier: Modifier = Modifier,
     minWidth: Dp = 320.dp,
     maxWidth: Dp = 320.dp,
+    scrollState: ScrollState = rememberScrollState(),
 ) {
     val colors = RaftTheme.colors
     HardShadowPanel(modifier = modifier.height(HomeNotificationPopoverHeight), minWidth = minWidth, maxWidth = maxWidth) {
@@ -7284,7 +7339,13 @@ internal fun HomeNotificationPopover(
             )
         }
         Box(Modifier.fillMaxWidth().height(RaftAppStroke.Thin).background(colors.lineSeam))
-        Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .testTag(HOME_NOTIFICATION_LIST_TAG)
+                    .verticalScroll(scrollState)
+        ) {
             if (notifications.isEmpty()) {
                 HomeNotificationCenterEmptyState()
             } else {
@@ -7419,6 +7480,7 @@ private fun HomeNotificationRow(
 // raft-ui NotificationCenterPopup `size="md"` (`h-72`) and its head (`min-h-13`).
 private val HomeNotificationPopoverHeight = 288.dp
 private val HomeNotificationHeaderHeight = 52.dp
+internal const val HOME_NOTIFICATION_LIST_TAG = "home_notification_list"
 // raft-ui NotificationCenterItem: the rule between rows starts at 63px; an unread row keeps 37px
 // at its end for the mark, which is 16px from the end and centred on the title's 20px first line.
 private val HomeNotificationSeparatorStart = 63.dp
