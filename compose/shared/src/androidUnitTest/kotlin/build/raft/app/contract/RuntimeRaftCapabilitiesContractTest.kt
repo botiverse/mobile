@@ -16,8 +16,9 @@ import org.junit.Test
  * The app's [RuntimeRaftCapabilityTable] equals the vendored copy of botiverse/slock's
  * `RUNTIME_RAFT_CAPABILITIES` and `RECOMMENDED_RUNTIME_IDS` (packages/shared/src/runtimeCatalog.ts),
  * `src/commonTest/resources/contract-cases/runtime-raft-capabilities/`, at the same pinned commit.
- * `scripts/sync_slock_runtime_capabilities.py` re-vendors the copy and, with `--check`
- * (contract-cases-drift.yml), fails when slock's table moves on.
+ * `scripts/sync_slock_runtime_capabilities.py` re-vendors the copy; `--check --pinned`
+ * (contract-cases-drift.yml, on pull requests) fails when the copy no longer matches its SOURCE_SHA, and
+ * the scheduled contract-cases-resync.yml files an issue when slock's table moves on.
  */
 class RuntimeRaftCapabilitiesContractTest {
     private val fixture: JsonObject by lazy { Json.parseToJsonElement(resource("runtime-raft-capabilities.json")).jsonObject }

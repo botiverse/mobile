@@ -11,8 +11,8 @@ import org.jetbrains.compose.resources.StringResource
  * slock `RUNTIME_RAFT_CAPABILITIES` and `RECOMMENDED_RUNTIME_IDS`
  * (packages/shared/src/runtimeCatalog.ts) at [SLOCK_SHA]. The vendored copy
  * `commonTest/resources/contract-cases/runtime-raft-capabilities/` carries the same values and SHA
- * (RuntimeRaftCapabilitiesContractTest); `scripts/sync_slock_runtime_capabilities.py --check`
- * (contract-cases-drift.yml) fails when slock's table moves on. Update both together.
+ * (RuntimeRaftCapabilitiesContractTest); the scheduled contract-cases-resync.yml files an issue when
+ * slock's table moves on (`scripts/sync_slock_runtime_capabilities.py --check`). Update both together.
  */
 internal object RuntimeRaftCapabilityTable {
     const val SLOCK_SHA = "304b42b31ca226479f36c0287cc0bf7752f33098"
