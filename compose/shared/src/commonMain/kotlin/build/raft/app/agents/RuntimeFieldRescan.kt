@@ -208,7 +208,7 @@ internal fun rememberRuntimeFieldRescan(
             if (allowed) {
                 {
                     awaitingModels = true
-                    controller?.rescan()
+                    controller.rescan()
                 }
             } else {
                 null

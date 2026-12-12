@@ -369,7 +369,7 @@ internal fun ComputerRuntimeDetectionLine(
             RaftButton(
                 size = RaftButtonSize.Compact,
                 text = stringResource(Res.string.status_line_retry),
-                onClick = { controller?.rescan() },
+                onClick = { controller.rescan() },
                 modifier = Modifier.testTag(COMPUTER_RUNTIME_DETECTION_RETRY_TAG),
             )
         }
