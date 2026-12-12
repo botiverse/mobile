@@ -71,6 +71,29 @@ class RaftRailPlacesReplayTest {
         assertEquals(listOf("s1/all", "s1/proj-workspace"), shell.lastConversations, "only Chat wrote the last conversation")
     }
 
+    /**
+     * #proj-mobile:#630: with Activity's list collapsed, a conversation opened from it fills the row. Clicking Activity on
+     * the rail again lands on its list (web: a list page lands clean even when it is the page you are on), and the
+     * arrival reopen, already claimed in this visit, does not open the conversation again.
+     */
+    @Test
+    fun reselectingActivityClosesWhatItOpenedAndStaysOnItsList() {
+        val shell = Shell(rows)
+        shell.openInChat(proj)
+        shell.rail("activity")
+        shell.openFromActivity("dm:dm-ana", dm("dm-ana"))
+        assertEquals(dm("dm-ana").identity(), shell.open)
+
+        shell.rail("activity")
+        assertNull(shell.open, "Activity's list with nothing open beside it")
+
+        shell.rail("activity")
+        assertNull(shell.open, "a click on the list with nothing open changes nothing")
+
+        shell.rail("home")
+        assertEquals(proj.identity(), shell.open, "Chat's channel is still its place")
+    }
+
     @Test
     fun eachServerLandsChatOnItsOwnConversationWhateverActivityOpened() {
         val shell = Shell(rows)
