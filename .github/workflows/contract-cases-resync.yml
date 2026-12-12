@@ -1,0 +1,145 @@
+name: Contract cases re-sync (slock staging)
+
+# The app runs pinned copies of botiverse/slock's shared contract fixtures (compose/shared/src/
+# commonTest/resources/contract-cases/<set>/, the slock commit in SOURCE_SHA beside each; task
+# #proj-mobile:#627). Pull requests check each copy against the commit its own SOURCE_SHA records
+# (contract-cases-drift.yml, `--pinned`), so slock moving on never turns an unrelated PR red.
+# This job is where slock moving on shows up instead:
+#
+#   compare  check out slock `staging`, run every set's sync script with `--check --ref <sha>`,
+#            re-vendor the sets that differ (scripts/ci/contract_cases_resync.py) and upload the
+#            result as the `contract-cases-resync` artifact: contract-cases-resync.patch (git apply
+#            it on a branch off main), summary.md (per-set status, the commands, script output).
+#   issue    keep ONE open issue "slock contract cases drifted: <sets> @ <slock sha>" with that
+#            summary: opened on the first drift, edited on later drifted runs, closed with a comment
+#            by the first run that finds no drift. Only from the default branch, only on the
+#            schedule or a dispatch with file_issue=true.
+#
+# Nothing here opens or merges a pull request: a person re-syncs by hand from the issue (as #6747)
+# and the re-sync PR runs the normal checks, including the contract cases tests
+# (UnreadContractCasesTest, ActivityRowContractCasesTest, ActivityRowContractCaseReducerTest,
+# ActivityDoneContractCasesTest, NotificationLevelContractCasesTest,
+# RuntimeRaftCapabilitiesContractTest). A job that opened the PR itself would need a GitHub App
+# token with contents + pull_requests write on this repo (a PR opened with GITHUB_TOKEN does not
+# start pull_request workflows, so CI gate would never run on it); the repo has none.
+#
+# Credentials: slock is read with the same secret as contract-cases-drift.yml
+# (SLOCK_SOURCE_REPO_TOKEN, else SLOCK_GITHUB_PACKAGES_TOKEN); the issue job uses GITHUB_TOKEN with
+# issues: write and nothing else. ubuntu-latest only (free on this public repo). The flow: docs/contract-cases.md.
+
+on:
+  schedule:
+    # Weekdays at 01:17, 05:17, 09:17 and 13:17 UTC (09:17 to 21:17 Beijing).
+    - cron: "17 1-13/4 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      slock_source_ref:
+        description: "botiverse/slock ref to compare against"
+        type: string
+        default: "staging"
+      file_issue:
+        description: "Open, update or close the drift issue (default branch only). Off = dry run: step summary and patch artifact only."
+        type: boolean
+        default: true
+  pull_request:
+    # Self-test of the job on the change that edits it: compare only, never the issue.
+    paths:
+      - ".github/workflows/contract-cases-resync.yml"
+      - "scripts/ci/contract_cases_resync.py"
+      - "scripts/sync_slock_contract_cases.py"
+      - "scripts/sync_slock_notification_levels.py"
+      - "scripts/sync_slock_runtime_capabilities.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contract-cases-resync-${{ github.event_name == 'pull_request' && github.ref || 'scheduled' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  compare:
+    name: Compare contract cases with slock staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      drift: ${{ steps.compare.outputs.drift }}
+      slock_sha: ${{ steps.compare.outputs.slock_sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Checkout slock source
+        uses: actions/checkout@v7
+        with:
+          repository: botiverse/slock
+          ref: ${{ inputs.slock_source_ref || 'staging' }}
+          token: ${{ secrets.SLOCK_SOURCE_REPO_TOKEN || secrets.SLOCK_GITHUB_PACKAGES_TOKEN }}
+          path: slock-source
+          sparse-checkout: |
+            packages/shared
+            docs/contracts/fixtures
+
+      - name: Compare every set and re-vendor the ones that differ
+        id: compare
+        env:
+          SLOCK_REF: ${{ inputs.slock_source_ref || 'staging' }}
+        run: |
+          python3 scripts/ci/contract_cases_resync.py \
+            --source-repo slock-source --ref HEAD --ref-label "$SLOCK_REF" \
+            --out "$RUNNER_TEMP/contract-cases-resync"
+          cat "$RUNNER_TEMP/contract-cases-resync/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload patch and summary
+        uses: actions/upload-artifact@v7
+        with:
+          name: contract-cases-resync
+          path: ${{ runner.temp }}/contract-cases-resync/
+          retention-days: 14
+
+  issue:
+    name: Open, update or close the drift issue
+    needs: compare
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.file_issue))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Download summary
+        uses: actions/download-artifact@v8
+        with:
+          name: contract-cases-resync
+          path: resync
+
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DRIFT: ${{ needs.compare.outputs.drift }}
+          SLOCK_SHA: ${{ needs.compare.outputs.slock_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          marker='<!-- contract-cases-resync -->'
+          # The open issue this job filed before: opened by GITHUB_TOKEN, body starts with the marker.
+          existing="$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" \
+            --jq ".[] | select(.pull_request == null and .user.login == \"github-actions[bot]\")
+                 | select((.body // \"\") | startswith(\"$marker\")) | .number" | head -n 1)"
+          if [ "$DRIFT" = "true" ]; then
+            title="$(cat resync/issue-title.txt)"
+            if [ -n "$existing" ]; then
+              gh issue edit "$existing" --title "$title" --body-file resync/summary.md
+              echo "Updated #$existing: $title" >> "$GITHUB_STEP_SUMMARY"
+            else
+              url="$(gh issue create --title "$title" --body-file resync/summary.md)"
+              echo "Opened $url: $title" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          elif [ -n "$existing" ]; then
+            gh issue close "$existing" --comment "No drift against botiverse/slock@$SLOCK_SHA any more ($RUN_URL). Closing."
+            echo "Closed #$existing" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No drift and no open drift issue." >> "$GITHUB_STEP_SUMMARY"
+          fi

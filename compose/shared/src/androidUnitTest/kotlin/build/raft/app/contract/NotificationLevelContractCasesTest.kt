@@ -19,12 +19,13 @@ import org.junit.Test
 
 /**
  * Runs botiverse/slock's notification level fixture
- * (`docs/contracts/fixtures/notification-levels.json`, the cases `resolveEffectiveLevel` in
- * `packages/shared/src/notifications.ts` and the server policy agree with) against the app's
+ * (`packages/shared/src/notification-levels.json`, earlier `docs/contracts/fixtures/`; the cases
+ * `resolveEffectiveLevel` in `packages/shared/src/notifications.ts` and the server policy agree with)
+ * against the app's
  * [resolveEffectiveNotificationLevel] and [raftNotificationNotifies]. The copy lives in
  * `src/commonTest/resources/contract-cases/notification-levels/` with the slock commit it was
  * taken from in `SOURCE_SHA`; it is read from the JVM classpath because commonTest has no
- * portable resource reader. Re-vendor by copying the file from that path at a newer commit.
+ * portable resource reader. Re-vendor with `scripts/sync_slock_notification_levels.py --ref <commit>`.
  */
 class NotificationLevelContractCasesTest {
     private val fixture: JsonObject by lazy {

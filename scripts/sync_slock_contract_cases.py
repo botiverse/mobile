@@ -22,11 +22,19 @@ Usage (SLOCK_SOURCE_REPO, or the SLOCK_REACT_REPO_DIR alias, points at a botiver
     python3 scripts/sync_slock_contract_cases.py                  # copy from the checkout's work tree
     python3 scripts/sync_slock_contract_cases.py --ref origin/staging   # copy from a commit instead
     python3 scripts/sync_slock_contract_cases.py --check [--ref ...]    # exit 1 if the copy drifted
+    python3 scripts/sync_slock_contract_cases.py --check --pinned       # exit 1 if the copy differs from
+                                                                         # the commit in its own SOURCE_SHA
     python3 scripts/sync_slock_contract_cases.py --set activity-row     # one set only (default: all)
 
 `--check` compares file names and bytes only; SOURCE_SHA is reported, not compared (slock moves on
-every merge, the cases do not). The daily drift job (.github/workflows/contract-cases-drift.yml)
-runs `--check` against slock `staging`.
+every merge, the cases do not). `--pinned` reads each set at the slock commit its SOURCE_SHA records
+(fetching that commit from the checkout's `origin` when the checkout does not have it), so the answer
+depends only on this repo: the pull request check (.github/workflows/contract-cases-drift.yml) runs
+`--check --pinned`, and a PR goes red only for its own change (an edited vendored file, or a
+SOURCE_SHA bump whose files do not match that commit). Drift from slock `staging` is the scheduled
+job's business (.github/workflows/contract-cases-resync.yml, `--check --ref <staging sha>`), which
+files one issue instead of failing pull requests. Exit codes: 0 match / synced, 1 drift, 2 error.
+The whole flow: docs/contract-cases.md.
 """
 
 from __future__ import annotations
@@ -76,6 +84,27 @@ def source_repo(arg: str | None) -> Path:
     return repo
 
 
+def ensure_commit(repo: Path, sha: str) -> None:
+    """Make `sha` readable in `repo`, fetching it from `origin` if the checkout lacks it (a shallow CI
+    checkout of staging does not have an older pinned commit; GitHub serves a commit by its SHA)."""
+    present = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "-e", f"{sha}^{{commit}}"], check=False, capture_output=True
+    )
+    if present.returncode == 0:
+        return
+    shallow = git(repo, "rev-parse", "--is-shallow-repository") == "true"
+    git(repo, "fetch", "--no-tags", "--quiet", *(["--depth=1"] if shallow else []), "origin", sha)
+
+
+def pinned_ref(dest: Path, case_set: str) -> str:
+    sha_path = dest / SHA_FILE
+    sha = sha_path.read_text().strip() if sha_path.is_file() else ""
+    if len(sha) != 40 or any(c not in "0123456789abcdef" for c in sha):
+        fail(f"--pinned: {case_set} {SHA_FILE} ({sha_path}) must hold a full 40-character slock commit SHA, "
+             f"found {sha or 'nothing'!r}")
+    return sha
+
+
 def read_source(repo: Path, ref: str | None, case_set: str) -> tuple[str, dict[str, bytes]]:
     """(commit sha, {relative path: bytes}) of the upstream cases directory."""
     source_subdir = f"{SOURCE_ROOT}/{case_set}"
@@ -114,9 +143,12 @@ def read_vendored(dest: Path) -> dict[str, bytes]:
     }
 
 
-def sync_set(repo: Path, ref: str | None, case_set: str, dest: Path, check: bool) -> int:
+def sync_set(repo: Path, ref: str | None, case_set: str, dest: Path, check: bool, pinned: bool = False) -> int:
     source_subdir = f"{SOURCE_ROOT}/{case_set}"
     test_name = CASE_SETS[case_set]
+    if pinned:
+        ref = pinned_ref(dest, case_set)
+        ensure_commit(repo, ref)
     sha, upstream = read_source(repo, ref, case_set)
     if not upstream.get("case.schema.json") or not any(name.startswith("cases/") for name in upstream):
         fail(f"{source_subdir} at {sha} has no case.schema.json or no cases/")
@@ -132,17 +164,25 @@ def sync_set(repo: Path, ref: str | None, case_set: str, dest: Path, check: bool
         if not (added or removed or changed):
             print(f"{case_set} contract cases match botiverse/slock@{sha} ({len(upstream)} files; vendored from {vendored_sha}).")
             return 0
-        print(
-            f"{case_set} contract cases drifted: vendored from botiverse/slock@{vendored_sha}, "
-            f"source is botiverse/slock@{sha}.",
-            file=sys.stderr,
-        )
-        for label, names in (("new upstream", added), ("removed upstream", removed), ("changed", changed)):
+        if pinned:
+            print(
+                f"{case_set} contract cases do not match the slock commit their SOURCE_SHA records "
+                f"(botiverse/slock@{sha}). Vendored files are byte-exact copies: do not edit them by hand, "
+                "and bump SOURCE_SHA only together with the files of that commit.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"{case_set} contract cases drifted: vendored from botiverse/slock@{vendored_sha}, "
+                f"source is botiverse/slock@{sha}.",
+                file=sys.stderr,
+            )
+        for label, names in (("only in slock", added), ("only in the copy", removed), ("changed", changed)):
             for name in names:
                 print(f"  {label}: {name}", file=sys.stderr)
         print(
             "Re-vendor with: SLOCK_SOURCE_REPO=<slock checkout> python3 scripts/sync_slock_contract_cases.py "
-            f"--set {case_set} [--ref origin/staging], then run {test_name}.",
+            f"--set {case_set} {'--pinned' if pinned else '[--ref origin/staging]'}, then run {test_name}.",
             file=sys.stderr,
         )
         return 1
@@ -164,7 +204,13 @@ def sync_set(repo: Path, ref: str | None, case_set: str, dest: Path, check: bool
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true", help="exit 1 if the vendored copy differs from the source")
-    parser.add_argument("--ref", help="read the cases at this slock commit/ref instead of the work tree")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--ref", help="read the cases at this slock commit/ref instead of the work tree")
+    source.add_argument(
+        "--pinned",
+        action="store_true",
+        help="read each set at the slock commit in its own SOURCE_SHA (fetched from origin if missing)",
+    )
     parser.add_argument("--source-repo", help="botiverse/slock checkout (default: $SLOCK_SOURCE_REPO)")
     parser.add_argument(
         "--set",
@@ -183,7 +229,7 @@ def main() -> int:
     status = 0
     for case_set in sets:
         dest = args.dest if args.dest is not None else DEST_ROOT / case_set
-        status = max(status, sync_set(repo, args.ref, case_set, dest, args.check))
+        status = max(status, sync_set(repo, args.ref, case_set, dest, args.check, pinned=args.pinned))
     return status
 
 
