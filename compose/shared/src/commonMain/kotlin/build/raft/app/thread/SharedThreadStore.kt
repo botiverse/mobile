@@ -4491,6 +4491,19 @@ internal class SharedThreadStore(
                 // row may already read "failed" here. Drop it from the stability baseline too, or
                 // the failed-row retention would resurrect it beside the delivered message even
                 // when the canonical response carries no random-id echo (feedback 03e9a2f6).
+                // #wg-mobile-feedback:#379: a page whose message this timeline filtered out (another
+                // thread's row, an unreadable row) does not prove the send is on screen, so the
+                // local row stays. The server has accepted it and its journal entry is cleared
+                // below, so the row is marked delivered: it must not spin as "sending" or time out
+                // to "failed" with a retry that would send an already delivered message again
+                // (the echo and the refresh are filtered the same way, so nothing replaces it).
+                val sentOnScreen =
+                    page.messages.any { sent ->
+                        sent.id.isNotBlank() && appended.messages.any { it.id == sent.id }
+                    }
+                if (!sentOnScreen) {
+                    return@reducePayloadPatch payload.withLocalSendMarkedDelivered(messageId)
+                }
                 val selected =
                     appended
                         .withoutLocalSendMessage(messageId)
@@ -4595,7 +4608,19 @@ internal class SharedThreadStore(
             if (!routeStillCurrent(currentPayload, "thread_reaction", "mutation_apply", payload)) {
                 return@reducePayloadPatch payload
             }
-            payload.withThreadContentProjectionFrom(selected)
+            // A send or a live message that landed while the cache write was suspended is on
+            // [payload], not on the snapshot: apply the mutation to the timeline on screen now
+            // (#wg-mobile-feedback:#379).
+            val rebased =
+                if (payload === currentPayload) {
+                    selected
+                } else {
+                    payload
+                        .withMessageMutationSummary(summary, currentUserId, currentUserName)
+                        .withRouteContext(payload)
+                        .preserveStableTimelineFrom(payload, preserveSelectedReactions = false)
+                }
+            payload.withThreadContentProjectionFrom(rebased)
         }
     }
 
@@ -5534,4 +5559,23 @@ private fun mergeDurableOverlayMessages(
         }
     }
     return byId.values.toList().sortedByThreadTimeline()
+}
+
+/**
+ * #wg-mobile-feedback:#379: the local row of [localMessageId] as delivered (the server accepted the
+ * send) when the sent message cannot be shown in this timeline: no "sending" spinner, no failed
+ * retry, no pending-send context the drainer could resend.
+ */
+internal fun RaftThreadScreenPayload.withLocalSendMarkedDelivered(localMessageId: String): RaftThreadScreenPayload {
+    if (messages.none { it.id == localMessageId }) return this
+    return copy(
+        messages =
+            messages.map { message ->
+                if (message.id == localMessageId) {
+                    message.copy(deliveryState = ThreadMessageDeliverySent, pendingSendContext = null)
+                } else {
+                    message
+                }
+            }
+    )
 }

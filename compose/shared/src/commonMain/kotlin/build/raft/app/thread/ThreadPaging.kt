@@ -225,31 +225,45 @@ internal class ThreadPaging(
             ) {
                 return
             }
-            val nextPayload =
+            // The page applied to a base timeline. Pure: it runs again at write time against the
+            // timeline on screen then, should a send or a live message have landed while the cache
+            // write below was suspended (#wg-mobile-feedback:#379).
+            fun projectOnto(base: RaftThreadScreenPayload): RaftThreadScreenPayload =
                 when (result) {
-                    is DataResult.Content -> {
-                        val merged =
-                            latest
-                                .mergePagedMessages(
-                                    pageMessages = result.data.payload.messages,
-                                    before = true,
-                                    pageSize = result.data.requestedPageSize,
-                                    rawServerRowCount = result.data.rawServerRowCount,
-                                )
-                                .preserveStableTimelineFrom(latest)
-                        // A stand-in (durable rows) is never committed to the memory payload cache: a memory
-                        // candidate outranks the durable frame on the next entry as "network-fresh".
-                        (if (latest.durableLastKnown) merged else dataSource.cacheCanonicalPayload(merged, visiblePayloadOwnerScopeId))
-                            .withRouteContext(existing)
-                            .preserveStableTimelineFrom(latest)
-                    }
+                    is DataResult.Content ->
+                        base
+                            .mergePagedMessages(
+                                pageMessages = result.data.payload.messages,
+                                before = true,
+                                pageSize = result.data.requestedPageSize,
+                                rawServerRowCount = result.data.rawServerRowCount,
+                            )
+                            .preserveStableTimelineFrom(base)
                     is DataResult.Empty ->
-                        latest.copy(canLoadMoreBefore = false, olderMessagesStatus = "idle")
+                        base.copy(canLoadMoreBefore = false, olderMessagesStatus = "idle")
                     is DataResult.Error ->
-                        latest.copy(olderMessagesStatus = "error", errorCode = result.error.code, errorTraceId = result.error.traceId)
+                        base.copy(olderMessagesStatus = "error", errorCode = result.error.code, errorTraceId = result.error.traceId)
                     is DataResult.NoPermission ->
-                        latest.copy(olderMessagesStatus = "error", errorCode = result.blocker.code, errorTraceId = result.blocker.traceId)
+                        base.copy(olderMessagesStatus = "error", errorCode = result.blocker.code, errorTraceId = result.blocker.traceId)
                 }
+            fun selectOnto(base: RaftThreadScreenPayload, projected: RaftThreadScreenPayload): RaftThreadScreenPayload =
+                if (result is DataResult.Content) {
+                    projected.withRouteContext(existing).preserveStableTimelineFrom(base)
+                } else {
+                    projected
+                }
+            val merged = projectOnto(latest)
+            // A stand-in (durable rows) is never committed to the memory payload cache: a memory
+            // candidate outranks the durable frame on the next entry as "network-fresh".
+            val nextPayload =
+                selectOnto(
+                    latest,
+                    if (result is DataResult.Content && !latest.durableLastKnown) {
+                        dataSource.cacheCanonicalPayload(merged, visiblePayloadOwnerScopeId)
+                    } else {
+                        merged
+                    },
+                )
             reducePayloadPatch { currentPayload ->
                 settled = false
                 if (
@@ -259,7 +273,11 @@ internal class ThreadPaging(
                     return@reducePayloadPatch currentPayload
                 }
                 settled = true
-                currentPayload.withThreadContentProjectionFrom(nextPayload)
+                // Rows that landed during the suspension above (a local send, a live message) are
+                // on [currentPayload], not on [latest]: apply the page to the timeline on screen now.
+                val selected =
+                    if (currentPayload === latest) nextPayload else selectOnto(currentPayload, projectOnto(currentPayload))
+                currentPayload.withThreadContentProjectionFrom(selected)
             }
             val applied = currentState().payload
             if (
