@@ -1544,7 +1544,7 @@ internal fun startupPhaseExtras(
                 start.component?.let { put("crash_start_component", it) }
             }
             // User launch or background start, decided like Sentry / Firebase Performance (RaftStartClass).
-            val foreground = startForeground(start?.reason, startup.startImportance)
+            val foreground = startForeground(start?.reason, start?.startupState, startup.startImportance)
             startup.startImportance.takeIf { it > 0 }?.let { put("crash_start_importance", it) }
             put("crash_start_foreground_source", foreground.source)
             put("crash_start_activity", if (startup.openedActivity()) "opened" else "never")

@@ -26,6 +26,7 @@ class AndroidSystemKillReportStartClassTest {
         firstActivityAfterStartMs: Long = -1L,
         firstFrameAfterStartMs: Long = -1L,
         reason: String? = null,
+        startupState: String = "started",
     ) = StartupPhaseRecord(
         pid = 4242,
         processStartMillis = 1_000L,
@@ -38,7 +39,7 @@ class AndroidSystemKillReportStartClassTest {
         firstFrameAfterStartMs = firstFrameAfterStartMs,
         start =
             reason?.let {
-                ProcessStartFacts(reason = it, startType = "cold", startupState = "started", wasForceStopped = false)
+                ProcessStartFacts(reason = it, startType = "cold", startupState = startupState, wasForceStopped = false)
             },
     )
 
@@ -61,6 +62,31 @@ class AndroidSystemKillReportStartClassTest {
         assertEquals(RaftStartClass.UserLaunch, r.startClass())
         // Exactly the one-minute limit still counts (Sentry and Firebase drop only "more than").
         assertEquals(RaftStartClass.UserLaunch, record(IMPORTANCE_FOREGROUND, Phase.ActivityCreated, 60_000L).startClass())
+    }
+
+    @Test
+    fun theStartReasonIsTrustedUnlessTheStartFailed() {
+        // The stored record is the completion one (first_frame_drawn) once a first frame was drawn: still trusted.
+        // An error or unknown state is not: the importance decides, as in Sentry's fallback.
+        for (state in listOf("error", "unknown_9")) {
+            val bgReasonFgImportance = record(IMPORTANCE_FOREGROUND, reason = "service", startupState = state)
+            assertEquals(RaftStartClass.UserLaunch, bgReasonFgImportance.startClass())
+            val fgReasonBgImportance = record(IMPORTANCE_CACHED, reason = "launcher", startupState = state)
+            assertEquals(RaftStartClass.BackgroundNeverOpened, fgReasonBgImportance.startClass())
+            assertEquals("importance", startForeground("launcher", state, IMPORTANCE_CACHED).source)
+            // Neither a trusted reason nor an importance: unknown.
+            assertEquals(RaftStartClass.Unknown, record(-1, reason = "launcher", startupState = state).startClass())
+        }
+        for (state in listOf("started", "first_frame_drawn")) {
+            assertEquals(
+                RaftStartClass.BackgroundNeverOpened,
+                record(IMPORTANCE_FOREGROUND, reason = "service", startupState = state).startClass(),
+            )
+            assertEquals("start_reason", startForeground("launcher", state, IMPORTANCE_CACHED).source)
+        }
+        // With STARTED the reason still wins over the importance.
+        assertEquals(RaftStartClass.BackgroundNeverOpened, record(IMPORTANCE_FOREGROUND, reason = "service").startClass())
+        assertEquals("start_reason", startForeground("service", "started", IMPORTANCE_FOREGROUND).source)
     }
 
     @Test
@@ -101,9 +127,9 @@ class AndroidSystemKillReportStartClassTest {
         )
         // `other` says nothing (it is what a vendor pre-load may show): the importance decides.
         assertEquals(RaftStartClass.BackgroundNeverOpened, record(IMPORTANCE_CACHED, reason = "other").startClass())
-        assertEquals(StartForeground(false, "importance"), startForeground("other", IMPORTANCE_CACHED))
-        assertEquals(StartForeground(true, "start_reason"), startForeground("start_activity", -1))
-        assertEquals(StartForeground(null, "none"), startForeground(null, -1))
+        assertEquals(StartForeground(false, "importance"), startForeground("other", "started", IMPORTANCE_CACHED))
+        assertEquals(StartForeground(true, "start_reason"), startForeground("start_activity", "started", -1))
+        assertEquals(StartForeground(null, "none"), startForeground(null, null, -1))
     }
 
     @Test
