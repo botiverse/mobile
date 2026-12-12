@@ -29,7 +29,7 @@ class ActivityBackClearsFilterTest {
     }
 
     @Test
-    fun `a hidden tab, a non-tab host, an open detail or the filter menu keep Back`() {
+    fun `a hidden tab or a non-tab host or an open detail or the filter menu keep Back`() {
         assertFalse(enabled(active = false))
         assertFalse(enabled(mainTab = false))
         assertFalse(enabled(detailOpen = true))
