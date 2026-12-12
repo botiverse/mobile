@@ -47,6 +47,7 @@ import build.raft.app.model.mentionsUser
 import build.raft.app.model.ThreadFollowersUpdated
 import build.raft.app.model.ThreadId
 import build.raft.app.model.ThreadUpdated
+import build.raft.app.model.threadIdentity
 import build.raft.app.data.realtime.PerReceiverReadStateFactResult
 import build.raft.app.data.realtime.PerReceiverStateVersionStore
 import build.raft.app.network.sync.ReadStateV1Fact
@@ -1221,7 +1222,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             is SharedActivityIntent.ApplyRealtimeSummaryEvent ->
                 applyRealtimeSummaryEvent(
                     intent.event,
-                    readOnArrivalConversationId(intent.activeConversationId, _state.value.snapshot),
+                    readOnArrivalConversationId(intent.activeConversationId, _state.value.snapshot, intent.event),
                     intent.activityMuted,
                     intent.primarySurfaceVisible
                 )
@@ -2449,7 +2450,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val keptSeq = kept.latestActivitySeq ?: return false
         if (compareActivitySeq(seq, keptSeq) <= 0) return false
         val context =
-            InPlaceUnreadContext(principalId, readOnArrivalConversationId(intent.activeConversationId, snapshot), acceptedReadThroughLocked(current))
+            InPlaceUnreadContext(principalId, readOnArrivalConversationId(intent.activeConversationId, snapshot, event), acceptedReadThroughLocked(current))
         val unread = context.unreadFor(kept, message, snapshot, (event as? MessageNew)?.systemProvenance)
         if (unread == null || (!unread.counts && !unread.mention)) return false
         val patch =
@@ -3376,10 +3377,22 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * left before the selection cleared) it sends no read, so its messages count here as the
      * server counts them; otherwise the row shows read while the server keeps them unread
      * (`activity:inplace_check` `unread=0/N`, trigger `thread_reply`).
+     *
+     * With the registry, a live message ([event]) is read on arrival when its own stream is read on
+     * sight while the shell shows a conversation, whatever id the selection names it by (web
+     * `liveActivityUnread`: by the message's channel). A reply
+     * thread opened from an Activity row or a push is selected as `parentChannelId:parentMessageId`
+     * ([threadIdentity]), which no id of its row equals, so its replies counted here while the
+     * server read them (#raft-architecture:#67). The selection alone decides only without the registry.
      */
-    private fun readOnArrivalConversationId(activeConversationId: String?, snapshot: InboxSnapshot?): String? {
+    private fun readOnArrivalConversationId(
+        activeConversationId: String?,
+        snapshot: InboxSnapshot?,
+        event: RealtimeEvent? = null,
+    ): String? {
         val active = activeConversationId?.takeIf { it.isNotBlank() } ?: return null
         val reading = conversationsReadOnSight() ?: return active
+        event?.liveStreamChannelId()?.let { stream -> return stream.takeIf { it in reading } }
         val read =
             active in reading ||
                 (snapshot != null && reading.any { channelId -> isActiveActivityConversation(channelId, active, snapshot) })
@@ -3405,7 +3418,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val principalId = current.ownerUserId?.trim()?.takeIf { it.isNotBlank() } ?: return null
         return InPlaceUnreadContext(
             principalId,
-            readOnArrivalConversationId(intent.activeConversationId, current.snapshot),
+            readOnArrivalConversationId(intent.activeConversationId, current.snapshot, intent.event),
             acceptedReadThroughLocked(current),
         )
     }
@@ -5333,7 +5346,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 activityMuted = activityMuted,
             )
         val inPlace =
-            InPlaceUnreadContext(currentUserId, readOnArrivalConversationId(activeConversationId, snapshot), acceptedReadThroughLocked(_state.value))
+            InPlaceUnreadContext(currentUserId, readOnArrivalConversationId(activeConversationId, snapshot, event), acceptedReadThroughLocked(_state.value))
         val patch =
             when (event) {
                 is MessageNew ->
@@ -10519,6 +10532,19 @@ private fun InboxSnapshot.hiddenListMessageCounts(
     ).counts == true
 }
 
+/** The stream a live message lands in (a reply thread's own channel, a channel's or DM's id); null for other events. */
+private fun RealtimeEvent.liveStreamChannelId(): String? =
+    when (this) {
+        is MessageNew -> (message.channelId ?: message.threadChannelId)?.value
+        is ThreadUpdated -> threadChannelId.value
+        else -> null
+    }?.takeIf { it.isNotBlank() }
+
+/**
+ * Whether [streamChannelId] is the conversation [activeConversationId] names: by its stream id, its
+ * row's key, or, for a reply thread opened from an Activity row or a push, the
+ * `parentChannelId:parentMessageId` it is selected as ([threadIdentity]).
+ */
 private fun isActiveActivityConversation(
     streamChannelId: String,
     activeConversationId: String?,
@@ -10532,9 +10558,17 @@ private fun isActiveActivityConversation(
                 item.key == activeConversationId ||
                     item.channelId.value == activeConversationId ||
                     item.threadChannelId?.value == activeConversationId ||
-                    item.parentMessageId?.value == activeConversationId
+                    item.parentMessageId?.value == activeConversationId ||
+                    item.threadIdentityOrNull() == activeConversationId
                 )
     }
+}
+
+private fun InboxItem.threadIdentityOrNull(): String? {
+    if (kind != InboxItemKind.Thread) return null
+    val parentChannel = parentChannelId ?: return null
+    val parentMessage = parentMessageId ?: return null
+    return threadIdentity(parentChannel, parentMessage).value
 }
 
 private fun DataResult<InboxSnapshot>.activityDiagnosticsResult(): String =
