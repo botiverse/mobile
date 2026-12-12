@@ -1586,6 +1586,27 @@ private fun SharedActivityPanelContent(
             activityScrollToTopTarget(state.selectedFilter, pageListStates).animateScrollToTopExpressive()
         }
     }
+    // System Back on the Activity tab clears a non-All filter (the chip's x) before it leaves the tab. It
+    // yields to whatever sits on top: an open detail beside the list, the filter menu, an open swipe row.
+    RaftBackHandler(
+        enabled =
+            activityBackClearsFilter(
+                active = active,
+                mainTab = mainTab,
+                selectedFilter = state.selectedFilter,
+                toAnswerShowing = toAnswerUiState.showing,
+                detailOpen = externalSelectedThreadId != null || externalSelectedArtifactId != null,
+                filterMenuExpanded = filterMenuExpanded,
+            ),
+        label = "activity-filter-clear",
+        blocksBackSwipe = false,
+    ) {
+        swipeHostState.flushBeforeFilterChange()
+        onIntent(SharedActivityIntent.SetFilter(InboxFilter.All))
+        scrollToTopScope.launch {
+            activityScrollToTopTarget(InboxFilter.All, pageListStates).animateScrollToTopExpressive()
+        }
+    }
     // Bottom-tab double tap targets the same list the title tap does (the selected filter's page).
     val scrollToTopRequestFence = remember { AppShellScrollToTopRequestFence(scrollToTopRequest) }
     LaunchedEffect(scrollToTopRequest) {
@@ -1750,6 +1771,21 @@ private fun SharedActivityPanelContent(
         }
     }
 }
+
+/**
+ * Whether system Back on Activity first clears the filter back to All. Only the Activity tab itself
+ * (visible, nothing opened beside or over it) with a filter other than All, or the To answer list.
+ */
+internal fun activityBackClearsFilter(
+    active: Boolean,
+    mainTab: Boolean,
+    selectedFilter: InboxFilter,
+    toAnswerShowing: Boolean,
+    detailOpen: Boolean,
+    filterMenuExpanded: Boolean,
+): Boolean =
+    active && mainTab && !detailOpen && !filterMenuExpanded &&
+        (toAnswerShowing || selectedFilter != InboxFilter.All)
 
 /**
  * The list the Activity title tap must scroll: the one the selected filter's
