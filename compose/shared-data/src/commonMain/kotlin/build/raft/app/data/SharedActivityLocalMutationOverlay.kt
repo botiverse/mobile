@@ -305,6 +305,13 @@ import kotlin.time.TimeSource
         val localDoneMeta: ActivityLocalDoneMeta? = null,
         /** A read hold: the highest seq the read covers, beyond [marker]'s seq (the row's applied live seqs when read). */
         val readThroughSeq: String? = null,
+        /**
+         * A read hold only: the read's own seq (another device's `maxReadSeq`). The hold never reaches past it,
+         * whatever the row's marker or applied seqs: an @ applied above it is after the read (#raft-architecture:#67).
+         */
+        val readCapSeq: String? = null,
+        /** A read hold only: the read left the row's @ lit (it does not reach the @), so a held answer keeps its @. */
+        val keepsMention: Boolean = false,
     )
 
     private val lock = SynchronizedObject()
@@ -322,6 +329,10 @@ import kotlin.time.TimeSource
         localDoneMeta: ActivityLocalDoneMeta? = null,
         /** A read hold only: the highest live seq the row had applied when it was read (null: none). */
         readThroughSeq: String? = null,
+        /** A read hold only: the seq the read went to; the hold covers nothing above it (null: no bound). */
+        readCapSeq: String? = null,
+        /** A read hold only: the read did not reach the row's @, which stays lit through a held answer. */
+        keepsMention: Boolean = false,
         /**
          * A Done whose write waits in its server's Done queue (`#triage:#823`, slock #18914): no
          * deadline until [startSendCap] runs as the write is sent, so a long queue does not show
@@ -346,6 +357,8 @@ import kotlin.time.TimeSource
                     expiresAtMillis = if (awaitingSend) Long.MAX_VALUE else now + pendingBackstopMillis,
                     localDoneMeta = localDoneMeta,
                     readThroughSeq = readThroughSeq?.takeIf(::isCanonicalActivitySeq),
+                    readCapSeq = readCapSeq?.takeIf(::isCanonicalActivitySeq),
+                    keepsMention = keepsMention,
                 )
             generation
         }
@@ -399,6 +412,7 @@ import kotlin.time.TimeSource
      * - [ActivityHeldRead.Through]: the higher of the row's activity marker seq when read and the live seqs it had
      *   applied then. A live message above it arrived after the read and is not covered;
      * - [ActivityHeldRead.All]: an entry with no seq to bound it (an anchor-only marker): every applied seq, as before.
+     * A hold remembered with a read cap (another device's read) reaches no further than that read went.
      */
     fun heldRead(owner: ActivityOverlayOwner, key: String): ActivityHeldRead =
         synchronized(lock) {
@@ -406,8 +420,17 @@ import kotlin.time.TimeSource
             val markerSeq = entry.marker.seq?.takeIf(::isCanonicalActivitySeq)
             val through =
                 listOfNotNull(markerSeq, entry.readThroughSeq).maxWithOrNull { a, b -> compareActivitySeq(a, b) }
-            if (through == null) ActivityHeldRead.All else ActivityHeldRead.Through(through)
+            val cap = entry.readCapSeq
+            when {
+                cap != null && (through == null || compareActivitySeq(through, cap) > 0) -> ActivityHeldRead.Through(cap)
+                through == null -> ActivityHeldRead.All
+                else -> ActivityHeldRead.Through(through)
+            }
         }
+
+    /** Whether the read hold on [key] left the row's @ lit (the read did not reach it): a held answer keeps its @. */
+    fun keepsMention(owner: ActivityOverlayOwner, key: String): Boolean =
+        synchronized(lock) { entries[owner]?.get(key)?.keepsMention == true }
 
     /**
      * Whether [item], as served now, is still covered by a local mutation.

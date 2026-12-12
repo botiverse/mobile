@@ -57,6 +57,9 @@ class SharedThreadStoreTest {
         var readAllDelayMillis: Long = 0L
         val readAllChannels: MutableList<String> = mutableListOf()
         val readSeqRequests: MutableList<Pair<String, Long>> = mutableListOf()
+        /** Completed when a read-to-seq starts; [releaseReadToSeq] holds it in flight until completed. */
+        var readToSeqStarted: CompletableDeferred<Unit>? = null
+        var releaseReadToSeq: CompletableDeferred<Unit>? = null
         var activeReadAllCalls: Int = 0
         var maxConcurrentReadAllCalls: Int = 0
         val beforeSeqs: MutableList<Long> = mutableListOf()
@@ -221,6 +224,8 @@ class SharedThreadStoreTest {
 
         override suspend fun markChannelReadToSeq(channelId: String, seq: Long): HomeNetworkResponse {
             readSeqRequests += channelId to seq
+            readToSeqStarted?.complete(Unit)
+            releaseReadToSeq?.await()
             return HomeNetworkResponse(code = 200, bodyText = """{"ok":true,"seq":$seq}""")
         }
 

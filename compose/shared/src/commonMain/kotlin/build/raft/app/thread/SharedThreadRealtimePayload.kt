@@ -17,6 +17,7 @@ import build.raft.app.model.Message
 import build.raft.app.model.MessageId
 import build.raft.app.model.MessageNew
 import build.raft.app.model.MessageUpdated
+import build.raft.app.model.mentionsUser
 import build.raft.app.model.RealtimeEvent
 import build.raft.app.model.RealtimeRefreshRequired
 import build.raft.app.model.ServerId
@@ -140,6 +141,24 @@ internal fun RaftThreadScreenPayload.visibleReadMarker(
         latestMessageId = latest.id,
         latestSeq = latest.seq
     )
+}
+
+/**
+ * #raft-architecture:#67: a loaded message after [afterSeq] (null: any) up to [marker] @-mentions
+ * [userId]. Counted or not: a task conversation's lifecycle line (`task.assignment_receipt`) counts no
+ * unread but carries the @, and the server keeps that @ until the read cursor passes the message.
+ */
+internal fun RaftThreadScreenPayload.mentionsUserThrough(
+    marker: ThreadVisibleReadMarker,
+    afterSeq: Long?,
+    userId: String,
+): Boolean {
+    val throughSeq = marker.latestSeq?.takeIf { it > 0L } ?: return false
+    if (userId.isBlank()) return false
+    return messages.any { message ->
+        val seq = message.seq ?: return@any false
+        seq <= throughSeq && (afterSeq == null || seq > afterSeq) && message.mentions.mentionsUser(userId)
+    }
 }
 
 internal fun RaftThreadScreenPayload.applyRealtimeEvent(

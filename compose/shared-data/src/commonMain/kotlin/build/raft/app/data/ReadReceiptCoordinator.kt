@@ -192,6 +192,23 @@ class ReadReceiptCoordinator(
         pendingStore?.seqsFor(owner).orEmpty()
 
     /**
+     * #raft-architecture:#67 (web `getPendingReadSeq`): the highest seq a read of [owner] has queued
+     * or in flight now, by channel. A live message at or below it is read on arrival: that read
+     * passes it. A read of the whole conversation has no seq and is not listed.
+     */
+    fun queuedReadSeqs(owner: ReadReceiptOwner): Map<ChannelId, Long> =
+        synchronized(lock) {
+            channels
+                .filterKeys { key -> key.owner == owner }
+                .mapNotNull { (key, queue) ->
+                    listOfNotNull(queue.inFlight, queue.pending)
+                        .mapNotNull { request -> (request.prediction.target as? ReadReceiptTarget.ToSeq)?.seq }
+                        .maxOrNull()
+                        ?.let { seq -> key.channelId to seq }
+                }.toMap()
+        }
+
+    /**
      * Reads already acknowledged on the server for [owner] in this process (cleared by
      * [forgetAcknowledged] on Mark as Unread and by [revoke]). Used to guard lagging read-model
      * summaries (e.g. followed-thread unread reloads) from resurrecting a thread just read.

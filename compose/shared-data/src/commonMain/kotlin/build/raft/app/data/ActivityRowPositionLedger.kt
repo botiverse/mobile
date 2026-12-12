@@ -102,12 +102,17 @@ import kotlinx.atomicfu.locks.synchronized
         val (readSeq, readSeqCeiling) = scopeId?.let { synchronized(lock) { readSeqs[it] to readSeqCeilings[it] } } ?: (null to null)
         val shown = row.latestActivitySeq
         val valid = kept != null && kept.displayPosition() == shown
+        val applied = if (valid) kept!!.applied else emptyList()
         return ActivityRowState(
             unreadCount = row.unreadCount,
             hasMention = row.hasMention,
             position = if (valid) kept!!.position else shown?.takeIf(::isCanonicalActivitySeq),
-            mentionOnly = row.unreadCount == 0 && row.hasMention,
-            applied = if (valid) kept!!.applied else emptyList(),
+            // #raft-architecture:#67 (slock read_below_uncounted_mention_keeps_at): a line applied without moving the
+            // row (an @ past the mute) only stays put on a row that was not mention-only, and the reducer keeps
+            // `mentionOnly` false after it; so does this. A read through the position keeps that @, and one through
+            // the @ clears it (also once the ledger's fold has already read the line).
+            mentionOnly = row.unreadCount == 0 && row.hasMention && applied.none { !it.moves },
+            applied = applied,
             inversionObserved = if (valid) kept!!.inversionObserved else false,
             readSeq = readSeq,
             readSeqCeiling = readSeqCeiling,
