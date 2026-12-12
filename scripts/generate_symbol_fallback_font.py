@@ -108,6 +108,28 @@ def gb2312_code_points() -> set[int]:
     return out
 
 
+VERTICAL_METRICS = (
+    ("hhea", ("ascent", "descent", "lineGap")),
+    ("OS/2", ("sTypoAscender", "sTypoDescender", "sTypoLineGap", "usWinAscent", "usWinDescent")),
+)
+USE_TYPO_METRICS = 1 << 7
+
+
+def copy_vertical_metrics(brand: TTFont, font: TTFont) -> None:
+    """Gives [font] [brand]'s line metrics, scaled from brand's unitsPerEm to font's."""
+    scale = font["head"].unitsPerEm / brand["head"].unitsPerEm
+    for table, fields in VERTICAL_METRICS:
+        for field in fields:
+            setattr(font[table], field, round(getattr(brand[table], field) * scale))
+    os2 = font["OS/2"]
+    os2.fsSelection = (os2.fsSelection & ~USE_TYPO_METRICS) | (brand["OS/2"].fsSelection & USE_TYPO_METRICS)
+    for table, fields in VERTICAL_METRICS:
+        for field in fields:
+            got = getattr(font[table], field) / font["head"].unitsPerEm
+            want = getattr(brand[table], field) / brand["head"].unitsPerEm
+            assert abs(got - want) <= 0.5 / font["head"].unitsPerEm, f"{table}.{field}: {got} em != {want} em"
+
+
 def main() -> int:
     wanted = {cp for lo, hi in BLOCKS for cp in range(lo, hi + 1)}
     brand: set[int] = set()
@@ -149,16 +171,13 @@ def main() -> int:
                 record.string = "Raft Symbols Fallback"
             elif record.nameID == 6:
                 record.string = "RaftSymbolsFallback-Regular"
-        # Space Grotesk's vertical metrics: Android grows a line to the tallest fallback font in it
-        # (fallback line spacing), and the merged Noto metrics (Math: 3105/2550 win metrics) would
-        # make any line with a symbol taller than its neighbours.
-        brand = TTFont(BRAND_FONTS[0])
-        for table, fields in (
-            ("hhea", ("ascent", "descent", "lineGap")),
-            ("OS/2", ("sTypoAscender", "sTypoDescender", "sTypoLineGap", "usWinAscent", "usWinDescent")),
-        ):
-            for field in fields:
-                setattr(merged[table], field, getattr(brand[table], field))
+        # Space Grotesk's vertical metrics, scaled to this face's unitsPerEm: Android grows a line
+        # to the tallest fallback font in it (fallback line spacing; the raft styles use
+        # LineHeightStyle.Mode.Tight), and the merged Noto metrics (Math: 3105/2550 win metrics)
+        # would make any line with a symbol taller than its neighbours. The fsSelection
+        # USE_TYPO_METRICS bit is copied too, so every platform reads the same pair.
+        # RaftSymbolFallbackLineHeightTest checks the line heights.
+        copy_vertical_metrics(TTFont(BRAND_FONTS[0]), merged)
         # Byte-reproducible: keep the source's head timestamps instead of "now".
         merged.recalcTimestamp = False
         merged["head"].created = merged["head"].modified = source_timestamp
