@@ -857,6 +857,7 @@ private fun SharedAgentDetailState.mergeSequencedActivityIntoDetail(
                 activityDetail = currentSummary.activityDetail ?: incomingSummary.activityDetail,
                 spawnFailure = if (currentSummary.activityDetail != null) currentSummary.spawnFailure else incomingSummary.spawnFailure,
                 credentialHold = if (currentSummary.activityDetail != null) currentSummary.credentialHold else incomingSummary.credentialHold,
+                raftCredentialRefused = if (currentSummary.activityDetail != null) currentSummary.raftCredentialRefused else incomingSummary.raftCredentialRefused,
                 deliveryHold = currentSummary.deliveryHold,
                 runningWorkers = currentSummary.runningWorkers,
                 serviceTier = currentSummary.serviceTier,
@@ -956,6 +957,10 @@ private fun AgentDetailSnapshot.withAgentActivity(
             credentialHold =
                 if (isSeenEvent || event.coarseState) currentSummary.credentialHold
                 else event.credentialHold,
+            // Web activityTypedCarriers (#18895): so does the refused Raft credential.
+            raftCredentialRefused =
+                if (isSeenEvent || event.coarseState) currentSummary.raftCredentialRefused
+                else event.raftCredentialRefused,
             // Web activityTypedCarriers (#16333): `deliveryHold` rides both detailed `agent:activity`
             // and coarse `agent:activity_state`; any frame without it clears it.
             deliveryHold =

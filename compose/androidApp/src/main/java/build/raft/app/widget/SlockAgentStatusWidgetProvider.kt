@@ -268,10 +268,12 @@ class SlockAgentStatusWidgetProvider : AppWidgetProvider() {
                             appBot = appBot,
                         )
                     val hasCredentialHold = item.optCredentialHoldOrNull(activityDetailKind) != null
+                    // Web displayRunningWorkers (slock #18895): a refused Raft credential hides Workers too.
+                    val hasRaftCredentialHold = item.hasRaftCredentialHold(activityDetailKind)
                     val readinessState = item.optJSONObject("readiness")?.optString("state")?.trim()?.lowercase()
                     val holdingReadiness = readinessState == "blocked" || readinessState == "waiting" || readinessState == "offline"
                     val rawRunningWorkers =
-                        if (paused || appBot || hasActiveDeliveryHold || hasCredentialHold || holdingReadiness) {
+                        if (paused || appBot || hasActiveDeliveryHold || hasCredentialHold || hasRaftCredentialHold || holdingReadiness) {
                             null
                         } else {
                             item.optRunningWorkersCountOrNull()
@@ -369,6 +371,11 @@ class SlockAgentStatusWidgetProvider : AppWidgetProvider() {
             if (activityDetailKind != "idle") return null
             val obj = optJSONObject("credentialHold") ?: return null
             return AgentCredentialHoldReason.fromWireValue(obj.opt("reason") as? String)
+        }
+
+        private fun JSONObject.hasRaftCredentialHold(activityDetailKind: String?): Boolean {
+            if (activityDetailKind != "idle") return false
+            return optJSONObject("raftCredentialHold")?.opt("reason") == "raft_credential_refused"
         }
 
         private fun JSONObject.optFiniteNonNegativeLongOrNull(key: String): Long? {

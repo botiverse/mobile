@@ -6016,6 +6016,8 @@
     <string name="agent_status_credential_plan_model">プランに %1$s が含まれていません</string>
     <string name="agent_status_credential_plan_default_model">プランにこのモデルが含まれていません</string>
     <string name="agent_status_credential_billing">プロバイダーの残高がありません</string>
+    <string name="agent_status_raft_credential_refused">Raft の認証情報が無効です</string>
+    <string name="agent_status_raft_credential_refused_detail">Raft の認証情報が無効です：このコンピューターで新しい認証情報を取得できませんでした。エージェントを再起動してください。</string>
     <string name="agent_status_cant_respond">応答できません：%1$s</string>
     <string name="agent_status_cant_respond_short">応答できません</string>
     <string name="agent_status_delivery_hold_sign_in">%1$s のログインの確認が必要です</string>

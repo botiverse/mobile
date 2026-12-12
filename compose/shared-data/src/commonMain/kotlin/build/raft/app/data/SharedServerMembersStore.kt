@@ -502,6 +502,8 @@ data class SharedServerMemberStatus(
     val attention: AgentAttention? = null,
     /** Older daemon idle credential hold (`agent:activity` `credentialHold`, botiverse/slock #13276). */
     val credentialHold: AgentCredentialHoldReason? = null,
+    /** The agent's Raft credential is refused and could not be renewed (`raftCredentialHold`, idle only, slock #18895). */
+    val raftCredentialRefused: Boolean = false,
     /** The daemon holds this agent's deliveries on any activity or coarse state (botiverse/slock #16333). */
     val deliveryHold: AgentDeliveryHold? = null,
     /**
@@ -796,6 +798,7 @@ private fun MemberProfile?.toSharedServerMemberStatus(
             machineName = memberMachineName,
             readiness = resolvedReadiness,
             credentialHold = presenceFact.credentialHold,
+            raftCredentialRefused = presenceFact.raftCredentialRefused,
             deliveryHold = presenceFact.deliveryHold,
             runningWorkers = resolvedRunningWorkers,
             runningWorkersPresenceOnly = resolvedRunningWorkers != null && workersPresenceOnly,
@@ -1504,6 +1507,7 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                 if (fact.agentStatus != AgentStatus.Online) return@mapNotNull null
                 val count = normalizeAgentRunningWorkers(fact.runningWorkers) ?: return@mapNotNull null
                 if (fact.credentialHold != null) return@mapNotNull null
+                if (fact.raftCredentialRefused) return@mapNotNull null
                 // slock #18636: the server's hold record is the sole source of truth (no client-side expiry).
                 if (fact.deliveryHold != null) return@mapNotNull null
                 val profile = profiles[memberId.trim()] ?: return@mapNotNull null

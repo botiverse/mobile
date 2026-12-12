@@ -1827,6 +1827,12 @@ data class MemberPresenceUpdated(
      */
     val credentialHold: AgentCredentialHoldReason? = null,
     /**
+     * The server refuses the agent's Raft credential and its Computer could not get it a new one,
+     * with [detailKind] `idle` (the `raftCredentialHold` carrier of `agent:activity`, botiverse/slock
+     * #18895). False for every other status, and from older servers and daemons.
+     */
+    val raftCredentialRefused: Boolean = false,
+    /**
      * The daemon holds this agent's deliveries on any activity frame or coarse `agent:activity_state`
      * (the `deliveryHold` carrier, botiverse/slock #16333); absent means "not held" (or older daemon).
      */
