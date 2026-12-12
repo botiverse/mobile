@@ -2,7 +2,7 @@
 type: added
 area: ui
 platforms: [android, ios]
-pull_request: 0
+pull_request: 6748
 rollout: flag:mobile_text_autospace_v0
 ---
 

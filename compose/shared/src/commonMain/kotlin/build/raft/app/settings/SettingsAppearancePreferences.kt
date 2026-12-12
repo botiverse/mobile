@@ -281,7 +281,7 @@ internal fun SettingsAppearanceAppRows(
 private fun SettingsTextAutospaceRow() {
     SettingsAppearanceSwitchRow(
         title = stringResource(Res.string.settings_mobile_cjk_autospace),
-        checked = RaftTextAutospacePreference.enabled(),
+        checked = RaftTextAutospacePreference.observeEnabled(),
         onCheckedChange = { checked -> RaftTextAutospacePreference.setEnabled(checked) },
         divider = true,
     )

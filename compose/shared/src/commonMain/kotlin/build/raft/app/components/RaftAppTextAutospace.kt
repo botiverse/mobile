@@ -5,7 +5,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import build.raft.app.data.MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY
@@ -23,6 +22,7 @@ import build.raft.app.network.sync.DiagnosticFeatureFlagScope
 import build.raft.app.network.sync.ProcessDiagnosticFeatureFlagOverrides
 import build.raft.designsystem.text.LocalRaftTextAutospace
 import build.raft.designsystem.text.RaftTextAutospace
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /*
  * CJK/Latin auto spacing in the app (#proj-mobile:#625; the drawing is the design system's,
@@ -45,24 +45,31 @@ internal fun resolveRaftTextAutospace(flagOn: Boolean, settingOn: Boolean): Raft
 internal object RaftTextAutospacePreference {
     const val KEY: String = "mobile:text_autospace:enabled"
 
-    /** Set in this process ([setEnabled]): observable, so every text follows a change at once. */
-    private var changed by mutableStateOf<Boolean?>(null)
+    /** Set in this process ([setEnabled]): a flow, so every text follows a change at once. */
+    private val changed = MutableStateFlow<Boolean?>(null)
 
-    /** Read from storage once per process (plain cache: reading it never writes state). */
+    /** Read from storage once per process (plain cache). */
     private var stored: Boolean? = null
 
     /** The switch: a storage failure reads on (the default). */
     fun enabled(store: () -> SharedPreferenceStore = ::raftSharedPreferenceStore): Boolean =
-        changed ?: stored ?: runCatching { store().getBoolean(KEY, true) }.getOrDefault(true).also { stored = it }
+        changed.value ?: stored ?: runCatching { store().getBoolean(KEY, true) }.getOrDefault(true).also { stored = it }
+
+    /** [enabled], recomposing when the switch changes. */
+    @Composable
+    fun observeEnabled(): Boolean {
+        val set by changed.collectAsState()
+        return set ?: enabled()
+    }
 
     fun setEnabled(enabled: Boolean, store: () -> SharedPreferenceStore = ::raftSharedPreferenceStore) {
         runCatching { store().putBoolean(KEY, enabled) }
-        changed = enabled
+        changed.value = enabled
     }
 
     /** Tests: forget what was read and set, so the next [enabled] reads the store again. */
     internal fun resetForTest() {
-        changed = null
+        changed.value = null
         stored = null
     }
 }
@@ -135,5 +142,5 @@ private fun readRaftTextAutospaceFlag(provider: RaftSharedStoreProvider): Boolea
 internal fun rememberRaftAppTextAutospace(): RaftTextAutospace? {
     val flagOn = rememberRaftTextAutospaceFlag()
     // The stored switch is read only while the flag is on: off, nothing is spaced whatever it says.
-    return resolveRaftTextAutospace(flagOn, flagOn && RaftTextAutospacePreference.enabled())
+    return resolveRaftTextAutospace(flagOn, flagOn && RaftTextAutospacePreference.observeEnabled())
 }
