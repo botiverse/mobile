@@ -5482,8 +5482,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         }
         val current = _state.value
         val snapshot = current.snapshot ?: return null
+        // #raft-architecture:#67: a row with only an @ on a line the unread does not count is read too: a
+        // read that reaches the @ clears it (web conversationReadInboxItem `uncountedMention`).
         val matching =
-            snapshot.items.filter { item -> item.unreadCount > 0 && item.readReceiptChannelId()?.value == channelId }
+            snapshot.items.filter { item ->
+                (item.unreadCount > 0 || item.hasUncountedMention) && item.readReceiptChannelId()?.value == channelId
+            }
         if (matching.isEmpty()) {
             val unlisted = snapshot.items.none { item -> item.readReceiptChannelId()?.value == channelId }
             return if (
@@ -5508,11 +5512,17 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             val remoteReadOwner = overlayOwner(current)
             readOverlay.confirmAll(remoteReadOwner, rememberUnreadCleared(remoteReadOwner, covered))
             val coveredKeys = covered.mapTo(mutableSetOf(), InboxItem::key)
+            // #raft-architecture:#67: the read clears the count; it clears the @ only when it reaches the
+            // newest message the row is known to hold (a live @ applied past its frontier stays lit).
+            val mentionKeptKeys =
+                covered.filterNot { item -> coversRowMentionThroughLocked(maxReadSeq, item) }.mapTo(mutableSetOf(), InboxItem::key)
             val keepsRows = current.selectedFilter.keepsReadActivityRows()
             val items =
                 snapshot.items.mapNotNull { item ->
                     when {
                         item.key !in coveredKeys -> item
+                        item.key in mentionKeptKeys ->
+                            item.copy(unreadCount = 0, firstUnreadMessageId = null)
                         current.keepsReadRow(item.key) ->
                             item.copy(unreadCount = 0, firstUnreadMessageId = null, hasMention = false)
                         else -> null
@@ -5524,7 +5534,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     snapshot =
                         snapshot.copy(
                             items = items,
-                            totalCount = if (keepsRows) snapshot.totalCount else maxOf(0, snapshot.totalCount - covered.size),
+                            totalCount = if (keepsRows) snapshot.totalCount else maxOf(0, snapshot.totalCount - (covered.size - mentionKeptKeys.size)),
                             totalUnreadCount = maxOf(0, snapshot.totalUnreadCount - covered.sumOf(InboxItem::unreadCount))
                         )
                 )
@@ -9445,16 +9455,25 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     /**
      * #raft-architecture:#67: whether [prediction]'s read reaches [item]'s @. A read of the whole
      * conversation does; a read to a seq does when it is at or past the newest message the row is
-     * known to hold (its served read-state latest activity, or a live message applied since). The
-     * message carrying the @ is at or before that. A row with no @, or with no known position,
-     * is read as before.
+     * known to hold (its served read-state latest activity, the position it shows, or a live message
+     * applied since). The message carrying the @ is at or before that. A row with no @, or with no
+     * known position, is read as before. Conservative: a row kept lit wrongly is settled by the
+     * server's next answer, while one cleared wrongly loses an @ the server keeps.
      */
     private fun coversRowMentionLocked(prediction: ReadReceiptPrediction, item: InboxItem): Boolean {
-        if (!item.hasMention) return true
         val readSeq = (prediction.target as? ReadReceiptTarget.ToSeq)?.seq ?: return true
+        return coversRowMentionThroughLocked(readSeq, item)
+    }
+
+    /** [coversRowMentionLocked] for a read through [readSeq] (this device's or another's). */
+    private fun coversRowMentionThroughLocked(readSeq: Long, item: InboxItem): Boolean {
+        if (!item.hasMention) return true
         val rowSeq =
-            listOfNotNull(item.readStateLatestActivitySeq?.takeIf(::isCanonicalActivitySeq), appliedThroughLocked(item))
-                .maxWithOrNull { a, b -> compareActivitySeq(a, b) }
+            listOfNotNull(
+                item.readStateLatestActivitySeq?.takeIf(::isCanonicalActivitySeq),
+                item.latestActivitySeq?.takeIf(::isCanonicalActivitySeq),
+                appliedThroughLocked(item),
+            ).maxWithOrNull { a, b -> compareActivitySeq(a, b) }
                 ?: return true
         return compareActivitySeq(readSeq.toString(), rowSeq) >= 0
     }
