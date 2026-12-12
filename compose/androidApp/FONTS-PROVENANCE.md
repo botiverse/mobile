@@ -9,3 +9,12 @@ All bundled Latin UI faces are SIL Open Font License 1.1.
 
 The Raft Design System fixes these faces (raft-ui fonts.css); there is no user font setting.
 They ship per weight in Android `res/font`, iOS `Fonts/` and the designsystem compose-resources.
+
+## Android symbol fallback
+
+| Face | Role | Source | License |
+|---|---|---|---|
+| Raft Symbols Fallback (`compose/shared/src/androidMain/res/font/raft_symbols_fallback.ttf`) | Android only: glyph fallback after Space Grotesk / Space Mono, before the system fonts (arrows, math, technical symbols, dingbats; #proj-mobile:#628) | Subset and merge of Noto Sans Symbols (wght 400), Noto Sans Symbols 2 and Noto Sans Math from google/fonts `97b86ff6f36da243cc5de16185f9e82eebec2970`, built by `scripts/generate_symbol_fallback_font.py` | `NotoSansSymbols-OFL.txt` / OFL 1.1 |
+
+The subset leaves out code points the brand faces have, emoji, and GB 2312 symbols (those stay
+with the system CJK fonts). Rebuild it with the script; do not edit the TTF by hand.
