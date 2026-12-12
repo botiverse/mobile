@@ -12,6 +12,7 @@ import build.raft.app.shared.data.local.MessagePreviewEntity
 import build.raft.app.shared.data.local.SelectCanonicalFactInScope
 import build.raft.app.shared.data.local.SyncCursorEntity
 import build.raft.messagesync.core.MessageVersionMergeDecision
+import build.raft.messagesync.core.isRegressingActionCardState
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineDispatcher
@@ -3381,16 +3382,13 @@ private val ACTION_CARD_ONE_WAY_BYTES_MARKERS = listOf(
     "\"state\":\"declined\"",
 )
 
-private fun isTerminalActionCardState(state: String): Boolean =
-    when (state.trim().lowercase()) {
-        "executed", "closed", "withdrawn", "expired", "declined" -> true
-        else -> false
-    }
-
 /**
  * [storedCard] (the stored copy of this card) under a frame card that may not know its optional
- * keys, or under a stale `prepared` copy arriving after a terminal card mutation (`dm:@artin:#195`).
- * Reconfirmation bumps `confirmationVersion` strictly higher and is allowed to return to `prepared`.
+ * keys, or under a stale open copy (`prepared`, `frozen`, `reconfirm_required`, ...) arriving after
+ * a terminal card mutation (`dm:@artin:#195`). A terminal card goes back to an open state only
+ * when both copies carry `confirmationVersion` and the incoming one is strictly higher (a
+ * reopened / reconfirmed card, web slock#18926): message-sync-core [isRegressingActionCardState],
+ * the same rule the screen merge reads (`ThreadActionCard.isNewerThan`).
  */
 private fun CanonicalMessageEnvelopeV2.withStoredActionCardKeys(
     storedCard: CanonicalActionMetadataV2.ActionCard?,
@@ -3399,12 +3397,15 @@ private fun CanonicalMessageEnvelopeV2.withStoredActionCardKeys(
     if (storedCard == null) return this
     val storedVer = storedCard.confirmationVersion
     val incomingVer = card.confirmationVersion
-    val isStalePreparedOverTerminal =
-        isTerminalActionCardState(storedCard.state) &&
-            card.state.equals("prepared", ignoreCase = true) &&
-            (storedVer == null || incomingVer == null || incomingVer <= storedVer)
+    val isStaleOpenOverTerminal =
+        isRegressingActionCardState(
+            storedState = storedCard.state,
+            incomingState = card.state,
+            storedConfirmationVersion = storedVer,
+            incomingConfirmationVersion = incomingVer,
+        )
     val kept =
-        if (isStalePreparedOverTerminal) {
+        if (isStaleOpenOverTerminal) {
             storedCard.copy(
                 sourceServerId = storedCard.sourceServerId ?: card.sourceServerId,
                 targetServerName = storedCard.targetServerName ?: card.targetServerName,
