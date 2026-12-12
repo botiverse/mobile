@@ -2,7 +2,7 @@
 type: added
 area: agents
 platforms: [android, ios, desktop]
-pull_request: 0
+pull_request: 6800
 rollout: flag:agent_runtime_oar_minimax_code
 ---
 
