@@ -16,11 +16,13 @@ import build.raft.app.settings.retainedAppShellSelectedTab
  * one-shot open:
  * - Chat's place is the conversation open in it. A reply thread open over that conversation is a pane of it (its
  *   beside memory comes later): the conversation stays the place. A focused message is a one-shot open: not kept.
- * - The list pages (Activity, Members) land on their list with nothing open beside it. Activity then reopens the
- *   conversation opened from it last time (ActivityArrivalReopen.kt, web activityArrivalOpen) when nothing it opened
- *   itself is showing: that conversation is a reading pane, not a place.
+ * - The list pages (Activity, Members) land on their list with nothing open beside it, also when the click is on the
+ *   page you are on (web: "a list page lands clean even when it is the page you are on"), so the rail brings back
+ *   Activity's collapsed list from the conversation it opened. Activity then reopens the conversation opened from it
+ *   last time (ActivityArrivalReopen.kt, web activityArrivalOpen) when nothing it opened itself is showing, once per
+ *   visit: that conversation is a reading pane, not a place.
  * - Tasks already comes back on its list (its task column closes when Tasks is left) and Settings keeps its own page:
- *   a click leaves them as they are, as it leaves the surface you are on (re-selecting Chat keeps its conversation).
+ *   a click leaves them as they are, as re-selecting Chat keeps its conversation.
  *
  * Places hold identity only, as the history entries they are (RaftWideNavigationHistory.kt), and live in memory per
  * shell. The conversation Chat shows also persists as its server's last conversation (ServerLastConversation.kt).
@@ -96,8 +98,15 @@ internal data class RaftRailPlaces(
         openedOn: String?,
     ): RaftRailLanding {
         val target = retainedAppShellSelectedTab(tab)
-        if (shown == null || shown.surface == target || retainedAppShellSelectedTab(selectedTab) != target) {
-            return RaftRailLanding.Keep
+        if (shown == null || retainedAppShellSelectedTab(selectedTab) != target) return RaftRailLanding.Keep
+        if (shown.surface == target) {
+            // web useRailMode `selectRailMode`: "A list page lands clean even when it is the page you are on". With
+            // Activity's list collapsed, this click is the way back to it from what it opened (#proj-mobile:#630).
+            return if (target in RaftRailListTabs && shown.detail != null) {
+                RaftRailLanding.Restore(RaftWideNavEntry(shown.serverId, target))
+            } else {
+                RaftRailLanding.Keep
+            }
         }
         return when (target) {
             RaftRailChatTab -> {

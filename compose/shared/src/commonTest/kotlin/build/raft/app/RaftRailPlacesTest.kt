@@ -230,6 +230,41 @@ class RaftRailPlacesTest {
                 expected = RaftRailLanding.Keep,
             ),
             Case(
+                "re-selecting Activity with a conversation open lands on its list: the way back while the list is collapsed",
+                places = seen(on("home", proj), on("activity"), on("activity", ana)),
+                before = on("activity", ana),
+                tab = "activity",
+                open = ana,
+                openedOn = "activity",
+                expected = RaftRailLanding.Restore(on("activity")),
+            ),
+            Case(
+                "re-selecting Activity with an Artifact open lands on its list",
+                places = seen(on("activity")),
+                before =
+                    RaftWideNavEntry(
+                        "s1",
+                        "activity",
+                        RaftWideNavDetail.Artifact(build.raft.app.data.ArtifactLinkTarget(id = "a1")),
+                    ),
+                tab = "activity",
+                expected = RaftRailLanding.Restore(on("activity")),
+            ),
+            Case(
+                "re-selecting Activity's list with nothing open leaves it as it is",
+                places = seen(on("activity")),
+                before = on("activity"),
+                tab = "activity",
+                expected = RaftRailLanding.Keep,
+            ),
+            Case(
+                "re-selecting Members with a member open lands on its list",
+                places = seen(member),
+                before = member,
+                tab = "members",
+                expected = RaftRailLanding.Restore(on("members")),
+            ),
+            Case(
                 "re-selecting Chat keeps the conversation it shows",
                 places = seen(on("home", proj)),
                 before = on("home", proj),
