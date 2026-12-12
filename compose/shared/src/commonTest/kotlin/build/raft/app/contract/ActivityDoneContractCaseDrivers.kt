@@ -462,6 +462,13 @@ private class GatedHoldInbox(private val first: InboxSnapshot) : InboxRepository
         }
     }
 
+    // `by` hands every member to the delegate, defaults too: the store's serverId overload must come here.
+    override suspend fun markDone(
+        serverId: ServerId?,
+        channelId: ChannelId,
+        frontier: InboxDoneFrontier,
+    ): DataResult<InboxDoneResult> = markDone(channelId, frontier)
+
     override suspend fun markDone(channelId: ChannelId, frontier: InboxDoneFrontier): DataResult<InboxDoneResult> {
         val deferred = CompletableDeferred<DataResult<InboxDoneResult>>()
         pendingDone = deferred
@@ -476,6 +483,12 @@ private class GatedHoldInbox(private val first: InboxSnapshot) : InboxRepository
 private class GatedHoldConversations : ConversationRepository by FakeConversationRepository() {
     var pendingThreadDone: CompletableDeferred<DataResult<ThreadActionResult>>? = null
         private set
+
+    override suspend fun markThreadDone(
+        serverId: ServerId?,
+        threadChannelId: ChannelId,
+        frontier: InboxDoneFrontier,
+    ): DataResult<ThreadActionResult> = markThreadDone(threadChannelId, frontier)
 
     override suspend fun markThreadDone(threadChannelId: ChannelId, frontier: InboxDoneFrontier): DataResult<ThreadActionResult> {
         val deferred = CompletableDeferred<DataResult<ThreadActionResult>>()
