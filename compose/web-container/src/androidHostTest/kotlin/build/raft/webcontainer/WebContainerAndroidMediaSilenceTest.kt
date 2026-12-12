@@ -37,7 +37,7 @@ class WebContainerAndroidMediaSilenceTest {
     fun setUp() {
         WebContainerAndroidKeepAlive.clearAll()
         WebMediaSilencerAndroid.setAudioMuted = { view, muted -> muteCalls += view to muted }
-        WebMediaSilencerAndroid.runPauseScript = { view -> pauseRuns += view }
+        WebMediaSilencerAndroid.runPauseScript = { view, _ -> pauseRuns += view }
         val controller = Robolectric.buildActivity(Activity::class.java).create()
         activity = controller.get()
         controller.start().resume().visible()
