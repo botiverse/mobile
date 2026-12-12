@@ -107,7 +107,8 @@ class ThreadActionCardVersionMismatchTest {
         h.store.dispatch(ThreadActionCardSpecIntent.Press("m-1", "go", card(), spec("go", execute)))
         runCurrent()
         // Sent once, under the version this client drew; nothing pressed again.
-        assertEquals(listOf(3 to null), h.calls)
+        assertEquals(listOf<Int?>(3), h.calls.map { it.first })
+        assertTrue(h.calls.all { it.second == null })
         // The card as it is now, through the thread's card merge, and the line asking to check it.
         assertEquals(listOf("m-1" to current), h.applied)
         assertEquals(ThreadActionCardSpecError.CardChanged, h.store.state.value.errors["m-1"])
@@ -118,7 +119,8 @@ class ThreadActionCardVersionMismatchTest {
         h.answers += DataResult.Content(ActionCardExecuteOutcome.Executed(current.copy(state = "executed")))
         h.store.dispatch(ThreadActionCardSpecIntent.Press("m-1", "go", current, spec("go", execute)))
         runCurrent()
-        assertEquals(listOf(3 to null, 4 to null), h.calls)
+        assertEquals(listOf<Int?>(3, 4), h.calls.map { it.first })
+        assertTrue(h.calls.all { it.second == null })
         assertNull(h.store.state.value.errors["m-1"])
     }
 
@@ -175,7 +177,7 @@ class ThreadActionCardVersionMismatchTest {
         h.answers += DataResult.Content(ActionCardExecuteOutcome.Executed(current.copy(state = "executed")))
         h.store.dispatch(ThreadActionCardSpecIntent.SubmitForm(values))
         runCurrent()
-        assertEquals(listOf(3, 4), h.calls.map { it.first })
+        assertEquals(listOf<Int?>(3, 4), h.calls.map { it.first })
         assertNull(h.store.state.value.form)
     }
 
