@@ -55,6 +55,12 @@ import kotlin.time.TimeSource
     val onlineCount: Int = 0,
     val latestDaemonVersion: String? = null,
     val latestComputerVersion: String? = null,
+    /**
+     * Live OAR suggested CLI versions as last served by `GET /api/servers/:id/machines`
+     * (`suggested_runtime_versions_live_v0`, `slock#18925`). Memory-only (not persisted to durable
+     * storage); null when the server omits it, sends null/malformed, or before the first network read.
+     */
+    val suggestedRuntimeVersions: SuggestedRuntimeVersionsManifest? = null,
     val status: SharedComputersLoadStatus = SharedComputersLoadStatus.Idle,
     val hasSnapshot: Boolean = false,
     val refreshing: Boolean = false,
@@ -634,6 +640,7 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
                             onlineCount = result.data.onlineCount,
                             latestDaemonVersion = result.data.latestDaemonVersion,
                             latestComputerVersion = result.data.latestComputerVersion,
+                            suggestedRuntimeVersions = result.data.suggestedRuntimeVersions,
                             status = SharedComputersLoadStatus.Loaded,
                             hasSnapshot = true,
                             canAddComputer = current.canAddComputer,

@@ -20,6 +20,8 @@ import build.raft.app.data.RuntimeAuthRequestError
 import build.raft.app.data.RuntimeAuthRuntime
 import build.raft.app.data.RuntimeAuthView
 import build.raft.app.data.RuntimeUpgradeResult
+import build.raft.app.data.SuggestedRuntimeVersionEntry
+import build.raft.app.data.SuggestedRuntimeVersionsManifest
 import build.raft.app.data.runtimeform.v2.ParsedRuntimeFormV2
 import build.raft.app.data.runtimeform.v2.RuntimeFormV2Choice
 import build.raft.app.data.runtimeform.v2.RuntimeFormV2Field
@@ -565,5 +567,75 @@ class RuntimeFormV2ModelUpgradeUiTest {
         waitForIdle()
         onNodeWithTag("runtime-upgrade-action").assertDoesNotExist()
         onNodeWithText("1 model requires upgrading Claude Code. Update it on the Computer.").assertIsDisplayed()
+    }
+
+    @Test
+    fun servedSuggestedVersionsDrivesLayer2HintWithoutChangingUpgradeRequest() = runRobolectricComposeUiTest {
+        val offeredView =
+            RuntimeAuthView(
+                canAct = true,
+                availability = RuntimeAuthAvailability.Ok,
+                upgradableRuntimes = listOf(RuntimeAuthRuntime.Codex),
+            )
+        val upgraded = mutableListOf<RuntimeAuthRuntime>()
+        val ops =
+            FakeUpgradeOps(
+                authView = offeredView,
+                nextUpgrade = { runtime ->
+                    upgraded += runtime
+                    RuntimeAuthCall.Done(RuntimeUpgradeResult.Upgraded(from = "0.177.3", to = "0.181.0"))
+                },
+            )
+        val loaded = modelForm(runtimeId = "codex")
+        val served =
+            SuggestedRuntimeVersionsManifest(
+                schemaVersion = 1,
+                updatedAt = "2026-12-12",
+                runtimes = mapOf("codex" to SuggestedRuntimeVersionEntry(version = "0.180.0", reason = "Supports GPT-6.4")),
+            )
+        var target by mutableStateOf(
+            RuntimeModelUpgradeTarget(
+                serverId = "srv-1",
+                machineId = "m-1",
+                runtimeId = "codex",
+                runtimeVersion = "0.177.3",
+                suggestedRuntimeVersions = null,
+                canManage = true,
+                ops = ops,
+            )
+        )
+
+        setContent {
+            RaftDesignSystemTheme {
+                Column(Modifier.fillMaxSize()) {
+                    RuntimeFormV2Fields(
+                        loaded = loaded,
+                        values = emptyMap(),
+                        onChange = { _, _ -> },
+                        errors = emptyMap(),
+                        serverErrorKeys = emptySet(),
+                        serverMessage = null,
+                        editing = false,
+                        advancedOpen = false,
+                        onAdvancedOpenChange = {},
+                        enabled = true,
+                        upgradeTarget = target,
+                    )
+                }
+            }
+        }
+
+        waitForIdle()
+        // At bundled floor (0.177.3) with no served override: no Layer 2 hint.
+        onNodeWithTag("runtime-form-v2-model-status").assertDoesNotExist()
+
+        // Served floor moves to 0.180.0 -> Layer 2 hint appears and Upgrade still calls codex with no version arg.
+        target = target.copy(suggestedRuntimeVersions = served)
+        waitForIdle()
+        onNodeWithTag("runtime-upgrade-action").assertIsDisplayed()
+        onNodeWithText("Upgrade").performClick()
+        waitForIdle()
+        assertEquals(1, ops.upgradeCalls)
+        assertEquals(listOf(RuntimeAuthRuntime.Codex), upgraded)
     }
 }

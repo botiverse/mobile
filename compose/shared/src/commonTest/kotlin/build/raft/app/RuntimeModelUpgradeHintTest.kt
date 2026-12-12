@@ -3,9 +3,13 @@ package build.raft.app
 import build.raft.app.data.RuntimeOperationErrorCode
 import build.raft.app.data.RuntimeUpgradeResult
 import build.raft.app.data.RuntimeUpgradeUnsupportedReason
+import build.raft.app.data.SuggestedRuntimeVersionEntry
+import build.raft.app.data.SuggestedRuntimeVersionsManifest
+import build.raft.app.data.parseSuggestedRuntimeVersions
 import build.raft.app.data.runtimeform.v2.RuntimeFormV2SourceStatus
 import build.raft.app.data.runtimeform.v2.RuntimeFormV2UnavailableChoice
 import build.raft.app.resources.*
+import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -129,21 +133,119 @@ class RuntimeModelUpgradeHintTest {
         val layer2Codex =
             resolveModelUpgradeHint(
                 runtimeId = "codex",
-                installedVersion = "codex-cli 0.150.0",
+                installedVersion = "codex-cli 0.166.0",
                 sourceStatus = null,
                 unavailableOptions = planOnly,
             )
-        assertEquals(RuntimeModelUpgradeHint.SuggestedVersion("0.150.0", "0.166.0"), layer2Codex)
+        assertEquals(RuntimeModelUpgradeHint.SuggestedVersion("0.166.0", "0.177.3"), layer2Codex)
         assertFalse(layer2Codex!!.isDanger)
 
         // Prerelease strictly below floor triggers Layer 2; at or above floor returns null.
         assertEquals(
-            RuntimeModelUpgradeHint.SuggestedVersion("0.166.0-rc.1", "0.166.0"),
-            resolveModelUpgradeHint("codex", "0.166.0-rc.1", null, emptyList()),
+            RuntimeModelUpgradeHint.SuggestedVersion("0.177.3-rc.1", "0.177.3"),
+            resolveModelUpgradeHint("codex", "0.177.3-rc.1", null, emptyList()),
         )
-        assertNull(resolveModelUpgradeHint("codex", "0.166.0", null, emptyList()))
+        assertNull(resolveModelUpgradeHint("codex", "0.177.3", null, emptyList()))
         assertNull(resolveModelUpgradeHint("claude", "2.1.321 (Claude Code)", null, emptyList()))
         assertNull(resolveModelUpgradeHint("gemini", "1.0.0", null, emptyList()))
+    }
+
+    @Test
+    fun servedSuggestedVersionsOverridesFloorOnlyWhenHigherOrEqualAndFallsBackToBundled() {
+        val servedHigher =
+            SuggestedRuntimeVersionsManifest(
+                schemaVersion = 1,
+                updatedAt = "2026-12-12",
+                runtimes =
+                    mapOf(
+                        "codex" to SuggestedRuntimeVersionEntry(version = "0.180.0", reason = "Supports GPT-6.4"),
+                        "gemini" to SuggestedRuntimeVersionEntry(version = "1.5.0", reason = "Supports Gemini next"),
+                    ),
+            )
+
+        // Bundled: 0.177.3 is at the floor -> no hint.
+        assertNull(resolveModelUpgradeHint("codex", "0.177.3", null, emptyList(), servedSuggestedVersions = null))
+
+        // Served floor moved to 0.180.0 -> 0.177.3 now triggers Layer 2 with served version and reason.
+        assertEquals(
+            RuntimeModelUpgradeHint.SuggestedVersion("0.177.3", "0.180.0"),
+            resolveModelUpgradeHint("codex", "0.177.3", null, emptyList(), servedSuggestedVersions = servedHigher),
+        )
+        assertEquals(
+            "Supports GPT-6.4",
+            suggestedVersionAdviceForRuntime("codex", "0.177.3", servedSuggestedVersions = servedHigher)?.reason,
+        )
+
+        // A runtime the served copy does not list keeps its bundled floor.
+        assertEquals(
+            RuntimeModelUpgradeHint.SuggestedVersion("2.1.200", "2.1.321"),
+            resolveModelUpgradeHint("claude", "2.1.200", null, emptyList(), servedSuggestedVersions = servedHigher),
+        )
+
+        // A runtime newly listed by the served copy (absent from bundled) uses the served entry,
+        // including Raft-to-OAR alias mapping (e.g. kimi-sdk -> kimi).
+        val servedWithAlias =
+            servedHigher.copy(
+                runtimes =
+                    servedHigher.runtimes +
+                        ("kimi" to SuggestedRuntimeVersionEntry(version = "2.0.0", reason = "Supports Kimi next")),
+            )
+        assertEquals(
+            RuntimeModelUpgradeHint.SuggestedVersion("1.2.0", "1.5.0"),
+            resolveModelUpgradeHint("gemini", "1.2.0", null, emptyList(), servedSuggestedVersions = servedWithAlias),
+        )
+        assertEquals(
+            RuntimeModelUpgradeHint.SuggestedVersion("1.9.0", "2.0.0"),
+            resolveModelUpgradeHint("kimi-sdk", "1.9.0", null, emptyList(), servedSuggestedVersions = servedWithAlias),
+        )
+
+        // A served entry lower than (or a prerelease of) this build's bundled floor is ignored:
+        // the higher bundled floor AND bundled reason win.
+        val servedLower =
+            SuggestedRuntimeVersionsManifest(
+                schemaVersion = 1,
+                updatedAt = "2026-12-10",
+                runtimes =
+                    mapOf(
+                        "codex" to SuggestedRuntimeVersionEntry(version = "0.166.0", reason = "Old"),
+                        "claude" to SuggestedRuntimeVersionEntry(version = "2.1.321-alpha.1", reason = "Prerelease"),
+                    ),
+            )
+        val codexLowerAdvice =
+            suggestedVersionAdviceForRuntime("codex", "0.160.0", servedSuggestedVersions = servedLower)
+        assertEquals("0.177.3", codexLowerAdvice?.suggestedMinVersion)
+        assertEquals(OAR_BUNDLED_SUGGESTED_VERSIONS.getValue("codex").reason, codexLowerAdvice?.reason)
+        val claudeLowerAdvice =
+            suggestedVersionAdviceForRuntime("claude", "2.1.200", servedSuggestedVersions = servedLower)
+        assertEquals("2.1.321", claudeLowerAdvice?.suggestedMinVersion)
+        assertEquals(OAR_BUNDLED_SUGGESTED_VERSIONS.getValue("claude").reason, claudeLowerAdvice?.reason)
+
+        // Same version as bundled accepts the served reason.
+        val servedSameVersion =
+            SuggestedRuntimeVersionsManifest(
+                schemaVersion = 1,
+                updatedAt = "2026-12-12",
+                runtimes =
+                    mapOf("claude" to SuggestedRuntimeVersionEntry(version = "2.1.321", reason = "Updated note")),
+            )
+        assertEquals(
+            "Updated note",
+            suggestedVersionAdviceForRuntime("claude", "2.1.200", servedSuggestedVersions = servedSameVersion)?.reason,
+        )
+
+        // Malformed served payloads parse to null and fall back to the bundled floor.
+        assertNull(parseSuggestedRuntimeVersions(Json.parseToJsonElement("""{"schemaVersion":99,"updatedAt":"2026-12-12","runtimes":{}}""")))
+        assertNull(parseSuggestedRuntimeVersions(Json.parseToJsonElement("""{"schemaVersion":"1","updatedAt":"2026-12-12","runtimes":{}}""")))
+        assertNull(parseSuggestedRuntimeVersions(Json.parseToJsonElement(""""not a manifest"""")))
+        assertNull(
+            resolveModelUpgradeHint(
+                "codex",
+                "0.177.3",
+                null,
+                emptyList(),
+                servedSuggestedVersions = parseSuggestedRuntimeVersions(Json.parseToJsonElement("""{"schemaVersion":99,"runtimes":{}}""")),
+            )
+        )
     }
 
     @Test
