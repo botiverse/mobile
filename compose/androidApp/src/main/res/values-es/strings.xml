@@ -106,6 +106,7 @@
     <string name="push_body_app_removed_by_maker">Ya no tiene acceso a este servidor: sus inicios de sesión, los inicios de sesión de agentes y el bot han terminado.</string>
     <string name="push_title_mcp_sign_in_again">Vuelve a iniciar sesión en %1$s</string>
     <string name="push_body_mcp_shared_sign_in_again">Los agentes de %1$s no pueden usar %2$s hasta que alguien vuelva a iniciar sesión: se rechazó su inicio de sesión. Configuración › Apps › %2$s.</string>
+    <string name="push_title_agent_migration_completed">%1$s terminó de mudarse</string>
     <string name="notification_unread_general_channel_name">Mensajes no leídos</string>
     <string name="notification_unread_general_channel_description">Notificaciones generales de mensajes de Raft sin leer.</string>
     <string name="notification_unread_channel_channel_name">Mensajes de canales sin leer</string>

@@ -106,6 +106,7 @@
     <string name="push_body_app_removed_by_maker">Ele não tem mais acesso a este servidor: os logins, os logins de agentes e o bot foram encerrados.</string>
     <string name="push_title_mcp_sign_in_again">Entre no %1$s novamente</string>
     <string name="push_body_mcp_shared_sign_in_again">Os agentes em %1$s não podem usar %2$s até que alguém entre novamente: o login foi recusado. Configurações › Apps › %2$s.</string>
+    <string name="push_title_agent_migration_completed">%1$s terminou a mudança</string>
     <string name="notification_unread_general_channel_name">Mensagens não lidas</string>
     <string name="notification_unread_general_channel_description">Notificações gerais de mensagens não lidas do Raft.</string>
     <string name="notification_unread_channel_channel_name">Mensagens não lidas de canais</string>

@@ -106,6 +106,7 @@
     <string name="push_body_app_removed_by_maker">它已無法再存取此伺服器：它的登入、Agent 登入和 Bot 都已失效。</string>
     <string name="push_title_mcp_sign_in_again">重新登入 %1$s</string>
     <string name="push_body_mcp_shared_sign_in_again">%1$s 上的 Agent 無法使用 %2$s，直到有人重新登入：它的登入已被拒絕。設定 › 應用程式 › %2$s。</string>
+    <string name="push_title_agent_migration_completed">%1$s 已遷移完成</string>
     <string name="notification_unread_general_channel_name">未讀訊息</string>
     <string name="notification_unread_general_channel_description">Raft 的一般未讀訊息通知。</string>
     <string name="notification_unread_channel_channel_name">頻道未讀訊息</string>

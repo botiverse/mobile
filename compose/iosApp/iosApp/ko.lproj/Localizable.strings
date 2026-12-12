@@ -65,3 +65,4 @@
 "push.body.app_removed_by_maker" = "이 앱은 더 이상 이 서버에 접근할 수 없습니다. 로그인, 에이전트 로그인, 봇이 종료되었습니다.";
 "push.title.mcp_sign_in_again" = "%1$@에 다시 로그인하세요";
 "push.body.mcp_shared_sign_in_again" = "누군가 다시 로그인할 때까지 %1$@의 에이전트는 %2$@을(를) 사용할 수 없어요. 로그인이 거부됐어요. 설정 › 앱 › %2$@.";
+"push.title.agent_migration_completed" = "%1$@님의 이전이 완료됐어요";

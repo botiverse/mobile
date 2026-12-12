@@ -67,3 +67,5 @@
 /* Shared MCP App connection needs signing in again notice (preview key set 8, slock #18268). */
 "push.title.mcp_sign_in_again" = "Sign in to %1$@ again";
 "push.body.mcp_shared_sign_in_again" = "Agents on %1$@ can’t use %2$@ until someone signs in again: its sign-in was rejected. Settings › Apps › %2$@.";
+/* Agent migration finished notice (preview key set 9, slock #18923). */
+"push.title.agent_migration_completed" = "%1$@ finished moving";

@@ -63,3 +63,4 @@
 "push.body.app_removed_by_maker" = "このサーバーへのアクセス権はなくなりました。ログイン、エージェントのログイン、ボットは終了しました。";
 "push.title.mcp_sign_in_again" = "%1$@ にもう一度ログイン";
 "push.body.mcp_shared_sign_in_again" = "%1$@ のエージェントは、誰かがもう一度ログインするまで %2$@ を使えません。ログインが拒否されました。設定 › アプリ › %2$@。";
+"push.title.agent_migration_completed" = "%1$@ の移行が完了しました";

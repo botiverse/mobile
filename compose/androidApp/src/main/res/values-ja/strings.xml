@@ -105,6 +105,7 @@
     <string name="push_body_app_removed_by_maker">このサーバーへのアクセス権はなくなりました。ログイン、エージェントのログイン、ボットは終了しました。</string>
     <string name="push_title_mcp_sign_in_again">%1$s にもう一度ログイン</string>
     <string name="push_body_mcp_shared_sign_in_again">%1$s のエージェントは、誰かがもう一度ログインするまで %2$s を使えません。ログインが拒否されました。設定 › アプリ › %2$s。</string>
+    <string name="push_title_agent_migration_completed">%1$s の移行が完了しました</string>
     <string name="notification_unread_general_channel_name">未読メッセージ</string>
     <string name="notification_unread_general_channel_description">Raft の一般的な未読メッセージ通知。</string>
     <string name="notification_unread_channel_channel_name">チャンネルの未読メッセージ</string>

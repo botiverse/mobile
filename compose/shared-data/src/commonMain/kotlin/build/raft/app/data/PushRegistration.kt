@@ -70,11 +70,11 @@ private val pushDeliveryStatusJson = Json {
     /** The OS notification permission: `granted`, `denied`, `provisional` or `unknown`. */
     val osPermission: String? = null,
     /**
-     * The newest preview localization key set this build ships (contract §3.1): 8 = every §1.5 key
+     * The newest preview localization key set this build ships (contract §3.1): 9 = every §1.5 key
      * through App permission update notices (slock #16546), Agent Lounge labels (slock #16691),
      * MCP App/account revoke & account-request decline notices (slock #17645, #17647),
      * App removed-by-its-maker notices (slock #17634), and shared MCP connection sign-in-again
-     * notices (slock #18268). APNs then carries `loc-key`s only from that set; any other key
+     * notices (slock #18268), and agent migration finished notices (slock #18923). APNs then carries `loc-key`s only from that set; any other key
      * arrives as plain English text.
      */
     val previewKeySet: Int? = null
@@ -90,19 +90,19 @@ private val pushDeliveryStatusJson = Json {
  * `push.body.*`), the App permission update keys (slock #16546), the Agent Lounge label keys
  * (slock #16691), the MCP App/account revoke & account-request decline keys (slock #17645,
  * #17647), the App removed-by-its-maker keys (slock #17634), and the shared MCP connection
- * sign-in-again keys (slock #18268), all in each Localizable.strings of the app. iOS has no
+ * sign-in-again keys (slock #18268), and the agent migration finished key (slock #18923), all in each Localizable.strings of the app. iOS has no
  * service extension and shows an unknown `loc-key` verbatim, so a newer set waits until its keys
  * are in every catalog.
  */
-@RaftCoreInternalApi const val RAFT_PUSH_PREVIEW_KEY_SET = 8
+@RaftCoreInternalApi const val RAFT_PUSH_PREVIEW_KEY_SET = 9
 
 /**
- * The preview key set the Android app ships: 8 = set 7 plus the shared MCP connection
- * sign-in-again keys (slock #18268), all in its string resources
+ * The preview key set the Android app ships: 9 = set 8 plus the agent migration
+ * finished key (slock #18923), all in its string resources
  * (AndroidPushCopyKeys, pinned to the slock catalogue by AndroidNotificationCopyVectorTest).
  * FCM then sends the plain title with the subtitle on its own.
  */
-const val RAFT_ANDROID_PUSH_PREVIEW_KEY_SET = 8
+const val RAFT_ANDROID_PUSH_PREVIEW_KEY_SET = 9
 
 /**
  * What the device reports with its registration (contract §3.1). [legacyPreviewMode] is set only
