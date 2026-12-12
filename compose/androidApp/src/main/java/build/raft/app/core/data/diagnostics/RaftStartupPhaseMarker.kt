@@ -1,6 +1,7 @@
 package build.raft.app.core.data.diagnostics
 
 import android.app.ActivityManager
+import android.app.Service
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
@@ -188,6 +189,55 @@ internal object RaftStartupPhaseMarker {
         }
     }
 
+    /**
+     * Records that this app's own foreground service [serviceName] (class simple name) is running with
+     * [foregroundServiceType] ([android.content.pm.ServiceInfo] `FOREGROUND_SERVICE_TYPE_*` bits), so
+     * an exit at importance 125 can name what held the process (#wg-mobile-feedback:#383). In memory at
+     * once, on disk on the background writer (no main-thread disk I/O from `Service.onStartCommand`).
+     * Only the class name and the type: never the intent or its extras. Never throws.
+     */
+    fun foregroundServiceStarted(serviceName: String, foregroundServiceType: Int) {
+        runCatching {
+            val entry = foregroundServiceEntry(serviceName, foregroundServiceType)
+            val changed =
+                updateForegroundServicesInMemoryLocked { services ->
+                    services.filterNot { it.substringBefore(':') == entry.substringBefore(':') } + entry
+                }
+            if (changed) asyncWriter.execute { runCatching { writeCurrentSynchronized() } }
+        }
+    }
+
+    /** [foregroundServiceStarted] for [service] right after its `startForeground` succeeded: its class and current type. */
+    fun foregroundServiceStarted(service: Service) {
+        runCatching {
+            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) service.foregroundServiceType else 0
+            foregroundServiceStarted(service.javaClass.simpleName, type)
+        }
+    }
+
+    /** [foregroundServiceStopped] for [service] (`stopForeground`, or `onDestroy`). */
+    fun foregroundServiceStopped(service: Service) {
+        runCatching { foregroundServiceStopped(service.javaClass.simpleName) }
+    }
+
+    /** Records that [serviceName] left the foreground (stopped or destroyed). Never throws. */
+    fun foregroundServiceStopped(serviceName: String) {
+        runCatching {
+            val name = foregroundServiceEntry(serviceName, 0).substringBefore(':')
+            val changed = updateForegroundServicesInMemoryLocked { services -> services.filterNot { it.substringBefore(':') == name } }
+            if (changed) asyncWriter.execute { runCatching { writeCurrentSynchronized() } }
+        }
+    }
+
+    @Synchronized
+    private fun updateForegroundServicesInMemoryLocked(transform: (List<String>) -> List<String>): Boolean {
+        val current = record ?: return false
+        val next = transform(current.foregroundServices)
+        if (next == current.foregroundServices) return false
+        record = current.copy(foregroundServices = next)
+        return true
+    }
+
     /** The single background writer thread, also used to read this process's start info off the main thread. */
     val backgroundExecutor: Executor get() = asyncWriter
 
@@ -276,6 +326,11 @@ internal data class StartupPhaseRecord(
     val startImportance: Int = -1,
     /** Monotonic elapsed millis from process start to [RaftStartupPhaseMarker.Phase.FirstFrame]; -1 when none. */
     val firstFrameAfterStartMs: Long = -1L,
+    /**
+     * This app's own foreground services running when the record was last written, as
+     * `SimpleName:type` ([foregroundServiceEntry]); empty when none (or written before format v6).
+     */
+    val foregroundServices: List<String> = emptyList(),
 ) {
     /**
      * Advances to [nextPhase] when it is strictly further than [phase]; returns null otherwise.
@@ -314,17 +369,19 @@ internal data class StartupPhaseRecord(
     }
 
     /**
-     * `5|pid|start|phase|phaseAt|firstActivityAt|firstActivityAfterStartMs|sticky|` +
+     * `6|pid|start|phase|phaseAt|firstActivityAt|firstActivityAfterStartMs|sticky|` +
      * `startImportance|firstFrameAfterStartMs|` +
-     * `startReason|startType|startupState|forceStopped|startComponent|processName`
-     * (start fields empty when not recorded; process name last: it may contain anything but a
-     * newline, including `|`).
+     * `startReason|startType|startupState|forceStopped|startComponent|foregroundServices|processName`
+     * (start fields empty when not recorded; foreground services comma separated, empty when none;
+     * process name last: it may contain anything but a newline, including `|`).
      */
     fun encode(): String =
-        "5|$pid|$processStartMillis|${phase.label}|$phaseAtMillis|$firstActivityAtMillis|" +
+        "6|$pid|$processStartMillis|${phase.label}|$phaseAtMillis|$firstActivityAtMillis|" +
             "$firstActivityAfterStartMs|${if (stickyServiceRestart) 1 else 0}|" +
             "$startImportance|$firstFrameAfterStartMs|" +
-            "${start?.encode() ?: EmptyStartFields}|${processName.replace('\n', ' ')}"
+            "${start?.encode() ?: EmptyStartFields}|" +
+            "${foregroundServices.joinToString(",") { it.replace(Regex("[|,\n]"), "_") }}|" +
+            processName.replace('\n', ' ')
 
     companion object {
         fun decode(text: String): StartupPhaseRecord? {
@@ -426,6 +483,30 @@ internal data class StartupPhaseRecord(
                         processName = parts[15],
                     )
                 }
+                "6" -> {
+                    val parts = trimmed.split('|', limit = 17)
+                    if (parts.size != 17) return null
+                    val sticky =
+                        when (parts[7]) {
+                            "0" -> false
+                            "1" -> true
+                            else -> return null
+                        }
+                    StartupPhaseRecord(
+                        pid = parts[1].toIntOrNull()?.takeIf { it > 0 } ?: return null,
+                        processStartMillis = parts[2].toLongOrNull() ?: return null,
+                        phase = RaftStartupPhaseMarker.Phase.fromLabel(parts[3]) ?: return null,
+                        phaseAtMillis = parts[4].toLongOrNull() ?: return null,
+                        firstActivityAtMillis = parts[5].toLongOrNull()?.takeIf { it >= -1L } ?: return null,
+                        firstActivityAfterStartMs = parts[6].toLongOrNull()?.takeIf { it >= -1L } ?: return null,
+                        stickyServiceRestart = sticky,
+                        startImportance = parts[8].toIntOrNull()?.takeIf { it >= -1 } ?: return null,
+                        firstFrameAfterStartMs = parts[9].toLongOrNull()?.takeIf { it >= -1L } ?: return null,
+                        start = ProcessStartFacts.decode(parts.subList(10, 15)),
+                        foregroundServices = parts[15].split(',').filter(String::isNotEmpty),
+                        processName = parts[16],
+                    )
+                }
                 else -> null
             }
         }
@@ -434,6 +515,54 @@ internal data class StartupPhaseRecord(
         private const val EmptyStartFields = "||||"
     }
 }
+
+/**
+ * One running foreground service as the startup record keeps it: `SimpleName:type`, the class's
+ * simple name (a fully qualified name is cut to its last segment) and [foregroundServiceTypeLabel].
+ */
+internal fun foregroundServiceEntry(serviceName: String, foregroundServiceType: Int): String {
+    val simple = serviceName.substringAfterLast('.').replace(Regex("[^A-Za-z0-9_\$]"), "_").take(80)
+    return "$simple:${foregroundServiceTypeLabel(foregroundServiceType)}"
+}
+
+/**
+ * [android.content.pm.ServiceInfo] `FOREGROUND_SERVICE_TYPE_*` bits as the manifest spells them
+ * (`remoteMessaging`, `dataSync`, `microphone`, ...), joined with `+`; `none` for 0 (a
+ * `startForeground` without a type, below Android 10/14).
+ */
+internal fun foregroundServiceTypeLabel(type: Int): String {
+    if (type == 0) return "none"
+    val labels = mutableListOf<String>()
+    var rest = type
+    for ((bit, label) in ForegroundServiceTypeLabels) {
+        if (rest and bit != 0) {
+            labels += label
+            rest = rest and bit.inv()
+        }
+    }
+    if (rest != 0) labels += "0x" + Integer.toHexString(rest)
+    return labels.joinToString("+")
+}
+
+// The values of ServiceInfo.FOREGROUND_SERVICE_TYPE_*, kept literal so the labels need no API-level checks.
+private val ForegroundServiceTypeLabels =
+    listOf(
+        0x1 to "dataSync",
+        0x2 to "mediaPlayback",
+        0x4 to "phoneCall",
+        0x8 to "location",
+        0x10 to "connectedDevice",
+        0x20 to "mediaProjection",
+        0x40 to "camera",
+        0x80 to "microphone",
+        0x100 to "health",
+        0x200 to "remoteMessaging",
+        0x400 to "systemExempted",
+        0x800 to "shortService",
+        0x1000 to "fileManagement",
+        0x2000 to "mediaProcessing",
+        0x40000000 to "specialUse",
+    )
 
 /** The newest [keep] records by process start (ties: higher pid first). */
 internal fun newestStartupRecords(records: List<StartupPhaseRecord>, keep: Int): List<StartupPhaseRecord> =

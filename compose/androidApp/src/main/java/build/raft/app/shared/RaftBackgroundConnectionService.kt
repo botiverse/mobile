@@ -137,6 +137,7 @@ class RaftBackgroundConnectionService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            RaftStartupPhaseMarker.foregroundServiceStarted(this)
             true
         } catch (error: Exception) {
             // ForegroundServiceStartNotAllowedException (background start without an exemption) or a
@@ -161,6 +162,7 @@ class RaftBackgroundConnectionService : Service() {
     }
 
     override fun onDestroy() {
+        RaftStartupPhaseMarker.foregroundServiceStopped(this)
         running = false
         pendingStarts.set(0)
         stopQueued = false
