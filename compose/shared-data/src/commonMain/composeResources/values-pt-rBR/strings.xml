@@ -6981,6 +6981,7 @@
     <string name="settings_computers_runtime_upgrade_check_unavailable_version">%1$s · Não foi possível verificar atualizações</string>
     <string name="settings_computers_runtime_upgrade_managed_elsewhere">As atualizações são gerenciadas fora do Raft</string>
     <string name="settings_computers_runtime_upgrade_managed_elsewhere_version">%1$s · As atualizações são gerenciadas fora do Raft</string>
+    <string name="settings_computers_runtime_upgrade_managed_elsewhere_update_available">%1$s → %2$s disponível · Atualize-o do mesmo jeito que você o instalou</string>
     <string name="settings_computers_runtime_upgrade_too_old">A ferramenta de linha de comando deste runtime é antiga demais para entrar daqui.</string>
     <string name="settings_computers_runtime_upgrade_upgraded_from_to">%1$s foi atualizado de %2$s para %3$s.</string>
     <string name="settings_computers_runtime_upgrade_upgraded">%1$s foi atualizado.</string>
@@ -6988,6 +6989,8 @@
     <string name="settings_computers_runtime_upgrade_current">%1$s já é a versão mais recente.</string>
     <string name="settings_computers_runtime_upgrade_unchanged">O atualizador foi executado, mas a versão do %1$s não mudou. Atualize-o no computador.</string>
     <string name="settings_computers_runtime_upgrade_failed">O atualizador do %1$s falhou. Atualize-o no computador.</string>
+    <string name="settings_computers_runtime_upgrade_failed_timed_out">O atualizador do %1$s demorou demais e foi interrompido. Tente de novo ou atualize-o no computador.</string>
+    <string name="settings_computers_runtime_upgrade_failed_permission_denied">A conta do computador não pode gravar onde o %1$s está instalado. Atualize-o no computador (pode exigir permissões de administrador).</string>
     <string name="settings_computers_runtime_upgrade_broken">O atualizador do %1$s falhou e o %1$s não pode mais ser executado. Reinstale o %1$s neste computador.</string>
     <string name="settings_computers_runtime_upgrade_unsupported_installation">Esta cópia do %1$s não pode ser atualizada daqui. Atualize-a no computador.</string>
     <string name="settings_computers_runtime_upgrade_requires_terminal">O atualizador do %1$s precisa de um terminal. Atualize-o no computador.</string>

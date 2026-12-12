@@ -6981,6 +6981,7 @@
     <string name="settings_computers_runtime_upgrade_check_unavailable_version">%1$s · 無法檢查更新</string>
     <string name="settings_computers_runtime_upgrade_managed_elsewhere">更新在 Raft 之外管理</string>
     <string name="settings_computers_runtime_upgrade_managed_elsewhere_version">%1$s · 更新在 Raft 之外管理</string>
+    <string name="settings_computers_runtime_upgrade_managed_elsewhere_update_available">%1$s → %2$s 可更新 · 用你安裝的方式更新</string>
     <string name="settings_computers_runtime_upgrade_too_old">這個執行環境的命令列工具版本太舊，無法在這裡登入。</string>
     <string name="settings_computers_runtime_upgrade_upgraded_from_to">已將 %1$s 從 %2$s 升級到 %3$s。</string>
     <string name="settings_computers_runtime_upgrade_upgraded">已升級 %1$s。</string>
@@ -6988,6 +6989,8 @@
     <string name="settings_computers_runtime_upgrade_current">%1$s 已經是最新版本。</string>
     <string name="settings_computers_runtime_upgrade_unchanged">更新程式已執行，但 %1$s 的版本沒有變化。請在這台電腦上更新它。</string>
     <string name="settings_computers_runtime_upgrade_failed">%1$s 的更新程式失敗了。請在這台電腦上更新它。</string>
+    <string name="settings_computers_runtime_upgrade_failed_timed_out">%1$s 的更新程式耗時過長，已被停止。請重試，或在這台電腦上更新它。</string>
+    <string name="settings_computers_runtime_upgrade_failed_permission_denied">這台電腦的帳戶無法寫入 %1$s 的安裝位置。請在這台電腦上更新它（可能需要系統管理員權限）。</string>
     <string name="settings_computers_runtime_upgrade_broken">%1$s 的更新程式失敗了，且 %1$s 已無法執行。請在這台電腦上重新安裝 %1$s。</string>
     <string name="settings_computers_runtime_upgrade_unsupported_installation">這份 %1$s 無法在這裡升級。請在這台電腦上更新它。</string>
     <string name="settings_computers_runtime_upgrade_requires_terminal">%1$s 的更新程式需要終端機。請在這台電腦上更新它。</string>

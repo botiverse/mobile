@@ -61,16 +61,18 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * The body of an upgrade, an install plan or an install: the runtime is the path's. [brokenOutcome]
- * is sent (`true`) only on `upgrade` to opt into `kind: "broken"` when a failed/timed-out updater
- * leaves the runtime binary unrunnable (botiverse/slock #18017). [failureReason] and [outputTail]
- * are sent (`true`) only on `install` to opt into OAR 0.138's typed failure reason
- * (botiverse/slock #17210) and a failed installer's redacted last lines (botiverse/slock #17305);
- * all opt-in flags are omitted (`null`) on `install-plan`.
+ * and [failedReason] are sent (`true`) only on `upgrade` to opt into `kind: "broken"` when a
+ * failed/timed-out updater leaves the runtime binary unrunnable (botiverse/slock #18017) and OAR
+ * 0.149's `failed.reason` (`timed_out`, `permission_denied`, `unknown`; botiverse/slock #18941).
+ * [failureReason] and [outputTail] are sent (`true`) only on `install` to opt into OAR 0.138's
+ * typed failure reason (botiverse/slock #17210) and a failed installer's redacted last lines
+ * (botiverse/slock #17305); all opt-in flags are omitted (`null`) on `install-plan`.
  */
 @Serializable
 @RaftCoreInternalApi data class RuntimeMachineOperationBody(
     val respondAsync: Boolean,
     val brokenOutcome: Boolean? = null,
+    val failedReason: Boolean? = null,
     val failureReason: Boolean? = null,
     val outputTail: Boolean? = null,
 )
@@ -95,6 +97,22 @@ import kotlinx.serialization.json.JsonPrimitive
     }
 }
 
+/**
+ * slock `RUNTIME_UPGRADE_FAILURE_REASONS` (OAR 0.149, botiverse/slock #18941): why a `failed`
+ * upgrade failed. An unknown word from a newer Computer maps to [Unknown].
+ */
+@RaftCoreInternalApi enum class RuntimeUpgradeFailureReason(val wire: String) {
+    TimedOut("timed_out"),
+    PermissionDenied("permission_denied"),
+    Unknown("unknown");
+
+    companion object {
+        /** slock `runtimeUpgradeFailureReasonOf`: a known word, or [Unknown]. */
+        fun fromWire(value: String): RuntimeUpgradeFailureReason =
+            entries.firstOrNull { it.wire == value } ?: Unknown
+    }
+}
+
 /** slock `RuntimeUpgradeResult`: what an upgrade did, without the updater's output. */
 @RaftCoreInternalApi sealed interface RuntimeUpgradeResult {
     data class Upgraded(val from: String? = null, val to: String? = null) : RuntimeUpgradeResult
@@ -106,7 +124,10 @@ import kotlinx.serialization.json.JsonPrimitive
     data class Unchanged(val version: String? = null) : RuntimeUpgradeResult
 
     /** The updater failed (non-zero exit, timeout) and the version did not move, yet the runtime still runs. */
-    data class Failed(val exitCode: Int? = null) : RuntimeUpgradeResult
+    data class Failed(
+        val exitCode: Int? = null,
+        val reason: RuntimeUpgradeFailureReason? = null,
+    ) : RuntimeUpgradeResult
 
     /**
      * The updater failed (non-zero exit, timeout, or threw) and the post-failure check found the
@@ -174,6 +195,9 @@ import kotlinx.serialization.json.JsonPrimitive
     data class Unavailable(
         val reason: RuntimeUpdateCheckUnavailableReason,
         override val checkedAtMillis: Long,
+        /** OAR 0.149 (`#18941`): for managed-elsewhere installations, installed & latest release versions. */
+        val installed: String? = null,
+        val latest: String? = null,
     ) : RuntimeUpdateCheck
 }
 
@@ -290,6 +314,20 @@ private fun JsonElement?.stringContentOrNull(): String? = (this as? JsonPrimitiv
 private fun JsonElement.toRuntimeOperationOutcomeDto(): RuntimeOperationOutcomeDto? =
     runCatching { runtimeOperationJson.decodeFromJsonElement(RuntimeOperationOutcomeDto.serializer(), this) }.getOrNull()
 
+/**
+ * slock `runtimeUpgradeResultSchema`'s `failed.reason` (OAR 0.149, botiverse/slock #18941):
+ * known values map to [RuntimeUpgradeFailureReason]; an unknown string within 64 chars logs and
+ * maps to [RuntimeUpgradeFailureReason.Unknown]; absent, null, non-string, or oversized values
+ * become null without dropping the failed outcome.
+ */
+private fun JsonElement?.runtimeUpgradeFailureReason(diagnostics: (String) -> Unit): RuntimeUpgradeFailureReason? {
+    val raw = stringContentOrNull()?.takeIf { it.length <= 64 } ?: return null
+    return RuntimeUpgradeFailureReason.entries.firstOrNull { it.wire == raw }
+        ?: RuntimeUpgradeFailureReason.Unknown.also {
+            reportUnknownTypeDropped("runtime_upgrade_result", "reason", raw, fallback = it.wire, diagnostics = diagnostics)
+        }
+}
+
 /** The upgrade's `result`; null when it is not one (the caller says the upgrade failed). */
 @RaftCoreInternalApi fun JsonElement.toRuntimeUpgradeResult(diagnostics: (String) -> Unit = strictProjectionDiagnosticsLogger): RuntimeUpgradeResult? {
     val dto = toRuntimeOperationOutcomeDto() ?: return null
@@ -297,7 +335,7 @@ private fun JsonElement.toRuntimeOperationOutcomeDto(): RuntimeOperationOutcomeD
         "upgraded" -> RuntimeUpgradeResult.Upgraded(runtimeOperationVersion(dto.from), runtimeOperationVersion(dto.to))
         "current" -> RuntimeUpgradeResult.Current(runtimeOperationVersion(dto.version))
         "unchanged" -> RuntimeUpgradeResult.Unchanged(runtimeOperationVersion(dto.version))
-        "failed" -> RuntimeUpgradeResult.Failed(dto.exitCode)
+        "failed" -> RuntimeUpgradeResult.Failed(dto.exitCode, dto.reason.runtimeUpgradeFailureReason(diagnostics))
         "broken" -> RuntimeUpgradeResult.Broken(dto.exitCode)
         "unsupported" -> RuntimeUpgradeUnsupportedReason.fromWire(dto.reason.stringContentOrNull())?.let(RuntimeUpgradeResult::Unsupported)
         "not_installed" -> RuntimeUpgradeResult.NotInstalled
@@ -368,13 +406,17 @@ private fun JsonElement.toRuntimeUpdateCheck(diagnostics: (String) -> Unit): Run
             }
             "unavailable" -> {
                 val reason = dto.reason?.takeIf { it.length <= 64 }
-                if (reason != null && checkedAtMillis != null) {
+                val installed = dto.installed.runtimeUpdateCheckVersion()
+                val latest = dto.latest.runtimeUpdateCheckVersion()
+                val installedValid = dto.installed == null || installed != null
+                val latestValid = dto.latest == null || latest != null
+                if (reason != null && checkedAtMillis != null && installedValid && latestValid) {
                     val known =
                         RuntimeUpdateCheckUnavailableReason.fromWire(reason)
                             ?: RuntimeUpdateCheckUnavailableReason.LookupFailed.also {
                                 reportUnknownTypeDropped(RuntimeUpdatesSource, "reason", reason, fallback = it.wire, diagnostics = diagnostics)
                             }
-                    RuntimeUpdateCheck.Unavailable(known, checkedAtMillis)
+                    RuntimeUpdateCheck.Unavailable(known, checkedAtMillis, installed = installed, latest = latest)
                 } else {
                     null
                 }

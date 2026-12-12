@@ -6981,6 +6981,7 @@
     <string name="settings_computers_runtime_upgrade_check_unavailable_version">%1$s · Не удалось проверить обновления</string>
     <string name="settings_computers_runtime_upgrade_managed_elsewhere">Обновления управляются вне Raft</string>
     <string name="settings_computers_runtime_upgrade_managed_elsewhere_version">%1$s · Обновления управляются вне Raft</string>
+    <string name="settings_computers_runtime_upgrade_managed_elsewhere_update_available">%1$s → %2$s: доступно обновление · Обновите тем же способом, которым устанавливали</string>
     <string name="settings_computers_runtime_upgrade_too_old">Инструмент командной строки этой среды выполнения слишком старый, чтобы войти отсюда.</string>
     <string name="settings_computers_runtime_upgrade_upgraded_from_to">%1$s обновлён с %2$s до %3$s.</string>
     <string name="settings_computers_runtime_upgrade_upgraded">%1$s обновлён.</string>
@@ -6988,6 +6989,8 @@
     <string name="settings_computers_runtime_upgrade_current">%1$s — уже последняя версия.</string>
     <string name="settings_computers_runtime_upgrade_unchanged">Программа обновления отработала, но версия %1$s не изменилась. Обновите его на компьютере.</string>
     <string name="settings_computers_runtime_upgrade_failed">Программа обновления %1$s завершилась с ошибкой. Обновите его на компьютере.</string>
+    <string name="settings_computers_runtime_upgrade_failed_timed_out">Программа обновления %1$s работала слишком долго и была остановлена. Попробуйте ещё раз или обновите его на компьютере.</string>
+    <string name="settings_computers_runtime_upgrade_failed_permission_denied">У учётной записи компьютера нет прав на запись туда, где установлен %1$s. Обновите его на компьютере (могут понадобиться права администратора).</string>
     <string name="settings_computers_runtime_upgrade_broken">Программа обновления %1$s завершилась с ошибкой, и %1$s больше не запускается. Переустановите %1$s на этом компьютере.</string>
     <string name="settings_computers_runtime_upgrade_unsupported_installation">Эту копию %1$s нельзя обновить отсюда. Обновите её на компьютере.</string>
     <string name="settings_computers_runtime_upgrade_requires_terminal">Программе обновления %1$s нужен терминал. Обновите его на компьютере.</string>

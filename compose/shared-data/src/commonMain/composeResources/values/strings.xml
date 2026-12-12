@@ -3803,6 +3803,7 @@
     <string name="settings_computers_runtime_upgrade_check_unavailable_version">%1$s · Couldn't check for updates</string>
     <string name="settings_computers_runtime_upgrade_managed_elsewhere">Updates are managed outside Raft</string>
     <string name="settings_computers_runtime_upgrade_managed_elsewhere_version">%1$s · Updates are managed outside Raft</string>
+    <string name="settings_computers_runtime_upgrade_managed_elsewhere_update_available">%1$s → %2$s available · Update it the way you installed it</string>
     <string name="settings_computers_runtime_upgrade_too_old">This runtime's command-line tool is too old to sign in from here.</string>
     <string name="settings_computers_runtime_upgrade_upgraded_from_to">Upgraded %1$s from %2$s to %3$s.</string>
     <string name="settings_computers_runtime_upgrade_upgraded">Upgraded %1$s.</string>
@@ -3810,6 +3811,8 @@
     <string name="settings_computers_runtime_upgrade_current">%1$s is already the latest version.</string>
     <string name="settings_computers_runtime_upgrade_unchanged">The updater ran, but %1$s's version did not change. Update it on the Computer.</string>
     <string name="settings_computers_runtime_upgrade_failed">%1$s's updater failed. Update it on the Computer.</string>
+    <string name="settings_computers_runtime_upgrade_failed_timed_out">%1$s's updater took too long and was stopped. Try again, or update it on the Computer.</string>
+    <string name="settings_computers_runtime_upgrade_failed_permission_denied">The Computer's account can't write where %1$s is installed. Update it on the Computer (it may need admin rights).</string>
     <string name="settings_computers_runtime_upgrade_broken">%1$s's updater failed and %1$s can no longer run. Reinstall %1$s on this Computer.</string>
     <string name="settings_computers_runtime_upgrade_unsupported_installation">This copy of %1$s can't be upgraded from here. Update it on the Computer.</string>
     <string name="settings_computers_runtime_upgrade_requires_terminal">%1$s's updater needs a terminal. Update it on the Computer.</string>
