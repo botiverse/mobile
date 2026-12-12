@@ -194,7 +194,22 @@ enum class ActivityAuditNotJudgedCause(val wireValue: String) {
     AnswerBehind("answer_behind"),
     /** `#raft-architecture:#67` Rule 2: a `served_ahead` check waited 5 min or hid without a covering pull. */
     FollowupMissing("followup_missing"),
+    /**
+     * `#raft-architecture:#67`: as [FollowupMissing], but an answer did cover the check's target while the
+     * row here was at a newer message than it (a live message that answer did not have), so it was not
+     * judged on it ([ActivityServedAheadFollowupRule]); no newer answer came in time.
+     */
+    LocalAhead("local_ahead"),
 }
+
+/**
+ * `;followup_rule=` on `served_ahead_followup` / `served_ahead_expired` (#raft-architecture:#67): `2` is the
+ * rule (web slock #18965 `SERVED_AHEAD_FOLLOWUP_RULE`) where a covering answer the row here has moved past
+ * (local seq > served seq) is not judged, the
+ * follow-up waits for a newer one and, if none comes, expires `cause=local_ahead`. Events without the
+ * field are the earlier rule, which judged such an answer (a `position` conflict).
+ */
+@RaftCoreInternalApi const val ActivityServedAheadFollowupRule = 2
 
 /** Web `inbox.inplace.reread` for rows the per-row position rule took (`RereadOutcome` `position`). */
 @RaftCoreInternalApi const val ActivityInPlaceRereadPosition = "position"
@@ -512,7 +527,10 @@ private fun InboxItem.isConversationRow(): Boolean =
         val reread: String?,
         val recordedAt: Long,
         val until: Long,
-    )
+    ) {
+        /** A covering answer came while the row here was past it, so it was not judged ([ActivityAuditNotJudgedCause.LocalAhead]). */
+        var waitedLocalAhead: Boolean = false
+    }
 
     private val expectations = LinkedHashMap<String, Expectation>()
     private val servedAheadFollowups = LinkedHashMap<String, PendingServedAheadFollowup>()
@@ -693,6 +711,12 @@ private fun InboxItem.isConversationRow(): Boolean =
             return null
         }
         if (readBehind) return null
+        // The row moved past this answer here (a live message it does not have): it cannot tell
+        // whether the row converged, so the follow-up waits for a newer answer (or expires local_ahead).
+        if (localRow.isAheadOf(servedRow)) {
+            pending.waitedLocalAhead = true
+            return null
+        }
         val drift =
             if (localRow == null) {
                 listOf("absent")
@@ -811,6 +835,11 @@ private fun InboxItem.isConversationRow(): Boolean =
                         continue
                     }
                     if (scopeId in readBehind) continue
+                    // The row moved past this answer here: wait for one that has its message (or expire local_ahead).
+                    if (localRow.isAheadOf(servedRow)) {
+                        pending.waitedLocalAhead = true
+                        continue
+                    }
                     val drift: List<String>
                     val detail: String
                     if (localRow == null) {
@@ -875,6 +904,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                 "trigger=${pending.trigger.wireValue};existed=${if (pending.rowExisted) 1 else 0}" +
                     ";result=served_ahead_followup;converged=${if (converged) "true" else "false"}" +
                     ";field=${field.wireValue};check_id=${pending.checkId}$detail" +
+                    ";followup_rule=$ActivityServedAheadFollowupRule" +
                     (pending.reread?.let { ";reread=$it" } ?: "") +
                     ";age_ms=${now - pending.recordedAt}" +
                     (read?.detail ?: ""),
@@ -895,8 +925,9 @@ private fun InboxItem.isConversationRow(): Boolean =
         backend: String?,
         read: ActivityInPlaceRead?,
         scope: String?,
-    ): ActivityInPlaceCheck =
-        ActivityInPlaceCheck(
+    ): ActivityInPlaceCheck {
+        val cause = if (pending.waitedLocalAhead) ActivityAuditNotJudgedCause.LocalAhead else ActivityAuditNotJudgedCause.FollowupMissing
+        return ActivityInPlaceCheck(
             entityId = pending.entityId,
             trigger = pending.trigger,
             rowExisted = pending.rowExisted,
@@ -905,8 +936,9 @@ private fun InboxItem.isConversationRow(): Boolean =
             sampleRate = pending.sampleRate,
             outcomeDetail =
                 "trigger=${pending.trigger.wireValue};existed=${if (pending.rowExisted) 1 else 0}" +
-                    ";result=served_ahead_expired;cause=${ActivityAuditNotJudgedCause.FollowupMissing.wireValue}" +
+                    ";result=served_ahead_expired;cause=${cause.wireValue}" +
                     ";field=${pending.field.wireValue};check_id=${pending.checkId}" +
+                    ";followup_rule=$ActivityServedAheadFollowupRule" +
                     (pending.reread?.let { ";reread=$it" } ?: "") +
                     ";age_ms=${now - pending.recordedAt}" +
                     (read?.detail ?: ""),
@@ -914,12 +946,13 @@ private fun InboxItem.isConversationRow(): Boolean =
             scope = scope,
             reread = pending.reread,
             backend = backend,
-            notJudgedCause = ActivityAuditNotJudgedCause.FollowupMissing,
+            notJudgedCause = cause,
             fetchReason = read?.let { it.fetchReason ?: "none" },
             resumed = read?.resumed,
             field = pending.field,
             checkId = pending.checkId,
         )
+    }
 
     fun check(
         local: List<InboxItem>,
@@ -1464,6 +1497,16 @@ private fun InboxItem.isConversationRow(): Boolean =
 
     /** The judged row's place in each list and the neighbours newer in the answer left out for it. */
     private data class SharedOrder(val localIndex: Int, val servedIndex: Int, val behindCount: Int)
+}
+
+/**
+ * Web `takeServedAheadFollowup` `localAhead` (slock #18965): this row is at a newer message than [served]
+ * has (a live message the answer does not have yet). An answer without a seq for the row judges as before.
+ */
+private fun InboxItem?.isAheadOf(served: InboxItem): Boolean {
+    val localSeq = this?.latestActivitySeq ?: return false
+    val servedSeq = served.latestActivitySeq ?: return false
+    return compareActivitySeq(localSeq, servedSeq) > 0
 }
 
 /** Reads `k=v` from a semicolon-delimited `outcomeDetail` string, or null when absent. */
