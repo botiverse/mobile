@@ -585,6 +585,79 @@ class SharedComputersStoreTest {
         assertEquals(emptyList(), store.cachedSettingsComputerDetail("server-1", "m-1")?.sameMachinePeerNames)
     }
 
+    @Test
+    fun storeTracksSuggestedRuntimeVersionsPerServerPreservesAcrossSyncAndForgetsWhenAbsent() = runBlocking {
+        val api = ControlledComputersApi()
+        val store = controlledStore(api, this@runBlocking)
+
+        val servedBody =
+            """{
+                "machines":[{"id":"m-1","name":"Alpha","status":"online","isComputer":true,"runtimes":["codex"]}],
+                "latestDaemonVersion":null,
+                "latestComputerVersion":null,
+                "suggestedRuntimeVersions":{
+                    "schemaVersion":1,
+                    "updatedAt":"2026-12-12",
+                    "runtimes":{"codex":{"version":"0.180.0","reason":"Supports GPT-6.4"}}
+                }
+            }"""
+        val absentBody =
+            """{"machines":[{"id":"m-1","name":"Alpha","status":"online","isComputer":true,"runtimes":["codex"]}],"latestDaemonVersion":null,"latestComputerVersion":null}"""
+
+        api.enqueue(HomeNetworkResponse(code = 200, bodyText = servedBody))
+        store.ensureComputerPickerForServer("server-1", force = true)
+        assertEquals(
+            "0.180.0",
+            store.state.value.selectComputerServerSlice("server-1").suggestedRuntimeVersions?.runtimes?.get("codex")?.version,
+        )
+
+        // Another server without served versions stays null independently.
+        api.enqueue(HomeNetworkResponse(code = 200, bodyText = absentBody))
+        store.ensureComputerPickerForServer("server-2", force = true)
+        assertNull(store.state.value.selectComputerServerSlice("server-2").suggestedRuntimeVersions)
+        assertEquals(
+            "0.180.0",
+            store.state.value.selectComputerServerSlice("server-1").suggestedRuntimeVersions?.runtimes?.get("codex")?.version,
+        )
+
+        // Incremental sync machine rows do not carry suggestedRuntimeVersions and preserve the list's.
+        val synced =
+            parseSyncedComputerRow(
+                kotlinx.serialization.json.Json.parseToJsonElement(
+                    """{"id":"m-1","name":"Alpha Renamed","status":"online","isComputer":true,"runtimes":["codex"]}"""
+                ) as kotlinx.serialization.json.JsonObject
+            )!!
+        assertTrue(store.applySyncedMachineRows("server-1", upserts = listOf(synced), deletes = emptySet()))
+        assertEquals(
+            "0.180.0",
+            store.state.value.selectComputerServerSlice("server-1").suggestedRuntimeVersions?.runtimes?.get("codex")?.version,
+        )
+
+        // A transient refresh failure (503) preserves the last loaded suggestedRuntimeVersions.
+        api.enqueue(HomeNetworkResponse(code = 503, bodyText = """{"error":"unavailable"}"""))
+        store.ensureComputerPickerForServer("server-1", force = true)
+        assertEquals(
+            "0.180.0",
+            store.state.value.selectComputerServerSlice("server-1").suggestedRuntimeVersions?.runtimes?.get("codex")?.version,
+        )
+
+        // When a fresh machine list response omits suggestedRuntimeVersions (flag off), forget it.
+        api.enqueue(HomeNetworkResponse(code = 200, bodyText = absentBody))
+        store.ensureComputerPickerForServer("server-1", force = true)
+        assertNull(store.state.value.selectComputerServerSlice("server-1").suggestedRuntimeVersions)
+
+        // Reload served, then lose server access (403): clears suggestedRuntimeVersions to null.
+        api.enqueue(HomeNetworkResponse(code = 200, bodyText = servedBody))
+        store.ensureComputerPickerForServer("server-1", force = true)
+        assertEquals(
+            "0.180.0",
+            store.state.value.selectComputerServerSlice("server-1").suggestedRuntimeVersions?.runtimes?.get("codex")?.version,
+        )
+        api.enqueue(HomeNetworkResponse(code = 403, bodyText = """{"error":"forbidden"}"""))
+        store.ensureComputerPickerForServer("server-1", force = true)
+        assertNull(store.state.value.selectComputerServerSlice("server-1").suggestedRuntimeVersions)
+    }
+
     private fun store(api: RecordingComputersApi): SharedComputersStore =
         SharedComputersStore(
             computersApiClient = RaftComputersApiClient(api),

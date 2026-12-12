@@ -680,6 +680,7 @@ private fun RuntimeFormV2FieldRow(
                                 installedVersion = upgradeTarget?.runtimeVersion,
                                 sourceStatus = sourceStatus,
                                 unavailableOptions = unavailableChoices,
+                                servedSuggestedVersions = upgradeTarget?.suggestedRuntimeVersions,
                             )
                         } else {
                             null

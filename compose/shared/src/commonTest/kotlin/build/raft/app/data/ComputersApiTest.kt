@@ -862,6 +862,75 @@ class ComputersApiTest {
         assertEquals(true, syncOn.codexRealtimeVoice)
     }
 
+    @Test
+    fun machinesListParsesSuggestedRuntimeVersionsAndDropsMalformedRowsOrPayloadWithoutFailing() = runPortableCoroutineTest {
+        val validApi =
+            RecordingComputersApi(
+                machinesBody =
+                    """{
+                        "machines":[],
+                        "latestDaemonVersion":null,
+                        "latestComputerVersion":null,
+                        "suggestedRuntimeVersions":{
+                            "schemaVersion":1.0,
+                            "updatedAt":"2026-12-12",
+                            "runtimes":{
+                                "codex":{"version":"0.180.0","reason":"Supports GPT-6.4","evidence":"https://example.com"},
+                                " codex ":{"version":"not-semver","reason":"Malformed sibling must not clobber valid codex"},
+                                "badVer":{"version":"not-semver","reason":"Dropped"},
+                                "badReason":{"version":"1.2.3","reason":"   "},
+                                "nonStringReason":{"version":"1.2.3","reason":42},
+                                "":{"version":"1.2.3","reason":"Blank key"}
+                            }
+                        }
+                    }"""
+            )
+        val validResult = RaftComputersApiClient(validApi).machines(ServerId("server-1"))
+        val validList = assertIs<DataResult.Content<ComputerListSummary>>(validResult).data
+        assertEquals(
+            SuggestedRuntimeVersionsManifest(
+                schemaVersion = 1,
+                updatedAt = "2026-12-12",
+                runtimes = mapOf("codex" to SuggestedRuntimeVersionEntry(version = "0.180.0", reason = "Supports GPT-6.4")),
+            ),
+            validList.suggestedRuntimeVersions,
+        )
+
+        // Absent or explicit null suggestedRuntimeVersions yields null cleanly.
+        val nullApi =
+            RecordingComputersApi(
+                machinesBody = """{"machines":[],"suggestedRuntimeVersions":null}"""
+            )
+        assertNull(assertIs<DataResult.Content<ComputerListSummary>>(RaftComputersApiClient(nullApi).machines(ServerId("server-1"))).data.suggestedRuntimeVersions)
+
+        val omittedApi = RecordingComputersApi(machinesBody = """{"machines":[]}""")
+        assertNull(assertIs<DataResult.Content<ComputerListSummary>>(RaftComputersApiClient(omittedApi).machines(ServerId("server-1"))).data.suggestedRuntimeVersions)
+
+        // Malformed top-level suggestedRuntimeVersions must be dropped to null without failing the machines list load.
+        for (badField in listOf(
+            """"not a manifest"""",
+            """{"schemaVersion":99,"updatedAt":"2026-12-12","runtimes":{}}""",
+            """{"schemaVersion":1.5,"updatedAt":"2026-12-12","runtimes":{}}""",
+            """{"schemaVersion":"1","updatedAt":"2026-12-12","runtimes":{}}""",
+            """{"schemaVersion":true,"updatedAt":"2026-12-12","runtimes":{}}""",
+            """{"schemaVersion":null,"updatedAt":"2026-12-12","runtimes":{}}""",
+            """{"schemaVersion":1,"updatedAt":"","runtimes":{}}""",
+            """{"schemaVersion":1,"updatedAt":null,"runtimes":{}}""",
+            """{"schemaVersion":1,"updatedAt":123,"runtimes":{}}""",
+            """{"schemaVersion":1,"updatedAt":"2026-12-12","runtimes":[]}""",
+            """{"schemaVersion":1,"updatedAt":"2026-12-12","runtimes":null}""",
+            """{"schemaVersion":1,"updatedAt":"2026-12-12","runtimes":"bad"}""",
+        )) {
+            val badApi =
+                RecordingComputersApi(
+                    machinesBody = """{"machines":[],"suggestedRuntimeVersions":$badField}"""
+                )
+            val result = RaftComputersApiClient(badApi).machines(ServerId("server-1"))
+            val content = assertIs<DataResult.Content<ComputerListSummary>>(result)
+            assertNull(content.data.suggestedRuntimeVersions, "Expected null for malformed suggestedRuntimeVersions=$badField")
+        }
+    }
+
     // Shared with ComputerControllerPermissionsTest.
     internal class RecordingComputersApi(
         private val machinesBody: String =

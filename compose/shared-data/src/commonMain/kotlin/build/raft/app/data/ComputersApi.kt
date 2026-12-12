@@ -623,7 +623,8 @@ interface RaftComputersApi {
                 machineCount = wire.machines.size,
                 latestDaemonVersion = wire.latestDaemonVersion,
                 latestComputerVersion = wire.latestComputerVersion,
-                onlineCount = wire.machines.count { it.status == "online" }
+                onlineCount = wire.machines.count { it.status == "online" },
+                suggestedRuntimeVersions = parseSuggestedRuntimeVersions(wire.suggestedRuntimeVersions),
             )
         }
 
@@ -1205,7 +1206,12 @@ sealed interface ComputerProcJobStopResult {
     val machineCount: Int,
     val onlineCount: Int,
     val latestDaemonVersion: String?,
-    val latestComputerVersion: String?
+    val latestComputerVersion: String?,
+    /**
+     * Live OAR suggested CLI versions from `GET /api/servers/:id/machines`
+     * (`suggested_runtime_versions_live_v0`, `slock#18925`); null when absent, off, or malformed.
+     */
+    val suggestedRuntimeVersions: SuggestedRuntimeVersionsManifest? = null,
 )
 
 @RaftCoreInternalApi data class ComputerSummary(
@@ -1613,7 +1619,11 @@ private data class ComputersListResponseDto(
     val latestComputerVersion: String? = null,
     // Display-only notes for exactly `latestComputerVersion` (routes/servers.ts GET /:id/machines,
     // services/computerVersionService.ts getLatestComputerReleaseNotes).
-    val latestComputerReleaseNotes: ComputerReleaseNotesDto? = null
+    val latestComputerReleaseNotes: ComputerReleaseNotesDto? = null,
+    // Display-only live OAR suggested CLI versions (routes/servers.ts GET /:id/machines,
+    // docs/contracts/suggested-runtime-versions.md, slock#18925). Kept raw so a malformed payload
+    // is dropped by parseSuggestedRuntimeVersions without failing the machine list load.
+    val suggestedRuntimeVersions: JsonElement? = null,
 )
 
 @Serializable

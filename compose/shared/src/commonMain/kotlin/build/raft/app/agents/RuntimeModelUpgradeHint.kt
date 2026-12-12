@@ -12,6 +12,8 @@ import build.raft.app.data.RuntimeUpgradeResult
 import build.raft.app.data.RuntimeUpgradeUnsupportedReason
 import build.raft.app.data.SharedComputersOwner
 import build.raft.app.data.SharedRuntimeAccountUsageStore
+import build.raft.app.data.SuggestedRuntimeVersionEntry
+import build.raft.app.data.SuggestedRuntimeVersionsManifest
 import build.raft.app.data.canViewMachineRuntimeAccountUsage
 import build.raft.app.data.runtimeform.v2.RuntimeFormV2SourceStatus
 import build.raft.app.data.runtimeform.v2.RuntimeFormV2UnavailableChoice
@@ -21,15 +23,27 @@ import build.raft.app.resources.*
 import org.jetbrains.compose.resources.StringResource
 
 /**
- * Bundled `@botiverse/oar@0.137.0` suggested-versions floor (`package/assets/suggested-versions.json`,
- * `updatedAt = "2026-11-26"`): when a Computer's detected CLI version is strictly below this floor,
+ * Bundled `@botiverse/oar@0.150.0` suggested-versions floor (`package/assets/suggested-versions.json`,
+ * `updatedAt = "2026-12-12"`): when a Computer's detected CLI version is strictly below the higher
+ * of this bundled floor and the server's live `suggestedRuntimeVersions` manifest (`slock#18925`),
  * the model field offers a quiet inline upgrade hint (Layer 2, `botiverse/slock` `#17086`).
  */
-internal val OAR_SUGGESTED_MIN_VERSIONS: Map<String, String> =
+internal val OAR_BUNDLED_SUGGESTED_VERSIONS: Map<String, SuggestedRuntimeVersionEntry> =
     mapOf(
-        "codex" to "0.166.0",
-        "claude" to "2.1.321",
+        "codex" to
+            SuggestedRuntimeVersionEntry(
+                version = "0.177.3",
+                reason = "Supports GPT-6.3 Astra (gpt-6.3-astra)",
+            ),
+        "claude" to
+            SuggestedRuntimeVersionEntry(
+                version = "2.1.321",
+                reason = "Built-in catalog recognition for Claude Fable 5.2 (claude-fable-5-2)",
+            ),
     )
+
+internal val OAR_SUGGESTED_MIN_VERSIONS: Map<String, String> =
+    OAR_BUNDLED_SUGGESTED_VERSIONS.mapValues { (_, entry) -> entry.version }
 
 private val EXTRACT_SEMVER_PATTERN =
     Regex("""\bv?(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)\b""")
@@ -115,17 +129,35 @@ internal data class RuntimeSuggestedVersionAdvice(
     val oarRuntimeId: String,
     val installedVersion: String,
     val suggestedMinVersion: String,
+    val reason: String? = null,
 )
 
-/** Returns Layer 2 advice when the Computer's detected CLI version is strictly below [floors]. */
+/**
+ * Returns Layer 2 advice when the Computer's detected CLI version is strictly below the higher of
+ * [servedSuggestedVersions] (if present for the runtime) and [floors] (bundled OAR floor).
+ *
+ * Matches web `checkSuggestedVersionWithServed` (`slock#18925`,
+ * `docs/contracts/suggested-runtime-versions.md`): a served entry lower than the bundled floor is
+ * ignored so the app never drops below what this build already knows, and the served reason travels
+ * only with the served version.
+ */
 internal fun suggestedVersionAdviceForRuntime(
     runtimeId: String?,
     installedVersion: String?,
     floors: Map<String, String> = OAR_SUGGESTED_MIN_VERSIONS,
+    servedSuggestedVersions: SuggestedRuntimeVersionsManifest? = null,
 ): RuntimeSuggestedVersionAdvice? {
     val cleanId = runtimeId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val oarId = RuntimeAuthRuntime.forRaftRuntime(cleanId)?.wire ?: cleanId
-    val minVersion = floors[oarId] ?: return null
+    val bundledVersion = floors[oarId]
+    val bundledReason = OAR_BUNDLED_SUGGESTED_VERSIONS[oarId]?.takeIf { it.version == bundledVersion }?.reason
+    val servedEntry = servedSuggestedVersions?.runtimes?.get(oarId)
+    val servedWins =
+        servedEntry != null &&
+            parseRuntimeSemver(servedEntry.version) != null &&
+            (bundledVersion == null || (compareRuntimeSemver(servedEntry.version, bundledVersion) ?: -1) >= 0)
+    val minVersion = if (servedWins) servedEntry!!.version else bundledVersion ?: return null
+    val reason = if (servedWins) servedEntry!!.reason else bundledReason
     val extracted = extractRuntimeSemver(installedVersion) ?: return null
     val cmp = compareRuntimeSemver(extracted, minVersion) ?: return null
     return if (cmp < 0) {
@@ -133,6 +165,7 @@ internal fun suggestedVersionAdviceForRuntime(
             oarRuntimeId = oarId,
             installedVersion = extracted,
             suggestedMinVersion = minVersion,
+            reason = reason,
         )
     } else {
         null
@@ -208,6 +241,7 @@ internal fun resolveModelUpgradeHint(
     sourceStatus: RuntimeFormV2SourceStatus?,
     unavailableOptions: List<RuntimeFormV2UnavailableChoice>,
     floors: Map<String, String> = OAR_SUGGESTED_MIN_VERSIONS,
+    servedSuggestedVersions: SuggestedRuntimeVersionsManifest? = null,
 ): RuntimeModelUpgradeHint? {
     if (sourceStatus != null) {
         return if (sourceStatus.reason == "runtime_outdated" && !sourceStatus.stale) {
@@ -220,7 +254,7 @@ internal fun resolveModelUpgradeHint(
     if (upgradeGatedCount > 0) {
         return RuntimeModelUpgradeHint.UnavailableModels(upgradeGatedCount)
     }
-    val advice = suggestedVersionAdviceForRuntime(runtimeId, installedVersion, floors)
+    val advice = suggestedVersionAdviceForRuntime(runtimeId, installedVersion, floors, servedSuggestedVersions)
     if (advice != null) {
         return RuntimeModelUpgradeHint.SuggestedVersion(
             installedVersion = advice.installedVersion,
@@ -333,6 +367,12 @@ internal data class RuntimeModelUpgradeTarget(
     /** Raft Computer version (`computerVersion`, falling back to `daemonVersion`; `slock#18264`). */
     val computerVersion: String? = null,
     /**
+     * Live OAR suggested CLI versions from `GET /api/servers/:id/machines`
+     * (`suggested_runtime_versions_live_v0`, `slock#18925`). Display-only for Layer 2 hints;
+     * never sent in upgrade requests.
+     */
+    val suggestedRuntimeVersions: SuggestedRuntimeVersionsManifest? = null,
+    /**
      * `true` = viewer may manage/upgrade this Computer; `false` = non-owner/non-admin (skips
      * `GET …/runtime-auth`, shows owner guidance); `null` = unknown/loading (no fetch yet, no
      * premature non-owner flash).
@@ -358,8 +398,10 @@ internal fun rememberRuntimeModelUpgradeTarget(
     val computersState = access.computersStateFlow?.collectAsState()?.value
     val serverSlice = computersState?.selectComputerServerSlice(cleanServerId)
     val matchedMachine = serverSlice?.machines?.firstOrNull { it.id == cleanMachineId }
-    LaunchedEffect(access.computerUpgrade, cleanServerId, cleanMachineId, matchedMachine) {
-        if (matchedMachine == null) {
+    val seededFromDurable = serverSlice?.seededFromDurable == true
+    val suggestedRuntimeVersions = serverSlice?.suggestedRuntimeVersions
+    LaunchedEffect(access.computerUpgrade, cleanServerId, cleanMachineId, matchedMachine, seededFromDurable) {
+        if (matchedMachine == null || seededFromDurable) {
             access.computerUpgrade?.ensureMachinesLoaded(cleanServerId)
         }
     }
@@ -402,13 +444,23 @@ internal fun rememberRuntimeModelUpgradeTarget(
                 null
             }
         }
-    return remember(cleanServerId, cleanMachineId, cleanRuntimeId, runtimeVersion, computerVersion, canManage, ops) {
+    return remember(
+        cleanServerId,
+        cleanMachineId,
+        cleanRuntimeId,
+        runtimeVersion,
+        computerVersion,
+        suggestedRuntimeVersions,
+        canManage,
+        ops,
+    ) {
         RuntimeModelUpgradeTarget(
             serverId = cleanServerId,
             machineId = cleanMachineId,
             runtimeId = cleanRuntimeId,
             runtimeVersion = runtimeVersion,
             computerVersion = computerVersion,
+            suggestedRuntimeVersions = suggestedRuntimeVersions,
             canManage = canManage,
             ops = ops,
         )
