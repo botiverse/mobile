@@ -283,6 +283,7 @@ jobs:
       # Red on a mismatch or a real error; a WARNING only when slock cannot be read (no secret, as on a
       # fork pull request; a secret without access; GitHub unreachable or slow), so a slock outage
       # cannot turn CI gate red for every pull request (scripts/ci/check_pinned_slock_contracts.sh).
+      # On the nightly that case fails instead, so an expired secret cannot switch the check off unseen.
       - name: Scope slock contract cases check
         id: slock_contracts
         env:
@@ -317,6 +318,9 @@ jobs:
         env:
           SLOCK_CHECKOUT: ${{ steps.slock_checkout.outcome }}
           SLOCK_SOURCE_REPO: ${{ github.workspace }}/slock-source
+          # The nightly fails when slock cannot be read, so an expired secret cannot switch the check
+          # off unnoticed; pull requests only warn.
+          SLOCK_UNAVAILABLE_FAILS: ${{ github.event_name == 'schedule' }}
         run: scripts/ci/check_pinned_slock_contracts.sh
 
   android:

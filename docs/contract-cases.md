@@ -36,6 +36,8 @@ and on `workflow_dispatch`. It checks out slock `staging` and runs
 `scripts/ci/contract_cases_resync.py`, which:
 
 1. runs every set's script with `--check --ref <staging sha>`,
+   and counts a set whose source file is not in that commit at all as drift too. Slock moving or
+   removing a fixture is how `notification-levels` once went untracked without notice,
 2. re-vendors each set that differs, or that the script cannot compare,
 3. uploads the `contract-cases-resync` artifact: `contract-cases-resync.patch` and `summary.md`
    (per-set status, the exact commands, every script's output). The summary also goes to the run's
@@ -115,6 +117,9 @@ cannot affect the answer, so they skip it.
   unavailable (exit 3, matched on git's network and access messages in `scripts/slock_source.py`),
   a script timed out, or GitHub was unreachable. A slock outage must not turn CI gate red for every
   PR. The warning appears as a run annotation and in the step summary.
+- **Red on the nightly** in that same case (`SLOCK_UNAVAILABLE_FAILS`). If the slock secret expired,
+  every PR would only warn from then on and the check would be off for good. A red nightly shows up
+  in the daily CI note within a day.
 
 `contract-cases-drift.yml` ("Unread contract cases match slock") still runs the same `--pinned`
 comparison as an advisory check on the same paths.
