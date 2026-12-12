@@ -154,7 +154,9 @@ private class InPlaceUnreadContext(
  * Web `liveMessageReadBefore` (#raft-architecture:#67, slock contract cases `live_at_or_below_read_seq_*`):
  * the row's accepted read (a read from another device can land before the message's `message:new`)
  * already covers [message], so it neither counts nor lights the @. The checkpoint keeps no Mark as Unread
- * flag; a counted mark rewinds its cursor, so a late message above it still counts.
+ * flag; a counted mark rewinds its cursor, so a late message above it still counts. After a flag-only mark
+ * (cursor kept) a late message at or below it stays uncounted here, as the server counts it; web and the
+ * position path count it (the shared ceiling). Rare (Tenny ac2d6317).
  */
 private fun InPlaceUnreadContext.readBefore(row: InboxItem, message: Message): Boolean {
     val seq = message.seq?.takeIf { it >= 0L } ?: return false

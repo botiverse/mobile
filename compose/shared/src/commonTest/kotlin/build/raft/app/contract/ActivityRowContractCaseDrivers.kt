@@ -78,7 +78,10 @@ internal val AppActivityRowKnownGaps: Map<String, String> =
     mapOf(
         "mark_unread_then_late_read_ack" to
             "store harness: its read act is a newer read state, not a stale read ack (reducer and ledger tests cover it)",
-        // The same shape (read, markUnread, late read ack, then a live message), slock#18966.
+        // The same shape (read, markUnread, late read ack, then a live message), slock#18966. The position
+        // path follows it (reducer). The flag-off legacy patch reads the checkpoint, which keeps no mark
+        // flag: after a flag-only mark (cursor not rewound) it leaves a late message at or below the cursor
+        // uncounted, as the server does (Tenny ac2d6317: rare, visible in the audit's read_before).
         "live_at_or_below_read_seq_after_mark_unread_counts" to
             "store harness: its read act is a newer read state, not a stale read ack (reducer and ledger tests cover it)",
     )
