@@ -165,6 +165,41 @@ class SharedActivityStoreRowPositionTest {
         assertEquals(1 to "12", afterOwnSend(rowPosition = false).let { it.unreadCount to it.latestActivitySeq })
     }
 
+    /**
+     * Web `receiveLiveByPosition` has no exception for the reader's own message with mentions: an own
+     * @-message (sent from another device) reads the row through like any own send. Mobile sent it to
+     * the old patch path, which never reads through, so the row's earlier unread stayed on the phone
+     * while the server read it. Someone else's @-message still counts and lights the @.
+     */
+    @Test
+    fun theReadersOwnAtMessageReadsTheRowAndAnotherAtMessageStillCounts() = runTest {
+        val f = loadedStore(listOf(snapshot(listOf(channelRow))))
+        f.store.dispatch(live("m-11", "channel-1", seq = 11L))
+        f.store.dispatch(live("m-12", "channel-1", seq = 12L))
+        runCurrent()
+        assertEquals(2, f.row(channelRow.key).unreadCount)
+
+        f.store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                MessageNew(
+                    message("m-13", channelId = "channel-1", authorId = "user-1", seq = 13L)
+                        .copy(mentions = listOf(MessageMention(type = "user", id = "user-3")))
+                )
+            )
+        )
+        runCurrent()
+        assertEquals(Triple(0, false, "13"), f.row(channelRow.key).let { Triple(it.unreadCount, it.hasMention, it.latestActivitySeq) })
+        assertEquals(1, f.inbox.listReadCount, "taken by the row rule: no list re-read")
+
+        f.store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                MessageNew(message("m-14", channelId = "channel-1", seq = 14L).copy(mentions = listOf(MessageMention(type = "user", id = "user-1"))))
+            )
+        )
+        runCurrent()
+        assertEquals(1 to true, f.row(channelRow.key).let { it.unreadCount to it.hasMention })
+    }
+
     @Test
     fun anAmbiguousLiveSeqRereadsOnlyItsRowWithItsReasonAndTrigger() = runTest {
         val f = loadedStore(listOf(snapshot(listOf(otherRow, channelRow))))
