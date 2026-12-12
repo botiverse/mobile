@@ -97,14 +97,24 @@ python3 scripts/sync_slock_contract_cases.py --check --pinned      # what the PR
 python3 scripts/sync_slock_contract_cases.py --pinned              # restore the copies from SOURCE_SHA
 ```
 
-Exit codes: 0 match or synced, 1 drift, 2 error (`sync_slock_contract_cases.py`).
+Exit codes, all three scripts: 0 match or synced, 1 drift, 2 error, 3 slock unavailable (network or
+access; `scripts/slock_source.py`).
 
-## Making the PR check required
+## CI gate runs the same check
 
-Only "CI gate" is required on `main`. Since the check now compares against the recorded commit, it
-is safe to require. Requiring it as it stands would not work, though: its `pull_request` trigger is
-path-filtered, and a required check that never reports blocks the PR.
+The required check "CI gate" covers the recorded-commit check too. No ruleset change was needed
+(Tenny, #proj-mobile:#627). The `plan` job of `test.yml` ("CI path plan + contract"), which CI gate
+requires, runs `scripts/ci/check_pinned_slock_contracts.sh`. It runs when a change touches
+`contract-cases/`, the sync scripts or `scripts/slock_source.py`, and on the nightly. Other changes
+cannot affect the answer, so they skip it.
 
-The agreed plan (Tenny, #proj-mobile:#627) needs no ruleset change. In a separate PR, run the
-`--check --pinned` steps inside `test.yml` as part of what CI gate waits on, and skip them when the
-slock secret is absent, so fork PRs are not blocked.
+- **Red** when a copy does not match its `SOURCE_SHA` (exit 1), or on a real error (exit 2), for
+  example a `SOURCE_SHA` that slock does not have.
+- **Warning, still green** when slock cannot be read. That covers four cases: the slock checkout
+  failed (no secret, as on a fork PR, or a secret without access), a script reports slock
+  unavailable (exit 3, matched on git's network and access messages in `scripts/slock_source.py`),
+  a script timed out, or GitHub was unreachable. A slock outage must not turn CI gate red for every
+  PR. The warning appears as a run annotation and in the step summary.
+
+`contract-cases-drift.yml` ("Unread contract cases match slock") still runs the same `--pinned`
+comparison as an advisory check on the same paths.
