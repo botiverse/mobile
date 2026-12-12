@@ -19,10 +19,17 @@ class AndroidSystemKillReportStartBackfillTest {
     private val mainProcess = "build.raft.app"
     private val uid = 10_123
 
-    // Booted at wall 1_000_000_000; history read at wall 1_000_500_000 (elapsed 500_000 ms).
-    private val clock = StartHistoryClock(nowWallMillis = 1_000_500_000L, nowElapsedMillis = 500_000L)
+    // Booted at wall 1_000_000_000; history read at wall 1_000_500_000 (elapsed 500_000 ms), no deep
+    // sleep; the previous launch (wall 1_000_010_000, before every exit here) anchored the same boot.
+    private val clock =
+        StartHistoryClock(
+            nowWallMillis = 1_000_500_000L,
+            nowElapsedMillis = 500_000L,
+            nowUptimeMillis = 500_000L,
+            previousAnchor = ClockAnchor(wallMillis = 1_000_010_000L, elapsedMillis = 10_000L),
+        )
 
-    /** Elapsed nanos of wall-clock millis [wall] in this boot. */
+    /** Boot-relative nanos of wall-clock millis [wall] in this boot (no sleep: uptime == elapsed). */
     private fun elapsedNanosAt(wall: Long): Long = (wall - clock.bootWallMillis) * 1_000_000L
 
     private val pushStart =
@@ -69,7 +76,7 @@ class AndroidSystemKillReportStartBackfillTest {
         realUid = realUid,
         packageUid = uid,
         processName = processName,
-        startElapsedNanos = startWall?.let(::elapsedNanosAt),
+        startTimestampNanos = startWall?.let(::elapsedNanosAt),
         facts = facts,
     )
 
@@ -89,7 +96,7 @@ class AndroidSystemKillReportStartBackfillTest {
         val backfill =
             backfillStartInfo(
                 kill,
-                listOf(history(pid = 4242, startWall = 1_000_099_800L), history(pid = 4300, startWall = 1_000_050_000L)),
+                listOf(history(pid = 4242, startWall = 1_000_095_000L), history(pid = 4300, startWall = 1_000_050_000L)),
                 clock,
             )
         assertEquals(StartInfoBackfill.Outcome.Matched, backfill.outcome)
@@ -147,7 +154,7 @@ class AndroidSystemKillReportStartBackfillTest {
         val backfill =
             backfillStartInfo(
                 kill,
-                listOf(history(pid = 4242, startWall = 1_000_099_800L), history(pid = 4242, startWall = 1_000_020_000L, facts = userLaunch)),
+                listOf(history(pid = 4242, startWall = 1_000_095_000L), history(pid = 4242, startWall = 1_000_020_000L, facts = userLaunch)),
                 clock,
             )
         assertEquals(StartInfoBackfill.Outcome.Ambiguous, backfill.outcome)
@@ -203,8 +210,8 @@ class AndroidSystemKillReportStartBackfillTest {
         // No start timestamp: cannot be placed before the exit.
         assertNull(backfillStartInfo(kill, listOf(history(pid = 4242, startWall = null)), clock).facts)
         // Same pid, another process of the app (":remote") or another uid.
-        assertNull(backfillStartInfo(kill, listOf(history(pid = 4242, startWall = 1_000_099_000L, processName = "build.raft.app:remote")), clock).facts)
-        assertNull(backfillStartInfo(kill, listOf(history(pid = 4242, startWall = 1_000_099_000L, realUid = 99_000)), clock).facts)
+        assertNull(backfillStartInfo(kill, listOf(history(pid = 4242, startWall = 1_000_095_000L, processName = "build.raft.app:remote")), clock).facts)
+        assertNull(backfillStartInfo(kill, listOf(history(pid = 4242, startWall = 1_000_095_000L, realUid = 99_000)), clock).facts)
         // A start time past "now" in this boot (clock mismatch): not placed.
         assertNull(backfillStartInfo(kill, listOf(history(pid = 4242, startWall = 1_000_600_000L)), clock).facts)
         // An exit before this boot: boot-relative start times cannot be compared with it.
@@ -226,5 +233,76 @@ class AndroidSystemKillReportStartBackfillTest {
         val message = systemKillMessage(kill, telemetry = null, startup = own, startBackfill = backfill)
         assertTrue(message, message.contains("started for push"))
         assertFalse(message, message.contains("[from start history]"))
+    }
+
+    @Test
+    fun anUptimeStampedLaunchAfterTheExitIsNotPlacedBeforeItByDeepSleep() {
+        // Booted at wall B; 1 h of deep sleep, then the exit; 30 s later a new Activity launch reuses
+        // the pid. Its launch stamp is uptime based (AOSP ActivityMetricsLogger mStartUptimeNs), so it
+        // lacks the hour of sleep: read as elapsed realtime it would sit 59 min 30 s before the exit.
+        val boot = 1_000_000_000L
+        val sleptMillis = 3_600_000L
+        val exitAt = boot + 4_000_000L
+        val launchWall = exitAt + 30_000L
+        val now = launchWall + 60_000L
+        val sleepClock =
+            StartHistoryClock(
+                nowWallMillis = now,
+                nowElapsedMillis = now - boot,
+                nowUptimeMillis = now - boot - sleptMillis,
+                previousAnchor = ClockAnchor(wallMillis = boot + 1_000L, elapsedMillis = 1_000L),
+            )
+        val uptimeStamp = (launchWall - boot - sleptMillis) * 1_000_000L
+        val reusedLaunch = HistoricalProcessStart(4242, uid, uid, mainProcess, uptimeStamp, userLaunch)
+        val backfill = backfillStartInfo(exit(4242, exitAt), listOf(reusedLaunch), sleepClock)
+        assertEquals(StartInfoBackfill.Outcome.None, backfill.outcome)
+        assertNull(backfill.facts)
+
+        // A start earlier than the exit by more than all the sleep since boot is before it on either clock.
+        val earlyStamp = (exitAt - sleptMillis - 10_000L - boot) * 1_000_000L
+        val early = HistoricalProcessStart(4242, uid, uid, mainProcess, earlyStamp, pushStart)
+        assertEquals(StartInfoBackfill.Outcome.Matched, backfillStartInfo(exit(4242, exitAt), listOf(early), sleepClock).outcome)
+        // ...but one within the sleep it cannot be told apart from may be after the exit: not used.
+        val withinSleep = HistoricalProcessStart(4242, uid, uid, mainProcess, (exitAt - 600_000L - boot) * 1_000_000L, pushStart)
+        assertNull(backfillStartInfo(exit(4242, exitAt), listOf(withinSleep), sleepClock).facts)
+    }
+
+    @Test
+    fun aWallClockChangedAfterTheExitLeavesTheStartUnknown() {
+        val kill = exit(pid = 4242, at = 1_000_100_000L)
+        val laterLaunch = history(pid = 4242, startWall = 1_000_130_000L, facts = userLaunch)
+        // The wall clock was set back 10 min after the exit: now reads 600 s early, so the boot (and
+        // every converted start) moves 600 s earlier and the later launch would land before the exit.
+        val setBack = clock.copy(nowWallMillis = clock.nowWallMillis - 600_000L)
+        val backfill = backfillStartInfo(kill, listOf(laterLaunch), setBack)
+        assertEquals(StartInfoBackfill.Outcome.ClockUnverified, backfill.outcome)
+        assertNull(backfill.facts)
+        assertEquals("clock_unverified", systemKillExtras(kill, telemetry = null, startBackfill = backfill)["crash_start_info_backfill"])
+        // Set forward: not used either (the exit then even reads as before this boot).
+        assertNull(
+            backfillStartInfo(kill, listOf(history(4242, 1_000_095_000L)), clock.copy(nowWallMillis = clock.nowWallMillis + 600_000L)).facts,
+        )
+        // No earlier anchor, or one taken after the exit: the clock cannot be shown unchanged.
+        assertEquals(
+            StartInfoBackfill.Outcome.ClockUnverified,
+            backfillStartInfo(kill, listOf(history(4242, 1_000_095_000L)), clock.copy(previousAnchor = null)).outcome,
+        )
+        assertEquals(
+            StartInfoBackfill.Outcome.ClockUnverified,
+            backfillStartInfo(
+                kill,
+                listOf(history(4242, 1_000_095_000L)),
+                clock.copy(previousAnchor = ClockAnchor(wallMillis = 1_000_200_000L, elapsedMillis = 200_000L)),
+            ).outcome,
+        )
+        // An anchor from another boot (its elapsed time past now's): not verified either.
+        assertEquals(
+            StartInfoBackfill.Outcome.ClockUnverified,
+            backfillStartInfo(
+                kill,
+                listOf(history(4242, 1_000_095_000L)),
+                clock.copy(previousAnchor = ClockAnchor(wallMillis = 1_000_050_000L, elapsedMillis = 900_000L)),
+            ).outcome,
+        )
     }
 }

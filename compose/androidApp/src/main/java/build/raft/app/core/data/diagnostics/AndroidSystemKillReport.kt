@@ -2184,7 +2184,15 @@ internal object AndroidSystemKillReporter {
         // The system's start history (Android 15+), read once: backfills the start of an exited
         // process that died before writing its own (#wg-mobile-feedback:#383). Clocks read with it.
         val startHistory = RaftProcessStartInfo.readHistory(context)
-        val startHistoryClock = StartHistoryClock(System.currentTimeMillis(), SystemClock.elapsedRealtime())
+        val startHistoryClock =
+            StartHistoryClock(
+                nowWallMillis = System.currentTimeMillis(),
+                nowElapsedMillis = SystemClock.elapsedRealtime(),
+                nowUptimeMillis = SystemClock.uptimeMillis(),
+                previousAnchor = readClockAnchor(preferences),
+            )
+        // This launch's clocks, for the next launch to check the wall clock was not changed meanwhile.
+        writeClockAnchor(preferences, ClockAnchor(startHistoryClock.nowWallMillis, startHistoryClock.nowElapsedMillis))
         val fallbackCurrentProcessStartMillis =
             now - (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime())
         // The SDK's own native-crash records still on disk (read-only; see HandsNativeExitCorrelation.kt).
@@ -2307,6 +2315,19 @@ internal object AndroidSystemKillReporter {
             },
         )
     }
+
+    private fun readClockAnchor(preferences: SharedPreferences): ClockAnchor? {
+        val wall = preferences.getLong(ClockAnchorWallKey, -1L)
+        val elapsed = preferences.getLong(ClockAnchorElapsedKey, -1L)
+        return if (wall > 0L && elapsed >= 0L) ClockAnchor(wall, elapsed) else null
+    }
+
+    private fun writeClockAnchor(preferences: SharedPreferences, anchor: ClockAnchor) {
+        preferences.edit().putLong(ClockAnchorWallKey, anchor.wallMillis).putLong(ClockAnchorElapsedKey, anchor.elapsedMillis).apply()
+    }
+
+    private const val ClockAnchorWallKey = "start_history_clock_anchor_wall"
+    private const val ClockAnchorElapsedKey = "start_history_clock_anchor_elapsed"
 
     /** All reporter state in one preferences file; every [commit] is a single editor commit. */
     private class PreferencesProgressStore(private val preferences: SharedPreferences) : SystemKillProgressStore {

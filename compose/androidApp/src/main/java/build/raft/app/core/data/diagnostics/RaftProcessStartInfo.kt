@@ -173,7 +173,7 @@ internal object RaftProcessStartInfo {
             packageUid = packageUid,
             processName = processName.orEmpty(),
             // System timestamps only: an app may add its own from START_TIMESTAMP_RESERVED_RANGE_DEVELOPER_START on.
-            startElapsedNanos =
+            startTimestampNanos =
                 runCatching {
                     startupTimestamps
                         .filterKeys { it < ApplicationStartInfo.START_TIMESTAMP_RESERVED_RANGE_DEVELOPER_START }
@@ -226,24 +226,69 @@ internal data class HistoricalProcessStart(
     /** [ApplicationStartInfo.getProcessName]; "" when the system gave none. */
     val processName: String,
     /**
-     * When the process started, [android.os.SystemClock.elapsedRealtimeNanos] based (the earliest of
-     * the fork / launch / bind-application timestamps in [ApplicationStartInfo.getStartupTimestamps]);
-     * null when the record carries none. Without it the start cannot be placed before or after an exit.
+     * The earliest system timestamp in [ApplicationStartInfo.getStartupTimestamps], in nanoseconds
+     * since this boot; null when the record carries none (it then cannot be placed and is never used).
+     * Its clock is not known: AOSP writes the Activity launch and fork timestamps from
+     * `SystemClock.uptimeNanos()` (deep sleep not counted) and the service / broadcast / provider
+     * launch timestamps from `SystemClock.elapsedRealtimeNanos()` ([StartHistoryClock.latestWallMillisOf]).
      */
-    val startElapsedNanos: Long?,
+    val startTimestampNanos: Long?,
     val facts: ProcessStartFacts,
 )
 
-/** The device clocks at the moment the history was read, to place boot-relative start times on the wall clock. */
-internal data class StartHistoryClock(val nowWallMillis: Long, val nowElapsedMillis: Long) {
+/**
+ * The wall clock and the boot-relative clocks read together. [wallMillis] - [elapsedMillis] is the
+ * wall-clock time of the boot; it stays the same within a boot unless the wall clock was changed.
+ */
+internal data class ClockAnchor(val wallMillis: Long, val elapsedMillis: Long) {
+    val bootWallMillis: Long get() = wallMillis - elapsedMillis
+}
+
+/**
+ * The device clocks when the start history was read, and [previousAnchor], the clocks an earlier
+ * launch recorded ([AndroidSystemKillReporter]), to check the wall clock was not changed since.
+ */
+internal data class StartHistoryClock(
+    val nowWallMillis: Long,
+    val nowElapsedMillis: Long,
+    /** `SystemClock.uptimeMillis()`: [nowElapsedMillis] minus the deep sleep since boot. */
+    val nowUptimeMillis: Long,
+    val previousAnchor: ClockAnchor?,
+) {
     /** Wall-clock time of this boot. */
     val bootWallMillis: Long get() = nowWallMillis - nowElapsedMillis
 
-    /** [elapsedNanos] (this boot) on the wall clock; null when it lies in the future. */
-    fun wallMillisOf(elapsedNanos: Long): Long? {
-        val elapsedMillis = elapsedNanos / 1_000_000L
-        if (elapsedNanos < 0L || elapsedMillis > nowElapsedMillis) return null
-        return nowWallMillis - (nowElapsedMillis - elapsedMillis)
+    /** All deep sleep since boot. */
+    private val sleptMillis: Long get() = (nowElapsedMillis - nowUptimeMillis).coerceAtLeast(0L)
+
+    /**
+     * The latest wall-clock time a start timestamp [nanos] can stand for, whichever clock wrote it:
+     * read as elapsed realtime it is boot + [nanos]; read as uptime it is boot + [nanos] + the deep
+     * sleep before it, at most all the sleep since boot. Null when it lies past now on either clock.
+     */
+    fun latestWallMillisOf(nanos: Long): Long? {
+        if (nanos < 0L) return null
+        val millis = nanos / 1_000_000L
+        if (millis > nowElapsedMillis) return null
+        return bootWallMillis + millis + sleptMillis
+    }
+
+    /**
+     * Whether a wall-clock time recorded at or before [exitWallMillis] is in the same frame as now:
+     * the previous launch's anchor is from this boot (its elapsed time not past now), was taken no
+     * later than the exit, and places the boot where now does. A changed wall clock (set back or
+     * forward after that launch), a reboot, or no anchor: not verified.
+     */
+    fun verifiesWallClockAt(exitWallMillis: Long): Boolean {
+        val anchor = previousAnchor ?: return false
+        if (anchor.elapsedMillis > nowElapsedMillis) return false
+        if (anchor.wallMillis > exitWallMillis) return false
+        return kotlin.math.abs(anchor.bootWallMillis - bootWallMillis) <= ClockToleranceMillis
+    }
+
+    companion object {
+        /** Wall vs elapsed drift tolerated within a boot (NTP slewing), and the margin a start must keep before an exit. */
+        const val ClockToleranceMillis = 2_000L
     }
 }
 
@@ -255,12 +300,14 @@ internal data class StartInfoBackfill(val facts: ProcessStartFacts?, val outcome
     enum class Outcome(val label: String) {
         /** Exactly one history entry fits the exit by pid, uid, process name and time. */
         Matched("matched"),
-        /** No history entry fits (none with this pid, or only starts after the exit / of another process). */
+        /** No history entry fits (none with this pid, or only starts that may be after the exit / of another process). */
         None("none"),
         /** More than one entry fits (pid reuse, or several starts recorded for one process): left unknown. */
         Ambiguous("ambiguous"),
         /** The exit predates this boot: boot-relative start times cannot be compared with it. */
         OtherBoot("other_boot"),
+        /** The wall clock cannot be shown unchanged since before the exit ([StartHistoryClock.verifiesWallClockAt]). */
+        ClockUnverified("clock_unverified"),
         /** The history could not be read (below Android 15, or the call failed). */
         Unavailable("unavailable"),
     }
@@ -270,17 +317,19 @@ internal data class StartInfoBackfill(val facts: ProcessStartFacts?, val outcome
  * The start of the process [exit] belongs to, from the system's start history, only when exactly one
  * entry is credible:
  * - same pid; same process name, real uid and package uid whenever both sides know them;
- * - a start time that places it at or before the exit, in this boot (an exit before this boot is not
- *   compared at all: [StartInfoBackfill.Outcome.OtherBoot]);
+ * - a start that is before the exit whichever clock wrote its timestamp: its latest possible wall
+ *   time ([StartHistoryClock.latestWallMillisOf], deep sleep counted in full for an uptime stamp)
+ *   is at least [StartHistoryClock.ClockToleranceMillis] before the exit;
+ * - the exit in this boot ([StartInfoBackfill.Outcome.OtherBoot] otherwise) and the wall clock
+ *   unchanged since before it ([StartInfoBackfill.Outcome.ClockUnverified] otherwise);
  * - an entry without a start time cannot be placed and is never used.
  *
- * A start after the exit is a later process (pid reuse, or the launch that followed the kill) and is
- * never attributed to it. Two or more entries that fit leave the start unknown
+ * A start that may be after the exit (a later process, pid reuse, the launch that followed the kill)
+ * is never attributed to it. Two or more entries that fit leave the start unknown
  * ([StartInfoBackfill.Outcome.Ambiguous]): the pid was reused within the boot, or one process recorded
- * several starts (warm / hot starts carry the same pid), and which one started the exited process
- * cannot be told. Residual: an entry kept from a previous boot is placed as if in this boot; when the
- * real entry is also there the two are ambiguous, when it is missing the old one could fit. The
- * process name, uids and the `start <= exit` bound keep that rare.
+ * several starts (warm / hot starts carry the same pid). Residual: an entry kept from a previous boot
+ * is placed as if in this boot; when the real entry is also there the two are ambiguous, when it is
+ * missing the old one could fit. The process name, uids and the time bound keep that rare.
  */
 internal fun backfillStartInfo(
     exit: SystemKillExit,
@@ -289,13 +338,17 @@ internal fun backfillStartInfo(
 ): StartInfoBackfill {
     if (history == null) return StartInfoBackfill(null, StartInfoBackfill.Outcome.Unavailable)
     if (exit.timestampMillis < clock.bootWallMillis) return StartInfoBackfill(null, StartInfoBackfill.Outcome.OtherBoot)
+    if (!clock.verifiesWallClockAt(exit.timestampMillis)) {
+        return StartInfoBackfill(null, StartInfoBackfill.Outcome.ClockUnverified)
+    }
     val fits =
         history.filter { start ->
             start.pid == exit.pid &&
                 sameWhenKnown(start.processName.ifEmpty { null }, exit.processName.ifEmpty { null }) &&
                 sameWhenKnown(start.realUid, exit.realUid) &&
                 sameWhenKnown(start.packageUid, exit.packageUid) &&
-                start.startElapsedNanos?.let(clock::wallMillisOf)?.let { it <= exit.timestampMillis } == true
+                start.startTimestampNanos?.let(clock::latestWallMillisOf)
+                    ?.let { it + StartHistoryClock.ClockToleranceMillis <= exit.timestampMillis } == true
         }
     return when (fits.size) {
         0 -> StartInfoBackfill(null, StartInfoBackfill.Outcome.None)
