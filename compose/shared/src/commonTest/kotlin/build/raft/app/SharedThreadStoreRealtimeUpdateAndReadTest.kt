@@ -21,6 +21,8 @@ import build.raft.app.data.PermissionBlocker
 import build.raft.app.model.ChannelId
 import build.raft.app.model.Message
 import build.raft.app.model.MessageId
+import build.raft.app.model.MessageMention
+import build.raft.app.model.MessageType
 import build.raft.app.model.MessageNew
 import build.raft.app.model.MessageReaction
 import build.raft.app.model.MessageUpdated
@@ -37,6 +39,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -44,6 +47,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 
@@ -510,11 +514,11 @@ class SharedThreadStoreRealtimeUpdateAndReadTest {
         )
 
     @Test
-    fun deferredReadDoesNotMarkAConversationTheUserLeft() = runTest {
-        // fb-4440a18c (artin, 1.22.0): a message arrives, the page shows it and asks for a read inside the
-        // coalesce window (deferred), then the person leaves. The deferred retry used to fire after the
-        // pop (03:52:09.610 pop, 03:52:09.612 thread_read_start): a conversation no longer shown must not
-        // be marked read, neither by that retry nor by messages that arrive afterwards.
+    fun leavingSendsTheDeferredReadOfWhatWasShownButNothingAfter() = runTest {
+        // fb-4440a18c (artin, 1.22.0): messages that arrive after the person left are not marked read.
+        // #raft-architecture:#67 (Tenny): a read the page queued for what it SHOWED is not lost when the
+        // person leaves: the deferred read of the coalesce window goes out at once. Dropping it left the
+        // server's cursor below a message the person saw (an assignment receipt's @ stayed lit).
         val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         val api = FakeThreadApi(failChannelMessages = true).also { it.failReadAll = false }
         val dataSource =
@@ -535,17 +539,149 @@ class SharedThreadStoreRealtimeUpdateAndReadTest {
         store.accept(SharedThreadIntent.MarkVisibleRead())
         store.accept(leftConversationNewMessage("m2", 11L))
         store.accept(SharedThreadIntent.MarkVisibleRead()) // shown m2 inside the window -> deferred
-        store.dispatch(SharedThreadIntent.VisibleReadHidden) // the person leaves
+        store.dispatch(SharedThreadIntent.VisibleReadHidden) // the person leaves: the shown m2 is read now
+        assertEquals(listOf("channel-1" to 11L), api.readSeqRequests)
         store.accept(leftConversationNewMessage("m3", 12L)) // arrives after leaving
         delay(5_000)
 
         assertEquals(listOf("channel-1"), api.readAllChannels)
-        assertTrue(api.readSeqRequests.isEmpty(), "left conversation marked read: ${api.readSeqRequests}")
+        assertEquals(listOf("channel-1" to 11L), api.readSeqRequests, "m3 arrived after leaving: not read")
 
         // Coming back shows the conversation again: its next visible read goes out as before.
         store.accept(SharedThreadIntent.MarkVisibleRead())
-        assertEquals(listOf("channel-1" to 12L), api.readSeqRequests)
+        assertEquals(listOf("channel-1" to 11L, "channel-1" to 12L), api.readSeqRequests)
         scope.cancel()
+    }
+
+    private fun assignmentReceipt(id: String, seq: Long) =
+        SharedThreadIntent.ApplyRealtimeEvent(
+            MessageNew(
+                Message(
+                    id = MessageId(id),
+                    threadId = ThreadId("channel-1"),
+                    channelId = ChannelId("channel-1"),
+                    seq = seq,
+                    author = member("system", "System"),
+                    timestampLabel = "2026-12-12T01:55:35Z",
+                    body = "@Artin was assigned this task",
+                    messageType = MessageType.System,
+                    mentions = listOf(MessageMention(type = "user", id = "u1", name = "Artin")),
+                )
+            )
+        )
+
+    private fun TestScope.seqTenStore(api: FakeThreadApi, readOnSight: ConversationReadOnSight = ConversationReadOnSight()): SharedThreadStore {
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val dataSource =
+            testSharedThreadDataSource(
+                storeScope = backgroundScope,
+                networkApi = api,
+                sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
+                conversationRepository =
+                    FakeConversationRepository(
+                        threadResult = DataResult.Content(threadSnapshot(body = "cached body", seq = 10))
+                    ),
+            )
+        dataSource.cachePayloadForTest(
+            contentPayload("cached body").let { content ->
+                content.copy(messages = content.messages.map { message -> message.copy(seq = 10L) })
+            }
+        )
+        return SharedThreadStore(
+            dataSource = dataSource,
+            scope = scope,
+            readCoalesceTimeSource = testScheduler.timeSource,
+            readOnSight = readOnSight
+        )
+    }
+
+    @Test
+    fun aShownMentionOfTheViewerIsReadAtOnceInsideTheCoalesceWindow() = runTest {
+        // #raft-architecture:#67 (c393eeac): the conversation is open, a read through 10 just went out, and a
+        // task's assignment receipt (no unread, an @ of the viewer) arrives at 11. Its read goes out now,
+        // not after the coalesce window, and leaving at once does not lose it.
+        val api = FakeThreadApi(failChannelMessages = true).also { it.failReadAll = false }
+        val store = seqTenStore(api)
+        store.accept(SharedThreadIntent.Start(basePayload()))
+        store.accept(SharedThreadIntent.MarkVisibleRead())
+        assertEquals(listOf("channel-1" to 10L), api.readSeqRequests)
+
+        store.accept(assignmentReceipt("receipt", 11L))
+        store.accept(SharedThreadIntent.MarkVisibleRead()) // shown inside the 2 s window
+
+        assertEquals(listOf("channel-1" to 10L, "channel-1" to 11L), api.readSeqRequests)
+        store.dispatch(SharedThreadIntent.VisibleReadHidden)
+        delay(5_000)
+        assertEquals(listOf("channel-1" to 10L, "channel-1" to 11L), api.readSeqRequests)
+        store.clear()
+    }
+
+    @Test
+    fun aMentionArrivingWhileAReadIsInFlightIsReadThroughItsSeqAfterIt() = runTest {
+        // #raft-architecture:#67: the read through 10 is in flight when the assignment receipt (11) shows.
+        // Once it returns, a read through 11 follows.
+        val api = FakeThreadApi(failChannelMessages = true).also { it.failReadAll = false }
+        val store = seqTenStore(api)
+        store.accept(SharedThreadIntent.Start(basePayload()))
+        api.readToSeqStarted = CompletableDeferred()
+        api.releaseReadToSeq = CompletableDeferred()
+        store.dispatch(SharedThreadIntent.MarkVisibleRead())
+        api.readToSeqStarted?.await()
+
+        store.accept(assignmentReceipt("receipt", 11L))
+        store.accept(SharedThreadIntent.MarkVisibleRead())
+        assertEquals(listOf("channel-1" to 10L), api.readSeqRequests, "waits for the read in flight")
+
+        api.releaseReadToSeq?.complete(Unit)
+        delay(1)
+        assertEquals(listOf("channel-1" to 10L, "channel-1" to 11L), api.readSeqRequests)
+        store.clear()
+    }
+
+    @Test
+    fun aReadParkedBehindOneInFlightStillGoesOutWhenThePageIsLeft() = runTest {
+        // #raft-architecture:#67 (Tenny): the follow-up queued while a read was in flight was shown; leaving
+        // the page before the first read returns sends it anyway (it used to be dropped).
+        val api = FakeThreadApi(failChannelMessages = true).also { it.failReadAll = false }
+        val store = seqTenStore(api)
+        store.accept(SharedThreadIntent.Start(basePayload()))
+        api.readToSeqStarted = CompletableDeferred()
+        api.releaseReadToSeq = CompletableDeferred()
+        store.dispatch(SharedThreadIntent.MarkVisibleRead())
+        api.readToSeqStarted?.await()
+
+        store.accept(assignmentReceipt("receipt", 11L))
+        store.accept(SharedThreadIntent.MarkVisibleRead())
+        store.dispatch(SharedThreadIntent.VisibleReadHidden) // left before the read through 10 returned
+        store.accept(leftConversationNewMessage("m3", 12L)) // arrives after leaving: never read
+
+        api.releaseReadToSeq?.complete(Unit)
+        delay(5_000)
+        assertEquals(listOf("channel-1" to 10L, "channel-1" to 11L), api.readSeqRequests)
+        store.clear()
+    }
+
+    @Test
+    fun aListThatStoppedFollowingTheLatestDoesNotReadOnSight() = runTest {
+        // #raft-architecture:#67 H3: scrolled away from the latest, a live append never becomes the visible
+        // tail and no read covers it, so Activity must not take it as read on arrival.
+        val api = FakeThreadApi(failChannelMessages = true).also { it.failReadAll = false }
+        val readOnSight = ConversationReadOnSight()
+        val store = seqTenStore(api, readOnSight)
+        store.accept(SharedThreadIntent.Start(basePayload()))
+        store.accept(SharedThreadIntent.MarkVisibleRead())
+        assertTrue(readOnSight.isReading("channel-1"), "at the tail, following the latest")
+
+        store.setViewportFollowsLatest(false)
+        assertFalse(readOnSight.isReading("channel-1"), "stopped following the latest")
+        store.accept(SharedThreadIntent.MarkVisibleRead())
+        assertFalse(readOnSight.isReading("channel-1"), "a read while not following does not read on sight")
+
+        store.setViewportFollowsLatest(true)
+        store.accept(SharedThreadIntent.MarkVisibleRead())
+        assertTrue(readOnSight.isReading("channel-1"), "following again")
+        store.clear()
     }
 
     @Test

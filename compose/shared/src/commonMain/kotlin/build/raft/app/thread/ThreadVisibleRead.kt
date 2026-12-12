@@ -1,6 +1,7 @@
 package build.raft.app.thread
 
 import build.raft.app.RaftThreadSurfaceKind
+import build.raft.app.ReplyCacheProvenance
 import build.raft.app.data.ConversationReadOnSight
 import build.raft.app.data.DataResult
 import build.raft.app.data.MarkUnreadOutcome
@@ -46,6 +47,12 @@ internal class ThreadVisibleRead(
     private val currentVisiblePayloadOwnerScopeId: () -> String?,
     private val getDeferredReadJob: () -> Job?,
     private val setDeferredReadJob: (Job?) -> Unit,
+    /**
+     * #raft-architecture:#67: the list follows the latest message (its bottom auto-anchor owns the
+     * viewport). Only then does a live append become the visible tail and get read, so only then is
+     * the conversation read on sight.
+     */
+    private val currentViewportFollowsLatest: () -> Boolean = { true },
 ) {
     private val _readToggleNotices = readToggleNotices
 
@@ -53,6 +60,12 @@ internal class ThreadVisibleRead(
     private var pendingReadMarker: ThreadVisibleReadMarker? = null
     private var lastCompletedReadMarker: ThreadVisibleReadMarker? = null
     private var lastCompletedReadAt: TimeMark? = null
+    // #raft-architecture:#67: the marker the deferred retry ([deferredReadJob]) will read. It was shown,
+    // so leaving the page sends it at once instead of dropping it.
+    private var deferredReadMarker: ThreadVisibleReadMarker? = null
+    // #raft-architecture:#67: the highest seq a read of this page went out for, per channel. A message
+    // past it that @-mentions the viewer is read at once, never held by the coalesce window.
+    private var requestedThroughSeq: Pair<String, Long>? = null
     // fb-4440a18c (artin, 1.22.0): whether the page still shows this conversation. The page's
     // visible-read gate only covers its own dispatch; the deferred retry and the queued in-flight
     // follow-up run later, after the page may have been left, covered or backgrounded, and must not
@@ -88,23 +101,37 @@ internal class ThreadVisibleRead(
         pendingReadMarker = null
         lastCompletedReadMarker = null
         lastCompletedReadAt = null
+        deferredReadMarker = null
+        requestedThroughSeq = null
     }
 
-    /** fb-4440a18c: the page stopped showing this conversation; nothing it queued may be marked now. */
+    /**
+     * The page stopped showing this conversation (fb-4440a18c): nothing shown after this is read. A
+     * read it already queued for what it showed still goes out (#raft-architecture:#67, Tenny): the
+     * deferred retry of the coalesce window is sent now, and the read parked behind one in flight
+     * ([pendingReadMarker]) is sent when that one returns. Dropping them left the server's cursor below
+     * messages the person saw, an @ on them included, while Activity had shown them read.
+     */
     fun hideVisibleRead() {
         visibleReadShown = false
         readOnSight.hide(readOnSightOwner)
-        val hadDeferred = deferredReadJob?.isActive == true
+        val deferred = deferredReadMarker?.takeIf { deferredReadJob?.isActive == true }
         deferredReadJob?.cancel()
         deferredReadJob = null
-        val dropped = pendingReadMarker
-        pendingReadMarker = null
-        if (hadDeferred || dropped != null) {
+        deferredReadMarker = null
+        val pending = pendingReadMarker
+        if (deferred != null || pending != null) {
             diagnosticsLogger?.invoke(
-                "thread_read_skip channelId=${dropped?.channelId.orEmpty()} reason=not_shown " +
-                    "deferred=$hadDeferred pending=${dropped?.latestMessageId.orEmpty()}"
+                "thread_read_flush channelId=${(deferred ?: pending)?.channelId.orEmpty()} reason=not_shown " +
+                    "deferred=${deferred?.latestMessageId.orEmpty()} pending=${pending?.latestMessageId.orEmpty()}"
             )
         }
+        if (deferred != null) scope.launch { sendQueuedRead(deferred) }
+    }
+
+    /** #raft-architecture:#67: the list stopped following the latest message; a live append is not read on sight. */
+    fun viewportStoppedFollowingLatest() {
+        readOnSight.hide(readOnSightOwner)
     }
 
     suspend fun markVisibleRead(visibleTailIndex: Int? = null) {
@@ -145,10 +172,22 @@ internal class ThreadVisibleRead(
         pendingMarkUnreadChannelId = null
         // Read on sight only at the live tail: scrolled up, a live append is not read (task #232),
         // so Activity must count it as the server does.
-        if (visibleTailIndex == null || authorityState.payload.visibleReadMarker(null) == marker) {
+        if (
+            (visibleTailIndex == null || authorityState.payload.visibleReadMarker(null) == marker) &&
+            currentViewportFollowsLatest()
+        ) {
             readOnSight.show(readOnSightOwner, marker.channelId)
         }
-        if (marker.wasRecentlyMarkedRead()) {
+        // #raft-architecture:#67: a newly shown message that @-mentions the viewer (a task's assignment
+        // receipt, which the unread does not count) is read now: the server keeps the @ until the read
+        // cursor passes it, and a coalesced read could still be lost or late.
+        val mentionsViewer =
+            authorityState.payload.mentionsUserThrough(
+                marker = marker,
+                afterSeq = requestedThroughSeq?.takeIf { it.first == marker.channelId }?.second,
+                userId = expectedProvenance.principalId
+            )
+        if (!mentionsViewer && marker.wasRecentlyMarkedRead()) {
             // Task #19 (Hands 2aa74345): the window only coalesces. A marker NEWER than the completed one
             // (a message that arrived, or a stand-in replaced by the network page, right after the last
             // read) must still be marked once the window ends: nothing else re-runs the visible read while
@@ -160,12 +199,14 @@ internal class ThreadVisibleRead(
             )
             if (deferMs != null) {
                 deferredReadJob?.cancel()
+                deferredReadMarker = marker
                 deferredReadJob =
                     scope.launch {
                         delay(deferMs)
                         // Only the marker the user was shown: anything that changed since (a newer message
                         // while the page went to the background, older rows shifting the index) is owned by
                         // the page's own next visible-read dispatch, never marked from here unseen.
+                        if (deferredReadMarker == marker) deferredReadMarker = null
                         if (currentState().payload.visibleReadMarker(visibleTailIndex) == marker) {
                             markVisibleRead(visibleTailIndex)
                         } else {
@@ -178,8 +219,46 @@ internal class ThreadVisibleRead(
             }
             return
         }
+        sendRead(marker, expectedProvenance, ::authorityStillCurrent)
+    }
+
+    /**
+     * #raft-architecture:#67: a read the page queued for what it showed (the coalesce window's deferred
+     * marker), sent after the page was left. Only for the route it was queued on, and never for a
+     * conversation the person marked unread since.
+     */
+    private suspend fun sendQueuedRead(marker: ThreadVisibleReadMarker) {
+        if (marker.channelId == markedUnreadHoldChannelId) return
+        if (marker == lastCompletedReadMarker) return
+        val authorityState = currentState()
+        if (
+            authorityState.accessResolution != ThreadAccessResolution.Resolved ||
+            !authorityState.writeActionsEnabled
+        ) {
+            return
+        }
+        val expectedProvenance = dataSource.currentReplyCacheProvenance() ?: return
+        if (visiblePayloadOwnerScopeId != expectedProvenance.threadPayloadOwnerScopeId) return
+        val expectedRoute = authorityState.payload.resolveThreadRouteIdentity()
+        fun authorityStillCurrent(): Boolean {
+            val currentState = currentState()
+            return currentState.accessResolution == ThreadAccessResolution.Resolved &&
+                currentState.writeActionsEnabled &&
+                currentState.payload.resolveThreadRouteIdentity() == expectedRoute &&
+                dataSource.isCurrentReplyCacheProvenance(expectedProvenance)
+        }
+        if (!authorityStillCurrent()) return
+        sendRead(marker, expectedProvenance, ::authorityStillCurrent)
+    }
+
+    private suspend fun sendRead(
+        marker: ThreadVisibleReadMarker,
+        expectedProvenance: ReplyCacheProvenance,
+        authorityStillCurrent: () -> Boolean,
+    ) {
         if (readInFlightMarker != null) {
-            pendingReadMarker = marker
+            // The newest marker waits; one queued earlier for a newer message is not replaced by an older one.
+            pendingReadMarker = pendingReadMarker?.takeIf { it.isNewerThan(marker) } ?: marker
             diagnosticsLogger?.invoke(
                 "thread_read_skip channelId=${marker.channelId} reason=in_flight latest=${marker.latestMessageId}"
             )
@@ -188,15 +267,19 @@ internal class ThreadVisibleRead(
 
         var nextMarker: ThreadVisibleReadMarker? = marker
         while (nextMarker != null) {
-            // A follow-up queued while the previous read was in flight goes out only if the page still
-            // shows the conversation (fb-4440a18c: it was sent after the person had left).
-            if (!authorityStillCurrent() || !visibleReadShown) {
+            // A follow-up queued while the previous read was in flight was shown when it was queued: it
+            // goes out even if the page was left since (#raft-architecture:#67), but only for this route.
+            if (!authorityStillCurrent()) {
                 pendingReadMarker = null
                 return
             }
             val current = nextMarker
             pendingReadMarker = null
             readInFlightMarker = current
+            current.latestSeq?.takeIf { it > 0L }?.let { seq ->
+                val previous = requestedThroughSeq?.takeIf { it.first == current.channelId }?.second
+                if (previous == null || seq > previous) requestedThroughSeq = current.channelId to seq
+            }
             val startedAt = TimeSource.Monotonic.markNow()
             diagnosticsLogger?.invoke(
                 "thread_read_start channelId=${current.channelId} latest=${current.latestMessageId}"
@@ -256,8 +339,10 @@ internal class ThreadVisibleRead(
             deferredReadJob?.cancel()
             deferredReadJob = null
             if (pendingReadMarker?.channelId == channelId) pendingReadMarker = null
+            deferredReadMarker = null
             lastCompletedReadMarker = null
             lastCompletedReadAt = null
+            if (requestedThroughSeq?.first == channelId) requestedThroughSeq = null
         }
         val result = dataSource.markThreadChannelUnread(channelId)
         val outcome = (result as? DataResult.Content)?.data?.markUnreadOutcome()
@@ -328,6 +413,13 @@ internal class ThreadVisibleRead(
     private fun readCoalesceRemainingMillis(): Long {
         val ageMs = lastCompletedReadAt?.elapsedNow()?.inWholeMilliseconds ?: 0L
         return (ThreadVisibleReadCoalesceWindowMillis - ageMs).coerceAtLeast(1L)
+    }
+
+    private fun ThreadVisibleReadMarker.isNewerThan(other: ThreadVisibleReadMarker): Boolean {
+        if (channelId != other.channelId) return false
+        val seq = latestSeq ?: return false
+        val otherSeq = other.latestSeq ?: return false
+        return seq > otherSeq
     }
 
     private fun ThreadVisibleReadMarker.wasRecentlyMarkedRead(): Boolean {
