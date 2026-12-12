@@ -23,7 +23,7 @@ class ActivityDoneOwnServerTest {
     fun aConversationDoneFlushedAfterAServerSwitchGoesToTheRowsServer() = runTest {
         val auth = InMemoryRaftAuthSessionStore(twoServerSession(selected = "server-a"))
         val inbox =
-            FakeInboxRepository(
+            ServerRecordingInbox(
                 initialSnapshots =
                     listOf(
                         snapshot(
@@ -36,7 +36,7 @@ class ActivityDoneOwnServerTest {
                         snapshot(listOf(activityItem("channel-b").copy(readStateLatestActivitySeq = "10")), serverId = "server-b"),
                     )
             )
-        val conversations = FakeConversationRepository()
+        val conversations = ServerRecordingConversations()
         val store = activityStore(backgroundScope, inbox, conversationRepository = conversations, authStore = auth)
         store.dispatch(SharedActivityIntent.LoadInitial)
         runCurrent()
@@ -101,6 +101,43 @@ class ActivityDoneOwnServerTest {
         assertTrue(inboxDone is DataResult.NoPermission, "$inboxDone")
         assertTrue(threadDone is DataResult.NoPermission, "$threadDone")
         assertEquals(emptyList(), network.sent)
+    }
+
+    /**
+     * Records the server each Done names. Not by overriding it in the shared fakes: a test
+     * repository that delegates `by FakeInboxRepository` would then skip its own markDone.
+     */
+    private class ServerRecordingInbox(
+        initialSnapshots: List<InboxSnapshot>,
+        private val fake: FakeInboxRepository = FakeInboxRepository(initialSnapshots),
+    ) : InboxRepository by fake {
+        val doneChannelIds: List<ChannelId> get() = fake.doneChannelIds
+        val doneServerIds = mutableListOf<ServerId?>()
+
+        override suspend fun markDone(
+            serverId: ServerId?,
+            channelId: ChannelId,
+            frontier: InboxDoneFrontier,
+        ): DataResult<InboxDoneResult> {
+            doneServerIds += serverId
+            return fake.markDone(channelId, frontier)
+        }
+    }
+
+    private class ServerRecordingConversations(
+        private val fake: FakeConversationRepository = FakeConversationRepository(),
+    ) : ConversationRepository by fake {
+        val doneThreadChannelIds: List<ChannelId> get() = fake.doneThreadChannelIds
+        val doneThreadServerIds = mutableListOf<ServerId?>()
+
+        override suspend fun markThreadDone(
+            serverId: ServerId?,
+            threadChannelId: ChannelId,
+            frontier: InboxDoneFrontier,
+        ): DataResult<ThreadActionResult> {
+            doneThreadServerIds += serverId
+            return fake.markThreadDone(threadChannelId, frontier)
+        }
     }
 
     private class RecordingNetworkClient : RaftNetworkClient {
