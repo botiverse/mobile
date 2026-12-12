@@ -78,6 +78,9 @@ internal val AppActivityRowKnownGaps: Map<String, String> =
     mapOf(
         "mark_unread_then_late_read_ack" to
             "store harness: its read act is a newer read state, not a stale read ack (reducer and ledger tests cover it)",
+        // The same shape (read, markUnread, late read ack, then a live message), slock#18966.
+        "live_at_or_below_read_seq_after_mark_unread_counts" to
+            "store harness: its read act is a newer read state, not a stale read ack (reducer and ledger tests cover it)",
     )
 
 /** One way the app can run a case: [decline] says why it cannot (null = it can). */
