@@ -89,13 +89,19 @@ object RaftTopBarDefaults {
     val LeadingEndPadding: Dp = 8.dp
 
     /**
-     * The leading padding over an app rail (web AppTopBar `LEAD_PAD`:
-     * `(rail-width − 1px − rail-item) / 2 + 1px`): the workspace button's edge in line with the
-     * edge of the rail's items under it, [railWidth] the rail without its seam and [railItem] its
-     * item size: 9 over the 56 rail (40 items), 7 over the 48 compact rail (36 items).
+     * Where the workspace button starts over an app rail, from the bar's start: the
+     * [RaftWorkspaceButton]'s avatar centred on the rail's centre line, the line its items' icons
+     * are centred on (artin, #proj-mobile:#631). [railWidth] is the rail without its seam, its
+     * items centred in it: 3 over the 56 rail, −1 over the 48 compact rail (the button 1dp past
+     * the bar's start, its press fill clipped by that much). Use it as [RaftTopBar]'s
+     * `leadingStartPadding` where it is not negative, and as the button's offset where it is.
+     *
+     * web AppTopBar `LEAD_PAD` lines the button's edge up with the items' edge instead
+     * (`(rail-width − 1px − rail-item) / 2 + 1px`), which puts the avatar's centre 6dp right of the
+     * icons'.
      */
-    fun leadingStartPaddingOverRail(railWidth: Dp, railItem: Dp): Dp =
-        ((railWidth - railItem) / 2 + 1.dp).coerceAtLeast(0.dp)
+    fun workspaceButtonStartOverRail(railWidth: Dp): Dp =
+        railWidth / 2 - RaftWorkspaceButtonDefaults.ContentInset - RaftWorkspaceButtonDefaults.AvatarSize / 2
 
     /** The trailing region's padding: 8dp after the centre, 12dp on the outside. */
     val TrailingStartPadding: Dp = 8.dp
@@ -249,7 +255,7 @@ fun RaftTopBar(
     endInset: Dp = RaftTopBarDefaults.windowControlsEndInset(),
     /**
      * Before [leading]: [RaftTopBarDefaults.LeadingStartPadding], or over an app rail
-     * [RaftTopBarDefaults.leadingStartPaddingOverRail], so the workspace button lines up with
+     * [RaftTopBarDefaults.workspaceButtonStartOverRail], so the workspace avatar is centred on
      * the rail's items.
      */
     leadingStartPadding: Dp = RaftTopBarDefaults.LeadingStartPadding,

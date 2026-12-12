@@ -106,13 +106,14 @@ internal fun RaftAppShellTopBar(
     val unreadDescription = stringResource(Res.string.tab_activity_unread_dot)
     val otherUnreadDescription = stringResource(Res.string.home_server_switcher_other_unread)
     RaftDesignSystemTheme {
+        // The rail's metrics under the design system's theme (its controls pick the compact rail).
+        val workspaceStart = RaftTopBarDefaults.workspaceButtonStartOverRail(raftAppRailWindowMetrics().width)
         RaftTopBar(
             // The web's names (data-testid), for the visual-testing component comparison.
             modifier = modifier.testTag("app-top-bar"),
             topInset = topSafeArea,
-            // The workspace button in line with the rail's items under it (web LEAD_PAD).
-            leadingStartPadding =
-                raftAppRailWindowMetrics().let { RaftTopBarDefaults.leadingStartPaddingOverRail(it.width, it.itemSize) },
+            // The workspace avatar centred on the rail's items under it (#proj-mobile:#631).
+            leadingStartPadding = workspaceStart.coerceAtLeast(0.dp),
             leading = {
                 if (currentServer != null) {
                     var stripShown by remember { mutableStateOf(true) }
@@ -120,7 +121,8 @@ internal fun RaftAppShellTopBar(
                     RaftWorkspaceButton(
                         name = currentServer.name,
                         onClick = onWorkspaceClick,
-                        modifier = Modifier.testTag("desktop-workspace-trigger"),
+                        // Past the bar's start where the rail is narrower than the button's lead (the compact rail).
+                        modifier = Modifier.offset(x = workspaceStart.coerceAtMost(0.dp)).testTag("desktop-workspace-trigger"),
                         open = serverMenuOpen,
                         nameMaxWidth =
                             if (stripShown) RaftWorkspaceButtonDefaults.NameMaxWidthBesideStrip else RaftWorkspaceButtonDefaults.NameMaxWidth,
