@@ -130,6 +130,7 @@ import build.raft.designsystem.components.RaftQuietUnreadDot
 import build.raft.designsystem.components.RaftSidebarSectionAction
 import build.raft.designsystem.components.RaftSidebarSectionHeader
 import build.raft.designsystem.components.RaftScrollbarTrigger
+import build.raft.designsystem.components.raftScrollFadeY
 import build.raft.designsystem.components.raftScrollbar
 import build.raft.designsystem.components.RaftUnreadCount
 import build.raft.designsystem.text.RaftText
@@ -7297,6 +7298,10 @@ internal fun HomeAppUpdateBanner(
  * `text-mono-meta`, `foreground-hint`) over a `line-seam` rule; then the rows, scrolling inside it,
  * or the all-clear empty state.
  *
+ * The rows scroll as raft-ui's popup scroller does (ScrollArea with `fade` and its overlay
+ * scrollbar): the content fades out over 24dp toward an edge with more past it, so a row cut by
+ * the popover's bottom never reads as the panel's end, and the list ends [HomeNotificationListBottomPadding]
+ * below the last row's own padding, so its buttons never sit on the border (#629).
  * [scrollState] is the rows' scroll (a visual fixture starts it elsewhere).
  */
 @Composable
@@ -7344,7 +7349,10 @@ internal fun HomeNotificationPopover(
                 Modifier
                     .fillMaxWidth()
                     .testTag(HOME_NOTIFICATION_LIST_TAG)
+                    .raftScrollFadeY(scrollState)
+                    .raftScrollbar(scrollState)
                     .verticalScroll(scrollState)
+                    .padding(bottom = if (notifications.isEmpty()) 0.dp else HomeNotificationListBottomPadding)
         ) {
             if (notifications.isEmpty()) {
                 HomeNotificationCenterEmptyState()
@@ -7480,6 +7488,9 @@ private fun HomeNotificationRow(
 // raft-ui NotificationCenterPopup `size="md"` (`h-72`) and its head (`min-h-13`).
 private val HomeNotificationPopoverHeight = 288.dp
 private val HomeNotificationHeaderHeight = 52.dp
+// Room under the last row's own 12dp (`py-3`), inside the scroll (`pb-2`): scrolled to the end, its
+// buttons stay 20dp off the popover's bottom border.
+private val HomeNotificationListBottomPadding = 8.dp
 internal const val HOME_NOTIFICATION_LIST_TAG = "home_notification_list"
 // raft-ui NotificationCenterItem: the rule between rows starts at 63px; an unread row keeps 37px
 // at its end for the mark, which is 16px from the end and centred on the title's 20px first line.
