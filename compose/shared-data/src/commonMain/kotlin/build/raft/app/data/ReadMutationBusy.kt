@@ -6,6 +6,7 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
 /**
@@ -64,6 +65,77 @@ private val readMutationBusyJson = Json { ignoreUnknownKeys = true }
     val mayResend: suspend () -> Boolean,
 ) : AbstractCoroutineContextElement(ReadMutationResendGuard) {
     companion object Key : CoroutineContext.Key<ReadMutationResendGuard>
+}
+
+/**
+ * Runs [block] with [mayResend] as its [ReadMutationResendGuard]. A guard already installed by the
+ * caller (the Done queue's "who pressed") still applies: a resend goes out only when both allow it.
+ */
+@RaftCoreInternalApi suspend fun <T> withReadMutationResendGuard(
+    mayResend: suspend () -> Boolean,
+    block: suspend () -> T,
+): T {
+    val outer = currentCoroutineContext()[ReadMutationResendGuard]
+    val guard =
+        if (outer == null) {
+            ReadMutationResendGuard(mayResend)
+        } else {
+            ReadMutationResendGuard { outer.mayResend() && mayResend() }
+        }
+    return withContext(guard) { block() }
+}
+
+/**
+ * The signed-in person a read write was first sent as: the account, and the server the write is
+ * for. [pinnedToSelectedServer] is true when the request carries no server of its own and so goes
+ * to whichever server is selected when it is sent.
+ */
+@RaftCoreInternalApi data class ReadMutationSender(
+    val accountId: String,
+    val serverId: String,
+    val pinnedToSelectedServer: Boolean,
+) {
+    /**
+     * Whether a resend made from [session] now would still be made as this sender: the same account
+     * is signed in, it still has the server, and (for a write to the selected server) that server
+     * is still the selected one. No session means no.
+     */
+    fun matches(session: StoredAuthSession?): Boolean {
+        if (session == null || session.user.id.trim() != accountId) return false
+        if (session.servers.none { it.id == serverId }) return false
+        return !pinnedToSelectedServer || session.currentServerId == serverId
+    }
+
+    companion object {
+        /**
+         * Who [session] would send a read write as, for [serverId] (null: the selected server).
+         * Null when no one is signed in or no server is known.
+         */
+        fun of(session: StoredAuthSession?, serverId: String?): ReadMutationSender? {
+            session ?: return null
+            val accountId = session.user.id.trim().takeIf { it.isNotEmpty() } ?: return null
+            val explicit = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            val target = explicit ?: session.currentServerId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return ReadMutationSender(accountId, target, pinnedToSelectedServer = explicit == null)
+        }
+    }
+}
+
+/**
+ * Runs a read write with a resend guard holding who it is first sent as (from [readSession] now):
+ * a `429 read_mutation_busy` resend after an account or server switch is not sent, and the last
+ * 429 is the answer (slock #18915). With no one signed in now, no resend is sent either.
+ */
+@RaftCoreInternalApi suspend fun <T> withReadMutationSenderGuard(
+    serverId: String?,
+    readSession: suspend () -> StoredAuthSession?,
+    block: suspend () -> T,
+): T {
+    val sender = ReadMutationSender.of(readSession(), serverId)
+    return withReadMutationResendGuard(
+        mayResend = { sender != null && sender.matches(readSession()) },
+        block = block,
+    )
 }
 
 /**

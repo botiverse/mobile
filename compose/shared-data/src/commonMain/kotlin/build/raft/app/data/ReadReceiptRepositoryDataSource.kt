@@ -153,6 +153,7 @@ class RealReadReceiptRepository(
         if (seq <= 0L) return DataResult.Empty(EmptyReason.NoMessages)
         return executeReadReceipt(
             emptyReason = EmptyReason.NoMessages,
+            sentAsServerId = serverId,
             block = {
                 networkClient.markChannelReadToSeq(
                     DataRequestPriority.Visible,
@@ -185,6 +186,7 @@ class RealReadReceiptRepository(
         serverContext(serverId) ?: return authRequired()
         return executeReadReceipt(
             emptyReason = EmptyReason.NoMessages,
+            sentAsServerId = serverId,
             block = { networkClient.markChannelReadAll(DataRequestPriority.Visible, channelId, serverId) },
             source = "read_channel_all",
             mapper = { bodyText, response ->
@@ -204,6 +206,7 @@ class RealReadReceiptRepository(
         val context = currentContext() ?: return authRequired()
         return executeReadReceipt(
             emptyReason = EmptyReason.NoMessages,
+            sentAsServerId = context.server.id,
             block = {
                 networkClient.markConversationReadAll(DataRequestPriority.Foreground, channelId, context.server.id)
             },
@@ -220,6 +223,7 @@ class RealReadReceiptRepository(
         currentContext() ?: return authRequired()
         return executeReadReceipt(
             emptyReason = EmptyReason.NoMessages,
+            sentAsSelectedServer = true,
             block = { networkClient.markChannelUnread(DataRequestPriority.Visible, channelId) },
             source = "read_channel_unread",
             mapper = { bodyText, _ ->
@@ -239,6 +243,7 @@ class RealReadReceiptRepository(
         serverContext(serverId) ?: return authRequired()
         return executeReadReceipt(
             emptyReason = EmptyReason.NoInboxItems,
+            sentAsServerId = serverId,
             block = { networkClient.markInboxReadAll(DataRequestPriority.Visible, serverId, clientRequestId) },
             source = "read_inbox_all",
             mapper = { bodyText, response ->
@@ -262,15 +267,31 @@ class RealReadReceiptRepository(
         return serverContext(ServerId(selectedId))
     }
 
+    /**
+     * A read write ([sentAsServerId] set, or [sentAsSelectedServer] for a request that names no
+     * server) captures who it is first sent as; a `429 read_mutation_busy` resend after the account
+     * (or that server) changed is not sent (slock #18915). Reads pass neither.
+     */
     private suspend fun <T> executeReadReceipt(
         emptyReason: EmptyReason,
         block: suspend () -> HomeNetworkResponse,
         source: String,
-        mapper: (String, HomeNetworkResponse) -> T
+        mapper: (String, HomeNetworkResponse) -> T,
+        sentAsServerId: ServerId? = null,
+        sentAsSelectedServer: Boolean = false,
     ): DataResult<T> {
         var statusCode: Int? = null
         return try {
-            val response = block()
+            val response =
+                if (sentAsServerId != null || sentAsSelectedServer) {
+                    withReadMutationSenderGuard(
+                        serverId = sentAsServerId?.value,
+                        readSession = sessionStore::readSession,
+                        block = block,
+                    )
+                } else {
+                    block()
+                }
             statusCode = response.code
             if (!response.isSuccessful) return response.toReadReceiptDataError()
             val body = response.bodyText.orEmpty()

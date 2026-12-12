@@ -14,6 +14,7 @@ import build.raft.app.data.AttachmentUploadCapabilitiesCache
 import build.raft.app.data.DataResult
 import build.raft.app.data.isNonPermissionPlanOrQuota403Code
 import build.raft.app.data.RaftJsonParseDispatcher
+import build.raft.app.data.withReadMutationSenderGuard
 import build.raft.app.data.RaftMessageDbDispatcher
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.HomeChannelRow
@@ -1979,10 +1980,13 @@ internal class SharedThreadDataSource(
         }
         val response =
             try {
-                if (latestSeq != null && latestSeq > 0L) {
-                    api.markChannelReadToSeq(channelId, latestSeq)
-                } else {
-                    api.markChannelReadAll(channelId)
+                // A busy resend goes out only as the person this read was first sent as (slock #18915).
+                withReadMutationSenderGuard(serverId = null, readSession = ::readSession) {
+                    if (latestSeq != null && latestSeq > 0L) {
+                        api.markChannelReadToSeq(channelId, latestSeq)
+                    } else {
+                        api.markChannelReadAll(channelId)
+                    }
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation
