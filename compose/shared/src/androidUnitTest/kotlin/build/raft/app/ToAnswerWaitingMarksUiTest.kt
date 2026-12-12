@@ -9,7 +9,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assert
-import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasText
@@ -79,8 +78,8 @@ import kotlin.test.assertTrue
  * (KMP port of web `packages/web/tests/toAnswerWaitingMarks.behavior.test.tsx`, botiverse/slock #18642):
  * - Activity header drops "in progress" unconditionally; with `to_answer_list` on, shows clickable
  *   "{n} unread" and "{n} to answer" counts (hiding the second at 0).
- * - Activity rows, inline thread summaries, task chips/rows, and sidebar channel rows carry
- *   waiting marks driven by [ToAnswerWaitingIndex].
+ * - Activity rows, inline thread summaries, and task chips/rows carry waiting marks driven by
+ *   [ToAnswerWaitingIndex]; sidebar / Home channel rows carry none (#triage:#834).
  * - [ToAnswerListLiveEffect] fetches only while `to_answer_list` is enabled and clears when turned off.
  */
 @OptIn(ExperimentalTestApi::class)
@@ -243,7 +242,6 @@ class ToAnswerWaitingMarksUiTest {
                 toAnswerWaitingIndex(
                     items = listOf(card("q1", designConv)),
                     ended = emptyMap(),
-                    serverId = "srv-1",
                 )
             val context = ActivityConversationListContext(toAnswerWaitingIndex = waitingIndex)
 
@@ -335,7 +333,6 @@ class ToAnswerWaitingMarksUiTest {
                 toAnswerWaitingIndex(
                     items = listOf(card("q3", taskConv), card("q6", hostThreadConv)),
                     ended = emptyMap(),
-                    serverId = "srv-1",
                 )
             val v2TaskItem =
                 ThreadMessageSourceTaskItem(
@@ -413,36 +410,7 @@ class ToAnswerWaitingMarksUiTest {
         }
 
     @Test
-    fun sidebarChannelRowShowsSquareStatusMarkerWithAccessibleNameAndHidesAtZero() =
-        runRobolectricComposeUiTest {
-            var waiting by mutableStateOf(2)
-
-            setRaftContent {
-                Column {
-                    HomeSidebarChannelRow(
-                        name = "design",
-                        symbol = "#",
-                        toAnswerWaitingCount = waiting,
-                    )
-                    HomeSidebarChannelRow(
-                        name = "research",
-                        symbol = "#",
-                        toAnswerWaitingCount = 0,
-                    )
-                }
-            }
-
-            val markers = onAllNodesWithTag("sidebar-to-answer-marker", useUnmergedTree = true)
-            assertEquals(1, markers.fetchSemanticsNodes().size)
-            markers[0].assertContentDescriptionEquals("2 need your answer")
-
-            runOnIdle { waiting = 0 }
-            waitForIdle()
-            onNodeWithTag("sidebar-to-answer-marker", useUnmergedTree = true).assertDoesNotExist()
-        }
-
-    @Test
-    fun jointChannelTaskCardMatchesCanonicalIdAndSidebarMarksLocalParent() =
+    fun jointChannelTaskCardMatchesCanonicalIdAndSidebarRowShowsNoMarker() =
         runRobolectricComposeUiTest {
             val jointTaskConv =
                 ToAnswerConversation(
@@ -465,7 +433,6 @@ class ToAnswerWaitingMarksUiTest {
                 toAnswerWaitingIndex(
                     items = listOf(card("q7", jointTaskConv), card("q8", jointThreadConv)),
                     ended = emptyMap(),
-                    serverId = "srv-1",
                 )
             val jointTaskChip =
                 ThreadMessageSourceTaskItem(
@@ -494,7 +461,6 @@ class ToAnswerWaitingMarksUiTest {
                         HomeSidebarChannelRow(
                             name = "design",
                             symbol = "#",
-                            toAnswerWaitingCount = waitingIndex.waitingInChannel("ch-design"),
                         )
                     }
                 }
@@ -502,8 +468,8 @@ class ToAnswerWaitingMarksUiTest {
 
             onNodeWithTag("message-task-chip-waiting-on-you", useUnmergedTree = true)
                 .assert(hasAnyDescendant(hasText("Needs your answer")))
-            onNodeWithTag("sidebar-to-answer-marker", useUnmergedTree = true)
-                .assertContentDescriptionEquals("2 need your answer")
+            // artin (#triage:#834): channel rows carry no to-answer square, even with cards waiting in the channel.
+            onNodeWithContentDescription("2 need your answer", useUnmergedTree = true).assertDoesNotExist()
         }
 
     @Test

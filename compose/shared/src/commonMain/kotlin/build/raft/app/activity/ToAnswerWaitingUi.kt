@@ -24,7 +24,7 @@ import build.raft.designsystem.components.RaftStatusSize
 import build.raft.designsystem.components.RaftStatusVariant
 
 /**
- * Live per-conversation/thread/task/channel waiting counts for the active server (mirror of web
+ * Live per-conversation/thread/task waiting counts for the active server (mirror of web
  * `store/toAnswerWaiting.ts`, botiverse/slock #18642). Defaults to [ToAnswerWaitingIndex.Empty]
  * when `to_answer_list` is off, idle, or outside a live server scope.
  */
@@ -81,27 +81,6 @@ internal fun WaitingOnYouTag(
                 size = RaftStatusSize.Sm,
             )
         },
-    )
-}
-
-/**
- * Sidebar / Home channel row marker (KMP port of web `ChannelRow.tsx` square status light):
- * a small square information [RaftStatusDot] with its localized waiting count as accessible name.
- * Renders nothing when [count] <= 0.
- */
-@Composable
-internal fun ToAnswerWaitingChannelMarker(
-    count: Int,
-    modifier: Modifier = Modifier,
-    testTag: String = "sidebar-to-answer-marker",
-) {
-    if (count <= 0) return
-    val label = toAnswerWaitingTagText(count)
-    RaftStatusDot(
-        modifier = modifier.testTag(testTag),
-        variant = RaftStatusVariant.Information,
-        size = RaftStatusSize.Sm,
-        contentDescription = label,
     )
 }
 

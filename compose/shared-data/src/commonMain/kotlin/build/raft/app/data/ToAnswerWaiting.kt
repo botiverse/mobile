@@ -7,20 +7,16 @@ import build.raft.app.model.TaskSummary
  * "Waiting on you" counts outside Activity's To answer filter (KMP mirror of web
  * `packages/web/src/store/toAnswerWaiting.ts`, botiverse/slock #18642 / #18734, `#raft-architecture:#65`):
  * how many of the cards in [SharedToAnswerStore] (behind `to_answer_list`) wait in each
- * conversation, thread, task, and channel.
+ * conversation, thread, and task.
  *
  * Ended rows (answered, withdrawn, closed, expired) are excluded immediately so every mark clears
  * at once while the row still lingers for [TO_ANSWER_ENDED_LINGER_MS] in the To answer list.
  */
 @RaftCoreInternalApi data class ToAnswerWaitingIndex(
-    /** The server these counts belong to; null when empty. */
-    val serverId: String? = null,
     /** Cards waiting in the conversation itself, by its id (channel, DM, thread, or task), and a Joint one's canonical id too. */
     val byConversation: Map<String, Int> = emptyMap(),
     /** Cards waiting in a thread, by the message it hangs off (task conversations carry none). */
     val byParentMessage: Map<String, Int> = emptyMap(),
-    /** Cards waiting in a channel and every thread and task in it, by the channel's id. */
-    val byChannel: Map<String, Int> = emptyMap(),
 ) {
     /** Cards waiting in one conversation (a channel's or DM's own, a thread's, a task's). */
     fun waitingInConversation(conversationId: String?): Int {
@@ -40,19 +36,6 @@ import build.raft.app.model.TaskSummary
         val rootId = parentMessageId?.trim()?.takeIf { it.isNotEmpty() } ?: return 0
         val threadId = threadChannelId?.trim()?.takeIf { it.isNotEmpty() }
         return (threadId?.let { byConversation[it] }) ?: byParentMessage[rootId] ?: 0
-    }
-
-    /** Cards waiting in a channel, its threads, and its tasks together (the sidebar's mark). */
-    fun waitingInChannel(channelId: String?): Int {
-        val id = channelId?.trim()?.takeIf { it.isNotEmpty() } ?: return 0
-        return byChannel[id] ?: 0
-    }
-
-    /** Same as [waitingInChannel], guarded so a multi-server drawer never crosses server boundaries. */
-    fun waitingInChannelForServer(targetServerId: String?, channelId: String?): Int {
-        val expectedServer = targetServerId?.trim()?.takeIf { it.isNotEmpty() } ?: return 0
-        if (serverId != expectedServer) return 0
-        return waitingInChannel(channelId)
     }
 
     /**
@@ -93,12 +76,10 @@ private fun MutableMap<String, Int>.incrementKey(rawKey: String?) {
 @RaftCoreInternalApi fun toAnswerWaitingIndex(
     items: List<ToAnswerItem>,
     ended: Map<String, ToAnswerEnded> = emptyMap(),
-    serverId: String? = null,
 ): ToAnswerWaitingIndex {
     if (items.isEmpty()) return ToAnswerWaitingIndex.Empty
     val byConversation = LinkedHashMap<String, Int>()
     val byParentMessage = LinkedHashMap<String, Int>()
-    val byChannel = LinkedHashMap<String, Int>()
     for (item in items) {
         if (item.messageId in ended) continue
         val conversation = item.conversation
@@ -108,16 +89,13 @@ private fun MutableMap<String, Int>.incrementKey(rawKey: String?) {
         // A Joint conversation's canonical id too: a task card names its conversation by it (slock #18734).
         byConversation.incrementKey(canonicalId)
         byParentMessage.incrementKey(conversation.parentMessageId)
-        byChannel.incrementKey(conversation.parent?.id ?: conversation.id)
     }
-    if (byConversation.isEmpty() && byParentMessage.isEmpty() && byChannel.isEmpty()) {
+    if (byConversation.isEmpty() && byParentMessage.isEmpty()) {
         return ToAnswerWaitingIndex.Empty
     }
     return ToAnswerWaitingIndex(
-        serverId = serverId?.trim()?.takeIf { it.isNotEmpty() },
         byConversation = byConversation,
         byParentMessage = byParentMessage,
-        byChannel = byChannel,
     )
 }
 
@@ -128,5 +106,5 @@ private fun MutableMap<String, Int>.incrementKey(rawKey: String?) {
 @RaftCoreInternalApi fun SharedToAnswerState.waitingIndexForServer(serverId: String?): ToAnswerWaitingIndex {
     val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return ToAnswerWaitingIndex.Empty
     if (status == ToAnswerStatus.Idle || this.serverId != cleanServerId) return ToAnswerWaitingIndex.Empty
-    return toAnswerWaitingIndex(items = items, ended = ended, serverId = cleanServerId)
+    return toAnswerWaitingIndex(items = items, ended = ended)
 }

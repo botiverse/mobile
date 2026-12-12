@@ -105,12 +105,11 @@ class ToAnswerWaitingTest {
         )
 
     @Test
-    fun countsEachCardInConversationUnderParentMessageAndInChannelWithThreadsAndTasks() {
+    fun countsEachCardInConversationAndUnderParentMessage() {
         val index =
             toAnswerWaitingIndex(
                 items = listOf(inChannel("c1"), inThread("t1"), inThread("t2"), inTask("k1"), inJointThread("j1")),
                 ended = emptyMap(),
-                serverId = "srv-1",
             )
         assertEquals(1, index.byConversation["chan-design"], "the channel's own card")
         assertEquals(2, index.byConversation["thread-1"])
@@ -118,13 +117,11 @@ class ToAnswerWaitingTest {
         assertEquals(2, index.byParentMessage["msg-root"], "the thread under its parent message")
         assertEquals(1, index.byParentMessage.size, "only the thread that names its parent message")
         assertEquals(1, index.byConversation["joint-thread-local"], "a Joint channel's local thread, by its own id")
-        assertEquals(3, index.byChannel["chan-design"], "the sidebar's channel: its own card and its thread's")
-        assertEquals(1, index.byChannel["chan-release"], "a task's card marks its channel")
         assertFalse("chan-design" in index.byParentMessage, "a card in the channel itself hangs off no message")
     }
 
     @Test
-    fun countsJointConversationUnderLocalAndCanonicalIdsAndParentChannel() {
+    fun countsJointConversationUnderLocalAndCanonicalIds() {
         val jointTask =
             card(
                 "jt",
@@ -162,14 +159,12 @@ class ToAnswerWaitingTest {
             toAnswerWaitingIndex(
                 items = listOf(jointTask, jointThread, redundantCanonical),
                 ended = emptyMap(),
-                serverId = "srv-1",
             )
         assertEquals(1, index.byConversation["task-local"], "Activity's row, by the local face")
         assertEquals(1, index.byConversation["task-canonical"], "the task card, by the canonical conversation it carries")
         assertEquals(1, index.byConversation["thread-local"])
         assertEquals(1, index.byConversation["thread-canonical"])
         assertEquals(1, index.byParentMessage["msg-joint-root"])
-        assertEquals(2, index.byChannel["chan-design"], "counted once each, in the local parent channel")
         assertEquals(1, index.byConversation["same-conv"], "canonicalId matching local id must not double-count")
         assertEquals(1, index.waitingInTask(messageId = "msg-host", conversationChannelId = "task-canonical"))
         assertEquals(1, index.waitingInThreadOf(parentMessageId = "msg-joint-root", threadChannelId = "thread-canonical"))
@@ -178,11 +173,10 @@ class ToAnswerWaitingTest {
             toAnswerWaitingIndex(
                 items = listOf(jointTask, jointThread),
                 ended = mapOf("jt" to ToAnswerEnded(state = "executed", byName = "Ann")),
-                serverId = "srv-1",
             )
         assertEquals(0, afterEnded.waitingInConversation("task-local"))
         assertEquals(0, afterEnded.waitingInConversation("task-canonical"))
-        assertEquals(1, afterEnded.waitingInChannel("chan-design"))
+        assertEquals(1, afterEnded.waitingInConversation("thread-local"))
     }
 
     @Test
@@ -191,26 +185,24 @@ class ToAnswerWaitingTest {
             toAnswerWaitingIndex(
                 items = listOf(inThread("t1"), inThread("t2")),
                 ended = mapOf("t1" to ToAnswerEnded(state = "executed", byName = "Ann")),
-                serverId = "srv-1",
             )
         assertEquals(1, partial.waitingInConversation("thread-1"))
-        assertEquals(1, partial.waitingInChannel("chan-design"))
+        assertEquals(1, partial.waitingInThreadOf("msg-root"))
 
         val none =
             toAnswerWaitingIndex(
                 items = listOf(inThread("t1")),
                 ended = mapOf("t1" to ToAnswerEnded(state = "withdrawn")),
-                serverId = "srv-1",
             )
         assertEquals(ToAnswerWaitingIndex.Empty, none)
         assertFalse("thread-1" in none.byConversation)
-        assertFalse("chan-design" in none.byChannel)
+        assertFalse("msg-root" in none.byParentMessage)
     }
 
     @Test
     fun emptyListAndOtherServerStateCountNothing() {
-        val empty = toAnswerWaitingIndex(emptyList(), emptyMap(), serverId = "srv-1")
-        assertEquals(0, empty.byConversation.size + empty.byParentMessage.size + empty.byChannel.size)
+        val empty = toAnswerWaitingIndex(emptyList(), emptyMap())
+        assertEquals(0, empty.byConversation.size + empty.byParentMessage.size)
 
         val loadedForServer1 =
             SharedToAnswerState(
@@ -219,13 +211,11 @@ class ToAnswerWaitingTest {
                 count = 1,
                 status = ToAnswerStatus.Loaded,
             )
-        assertEquals(1, loadedForServer1.waitingIndexForServer("srv-1").waitingInChannel("chan-design"))
-        assertEquals(0, loadedForServer1.waitingIndexForServer("srv-2").waitingInChannel("chan-design"))
-        assertEquals(1, loadedForServer1.waitingIndexForServer("srv-1").waitingInChannelForServer("srv-1", "chan-design"))
-        assertEquals(0, loadedForServer1.waitingIndexForServer("srv-1").waitingInChannelForServer("srv-2", "chan-design"))
+        assertEquals(1, loadedForServer1.waitingIndexForServer("srv-1").waitingInConversation("chan-design"))
+        assertEquals(0, loadedForServer1.waitingIndexForServer("srv-2").waitingInConversation("chan-design"))
 
         val idle = loadedForServer1.copy(status = ToAnswerStatus.Idle)
-        assertEquals(0, idle.waitingIndexForServer("srv-1").waitingInChannel("chan-design"))
+        assertEquals(0, idle.waitingIndexForServer("srv-1").waitingInConversation("chan-design"))
     }
 
     @Test
@@ -234,7 +224,6 @@ class ToAnswerWaitingTest {
             toAnswerWaitingIndex(
                 items = listOf(inThread("t1"), inThread("t2"), inJointThread("j1")),
                 ended = emptyMap(),
-                serverId = "srv-1",
             )
         assertEquals(2, index.waitingInThreadOf(parentMessageId = "msg-root", threadChannelId = null))
         assertEquals(2, index.waitingInThreadOf(parentMessageId = "msg-root", threadChannelId = "thread-1"))
@@ -249,7 +238,6 @@ class ToAnswerWaitingTest {
             toAnswerWaitingIndex(
                 items = listOf(inTask("k1"), inHostThread("h1")),
                 ended = emptyMap(),
-                serverId = "srv-1",
             )
         val taskV2 =
             TaskSummary(
@@ -319,7 +307,7 @@ class ToAnswerWaitingTest {
         gate.complete(DataResult.Content(ToAnswerListResponse(items = listOf(inThread("q1")), count = 1)))
         runCurrent()
         assertEquals(ToAnswerStatus.Loaded, store.state.value.status)
-        assertEquals(1, store.state.value.waitingIndexForServer("srv-1").waitingInChannel("chan-design"))
+        assertEquals(1, store.state.value.waitingIndexForServer("srv-1").waitingInConversation("thread-1"))
 
         // Second ensureLoaded after loaded is also a no-op.
         assertNull(store.ensureLoaded("srv-1"))
@@ -340,7 +328,7 @@ class ToAnswerWaitingTest {
         )
         assertEquals(0, store.state.value.count)
         assertEquals(1, store.state.value.items.size, "row still lingering in list")
-        assertEquals(0, store.state.value.waitingIndexForServer("srv-1").waitingInChannel("chan-design"))
+        assertEquals(0, store.state.value.waitingIndexForServer("srv-1").waitingInConversation("thread-1"))
         assertEquals(0, store.state.value.waitingIndexForServer("srv-1").waitingInThreadOf("msg-root", "thread-1"))
 
         advanceTimeBy(TO_ANSWER_ENDED_LINGER_MS + 1L)
