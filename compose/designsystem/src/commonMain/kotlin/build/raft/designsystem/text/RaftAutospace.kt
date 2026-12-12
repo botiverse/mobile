@@ -250,15 +250,33 @@ private class RaftAutospaceAtoms(
      * and their alternating sum is always 0 (each spacing adds half to the room before and half to
      * the room after). An even run of ideographs between two words (`AI修了3`) can't have 1/8 em on
      * both sides and nothing between. Each segment is therefore solved for the least visible
-     * error ([roomCost]): a boundary off its gap, room between two ideographs, an indent at the
+     * error ([roomWeights]): a boundary off its gap, room between two ideographs, an indent at the
      * start of a line, cost the most; room beside a space, punctuation or the end of the text the
-     * least. Spacing goes in [StepsPerGap] steps per gap, chosen by a small dynamic program.
+     * least. Spacing goes in [StepsPerGap] steps per gap, chosen by a small dynamic program
+     * over the characters within [Reach] of a boundary (farther ones are never worth a span).
      * Where the platform drops the half before a line's first character ([lineStartTrimmed]),
      * the start of the text and of each line costs nothing, like its end.
      */
     fun centeredSpans(lineStartTrimmed: Boolean): List<RaftAutospaceSpan> {
         this.lineStartTrimmed = lineStartTrimmed
-        val spaced = BooleanArray(size) { k -> classes[k] == 1 || (classes[k] == 2 && k > 0 && k + 1 < size && classes[k - 1] == 1 && classes[k + 1] == 1) }
+        // How far (in atoms) each atom is from the nearest boundary: only atoms within [Reach] of
+        // one are spaced, so the work stays a few atoms per boundary however long the run is.
+        val near = IntArray(size) { Int.MAX_VALUE }
+        var distance = Int.MAX_VALUE
+        for (i in 0 until size) {
+            if (i > 0 && boundaryAfter(i - 1)) distance = 0 else if (distance != Int.MAX_VALUE) distance++
+            near[i] = distance
+        }
+        distance = Int.MAX_VALUE
+        for (i in size - 1 downTo 0) {
+            if (boundaryAfter(i)) distance = 0 else if (distance != Int.MAX_VALUE) distance++
+            if (distance < near[i]) near[i] = distance
+        }
+        val spaced =
+            BooleanArray(size) { k ->
+                near[k] <= Reach &&
+                    (classes[k] == 1 || (classes[k] == 2 && k > 0 && k + 1 < size && classes[k - 1] == 1 && classes[k + 1] == 1))
+            }
         val spacing = IntArray(size) // in steps
         var k = 0
         while (k < size) {
@@ -284,17 +302,26 @@ private class RaftAutospaceAtoms(
     private fun solveSegment(first: Int, last: Int, spacing: IntArray) {
         val n = last - first + 1
         val states = 2 * MaxSteps + 1
+        // Room r lies before atom first + r (r = n: after the last): what it should get (twice its
+        // spacing, in steps) and its weight when it gets more or less.
+        val target = IntArray(n + 1)
+        val over = LongArray(n + 1)
+        val under = LongArray(n + 1)
+        for (r in 0..n) roomWeights(first + r - 1, first + r, r, target, over, under)
+        fun cost(r: Int, twice: Int): Long {
+            val d = (twice - target[r]).toLong()
+            return (if (d >= 0) over[r] else under[r]) * d * d
+        }
         val from = IntArray(n * states)
         // best[v]: least cost of the rooms up to the current atom, when it has spacing v - MaxSteps.
-        var best = LongArray(states) { v -> roomCost(first - 1, first, v - MaxSteps) + spanCost(v - MaxSteps) }
+        var best = LongArray(states) { v -> cost(0, v - MaxSteps) + spanCost(v - MaxSteps) }
         var next = LongArray(states)
         for (i in 1 until n) {
-            val atom = first + i
             for (v in 0 until states) {
                 var least = Long.MAX_VALUE
                 var arg = MaxSteps
                 for (u in StepOrder) {
-                    val c = best[u] + roomCost(atom - 1, atom, u + v - 2 * MaxSteps)
+                    val c = best[u] + cost(i, u + v - 2 * MaxSteps)
                     if (c < least) {
                         least = c
                         arg = u
@@ -310,7 +337,7 @@ private class RaftAutospaceAtoms(
         var v = MaxSteps
         var least = Long.MAX_VALUE
         for (u in StepOrder) {
-            val c = best[u] + roomCost(last, last + 1, u - MaxSteps)
+            val c = best[u] + cost(n, u - MaxSteps)
             if (c < least) {
                 least = c
                 v = u
@@ -323,18 +350,34 @@ private class RaftAutospaceAtoms(
     }
 
     /**
-     * What it costs that the room between atoms [x] and [y] (-1: the start of the text, [size]:
-     * its end) gets [twice] twice its spacing (in steps) more than the text has: squared steps off
-     * what it should be (one gap at a boundary, none elsewhere), weighted by where the room is.
+     * The room between atoms [x] and [y] (-1: the start of the text, [size]: its end), as slot [r]:
+     * what it should get, twice its spacing in steps (one gap at a boundary, none elsewhere), and
+     * per squared step off that, its weight when it gets more ([over]) or less ([under]).
      */
-    private fun roomCost(x: Int, y: Int, twice: Int): Long {
-        val d = twice.toLong()
-        return when {
-            y >= size -> WeightTextEnd * d * d
-            x < 0 || lineStart[y] -> (if (lineStartTrimmed) WeightTextEnd else if (d >= 0) WeightIndent else WeightOutdent) * d * d
-            boundaryAfter(x) -> (d - 2 * StepsPerGap).let { WeightBoundary * it * it }
-            classes[x] == 1 && classes[y] == 1 -> (if (d >= 0) WeightCjkRun else 2 * WeightCjkRun) * d * d
-            else -> (if (d >= 0) WeightOutside else 4 * WeightOutside) * d * d
+    private fun roomWeights(x: Int, y: Int, r: Int, target: IntArray, over: LongArray, under: LongArray) {
+        target[r] = 0
+        when {
+            y >= size -> {
+                over[r] = WeightTextEnd
+                under[r] = WeightTextEnd
+            }
+            x < 0 || lineStart[y] -> {
+                over[r] = if (lineStartTrimmed) WeightTextEnd else WeightIndent
+                under[r] = if (lineStartTrimmed) WeightTextEnd else WeightOutdent
+            }
+            boundaryAfter(x) -> {
+                target[r] = 2 * StepsPerGap
+                over[r] = WeightBoundary
+                under[r] = WeightBoundary
+            }
+            classes[x] == 1 && classes[y] == 1 -> {
+                over[r] = WeightCjkRun
+                under[r] = 2 * WeightCjkRun
+            }
+            else -> {
+                over[r] = WeightOutside
+                under[r] = 4 * WeightOutside
+            }
         }
     }
 
@@ -343,11 +386,14 @@ private class RaftAutospaceAtoms(
     private fun spanCost(steps: Int): Long = if (steps != 0) SpanCost else 0L
 
     companion object {
-        /** Spacing steps per gap: 1/64 em. */
-        const val StepsPerGap = 8
+        /** Spacing steps per gap: 1/32 em. */
+        const val StepsPerGap = 4
 
-        /** The most spacing one character gets either way: three gaps. */
-        const val MaxSteps = 3 * StepsPerGap
+        /** The most spacing one character gets either way: two gaps. */
+        const val MaxSteps = 2 * StepsPerGap
+
+        /** Only atoms this close to a boundary (in atoms) are spaced. */
+        const val Reach = 4
 
         /** Step indices (spacing + [MaxSteps]) from no spacing outwards, so a tie keeps the least. */
         private val StepOrder = IntArray(2 * MaxSteps + 1) { i -> MaxSteps + if (i % 2 == 1) -(i + 1) / 2 else i / 2 }
@@ -364,7 +410,7 @@ private class RaftAutospaceAtoms(
 
         // Each span costs something: a long run of ideographs is not spaced character by
         // character to move a small error from one room to another.
-        const val SpanCost = 2048L
+        const val SpanCost = 512L
 
         fun of(text: CharSequence, isExcluded: ((Int) -> Boolean)?): RaftAutospaceAtoms {
             var capacity = 16
