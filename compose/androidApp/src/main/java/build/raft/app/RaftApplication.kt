@@ -16,6 +16,7 @@ import build.raft.app.core.data.diagnostics.AndroidSystemKillReporter
 import build.raft.app.core.data.diagnostics.RaftAndroidBackgroundKillNoticeHost
 import build.raft.app.core.data.diagnostics.RaftAndroidLocalDiagnostics
 import build.raft.app.core.data.diagnostics.RaftHandsLaunchUploads
+import build.raft.app.core.data.diagnostics.RaftProcessStartInfo
 import build.raft.app.core.data.diagnostics.RaftStartupPhaseMarker
 import build.raft.app.core.data.diagnostics.RaftWebViewRendererGoneReporter
 import build.raft.app.data.raftClearLegacyFontPreference
@@ -64,6 +65,10 @@ class RaftApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Android 15+: why the system started this process (push, service, broadcast, job, launcher...),
+        // into this process's startup record for the next launch's exit report (#wg-mobile-feedback:#382).
+        // Read on the marker's writer thread, first thing, so a process killed seconds later still has it.
+        RaftProcessStartInfo.capture(this, RaftStartupPhaseMarker.backgroundExecutor)
         // Page routing: every :shared page renders through RaftPageRegistry; debug builds also
         // admit the debug-only :ui-cmp pages.
         RaftCmpRouter.configure(debugBuild = BuildConfig.DEBUG)
@@ -101,10 +106,10 @@ class RaftApplication : Application() {
             build.raft.app.shared.RaftDownloadNotifications.attach(application, center)
         }
         recordCoroutineWorkerKeepAliveDiagnostics()
-        ProcessAndroidAttachmentPublicDownloads.start(this)
-        ProcessAndroidAttachmentMediaStoreCleanup.start(this)
-        // Finished in-app update APKs for installed versions: drop them and their system notification.
-        build.raft.app.shared.HandsUpdateDownloadCleanup.start(this)
+        // Attachment staging recovery, pending MediaStore rows and old update APKs are housekeeping for
+        // the UI: they start with the first Activity (startActivityHousekeeping), not here, so a process
+        // the system starts in the background (push, sticky service, widget, job) skips the disk and
+        // MediaStore/DownloadManager work (#wg-mobile-feedback:#382). Only RaftCmpActivity awaits them.
         // Local Android background-kill whitelist guidance host (registered before diagnostics evaluates).
         RaftAndroidBackgroundKillNoticeHost.install(this)
         // task #6 WebView warm-up is scheduled from the first CMP frame (RaftCmpActivity), not
@@ -247,6 +252,7 @@ class RaftApplication : Application() {
             object : ActivityLifecycleCallbacks {
                 override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
                     RaftStartupPhaseMarker.reached(RaftStartupPhaseMarker.Phase.ActivityCreated)
+                    startActivityHousekeeping()
                 }
                 override fun onActivityStarted(activity: Activity) = Unit
                 override fun onActivityResumed(activity: Activity) = Unit
@@ -265,6 +271,18 @@ class RaftApplication : Application() {
                 appDebuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0,
             )
         }
+    }
+
+    /**
+     * Once per process, from the first Activity (each job keeps its own once-guard). Before any page
+     * can download or export an attachment, so RaftCmpActivity's awaitCompletion/awaitRecovery still
+     * find them started.
+     */
+    private fun startActivityHousekeeping() {
+        ProcessAndroidAttachmentPublicDownloads.start(this)
+        ProcessAndroidAttachmentMediaStoreCleanup.start(this)
+        // Finished in-app update APKs for installed versions: drop them and their system notification.
+        build.raft.app.shared.HandsUpdateDownloadCleanup.start(this)
     }
 
     override fun onTrimMemory(level: Int) {

@@ -42,6 +42,9 @@ class AndroidAttachmentPublicDownloadsConnectedTest {
     @Test
     fun realMediaStoreCollisionAndLargeZipCommitExactBytesThenExternalDelete() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        // The app starts both with its first Activity; this test runs without one (idempotent).
+        ProcessAndroidAttachmentMediaStoreCleanup.start(context)
+        ProcessAndroidAttachmentPublicDownloads.start(context)
         assertTrue(ProcessAndroidAttachmentMediaStoreCleanup.awaitCompletion())
         assertTrue(ProcessAndroidAttachmentPublicDownloads.awaitRecovery())
         val resolver = context.contentResolver
