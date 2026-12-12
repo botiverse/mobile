@@ -2,6 +2,7 @@
 type: improved
 area: agents
 platforms: [android, ios]
+pull_request: 6752
 rollout: full
 ---
 
