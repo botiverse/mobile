@@ -109,6 +109,8 @@ internal fun rememberThreadRouteActionCards(
     dataSource: SharedThreadDataSource,
     threadViewModel: SharedThreadViewModel,
     genericActionCardSuccessLabel: String,
+    /** `thread_action_card_changed`: a press refused for a stale version, the card redrawn (slock #18929). */
+    actionCardChangedLabel: String,
     routeAuthRequired: (DataResult.NoPermission) -> Boolean,
     renderedThread: RaftThreadScreenPayload,
     timelineSlice: ThreadTimelineSlice,
@@ -157,6 +159,8 @@ internal fun rememberThreadRouteActionCards(
     // A decided card buzzes when the server confirms it, never on the tap (#proj-mobile #467).
     val actionCardHaptics = rememberRaftHaptics()
     val latestCurrentServerId by rememberUpdatedState(currentServerId)
+    val latestActionCardChangedLabel by rememberUpdatedState(actionCardChangedLabel)
+    val latestActionCardThread by rememberUpdatedState(renderedThread)
     val installAppDialogStore =
         remember(threadInstanceKey) {
             threadInstallAppActionDialogStore(
@@ -188,6 +192,11 @@ internal fun rememberThreadRouteActionCards(
                 },
                 routeAuthRequired = { result -> routeAuthRequired(result) },
                 stepUp = actionCardStepUp,
+                rereadCard = { messageId -> dataSource.rereadActionCard(messageId, latestActionCardThread.actionCardRereadChannelId()) },
+                toastCardChanged = {
+                    actionCardHaptics.result(false)
+                    bridge.toast(latestActionCardChangedLabel)
+                },
             )
         }
     val installAppDialogStateHolder =
@@ -197,7 +206,6 @@ internal fun rememberThreadRouteActionCards(
             rememberUpdatedState<ThreadInstallAppActionDialogState?>(null)
         }
 
-    val latestActionCardThread by rememberUpdatedState(renderedThread)
     val latestActionCardTimelineSlice by rememberUpdatedState(timelineSlice)
     val latestReplyMetadataByParentId by rememberUpdatedState(replyMetadataByParentId)
     val latestOnOpenThreadPayload by rememberUpdatedState(onOpenThreadPayload)
@@ -212,12 +220,7 @@ internal fun rememberThreadRouteActionCards(
                 closeQuestion = { messageId, card -> dataSource.closeQuestionActionCard(messageId, card) },
                 closeActionCard = { messageId, card -> dataSource.closeActionCard(messageId, card) },
                 rereadActionCard = { messageId ->
-                    val rereadChannelId =
-                        latestActionCardThread.sourceThreadId?.takeIf { it.isNotBlank() }
-                            ?: latestActionCardThread.streamChannelId?.takeIf { it.isNotBlank() }
-                            ?: latestActionCardThread.parentChannelId?.takeIf { it.isNotBlank() }
-                            ?: ""
-                    dataSource.rereadActionCard(messageId, rereadChannelId)
+                    dataSource.rereadActionCard(messageId, latestActionCardThread.actionCardRereadChannelId())
                 },
                 checkSeatRequest = { messageId, card -> dataSource.checkSeatRequest(messageId, card) },
                 completeSeatRequest = { messageId, card -> dataSource.completeSeatRequest(messageId, card) },
@@ -309,6 +312,7 @@ internal fun rememberThreadRouteActionCards(
                     dataSource.markMcpConnectionActionCardExecuted(messageId, card, mcpServerId, agentId)
                 },
                 applyCard = { messageId, card -> threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(messageId, card)) },
+                rereadCard = { messageId -> dataSource.rereadActionCard(messageId, latestActionCardThread.actionCardRereadChannelId()) },
                 onNoPermission = { result -> routeAuthRequired(result) },
                 openExternalUrl = { url -> bridge.hostCapabilities.openUrlInBrowser(url) },
                 onApproved = RaftRatingPrompt::onActionCardApproved,

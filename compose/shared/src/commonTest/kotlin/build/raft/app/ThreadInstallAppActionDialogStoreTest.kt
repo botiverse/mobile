@@ -163,6 +163,66 @@ class ThreadInstallAppActionDialogStoreTest {
         assertEquals(1, recorder.installs.size)
     }
 
+    /**
+     * slock #18929: Add refused 409 CONFIRMATION_VERSION_MISMATCH. With the card: nothing installed,
+     * the card drawn as it is now, the confirmation (drawn from the old card) closed and the person
+     * asked to press again; Add never runs again by itself. Without it: the refusal shows in the
+     * confirmation and the message is re-read.
+     */
+    @Test
+    fun addRefusedForAStaleVersionRedrawsTheCardAndNeverInstallsAgain() = runTest {
+        val recorder = Recorder()
+        val current = card.copy(confirmationVersion = 3)
+        val stale = { withCard: Boolean ->
+            DataResult.Error(
+                ScreenError(
+                    code = "action_execute_contract_mismatch",
+                    retryable = false,
+                    serverMessage = "This action card confirmation is stale; reconfirm the card and retry.",
+                    serverCode = "CONFIRMATION_VERSION_MISMATCH",
+                    serverFields = mapOf(ACTION_CARD_HTTP_STATUS_SERVER_FIELD to "409"),
+                    currentActionCard = current.takeIf { withCard },
+                )
+            )
+        }
+        var withCard = true
+        var changed = 0
+        val rereads = mutableListOf<String>()
+        val store =
+            ThreadInstallAppActionDialogStore(
+                scope = backgroundScope,
+                install = { id, _ -> recorder.installs += id; stale(withCard) },
+                loadRecord = { _, _ -> DataResult.Content(matchingRecord) },
+                onInstalled = { _, _ -> error("not installed") },
+                applyCard = { id, c -> recorder.applied += id to c },
+                rereadCard = { id -> rereads += id; current.copy(confirmationVersion = 7) },
+                onCardChanged = { changed++ },
+            )
+
+        store.dispatch(ThreadInstallAppActionIntent.Open("m-install", card))
+        runCurrent()
+        store.dispatch(ThreadInstallAppActionIntent.Confirm)
+        runCurrent()
+        assertNull(store.state.value)
+        assertEquals(listOf("m-install" to current), recorder.applied)
+        assertEquals(1, changed)
+        assertEquals(listOf("m-install"), recorder.installs)
+        assertTrue(rereads.isEmpty())
+
+        withCard = false
+        store.dispatch(ThreadInstallAppActionIntent.Open("m-install", current))
+        runCurrent()
+        store.dispatch(ThreadInstallAppActionIntent.Confirm)
+        runCurrent()
+        val open = assertNotNull(store.state.value)
+        assertTrue(open.failed)
+        assertEquals("This action card confirmation is stale; reconfirm the card and retry.", open.errorServerMessage)
+        assertEquals(listOf("m-install"), rereads)
+        assertEquals(7, recorder.applied.last().second.confirmationVersion)
+        assertEquals(1, changed)
+        assertEquals(2, recorder.installs.size)
+    }
+
     @Test
     fun failedRecordLoadCanRetryWithFreshRead() = runTest {
         val recorder = Recorder()

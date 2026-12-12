@@ -3716,6 +3716,7 @@ private fun SharedThreadRouteContentContent(
             dataSource = dataSource,
             threadViewModel = threadViewModel,
             genericActionCardSuccessLabel = genericActionCardSuccessLabel,
+            actionCardChangedLabel = labels.actionCardChangedLabel,
             routeAuthRequired = { result -> routeAuthRequired(result) },
             renderedThread = renderedThread,
             timelineSlice = renderedTimelineSlice,

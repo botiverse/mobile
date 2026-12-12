@@ -506,6 +506,13 @@ internal sealed interface ThreadActionCardSpecError {
     data object FormRequired : ThreadActionCardSpecError
 
     /**
+     * 409 `CONFIRMATION_VERSION_MISMATCH` with the card (slock #18929): the card changed since it
+     * was drawn here and is now drawn as it is; check it, then press again. Nothing ran, and
+     * nothing is pressed again for the person.
+     */
+    data object CardChanged : ThreadActionCardSpecError
+
+    /**
      * 429 `feedback_rate_limited`: a feedback card's form over the per-person feedback limit it
      * shares with the feedback dialog. The card stays prepared; [retryAfterSeconds] is the
      * `Retry-After` wait when the answer named one.
@@ -530,6 +537,7 @@ internal fun ThreadActionCardSpecError?.traceIdOrNull(): String? =
         is ThreadActionCardSpecError.Failed -> traceId
         is ThreadActionCardSpecError.FeedbackRateLimited -> traceId
         ThreadActionCardSpecError.FormRequired,
+        ThreadActionCardSpecError.CardChanged,
         ThreadActionCardSpecError.QuestionNotSent,
         ThreadActionCardSpecError.InviteExternalUnavailable,
         null -> null
@@ -1481,7 +1489,15 @@ internal class ThreadActionCardSpecStore(
                     if (result.data.isExecuted) onApproved()
                 }
                 is DataResult.NoPermission -> onNoPermission(result)
-                is DataResult.Empty, is DataResult.Error -> Unit
+                // Changed since drawn (409 CONFIRMATION_VERSION_MISMATCH): the card as it is now, or re-read.
+                is DataResult.Error ->
+                    redrawActionCardOnVersionMismatch(
+                        scope = scope,
+                        error = result.error,
+                        applyCard = { current -> applyCard(messageId, current) },
+                        rereadCard = { rereadActionCard(messageId) },
+                    )
+                is DataResult.Empty -> Unit
             }
         }
     }
@@ -1527,9 +1543,20 @@ internal class ThreadActionCardSpecStore(
 
     /**
      * A refusal's error under the card, or null when the server refused it as expired (409): the
-     * card is then drawn expired ([markedExpired]), which says it all.
+     * card is then drawn expired ([markedExpired]), which says it all. A 409
+     * `CONFIRMATION_VERSION_MISMATCH` with the card draws the card as it is now and says it changed
+     * ([ThreadActionCardSpecError.CardChanged]); without the card, the server's words, and the card
+     * is re-read ([redrawActionCardOnVersionMismatch]).
      */
     private fun expiredOrError(messageId: String, card: ThreadActionCard, error: ScreenError): ThreadActionCardSpecError? {
+        val redrawn =
+            redrawActionCardOnVersionMismatch(
+                scope = scope,
+                error = error,
+                applyCard = { current -> applyCard(messageId, current) },
+                rereadCard = { rereadActionCard(messageId) },
+            )
+        if (redrawn) return ThreadActionCardSpecError.CardChanged
         if (!error.isActionCardExpiredRefusal()) return error.toThreadActionCardSpecError()
         applyCard(messageId, card.markedExpired())
         return null
@@ -1558,6 +1585,14 @@ internal class ThreadActionCardSpecStore(
             val settled = settle(confirm.messageId, confirm.card, result)
             when (settled) {
                 null -> if (open != null) update { it.copy(confirm = null) }
+                // Changed since drawn (web: the dialog closes with nothing done): the card, drawn as it is now, says so.
+                is ThreadActionCardSpecError.CardChanged ->
+                    update {
+                        it.copy(
+                            confirm = if (open != null) null else it.confirm,
+                            errors = it.errors + (confirm.messageId to settled),
+                        )
+                    }
                 else -> if (open != null) update { it.copy(confirm = open.copy(submitting = false, error = settled)) }
             }
             haptics?.settled(actionCardSettledHaptic(result, settled))
@@ -1592,6 +1627,25 @@ internal class ThreadActionCardSpecStore(
                 null -> {
                     clearActionCardFormDrafts(form.messageId)
                     if (open != null) update { it.copy(form = null) }
+                }
+                // Changed since drawn (web: the sheet keeps the values): the sheet takes the card as it is now,
+                // so the next Send goes under its version, and says to check it and send again.
+                is ThreadActionCardSpecError.CardChanged -> {
+                    val current = (result as? DataResult.Error)?.error?.currentActionCard
+                    if (open != null) {
+                        update {
+                            it.copy(
+                                form =
+                                    open.copy(
+                                        card = current ?: open.card,
+                                        submitting = false,
+                                        issues = emptyList(),
+                                        issuesTraceId = null,
+                                        error = settled,
+                                    ),
+                            )
+                        }
+                    }
                 }
                 else -> if (open != null) update { it.copy(form = open.copy(submitting = false, issues = emptyList(), issuesTraceId = null, error = settled)) }
             }

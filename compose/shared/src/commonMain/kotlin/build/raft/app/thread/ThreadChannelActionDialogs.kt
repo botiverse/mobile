@@ -627,8 +627,16 @@ internal fun ThreadChannelActionDialogsHost(
                                 if (!routeAuthRequired(marked)) {
                                     bridge.logWarn("action_card_external_channel_mark_executed_denied messageId=${current.messageId}")
                                 }
-                            is DataResult.Error ->
+                            is DataResult.Error -> {
+                                // Changed since drawn (409 CONFIRMATION_VERSION_MISMATCH): the card as it is now, else re-read.
+                                redrawActionCardOnVersionMismatch(
+                                    scope = coroutineScope,
+                                    error = marked.error,
+                                    applyCard = { card -> threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(current.messageId, card)) },
+                                    rereadCard = { dataSource.rereadActionCard(current.messageId, payload.actionCardRereadChannelId()) },
+                                )
                                 bridge.logWarn("action_card_external_channel_mark_executed_failed messageId=${current.messageId} code=${marked.error.code}")
+                            }
                             is DataResult.Empty ->
                                 bridge.logWarn("action_card_external_channel_mark_executed_empty messageId=${current.messageId}")
                         }
@@ -915,6 +923,19 @@ internal fun ThreadChannelActionDialogsHost(
                                     threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(state.messageId, state.card.markedExpired()))
                                     dialogStates.createChannel.value = null
                                     actionCardHaptics.result(false)
+                                } else if (
+                                    redrawActionCardOnVersionMismatch(
+                                        scope = coroutineScope,
+                                        error = result.error,
+                                        applyCard = { card -> threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(state.messageId, card)) },
+                                        rereadCard = { dataSource.rereadActionCard(state.messageId, payload.actionCardRereadChannelId()) },
+                                    )
+                                ) {
+                                    // Changed since drawn (409 CONFIRMATION_VERSION_MISMATCH): nothing was created; the card is
+                                    // drawn as it is now and the dialog, drawn from the old one, closes. Never pressed again here.
+                                    dialogStates.createChannel.value = null
+                                    actionCardHaptics.result(false)
+                                    bridge.toast(labels.actionCardChangedLabel)
                                 } else {
                                     actionCardHaptics.result(false)
                                     val collision = result.error.archivedNameCollisionOrNull()
@@ -1065,6 +1086,18 @@ internal fun ThreadChannelActionDialogsHost(
                                 if (result.error.isActionCardExpiredRefusal()) {
                                     threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(state.messageId, state.card.markedExpired()))
                                     dialogStates.addMembers.value = null
+                                } else if (
+                                    redrawActionCardOnVersionMismatch(
+                                        scope = coroutineScope,
+                                        error = result.error,
+                                        applyCard = { card -> threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(state.messageId, card)) },
+                                        rereadCard = { dataSource.rereadActionCard(state.messageId, payload.actionCardRereadChannelId()) },
+                                    )
+                                ) {
+                                    // Changed since drawn (409 CONFIRMATION_VERSION_MISMATCH): nobody was added; the card is drawn
+                                    // as it is now and the dialog, drawn from the old one, closes. Never pressed again here.
+                                    dialogStates.addMembers.value = null
+                                    bridge.toast(labels.actionCardChangedLabel)
                                 } else {
                                     dialogStates.addMembers.value =
                                         submittingState.copy(

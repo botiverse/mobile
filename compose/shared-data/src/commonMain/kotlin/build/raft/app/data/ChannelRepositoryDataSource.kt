@@ -491,7 +491,8 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
         return try {
             val response = block()
             statusCode = response.code
-            if (!response.isSuccessful) return response.toChannelDataError()
+            // A card dialog's create refused 409 CONFIRMATION_VERSION_MISMATCH: the card as it is now (slock #18929).
+            if (!response.isSuccessful) return response.toChannelDataError<T>().withActionCardVersionMismatchOf(response)
             val body = response.bodyText.orEmpty()
             if (body.isBlank()) return DataResult.Empty(emptyReason)
             val result = mapper(body)

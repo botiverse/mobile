@@ -166,6 +166,7 @@ internal class ThreadRouteEventHandler(
     val genericActionCardSuccessLabel = labels.genericActionCardSuccessLabel
     val genericActionCardFailureLabel = labels.genericActionCardFailureLabel
     val actionCardReconfirmFailedLabel = labels.actionCardReconfirmFailedLabel
+    val actionCardChangedLabel = labels.actionCardChangedLabel
     val unableToOpenRepliesLabel = labels.unableToOpenRepliesLabel
     val unableToOpenParentMessageLabel = labels.unableToOpenParentMessageLabel
     val unableToOpenTaskLabel = labels.unableToOpenTaskLabel
