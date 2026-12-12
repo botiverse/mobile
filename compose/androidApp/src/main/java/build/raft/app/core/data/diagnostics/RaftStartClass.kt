@@ -10,7 +10,10 @@ import android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
  *
  * - **Started in the foreground?** Sentry (`AppStartMetrics.registerLifecycleCallbacks`) uses the
  *   Android 15+ start reason first: `launcher`, `launcher_recents` and `start_activity` are a
- *   foreground start; `alarm`, `backup`, `boot_complete`, `broadcast`, `content_provider`, `job`,
+ *   foreground start, but only when the record's `startupState` is `started` (sentry-java
+ *   `AppStartMetrics.java` L551 `info.getStartupState() == STARTUP_STATE_STARTED` guards L557
+ *   `appLaunchedInForeground = isForegroundStartReason(info.getReason())`; an `error` or
+ *   `first_frame_drawn` record is not trusted, and L571-574 then fall back to the importance); `alarm`, `backup`, `boot_complete`, `broadcast`, `content_provider`, `job`,
  *   `push` and `service` a background one; `other` (or unknown) falls back to the importance read at
  *   startup (`ContextUtils.isForegroundImportance`: `IMPORTANCE_FOREGROUND` or not). Firebase
  *   (`AppStartCause.capture`) uses the importance alone on API 34+.
@@ -26,7 +29,11 @@ import android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
  * device check (pre-load on and off on the same device) is what confirms it.
  */
 internal enum class RaftStartClass(val label: String) {
-    /** Started in the foreground and (if it reached one) its first Activity within [UserLaunchActivityWindowMillis]. */
+    /**
+     * Started in the foreground and (if it reached one) its first Activity within [UserLaunchActivityWindowMillis].
+     * Includes foreground starts that never reached an Activity, so a count of real opens must also
+     * filter `crash_start_activity != never`.
+     */
     UserLaunch("user_launch"),
     /** Started in the background (or its first Activity came later than the window), then an Activity opened in it. */
     BackgroundThenOpened("background_then_opened"),
@@ -50,9 +57,14 @@ internal fun isForegroundStartReasonLabel(reason: String?): Boolean? =
         else -> null
     }
 
-/** The start reason when it decides, else the importance read at startup (-1: not read). */
-internal fun startForeground(startReason: String?, startImportance: Int): StartForeground {
-    isForegroundStartReasonLabel(startReason)?.let { return StartForeground(it, "start_reason") }
+/**
+ * The start reason when it decides and [startupState] is `started` (Sentry trusts it only then), else
+ * the importance read at startup (-1: not read).
+ */
+internal fun startForeground(startReason: String?, startupState: String?, startImportance: Int): StartForeground {
+    if (startupState == "started") {
+        isForegroundStartReasonLabel(startReason)?.let { return StartForeground(it, "start_reason") }
+    }
     if (startImportance > 0) return StartForeground(startImportance == IMPORTANCE_FOREGROUND, "importance")
     return StartForeground(null, "none")
 }
@@ -72,7 +84,8 @@ internal fun StartupPhaseRecord.firstActivityMs(): Long? =
     }
 
 internal fun StartupPhaseRecord.startClass(): RaftStartClass {
-    val foreground = startForeground(start?.reason, startImportance).foreground ?: return RaftStartClass.Unknown
+    val foreground =
+        startForeground(start?.reason, start?.startupState, startImportance).foreground ?: return RaftStartClass.Unknown
     val opened = openedActivity()
     val activityMs = firstActivityMs()
     return when {
