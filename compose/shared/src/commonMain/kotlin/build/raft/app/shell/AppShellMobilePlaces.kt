@@ -26,6 +26,7 @@ import build.raft.app.data.RaftRailPlace
 import build.raft.app.data.RaftRailPlaceApp
 import build.raft.app.data.RaftRailPlacesSnapshot
 import build.raft.app.data.RaftSharedStoreProvider
+import build.raft.app.data.SettingsServerSidebarOrderSnapshot
 import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.SharedHomeState
 import build.raft.app.data.SharedMobileRailPlacesState
@@ -399,6 +400,36 @@ internal class MobilePhoneTabCountStore(
         val normalizedServer = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         return MobilePhoneTabCountScope(accountId = normalizedAccount, serverId = normalizedServer)
     }
+}
+
+/**
+ * The mobile places snapshot of [serverId] itself (dm:@artin:#223). Read by server id rather than
+ * through [SharedMobileRailPlacesState.activeSnapshot]: the store's `activeServerId` is set from a
+ * `LaunchedEffect`, so for the frames right after a server switch it still names the previous
+ * server, and the bar (plus the local tab-count reconcile) would show server A's places on B.
+ */
+internal fun appShellMobilePlacesSnapshotFor(
+    state: SharedMobileRailPlacesState,
+    serverId: String?,
+): RaftMobilePlacesSnapshot? {
+    val cleanServerId = serverId?.takeIf { it.isNotBlank() } ?: return null
+    return state.byServer[cleanServerId]?.snapshot
+}
+
+/**
+ * The home snapshot's `sidebar-order` only when it belongs to [readyServerId] (dm:@artin:#223).
+ * Right after a server switch `SharedHomeStore` still holds the previous server's content until
+ * B's snapshot lands; seeding the places stores from it filed server A's custom tab bar under B,
+ * and B's own lower `mobilePlacesVersion` was then rejected as stale, so B kept A's bar.
+ */
+internal fun appShellHomeSidebarOrderFor(
+    content: SharedHomeContentState,
+    readyServerId: String?,
+): SettingsServerSidebarOrderSnapshot? {
+    val cleanServerId = readyServerId?.takeIf { it.isNotBlank() } ?: return null
+    val snapshot = (content as? SharedHomeContentState.Content)?.snapshot ?: return null
+    if (snapshot.server.id.value != cleanServerId) return null
+    return snapshot.sidebarOrder
 }
 
 /**
@@ -1121,7 +1152,7 @@ internal fun rememberAppShellMobilePlacesShellState(
                 maxCount = maxPlaceTabs,
             )
         }
-    val activeSnapshot = if (enabled) stateValue.activeSnapshot else null
+    val activeSnapshot = if (enabled) appShellMobilePlacesSnapshotFor(stateValue, readyServerId) else null
     val supportedSnapshot = activeSnapshot?.takeIf { it.serverSupportsMobileBarCount }
     val serverSupportsBarCount = supportedSnapshot != null
     val serverBarCount = supportedSnapshot?.mobileBarCount
