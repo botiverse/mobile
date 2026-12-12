@@ -58,19 +58,20 @@ internal class AppShellRailPlaces(
      * showed before the click, [selectedTab] the shell's tab now, [openedOn] the surface that opened the shared
      * detail's conversation ([rememberRaftSelectionOpenedOn]). [restore] is the history's restore path
      * (SettingsHomePage `restoreWideNavEntry`): it reopens a place's conversation, or closes what another tab left
-     * open beside a list.
+     * open beside a list. [listExpanded]: the click brought back [tab]'s collapsed list column.
      */
     fun land(
         shown: RaftWideNavEntry?,
         tab: String,
         selectedTab: String,
         openedOn: String?,
+        listExpanded: Boolean = false,
         restore: (RaftWideNavEntry) -> Unit,
     ) {
         val open = adaptiveWorkspaceStore.snapshot().workspace?.selection?.identity
-        val landing = places.landing(shown, tab, selectedTab, open, openedOn)
+        val landing = places.landing(shown, tab, selectedTab, open, openedOn, listExpanded)
         if (landing == RaftRailLanding.Keep) return
-        log("app_shell_rail_place_land tab=$tab from=${shown?.surface} landing=$landing")
+        log("app_shell_rail_place_land tab=$tab from=${shown?.surface} landing=$landing listExpanded=$listExpanded")
         when (landing) {
             RaftRailLanding.Keep -> Unit
             is RaftRailLanding.Restore -> restore(landing.place)

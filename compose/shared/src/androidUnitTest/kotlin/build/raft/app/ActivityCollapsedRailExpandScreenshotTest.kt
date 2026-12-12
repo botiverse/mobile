@@ -38,25 +38,26 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * #proj-mobile:#630, the wide shell on Activity with its list collapsed (the rail's toggle showing
  * PanelLeftOpen, Expand Sidebar): a conversation opened from the list fills the row beside the
- * rail ([itemOpenLight]); clicking Activity on the rail again lands on its list (RaftRailPlaces,
- * web "a list page lands clean even when it is the page you are on"), which shows beside the empty
- * detail while nothing is open, the collapse still remembered ([listBackLight]). Fixed fixture
- * rows; verify / record as [RaftRobolectricScreenshot].
+ * rail ([itemOpenLight]); clicking Activity on the rail brings the list back beside it and the
+ * conversation stays open (expandRailClickedColumn, RaftRailPlaces `landing` with listExpanded;
+ * artin: the tap means "show me Activity's list", not "close what I'm reading"), the toggle back to
+ * PanelLeftClose ([listExpandedLight]). Fixed fixture rows; verify / record as
+ * [RaftRobolectricScreenshot].
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w1280dp-h800dp-mdpi")
-class ActivityCollapsedBackScreenshotTest {
+class ActivityCollapsedRailExpandScreenshotTest {
     @get:org.junit.Rule
     val activities = RobolectricComposeActivityRule()
 
     @Test
-    fun itemOpenLight() = capture("shell.activity-collapsed.item-open", hasSelection = true)
+    fun itemOpenLight() = capture("shell.activity-collapsed.item-open", collapsed = true)
 
     @Test
-    fun listBackLight() = capture("shell.activity-collapsed.list-back", hasSelection = false)
+    fun listExpandedLight() = capture("shell.activity-collapsed.list-expanded", collapsed = false)
 
-    private fun capture(name: String, hasSelection: Boolean) =
+    private fun capture(name: String, collapsed: Boolean) =
         RaftRobolectricScreenshot.capture(name, RaftAppAppearance.Light, reportDir = "build/reports/home-screenshots", activities = activities) {
             val pager =
                 remember {
@@ -92,7 +93,7 @@ class ActivityCollapsedBackScreenshotTest {
                                         RaftBottomTabItemPayload("help", "Help", RaftLucideIconName.CircleQuestionMark),
                                         RaftBottomTabItemPayload("settings", "Settings", RaftLucideIconName.Settings),
                                     ),
-                                sidebarToggle = RaftRailSidebarToggle(hidden = true, onHiddenChange = {}, shortcutLabel = "Ctrl+\\"),
+                                sidebarToggle = RaftRailSidebarToggle(hidden = collapsed, onHiddenChange = {}, shortcutLabel = "Ctrl+\\"),
                             )
                             Box(Modifier.weight(1f).fillMaxHeight()) {
                                 RaftAdaptiveListDetailSplit(
@@ -100,13 +101,11 @@ class ActivityCollapsedBackScreenshotTest {
                                     widths = remember { RaftListPaneWidths(store = null) },
                                     dualPane = true,
                                     active = true,
-                                    hasSelection = hasSelection,
+                                    hasSelection = true,
                                     detailBottomInset = 0.dp,
                                     listPane = { FixtureActivityList() },
-                                    detailPane = { modifier ->
-                                        if (hasSelection) FixtureConversation(modifier) else FixtureEmptyDetail(modifier)
-                                    },
-                                    collapsed = true,
+                                    detailPane = { modifier -> FixtureConversation(modifier) },
+                                    collapsed = collapsed,
                                     onCollapsedChange = {},
                                 )
                             }
@@ -134,15 +133,8 @@ class ActivityCollapsedBackScreenshotTest {
                 style = RaftTheme.typography.headline,
             )
             Box(Modifier.weight(1f).padding(16.dp), contentAlignment = Alignment.BottomStart) {
-                RaftText("Ada: opened from Activity, the list collapsed beside it")
+                RaftText("Ada: opened from Activity, still open when the list comes back")
             }
-        }
-    }
-
-    @Composable
-    private fun FixtureEmptyDetail(modifier: Modifier) {
-        Box(modifier.background(RaftColor.SurfaceWhite), contentAlignment = Alignment.Center) {
-            RaftText("Select a conversation")
         }
     }
 }
