@@ -87,7 +87,10 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import build.raft.designsystem.text.LocalRaftTextAutospace
 import build.raft.designsystem.text.RaftText
+import build.raft.designsystem.text.RaftTextAutospace
+import build.raft.designsystem.text.spacedForMeasure
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftOpacity
 import build.raft.designsystem.tokens.RaftRadius
@@ -1129,8 +1132,10 @@ fun rememberRaftMobileNavLabelFit(labels: List<String>, cellWidth: Dp): RaftMobi
     val measurer = rememberTextMeasurer(cacheSize = 0)
     val density = LocalDensity.current
     val base = RaftTheme.typography.label
-    return remember(labels, cellWidth, density, base, measurer) {
-        raftMobileNavLabelFit(measurer, labels, cellWidth, density, base)
+    // The labels draw with RaftText, so they are measured with their CJK/Latin gaps too.
+    val autospace = LocalRaftTextAutospace.current
+    return remember(labels, cellWidth, density, base, measurer, autospace) {
+        raftMobileNavLabelFit(measurer, labels, cellWidth, density, base, autospace)
     }
 }
 
@@ -1141,6 +1146,7 @@ internal fun raftMobileNavLabelFit(
     cellWidth: Dp,
     density: Density,
     base: TextStyle,
+    autospace: RaftTextAutospace? = null,
 ): RaftMobileNavLabelFit {
     if (labels.isEmpty() || !cellWidth.isSpecified) return RaftMobileNavLabelFit.Text(RaftMobileNavDefaults.LabelFontSize)
     val available =
@@ -1157,7 +1163,7 @@ internal fun raftMobileNavLabelFit(
         val fits =
             labels.all { label ->
                 measurer
-                    .measure(label, style, overflow = TextOverflow.Clip, softWrap = false, maxLines = 1, density = density)
+                    .measure(autospace.spacedForMeasure(label, style), style, overflow = TextOverflow.Clip, softWrap = false, maxLines = 1, density = density)
                     .size.width <= available
             }
         if (fits) return RaftMobileNavLabelFit.Text(size)

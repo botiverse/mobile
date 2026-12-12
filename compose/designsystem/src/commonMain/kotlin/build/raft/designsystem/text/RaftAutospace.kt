@@ -18,16 +18,16 @@ import androidx.compose.ui.unit.isSpecified
  * Latin letter or a digit, a gap of 1/8 em is drawn. The gap is drawn, never inserted: the text,
  * what is copied or selected, link and mention ranges and every offset stay exactly as written.
  *
- * Mobile draws it with a `letterSpacing` span on the characters at each boundary, because that is
- * the only per-character advance Compose lets common code add. The two text engines spread that
+ * Mobile draws it with a `letterSpacing` span on characters at each boundary, because that is the
+ * only per-character advance Compose lets common code add. The two text engines spread that
  * spacing differently (checked in their sources):
  * - Skia's paragraph (iOS, desktop; `Run::addLetterSpacesEvenly`) adds it after the glyph, so
  *   1/8 em on the character before the boundary draws exactly the web's gap.
  * - Android's Minikin (`LayoutCore.cpp`) adds half before and half after every character, so no
- *   single span puts the whole gap on one side. [raftAutospaceSpans] chooses the spacing of the
- *   characters at the boundaries so that every boundary still gets exactly 1/8 em, and puts the
- *   half that has to go somewhere where it shows least: next to punctuation, a space or the end
- *   of the text first, else shared by the two runs (at most 1/16 em each in the usual case).
+ *   single span puts the whole gap on one side. [raftAutospaceSpans] never spaces a letter or
+ *   digit that has a Latin neighbour, so the inside of a word or number draws exactly as without
+ *   auto spacing; the gap comes from the ideographs' spacing, and what can't land on a boundary
+ *   goes where it shows least (see [RaftAutospaceAtoms.centeredSpans]).
  */
 
 /** The gap `text-autospace: normal` draws at each boundary: 1/8 em. */
@@ -52,6 +52,12 @@ val LocalRaftTextAutospace = staticCompositionLocalOf<RaftTextAutospace?> { null
  * character (Android) rather than after it (Skia: iOS, desktop).
  */
 internal expect val raftLetterSpacingIsCentered: Boolean
+
+/**
+ * Whether the platform drops the half of a character's letter spacing that falls before the
+ * start of a line (Android 15+ Minikin; it drops the half after the end of a line too).
+ */
+internal expect val raftLetterSpacingTrimmedAtLineStart: Boolean
 
 /** Which side of a boundary a character is on; null for everything else (no gap, ends adjacency). */
 internal enum class RaftAutospaceClass { Ideograph, Alnum }
@@ -202,10 +208,11 @@ internal fun raftAutospaceSpans(
     text: CharSequence,
     centered: Boolean = raftLetterSpacingIsCentered,
     isExcluded: ((Int) -> Boolean)? = null,
+    lineStartTrimmed: Boolean = raftLetterSpacingTrimmedAtLineStart,
 ): List<RaftAutospaceSpan> {
     if (!hasRaftAutospaceBoundary(text, isExcluded)) return emptyList()
     val atoms = RaftAutospaceAtoms.of(text, isExcluded)
-    return if (centered) atoms.centeredSpans() else atoms.trailingSpans()
+    return if (centered) atoms.centeredSpans(lineStartTrimmed) else atoms.trailingSpans()
 }
 
 /**
@@ -232,126 +239,132 @@ private class RaftAutospaceAtoms(
     }
 
     /**
-     * Android: spacing s on a character draws s/2 before and s/2 after it, so a boundary's gap is
-     * half of each neighbour's spacing. Each chain of runs joined by boundaries (中文abc中文) is
-     * solved on its own: every boundary gets exactly 1/8 em (its two characters' spacing adds up to
-     * two gaps), and the half each character carries to its other side costs the square of its
-     * size times where it lands ([runCost]). Spacing goes in half-gap steps from 0 to 2 gaps, chosen
-     * by a small dynamic program over the chain's boundaries.
+     * Android: spacing s on a character draws s/2 before and s/2 after it, so the room between two
+     * characters is half the spacing of each. A word is never touched: a Latin letter or digit
+     * with a Latin neighbour gets no span, so letters inside a word or number keep their exact
+     * positions (and their kerning, which a span would cut, since each span is shaped on its own).
+     * Only ideographs, and a lone letter or digit between two ideographs (第2个), are spaced.
+     *
+     * The spaced characters come in segments (consecutive ones) between characters that are not.
+     * In a segment one boundary can't always be exact: with n characters there are n + 1 rooms,
+     * and their alternating sum is always 0 (each spacing adds half to the room before and half to
+     * the room after). An even run of ideographs between two words (`AI修了3`) can't have 1/8 em on
+     * both sides and nothing between. Each segment is therefore solved for the least visible
+     * error ([roomCost]): a boundary off its gap, room between two ideographs, an indent at the
+     * start of a line, cost the most; room beside a space, punctuation or the end of the text the
+     * least. Spacing goes in [StepsPerGap] steps per gap, chosen by a small dynamic program.
+     * Where the platform drops the half before a line's first character ([lineStartTrimmed]),
+     * the start of the text and of each line costs nothing, like its end.
      */
-    fun centeredSpans(): List<RaftAutospaceSpan> {
-        val spacing = IntArray(size) // in half-gaps
+    fun centeredSpans(lineStartTrimmed: Boolean): List<RaftAutospaceSpan> {
+        this.lineStartTrimmed = lineStartTrimmed
+        val spaced = BooleanArray(size) { k -> classes[k] == 1 || (classes[k] == 2 && k > 0 && k + 1 < size && classes[k - 1] == 1 && classes[k + 1] == 1) }
+        val spacing = IntArray(size) // in steps
         var k = 0
         while (k < size) {
-            if (!boundaryAfter(k)) {
+            if (!spaced[k]) {
                 k++
                 continue
             }
-            // The chain starts with the run that ends at atom k and goes on while boundaries follow.
-            var chainStart = k
-            while (chainStart > 0 && classes[chainStart - 1] == classes[k]) chainStart--
-            var chainEnd = k + 1
-            while (true) {
-                while (chainEnd + 1 < size && classes[chainEnd + 1] == classes[chainEnd]) chainEnd++
-                if (boundaryAfter(chainEnd)) chainEnd++ else break
-            }
-            solveChain(chainStart, chainEnd, spacing)
-            k = chainEnd + 1
+            val first = k
+            while (k < size && spaced[k]) k++
+            val last = k - 1
+            var hasBoundary = false
+            for (j in maxOf(first - 1, 0)..last) if (boundaryAfter(j)) hasBoundary = true
+            if (hasBoundary) solveSegment(first, last, spacing)
         }
         val spans = ArrayList<RaftAutospaceSpan>()
         for (i in 0 until size) {
-            if (spacing[i] != 0) spans += RaftAutospaceSpan(starts[i], ends[i], spacing[i] * RaftAutospaceGapEm / 2f)
+            if (spacing[i] != 0) spans += RaftAutospaceSpan(starts[i], ends[i], spacing[i] * RaftAutospaceGapEm / StepsPerGap)
         }
         return spans
     }
 
-    /** Atoms [from]..[to] (inclusive): two or more runs of one class each, joined by boundaries. */
-    private fun solveChain(from: Int, to: Int, spacing: IntArray) {
-        val runFirst = ArrayList<Int>()
-        val runLast = ArrayList<Int>()
-        var i = from
-        while (i <= to) {
-            runFirst += i
-            while (i < to && classes[i + 1] == classes[i]) i++
-            runLast += i
-            i++
-        }
-        val m = runFirst.size
-        val full = BoundaryHalfGaps
-        // best[j][v]: least cost of runs 0..j when the last atom of run j (before boundary j) has v.
-        val best = Array(m - 1) { LongArray(full + 1) { Long.MAX_VALUE } }
-        val previous = Array(m - 1) { IntArray(full + 1) }
-        for (v in 0..full) {
-            val single = runFirst[0] == runLast[0]
-            best[0][v] = runCost(runFirst[0], runLast[0], left = if (single) v else 0, right = v, firstRun = true, lastRun = false)
-        }
-        for (j in 1 until m - 1) {
-            val single = runFirst[j] == runLast[j]
-            for (v in 0..full) {
-                for (u in 0..full) {
-                    if (best[j - 1][u] == Long.MAX_VALUE) continue
-                    val left = full - u
-                    if (single && left != v) continue
-                    val c = best[j - 1][u] + runCost(runFirst[j], runLast[j], left, v, firstRun = false, lastRun = false)
-                    if (c < best[j][v]) {
-                        best[j][v] = c
-                        previous[j][v] = u
+    /** Atoms [first]..[last] (inclusive), every one spaced; the atoms around them have no spacing. */
+    private fun solveSegment(first: Int, last: Int, spacing: IntArray) {
+        val n = last - first + 1
+        val states = 2 * MaxSteps + 1
+        val from = IntArray(n * states)
+        // best[v]: least cost of the rooms up to the current atom, when it has spacing v - MaxSteps.
+        var best = LongArray(states) { v -> roomCost(first - 1, first, v - MaxSteps) + spanCost(v - MaxSteps) }
+        var next = LongArray(states)
+        for (i in 1 until n) {
+            val atom = first + i
+            for (v in 0 until states) {
+                var least = Long.MAX_VALUE
+                var arg = MaxSteps
+                for (u in StepOrder) {
+                    val c = best[u] + roomCost(atom - 1, atom, u + v - 2 * MaxSteps)
+                    if (c < least) {
+                        least = c
+                        arg = u
                     }
                 }
+                next[v] = least + spanCost(v - MaxSteps)
+                from[i * states + v] = arg
             }
+            val swap = best
+            best = next
+            next = swap
         }
+        var v = MaxSteps
         var least = Long.MAX_VALUE
-        var x = 0
-        val lastSingle = runFirst[m - 1] == runLast[m - 1]
-        for (u in 0..full) {
-            if (best[m - 2][u] == Long.MAX_VALUE) continue
-            val left = full - u
-            val c = best[m - 2][u] + runCost(runFirst[m - 1], runLast[m - 1], left, if (lastSingle) left else 0, firstRun = false, lastRun = true)
+        for (u in StepOrder) {
+            val c = best[u] + roomCost(last, last + 1, u - MaxSteps)
             if (c < least) {
                 least = c
-                x = u
+                v = u
             }
         }
-        // Walk back: boundary j gives run j's last atom x and run j + 1's first atom the rest.
-        for (j in m - 2 downTo 0) {
-            spacing[runLast[j]] = x
-            spacing[runFirst[j + 1]] = full - x
-            if (j > 0) x = previous[j][x]
+        for (i in n - 1 downTo 0) {
+            spacing[first + i] = v - MaxSteps
+            if (i > 0) v = from[i * states + v]
         }
     }
 
     /**
-     * What a run's spacing costs away from its boundaries, in squared half-gaps (each side of a
-     * character gets half its spacing): the gap(s) inside the run, weighted by its class, and for
-     * the chain's first and last runs the side facing out of the chain, which borders a space,
-     * punctuation or the end of the text (cheap) or the start of a line (an indent, dear). [left]
-     * and [right] are the spacing of the run's first and last atom (one atom: the same value).
+     * What it costs that the room between atoms [x] and [y] (-1: the start of the text, [size]:
+     * its end) gets [twice] twice its spacing (in steps) more than the text has: squared steps off
+     * what it should be (one gap at a boundary, none elsewhere), weighted by where the room is.
      */
-    private fun runCost(first: Int, last: Int, left: Int, right: Int, firstRun: Boolean, lastRun: Boolean): Long {
-        val inside = if (classes[first] == 2) WeightLatinRun else WeightCjkRun
-        var cost =
-            when (last - first) {
-                0 -> 0L
-                1 -> inside * (left + right).toLong() * (left + right) / 4
-                else -> inside * (left.toLong() * left + right.toLong() * right) / 4
-            }
-        if (firstRun) cost += (if (lineStart[first]) WeightLineStart else WeightOutside) * left.toLong() * left / 4
-        if (lastRun) cost += WeightOutside * right.toLong() * right / 4
-        return cost
+    private fun roomCost(x: Int, y: Int, twice: Int): Long {
+        val d = twice.toLong()
+        return when {
+            y >= size -> WeightTextEnd * d * d
+            x < 0 || lineStart[y] -> (if (lineStartTrimmed) WeightTextEnd else if (d >= 0) WeightIndent else WeightOutdent) * d * d
+            boundaryAfter(x) -> (d - 2 * StepsPerGap).let { WeightBoundary * it * it }
+            classes[x] == 1 && classes[y] == 1 -> (if (d >= 0) WeightCjkRun else 2 * WeightCjkRun) * d * d
+            else -> (if (d >= 0) WeightOutside else 4 * WeightOutside) * d * d
+        }
     }
 
-    companion object {
-        /** A boundary's two characters together carry two gaps (4 half-gaps): half of each lands on it. */
-        const val BoundaryHalfGaps = 4
+    private var lineStartTrimmed = false
 
-        // Where the half of a character's spacing that is not on its boundary lands, per squared half-gap.
-        const val WeightOutside = 4L // beside a space, punctuation, code, or at the end of the text
-        // Between two CJK characters: a little cheaper than inside a Latin word (each sits in a
-        // full-width box), so a long run on each side shares the rest evenly (1/16 em each) and a
-        // two-letter word between ideographs ("用AI做") stays tighter than the ideographs beside it.
+    private fun spanCost(steps: Int): Long = if (steps != 0) SpanCost else 0L
+
+    companion object {
+        /** Spacing steps per gap: 1/64 em. */
+        const val StepsPerGap = 8
+
+        /** The most spacing one character gets either way: three gaps. */
+        const val MaxSteps = 3 * StepsPerGap
+
+        /** Step indices (spacing + [MaxSteps]) from no spacing outwards, so a tie keeps the least. */
+        private val StepOrder = IntArray(2 * MaxSteps + 1) { i -> MaxSteps + if (i % 2 == 1) -(i + 1) / 2 else i / 2 }
+
+        // Per squared step a room is off. A boundary off its gap and room between two ideographs
+        // are what shows; an indent at the start of a line shows too (an outdent much more); room
+        // beside a space, punctuation or code shows little, and at the end of the text not at all.
+        const val WeightBoundary = 128L
         const val WeightCjkRun = 48L
-        const val WeightLatinRun = 64L // inside a Latin word or number
-        const val WeightLineStart = 64L // before the first character of a line: an indent
+        const val WeightIndent = 64L
+        const val WeightOutdent = 1024L
+        const val WeightOutside = 4L
+        const val WeightTextEnd = 1L
+
+        // Each span costs something: a long run of ideographs is not spaced character by
+        // character to move a small error from one room to another.
+        const val SpanCost = 2048L
 
         fun of(text: CharSequence, isExcluded: ((Int) -> Boolean)?): RaftAutospaceAtoms {
             var capacity = 16
@@ -412,6 +425,10 @@ fun raftAutospaceBaseEm(fontSize: TextUnit, letterSpacing: TextUnit): Float =
  * has none. Only span styles are added: the characters, links, annotations and offsets are
  * unchanged. Spans [isCode] accepts, and ranges annotated with [codeAnnotationTag], take no part.
  * [baseLetterSpacingEm] is the letter spacing the text is laid out with ([raftAutospaceBaseEm]).
+ *
+ * A spaced character's letter spacing comes from a new span, which replaces any the text already
+ * has there. So an existing span's own spacing is kept by adding to it: in em, or in sp where
+ * the same span gives an sp font size; an sp spacing without one is replaced by the base.
  */
 fun AnnotatedString.withRaftAutospace(
     baseLetterSpacingEm: Float = 0f,
@@ -439,9 +456,22 @@ internal fun AnnotatedString.withRaftAutospace(
     if (spans.isEmpty()) return this
     val builder = AnnotatedString.Builder(this)
     spans.forEach { span ->
-        builder.addStyle(SpanStyle(letterSpacing = (baseLetterSpacingEm + span.extraEm).em), span.start, span.end)
+        val base = spanLetterSpacingEm(span.start) ?: baseLetterSpacingEm
+        builder.addStyle(SpanStyle(letterSpacing = (base + span.extraEm).em), span.start, span.end)
     }
     return builder.toAnnotatedString()
+}
+
+/** The letter spacing, in em, the last span over [offset] that sets one gives it; null for none (or sp without an sp size). */
+private fun AnnotatedString.spanLetterSpacingEm(offset: Int): Float? {
+    var found: Float? = null
+    spanStyles.forEach { range ->
+        val spacing = range.item.letterSpacing
+        if (offset >= range.start && offset < range.end && spacing.isSpecified) {
+            found = if (spacing.isEm || range.item.fontSize.isSp) raftAutospaceBaseEm(range.item.fontSize, spacing) else null
+        }
+    }
+    return found
 }
 
 /** [text] with its CJK/Latin gaps as spans, or null when it has none (draw the plain string). */
@@ -462,7 +492,7 @@ internal fun raftAutospacedOrNull(text: String, baseLetterSpacingEm: Float, cent
  * text and style ([remember]), so recomposition and scrolling back to a row do not scan it again
  * while it stays composed. [text] itself where auto spacing is off, the style is code, or the text
  * has no boundary. Text that is measured apart from where it is drawn (a `TextMeasurer`) must be
- * measured in this form too.
+ * measured in this form too ([spacedForMeasure] outside composition).
  */
 @Composable
 fun rememberRaftAutospaced(text: AnnotatedString, style: TextStyle, codeAnnotationTag: String? = null): AnnotatedString {
@@ -480,5 +510,22 @@ fun rememberRaftAutospacedOrNull(text: String, style: TextStyle): AnnotatedStrin
     val autospace = LocalRaftTextAutospace.current ?: return null
     if (autospace.isCode(style.toSpanStyle())) return null
     val base = raftAutospaceBaseEm(style.fontSize, style.letterSpacing)
-    return remember(text, base) { raftAutospacedOrNull(text, base) }
+    return remember(text, base, autospace) { raftAutospacedOrNull(text, base) }
+}
+
+/**
+ * [text] as [RaftText] draws it with [style] under this auto spacing (null: off), for a
+ * `TextMeasurer` that runs where [rememberRaftAutospaced] can't (a measure lambda, a remembered
+ * fit): read [LocalRaftTextAutospace] in composition and pass it here, so the measured width is
+ * the drawn one.
+ */
+fun RaftTextAutospace?.spacedForMeasure(text: String, style: TextStyle): AnnotatedString {
+    if (this == null || isCode(style.toSpanStyle())) return AnnotatedString(text)
+    return raftAutospacedOrNull(text, raftAutospaceBaseEm(style.fontSize, style.letterSpacing)) ?: AnnotatedString(text)
+}
+
+/** [spacedForMeasure] for an [AnnotatedString], as [rememberRaftAutospaced] spaces it. */
+fun RaftTextAutospace?.spacedForMeasure(text: AnnotatedString, style: TextStyle, codeAnnotationTag: String? = null): AnnotatedString {
+    if (this == null || isCode(style.toSpanStyle())) return text
+    return text.withRaftAutospace(raftAutospaceBaseEm(style.fontSize, style.letterSpacing), isCode, codeAnnotationTag)
 }

@@ -56,34 +56,79 @@ class RaftAutospaceTest {
         assertEquals(listOf(span(1, 2, 2)), raftAutospaceSpans("한글abc", centered = false))
     }
 
+    /** The room Minikin draws before each character and after the last, in gaps, from [spans]. */
+    private fun centeredRooms(text: String, spans: List<RaftAutospaceSpan>): FloatArray {
+        val spacing = FloatArray(text.length)
+        spans.forEach { span -> for (i in span.start until span.end) spacing[i] = span.extraEm / RaftAutospaceGapEm }
+        return FloatArray(text.length + 1) { i ->
+            (if (i < text.length) spacing[i] / 2f else 0f) + (if (i > 0) spacing[i - 1] / 2f else 0f)
+        }
+    }
+
+    private val mixed =
+        listOf(
+            "用AI修了3个bug，iOS和Android都发布了1.40版本。",
+            "Raft 1.40版本：iOS和Android",
+            "运行再看里的Raft说明。",
+            "かなとEnglishの間、한글과Latin 사이",
+            "中文abc中文",
+            "我用AI做事",
+            "第2个",
+            "版本1.40发布",
+            "a中b中c",
+            "这是一个很长的中文句子里面有一个English单词然后又是很长的一段中文内容没有标点",
+        )
+
     @Test
-    fun androidGivesEveryBoundaryExactlyOneGap() {
-        // Minikin draws half of a character's spacing on each side: a boundary gets half of each
-        // neighbour's. Check every boundary sums to one gap, whatever the split chosen.
-        listOf("用AI做", "我用AI做事", "第2个", "中文abc中文", "版本1.40发布", "中ab", "ab中", "a中b中c").forEach { text ->
-            val spans = raftAutospaceSpans(text, centered = true)
-            val spacing = FloatArray(text.length)
-            spans.forEach { spacing[it.start] = it.extraEm }
-            for (i in 0 until text.length - 1) {
-                val left = raftAutospaceClassOf(text[i].code)
-                val right = raftAutospaceClassOf(text[i + 1].code)
-                if (left != null && right != null && left != right) {
-                    assertEquals(RaftAutospaceGapEm, (spacing[i] + spacing[i + 1]) / 2f, "$text at $i")
+    fun androidNeverSpacesALetterOrDigitInsideAWordOrNumber() {
+        // Minikin draws half of a character's spacing before it: a span on a letter with a Latin
+        // neighbour would open a gap inside the word ("b u g"), and cut its kerning.
+        for (trimmed in listOf(false, true)) mixed.forEach { text ->
+            raftAutospaceSpans(text, centered = true, lineStartTrimmed = trimmed).forEach { span ->
+                val cls = raftAutospaceClassOf(text[span.start].code)
+                assertTrue(cls != null, "$text: span on '${text[span.start]}'")
+                if (cls == RaftAutospaceClass.Alnum) {
+                    assertEquals(RaftAutospaceClass.Ideograph, raftAutospaceClassOf(text[span.start - 1].code), "$text at ${span.start}")
+                    assertEquals(RaftAutospaceClass.Ideograph, raftAutospaceClassOf(text[span.end].code), "$text at ${span.start}")
+                }
+            }
+            // Every room inside a word or number is untouched.
+            val rooms = centeredRooms(text, raftAutospaceSpans(text, centered = true, lineStartTrimmed = trimmed))
+            for (i in 1 until text.length) {
+                if (raftAutospaceClassOf(text[i - 1].code) == RaftAutospaceClass.Alnum && raftAutospaceClassOf(text[i].code) == RaftAutospaceClass.Alnum) {
+                    assertEquals(0f, rooms[i], "$text before $i")
                 }
             }
         }
     }
 
     @Test
-    fun androidKeepsShortLatinWordsAndSingleDigitsTight() {
-        // A digit between two ideographs carries both halves itself: nothing spills.
-        assertEquals(listOf(span(1, 2, 4)), raftAutospaceSpans("第2个", centered = true))
-        // "AI" between ideographs: the spacing goes mostly to the ideographs, A|I gets the least.
-        assertEquals(listOf(span(1, 2, 3), span(2, 3, 1), span(3, 4, 1), span(4, 5, 3)), raftAutospaceSpans("我用AI做事", centered = true))
-        // Long runs on both sides share the rest evenly: 1/16 em inside each.
-        assertEquals(listOf(span(1, 2, 2), span(2, 3, 2), span(4, 5, 2), span(5, 6, 2)), raftAutospaceSpans("中文abc中文", centered = true))
-        // A line never starts with a whole half-gap indent; the end of a text is free.
-        assertEquals(listOf(span(2, 3, 4)), raftAutospaceSpans("ab中", centered = true))
+    fun androidGapsComeFromTheIdeographsSpacing() {
+        // One ideograph between two words carries the whole gap on each side: exact.
+        assertEquals(listOf(span(3, 4, 4)), raftAutospaceSpans("iOS和Android", centered = true, lineStartTrimmed = false))
+        // So does a digit between two ideographs.
+        assertEquals(listOf(span(1, 2, 4)), raftAutospaceSpans("第2个", centered = true, lineStartTrimmed = false))
+        // At the end of the text the trailing half is free.
+        assertEquals(listOf(span(2, 3, 4)), raftAutospaceSpans("ab中", centered = true, lineStartTrimmed = false))
+        // Android 15+ drops the half before a line's first character: the start is free too.
+        assertEquals(listOf(span(0, 1, -4), span(1, 2, 4)), raftAutospaceSpans("中文abc", centered = true, lineStartTrimmed = true))
+        assertEquals(listOf(span(0, 1, 4)), raftAutospaceSpans("用AI", centered = true, lineStartTrimmed = true))
+        // Where a segment can't be exact (an even run between two words, a run at the start of a
+        // line), every boundary still gets most of its gap and nothing inside a run gets more.
+        mixed.forEach { text ->
+            val rooms = centeredRooms(text, raftAutospaceSpans(text, centered = true, lineStartTrimmed = false))
+            for (i in 1 until text.length) {
+                val left = raftAutospaceClassOf(text[i - 1].code)
+                val right = raftAutospaceClassOf(text[i].code)
+                if (left != null && right != null && left != right) {
+                    assertTrue(rooms[i] in 0.5f..1.5f, "$text: boundary before $i gets ${rooms[i]} gaps")
+                } else if (left == RaftAutospaceClass.Ideograph && right == RaftAutospaceClass.Ideograph) {
+                    assertTrue(rooms[i] in -0.5f..1f, "$text: ${text[i - 1]}${text[i]} gets ${rooms[i]} gaps")
+                }
+            }
+            // Never an outdent at the start of the text.
+            assertTrue(rooms[0] >= 0f, "$text starts at ${rooms[0]} gaps")
+        }
     }
 
     @Test
@@ -157,6 +202,17 @@ class RaftAutospaceTest {
         val plain = AnnotatedString("English only, 中文只有")
         assertSame(plain, plain.withRaftAutospace(0f, { false }, null, centered = true))
         assertNull(raftAutospacedOrNull("纯中文", 0f, centered = false))
+    }
+
+    @Test
+    fun theGapAddsToASpansOwnLetterSpacing() {
+        val text =
+            buildAnnotatedString {
+                withStyle(SpanStyle(letterSpacing = 0.05.em)) { append("中") }
+                append("a")
+            }
+        val spaced = text.withRaftAutospace(0.02f, { false }, null, centered = false)
+        assertEquals((0.05f + RaftAutospaceGapEm).em, spaced.spanStyles.last().item.letterSpacing)
     }
 
     @Test
