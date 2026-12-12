@@ -133,9 +133,12 @@ private const val RwOverloadMaxRetryAfterMillis = 10_000L
 
 private suspend fun RaftNetworkClient.markInboxDone(
     priority: DataRequestPriority,
-    bodyText: String
+    bodyText: String,
+    serverId: ServerId? = null,
 ): HomeNetworkResponse =
-    retryingReadMutationBusy { request(priority, "channels/inbox/done", method = "POST", bodyText = bodyText) }
+    retryingReadMutationBusy {
+        request(priority, "channels/inbox/done", method = "POST", serverIdOverride = serverId, bodyText = bodyText)
+    }
 
 private suspend fun RaftNetworkClient.saved(
     priority: DataRequestPriority,
@@ -246,14 +249,29 @@ class RealInboxRepository(
         limit: Int
     ): DataResult<InboxSnapshot> = load(serverId, filter, limit, offset)
 
-    override suspend fun markDone(channelId: ChannelId, frontier: InboxDoneFrontier): DataResult<InboxDoneResult> {
-        sessionStore.readSession() ?: return authRequired()
+    override suspend fun markDone(channelId: ChannelId, frontier: InboxDoneFrontier): DataResult<InboxDoneResult> =
+        markDone(serverId = null, channelId = channelId, frontier = frontier)
+
+    override suspend fun markDone(
+        serverId: ServerId?,
+        channelId: ChannelId,
+        frontier: InboxDoneFrontier,
+    ): DataResult<InboxDoneResult> {
+        // A named server must be one of the signed-in account's (as [loadRows]); null: the selected one.
+        val targetServerId =
+            if (serverId != null) {
+                (sessionStore.serverContext(serverId) ?: return authRequired()).server.id
+            } else {
+                sessionStore.readSession() ?: return authRequired()
+                null
+            }
         return executeInboxLike(
             emptyReason = EmptyReason.NoInboxItems,
             block = {
                 networkClient.markInboxDone(
                     DataRequestPriority.Foreground,
-                    buildSharedInboxDoneBody(channelId, frontier)
+                    buildSharedInboxDoneBody(channelId, frontier),
+                    targetServerId,
                 )
             },
             errorTextDecoder = HomeNetworkResponse::inboxRouteErrorTextOrNull,

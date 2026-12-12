@@ -376,6 +376,17 @@ interface ConversationRepository {
         threadChannelId: ChannelId,
         frontier: InboxDoneFrontier = InboxDoneFrontier.Legacy
     ): DataResult<ThreadActionResult>
+
+    /**
+     * [markThreadDone] sent to [serverId], the thread's own server (an Activity row of another
+     * server, #wg-mobile-sync:#516); null: the selected server. A repository that cannot name a
+     * server sends it to the selected one.
+     */
+    suspend fun markThreadDone(
+        serverId: ServerId?,
+        threadChannelId: ChannelId,
+        frontier: InboxDoneFrontier,
+    ): DataResult<ThreadActionResult> = markThreadDone(threadChannelId, frontier)
     suspend fun markThreadUndone(threadChannelId: ChannelId): DataResult<ThreadActionResult>
     suspend fun getAttachmentUploadCapabilities(): DataResult<AttachmentUploadCapabilities> =
         DataResult.Error(ScreenError(code = "attachment_upload_capabilities_unavailable", retryable = true, traceId = null))
@@ -784,6 +795,17 @@ interface InboxRepository {
         channelId: ChannelId,
         frontier: InboxDoneFrontier = InboxDoneFrontier.Legacy
     ): DataResult<InboxDoneResult>
+
+    /**
+     * [markDone] sent to [serverId], the conversation's own server (an Activity row of another
+     * server, #wg-mobile-sync:#516); null: the selected server. A repository that cannot name a
+     * server sends it to the selected one.
+     */
+    suspend fun markDone(
+        serverId: ServerId?,
+        channelId: ChannelId,
+        frontier: InboxDoneFrontier,
+    ): DataResult<InboxDoneResult> = markDone(channelId, frontier)
 
     /**
      * `inbox_row_position_v1`: re-reads only these Activity rows (`GET /channels/inbox?ids=`, at most

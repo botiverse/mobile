@@ -7204,10 +7204,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 }
                             },
                         ) {
+                            // The row's own server (#wg-mobile-sync:#516): a Done flushed from
+                            // another server's list is not sent to the selected server.
+                            val writeServerId = queueServerId?.let(::ServerId)
                             if (item.kind == InboxItemKind.Thread) {
-                                conversationRepository.markThreadDone(targetChannelId, frontier)
+                                conversationRepository.markThreadDone(writeServerId, targetChannelId, frontier)
                             } else {
-                                inboxRepository.markDone(targetChannelId, frontier)
+                                inboxRepository.markDone(writeServerId, targetChannelId, frontier)
                             }
                         }
                     val result =
@@ -7367,10 +7370,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         pressedBy = owner.userId,
                         onSend = { doneGenerations[item.key]?.let { doneOverlay.startSendCap(owner, item.key, it) } },
                     ) {
+                        val writeServerId = ServerId(owner.serverId)
                         if (item.kind == InboxItemKind.Thread) {
-                            conversationRepository.markThreadDone(targetChannelId, frontier)
+                            conversationRepository.markThreadDone(writeServerId, targetChannelId, frontier)
                         } else {
-                            inboxRepository.markDone(targetChannelId, frontier)
+                            inboxRepository.markDone(writeServerId, targetChannelId, frontier)
                         }
                     }
                 val result =
