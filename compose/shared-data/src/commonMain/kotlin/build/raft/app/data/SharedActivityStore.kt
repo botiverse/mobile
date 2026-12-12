@@ -607,6 +607,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private var scopedMarkReadPredictionSource: Pair<ChannelId, ActivityUnreadFlipSource>? = null
     private val doneOverlay = ActivityLocalMutationOverlay(nowMillis, localMutationHoldMillis)
     private val doneFrontierHold = ActivityDoneFrontierHold(nowMillis)
+    /** `#triage:#823`: every Done write goes through its server's queue, at most 3 in flight. */
+    private val doneWriteQueue = ActivityDoneWriteQueue()
     private var lastResetLoadStartedAtMillis: Long? = null
     /** Wall time the shown rows were last read from the server (any refresh, background too). */
     private var lastRowsReadAtEpochMillis: Long? = null
@@ -7151,7 +7153,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val doneGenerations =
             if (overlayOwner != null && hasReadStateMarker) {
                 doneFrontierHold.forget(overlayOwner, item.key)
-                doneOverlay.remember(overlayOwner, item, localDoneMeta = localDoneMeta)
+                doneOverlay.remember(overlayOwner, item, localDoneMeta = localDoneMeta, awaitingSend = true)
                     ?.let { generation -> mapOf(item.key to generation) }
                     .orEmpty()
             } else {
@@ -7160,7 +7162,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
         val frontierHoldGeneration =
             if (overlayOwner != null && !hasReadStateMarker) {
-                doneFrontierHold.hold(overlayOwner, item)
+                doneFrontierHold.hold(overlayOwner, item, awaitingSend = true)
             } else {
                 null
             }
@@ -7181,15 +7183,42 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             doneReappearTrace.forgetUnheld(item.key)
         }
         if (heldItem != null) removeItemOptimistically(heldItem)
+        val pressedBy = intent.listOwnerUserId ?: previous.ownerUserId
+        val queueServerId = intent.listOwnerServerId ?: activeServerId
         scope.launch {
             withOverlaySettlement(doneOverlay, overlayOwner, doneGenerations) {
                 var frontierHoldSettled = false
                 try {
+                    // #triage:#823 (slock #18914 / #18915): through this server's Done queue, sent
+                    // as the person who pressed; the holds' caps run from the send.
+                    val outcome =
+                        sendThroughDoneQueue(
+                            serverId = queueServerId,
+                            pressedBy = pressedBy,
+                            onSend = {
+                                if (overlayOwner != null) {
+                                    doneGenerations[item.key]?.let { doneOverlay.startSendCap(overlayOwner, item.key, it) }
+                                    if (frontierHoldGeneration != null) {
+                                        doneFrontierHold.restart(overlayOwner, item.key, frontierHoldGeneration)
+                                    }
+                                }
+                            },
+                        ) {
+                            if (item.kind == InboxItemKind.Thread) {
+                                conversationRepository.markThreadDone(targetChannelId, frontier)
+                            } else {
+                                inboxRepository.markDone(targetChannelId, frontier)
+                            }
+                        }
                     val result =
-                        if (item.kind == InboxItemKind.Thread) {
-                            conversationRepository.markThreadDone(targetChannelId, frontier)
-                        } else {
-                            inboxRepository.markDone(targetChannelId, frontier)
+                        when (outcome) {
+                            is ActivityDoneWriteOutcome.Sent -> outcome.result
+                            ActivityDoneWriteOutcome.NotSentWriterChanged -> {
+                                doneReappearTrace.forget(item.key)
+                                doneOverlay.forgetAll(overlayOwner, doneGenerations)
+                                diagnosticsLogger("activity_mark_done result=not_sent reason=writer_changed key=${item.key}")
+                                return@withOverlaySettlement
+                            }
                         }
                     when {
                         result is DataResult.Content || result is DataResult.Empty -> {
@@ -7328,15 +7357,31 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 ),
             )
             val doneGenerations =
-                doneOverlay.remember(owner, item, localDoneMeta = meta)
+                doneOverlay.remember(owner, item, localDoneMeta = meta, awaitingSend = true)
                     ?.let { generation -> mapOf(item.key to generation) }
                     .orEmpty()
             withOverlaySettlement(doneOverlay, owner, doneGenerations) {
+                val outcome =
+                    sendThroughDoneQueue(
+                        serverId = owner.serverId,
+                        pressedBy = owner.userId,
+                        onSend = { doneGenerations[item.key]?.let { doneOverlay.startSendCap(owner, item.key, it) } },
+                    ) {
+                        if (item.kind == InboxItemKind.Thread) {
+                            conversationRepository.markThreadDone(targetChannelId, frontier)
+                        } else {
+                            inboxRepository.markDone(targetChannelId, frontier)
+                        }
+                    }
                 val result =
-                    if (item.kind == InboxItemKind.Thread) {
-                        conversationRepository.markThreadDone(targetChannelId, frontier)
-                    } else {
-                        inboxRepository.markDone(targetChannelId, frontier)
+                    when (outcome) {
+                        is ActivityDoneWriteOutcome.Sent -> outcome.result
+                        ActivityDoneWriteOutcome.NotSentWriterChanged -> {
+                            doneReappearTrace.forget(item.key)
+                            doneOverlay.forgetAll(owner, doneGenerations)
+                            diagnosticsLogger("activity_mark_done_frontier_catch_up result=not_sent reason=writer_changed key=${item.key}")
+                            return@withOverlaySettlement
+                        }
                     }
                 when {
                     result is DataResult.Content || result is DataResult.Empty -> {
@@ -7420,15 +7465,38 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val overlayOwner = if (sameServer) overlayOwner(previous) else null
         val doneGenerations =
             overlayOwner
-                ?.let { owner -> doneOverlay.remember(owner, item) }
+                ?.let { owner -> doneOverlay.remember(owner, item, awaitingSend = true) }
                 ?.let { generation -> mapOf(item.key to generation) }
                 .orEmpty()
         if (sameServer) removeObjectRowOptimistically(item)
+        val pressedBy = intent.listOwnerUserId ?: previous.ownerUserId
         scope.launch {
             withOverlaySettlement(doneOverlay, overlayOwner, doneGenerations) {
                 val repo = activityObjectsRepository
-                val clientRequestId = repo?.let { ownActivityRequests.mint() }
-                val result = repo?.act(targetServerId, ActivityObjectAction.Done, row, clientRequestId)
+                var clientRequestId: String? = null
+                // #triage:#823: through the server's Done queue; the hold's cap runs from the send.
+                val outcome =
+                    sendThroughDoneQueue(
+                        serverId = targetServerId,
+                        pressedBy = pressedBy,
+                        onSend = {
+                            if (overlayOwner != null) {
+                                doneGenerations[item.key]?.let { doneOverlay.startSendCap(overlayOwner, item.key, it) }
+                            }
+                        },
+                    ) {
+                        clientRequestId = repo?.let { ownActivityRequests.mint() }
+                        repo?.act(targetServerId, ActivityObjectAction.Done, row, clientRequestId)
+                    }
+                val result =
+                    when (outcome) {
+                        is ActivityDoneWriteOutcome.Sent -> outcome.result
+                        ActivityDoneWriteOutcome.NotSentWriterChanged -> {
+                            doneOverlay.forgetAll(overlayOwner, doneGenerations)
+                            diagnosticsLogger("activity_object_done result=not_sent reason=writer_changed key=${item.key}")
+                            return@withOverlaySettlement
+                        }
+                    }
                 when {
                     result is DataResult.Content -> {
                         doneOverlay.confirmAll(overlayOwner, doneGenerations)
@@ -7474,10 +7542,21 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val current = _state.value
         val serverId = current.ownerServerId ?: current.snapshot?.server?.id?.value ?: return
         overlayOwner(current)?.let { owner -> doneOverlay.forget(owner, item.key) }
+        val pressedBy = current.ownerUserId
         scope.launch {
             val repo = activityObjectsRepository
-            val clientRequestId = repo?.let { ownActivityRequests.mint() }
-            val result = repo?.act(serverId, ActivityObjectAction.Undone, row, clientRequestId)
+            var clientRequestId: String? = null
+            // #triage:#823: the Done's queue, so the undo is sent after its Done.
+            val outcome =
+                sendThroughDoneQueue(serverId = serverId, pressedBy = pressedBy) {
+                    clientRequestId = repo?.let { ownActivityRequests.mint() }
+                    repo?.act(serverId, ActivityObjectAction.Undone, row, clientRequestId)
+                }
+            if (outcome !is ActivityDoneWriteOutcome.Sent) {
+                diagnosticsLogger("activity_object_undone result=not_sent reason=writer_changed key=${item.key}")
+                return@launch
+            }
+            val result = outcome.result
             if (result !is DataResult.Content) {
                 ownActivityRequests.forget(clientRequestId)
                 diagnosticsLogger("activity_object_undone result=failed key=${item.key}")
@@ -9093,6 +9172,27 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
 
     private suspend fun currentServerId(): ServerId? =
         authStore.readSession()?.currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId)
+
+    /**
+     * Runs one Done write through [serverId]'s Done queue ([doneWriteQueue], `#triage:#823`) as
+     * [pressedBy] (the list's account when pressed; else the signed-in person now): when its turn
+     * comes, and before any `429 read_mutation_busy` resend, a different signed-in person drops it
+     * unsent (slock #18915).
+     */
+    private suspend fun <T> sendThroughDoneQueue(
+        serverId: String?,
+        pressedBy: String?,
+        onSend: () -> Unit = {},
+        write: suspend () -> T,
+    ): ActivityDoneWriteOutcome<T> {
+        val writer = pressedBy?.trim()?.takeIf { it.isNotEmpty() } ?: currentUserId()
+        return doneWriteQueue.send(
+            serverId = serverId,
+            mayStillSend = { writer != null && currentUserId() == writer },
+            onSend = onSend,
+            write = write,
+        )
+    }
 
     private suspend fun currentUserId(): String? =
         authStore.readSession()

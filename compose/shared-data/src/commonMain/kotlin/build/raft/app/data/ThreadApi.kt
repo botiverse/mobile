@@ -573,15 +573,19 @@ private val threadApiJson = Json {
         )
 
     override suspend fun markChannelReadToSeq(channelId: String, seq: Long): HomeNetworkResponse =
-        networkClient.request(
-            DataRequestPriority.Foreground,
-            "channels/${channelId.trim()}/read",
-            method = "POST",
-            bodyText = threadApiJson.encodeToString(ThreadReadToSeqRequest(seq))
-        )
+        retryingReadMutationBusy {
+            networkClient.request(
+                DataRequestPriority.Foreground,
+                "channels/${channelId.trim()}/read",
+                method = "POST",
+                bodyText = threadApiJson.encodeToString(ThreadReadToSeqRequest(seq))
+            )
+        }
 
     override suspend fun markChannelReadAll(channelId: String): HomeNetworkResponse =
-        networkClient.request(DataRequestPriority.Foreground, "channels/${channelId.trim()}/read-all", method = "POST")
+        retryingReadMutationBusy {
+            networkClient.request(DataRequestPriority.Foreground, "channels/${channelId.trim()}/read-all", method = "POST")
+        }
 
     override suspend fun saveMessage(messageId: String): HomeNetworkResponse =
         networkClient.request(

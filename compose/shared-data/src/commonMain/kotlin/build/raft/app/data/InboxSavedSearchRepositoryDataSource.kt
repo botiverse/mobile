@@ -135,7 +135,7 @@ private suspend fun RaftNetworkClient.markInboxDone(
     priority: DataRequestPriority,
     bodyText: String
 ): HomeNetworkResponse =
-    request(priority, "channels/inbox/done", method = "POST", bodyText = bodyText)
+    retryingReadMutationBusy { request(priority, "channels/inbox/done", method = "POST", bodyText = bodyText) }
 
 private suspend fun RaftNetworkClient.saved(
     priority: DataRequestPriority,

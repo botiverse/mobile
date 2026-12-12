@@ -27,25 +27,29 @@ private suspend fun RaftNetworkClient.markChannelReadToSeq(
     bodyText: String,
     serverId: ServerId? = null
 ): HomeNetworkResponse =
-    request(
-        priority,
-        "channels/${channelId.value}/read",
-        method = "POST",
-        serverIdOverride = serverId,
-        bodyText = bodyText
-    )
+    retryingReadMutationBusy {
+        request(
+            priority,
+            "channels/${channelId.value}/read",
+            method = "POST",
+            serverIdOverride = serverId,
+            bodyText = bodyText
+        )
+    }
 
 private suspend fun RaftNetworkClient.markChannelReadAll(
     priority: DataRequestPriority,
     channelId: ChannelId,
     serverId: ServerId? = null
 ): HomeNetworkResponse =
-    request(
-        priority,
-        "channels/${channelId.value}/read-all",
-        method = "POST",
-        serverIdOverride = serverId
-    )
+    retryingReadMutationBusy {
+        request(
+            priority,
+            "channels/${channelId.value}/read-all",
+            method = "POST",
+            serverIdOverride = serverId
+        )
+    }
 
 /**
  * Sidebar "Mark All as Read" (slock `packages/server/src/routes/channels.ts`
@@ -62,18 +66,20 @@ private suspend fun RaftNetworkClient.markConversationReadAll(
     channelId: ChannelId,
     serverId: ServerId
 ): HomeNetworkResponse =
-    request(
-        priority,
-        conversationReadAllPath(channelId),
-        method = "POST",
-        serverIdOverride = serverId
-    )
+    retryingReadMutationBusy {
+        request(
+            priority,
+            conversationReadAllPath(channelId),
+            method = "POST",
+            serverIdOverride = serverId
+        )
+    }
 
 private suspend fun RaftNetworkClient.markChannelUnread(
     priority: DataRequestPriority,
     channelId: ChannelId
 ): HomeNetworkResponse =
-    request(priority, "channels/${channelId.value}/unread", method = "POST")
+    retryingReadMutationBusy { request(priority, "channels/${channelId.value}/unread", method = "POST") }
 
 private suspend fun RaftNetworkClient.markInboxReadAll(
     priority: DataRequestPriority,
@@ -81,16 +87,18 @@ private suspend fun RaftNetworkClient.markInboxReadAll(
     clientRequestId: String? = null,
 ): HomeNetworkResponse {
     val cleanRequestId = clientRequestId?.takeIf(::isValidActivityClientRequestId)
-    return if (cleanRequestId != null) {
-        requestWithHeaders(
-            priority = priority,
-            path = "channels/inbox/read-all",
-            method = "POST",
-            serverIdOverride = serverId,
-            headers = mapOf(ActivityClientRequestIdHeader to cleanRequestId),
-        )
-    } else {
-        request(priority, "channels/inbox/read-all", method = "POST", serverIdOverride = serverId)
+    return retryingReadMutationBusy {
+        if (cleanRequestId != null) {
+            requestWithHeaders(
+                priority = priority,
+                path = "channels/inbox/read-all",
+                method = "POST",
+                serverIdOverride = serverId,
+                headers = mapOf(ActivityClientRequestIdHeader to cleanRequestId),
+            )
+        } else {
+            request(priority, "channels/inbox/read-all", method = "POST", serverIdOverride = serverId)
+        }
     }
 }
 

@@ -59,14 +59,22 @@ import kotlinx.atomicfu.locks.synchronized
      * Returns the generation a later [restart]/[forget] must match, or null when the row carries
      * no usable `doneFrontierSeq` (e.g. an older server).
      */
-    fun hold(owner: ActivityOverlayOwner, item: InboxItem): Long? =
+    fun hold(
+        owner: ActivityOverlayOwner,
+        item: InboxItem,
+        /**
+         * The write waits in its server's Done queue (`#triage:#823`, slock #18914
+         * `holdInboxDoneFrontier`): no deadline until [restart] runs as the write is sent.
+         */
+        awaitingSend: Boolean = false,
+    ): Long? =
         synchronized(lock) {
             removeLocked(owner, item.key)
             val frontier =
                 item.doneFrontierSeq?.takeIf { item.doneFrontierSeqPresent && it.isNotBlank() }
                     ?: return@synchronized null
             val generation = ++nextGeneration
-            val untilMillis = nowMillis() + holdMillis
+            val untilMillis = if (awaitingSend) Long.MAX_VALUE else nowMillis() + holdMillis
             entries.getOrPut(owner) { mutableMapOf() }[item.key] =
                 Entry(
                     frontier = frontier,
