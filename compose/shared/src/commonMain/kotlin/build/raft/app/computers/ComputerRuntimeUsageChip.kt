@@ -2046,8 +2046,9 @@ internal fun computerRuntimeUsageCreditsText(line: RuntimeAccountUsageCreditsLin
 
 /**
  * Web runtimeUsageCredits.ts (#triage:#829): the runtime sends the balance as text, often with many decimals
- * ("62495.5163125000"). Shown rounded down so the card never says more than is left:
- * - 1 or more: the whole part with the locale's digit grouping ("62,495").
+ * ("62495.5163125000"):
+ * - 1 or more: rounded to the nearest whole number, as the Codex CLI's /status does, with the locale's digit
+ *   grouping ("62,496").
  * - Between 0 and 1: at most two significant digits, rounded down, so it never reads 0 ("0.51", "0.0004").
  * - 0: "0".
  * - Anything else (not a plain decimal number, or negative with decimals): as the runtime sent it.
@@ -2069,10 +2070,11 @@ internal fun computerRuntimeUsageCreditsBalanceDisplay(balance: String, language
         return "0$decimalMark$kept"
     }
     if (negative && fraction.isNotEmpty()) return balance
+    val whole = if (fraction.firstOrNull()?.let { it >= '5' } == true) incrementDecimalDigits(digits) else digits
     // ICU's Spanish leaves a four-digit number ungrouped ("1234", "12.345").
     val grouped =
-        if (lang == "es" && digits.length == 4) {
-            digits
+        if (lang == "es" && whole.length == 4) {
+            whole
         } else {
             val separator =
                 when (lang) {
@@ -2080,9 +2082,22 @@ internal fun computerRuntimeUsageCreditsBalanceDisplay(balance: String, language
                     "ru" -> "\u00A0"
                     else -> ","
                 }
-            digits.reversed().chunked(3).joinToString(separator).reversed()
+            whole.reversed().chunked(3).joinToString(separator).reversed()
         }
     return if (negative) "-$grouped" else grouped
+}
+
+/** "999" -> "1000": adds one to a string of decimal digits of any length. */
+private fun incrementDecimalDigits(digits: String): String {
+    val out = digits.toCharArray()
+    for (i in out.indices.reversed()) {
+        if (out[i] != '9') {
+            out[i] = out[i] + 1
+            return out.concatToString()
+        }
+        out[i] = '0'
+    }
+    return "1" + out.concatToString()
 }
 
 internal const val COMPUTER_RUNTIME_USAGE_CONTENTS_TAG = "runtime-usage-contents"
