@@ -246,7 +246,8 @@ private fun JsonElement?.externalAgentCardOrNull(): ThreadActionCard? =
             serverFields = if (this.code > 0) mapOf(ACTION_CARD_HTTP_STATUS_SERVER_FIELD to this.code.toString()) else emptyMap(),
             secondFactorStepUp = secondFactorStepUpChallengeOrNull(),
             traceId = resolvedTraceId,
-        )
+            // 409 CONFIRMATION_VERSION_MISMATCH: the card as it is now, to redraw from (slock #18929).
+        ).withActionCardVersionMismatchOf(this)
     )
 }
 

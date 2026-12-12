@@ -60,6 +60,39 @@ class AgentsApiTest {
         assertEquals("form_definition_ref_required", error.error.code)
     }
 
+    /**
+     * A card's create-agent dialog sent `actionCardConfirmationVersion` the card has moved past
+     * (slock #18929, routes/agents.ts `actionCardConversionRefusalBody`): the card as it is now
+     * rides on the error to redraw from; without it the refusal is still named.
+     */
+    @Test
+    fun createAgentRefusedForAStaleCardVersionCarriesTheCard() = runPortableCoroutineTest {
+        val metadata = """{"kind":"action-card","state":"prepared","confirmationVersion":5,"action":{"type":"agent:create","name":"nova"}}"""
+        val withCard =
+            RaftAgentsApiClient(
+                RecordingAgentsApi(
+                    createAgentCode = 409,
+                    createAgentErrorBody =
+                        """{"error":"stale","code":"CONFIRMATION_VERSION_MISMATCH","errorCode":"CONFIRMATION_VERSION_MISMATCH","metadata":$metadata}""",
+                )
+            ).createAgent("{}")
+        val error = assertIs<DataResult.Error>(withCard).error
+        assertTrue(error.isActionCardVersionMismatch())
+        assertEquals(5, error.currentActionCard?.confirmationVersion)
+        assertEquals("agent:create", error.currentActionCard?.type)
+
+        val bare =
+            RaftAgentsApiClient(
+                RecordingAgentsApi(
+                    createAgentCode = 409,
+                    createAgentErrorBody = """{"error":"stale","code":"CONFIRMATION_VERSION_MISMATCH","errorCode":"CONFIRMATION_VERSION_MISMATCH"}""",
+                )
+            ).createAgent("{}")
+        val bareError = assertIs<DataResult.Error>(bare).error
+        assertTrue(bareError.isActionCardVersionMismatch())
+        assertNull(bareError.currentActionCard)
+    }
+
     @Test
     fun createAgentMapsNameConflictTextToHumaneCode() = runPortableCoroutineTest {
         val taken =

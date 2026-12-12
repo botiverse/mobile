@@ -41,6 +41,8 @@ import build.raft.app.data.SharedServerMembersEntry
 import build.raft.app.model.MemberKind
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.externalAgentCardDefaults
+import build.raft.app.data.isActionCardVersionMismatch
+import build.raft.app.data.runCatchingPreservingCancellation
 import build.raft.app.externalAgentServerUrl
 import build.raft.app.externalProfileSlug
 import build.raft.app.get
@@ -105,6 +107,13 @@ internal sealed interface ExternalAgentSubmitResult {
 
     /** Nothing more to do here: the card ended meanwhile, the session expired, or "Verify it's you" was closed. */
     data class Closed(val keepOpen: Boolean) : ExternalAgentSubmitResult
+
+    /**
+     * 409 `CONFIRMATION_VERSION_MISMATCH` with the card (slock #18929): nothing was made; [card] is
+     * the card as it is now (applied to the thread). The dialog redraws from it and asks the person
+     * to check it and press again; nothing is sent again for them.
+     */
+    data class CardChanged(val card: ThreadActionCard) : ExternalAgentSubmitResult
 }
 
 internal const val ExternalAgentFromCardDialogTestTag = "external-agent-card-dialog"
@@ -124,6 +133,8 @@ internal suspend fun submitCreateExternalAgent(
     choice: ExternalAgentCardChoice,
     applyCard: (messageId: String, card: ThreadActionCard) -> Unit,
     onNoPermission: (DataResult.NoPermission) -> Boolean,
+    /** Re-reads the card's message (web `rereadActionCard`) after a stale-version refusal without the card. */
+    rereadCard: suspend () -> ThreadActionCard? = { null },
 ): ExternalAgentSubmitResult {
     val result =
         if (stepUp == null) {
@@ -147,7 +158,24 @@ internal suspend fun submitCreateExternalAgent(
                 }
                 is CreateExternalAgentOutcome.Refused -> ExternalAgentSubmitResult.Refused(outcome.refusal)
             }
-        is DataResult.Error -> ExternalAgentSubmitResult.Failed(result.error.serverMessage?.takeIf { it.isNotBlank() }, result.error.traceId)
+        is DataResult.Error -> {
+            val error = result.error
+            val current = error.currentActionCard?.takeIf { error.isActionCardVersionMismatch() }
+            when {
+                // Changed since drawn: drawn as it is now, in the thread and in this dialog.
+                current != null -> {
+                    applyCard(messageId, current)
+                    ExternalAgentSubmitResult.CardChanged(current)
+                }
+                else -> {
+                    // A stale version without the card: the server's words, and the message re-read.
+                    if (error.isActionCardVersionMismatch()) {
+                        runCatchingPreservingCancellation { rereadCard() }.getOrNull()?.let { applyCard(messageId, it) }
+                    }
+                    ExternalAgentSubmitResult.Failed(error.serverMessage?.takeIf { it.isNotBlank() }, error.traceId)
+                }
+            }
+        }
         // A sign-in the route takes over closes the dialog; any other refusal is the person's own words for it.
         is DataResult.NoPermission ->
             if (onNoPermission(result)) {
@@ -206,6 +234,7 @@ internal fun ThreadCreateExternalAgentDialogContent(
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     val latestSubmit by rememberUpdatedState(submit)
     val createFailed = stringResource(Res.string.external_agent_create_failed)
+    val cardChanged = stringResource(Res.string.thread_action_card_changed)
     val kept = channels.filter { it.addable && it.id !in dropped }.map { it.id }.toSet()
 
     val created = made
@@ -239,6 +268,11 @@ internal fun ThreadCreateExternalAgentDialogContent(
                     errorTraceId = result.traceId
                 }
                 is ExternalAgentSubmitResult.Closed -> if (!result.keepOpen) latestOnDismiss()
+                // The host redraws this dialog from the card as it is now; check it, then press again.
+                is ExternalAgentSubmitResult.CardChanged -> {
+                    error = cardChanged
+                    errorTraceId = null
+                }
             }
         }
     }
@@ -561,6 +595,9 @@ internal fun ThreadCreateExternalAgentActionDialogHost(
     onNoPermission: (DataResult.NoPermission) -> Boolean,
     onResult: (success: Boolean) -> Unit,
     onDismiss: () -> Unit,
+    /** The card changed since drawn (409 `CONFIRMATION_VERSION_MISMATCH`): the dialog's state takes it. */
+    onCardChanged: (ThreadActionCard) -> Unit = {},
+    rereadCard: suspend (messageId: String) -> ThreadActionCard? = { null },
 ) {
     val networkClient =
         remember(data.bridge, data.storeScope) {
@@ -577,6 +614,8 @@ internal fun ThreadCreateExternalAgentActionDialogHost(
     val latestApply by rememberUpdatedState(applyCard)
     val latestNoPermission by rememberUpdatedState(onNoPermission)
     val latestOnResult by rememberUpdatedState(onResult)
+    val latestOnCardChanged by rememberUpdatedState(onCardChanged)
+    val latestReread by rememberUpdatedState(rereadCard)
     ThreadCreateExternalAgentDialogContent(
         card = card,
         proposerName = proposerName,
@@ -593,10 +632,15 @@ internal fun ThreadCreateExternalAgentActionDialogHost(
                 choice = choice,
                 applyCard = { id, applied -> latestApply(id, applied) },
                 onNoPermission = { latestNoPermission(it) },
+                rereadCard = { latestReread(dialogState.messageId) },
             ).also { result ->
                 when (result) {
                     is ExternalAgentSubmitResult.Created -> latestOnResult(true)
                     is ExternalAgentSubmitResult.Refused, is ExternalAgentSubmitResult.Failed -> latestOnResult(false)
+                    is ExternalAgentSubmitResult.CardChanged -> {
+                        latestOnResult(false)
+                        latestOnCardChanged(result.card)
+                    }
                     is ExternalAgentSubmitResult.Closed -> Unit
                 }
             }
@@ -648,6 +692,7 @@ internal fun ThreadExternalAgentCardDialogs(
     applyCard: (messageId: String, card: ThreadActionCard) -> Unit,
     onNoPermission: (DataResult.NoPermission) -> Boolean,
     onResult: (success: Boolean) -> Unit,
+    rereadCard: suspend (messageId: String) -> ThreadActionCard? = { null },
 ) {
     val createState by dialogStates.createExternalAgent.collectAsState()
     createState?.let { state ->
@@ -662,6 +707,11 @@ internal fun ThreadExternalAgentCardDialogs(
             onNoPermission = onNoPermission,
             onResult = onResult,
             onDismiss = { dialogStates.createExternalAgent.value = null },
+            onCardChanged = { current ->
+                dialogStates.createExternalAgent.value =
+                    dialogStates.createExternalAgent.value?.takeIf { it.messageId == state.messageId }?.copy(card = current)
+            },
+            rereadCard = rereadCard,
         )
     }
     val cancelState by dialogStates.cancelExternalAgentLogin.collectAsState()

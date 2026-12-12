@@ -19,6 +19,8 @@ internal data class ThreadRouteLabels(
     val genericActionCardSuccessLabel: String,
     val genericActionCardFailureLabel: String,
     val actionCardReconfirmFailedLabel: String,
+    /** A press refused because the card changed since it was drawn (409 CONFIRMATION_VERSION_MISMATCH): check it, press again. */
+    val actionCardChangedLabel: String,
     val commentsUnavailableLabel: String,
     val unableToSendCommentLabel: String,
     val unableToResolveCommentLabel: String,
@@ -119,6 +121,7 @@ internal fun threadRouteLabels(): ThreadRouteLabels {
     val genericActionCardSuccessLabel = stringResource(Res.string.thread_action_card_success_action)
     val genericActionCardFailureLabel = stringResource(Res.string.thread_action_card_failure_action)
     val actionCardReconfirmFailedLabel = stringResource(Res.string.thread_action_card_reconfirm_failed)
+    val actionCardChangedLabel = stringResource(Res.string.thread_action_card_changed)
     val commentsUnavailableLabel = stringResource(Res.string.thread_error_comments_unavailable)
     val unableToSendCommentLabel = stringResource(Res.string.thread_error_send_comment)
     val unableToResolveCommentLabel = stringResource(Res.string.thread_error_resolve_comment)
@@ -275,6 +278,7 @@ internal fun threadRouteLabels(): ThreadRouteLabels {
         genericActionCardSuccessLabel = genericActionCardSuccessLabel,
         genericActionCardFailureLabel = genericActionCardFailureLabel,
         actionCardReconfirmFailedLabel = actionCardReconfirmFailedLabel,
+        actionCardChangedLabel = actionCardChangedLabel,
         commentsUnavailableLabel = commentsUnavailableLabel,
         unableToSendCommentLabel = unableToSendCommentLabel,
         unableToResolveCommentLabel = unableToResolveCommentLabel,

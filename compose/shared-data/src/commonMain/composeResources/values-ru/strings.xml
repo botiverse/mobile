@@ -1255,6 +1255,7 @@
     <string name="thread_action_card_failure_members">Не удалось добавить участников</string>
     <string name="thread_action_card_failure_login">Не удалось одобрить вход</string>
     <string name="thread_action_card_failure_action">Не удалось выполнить действие</string>
+    <string name="thread_action_card_changed">Эта карточка изменилась с тех пор, как вы её видели. Проверьте её и нажмите ещё раз.</string>
     <string name="thread_action_card_error_agent_name_required">Укажите имя агента.</string>
     <string name="thread_action_card_error_mark_done">Агент создан, но не удалось отметить карточку действия как выполненную. Попробуйте обновить эту ветку.</string>
     <string name="thread_action_card_error_agent_not_created">Агент не создан.</string>

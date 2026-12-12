@@ -201,6 +201,16 @@ internal fun ThreadRouteEventHandler.handleCommitActionCard(itemId: String): Uni
                                     if (result.error.isActionCardExpiredRefusal()) {
                                         // The server refused it as expired (409): the card says so itself.
                                         threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(itemId, actionCard.markedExpired()))
+                                    } else if (
+                                        redrawActionCardOnVersionMismatch(
+                                            scope = coroutineScope,
+                                            error = result.error,
+                                            applyCard = { current -> threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(itemId, current)) },
+                                            rereadCard = { dataSource.rereadActionCard(itemId, renderedThread.actionCardRereadChannelId()) },
+                                        )
+                                    ) {
+                                        // Changed since drawn (409 CONFIRMATION_VERSION_MISMATCH): drawn as it is now; never pressed again here.
+                                        bridge.toast(actionCardChangedLabel)
                                     } else {
                                         bridge.errorToast(actionCardFailureLabels[actionCard.type] ?: genericActionCardFailureLabel, result.error)
                                     }

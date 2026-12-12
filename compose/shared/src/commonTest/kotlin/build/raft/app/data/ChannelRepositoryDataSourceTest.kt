@@ -131,6 +131,52 @@ class ChannelRepositoryDataSourceTest {
         assertEquals(null, error.archivedNameCollisionOrNull())
     }
 
+    /**
+     * A card's create-channel / add-members dialog sent `actionCardConfirmationVersion` the card has
+     * moved past (slock #18929, routes/channels.ts `actionCardConversionRefusalBody`): the card as
+     * it is now rides on the error to redraw from; without it the refusal is still named.
+     */
+    @Test
+    fun cardDialogWritesRefusedForAStaleCardVersionCarryTheCard() = runBlocking {
+        val metadata = """{"kind":"action-card","state":"prepared","confirmationVersion":3,"action":{"type":"channel:create","name":"review"}}"""
+        val body = """{"error":"stale","code":"CONFIRMATION_VERSION_MISMATCH","errorCode":"CONFIRMATION_VERSION_MISMATCH","metadata":$metadata}"""
+        val network = FakeChannelNetworkClient(responseCode = 409, responseBody = null, responseErrorBody = body)
+
+        val created =
+            assertIs<DataResult.Error>(
+                RealChannelRepository(sampleStore(), network)
+                    .createChannel(CreateChannelRequest(name = "review", actionCardMessageId = "m-1", actionCardConfirmationVersion = 2)),
+            ).error
+        assertTrue(created.isActionCardVersionMismatch())
+        assertEquals(3, created.currentActionCard?.confirmationVersion)
+
+        val added =
+            assertIs<DataResult.Error>(
+                RealMemberRepository(sampleStore(), network).addChannelMembersBatch(
+                    DataRequestPriority.Foreground,
+                    AddChannelMembersBatchRequest(
+                        channelId = ChannelId("channel-1"),
+                        userIds = listOf(MemberId("user-2")),
+                        agentIds = emptyList(),
+                        actionCardMessageId = "m-1",
+                        actionCardConfirmationVersion = 2,
+                    ),
+                ),
+            ).error
+        assertTrue(added.isActionCardVersionMismatch())
+        assertEquals(3, added.currentActionCard?.confirmationVersion)
+
+        val bare =
+            FakeChannelNetworkClient(
+                responseCode = 409,
+                responseBody = null,
+                responseErrorBody = """{"error":"stale","code":"CONFIRMATION_VERSION_MISMATCH","errorCode":"CONFIRMATION_VERSION_MISMATCH"}""",
+            )
+        val bareError = assertIs<DataResult.Error>(RealChannelRepository(sampleStore(), bare).createChannel(CreateChannelRequest(name = "review"))).error
+        assertTrue(bareError.isActionCardVersionMismatch())
+        assertEquals(null, bareError.currentActionCard)
+    }
+
     @Test
     fun createChannelCarriesTheArchivedChannelHoldingTheName() = runBlocking {
         val network =

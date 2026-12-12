@@ -1255,6 +1255,7 @@
     <string name="thread_action_card_failure_members">Não foi possível adicionar membros</string>
     <string name="thread_action_card_failure_login">Não foi possível aprovar o login</string>
     <string name="thread_action_card_failure_action">Não foi possível concluir a ação</string>
+    <string name="thread_action_card_changed">Este cartão mudou desde a última vez que você o viu. Confira e tente de novo.</string>
     <string name="thread_action_card_error_agent_name_required">O nome do agente é obrigatório.</string>
     <string name="thread_action_card_error_mark_done">O agente foi criado, mas não foi possível marcar o cartão de ação como concluído. Tente atualizar esta thread.</string>
     <string name="thread_action_card_error_agent_not_created">O agente não foi criado.</string>

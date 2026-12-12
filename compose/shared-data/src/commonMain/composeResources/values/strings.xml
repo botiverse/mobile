@@ -1255,6 +1255,7 @@
     <string name="thread_action_card_failure_members">Unable to add members</string>
     <string name="thread_action_card_failure_login">Unable to approve login</string>
     <string name="thread_action_card_failure_action">Unable to complete action</string>
+    <string name="thread_action_card_changed">This card changed since you last saw it. Check it, then press again.</string>
     <string name="thread_action_card_error_agent_name_required">Agent name is required.</string>
     <string name="thread_action_card_error_mark_done">Agent was created, but the action card could not be marked done. Try refreshing this thread.</string>
     <string name="thread_action_card_error_agent_not_created">Agent was not created.</string>

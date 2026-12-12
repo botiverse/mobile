@@ -505,11 +505,25 @@ internal fun ThreadRouteDialogs(
                             }
                             is DataResult.Empty,
                             is DataResult.Error -> {
-                                createAgentDialogState =
-                                    submittingState.failedWith(
-                                        errorCode = result.threadActionErrorCode("agent_create_failed"),
-                                        errorServerMessage = (result as? DataResult.Error)?.error?.serverMessage
+                                val redrawn =
+                                    redrawActionCardOnVersionMismatch(
+                                        scope = coroutineScope,
+                                        result = result,
+                                        applyCard = { card -> threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(dialogState.messageId, card)) },
+                                        rereadCard = { dataSource.rereadActionCard(dialogState.messageId, payload.actionCardRereadChannelId()) },
                                     )
+                                if (redrawn) {
+                                    // Changed since drawn (409 CONFIRMATION_VERSION_MISMATCH): no agent was made; the card is drawn
+                                    // as it is now and the dialog, drawn from the old one, closes. Never pressed again here.
+                                    createAgentDialogState = null
+                                    bridge.toast(labels.actionCardChangedLabel)
+                                } else {
+                                    createAgentDialogState =
+                                        submittingState.failedWith(
+                                            errorCode = result.threadActionErrorCode("agent_create_failed"),
+                                            errorServerMessage = (result as? DataResult.Error)?.error?.serverMessage
+                                        )
+                                }
                                 actionCardHaptics.result(false)
                             }
                             is DataResult.NoPermission -> {
@@ -558,8 +572,16 @@ internal fun ThreadRouteDialogs(
                                     bridge.logWarn("action_card_agent_migrate_mark_executed_denied code=${result.blocker.code}")
                                 }
                             }
-                            is DataResult.Error ->
+                            is DataResult.Error -> {
+                                // Changed since drawn (409 CONFIRMATION_VERSION_MISMATCH): the card as it is now, else re-read.
+                                redrawActionCardOnVersionMismatch(
+                                    scope = coroutineScope,
+                                    error = result.error,
+                                    applyCard = { current -> threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(messageId, current)) },
+                                    rereadCard = { dataSource.rereadActionCard(messageId, payload.actionCardRereadChannelId()) },
+                                )
                                 bridge.logWarn("action_card_agent_migrate_mark_executed_failed code=${result.error.code}")
+                            }
                             is DataResult.Empty ->
                                 bridge.logWarn("action_card_agent_migrate_mark_executed_empty")
                         }
@@ -596,6 +618,7 @@ internal fun ThreadRouteDialogs(
         applyCard = { messageId, card -> threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(messageId, card)) },
         onNoPermission = { result -> routeAuthRequired(result) },
         onResult = { success -> actionCardHaptics.result(success) },
+        rereadCard = { messageId -> dataSource.rereadActionCard(messageId, payload.actionCardRereadChannelId()) },
     )
     ThreadChannelActionDialogsHost(
         dialogStates = states.channelActionDialogStates,

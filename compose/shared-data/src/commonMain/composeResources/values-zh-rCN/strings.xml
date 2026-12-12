@@ -1255,6 +1255,7 @@
     <string name="thread_action_card_failure_members">无法添加成员</string>
     <string name="thread_action_card_failure_login">无法批准登录</string>
     <string name="thread_action_card_failure_action">无法完成操作</string>
+    <string name="thread_action_card_changed">这张卡片在你上次查看后有变动。请确认内容后再按一次。</string>
     <string name="thread_action_card_error_agent_name_required">Agent 名称为必填项。</string>
     <string name="thread_action_card_error_mark_done">Agent 已创建，但操作卡片无法标记完成。请刷新当前对话后重试。</string>
     <string name="thread_action_card_error_agent_not_created">Agent 未创建。</string>

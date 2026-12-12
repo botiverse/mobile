@@ -86,6 +86,14 @@ data class ScreenError(
      */
     val monthlyUploadQuota: SettingsBillingFileUploadQuotaSnapshot? = null,
     /**
+     * A card press refused 409 `CONFIRMATION_VERSION_MISMATCH` (shared
+     * `ActionCardConfirmationVersionMismatchBody`, slock #18929): the card as the server serves it
+     * now, with its current `confirmationVersion`, to redraw from so the person checks it and
+     * presses again. Null for every other error, and for a mismatch that came without the card
+     * (not theirs to see, gone, or an older server).
+     */
+    val currentActionCard: ThreadActionCard? = null,
+    /**
      * The failed request's server trace id (`X-Trace-Id`), shown with a copy action under the
      * error so a report can be found on the server (AGENTS.md "Errors carry the trace ID").
      * Defaults to the failure the HTTP layer saw just now ([RaftFailedRequestTraceIds], as the

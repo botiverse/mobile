@@ -1255,6 +1255,7 @@
     <string name="thread_action_card_failure_members">멤버를 추가하지 못했어요</string>
     <string name="thread_action_card_failure_login">로그인을 승인하지 못했어요</string>
     <string name="thread_action_card_failure_action">액션을 완료하지 못했어요</string>
+    <string name="thread_action_card_changed">마지막으로 본 뒤에 이 카드가 바뀌었어요. 내용을 확인하고 다시 눌러 주세요.</string>
     <string name="thread_action_card_error_agent_name_required">에이전트 이름을 입력해야 해요.</string>
     <string name="thread_action_card_error_mark_done">에이전트를 만들었지만 액션 카드를 완료로 표시하지 못했어요. 이 스레드를 새로고침해 보세요.</string>
     <string name="thread_action_card_error_agent_not_created">에이전트가 만들어지지 않았어요.</string>

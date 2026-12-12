@@ -1255,6 +1255,7 @@
     <string name="thread_action_card_failure_members">メンバーを追加できませんでした</string>
     <string name="thread_action_card_failure_login">ログインを承認できませんでした</string>
     <string name="thread_action_card_failure_action">アクションを完了できませんでした</string>
+    <string name="thread_action_card_changed">このカードは前回表示したあとに変更されました。内容を確認してから、もう一度押してください。</string>
     <string name="thread_action_card_error_agent_name_required">エージェント名は必須です。</string>
     <string name="thread_action_card_error_mark_done">エージェントは作成されましたが、アクションカードを完了にできませんでした。このスレッドを更新してみてください。</string>
     <string name="thread_action_card_error_agent_not_created">エージェントは作成されませんでした。</string>

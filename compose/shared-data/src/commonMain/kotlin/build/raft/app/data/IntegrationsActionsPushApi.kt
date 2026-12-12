@@ -754,7 +754,8 @@ private fun HomeNetworkResponse.mapActionError(contractCode: String): DataResult
             // up and runs it once more (SecondFactorStepUpCoordinator).
             secondFactorStepUp = secondFactorStepUpChallengeOrNull(),
             traceId = traceId ?: RaftFailedRequestTraceIds.recent(),
-        )
+            // A press under a version the card has moved past: the card as it is now, to redraw from.
+        ).withActionCardVersionMismatchOf(this)
     )
 }
 

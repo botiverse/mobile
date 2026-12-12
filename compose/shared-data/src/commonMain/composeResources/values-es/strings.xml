@@ -1255,6 +1255,7 @@
     <string name="thread_action_card_failure_members">No se pudieron agregar miembros</string>
     <string name="thread_action_card_failure_login">No se pudo aprobar el inicio de sesión</string>
     <string name="thread_action_card_failure_action">No se pudo completar la acción</string>
+    <string name="thread_action_card_changed">Esta tarjeta cambió desde la última vez que la viste. Revísala y vuelve a pulsar.</string>
     <string name="thread_action_card_error_agent_name_required">El nombre del agente es obligatorio.</string>
     <string name="thread_action_card_error_mark_done">Se creó el agente, pero no se pudo marcar la tarjeta de acción como hecha. Prueba a actualizar este hilo.</string>
     <string name="thread_action_card_error_agent_not_created">No se creó el agente.</string>

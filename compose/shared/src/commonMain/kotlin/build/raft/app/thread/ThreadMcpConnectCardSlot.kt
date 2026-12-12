@@ -50,6 +50,7 @@ import build.raft.app.data.ScreenError
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.initialMcpCardChoice
 import build.raft.app.data.isActionCardExpiredRefusal
+import build.raft.app.data.isActionCardVersionMismatch
 import build.raft.app.data.isShownMcpMarkExecutedRefusal
 import build.raft.app.data.markedExpired
 import build.raft.app.data.mcpAppErrorCode
@@ -57,6 +58,7 @@ import build.raft.app.data.mcpCardAccountChoices
 import build.raft.app.data.mcpCardChoiceUsable
 import build.raft.app.data.mcpOAuthProviderError
 import build.raft.app.data.resolvedMcpServerId
+import build.raft.app.data.runCatchingPreservingCancellation
 import build.raft.app.get
 import build.raft.app.model.ServerId
 import build.raft.app.resources.*
@@ -252,6 +254,8 @@ internal class RealThreadMcpConnectCardHost(
     private val apiClient: RaftManagedMcpConnectApiClient,
     private val markExecuted: suspend (messageId: String, card: ThreadActionCard, mcpServerId: String, agentId: String) -> DataResult<ThreadActionCard>,
     private val applyCard: (messageId: String, card: ThreadActionCard) -> Unit,
+    /** Re-reads the card's message (web `rereadActionCard`): a mark-executed refused for a stale version without the card. */
+    private val rereadCard: suspend (messageId: String) -> ThreadActionCard? = { null },
     private val onNoPermission: (DataResult.NoPermission) -> Boolean = { false },
     private val openExternalUrl: (String) -> Unit,
     private val onApproved: () -> Unit = {},
@@ -447,6 +451,13 @@ internal class RealThreadMcpConnectCardHost(
                         DataResult.Content(ThreadMcpConnectFinishOutcome.Refused(markResult.error))
                     markResult.error.isActionCardExpiredRefusal() -> {
                         applyCard(messageId, card.markedExpired())
+                        DataResult.Content(ThreadMcpConnectFinishOutcome.Completed)
+                    }
+                    // Changed since drawn (409 CONFIRMATION_VERSION_MISMATCH, web markExecutedRefusal): the card as
+                    // it is now, else re-read; the authorization itself stands, as for any bookkeeping failure.
+                    markResult.error.isActionCardVersionMismatch() -> {
+                        (markResult.error.currentActionCard ?: runCatchingPreservingCancellation { rereadCard(messageId) }.getOrNull())
+                            ?.let { current -> applyCard(messageId, current) }
                         DataResult.Content(ThreadMcpConnectFinishOutcome.Completed)
                     }
                     else -> {

@@ -1067,7 +1067,8 @@ private suspend inline fun <Wire, T> HomeNetworkResponse.mapAgentsBody(
     crossinline transform: (Wire) -> T?,
 ): DataResult<T> {
     if (!isSuccessful) {
-        return toAgentsDataError()
+        // A card's create-agent refused 409 CONFIRMATION_VERSION_MISMATCH: the card as it is now (slock #18929).
+        return toAgentsDataError<T>().withActionCardVersionMismatchOf(this)
     }
     val body = bodyText?.takeIf { it.isNotBlank() }
         ?: return DataResult.Error(ScreenError(code = contractCode, retryable = false))

@@ -256,6 +256,12 @@ internal class ThreadInstallAppActionDialogStore(
      * confirmation stays open with no error.
      */
     private val stepUp: SecondFactorStepUpCoordinator? = null,
+    /** A card to draw in the thread: the one a 409 `CONFIRMATION_VERSION_MISMATCH` carried, or the one re-read after it. */
+    private val applyCard: (messageId: String, card: ThreadActionCard) -> Unit = { _, _ -> },
+    /** Re-reads the card's message (web `rereadActionCard`) after a stale-version refusal without the card. */
+    private val rereadCard: suspend (messageId: String) -> ThreadActionCard? = { null },
+    /** The card changed since drawn and is drawn as it is now; the dialog closed: ask to check it and press again. */
+    private val onCardChanged: () -> Unit = {},
 ) {
     private val _state = MutableStateFlow<ThreadInstallAppActionDialogState?>(null)
     val state: StateFlow<ThreadInstallAppActionDialogState?> = _state.asStateFlow()
@@ -381,6 +387,21 @@ internal class ThreadInstallAppActionDialogStore(
                 }
                 is DataResult.Empty -> _state.value = settled.copy(failed = settled.cardChange == null)
                 is DataResult.Error -> {
+                    // Changed since drawn (409 CONFIRMATION_VERSION_MISMATCH, slock #18929): nothing was installed;
+                    // the card is drawn as it is now and this confirmation, drawn from the old one, closes. Without
+                    // the card, the refusal shows as any other while the card is re-read. Never installed again here.
+                    val redrawn =
+                        redrawActionCardOnVersionMismatch(
+                            scope = scope,
+                            error = result.error,
+                            applyCard = { card -> applyCard(current.messageId, card) },
+                            rereadCard = { rereadCard(current.messageId) },
+                        )
+                    if (redrawn) {
+                        _state.value = null
+                        onCardChanged()
+                        return@launch
+                    }
                     val stale = ThreadInstallAppStaleCode.from(result.error, shownTextRevisionId)
                     if (stale != null) {
                         forgetRecords(current.card)
@@ -428,6 +449,8 @@ internal fun threadInstallAppActionDialogStore(
     toastInstalled: () -> Unit,
     routeAuthRequired: (DataResult.NoPermission) -> Boolean,
     stepUp: SecondFactorStepUpCoordinator? = null,
+    rereadCard: suspend (messageId: String) -> ThreadActionCard? = { null },
+    toastCardChanged: () -> Unit = {},
 ): ThreadInstallAppActionDialogStore =
     ThreadInstallAppActionDialogStore(
         scope = scope,
@@ -441,6 +464,9 @@ internal fun threadInstallAppActionDialogStore(
         },
         onNoPermission = routeAuthRequired,
         stepUp = stepUp,
+        applyCard = applyCard,
+        rereadCard = rereadCard,
+        onCardChanged = toastCardChanged,
     )
 
 /** Unified Add-App title and primary CTA copy ("Add Notion", fallback "Add app"; App detail v6). */

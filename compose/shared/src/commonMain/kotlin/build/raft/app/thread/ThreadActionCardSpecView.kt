@@ -331,6 +331,7 @@ internal fun threadActionCardSpecErrorDesc(error: ThreadActionCardSpecError?): S
     when (error) {
         null -> null
         ThreadActionCardSpecError.FormRequired -> Res.string.thread_action_card_form_required.desc()
+        ThreadActionCardSpecError.CardChanged -> Res.string.thread_action_card_changed.desc()
         ThreadActionCardSpecError.QuestionNotSent -> Res.string.action_card_question_not_sent.desc()
         ThreadActionCardSpecError.InviteExternalUnavailable -> Res.string.thread_action_card_invite_external_unavailable.desc()
         is ThreadActionCardSpecError.Failed -> error.serverMessage?.desc() ?: Res.string.thread_action_card_execute_failed.desc()
