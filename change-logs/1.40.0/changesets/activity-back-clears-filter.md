@@ -2,7 +2,7 @@
 type: improved
 area: activity
 platforms: [android]
-pull_request: 0
+pull_request: 6785
 rollout: full
 ---
 
