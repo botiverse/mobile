@@ -2,7 +2,7 @@
 type: fixed
 area: activity
 platforms: [android, ios, desktop]
-pull_request: TBD
+pull_request: 6769
 rollout: full
 ---
 
