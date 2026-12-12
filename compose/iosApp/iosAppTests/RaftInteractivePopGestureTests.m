@@ -204,6 +204,38 @@ static Class RaftInteractivePopSelectionOnlyTextInputViewClass(void) {
     }
 }
 
+- (void)testAPageThatTakesTheSwipeGetsOneBackAndNoPop {
+    // The Artifact viewer while its page has an overlay open: the swipe is one Back, not the pop.
+    __block NSUInteger takes = 0;
+    __block BOOL taking = YES;
+    self.page.fd_interactivePopTakesBackSwipe = ^BOOL {
+        if (!taking) return NO;
+        takes += 1;
+        return YES;
+    };
+    XCTAssertTrue([self receiveTouchInView:self.page.view x:100]);
+    XCTAssertFalse([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
+    XCTAssertEqual(takes, 1u);
+    taking = NO;
+    XCTAssertTrue([self receiveTouchInView:self.page.view x:100]);
+    XCTAssertTrue([self.popDelegate gestureRecognizerShouldBegin:self.pan],
+                  @"With no overlay open the swipe pops as before");
+    XCTAssertEqual(takes, 1u);
+}
+
+- (void)testTheTakerIsNotAskedForMotionThatIsNoBackSwipe {
+    __block NSUInteger asks = 0;
+    self.page.fd_interactivePopTakesBackSwipe = ^BOOL {
+        asks += 1;
+        return YES;
+    };
+    self.pan.testTranslation = CGPointMake(-30, 0);
+    self.pan.testVelocity = CGPointMake(-300, 0);
+    XCTAssertTrue([self receiveTouchInView:self.page.view x:100]);
+    XCTAssertFalse([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
+    XCTAssertEqual(asks, 0u);
+}
+
 - (void)testContentProbeIsNotAskedForRejectedTouches {
     __block NSUInteger probes = 0;
     self.page.fd_interactivePopContentConsumesBackSwipe = ^BOOL(CGPoint locationInView) {

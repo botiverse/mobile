@@ -191,7 +191,8 @@ internal data class RaftWebViewConfig(
     /**
      * `window.RaftHost.capabilities` when [hostEventsEnabled] (#proj-workspace:#512): what this
      * host handles, so a page shows only what works here. Hosts list only what they handle: the
-     * Artifact viewer adds [RAFT_HOST_CAPABILITY_VIEWPORT_ORIENTATION] on phones
+     * Artifact viewer adds [RAFT_HOST_CAPABILITY_VIEWPORT_ORIENTATION] and
+     * [RAFT_HOST_CAPABILITY_BACK_INTERCEPT] on phones
      * ([raftArtifactViewerHostCapabilities]); everyone else keeps the default.
      */
     val hostCapabilities: List<String> = RAFT_HOST_DEFAULT_CAPABILITIES,
@@ -267,7 +268,7 @@ internal class RaftWebViewEvents {
      * This host's own allowlist on top of the shared one ([raftDecodeWebViewHostMessage]): a kind
      * outside it is dropped before [onHostMessage]. Null: every shared kind (the hosts that had
      * the bridge before #proj-workspace:#512). The Artifact viewer sets only
-     * [RAFT_HOST_EVENT_VIEWPORT_ORIENTATION].
+     * [RAFT_HOST_EVENT_VIEWPORT_ORIENTATION] and the two back kinds.
      */
     var acceptedHostKinds: Set<String>? = null
 
@@ -294,6 +295,9 @@ internal fun raftDecodeWebViewHostMessage(raw: String, acceptedKinds: Set<String
             RAFT_HOST_EVENT_SESSION_LOGOUT -> RAFT_HOST_EVENT_SESSION_LOGOUT
             // #proj-workspace:#512: `{ orientation: "landscape" | "auto" }`; only the Artifact viewer acts on it.
             RAFT_HOST_EVENT_VIEWPORT_ORIENTATION -> RAFT_HOST_EVENT_VIEWPORT_ORIENTATION
+            // #proj-workspace:#512: `{ active }` and `{ id, handled }`; only the Artifact viewer acts on them.
+            RAFT_HOST_EVENT_BACK_INTERCEPT -> RAFT_HOST_EVENT_BACK_INTERCEPT
+            RAFT_HOST_EVENT_BACK_RESULT -> RAFT_HOST_EVENT_BACK_RESULT
             else -> null
         } ?: return null
     if (acceptedKinds != null && acceptedKind !in acceptedKinds) return null
@@ -326,11 +330,26 @@ internal const val RAFT_HOST_EVENT_SESSION_LOGOUT = "session:logout"
 /** Web `RaftHost.emit("viewport:orientation", { orientation })` (#proj-workspace:#512). */
 internal const val RAFT_HOST_EVENT_VIEWPORT_ORIENTATION = "viewport:orientation"
 
+/**
+ * Web `RaftHost.emit("navigation:back-intercept", { active })` (#proj-workspace:#512): an overlay
+ * in the page (a full-screen table, an image viewer) is open, so Back should close it first.
+ */
+internal const val RAFT_HOST_EVENT_BACK_INTERCEPT = "navigation:back-intercept"
+
+/** Web `RaftHost.emit("navigation:back-result", { id, handled })`: the page's answer to a `raft:host-back`. */
+internal const val RAFT_HOST_EVENT_BACK_RESULT = "navigation:back-result"
+
 /** `RaftHost.capabilities` entry every host has advertised since `raft-host-v1`. */
 internal const val RAFT_HOST_CAPABILITY_FEEDBACK_V1 = "raft-feedback-v1"
 
 /** `RaftHost.capabilities` entry: the host acts on [RAFT_HOST_EVENT_VIEWPORT_ORIENTATION]. */
 internal const val RAFT_HOST_CAPABILITY_VIEWPORT_ORIENTATION = "viewport:orientation"
+
+/**
+ * `RaftHost.capabilities` entry: the host acts on [RAFT_HOST_EVENT_BACK_INTERCEPT], sends the page
+ * `raft:host-back` and waits for [RAFT_HOST_EVENT_BACK_RESULT].
+ */
+internal const val RAFT_HOST_CAPABILITY_BACK_INTERCEPT = "navigation:back-intercept"
 
 /** [RaftWebViewConfig.hostCapabilities] of every host that does not say otherwise. */
 internal val RAFT_HOST_DEFAULT_CAPABILITIES: List<String> = listOf(RAFT_HOST_CAPABILITY_FEEDBACK_V1)

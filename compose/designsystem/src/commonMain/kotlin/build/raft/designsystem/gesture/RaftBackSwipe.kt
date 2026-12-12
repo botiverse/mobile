@@ -92,6 +92,34 @@ class RaftBackSwipeRegions {
         regions.remove(region)
     }
 
+    private val backSwipeTakers = mutableListOf<BackSwipeTaker>()
+
+    /** One [registerBackSwipeTaker] registration. */
+    class BackSwipeTaker internal constructor(internal val takes: () -> Boolean, internal val onBack: () -> Unit)
+
+    /**
+     * While registered and [takes] answers true, a back swipe the host would turn into the page's
+     * interactive pop is not a pop: the host calls [takeBackSwipe] instead, which runs [onBack]
+     * once (the latest registration wins). For a page whose content (a WebView) decides itself
+     * what Back closes.
+     */
+    fun registerBackSwipeTaker(takes: () -> Boolean, onBack: () -> Unit): BackSwipeTaker =
+        BackSwipeTaker(takes, onBack).also { backSwipeTakers += it }
+
+    fun unregisterBackSwipeTaker(taker: BackSwipeTaker) {
+        backSwipeTakers.remove(taker)
+    }
+
+    /**
+     * Host: an admitted back swipe is about to start the interactive pop. True when a registered
+     * taker took it as one Back (the pop must then not begin); false: pop as usual.
+     */
+    fun takeBackSwipe(): Boolean {
+        val taker = backSwipeTakers.lastOrNull { it.takes() } ?: return false
+        taker.onBack()
+        return true
+    }
+
     /** Registered regions (tests: registration follows attach / dispose). */
     internal val regionCount: Int get() = regions.size
 
@@ -565,5 +593,24 @@ fun RaftBlockBackSwipe(enabled: Boolean = true) {
     DisposableEffect(regions) {
         val region = regions.registerWholePage()
         onDispose { regions.unregister(region) }
+    }
+}
+
+/**
+ * While composed with [enabled] (and the content is active), the host's back swipe does not pop
+ * this page: it runs [onBack] once per swipe instead ([RaftBackSwipeRegions.takeBackSwipe]). For
+ * content the host's touch probes cannot see into (a WebView with its own overlay open). Inert on
+ * hosts without a content back swipe (Android: the system back gesture reaches the page's back
+ * handler).
+ */
+@Composable
+fun RaftTakeBackSwipe(enabled: Boolean, onBack: () -> Unit) {
+    val regions = LocalRaftBackSwipeRegions.current ?: return
+    val active = LocalRaftBackSwipeActive.current
+    val currentEnabled = rememberUpdatedState(enabled && active)
+    val currentOnBack = rememberUpdatedState(onBack)
+    DisposableEffect(regions) {
+        val taker = regions.registerBackSwipeTaker(takes = { currentEnabled.value }, onBack = { currentOnBack.value() })
+        onDispose { regions.unregisterBackSwipeTaker(taker) }
     }
 }

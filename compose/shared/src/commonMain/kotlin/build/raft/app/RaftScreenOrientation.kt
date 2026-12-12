@@ -22,18 +22,24 @@ internal fun raftDecodeViewportOrientation(payload: JSONObject): RaftViewportOri
 internal fun raftPlatformIsPhone(): Boolean = !raftPlatformIsDesktop() && !raftPlatformLargeScreenPossible()
 
 /**
- * `window.RaftHost.capabilities` of the Artifact viewer: only `viewport:orientation`, and only on
- * a phone (a tablet or desktop window has room enough and rotates on its own). Empty: the viewer
- * installs no bridge at all ([raftArtifactViewerHostEventsEnabled]).
+ * `window.RaftHost.capabilities` of the Artifact viewer: `viewport:orientation` and
+ * `navigation:back-intercept`, and only on a phone (a tablet or desktop window has room enough and
+ * rotates on its own). Empty: the viewer installs no bridge at all
+ * ([raftArtifactViewerHostEventsEnabled]).
  */
 internal fun raftArtifactViewerHostCapabilities(isPhone: Boolean): List<String> =
-    if (isPhone) listOf(RAFT_HOST_CAPABILITY_VIEWPORT_ORIENTATION) else emptyList()
+    if (isPhone) {
+        listOf(RAFT_HOST_CAPABILITY_VIEWPORT_ORIENTATION, RAFT_HOST_CAPABILITY_BACK_INTERCEPT)
+    } else {
+        emptyList()
+    }
 
 /** The viewer's bridge exists only when it advertises something it handles. */
 internal fun raftArtifactViewerHostEventsEnabled(capabilities: List<String>): Boolean = capabilities.isNotEmpty()
 
-/** The only kind the Artifact viewer accepts from its page ([RaftWebViewEvents.acceptedHostKinds]). */
-internal val RAFT_ARTIFACT_VIEWER_ACCEPTED_HOST_KINDS: Set<String> = setOf(RAFT_HOST_EVENT_VIEWPORT_ORIENTATION)
+/** The only kinds the Artifact viewer accepts from its page ([RaftWebViewEvents.acceptedHostKinds]). */
+internal val RAFT_ARTIFACT_VIEWER_ACCEPTED_HOST_KINDS: Set<String> =
+    setOf(RAFT_HOST_EVENT_VIEWPORT_ORIENTATION, RAFT_HOST_EVENT_BACK_INTERCEPT, RAFT_HOST_EVENT_BACK_RESULT)
 
 /**
  * Applies a landscape lock to the screen this composition is on: Android sets the Activity's

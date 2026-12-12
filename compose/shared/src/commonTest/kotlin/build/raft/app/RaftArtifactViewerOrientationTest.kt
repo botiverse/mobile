@@ -30,7 +30,7 @@ class RaftArtifactViewerOrientationTest {
     @Test
     fun viewerAllowlistDropsEveryOtherKind() {
         val viewer = RAFT_ARTIFACT_VIEWER_ACCEPTED_HOST_KINDS
-        assertEquals(setOf("viewport:orientation"), viewer)
+        assertEquals(setOf("viewport:orientation", "navigation:back-intercept", "navigation:back-result"), viewer)
         for (kind in listOf("close", "ready", "auth-required", "integration-unavailable", "session:logout", "feedback")) {
             assertNull(
                 raftDecodeWebViewHostMessage("""{"kind":"$kind","payload":{}}""", viewer),
@@ -101,7 +101,7 @@ class RaftArtifactViewerOrientationTest {
 
     @Test
     fun viewerAdvertisesOrientationOnPhonesOnly() {
-        assertEquals(listOf("viewport:orientation"), raftArtifactViewerHostCapabilities(isPhone = true))
+        assertEquals(listOf("viewport:orientation", "navigation:back-intercept"), raftArtifactViewerHostCapabilities(isPhone = true))
         assertTrue(raftArtifactViewerHostEventsEnabled(raftArtifactViewerHostCapabilities(isPhone = true)))
         // Tablets, foldables, iPad, Mac, desktop: no capability, and no bridge at all (Rule 3).
         assertEquals(emptyList(), raftArtifactViewerHostCapabilities(isPhone = false))
@@ -115,7 +115,7 @@ class RaftArtifactViewerOrientationTest {
         assertFalse(tablet.hostEventsEnabled)
         val phone = raftArtifactViewerWebViewConfig(viewerUrl, scope, "", hostCapabilities = raftArtifactViewerHostCapabilities(true))
         assertTrue(phone.hostEventsEnabled)
-        assertEquals(listOf("viewport:orientation"), phone.hostCapabilities)
+        assertEquals(listOf("viewport:orientation", "navigation:back-intercept"), phone.hostCapabilities)
         assertEquals(webOrigin, phone.mainFrameOrigin)
     }
 

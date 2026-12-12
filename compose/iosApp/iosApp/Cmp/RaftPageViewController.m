@@ -162,6 +162,11 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
         self.fd_interactivePopContentConsumesBackSwipe = ^BOOL(CGPoint locationInView) {
             return [weakSelf raftContentConsumesBackSwipeAtPoint:locationInView];
         };
+        self.fd_interactivePopTakesBackSwipe = ^BOOL {
+            RaftPageViewController *strongSelf = weakSelf;
+            BOOL (^taker)(void) = strongSelf.raftBackSwipeTaker;
+            return taker != nil && taker();
+        };
     }
     return self;
 }

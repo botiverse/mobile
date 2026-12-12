@@ -225,6 +225,13 @@ class RaftIosPage internal constructor(
         backSwipeRegions.contentConsumesBackSwipeAtPoint(x, y)
 
     /**
+     * Main thread. An admitted back swipe is about to start the interactive pop: true when the page
+     * took it as one Back itself (`RaftTakeBackSwipe`, e.g. the Artifact viewer while its page has
+     * an overlay open), and the pop must not begin.
+     */
+    fun takeBackSwipe(): Boolean = backSwipeRegions.takeBackSwipe()
+
+    /**
      * Main thread. True when a touch starting at ([x], [y]) (points in [viewController]'s view) is
      * on content no edge back gesture may hold (the app rail, `raftKeepsEdgeTouches`).
      */
