@@ -348,6 +348,14 @@ internal fun backfillStartInfo(
     exit: SystemKillExit,
     history: List<HistoricalProcessStart>?,
     clock: StartHistoryClock,
+    /**
+     * Whether the exited process left no startup record at all. It then died before
+     * `Application.attachBaseContext`, seconds after its start: a single match whose latest possible
+     * start is more than [NoRecordMaxStartAgeMillis] before the exit is an older process with the same
+     * pid, so it is vetoed ([StartInfoBackfill.Outcome.None]). The window only vetoes; it never removes
+     * an entry from the count, so it cannot turn an ambiguous result into a unique match.
+     */
+    noStartupRecord: Boolean = false,
 ): StartInfoBackfill {
     if (history == null) return StartInfoBackfill(null, StartInfoBackfill.Outcome.Unavailable)
     if (exit.timestampMillis < clock.bootWallMillis) return StartInfoBackfill(null, StartInfoBackfill.Outcome.OtherBoot)
@@ -381,9 +389,20 @@ internal fun backfillStartInfo(
     }
     return when {
         undetermined > 0 || beforeCount > 1 -> StartInfoBackfill(null, StartInfoBackfill.Outcome.Ambiguous)
+        // No startup record: the exited process started just before it died, so a lone match that old is another process.
+        beforeCount == 1 && noStartupRecord && isOlderThanNoRecordWindow(before!!, exit, clock) ->
+            StartInfoBackfill(null, StartInfoBackfill.Outcome.None)
         beforeCount == 1 -> StartInfoBackfill(before!!.facts, StartInfoBackfill.Outcome.Matched)
         else -> StartInfoBackfill(null, StartInfoBackfill.Outcome.None)
     }
 }
+
+private fun isOlderThanNoRecordWindow(start: HistoricalProcessStart, exit: SystemKillExit, clock: StartHistoryClock): Boolean {
+    val latest = start.startTimestampNanos?.let(clock::latestWallMillisOf) ?: return false
+    return latest < exit.timestampMillis - NoRecordMaxStartAgeMillis
+}
+
+/** How long before its exit a process that wrote no startup record can have started ([backfillStartInfo]). */
+internal const val NoRecordMaxStartAgeMillis = 5 * 60_000L
 
 private fun <T : Any> sameWhenKnown(a: T?, b: T?): Boolean = a == null || b == null || a == b

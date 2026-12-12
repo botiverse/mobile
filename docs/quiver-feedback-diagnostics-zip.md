@@ -209,7 +209,11 @@ exit. The wall clock must also be shown unchanged: the previous launch's
 where now does. A start that may be after the exit (a later process, or the
 launch that followed the kill) is never attributed to it, and a same-pid entry that
 can be shown neither before nor after the exit (it may be the exited process
-itself) blocks the match instead of being skipped. The start class
+itself) blocks the match instead of being skipped.
+When the exited process left no startup record at all (it died seconds after
+its start), a lone match whose latest possible start is more than 5 min before
+the exit is vetoed (`none`). The window never removes an entry from the count,
+so it cannot turn an `ambiguous` result into a match. The start class
 (`crash_start_class`) still reads only the process's own start info.
 
 ## Triage tips

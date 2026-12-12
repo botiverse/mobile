@@ -50,6 +50,13 @@ internal object RaftStartupPhaseMarker {
     @Volatile private var dir: File? = null
     @Volatile private var record: StartupPhaseRecord? = null
 
+    /**
+     * Foreground services noted before this process's record exists (a start before [start], or a
+     * record that was never started): applied when the record is created, so none is lost. Guarded by
+     * this object's lock.
+     */
+    private var pendingForegroundServices: List<String> = emptyList()
+
     private val asyncWriter: ExecutorService by lazy {
         Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "RaftStartupPhaseWriter").apply { isDaemon = true }
@@ -115,6 +122,7 @@ internal object RaftStartupPhaseMarker {
     internal fun resetForTest() {
         dir = null
         record = null
+        pendingForegroundServices = emptyList()
     }
 
     internal fun flushPendingWritesForTest() {
@@ -139,7 +147,9 @@ internal object RaftStartupPhaseMarker {
                 phase = Phase.AttachBaseContext,
                 phaseAtMillis = nowMillis,
                 startImportance = startImportance,
+                foregroundServices = pendingForegroundServices,
             )
+        pendingForegroundServices = emptyList()
         writeLocked()
     }
 
@@ -231,7 +241,12 @@ internal object RaftStartupPhaseMarker {
 
     @Synchronized
     private fun updateForegroundServicesInMemoryLocked(transform: (List<String>) -> List<String>): Boolean {
-        val current = record ?: return false
+        val current = record
+        if (current == null) {
+            // No record yet: keep it for when the record is created (nothing to write now).
+            pendingForegroundServices = transform(pendingForegroundServices)
+            return false
+        }
         val next = transform(current.foregroundServices)
         if (next == current.foregroundServices) return false
         record = current.copy(foregroundServices = next)

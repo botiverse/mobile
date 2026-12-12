@@ -2239,7 +2239,7 @@ internal object AndroidSystemKillReporter {
             buildReport = { item ->
                 val startup = startupRecordForExit(startupRecords, item.exit.pid, item.exit.timestampMillis)
                 val startBackfill =
-                    if (startup?.start == null) backfillStartInfo(item.exit, startHistory, startHistoryClock) else null
+                    if (startup?.start == null) backfillStartInfo(item.exit, startHistory, startHistoryClock, noStartupRecord = startup == null) else null
                 startBackfill?.let {
                     RaftAndroidLocalDiagnostics.recordLog(
                         "info",
