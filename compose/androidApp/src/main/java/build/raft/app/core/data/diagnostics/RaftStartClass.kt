@@ -10,11 +10,14 @@ import android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
  *
  * - **Started in the foreground?** Sentry (`AppStartMetrics.registerLifecycleCallbacks`) uses the
  *   Android 15+ start reason first: `launcher`, `launcher_recents` and `start_activity` are a
- *   foreground start, but only when the record's `startupState` is `started` (sentry-java
- *   `AppStartMetrics.java` L551 `info.getStartupState() == STARTUP_STATE_STARTED` guards L557
- *   `appLaunchedInForeground = isForegroundStartReason(info.getReason())`; an `error` or
- *   `first_frame_drawn` record is not trusted, and L571-574 then fall back to the importance); `alarm`, `backup`, `boot_complete`, `broadcast`, `content_provider`, `job`,
- *   `push` and `service` a background one; `other` (or unknown) falls back to the importance read at
+ *   foreground start, but only when the start did not fail: sentry-java `AppStartMetrics.java` L551
+ *   guards L557 `appLaunchedInForeground = isForegroundStartReason(info.getReason())` with
+ *   `getStartupState() == STARTUP_STATE_STARTED`, and L571-574 fall back to the importance otherwise.
+ *   Sentry reads the record at SDK init, so `started` is the state it normally sees. Ours is
+ *   replaced by the system's completion callback (RaftProcessStartInfo), so a process that got
+ *   as far as its first frame stores `first_frame_drawn` for the same start: we accept `started`
+ *   and `first_frame_drawn`, and treat `error` or an unknown state as untrusted. `alarm`, `backup`, `boot_complete`, `broadcast`, `content_provider`,
+ *   `job`, `push` and `service` are a background one; `other` (or unknown) falls back to the importance read at
  *   startup (`ContextUtils.isForegroundImportance`: `IMPORTANCE_FOREGROUND` or not). Firebase
  *   (`AppStartCause.capture`) uses the importance alone on API 34+.
  * - **Opened within one minute?** Both stop treating the process start as this launch's start when
@@ -58,11 +61,11 @@ internal fun isForegroundStartReasonLabel(reason: String?): Boolean? =
     }
 
 /**
- * The start reason when it decides and [startupState] is `started` (Sentry trusts it only then), else
- * the importance read at startup (-1: not read).
+ * The start reason when it decides and [startupState] is `started` or `first_frame_drawn` (the start did
+ * not fail; Sentry reads at init and trusts only `started`), else the importance read at startup (-1: not read).
  */
 internal fun startForeground(startReason: String?, startupState: String?, startImportance: Int): StartForeground {
-    if (startupState == "started") {
+    if (startupState == "started" || startupState == "first_frame_drawn") {
         isForegroundStartReasonLabel(startReason)?.let { return StartForeground(it, "start_reason") }
     }
     if (startImportance > 0) return StartForeground(startImportance == IMPORTANCE_FOREGROUND, "importance")

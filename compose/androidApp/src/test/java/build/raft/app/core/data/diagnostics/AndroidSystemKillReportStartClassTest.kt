@@ -65,9 +65,10 @@ class AndroidSystemKillReportStartClassTest {
     }
 
     @Test
-    fun theStartReasonIsOnlyTrustedWhenTheStartupStateIsStarted() {
-        // Sentry reads the reason only for STARTUP_STATE_STARTED; otherwise it uses the importance.
-        for (state in listOf("error", "first_frame_drawn", "unknown_9")) {
+    fun theStartReasonIsTrustedUnlessTheStartFailed() {
+        // The stored record is the completion one (first_frame_drawn) once a first frame was drawn: still trusted.
+        // An error or unknown state is not: the importance decides, as in Sentry's fallback.
+        for (state in listOf("error", "unknown_9")) {
             val bgReasonFgImportance = record(IMPORTANCE_FOREGROUND, reason = "service", startupState = state)
             assertEquals(RaftStartClass.UserLaunch, bgReasonFgImportance.startClass())
             val fgReasonBgImportance = record(IMPORTANCE_CACHED, reason = "launcher", startupState = state)
@@ -75,6 +76,13 @@ class AndroidSystemKillReportStartClassTest {
             assertEquals("importance", startForeground("launcher", state, IMPORTANCE_CACHED).source)
             // Neither a trusted reason nor an importance: unknown.
             assertEquals(RaftStartClass.Unknown, record(-1, reason = "launcher", startupState = state).startClass())
+        }
+        for (state in listOf("started", "first_frame_drawn")) {
+            assertEquals(
+                RaftStartClass.BackgroundNeverOpened,
+                record(IMPORTANCE_FOREGROUND, reason = "service", startupState = state).startClass(),
+            )
+            assertEquals("start_reason", startForeground("launcher", state, IMPORTANCE_CACHED).source)
         }
         // With STARTED the reason still wins over the importance.
         assertEquals(RaftStartClass.BackgroundNeverOpened, record(IMPORTANCE_FOREGROUND, reason = "service").startClass())
