@@ -26,8 +26,8 @@ import androidx.compose.ui.unit.isSpecified
  * - Android's Minikin (`LayoutCore.cpp`) adds half before and half after every character, so no
  *   single span puts the whole gap on one side. [raftAutospaceSpans] chooses the spacing of the
  *   characters at the boundaries so that every boundary still gets exactly 1/8 em, and puts the
- *   half that has to go somewhere where it shows least: next to punctuation or a space, else
- *   inside the CJK run, and least of all inside a Latin word or at the start of a line.
+ *   half that has to go somewhere where it shows least: next to punctuation, a space or the end
+ *   of the text first, else shared by the two runs (at most 1/16 em each in the usual case).
  */
 
 /** The gap `text-autospace: normal` draws at each boundary: 1/8 em. */
@@ -346,7 +346,10 @@ private class RaftAutospaceAtoms(
 
         // Where the half of a character's spacing that is not on its boundary lands, per squared half-gap.
         const val WeightOutside = 4L // beside a space, punctuation, code, or at the end of the text
-        const val WeightCjkRun = 16L // between two CJK characters (each sits in a full-width box)
+        // Between two CJK characters: a little cheaper than inside a Latin word (each sits in a
+        // full-width box), so a long run on each side shares the rest evenly (1/16 em each) and a
+        // two-letter word between ideographs ("用AI做") stays tighter than the ideographs beside it.
+        const val WeightCjkRun = 48L
         const val WeightLatinRun = 64L // inside a Latin word or number
         const val WeightLineStart = 64L // before the first character of a line: an indent
 

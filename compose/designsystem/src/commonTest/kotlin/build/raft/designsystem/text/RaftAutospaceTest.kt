@@ -79,7 +79,9 @@ class RaftAutospaceTest {
         // A digit between two ideographs carries both halves itself: nothing spills.
         assertEquals(listOf(span(1, 2, 4)), raftAutospaceSpans("第2个", centered = true))
         // "AI" between ideographs: the spacing goes mostly to the ideographs, A|I gets the least.
-        assertEquals(listOf(span(1, 2, 3), span(2, 3, 1), span(4, 5, 4)), raftAutospaceSpans("我用AI做事", centered = true))
+        assertEquals(listOf(span(1, 2, 3), span(2, 3, 1), span(3, 4, 1), span(4, 5, 3)), raftAutospaceSpans("我用AI做事", centered = true))
+        // Long runs on both sides share the rest evenly: 1/16 em inside each.
+        assertEquals(listOf(span(1, 2, 2), span(2, 3, 2), span(4, 5, 2), span(5, 6, 2)), raftAutospaceSpans("中文abc中文", centered = true))
         // A line never starts with a whole half-gap indent; the end of a text is free.
         assertEquals(listOf(span(2, 3, 4)), raftAutospaceSpans("ab中", centered = true))
     }
