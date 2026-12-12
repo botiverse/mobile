@@ -114,7 +114,11 @@ internal data class BackgroundCpuSummary(
     val episodeStart: String,
     val lastSampleAtMillis: Long,
     val samples: Int,
-    /** Samples taken while the process importance was cached (>= 400). */
+    /**
+     * Samples taken while the process importance was cached (>= 400), the watch's included: only the
+     * dense phase stops at [RaftBackgroundCpuSampler.MaxCachedSamples], so after a time cap this can
+     * pass 90.
+     */
     val cachedSamples: Int,
     /** `RunningAppProcessInfo.importance` at the last sample; -1 when unknown. */
     val lastImportance: Int,
@@ -307,7 +311,10 @@ internal interface BackgroundCpuHost {
  * (a sample every [RaftBackgroundCpuSampler.WatchIntervalMillis]) until the app comes to the
  * foreground or the process dies. Cached excessive-CPU kills came hours into the background (one
  * after 7.7 h), long after the dense phase stopped. The watch persists the summary only and logs a
- * line only for a window at [RaftBackgroundCpuSampler.LoudWindowPercent] percent CPU or more.
+ * line only for a window at [RaftBackgroundCpuSampler.LoudWindowPercent] percent CPU or more. That
+ * percentage is averaged over the whole 20-min window, while the system's check counts ~5-min
+ * windows: a burst that can get the app killed (say 7% for 5 min, then idle) is under 2% over 20
+ * min and logs no line. The summary still holds that window's CPU and threads.
  */
 internal class BackgroundCpuEpisodes(
     private val host: BackgroundCpuHost,
