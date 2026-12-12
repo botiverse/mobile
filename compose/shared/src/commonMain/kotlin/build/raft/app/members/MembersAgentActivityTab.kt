@@ -55,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.compose.foundation.layout.PaddingValues
 import build.raft.designsystem.components.RaftBadge
@@ -293,12 +294,25 @@ internal fun MembersAgentActivityTab(
                     }
                     // Copy info heads the tab with the Overview; without it, it lives in the profile.
                     if (overview != null) {
+                        // Web CopyableCodeAction (as the error banner's copy): a check and "Copied" for a
+                        // moment after each copy, then back to "Copy info". It said "Done" and stayed.
+                        var copyTapped by remember { mutableStateOf(false) }
+                        LaunchedEffect(copyTapped) {
+                            if (copyTapped) {
+                                delay(MEMBERS_AGENT_ACTIVITY_COPY_FEEDBACK_MILLIS)
+                                copyTapped = false
+                            }
+                        }
+                        val showCopied = copyTapped && copySucceeded
                         RaftButton(
-                            text = if (copySucceeded) stringResource(Res.string.common_done) else stringResource(Res.string.member_action_copy_info),
-                            onClick = onCopyDiagnostics,
+                            text = stringResource(if (showCopied) Res.string.common_copied else Res.string.member_action_copy_info),
+                            onClick = {
+                                onCopyDiagnostics()
+                                copyTapped = true
+                            },
                             enabled = diagnosticActionState?.inProgress != true,
                             leadingIcon = {
-                                RaftContentLucideIcon(if (copySucceeded) RaftLucideIconName.Check else RaftLucideIconName.Copy)
+                                RaftContentLucideIcon(if (showCopied) RaftLucideIconName.Check else RaftLucideIconName.Copy)
                             }
                         )
                     }
@@ -1005,3 +1019,6 @@ internal fun MembersAgentActivityOverviewEffects(
         overview.onIntent(AgentActivityOverviewIntent.LiveActivityObserved(agentId, liveActivity))
     }
 }
+
+/** As the error banner's copy (MembersDetailHeader): how long "Copied" shows after a copy. */
+internal const val MEMBERS_AGENT_ACTIVITY_COPY_FEEDBACK_MILLIS = 1_400L
