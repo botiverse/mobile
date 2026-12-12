@@ -125,7 +125,7 @@ fun ChoiceListMultiple() {
 /**
  * raft-ui 0.115.0 meta line in groups (botiverse/slock#18260, Move Agent's targets): runtime
  * marks, then the facts. Two marks and the facts fit one line; seven marks push the facts whole
- * onto the next line with no "·" before them; a disabled row in the disabled ink; at 220dp the
+ * onto the next line with no "·" before them; a disabled row: the name in the disabled ink, the facts in `foreground-hint`; at 220dp the
  * facts, wider than the row, break between facts (the low-disk warning in `warning-strong`).
  */
 @VCase("ds.choice-list.meta-groups", maxWidth = 1600)

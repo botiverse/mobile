@@ -42,7 +42,7 @@ sealed interface RaftChoiceListMetaGroup {
         override val modifier: Modifier = Modifier,
     ) : RaftChoiceListMetaGroup
 
-    /** The caller's node, given the line's ink (`foreground-muted`, or `foreground-disabled`). */
+    /** The caller's node, given the line's ink (`foreground-muted`, or `foreground-hint` on a disabled row). */
     class Content(
         override val modifier: Modifier = Modifier,
         val content: @Composable (color: Color) -> Unit,
@@ -85,7 +85,7 @@ object RaftChoiceListMetaTestTags {
  * - The [groups] are laid out on one line that wraps by groups: when the next group does not
  *   fit, the whole group moves to the next line and the "·" before it is not shown. A group
  *   wider than the row on its own breaks only between its facts, never inside one.
- * - Recipe: `text-footnote` `foreground-muted` (`foreground-disabled` unless [enabled]), each
+ * - Recipe: `text-footnote` `foreground-muted` (`foreground-hint` unless [enabled], raft-ui 0.116.2), each
  *   group after the first behind a "·" centred in 0.65em.
  * - Blank facts and empty groups are dropped; with nothing left, nothing is drawn.
  *
@@ -101,7 +101,7 @@ fun RaftChoiceListMetaLine(
     val drawn = groups.drawnMetaGroups()
     if (drawn.isEmpty()) return
     val style = RaftTheme.typography.footnote
-    val color = if (enabled) RaftTheme.colors.foregroundMuted else RaftTheme.colors.foregroundDisabled
+    val color = if (enabled) RaftTheme.colors.foregroundMuted else RaftTheme.colors.foregroundHint
     val density = LocalDensity.current
     val separatorWidth = with(density) { (style.fontSize * 0.65f).toDp() }
     // The space between two facts (after the first's "·"): about a space's width.

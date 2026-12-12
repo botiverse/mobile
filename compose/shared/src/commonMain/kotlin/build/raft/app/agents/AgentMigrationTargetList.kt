@@ -1318,7 +1318,10 @@ private fun AgentMigrationGroupedTargetRow(
     val typography = RaftTheme.typography
     val rowEnabled = enabled && row.enabled
     val hasAction = row.value != HOSTED_TARGET_CHOICE
-    val metaColor = if (rowEnabled) colors.foregroundMuted else colors.foregroundDisabled
+    // Web TargetComputerList: the owner after the name greys like the name; the lines under it
+    // (reason, description, usage) drop only to `foreground-hint` (raft-ui 0.116.2 ChoiceList).
+    val ownerColor = if (rowEnabled) colors.foregroundMuted else colors.foregroundDisabled
+    val metaColor = if (rowEnabled) colors.foregroundMuted else colors.foregroundHint
     val source = rememberRaftInteractionSource()
 
     Box(modifier.fillMaxWidth()) {
@@ -1374,7 +1377,7 @@ private fun AgentMigrationGroupedTargetRow(
                         RaftText(
                             text = ownerName,
                             style = typography.subhead,
-                            color = metaColor,
+                            color = ownerColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.testTag(AgentMigrationTargetTestTags.owner(row.value)),
