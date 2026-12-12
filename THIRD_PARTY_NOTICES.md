@@ -73,6 +73,7 @@ MIT: console-error, console-info, console-warn, koa, koa-bodyparser, koa-router,
 | --- | --- | --- | --- |
 | Space Grotesk | 300/400/500/600/700 (+variable) | google/fonts ofl/spacegrotesk — https://fonts.googleapis.com/css2?family=Space+Grotesk | SIL OFL 1.1 (`compose/androidApp/SpaceGrotesk-OFL.txt`) |
 | Space Mono | 400/700 | google/fonts ofl/spacemono — https://fonts.googleapis.com/css2?family=Space+Mono | SIL OFL 1.1 (`compose/androidApp/SpaceMono-OFL.txt`) |
+| Noto Sans Symbols / Noto Sans Symbols 2 / Noto Sans Math (subset as Android `raft_symbols_fallback.ttf`) | 400 | google/fonts ofl/notosanssymbols, ofl/notosanssymbols2, ofl/notosansmath @ 97b86ff6 | SIL OFL 1.1 (`compose/androidApp/NotoSansSymbols-OFL.txt`) |
 
 Details: `compose/androidApp/FONTS-PROVENANCE.md`.
 
