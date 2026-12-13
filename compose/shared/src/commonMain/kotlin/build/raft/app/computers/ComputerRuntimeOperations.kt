@@ -249,18 +249,20 @@ internal fun computerRuntimeUpdateCheckCopy(update: RuntimeUpdateCheck?, version
                 ComputerRuntimeUpdateCheckCopy(Res.string.settings_computers_runtime_upgrade_latest, listOf(update.installed))
             }
         // A deliberate choice (a package manager, updates turned off): not a failure to check.
-        is RuntimeUpdateCheck.Unavailable ->
+        is RuntimeUpdateCheck.Unavailable -> {
+            val installed = update.installed
+            val latest = update.latest
             when {
                 // OAR 0.149 (slock #18941): Upgrade stays hidden; show installed -> latest when newer by SemVer.
                 update.reason.managedElsewhere &&
-                    update.installed != null &&
-                    update.latest != null &&
-                    raftIsComputerSemver(update.installed) &&
-                    raftIsComputerSemver(update.latest) &&
-                    raftCompareComputerVersions(update.installed, update.latest) < 0 ->
+                    installed != null &&
+                    latest != null &&
+                    raftIsComputerSemver(installed) &&
+                    raftIsComputerSemver(latest) &&
+                    raftCompareComputerVersions(installed, latest) < 0 ->
                     ComputerRuntimeUpdateCheckCopy(
                         Res.string.settings_computers_runtime_upgrade_managed_elsewhere_update_available,
-                        listOf(update.installed, update.latest),
+                        listOf(installed, latest),
                     )
                 update.reason.managedElsewhere && reported != null ->
                     ComputerRuntimeUpdateCheckCopy(Res.string.settings_computers_runtime_upgrade_managed_elsewhere_version, listOf(reported))
@@ -268,6 +270,7 @@ internal fun computerRuntimeUpdateCheckCopy(update: RuntimeUpdateCheck?, version
                 reported != null -> ComputerRuntimeUpdateCheckCopy(Res.string.settings_computers_runtime_upgrade_check_unavailable_version, listOf(reported))
                 else -> ComputerRuntimeUpdateCheckCopy(Res.string.settings_computers_runtime_upgrade_check_unavailable)
             }
+        }
     }
 }
 
