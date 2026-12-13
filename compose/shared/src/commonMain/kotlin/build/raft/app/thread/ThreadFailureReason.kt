@@ -23,6 +23,8 @@ private val ThreadFailureReasonKnownLabels =
 internal enum class ThreadUserFacingErrorReason {
     AuthenticationRequired,
     PermissionDenied,
+    PhotosPermissionDenied,
+    CameraPermissionDenied,
     ServerUnreachable,
     RequestTimedOut,
     NetworkFailed,
@@ -142,6 +144,12 @@ internal fun threadUserFacingErrorCodeReason(errorCode: String?): ThreadUserFaci
             ThreadUserFacingErrorReason.ChannelReadOnly
         normalized == "channel_archived" ->
             ThreadUserFacingErrorReason.ChannelArchived
+        normalized == "attachment_permission_denied" ||
+            normalized == "photos_permission_denied" ->
+            ThreadUserFacingErrorReason.PhotosPermissionDenied
+        normalized == "attachment_camera_permission_denied" ||
+            normalized == "camera_permission_denied" ->
+            ThreadUserFacingErrorReason.CameraPermissionDenied
         "permission" in normalized ||
             "forbidden" in normalized ||
             "admin_required" in normalized ||
@@ -163,6 +171,10 @@ internal fun ThreadUserFacingErrorReason.stringDesc(): StringDesc =
     when (this) {
         ThreadUserFacingErrorReason.AuthenticationRequired -> Res.string.thread_error_reason_auth.desc()
         ThreadUserFacingErrorReason.PermissionDenied -> Res.string.thread_error_reason_permission.desc()
+        ThreadUserFacingErrorReason.PhotosPermissionDenied ->
+            Res.string.thread_image_preview_photos_permission_denied.desc()
+        ThreadUserFacingErrorReason.CameraPermissionDenied ->
+            Res.string.thread_attachment_camera_permission_denied.desc()
         ThreadUserFacingErrorReason.ServerUnreachable -> Res.string.thread_error_reason_server_unreachable.desc()
         ThreadUserFacingErrorReason.RequestTimedOut -> Res.string.thread_error_reason_timeout.desc()
         ThreadUserFacingErrorReason.NetworkFailed -> Res.string.thread_error_reason_network.desc()

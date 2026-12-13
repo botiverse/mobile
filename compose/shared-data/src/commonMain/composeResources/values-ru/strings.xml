@@ -1359,6 +1359,7 @@
     <string name="thread_image_preview_retry_save_to_photos">Повторить сохранение в Фото</string>
     <string name="thread_image_preview_saved_to_photos">Сохранено в Фото</string>
     <string name="thread_image_preview_photos_permission_denied">Разрешите доступ к Фото в Настройках и попробуйте ещё раз.</string>
+    <string name="thread_attachment_camera_permission_denied">Разрешите доступ к Камере в Настройках и попробуйте ещё раз.</string>
     <string name="thread_image_preview_photos_permission_restricted">Доступ к Фото на этом устройстве ограничен.</string>
     <string name="thread_image_preview_photos_unsupported">Это вложение — не изображение поддерживаемого формата.</string>
     <string name="thread_image_preview_photos_save_failed">Не удалось сохранить изображение в Фото. Попробуйте ещё раз.</string>

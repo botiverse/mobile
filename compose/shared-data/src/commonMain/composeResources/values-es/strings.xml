@@ -1359,6 +1359,7 @@
     <string name="thread_image_preview_retry_save_to_photos">Reintentar guardar en Fotos</string>
     <string name="thread_image_preview_saved_to_photos">Guardado en Fotos</string>
     <string name="thread_image_preview_photos_permission_denied">Permite el acceso a Fotos en Ajustes y vuelve a intentarlo.</string>
+    <string name="thread_attachment_camera_permission_denied">Permite el acceso a la cámara en Ajustes y vuelve a intentarlo.</string>
     <string name="thread_image_preview_photos_permission_restricted">El acceso a Fotos está restringido en este dispositivo.</string>
     <string name="thread_image_preview_photos_unsupported">Este archivo adjunto no es una imagen compatible.</string>
     <string name="thread_image_preview_photos_save_failed">No se pudo guardar esta imagen en Fotos. Inténtalo de nuevo.</string>

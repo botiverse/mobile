@@ -1359,6 +1359,7 @@
     <string name="thread_image_preview_retry_save_to_photos">写真への保存を再試行</string>
     <string name="thread_image_preview_saved_to_photos">写真に保存しました</string>
     <string name="thread_image_preview_photos_permission_denied">設定で写真へのアクセスを許可してから、もう一度お試しください。</string>
+    <string name="thread_attachment_camera_permission_denied">設定でカメラへのアクセスを許可してから、もう一度お試しください。</string>
     <string name="thread_image_preview_photos_permission_restricted">このデバイスでは写真へのアクセスが制限されています。</string>
     <string name="thread_image_preview_photos_unsupported">この添付ファイルはサポートされている画像形式ではありません。</string>
     <string name="thread_image_preview_photos_save_failed">この画像を写真に保存できませんでした。もう一度お試しください。</string>

@@ -140,6 +140,7 @@ internal class ThreadRouteComposerActions(
     val pendingMentionActionBatchStrings = labels.pendingMentionActionBatchStrings
     val attachmentPickerUnavailableLabel = labels.attachmentPickerUnavailableLabel
     val attachmentRetryUnavailableLabel = labels.attachmentRetryUnavailableLabel
+    val openSettingsActionLabel = labels.openSettingsActionLabel
 
     private fun cancelPendingMarkdownRefOpen(reason: ThreadMarkdownRefCancelReason, source: String) {
         if (markdownRefOpenStore?.cancel(reason) == true) {
@@ -573,12 +574,28 @@ internal class ThreadRouteComposerActions(
         if (files.isEmpty()) {
             val errorCode = response?.optString("errorCode")?.takeIf { it.isNotBlank() }
             when {
-                errorCode != null ->
-                    bridge.toast(
-                        localizedAttachmentUploadFailedDetail(
-                            userFacingErrorLabels.forErrorCode(errorCode) ?: genericThreadErrorLabel
+                errorCode != null -> {
+                    val failureToast =
+                        resolveThreadAttachmentPickerFailureToast(
+                            errorCode = errorCode,
+                            userFacingErrorLabels = userFacingErrorLabels,
+                            genericThreadErrorLabel = genericThreadErrorLabel,
+                            localizedAttachmentUploadFailedDetail = ::localizedAttachmentUploadFailedDetail,
                         )
-                    )
+                    if (failureToast.openAppSettingsAction && openSettingsActionLabel.isNotBlank()) {
+                        bridge.toastWithAction(
+                            content = failureToast.message,
+                            actionLabel = openSettingsActionLabel,
+                            onAction = {
+                                coroutineScope.launch {
+                                    bridge.openAppSettings()
+                                }
+                            },
+                        )
+                    } else {
+                        bridge.toast(failureToast.message)
+                    }
+                }
                 response == null ->
                     bridge.toast(attachmentPickerUnavailableLabel)
             }
@@ -1176,3 +1193,36 @@ internal fun resolveExternalShareCrossServerNotice(
         otherServerGenericLabel
     }
 }
+
+internal data class ThreadAttachmentPickerFailureToast(
+    val message: String,
+    val openAppSettingsAction: Boolean = false,
+)
+
+/**
+ * Resolves the toast for a native attachment picker error before any file is admitted to upload.
+ * OS Photos/Camera permission denials render their direct system-settings copy with an Open
+ * Settings action rather than wrapping them under "Attachment upload failed: ...".
+ */
+internal fun resolveThreadAttachmentPickerFailureToast(
+    errorCode: String,
+    userFacingErrorLabels: ThreadUserFacingErrorLabels,
+    genericThreadErrorLabel: String,
+    localizedAttachmentUploadFailedDetail: (String) -> String,
+): ThreadAttachmentPickerFailureToast =
+    when (val reason = threadUserFacingErrorCodeReason(errorCode)) {
+        ThreadUserFacingErrorReason.PhotosPermissionDenied,
+        ThreadUserFacingErrorReason.CameraPermissionDenied ->
+            ThreadAttachmentPickerFailureToast(
+                message = userFacingErrorLabels.forReason(reason),
+                openAppSettingsAction = true,
+            )
+        else ->
+            ThreadAttachmentPickerFailureToast(
+                message =
+                    localizedAttachmentUploadFailedDetail(
+                        reason?.let(userFacingErrorLabels::forReason) ?: genericThreadErrorLabel
+                    ),
+                openAppSettingsAction = false,
+            )
+    }

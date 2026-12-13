@@ -1,8 +1,10 @@
 package build.raft.app
 
 import build.raft.app.data.ThreadApiResult
+import build.raft.app.thread.ThreadAttachmentPickerFailureToast
 import build.raft.app.thread.ThreadUserFacingErrorLabels
 import build.raft.app.thread.ThreadUserFacingErrorReason
+import build.raft.app.thread.resolveThreadAttachmentPickerFailureToast
 import build.raft.app.thread.threadFailureDiagnosticDetail
 import build.raft.app.thread.threadSendFailureNeedsAttachmentReupload
 import build.raft.app.thread.threadSendFailureSummary
@@ -239,6 +241,96 @@ class ThreadFailureReasonTest {
         assertEquals(
             listOf(ThreadUserFacingErrorReason.RequestTimedOut, ThreadUserFacingErrorReason.Generic),
             resolvedReasons,
+        )
+    }
+
+    @Test
+    fun attachmentPickerOsPermissionCodesResolveToDedicatedReasonsNotServerForbidden() {
+        assertEquals(
+            ThreadUserFacingErrorReason.PhotosPermissionDenied,
+            threadUserFacingErrorCodeReason("attachment_permission_denied"),
+        )
+        assertEquals(
+            ThreadUserFacingErrorReason.PhotosPermissionDenied,
+            threadUserFacingErrorCodeReason("photos_permission_denied"),
+        )
+        assertEquals(
+            ThreadUserFacingErrorReason.CameraPermissionDenied,
+            threadUserFacingErrorCodeReason("attachment_camera_permission_denied"),
+        )
+        assertEquals(
+            ThreadUserFacingErrorReason.CameraPermissionDenied,
+            threadUserFacingErrorCodeReason("camera_permission_denied"),
+        )
+        listOf("UPLOAD_FORBIDDEN", "server_forbidden", "permission_denied", "no_permission").forEach { code ->
+            assertEquals(
+                ThreadUserFacingErrorReason.PermissionDenied,
+                threadUserFacingErrorCodeReason(code),
+                code,
+            )
+        }
+    }
+
+    @Test
+    fun attachmentPickerFailureToastShowsDirectOsPermissionCopyWithOpenSettingsAction() {
+        val photosToast =
+            resolveThreadAttachmentPickerFailureToast(
+                errorCode = "attachment_permission_denied",
+                userFacingErrorLabels = labels,
+                genericThreadErrorLabel = "localized:Generic",
+                localizedAttachmentUploadFailedDetail = { detail -> "Attachment upload failed: $detail" },
+            )
+        assertEquals(
+            ThreadAttachmentPickerFailureToast(
+                message = "localized:PhotosPermissionDenied",
+                openAppSettingsAction = true,
+            ),
+            photosToast,
+        )
+
+        val cameraToast =
+            resolveThreadAttachmentPickerFailureToast(
+                errorCode = "attachment_camera_permission_denied",
+                userFacingErrorLabels = labels,
+                genericThreadErrorLabel = "localized:Generic",
+                localizedAttachmentUploadFailedDetail = { detail -> "Attachment upload failed: $detail" },
+            )
+        assertEquals(
+            ThreadAttachmentPickerFailureToast(
+                message = "localized:CameraPermissionDenied",
+                openAppSettingsAction = true,
+            ),
+            cameraToast,
+        )
+
+        val nonPermissionToast =
+            resolveThreadAttachmentPickerFailureToast(
+                errorCode = "attachment_read_failed",
+                userFacingErrorLabels = labels,
+                genericThreadErrorLabel = "localized:Generic",
+                localizedAttachmentUploadFailedDetail = { detail -> "Attachment upload failed: $detail" },
+            )
+        assertEquals(
+            ThreadAttachmentPickerFailureToast(
+                message = "Attachment upload failed: localized:Generic",
+                openAppSettingsAction = false,
+            ),
+            nonPermissionToast,
+        )
+
+        val serverForbiddenToast =
+            resolveThreadAttachmentPickerFailureToast(
+                errorCode = "UPLOAD_FORBIDDEN",
+                userFacingErrorLabels = labels,
+                genericThreadErrorLabel = "localized:Generic",
+                localizedAttachmentUploadFailedDetail = { detail -> "Attachment upload failed: $detail" },
+            )
+        assertEquals(
+            ThreadAttachmentPickerFailureToast(
+                message = "Attachment upload failed: localized:PermissionDenied",
+                openAppSettingsAction = false,
+            ),
+            serverForbiddenToast,
         )
     }
 }

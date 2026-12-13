@@ -1359,6 +1359,7 @@
     <string name="thread_image_preview_retry_save_to_photos">重试存储到照片</string>
     <string name="thread_image_preview_saved_to_photos">已存储到照片</string>
     <string name="thread_image_preview_photos_permission_denied">请在“设置”中允许访问照片，然后重试。</string>
+    <string name="thread_attachment_camera_permission_denied">请在“设置”中允许访问相机，然后重试。</string>
     <string name="thread_image_preview_photos_permission_restricted">此设备限制了照片访问。</string>
     <string name="thread_image_preview_photos_unsupported">此附件不是支持的图片格式。</string>
     <string name="thread_image_preview_photos_save_failed">无法存储到照片，请重试。</string>
