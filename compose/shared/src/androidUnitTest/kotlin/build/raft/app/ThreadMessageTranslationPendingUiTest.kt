@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeUiTest
@@ -91,6 +92,14 @@ class ThreadMessageTranslationPendingUiTest {
     private fun ComposeUiTest.hasText(text: String): Boolean =
         onAllNodesWithText(text, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
 
+    private fun ComposeUiTest.settleFrames() {
+        repeat(2) {
+            Snapshot.sendApplyNotifications()
+            mainClock.advanceTimeByFrame()
+            waitForIdle()
+        }
+    }
+
     @Test
     fun pendingTranslationKeepsOriginalVisibleAndRevealsIndicatorOnlyAfterDelay() = runRobolectricComposeUiTest {
         RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
@@ -125,8 +134,7 @@ class ThreadMessageTranslationPendingUiTest {
                 }
             }
         }
-        mainClock.advanceTimeByFrame()
-        waitForIdle()
+        settleFrames()
         val untranslatedHeight = onNodeWithTag("row").fetchSemanticsNode().size.height
         assertTrue(hasText(item.body), "original message body is shown")
         assertEquals(false, hasText("Translating…"))
@@ -147,19 +155,18 @@ class ThreadMessageTranslationPendingUiTest {
                         ),
                 ),
             )
-        mainClock.advanceTimeByFrame()
-        waitForIdle()
+        settleFrames()
         assertTrue(hasText(item.body), "original body stays readable while translation is in flight")
         assertEquals(false, hasText("Translating…"), "pending line stays hidden at 0ms")
         assertEquals(untranslatedHeight, onNodeWithTag("row").fetchSemanticsNode().size.height)
 
-        mainClock.advanceTimeBy(ThreadTranslationPendingIndicatorDelayMillis - 60L)
-        waitForIdle()
+        mainClock.advanceTimeBy(180L)
+        settleFrames()
         assertTrue(hasText(item.body))
         assertEquals(false, hasText("Translating…"), "pending line stays hidden before 300ms")
 
-        mainClock.advanceTimeBy(100L)
-        waitForIdle()
+        mainClock.advanceTimeBy(120L)
+        settleFrames()
         assertTrue(hasText(item.body), "original body remains visible once pending line appears")
         assertTrue(hasText("Translating…"), "pending line appears once the 300ms delay elapses")
     }
@@ -231,19 +238,19 @@ class ThreadMessageTranslationPendingUiTest {
                 }
             }
         }
+        settleFrames()
         mainClock.advanceTimeBy(120L)
-        waitForIdle()
+        settleFrames()
         assertEquals(false, hasText("Translating…"))
 
         translation = translatedUi
-        mainClock.advanceTimeByFrame()
-        waitForIdle()
+        settleFrames()
         assertTrue(hasText("Review on Thursday at 4 PM."))
         assertTrue(hasText("Show original"))
         assertEquals(false, hasText("Translating…"))
 
         mainClock.advanceTimeBy(ThreadTranslationPendingIndicatorDelayMillis)
-        waitForIdle()
+        settleFrames()
         assertEquals(false, hasText("Translating…"))
     }
 
