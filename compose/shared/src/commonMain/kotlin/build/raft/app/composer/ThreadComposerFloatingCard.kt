@@ -33,7 +33,7 @@ import androidx.compose.ui.zIndex
  * provided by ThreadRouteScaffold). Whatever floats there between the list's end and the composer
  * (the agent status row, #proj-mobile:#640) sets [occupiedAboveComposer] to how far above the
  * composer's top edge it reaches while it shows, and back to 0 when it goes; the card then lies
- * above it instead of over it. Nothing sets it yet.
+ * above it instead of over it. The agent status chips (`agent_status_chips_v0`) set it.
  */
 @Stable
 internal class ThreadComposerFloatStack {

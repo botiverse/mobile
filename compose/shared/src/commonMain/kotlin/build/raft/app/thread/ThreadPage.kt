@@ -4964,6 +4964,7 @@ private fun SharedThreadRouteContentContent(
                 peerReadReceipts = threadFeatureHosts.peerReadReceipts,
                 agentTyping = threadFeatureHosts.agentTyping,
                 failedTurns = threadFeatureHosts.failedTurns,
+                agentStatusChipsEnabled = threadFeatureHosts.agentStatusChipsEnabled,
                 workerV1Enabled = threadFeatureHosts.workerV1Enabled,
                 workerConversation = threadFeatureHosts.workerConversation,
                 assistantOtter = assistantOtter,

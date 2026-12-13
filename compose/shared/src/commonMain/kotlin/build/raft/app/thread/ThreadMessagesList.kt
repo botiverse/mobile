@@ -615,12 +615,27 @@ private fun ThreadMessagesListContent(
     val activeWorkerConversation = if (agentTyping == null && failedTurns == null) workerConversation else null
     val agentTypingLineShown = (failedTurns != null || agentTyping != null || activeWorkerConversation != null) && !shareSelectionCaptureActive
     var measuredFailedTurnLineHeight by remember { mutableStateOf(ThreadAgentTypingLineHeight) }
+    // agent_status_chips_v0 (#proj-mobile:#640): a failure or a channel's working line becomes one
+    // 32dp row of chips; off, the text line as before.
+    val agentStatusChipsEnabled = LocalThreadAgentStatusChips.current
+    val bottomLine =
+        threadBottomLine(
+            chipsEnabled = agentStatusChipsEnabled,
+            hasFailedTurns = failedTurns != null,
+            hasTyping = agentTyping != null,
+            channelWorking = agentTyping?.workingNow != null,
+            hasWorkerLine = activeWorkerConversation != null,
+        )
     val effectiveBottomLineHeight =
-        if (failedTurns != null) {
-            measuredFailedTurnLineHeight.coerceAtLeast(ThreadAgentTypingLineHeight)
-        } else {
-            ThreadAgentTypingLineHeight
+        when (bottomLine) {
+            ThreadBottomLine.StatusChips -> ThreadAgentStatusRowHeight
+            ThreadBottomLine.FailedTurnLine -> measuredFailedTurnLineHeight.coerceAtLeast(ThreadAgentTypingLineHeight)
+            else -> ThreadAgentTypingLineHeight
         }
+    // The room the list's end keeps for the line. With the chips the line floats (artin,
+    // #proj-mobile:7ebe2479): the end keeps a fixed slot for one row whether anything shows or not,
+    // so nothing coming, going or growing above the composer moves the list.
+    val listEndLine = threadListEndLine(agentStatusChipsEnabled, agentTypingLineShown, effectiveBottomLineHeight)
     // Task #1125: offline stand-in chrome (top inset + tip overlay), see threadOfflineLastKnownChrome.
     val offlineLastKnownChrome =
         threadOfflineLastKnownChrome(
@@ -720,8 +735,8 @@ private fun ThreadMessagesListContent(
     // padding below: both read this value, never the line's state themselves.
     val bottomSpacerAndAnchorTrailingHeight =
         threadBottomSpacerAndAnchorTrailingHeight(
-            typingLineShown = agentTypingLineShown,
-            lineHeight = effectiveBottomLineHeight,
+            typingLineShown = listEndLine.shown,
+            lineHeight = listEndLine.height,
         )
     val initialBottomAnchorTrailingPaddingPx =
         if (latestMessageListItemIndex >= 0) {
@@ -2309,7 +2324,7 @@ private fun ThreadMessagesListContent(
         threadLazyWindowConsumerCounts = threadLazyWindowConsumerCounts,
         shareSelectionCaptureActive = shareSelectionCaptureActive,
         newerPageCycleActive = newerPageCycleActive,
-        agentTypingLineShown = agentTypingLineShown,
+        agentTypingLineShown = listEndLine.shown,
         sparseTopAnchored = sparseTopAnchored,
         imeProgrammaticViewportPolicy = imeProgrammaticViewportPolicy,
         firstViewportProbe = firstViewportProbe,
@@ -3088,6 +3103,7 @@ private fun ThreadMessagesListContent(
             failedTurns = failedTurns,
             workerConversation = activeWorkerConversation,
             agentTypingLineShown = agentTypingLineShown,
+            bottomLine = bottomLine,
             bottomLineHeight = effectiveBottomLineHeight,
             onFailedTurnLineHeightMeasured = { measuredFailedTurnLineHeight = it },
             outlineOriginJumpRequestState = outlineOriginJumpRequestState,

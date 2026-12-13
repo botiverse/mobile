@@ -106,6 +106,7 @@ internal class ThreadFeatureHosts(
     val peerReadReceipts: ThreadPeerReadReceiptsUi?,
     val agentTyping: ThreadAgentTypingUi?,
     val failedTurns: ThreadFailedTurnsUi?,
+    val agentStatusChipsEnabled: Boolean,
     val workerV1Enabled: Boolean,
     val workerConversation: ThreadWorkerConversationUi?,
     val assistantOtter: ThreadAssistantOtter?,
@@ -226,6 +227,10 @@ internal fun rememberThreadFeatureHosts(
     val failedTurnNoticeEnabled =
         remember(sharedStores.serverFeatureFlags, workerV1ServerId, workerV1FlagRevision) {
             sharedStores.serverFeatureFlags.isFailedTurnNoticeEnabled(workerV1ServerId)
+        }
+    val agentStatusChipsEnabled =
+        remember(sharedStores.serverFeatureFlags, workerV1ServerId, workerV1FlagRevision) {
+            sharedStores.serverFeatureFlags.isAgentStatusChipsEnabled(workerV1ServerId)
         }
     val quotaResetAutoResumeEnabled =
         remember(sharedStores.serverFeatureFlags, workerV1ServerId, workerV1FlagRevision) {
@@ -506,6 +511,7 @@ internal fun rememberThreadFeatureHosts(
         peerReadReceipts = peerReadReceipts,
         agentTyping = agentTyping,
         failedTurns = failedTurns,
+        agentStatusChipsEnabled = agentStatusChipsEnabled,
         workerV1Enabled = workerV1Enabled,
         workerConversation = workerConversation,
         assistantOtter = assistantOtter,
@@ -572,6 +578,7 @@ internal fun rememberThreadProvidedValues(
     peerReadReceipts: ThreadPeerReadReceiptsUi?,
     agentTyping: ThreadAgentTypingUi?,
     failedTurns: ThreadFailedTurnsUi? = null,
+    agentStatusChipsEnabled: Boolean = false,
     workerV1Enabled: Boolean = false,
     workerConversation: ThreadWorkerConversationUi? = null,
     assistantOtter: ThreadAssistantOtter?,
@@ -652,6 +659,7 @@ internal fun rememberThreadProvidedValues(
             LocalThreadPeerReadReceipts provides peerReadReceipts,
             LocalThreadAgentTyping provides agentTyping,
             LocalThreadFailedTurns provides failedTurns,
+            LocalThreadAgentStatusChips provides agentStatusChipsEnabled,
             LocalThreadWorkerV1Enabled provides workerV1Enabled,
             LocalThreadWorkerConversation provides workerConversation,
             LocalThreadAssistantOtter provides assistantOtter,

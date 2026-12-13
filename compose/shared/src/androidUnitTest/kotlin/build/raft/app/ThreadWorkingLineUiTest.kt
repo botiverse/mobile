@@ -21,6 +21,7 @@ import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.RaftLiveAgentActivityItem
 import build.raft.app.model.AgentStatus
+import build.raft.app.thread.ThreadAgentStatusWorkingRow
 import build.raft.app.thread.ThreadAgentTypingLine
 import build.raft.app.thread.ThreadAgentTypingUi
 import kotlin.test.Test
@@ -75,6 +76,20 @@ class ThreadWorkingLineUiTest {
         waitForIdle()
     }
 
+    private fun ComposeUiTest.showChips(typing: ThreadAgentTypingUi) {
+        setContent {
+            val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
+            CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+                RaftDesignSystemTheme {
+                    Box(Modifier.fillMaxSize()) {
+                        ThreadAgentStatusWorkingRow(typing = typing, modifier = Modifier.align(Alignment.BottomCenter))
+                    }
+                }
+            }
+        }
+        waitForIdle()
+    }
+
     private fun ComposeUiTest.shown(text: String): Boolean =
         onAllNodes(hasText(text), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
 
@@ -97,5 +112,23 @@ class ThreadWorkingLineUiTest {
             waitForIdle()
             assertEquals(listOf("agent-kirby"), opened, "a row opens the agent")
             assertFalse(shown("Working now"), "and closes Working now")
+        }
+
+    /** agent_status_chips_v0 (#proj-mobile:#640): the working chip is the same button and opens Working now. */
+    @Test
+    fun workingChipOpensWorkingNow() =
+        runRobolectricComposeUiTest {
+            val opened = mutableListOf<String>()
+            showChips(ThreadAgentTypingUi("srv-1", agents = emptyList(), working = listOf(niko, kirby, tenny), workingNow = source(opened)))
+            val chip = onNode(hasContentDescription("3 agents working here"))
+            val config = chip.fetchSemanticsNode().config
+            assertEquals(androidx.compose.ui.semantics.Role.Button, config[SemanticsProperties.Role])
+            assertFalse(shown("Working now"))
+            chip.performClick()
+            waitForIdle()
+            assertTrue(shown("Working now"), "tapping the chip opens Working now")
+            onNode(hasText("Tenny"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(listOf("agent-tenny"), opened, "a row opens the agent")
         }
 }
