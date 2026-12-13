@@ -1310,6 +1310,11 @@ object RaftClientTraceEvents {
     /** #proj-o11y:#53 (slock #16951): an Activity row's unread state flipped without the person acting on it. */
     @RaftCoreInternalApi fun emitActivityUnreadStateFlipped(serverId: String, event: ActivityUnreadStateFlipped) {
         sender.emit(serverId, RaftActivityUnreadStateFlippedTraceName, event.toTraceAttrs())
+        // The same flip with its row (web `activity:unread_flip`, #raft-architecture:#67): on the
+        // `slock.state.transition` family, as `activity:inplace_check` carries the row's inbox key.
+        if (event.entityId.isNotEmpty()) {
+            sender.emit(serverId, RaftStateTransitionTraceName, event.rowFlipTraceAttrs())
+        }
     }
 
     /** #proj-mobile:#399 (slock #16971): canonical user-visible error record (`mobile.ui_error`). */
