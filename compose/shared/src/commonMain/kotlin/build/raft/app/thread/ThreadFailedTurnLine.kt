@@ -656,7 +656,7 @@ internal fun ThreadFailedTurnLine(
         val expandedRow = failedTurns.rows.singleOrNull()?.takeIf { singleExpanded }
         // An overlay over the list's end: it never takes layout room, so the card grows upward
         // over the messages and the list and the composer stay where they are.
-        Column(modifier = modifier.fillMaxWidth().testTag("agent-failed-turn-line")) {
+        Column(modifier = modifier.fillMaxWidth().threadAgentStatusOccupiesAboveComposer().testTag("agent-failed-turn-line")) {
             if (expandedRow != null) {
                 FailedTurnExpandedCard(
                     failedTurns = failedTurns,

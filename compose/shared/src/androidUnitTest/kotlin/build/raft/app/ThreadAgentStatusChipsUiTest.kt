@@ -22,6 +22,7 @@ import build.raft.app.model.AgentFailedTurnNotice
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MemberId
 import build.raft.app.model.ServerId
+import build.raft.app.thread.ThreadAgentStatusRowHeight
 import build.raft.app.thread.ThreadFailedTurnLine
 import build.raft.app.thread.ThreadFailedTurnRow
 import build.raft.app.thread.ThreadFailedTurnsUi
@@ -48,10 +49,10 @@ class ThreadAgentStatusChipsUiTest {
     @get:Rule
     val activities = RobolectricComposeActivityRule()
 
-    private fun ComposeUiTest.showChip(retried: MutableList<String>) {
+    private fun ComposeUiTest.showChip(retried: MutableList<String>, floatStack: ThreadComposerFloatStack? = null) {
         setContent {
             val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
-            CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+            CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager), LocalThreadComposerFloatStack provides floatStack) {
                 RaftDesignSystemTheme {
                     val notice =
                         AgentFailedTurnNotice(
@@ -136,5 +137,17 @@ class ThreadAgentStatusChipsUiTest {
             onNode(hasTestTag("failed-turn-sheet-row-agent-niko")).performClick()
             waitForIdle()
             assertTrue(has("failed-turn-detail-copy"), "the row opens the detail")
+        }
+
+    /** The mention prompt card stacks above the chips (#6817's float stack): they say how far up they reach. */
+    @Test
+    fun chipsTellTheComposerFloatStackHowFarUpTheyReach() =
+        runRobolectricComposeUiTest {
+            val stack = ThreadComposerFloatStack()
+            showChip(mutableListOf(), stack)
+            assertEquals(ThreadAgentStatusRowHeight, stack.occupiedAboveComposer, "the chip row")
+            onNode(hasTestTag("agent-failed-turn-sentence")).performClick()
+            waitForIdle()
+            assertTrue(stack.occupiedAboveComposer > ThreadAgentStatusRowHeight, "the open row above the chips too: ${stack.occupiedAboveComposer}")
         }
 }

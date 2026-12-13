@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -24,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -40,6 +42,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import build.raft.app.LocalThreadComposerFloatStack
 import build.raft.app.RaftLiveRootAnchorRef
 import build.raft.app.RaftPopoverAnchorResolver
 import build.raft.app.RaftPopoverLocalPoint
@@ -95,6 +98,19 @@ private val ThreadAgentStatusChipContentGap = 6.dp
 private val ThreadAgentStatusChipShape = RoundedCornerShape(RaftRadius.Chip)
 private const val ThreadAgentStatusFaceStep = 14 // 19dp faces, 5dp overlap (RaftWorkingFaces)
 private const val ThreadAgentStatusFaceSize = 19
+
+/**
+ * Tells the page's [build.raft.app.ThreadComposerFloatStack] how far above the composer's top edge
+ * the chips overlay reaches (its laid-out height: the row and, when open, the one-failure card), so
+ * the mention prompt card floats above it instead of over it; back to 0 when the overlay goes.
+ */
+@Composable
+internal fun Modifier.threadAgentStatusOccupiesAboveComposer(): Modifier {
+    val stack = LocalThreadComposerFloatStack.current ?: return this
+    val density = LocalDensity.current
+    DisposableEffect(stack) { onDispose { stack.occupiedAboveComposer = 0.dp } }
+    return this.onSizeChanged { size -> stack.occupiedAboveComposer = with(density) { size.height.toDp() } }
+}
 
 /** What sits above the composer. */
 internal enum class ThreadBottomLine { None, StatusChips, FailedTurnLine, TypingLine, WorkerLine }
@@ -497,7 +513,7 @@ internal fun ThreadAgentStatusWorkingRow(typing: ThreadAgentTypingUi, modifier: 
         }
     val toggle = toggleAction.takeIf { workingNow != null }
     val working = rememberThreadAgentStatusWorking(typing, sentence, toggle, anchorRef.takeIf { toggle != null })
-    Box(modifier = modifier.fillMaxWidth().height(ThreadAgentStatusRowHeight)) {
+    Box(modifier = modifier.fillMaxWidth().height(ThreadAgentStatusRowHeight).threadAgentStatusOccupiesAboveComposer()) {
         if (typingSentence.isNotEmpty()) {
             Box(
                 Modifier.matchParentSize().clearAndSetSemantics {
