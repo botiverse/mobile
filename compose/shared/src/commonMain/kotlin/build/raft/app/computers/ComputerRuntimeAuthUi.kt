@@ -24,6 +24,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import build.raft.app.data.PI_GOOGLE_AI_ULTRA_PROVIDER_ID
 import build.raft.app.data.RUNTIME_INSTALL_COMMANDS
 import build.raft.app.data.RuntimeAuthAvailability
 import build.raft.app.data.RuntimeAuthLoginRegion
@@ -40,6 +41,7 @@ import build.raft.app.data.RuntimeUpdateCheck
 import build.raft.app.data.RuntimeUpgradeResult
 import build.raft.app.data.oauthMethods
 import build.raft.app.data.SettingsComputerAgentSnapshot
+import build.raft.app.links.parseRaftHttpUrl
 import build.raft.designsystem.components.RaftBadge
 import build.raft.designsystem.components.RaftBadgeAppearance
 import build.raft.designsystem.components.RaftBadgeVariant
@@ -70,6 +72,7 @@ import build.raft.designsystem.components.RaftStatusVariant
 import build.raft.designsystem.components.RaftTextField
 import build.raft.designsystem.components.RaftTextLink
 import build.raft.designsystem.components.RaftTextLinkVariant
+import build.raft.designsystem.components.appendRaftTextLink
 import build.raft.designsystem.components.rememberRaftCopyAction
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
@@ -544,16 +547,7 @@ internal fun ComputerRuntimeAuthProviderRows(auth: ComputerRuntimeAuthCardState,
             RaftListRow(
                 title = provider.label,
                 variant = RaftListRowVariant.Plain,
-                description =
-                    stringResource(
-                        when {
-                            provider.apiKey -> Res.string.settings_computers_runtime_auth_pi_method_api_key
-                            // OpenCode does not say whether an account is a subscription: neither is claimed.
-                            provider.subscription == null -> Res.string.settings_computers_runtime_auth_signed_in
-                            provider.subscription == true -> Res.string.settings_computers_runtime_auth_pi_method_subscription
-                            else -> Res.string.settings_computers_runtime_auth_pi_method_account
-                        }
-                    ),
+                description = stringResource(computerRuntimeAuthProviderRowDetailRes(provider)),
                 leading = {
                     RaftIconTile(size = RaftIconTileSize.Sm) {
                         RaftComputersIcon(if (provider.apiKey) RaftLucideIconName.KeyRound else RaftLucideIconName.UserRound, size = 14.dp)
@@ -855,7 +849,10 @@ internal fun ComputerRuntimeSignInBody(
                         }
                     }
                 }
-                state.info?.let { RaftText(it, style = typography.caption, color = colors.foregroundHint) }
+                state.info?.let { info ->
+                    val linked = remember(info, openUrl) { runtimeSignInInfoAnnotatedString(info, openUrl) }
+                    RaftText(linked, style = typography.caption, color = colors.foregroundHint)
+                }
                 if (state.codePrompt != null) ComputerRuntimeSignInCodeForm(session, state, runtime, provider)
             }
         }
@@ -1174,9 +1171,20 @@ internal fun ComputerRuntimePiProviderChoices(
     machineId: String = "",
 ) {
     val signedIn = stringResource(Res.string.settings_computers_runtime_auth_pi_signed_in)
+    val savedUnverified = stringResource(Res.string.settings_computers_runtime_auth_pi_status_saved_unverified)
     val success = RaftTheme.colors.successStrong
-    fun signedInLine(stored: Boolean): AnnotatedString? =
-        if (stored) AnnotatedString(signedIn, androidx.compose.ui.text.SpanStyle(color = success)) else null
+    fun signedInLine(providerId: String, stored: Boolean): AnnotatedString? =
+        if (stored) {
+            val label =
+                if (computerRuntimePiSignedInStatusRes(providerId) == Res.string.settings_computers_runtime_auth_pi_status_saved_unverified) {
+                    savedUnverified
+                } else {
+                    signedIn
+                }
+            AnnotatedString(label, androidx.compose.ui.text.SpanStyle(color = success))
+        } else {
+            null
+        }
     val flowText =
         mapOf(
             RuntimeAuthProviderOAuthFlow.DeviceCode to stringResource(Res.string.settings_computers_runtime_auth_pi_flow_device_code),
@@ -1212,7 +1220,7 @@ internal fun ComputerRuntimePiProviderChoices(
                     descriptions =
                         listOfNotNull(
                             AnnotatedString(flowText.getValue(if (needsComputer) RuntimeAuthProviderOAuthFlow.ComputerOnly else method.flow)),
-                            signedInLine(provider.stored == "oauth"),
+                            signedInLine(provider.id, provider.stored == "oauth"),
                         ),
                     enabled = !needsComputer,
                     searchText = "${method.label} ${provider.label}",
@@ -1231,7 +1239,7 @@ internal fun ComputerRuntimePiProviderChoices(
                 RaftChoiceListItem(
                     value = ComputerRuntimePiChoice(account = false, providerId = provider.id),
                     label = provider.label,
-                    descriptions = listOfNotNull(why?.let(::AnnotatedString), signedInLine(provider.stored == "api_key")),
+                    descriptions = listOfNotNull(why?.let(::AnnotatedString), signedInLine(provider.id, provider.stored == "api_key")),
                     enabled = entry == RuntimeAuthProviderKeyEntry.Key,
                     group = "key",
                 )
@@ -1621,3 +1629,84 @@ internal const val COMPUTER_RUNTIME_PI_DIALOG_TAG = "runtime-pi-sign-in-dialog"
 internal const val COMPUTER_RUNTIME_PI_CHOICES_TAG = "runtime-pi-provider-choices"
 internal const val COMPUTER_RUNTIME_PI_KEY_TAG = "runtime-pi-key"
 internal const val COMPUTER_RUNTIME_PI_CONNECT_TAG = "runtime-pi-connect"
+
+/**
+ * Detail subtitle on a Computer's per-provider sign-in row (web `RuntimeUsageSurface.tsx` `PerProviderRow`,
+ * slock#18993). An API key keeps the API key label; Google AI Ultra shows "Saved locally (unverified)"
+ * because Pi checks it locally without proving remote validity.
+ */
+internal fun computerRuntimeAuthProviderRowDetailRes(provider: RuntimeAuthSignedInProvider): StringResource =
+    when {
+        provider.apiKey -> Res.string.settings_computers_runtime_auth_pi_method_api_key
+        provider.id == PI_GOOGLE_AI_ULTRA_PROVIDER_ID -> Res.string.settings_computers_runtime_auth_pi_status_saved_unverified
+        // OpenCode does not say whether an account is a subscription: neither is claimed.
+        provider.subscription == null -> Res.string.settings_computers_runtime_auth_signed_in
+        provider.subscription == true -> Res.string.settings_computers_runtime_auth_pi_method_subscription
+        else -> Res.string.settings_computers_runtime_auth_pi_method_account
+    }
+
+/**
+ * Stored sign-in status label inside the Pi provider chooser dialog (web `PiSignInDialog.tsx`, slock#18993).
+ */
+internal fun computerRuntimePiSignedInStatusRes(providerId: String): StringResource =
+    if (providerId == PI_GOOGLE_AI_ULTRA_PROVIDER_ID) {
+        Res.string.settings_computers_runtime_auth_pi_status_saved_unverified
+    } else {
+        Res.string.settings_computers_runtime_auth_pi_signed_in
+    }
+
+private val RuntimeSignInInfoHttpsUrlPattern = Regex("""https://[^\s<>)"']+""")
+private val RuntimeSignInInfoTrailingPunctuation = Regex("""[.,;:!?]+$""")
+private val RuntimeSignInInfoHostLabelPattern = Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+
+private fun isValidSignInInfoHttpsUrl(url: String): Boolean {
+    if (url.length > 4096 || !url.startsWith("https://")) return false
+    val parsed = parseRaftHttpUrl(url) ?: return false
+    if (parsed.scheme != "https" || parsed.userInfo != null) return false
+    val authority = url.removePrefix("https://").substringBefore('/').substringBefore('?').substringBefore('#')
+    if (':' in authority) {
+        val portText = authority.substringAfter(':')
+        if (portText.isEmpty() || !portText.all { it in '0'..'9' }) return false
+    }
+    val labels = parsed.host.split('.')
+    return labels.isNotEmpty() && labels.all { RuntimeSignInInfoHostLabelPattern.matches(it) }
+}
+
+/**
+ * Renders third-party login `info` disclosures verbatim as plain text (preserving newlines; never
+ * interpreting HTML or Markdown) with only valid `https://` URLs turned into external text links
+ * (web `RuntimeSignInDialog.tsx` `renderPlainTextWithHttpsLinks`, slock#18993).
+ */
+internal fun runtimeSignInInfoAnnotatedString(
+    text: String,
+    onOpenUrl: (String) -> Unit,
+): AnnotatedString {
+    val matches = RuntimeSignInInfoHttpsUrlPattern.findAll(text).toList()
+    if (matches.isEmpty()) return AnnotatedString(text)
+    return buildAnnotatedString {
+        var cursor = 0
+        for (match in matches) {
+            if (match.range.first > cursor) {
+                append(text.substring(cursor, match.range.first))
+            }
+            val raw = match.value
+            val trimmed = raw.replace(RuntimeSignInInfoTrailingPunctuation, "")
+            val trailing = raw.substring(trimmed.length)
+            if (isValidSignInInfoHttpsUrl(trimmed)) {
+                appendRaftTextLink(
+                    text = trimmed,
+                    onClick = { onOpenUrl(trimmed) },
+                    variant = RaftTextLinkVariant.Strong,
+                    leavesRaft = true,
+                )
+                if (trailing.isNotEmpty()) append(trailing)
+            } else {
+                append(raw)
+            }
+            cursor = match.range.last + 1
+        }
+        if (cursor < text.length) {
+            append(text.substring(cursor))
+        }
+    }
+}

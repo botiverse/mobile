@@ -3939,6 +3939,7 @@
     <string name="settings_computers_runtime_auth_pi_key_hint">%1$s のアカウント設定で確認できます。</string>
     <string name="settings_computers_runtime_auth_pi_key_success">このコンピューターに保存しました。エージェントが %1$s を使うときに Pi がキーを確認します。</string>
     <string name="settings_computers_runtime_auth_pi_signed_in">このコンピューターでログイン済み</string>
+    <string name="settings_computers_runtime_auth_pi_status_saved_unverified">ローカルに保存済み（未検証）</string>
     <string name="settings_computers_runtime_auth_pi_scope_note">このコンピューターに保存され、このアカウントのすべての %1$s エージェントと、Raft の外で実行する %1$s にも適用されます。</string>
     <string name="settings_computers_runtime_auth_pi_paste_address_label">最後に表示されたページのアドレスを貼り付け</string>
     <string name="settings_computers_runtime_auth_pi_paste_address_hint">ログイン後、ブラウザーは開けないページに移動します。アドレスバーのアドレス全体をここに貼り付けてください。</string>

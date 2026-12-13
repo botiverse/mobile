@@ -7118,6 +7118,7 @@
     <string name="settings_computers_runtime_auth_pi_key_hint">La encuentras en la configuración de tu cuenta de %1$s.</string>
     <string name="settings_computers_runtime_auth_pi_key_success">Guardada en esta computadora. Pi comprueba la clave cuando un agente usa %1$s.</string>
     <string name="settings_computers_runtime_auth_pi_signed_in">Sesión iniciada en esta computadora</string>
+    <string name="settings_computers_runtime_auth_pi_status_saved_unverified">Guardado localmente (sin verificar)</string>
     <string name="settings_computers_runtime_auth_pi_scope_note">Se guarda en esta computadora para todos los agentes de %1$s de esta cuenta, y para %1$s cuando se ejecuta fuera de Raft.</string>
     <string name="settings_computers_runtime_auth_pi_paste_address_label">Pega la dirección de la página a la que llegas</string>
     <string name="settings_computers_runtime_auth_pi_paste_address_hint">Después de iniciar sesión, tu navegador llega a una página que no carga. Pega aquí la dirección completa de la barra de direcciones.</string>

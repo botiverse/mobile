@@ -431,9 +431,18 @@ private val RuntimeAuthProviderIdShape = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}
 
 @RaftCoreInternalApi fun isRuntimeAuthProviderId(value: String?): Boolean = value != null && RuntimeAuthProviderIdShape.matches(value)
 
-/** slock `isRuntimeAuthPastedCode`: one line, no control characters, at most 1024 characters. */
+/** Pi's external-CLI-only Google AI Ultra plan provider (slock `PI_GOOGLE_AI_ULTRA_PROVIDER_ID`, slock#18993). */
+@RaftCoreInternalApi const val PI_GOOGLE_AI_ULTRA_PROVIDER_ID: String = "google-ai-ultra"
+
+/** Max length for a pasted login code or OAuth callback URL (slock `RUNTIME_AUTH_PASTED_CODE_MAX_LENGTH`, slock#18993). */
+@RaftCoreInternalApi const val RUNTIME_AUTH_PASTED_CODE_MAX_LENGTH: Int = 8192
+
+/** Max length for an `info` disclosure message relayed during login (slock `RUNTIME_AUTH_LOGIN_INFO_MAX_LENGTH`, slock#18993). */
+@RaftCoreInternalApi const val RUNTIME_AUTH_LOGIN_INFO_MAX_LENGTH: Int = 1000
+
+/** slock `isRuntimeAuthPastedCode`: one line, no control characters, at most [RUNTIME_AUTH_PASTED_CODE_MAX_LENGTH] characters. */
 @RaftCoreInternalApi fun isRuntimeAuthPastedCode(value: String): Boolean =
-    value.isNotEmpty() && value.length <= 1024 && value.none { it.code < 0x20 || it.code == 0x7f }
+    value.isNotEmpty() && value.length <= RUNTIME_AUTH_PASTED_CODE_MAX_LENGTH && value.none { it.code < 0x20 || it.code == 0x7f }
 
 /**
  * slock `isPiLiteralApiKey`: Pi runs a stored key starting with `!` as a command and fills in a `$`
@@ -472,7 +481,7 @@ private val OpencodeKeyReference = Regex("\\{(?:env|file):", RegexOption.IGNORE_
                 }
             RuntimeAuthLoginStep.DeviceCode(userCode, uri, expires).takeIf { only("userCode", "verificationUri", "expiresInSeconds") }
         }
-        "info" -> obj.safeText("message", 500)?.let(RuntimeAuthLoginStep::Info)?.takeIf { only("message") }
+        "info" -> obj.safeText("message", RUNTIME_AUTH_LOGIN_INFO_MAX_LENGTH)?.let(RuntimeAuthLoginStep::Info)?.takeIf { only("message") }
         "code_prompt" -> {
             if (obj.containsKey("message") && obj.safeText("message", 500) == null) return null
             val retry =

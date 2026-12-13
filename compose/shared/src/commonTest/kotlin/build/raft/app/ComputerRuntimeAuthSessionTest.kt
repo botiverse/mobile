@@ -1,5 +1,8 @@
 package build.raft.app
 
+import androidx.compose.ui.text.LinkAnnotation
+import build.raft.app.data.PI_GOOGLE_AI_ULTRA_PROVIDER_ID
+import build.raft.app.data.RUNTIME_AUTH_PASTED_CODE_MAX_LENGTH
 import build.raft.app.data.RuntimeAuthAction
 import build.raft.app.data.RuntimeAuthAvailability
 import build.raft.app.data.RuntimeAuthCall
@@ -13,6 +16,7 @@ import build.raft.app.data.RuntimeAuthProviderGroup
 import build.raft.app.data.RuntimeAuthProvidersResult
 import build.raft.app.data.RuntimeAuthRequestError
 import build.raft.app.data.RuntimeAuthRuntime
+import build.raft.app.data.RuntimeAuthSignedInProvider
 import build.raft.app.data.RuntimeAuthStatus
 import build.raft.app.data.RuntimeAuthUnavailableReason
 import build.raft.app.data.RuntimeAuthView
@@ -21,10 +25,16 @@ import build.raft.app.resources.Res
 import build.raft.app.resources.settings_computers_runtime_auth_bottega_credentials
 import build.raft.app.resources.settings_computers_runtime_auth_devin_credentials
 import build.raft.app.resources.settings_computers_runtime_auth_dsh_credentials
+import build.raft.app.resources.settings_computers_runtime_auth_pi_method_account
+import build.raft.app.resources.settings_computers_runtime_auth_pi_method_api_key
+import build.raft.app.resources.settings_computers_runtime_auth_pi_method_subscription
+import build.raft.app.resources.settings_computers_runtime_auth_pi_signed_in
+import build.raft.app.resources.settings_computers_runtime_auth_pi_status_saved_unverified
 import build.raft.app.resources.settings_computers_runtime_auth_region_international
 import build.raft.app.resources.settings_computers_runtime_auth_region_mainland_china
 import build.raft.app.resources.settings_computers_runtime_auth_region_minimax_china
 import build.raft.app.resources.settings_computers_runtime_auth_region_minimax_global
+import build.raft.app.resources.settings_computers_runtime_auth_signed_in
 import build.raft.app.model.RuntimeAuthAccountLabel
 import build.raft.app.model.RuntimeAuthLoginEventPushed
 import build.raft.app.model.RuntimeAuthLoginOutcome
@@ -590,6 +600,101 @@ class ComputerRuntimeAuthSessionTest {
 
         controller.openSignIn()
         assertTrue("cancel antigravity $LOGIN" in ops.calls)
+    }
+
+    @Test
+    fun piGoogleAiUltraShowsSavedUnverifiedAndAcceptsLongCallbackAddressAndRendersInfoLinks() = runTest {
+        // 1. Computer page per-provider row detail (RuntimeUsageSurface.tsx PerProviderRow, slock#18993).
+        assertEquals(
+            Res.string.settings_computers_runtime_auth_pi_status_saved_unverified,
+            computerRuntimeAuthProviderRowDetailRes(
+                RuntimeAuthSignedInProvider(id = PI_GOOGLE_AI_ULTRA_PROVIDER_ID, label = "Google AI Ultra plan", apiKey = false, subscription = true),
+            ),
+            "google-ai-ultra OAuth must show Saved locally (unverified) instead of Subscription",
+        )
+        assertEquals(
+            Res.string.settings_computers_runtime_auth_pi_method_api_key,
+            computerRuntimeAuthProviderRowDetailRes(
+                RuntimeAuthSignedInProvider(id = PI_GOOGLE_AI_ULTRA_PROVIDER_ID, label = "Google AI Ultra plan", apiKey = true, subscription = false),
+            ),
+            "API key still shows API key even on google-ai-ultra",
+        )
+        assertEquals(
+            Res.string.settings_computers_runtime_auth_pi_method_subscription,
+            computerRuntimeAuthProviderRowDetailRes(
+                RuntimeAuthSignedInProvider(id = "anthropic", label = "Anthropic", apiKey = false, subscription = true),
+            ),
+        )
+        assertEquals(
+            Res.string.settings_computers_runtime_auth_pi_method_account,
+            computerRuntimeAuthProviderRowDetailRes(
+                RuntimeAuthSignedInProvider(id = "openai", label = "OpenAI", apiKey = false, subscription = false),
+            ),
+        )
+        assertEquals(
+            Res.string.settings_computers_runtime_auth_signed_in,
+            computerRuntimeAuthProviderRowDetailRes(
+                RuntimeAuthSignedInProvider(id = "openai", label = "OpenAI", apiKey = false, subscription = null),
+            ),
+        )
+
+        // 2. Pi sign-in dialog stored status label (PiSignInDialog.tsx, slock#18993).
+        assertEquals(
+            Res.string.settings_computers_runtime_auth_pi_status_saved_unverified,
+            computerRuntimePiSignedInStatusRes(PI_GOOGLE_AI_ULTRA_PROVIDER_ID),
+        )
+        assertEquals(
+            Res.string.settings_computers_runtime_auth_pi_signed_in,
+            computerRuntimePiSignedInStatusRes("anthropic"),
+        )
+
+        // 3. Sign-in session accepts callback URLs longer than 1024 chars (up to 8192) and rejects >8192.
+        val ops = FakeAuthOps()
+        val session = signIn(RuntimeAuthRuntime.Pi, ops)
+        session.open()
+        runCurrent()
+        ops.start.complete(RuntimeAuthCall.Done(LOGIN))
+        runCurrent()
+        session.onRealtime(event(LOGIN, RuntimeAuthLoginStep.CodePrompt(), runtime = "pi"))
+        val longAddress = "http://localhost:8085/oauth2callback?code=" + "x".repeat(2048)
+        session.codeChanged(longAddress)
+        session.submitCode()
+        runCurrent()
+        assertEquals(ComputerRuntimeSignInCodeState.Sent, session.state.codeState)
+        assertTrue("code pi $LOGIN $longAddress" in ops.calls)
+
+        val tooLongSession = signIn(RuntimeAuthRuntime.Pi, FakeAuthOps().also { it.start.complete(RuntimeAuthCall.Done(LOGIN)) })
+        tooLongSession.open()
+        runCurrent()
+        tooLongSession.onRealtime(event(LOGIN, RuntimeAuthLoginStep.CodePrompt(), runtime = "pi"))
+        tooLongSession.codeChanged("x".repeat(RUNTIME_AUTH_PASTED_CODE_MAX_LENGTH + 1))
+        tooLongSession.submitCode()
+        runCurrent()
+        assertEquals(ComputerRuntimeSignInCodeState.Invalid, tooLongSession.state.codeState)
+
+        // 4. Verbatim info disclosure preserves plain text/HTML/Markdown and links only valid https:// URLs.
+        val opened = mutableListOf<String>()
+        val notice =
+            "Requests on the Google AI Ultra plan follow Google's <b>Unpaid</b> [terms](http://insecure.example).\n" +
+                "  Unpaid Services terms: https://ai.google.dev/gemini-api/terms#unpaid-services and https://policies.google.com/privacy.\n" +
+                "  Invalid: https:// https://example.com:badport https://example.com:99999 https://user@example.com https://foo..bar https://example.com\\evil"
+        val annotated = runtimeSignInInfoAnnotatedString(notice) { opened += it }
+        assertTrue(annotated.text.contains("<b>Unpaid</b>"), "HTML is preserved verbatim")
+        assertTrue(annotated.text.contains("[terms](http://insecure.example)"), "Markdown and http:// links stay plain text")
+        assertTrue(annotated.text.contains("https://example.com:badport"), "malformed URLs stay verbatim plain text")
+        val links = annotated.getLinkAnnotations(0, annotated.length)
+        assertEquals(2, links.size)
+        links.forEach { range ->
+            val clickable = assertIs<LinkAnnotation.Clickable>(range.item)
+            clickable.linkInteractionListener?.onClick(clickable)
+        }
+        assertEquals(
+            listOf(
+                "https://ai.google.dev/gemini-api/terms#unpaid-services",
+                "https://policies.google.com/privacy",
+            ),
+            opened,
+        )
     }
 
     private fun TestScope.signIn(runtime: RuntimeAuthRuntime, ops: FakeAuthOps) =

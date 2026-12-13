@@ -7118,6 +7118,7 @@
     <string name="settings_computers_runtime_auth_pi_key_hint">Его можно найти в настройках аккаунта %1$s.</string>
     <string name="settings_computers_runtime_auth_pi_key_success">Сохранено на этом компьютере. Pi проверит ключ, когда агент будет использовать %1$s.</string>
     <string name="settings_computers_runtime_auth_pi_signed_in">Вход выполнен на этом компьютере</string>
+    <string name="settings_computers_runtime_auth_pi_status_saved_unverified">Сохранено локально (не проверено)</string>
     <string name="settings_computers_runtime_auth_pi_scope_note">Сохраняется на этом компьютере для всех агентов %1$s этого аккаунта и для %1$s, запущенного вне Raft.</string>
     <string name="settings_computers_runtime_auth_pi_paste_address_label">Вставьте адрес страницы, на которую вы попали</string>
     <string name="settings_computers_runtime_auth_pi_paste_address_hint">После входа браузер откроет страницу, которая не загрузится. Вставьте сюда полный адрес из адресной строки.</string>

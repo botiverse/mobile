@@ -197,6 +197,49 @@ class RuntimeAuthContractTest {
         assertNull(step("""{"kind":"device_code","userCode":"A","verificationUri":"https://x.ai","expiresInSeconds":0}"""))
         assertNull(step("""{"kind":"info","message":"x","token":"secret"}"""), "an extra field")
         assertNull(step("""{"kind":"browser_opened"}"""))
+
+        // slock#18993 (Pi Google AI Ultra): info accepts up to 1000 chars (never truncating disclosure terms),
+        // while auth_url.instructions and code_prompt.message keep their 500-char limit.
+        val ultraNotice =
+            "Requests on the Google AI Ultra plan follow Google's Unpaid Services terms.\n" +
+                "  Unpaid Services terms: https://ai.google.dev/gemini-api/terms#unpaid-services"
+        assertEquals(
+            RuntimeAuthLoginStep.Info(ultraNotice),
+            step("""{"kind":"info","message":${kotlinx.serialization.json.JsonPrimitive(ultraNotice)}}"""),
+        )
+        val infoAtLimit = "x".repeat(RUNTIME_AUTH_LOGIN_INFO_MAX_LENGTH)
+        assertEquals(
+            RuntimeAuthLoginStep.Info(infoAtLimit),
+            step("""{"kind":"info","message":"$infoAtLimit"}"""),
+        )
+        assertNull(step("""{"kind":"info","message":"${"x".repeat(RUNTIME_AUTH_LOGIN_INFO_MAX_LENGTH + 1)}"}"""))
+
+        val promptAtLimit = "a".repeat(500)
+        assertEquals(
+            RuntimeAuthLoginStep.AuthUrl("https://claude.ai/oauth/authorize"),
+            step("""{"kind":"auth_url","url":"https://claude.ai/oauth/authorize","instructions":"$promptAtLimit"}"""),
+        )
+        assertNull(
+            step("""{"kind":"auth_url","url":"https://claude.ai/oauth/authorize","instructions":"${"a".repeat(501)}"}"""),
+            "auth_url.instructions keeps its 500-char bound",
+        )
+        assertEquals(
+            RuntimeAuthLoginStep.CodePrompt(promptAtLimit, retry = false),
+            step("""{"kind":"code_prompt","message":"$promptAtLimit"}"""),
+        )
+        assertNull(
+            step("""{"kind":"code_prompt","message":"${"a".repeat(501)}"}"""),
+            "code_prompt.message keeps its 500-char bound",
+        )
+
+        // slock#18993: pasted code / localhost callback URL bound raised from 1024 to 8192 chars.
+        val longCallbackUrl = "http://localhost:8085/oauth2callback?code=" + "c".repeat(2048) + "&state=s"
+        assertTrue(isRuntimeAuthPastedCode(longCallbackUrl))
+        assertTrue(isRuntimeAuthPastedCode("c".repeat(RUNTIME_AUTH_PASTED_CODE_MAX_LENGTH)))
+        assertFalse(isRuntimeAuthPastedCode("c".repeat(RUNTIME_AUTH_PASTED_CODE_MAX_LENGTH + 1)))
+        assertFalse(isRuntimeAuthPastedCode(""))
+        assertFalse(isRuntimeAuthPastedCode("abc\ndef"))
+        assertFalse(isRuntimeAuthPastedCode("abc\u007fdef"))
     }
 
     @Test

@@ -3940,6 +3940,7 @@
     <string name="settings_computers_runtime_auth_pi_key_hint">Find it in your %1$s account settings.</string>
     <string name="settings_computers_runtime_auth_pi_key_success">Saved on this Computer. Pi checks the key when an agent uses %1$s.</string>
     <string name="settings_computers_runtime_auth_pi_signed_in">Signed in on this Computer</string>
+    <string name="settings_computers_runtime_auth_pi_status_saved_unverified">Saved locally (unverified)</string>
     <string name="settings_computers_runtime_auth_pi_scope_note">Saved on this Computer for every %1$s agent of this account, and for %1$s run outside Raft.</string>
     <string name="settings_computers_runtime_auth_pi_paste_address_label">Paste the address of the page you land on</string>
     <string name="settings_computers_runtime_auth_pi_paste_address_hint">After signing in, your browser lands on a page that won't load. Paste the full address from the address bar here.</string>
