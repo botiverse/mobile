@@ -821,7 +821,7 @@ class RaftHomeComponentsTest {
         assertTrue(homeServerDrawerHeaderSpinning(HomeServerDrawerLoadStatus.Refreshing, hasCachedConversations = false))
         assertFalse(homeServerDrawerHeaderSpinning(HomeServerDrawerLoadStatus.Loading, hasCachedConversations = true))
         assertFalse(homeServerDrawerHeaderSpinning(HomeServerDrawerLoadStatus.Refreshing, hasCachedConversations = true))
-        assertFalse(homeServerDrawerHeaderSpinning(HomeServerDrawerLoadStatus.Ready, hasCachedConversations = false))
+        assertFalse(homeServerDrawerHeaderSpinning(HomeServerDrawerLoadStatus.Loaded, hasCachedConversations = false))
     }
 
     @Test
