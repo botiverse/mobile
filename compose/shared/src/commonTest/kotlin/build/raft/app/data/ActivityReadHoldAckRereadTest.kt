@@ -30,7 +30,7 @@ class ActivityReadHoldAckRereadTest {
     /** List reads answer from [lists] (the last one repeats); row reads (`?ids=`) are counted and answer [rowAnswer]. */
     private class RecordingInbox(private val lists: List<InboxSnapshot>, var rowAnswer: InboxSnapshot) :
         InboxRepository by FakeInboxRepository(lists) {
-        private var listReads = 0
+        var listReads = 0
         var rowReads = 0
 
         override suspend fun loadInitial(serverId: ServerId, filter: InboxFilter, limit: Int): DataResult<InboxSnapshot> =
@@ -46,7 +46,11 @@ class ActivityReadHoldAckRereadTest {
         fun unread(): Int = store.state.value.items.first { it.key == "channel:channel-1" }.unreadCount
     }
 
-    private fun TestScope.readThenKeptAnswer(kept: InboxItem, rowPosition: Boolean): Fixture {
+    private fun TestScope.readThenKeptAnswer(
+        kept: InboxItem,
+        rowPosition: Boolean,
+        filter: InboxFilter = InboxFilter.All,
+    ): Fixture {
         val inbox = RecordingInbox(listOf(snapshot(listOf(rowAt(100, unread = 1))), snapshot(listOf(kept))), rowAnswer = snapshot(listOf(kept)))
         val store =
             activityStore(
@@ -56,8 +60,13 @@ class ActivityReadHoldAckRereadTest {
                 inboxInPlaceEnabled = { rowPosition },
                 inboxRowPositionEnabled = { rowPosition },
             )
-        store.dispatch(SharedActivityIntent.LoadInitial)
-        runCurrent()
+        if (filter != InboxFilter.All) {
+            store.dispatch(SharedActivityIntent.SetFilter(filter))
+            runCurrent()
+        } else {
+            store.dispatch(SharedActivityIntent.LoadInitial)
+            runCurrent()
+        }
         store.dispatch(
             SharedActivityIntent.ApplyReadReceiptPrediction(ReadReceiptPrediction(owner, ChannelId("channel-1"), 1L, ReadReceiptTarget.All))
         )
@@ -65,7 +74,11 @@ class ActivityReadHoldAckRereadTest {
         store.dispatch(SharedActivityIntent.Refresh)
         runCurrent()
         val f = Fixture(store, inbox)
-        assertEquals(0, f.unread(), "rowPosition=$rowPosition: kept read before the ack")
+        if (filter == InboxFilter.Unread) {
+            assertTrue(store.state.value.items.isEmpty(), "rowPosition=$rowPosition: hidden in Unread before the ack")
+        } else {
+            assertEquals(0, f.unread(), "rowPosition=$rowPosition: kept read before the ack")
+        }
         return f
     }
 
@@ -78,7 +91,7 @@ class ActivityReadHoldAckRereadTest {
             )
         )
         runCurrent()
-        advanceTimeBy(ActivityRowRereadDelayMillis + 1L)
+        advanceTimeBy(maxOf(ActivityRowRereadDelayMillis, ActivityRealtimeBackgroundRefreshIntervalMillis) + 1L)
         runCurrent()
     }
 
@@ -87,9 +100,25 @@ class ActivityReadHoldAckRereadTest {
         for (rowPosition in listOf(false, true)) {
             val f = readThenKeptAnswer(rowAt(107, unread = 1), rowPosition)
             assertEquals(0, f.inbox.rowReads)
+            assertEquals(2, f.inbox.listReads)
             ack(f, maxReadSeq = 105L)
-            assertEquals(1, f.inbox.rowReads, "rowPosition=$rowPosition: 107 is past the ack at 105: the row is read")
-            assertEquals(1, f.unread(), "rowPosition=$rowPosition: the row read shows 107's unread")
+            if (rowPosition) {
+                assertEquals(1, f.inbox.rowReads, "rowPosition=true: 107 is past the ack at 105: the row is read once")
+                assertEquals(2, f.inbox.listReads, "rowPosition=true: no full list reload")
+            } else {
+                assertEquals(0, f.inbox.rowReads, "rowPosition=false: reconciles through the list read")
+                assertEquals(3, f.inbox.listReads, "rowPosition=false: one list read after the ack")
+            }
+            assertEquals(1, f.unread(), "rowPosition=$rowPosition: the re-read shows 107's unread")
+        }
+    }
+
+    @Test
+    fun anUnreadFilterRowHiddenByTheReadComesBackWhenTheAckIsBehind() = runTest {
+        for (rowPosition in listOf(false, true)) {
+            val f = readThenKeptAnswer(rowAt(107, unread = 1), rowPosition, filter = InboxFilter.Unread)
+            ack(f, maxReadSeq = 105L)
+            assertEquals(1, f.unread(), "rowPosition=$rowPosition: Unread brings the row back")
         }
     }
 
@@ -99,6 +128,7 @@ class ActivityReadHoldAckRereadTest {
             val f = readThenKeptAnswer(rowAt(105, unread = 1), rowPosition)
             ack(f, maxReadSeq = 105L)
             assertEquals(0, f.inbox.rowReads, "rowPosition=$rowPosition: the ack at 105 covers 105")
+            assertEquals(2, f.inbox.listReads, "rowPosition=$rowPosition: no extra list read")
             assertEquals(0, f.unread())
         }
     }
