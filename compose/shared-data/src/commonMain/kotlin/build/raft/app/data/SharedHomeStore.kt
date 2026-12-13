@@ -340,48 +340,60 @@ private data class HomeNotificationAuthority(
     private val sidebarOrderStateLock = SynchronizedObject()
     private val sidebarOrderGenerationByServer = linkedMapOf<ServerId, Long>()
     private val sidebarOrderMutationsInFlightByServer = linkedMapOf<ServerId, Int>()
+    private val sidebarPinChangeVersionByServer = linkedMapOf<ServerId, Long>()
     private val sidebarPinnedItemGenByServer =
         linkedMapOf<ServerId, MutableMap<SettingsServerSidebarPinnedItem, Long>>()
     private val sidebarHiddenDmGenByServer = linkedMapOf<ServerId, MutableMap<String, Long>>()
     private val sidebarFieldGensByServer = linkedMapOf<ServerId, SidebarOrderFieldGenerations>()
-    // task #322: version counter for local sidebar-order mutations. Concurrent sidebar-order
-    // fetches snapshot this (plus the per-server generation) at launch and re-check before
-    // applying so a stale fetch cannot clobber a newer local pin, sort, reorder, or DM close.
-    private var sidebarPinChangeVersion: Long = 0L
-    private var sidebarOrderMutationsInFlight: Int = 0
+    private val lastSucceededPinnedWriteGenByServer = linkedMapOf<ServerId, Long>()
+    private val lastSucceededHiddenDmWriteGenByServer = linkedMapOf<ServerId, Long>()
+    private val sentPinnedByGenByServer =
+        linkedMapOf<ServerId, MutableMap<Long, List<SettingsServerSidebarPinnedItem>>>()
+    private val sentOrderByGenByServer =
+        linkedMapOf<ServerId, MutableMap<Long, SettingsServerSidebarOrderSnapshot>>()
+    private val pinTouchedDuringInFlightServers = linkedSetOf<ServerId>()
+    private val queuedPerReceiverServerOrderByServer = linkedMapOf<ServerId, PerReceiverServerOrderUpdate>()
+    private val queuedPerReceiverPinnedByServer = linkedMapOf<ServerId, PerReceiverPinnedUpdate>()
+    private val pendingConflictReloadServers = linkedSetOf<ServerId>()
 
     private fun sidebarOrderGenerationFor(serverId: ServerId): Long =
         synchronized(sidebarOrderStateLock) {
             sidebarOrderGenerationByServer[serverId] ?: 0L
         }
 
-    private fun sidebarOrderMutationsInFlightFor(serverId: ServerId): Int =
+    private fun hasInFlightSidebarOrderMutation(serverId: ServerId): Boolean =
         synchronized(sidebarOrderStateLock) {
-            sidebarOrderMutationsInFlightByServer[serverId] ?: 0
+            (sidebarOrderMutationsInFlightByServer[serverId] ?: 0) > 0
         }
 
-    private fun hasInFlightSidebarOrderMutation(serverId: ServerId? = null): Boolean =
-        synchronized(sidebarOrderStateLock) {
-            sidebarOrderMutationsInFlight > 0 ||
-                (serverId != null && (sidebarOrderMutationsInFlightByServer[serverId] ?: 0) > 0)
-        }
+    private fun bumpSidebarPinChangeVersionLocked(serverId: ServerId) {
+        sidebarPinChangeVersionByServer[serverId] = (sidebarPinChangeVersionByServer[serverId] ?: 0L) + 1L
+    }
 
     private fun beginSidebarOrderMutation(
         serverId: ServerId,
         pinnedItems: Collection<SettingsServerSidebarPinnedItem> = emptyList(),
+        sentPinnedList: List<SettingsServerSidebarPinnedItem>? = null,
+        sentOrderSnapshot: SettingsServerSidebarOrderSnapshot? = null,
         hiddenDmIds: Collection<String> = emptyList(),
         updateFields: (SidebarOrderFieldGenerations, Long) -> SidebarOrderFieldGenerations = { current, _ -> current },
     ): Long =
         synchronized(sidebarOrderStateLock) {
             val generation = (sidebarOrderGenerationByServer[serverId] ?: 0L) + 1L
             sidebarOrderGenerationByServer[serverId] = generation
-            sidebarPinChangeVersion += 1L
-            sidebarOrderMutationsInFlight += 1
+            bumpSidebarPinChangeVersionLocked(serverId)
             sidebarOrderMutationsInFlightByServer[serverId] =
                 (sidebarOrderMutationsInFlightByServer[serverId] ?: 0) + 1
             if (pinnedItems.isNotEmpty()) {
                 val byItem = sidebarPinnedItemGenByServer.getOrPut(serverId) { linkedMapOf() }
                 pinnedItems.forEach { item -> byItem[item] = generation }
+            }
+            if (sentPinnedList != null) {
+                pinTouchedDuringInFlightServers.add(serverId)
+                sentPinnedByGenByServer.getOrPut(serverId) { linkedMapOf() }[generation] = sentPinnedList
+            }
+            if (sentOrderSnapshot != null) {
+                sentOrderByGenByServer.getOrPut(serverId) { linkedMapOf() }[generation] = sentOrderSnapshot
             }
             if (hiddenDmIds.isNotEmpty()) {
                 val byDm = sidebarHiddenDmGenByServer.getOrPut(serverId) { linkedMapOf() }
@@ -402,7 +414,7 @@ private data class HomeNotificationAuthority(
         synchronized(sidebarOrderStateLock) {
             val generation = (sidebarOrderGenerationByServer[serverId] ?: 0L) + 1L
             sidebarOrderGenerationByServer[serverId] = generation
-            sidebarPinChangeVersion += 1L
+            bumpSidebarPinChangeVersionLocked(serverId)
             if (hiddenDmIds.isNotEmpty()) {
                 val byDm = sidebarHiddenDmGenByServer.getOrPut(serverId) { linkedMapOf() }
                 hiddenDmIds.forEach { dmId -> byDm[dmId] = generation }
@@ -410,15 +422,22 @@ private data class HomeNotificationAuthority(
             generation
         }
 
-    private fun endSidebarOrderMutationInFlight(serverId: ServerId, sessionGeneration: Long) {
+    private fun noteSidebarOrderWriteSucceeded(
+        serverId: ServerId,
+        sessionGeneration: Long,
+        generation: Long,
+        wrotePinned: Boolean,
+        wroteHiddenDms: Boolean,
+    ) {
         synchronized(sidebarOrderStateLock) {
             if (sessionGeneration != homeSessionGeneration.value) return@synchronized
-            sidebarOrderMutationsInFlight = (sidebarOrderMutationsInFlight - 1).coerceAtLeast(0)
-            val remaining = (sidebarOrderMutationsInFlightByServer[serverId] ?: 1) - 1
-            if (remaining <= 0) {
-                sidebarOrderMutationsInFlightByServer.remove(serverId)
-            } else {
-                sidebarOrderMutationsInFlightByServer[serverId] = remaining
+            if (wrotePinned) {
+                val prev = lastSucceededPinnedWriteGenByServer[serverId] ?: 0L
+                if (generation > prev) lastSucceededPinnedWriteGenByServer[serverId] = generation
+            }
+            if (wroteHiddenDms) {
+                val prev = lastSucceededHiddenDmWriteGenByServer[serverId] ?: 0L
+                if (generation > prev) lastSucceededHiddenDmWriteGenByServer[serverId] = generation
             }
         }
     }
@@ -431,20 +450,106 @@ private data class HomeNotificationAuthority(
         synchronized(sidebarOrderStateLock) {
             if (sessionGeneration != homeSessionGeneration.value) return@synchronized false
             if (sidebarOrderGenerationByServer[serverId] != generation) return@synchronized false
-            sidebarPinChangeVersion += 1L
+            bumpSidebarPinChangeVersionLocked(serverId)
             true
         }
 
-    private suspend fun executeSidebarOrderUpdate(
+    private fun applyOrAdvanceSectionsVersionFromWriteResponse(
         serverId: ServerId,
         sessionGeneration: Long,
-        request: SettingsServerSidebarOrderUpdateRequest,
-    ): DataResult<SettingsServerSidebarOrderSnapshot> =
-        try {
-            updateSidebarOrder(request)
-        } finally {
-            endSidebarOrderMutationInFlight(serverId, sessionGeneration)
+        generation: Long,
+        responseOrder: SettingsServerSidebarOrderSnapshot,
+    ) {
+        if (canApplySidebarOrderWriteResponse(serverId, sessionGeneration, generation)) {
+            applySidebarOrderLocally(serverId = serverId, next = responseOrder)
+        } else if (sessionGeneration == homeSessionGeneration.value) {
+            val currentOrder = currentLocalSidebarOrderFor(serverId)
+            if (currentOrder != null && responseOrder.sectionsVersion > currentOrder.sectionsVersion) {
+                applySidebarOrderLocally(
+                    serverId = serverId,
+                    next = currentOrder.copy(sectionsVersion = responseOrder.sectionsVersion),
+                )
+            }
         }
+    }
+
+    private fun markConflictReloadPending(serverId: ServerId, sessionGeneration: Long) {
+        synchronized(sidebarOrderStateLock) {
+            if (sessionGeneration == homeSessionGeneration.value) {
+                pendingConflictReloadServers.add(serverId)
+            }
+        }
+    }
+
+    private suspend fun runSidebarOrderMutation(
+        serverId: ServerId,
+        sessionGeneration: Long,
+        generation: Long,
+        request: SettingsServerSidebarOrderUpdateRequest,
+        onResult: suspend (DataResult<SettingsServerSidebarOrderSnapshot>) -> Unit,
+    ) {
+        try {
+            val result = updateSidebarOrder(request)
+            if (result is DataResult.Content || result is DataResult.Empty) {
+                noteSidebarOrderWriteSucceeded(
+                    serverId = serverId,
+                    sessionGeneration = sessionGeneration,
+                    generation = generation,
+                    wrotePinned = request.pinned != null,
+                    wroteHiddenDms = request.hiddenDmIds != null,
+                )
+            }
+            onResult(result)
+        } finally {
+            finishSidebarOrderMutationAndReplay(serverId, sessionGeneration)
+        }
+    }
+
+    private suspend fun finishSidebarOrderMutationAndReplay(
+        serverId: ServerId,
+        sessionGeneration: Long,
+    ) {
+        var replayServerOrder: PerReceiverServerOrderUpdate? = null
+        var replayPinned: PerReceiverPinnedUpdate? = null
+        var localPinTouched = false
+        var runConflictReload = false
+        synchronized(sidebarOrderStateLock) {
+            if (sessionGeneration != homeSessionGeneration.value) return@synchronized
+            val remaining = (sidebarOrderMutationsInFlightByServer[serverId] ?: 1) - 1
+            if (remaining <= 0) {
+                sidebarOrderMutationsInFlightByServer.remove(serverId)
+                sentPinnedByGenByServer.remove(serverId)
+                sentOrderByGenByServer.remove(serverId)
+                localPinTouched = pinTouchedDuringInFlightServers.remove(serverId)
+                replayServerOrder = queuedPerReceiverServerOrderByServer.remove(serverId)
+                replayPinned = queuedPerReceiverPinnedByServer.remove(serverId)
+                runConflictReload = pendingConflictReloadServers.remove(serverId)
+            } else {
+                sidebarOrderMutationsInFlightByServer[serverId] = remaining
+            }
+        }
+        if (sessionGeneration != homeSessionGeneration.value) return
+        replayServerOrder?.let { queued ->
+            val currentLocal = currentLocalSidebarOrderFor(serverId)
+            val replayedOrder =
+                if (localPinTouched && currentLocal != null) {
+                    queued.sidebarOrder.withCanonicalTypedPinned(currentLocal.typedPinnedOrLegacy())
+                } else {
+                    queued.sidebarOrder
+                }
+            applyPerReceiverServerOrder(queued.copy(sidebarOrder = replayedOrder))
+        }
+        replayPinned?.let { queued ->
+            val mergedOrder =
+                currentLocalSidebarOrderFor(serverId)
+                    ?.withCanonicalTypedPinned(queued.sidebarOrder.typedPinnedOrLegacy())
+                    ?: queued.sidebarOrder
+            applyPerReceiverPinned(queued.copy(sidebarOrder = mergedOrder))
+        }
+        if (runConflictReload) {
+            reloadSidebarOrderAfterConflict(serverId, sessionGeneration)
+        }
+    }
     private var channelActivityMuteRequestSeq: Long = 0L
     private val channelActivityMuteRequests = linkedMapOf<ChannelId, ChannelActivityMuteRequest>()
     private val backgroundUnreadByScope =
@@ -783,11 +888,20 @@ private data class HomeNotificationAuthority(
         serverDrawerRequestGenerations.clear()
         sidebarOrderByServer.clear()
         synchronized(sidebarOrderStateLock) {
-            sidebarOrderMutationsInFlight = 0
+            sidebarOrderGenerationByServer.clear()
             sidebarOrderMutationsInFlightByServer.clear()
+            sidebarPinChangeVersionByServer.clear()
             sidebarPinnedItemGenByServer.clear()
             sidebarHiddenDmGenByServer.clear()
             sidebarFieldGensByServer.clear()
+            lastSucceededPinnedWriteGenByServer.clear()
+            lastSucceededHiddenDmWriteGenByServer.clear()
+            sentPinnedByGenByServer.clear()
+            sentOrderByGenByServer.clear()
+            pinTouchedDuringInFlightServers.clear()
+            queuedPerReceiverServerOrderByServer.clear()
+            queuedPerReceiverPinnedByServer.clear()
+            pendingConflictReloadServers.clear()
         }
         hiddenHomeSnapshotDirtyBySync = false
         hiddenHomeSnapshotDirtySeq = 0L
@@ -4642,10 +4756,9 @@ private data class HomeNotificationAuthority(
             SidebarOrderFetchFence(
                 serverId = serverId,
                 generation = serverId?.let { sidebarOrderGenerationByServer[it] ?: 0L } ?: 0L,
-                pinChangeVersion = sidebarPinChangeVersion,
+                pinChangeVersion = serverId?.let { sidebarPinChangeVersionByServer[it] ?: 0L } ?: 0L,
                 startedDuringMutation =
-                    sidebarOrderMutationsInFlight > 0 ||
-                        (serverId != null && (sidebarOrderMutationsInFlightByServer[serverId] ?: 0) > 0),
+                    serverId != null && (sidebarOrderMutationsInFlightByServer[serverId] ?: 0) > 0,
             )
         }
 
@@ -4654,14 +4767,13 @@ private data class HomeNotificationAuthority(
         targetServerId: ServerId?,
     ): Boolean =
         synchronized(sidebarOrderStateLock) {
-            !fence.startedDuringMutation &&
-                sidebarOrderMutationsInFlight == 0 &&
-                sidebarPinChangeVersion == fence.pinChangeVersion &&
-                (targetServerId == null || (
-                    (sidebarOrderMutationsInFlightByServer[targetServerId] ?: 0) == 0 &&
-                        (sidebarOrderGenerationByServer[targetServerId] ?: 0L) ==
-                        (if (targetServerId == fence.serverId) fence.generation else 0L)
-                ))
+            if (fence.startedDuringMutation) return@synchronized false
+            val serverId = targetServerId ?: fence.serverId ?: return@synchronized false
+            val expectedGen = if (serverId == fence.serverId) fence.generation else 0L
+            val expectedPinVer = if (serverId == fence.serverId) fence.pinChangeVersion else 0L
+            (sidebarOrderMutationsInFlightByServer[serverId] ?: 0) == 0 &&
+                (sidebarOrderGenerationByServer[serverId] ?: 0L) == expectedGen &&
+                (sidebarPinChangeVersionByServer[serverId] ?: 0L) == expectedPinVer
         }
 
     private fun currentLocalSidebarOrderFor(serverId: ServerId): SettingsServerSidebarOrderSnapshot? =
@@ -4983,6 +5095,8 @@ private data class HomeNotificationAuthority(
             beginSidebarOrderMutation(
                 serverId = serverId,
                 pinnedItems = listOf(target.item),
+                sentPinnedList = next.typedPinnedOrLegacy(),
+                sentOrderSnapshot = next,
             )
         applySidebarOrderLocally(serverId = serverId, next = next)
         val request = SettingsServerSidebarOrderUpdateRequest(
@@ -4990,19 +5104,30 @@ private data class HomeNotificationAuthority(
             sectionPlacements = nextPlacements.takeIf { it != previous.sectionPlacements },
             sectionsVersion = previous.sectionsVersion.takeIf { nextPlacements != previous.sectionPlacements }
         )
-        when (val result = executeSidebarOrderUpdate(serverId, sessionGeneration, request)) {
-            is DataResult.Content -> {
-                if (canApplySidebarOrderWriteResponse(serverId, sessionGeneration, generation)) {
-                    applySidebarOrderLocally(serverId = serverId, next = result.data)
-                }
-            }
-            is DataResult.Empty -> Unit
-            is DataResult.Error -> {
-                if (result.error.code == "http_409") {
-                    if (canApplySidebarOrderWriteResponse(serverId, sessionGeneration, generation)) {
-                        reloadSidebarOrderAfterConflict(serverId, sessionGeneration)
+        runSidebarOrderMutation(serverId, sessionGeneration, generation, request) { result ->
+            when (result) {
+                is DataResult.Content ->
+                    applyOrAdvanceSectionsVersionFromWriteResponse(serverId, sessionGeneration, generation, result.data)
+                is DataResult.Empty -> Unit
+                is DataResult.Error -> {
+                    if (result.error.code == "http_409") {
+                        markConflictReloadPending(serverId, sessionGeneration)
+                    } else {
+                        rollbackTogglePinnedIfLatest(
+                            serverId = serverId,
+                            sessionGeneration = sessionGeneration,
+                            generation = generation,
+                            target = target,
+                            wasPinned = wasPinned,
+                            previousPinnedIndex = previousPinnedIndex,
+                            removedPlacements = removedPlacements,
+                        )
+                        if (sessionGeneration == homeSessionGeneration.value) {
+                            notifyPinUpdateFailure("Unable to update pinned channels", result.error.traceId)
+                        }
                     }
-                } else {
+                }
+                is DataResult.NoPermission -> {
                     rollbackTogglePinnedIfLatest(
                         serverId = serverId,
                         sessionGeneration = sessionGeneration,
@@ -5013,22 +5138,8 @@ private data class HomeNotificationAuthority(
                         removedPlacements = removedPlacements,
                     )
                     if (sessionGeneration == homeSessionGeneration.value) {
-                        notifyPinUpdateFailure("Unable to update pinned channels", result.error.traceId)
+                        notifyPinUpdateFailure("Unable to update pinned channels", result.blocker.traceId)
                     }
-                }
-            }
-            is DataResult.NoPermission -> {
-                rollbackTogglePinnedIfLatest(
-                    serverId = serverId,
-                    sessionGeneration = sessionGeneration,
-                    generation = generation,
-                    target = target,
-                    wasPinned = wasPinned,
-                    previousPinnedIndex = previousPinnedIndex,
-                    removedPlacements = removedPlacements,
-                )
-                if (sessionGeneration == homeSessionGeneration.value) {
-                    notifyPinUpdateFailure("Unable to update pinned channels", result.blocker.traceId)
                 }
             }
         }
@@ -5048,7 +5159,9 @@ private data class HomeNotificationAuthority(
                 if (sessionGeneration != homeSessionGeneration.value) return@synchronized false
                 val itemGen = sidebarPinnedItemGenByServer[serverId]?.get(target.item) ?: 0L
                 val fieldGens = sidebarFieldGensByServer[serverId] ?: SidebarOrderFieldGenerations()
+                val lastSucceededPinnedGen = lastSucceededPinnedWriteGenByServer[serverId] ?: 0L
                 itemGen == generation &&
+                    generation > lastSucceededPinnedGen &&
                     fieldGens.pinnedOrder < generation &&
                     fieldGens.sections < generation
             }
@@ -5063,7 +5176,7 @@ private data class HomeNotificationAuthority(
             )
         if (restored != currentOrder) {
             synchronized(sidebarOrderStateLock) {
-                sidebarPinChangeVersion += 1L
+                bumpSidebarPinChangeVersionLocked(serverId)
             }
             applySidebarOrderLocally(serverId = serverId, next = restored)
         }
@@ -5090,30 +5203,30 @@ private data class HomeNotificationAuthority(
         val generation =
             beginSidebarOrderMutation(
                 serverId = serverId,
+                sentOrderSnapshot = next,
                 updateFields = { fields, gen -> fields.copy(pinnedSortMode = gen) },
             )
         applySidebarOrderLocally(serverId = serverId, next = next)
         val request = SettingsServerSidebarOrderUpdateRequest(
             pinnedSortMode = mode.wireValue
         )
-        when (val result = executeSidebarOrderUpdate(serverId, sessionGeneration, request)) {
-            is DataResult.Content -> {
-                if (canApplySidebarOrderWriteResponse(serverId, sessionGeneration, generation)) {
-                    applySidebarOrderLocally(serverId = serverId, next = result.data)
-                }
-            }
-            is DataResult.Empty -> Unit
-            is DataResult.Error,
-            is DataResult.NoPermission -> {
-                rollbackSidebarOrderFieldsIfLatest(serverId, sessionGeneration) { currentOrder, fields ->
-                    if (fields.pinnedSortMode == generation) {
-                        currentOrder.copy(pinnedSortMode = previousMode)
-                    } else {
-                        currentOrder
+        runSidebarOrderMutation(serverId, sessionGeneration, generation, request) { result ->
+            when (result) {
+                is DataResult.Content ->
+                    applyOrAdvanceSectionsVersionFromWriteResponse(serverId, sessionGeneration, generation, result.data)
+                is DataResult.Empty -> Unit
+                is DataResult.Error,
+                is DataResult.NoPermission -> {
+                    rollbackSidebarOrderFieldsIfLatest(serverId, sessionGeneration) { currentOrder, fields ->
+                        if (fields.pinnedSortMode == generation) {
+                            currentOrder.copy(pinnedSortMode = previousMode)
+                        } else {
+                            currentOrder
+                        }
                     }
-                }
-                if (sessionGeneration == homeSessionGeneration.value) {
-                    notifyPinUpdateFailure("Unable to update pinned sort mode", result.failureTraceIdOrNull())
+                    if (sessionGeneration == homeSessionGeneration.value) {
+                        notifyPinUpdateFailure("Unable to update pinned sort mode", result.failureTraceIdOrNull())
+                    }
                 }
             }
         }
@@ -5235,6 +5348,8 @@ private data class HomeNotificationAuthority(
             beginSidebarOrderMutation(
                 serverId = serverId,
                 pinnedItems = if (changedPinned) next.typedPinnedOrLegacy() else emptyList(),
+                sentPinnedList = if (changedPinned) next.typedPinnedOrLegacy() else null,
+                sentOrderSnapshot = next,
                 updateFields = { fields, gen ->
                     fields.copy(
                         channelOrder = if (changedChannelOrder) gen else fields.channelOrder,
@@ -5257,48 +5372,56 @@ private data class HomeNotificationAuthority(
             pinned = next.pinned.takeIf { changedPinned },
             pinnedSortMode = next.pinnedSortMode.takeIf { changedPinnedSort }
         )
-        when (val result = executeSidebarOrderUpdate(serverId, sessionGeneration, request)) {
-            is DataResult.Content -> {
-                if (canApplySidebarOrderWriteResponse(serverId, sessionGeneration, generation)) {
-                    applySidebarOrderLocally(serverId = serverId, next = result.data)
-                }
-            }
-            is DataResult.Empty -> Unit
-            is DataResult.Error,
-            is DataResult.NoPermission -> {
-                rollbackSidebarOrderFieldsIfLatest(serverId, sessionGeneration) { currentOrder, fields ->
-                    var restored = currentOrder
-                    if (changedChannelOrder && fields.channelOrder == generation) {
-                        restored = restored.copy(channelOrder = previous.channelOrder)
+        runSidebarOrderMutation(serverId, sessionGeneration, generation, request) { result ->
+            when (result) {
+                is DataResult.Content ->
+                    applyOrAdvanceSectionsVersionFromWriteResponse(serverId, sessionGeneration, generation, result.data)
+                is DataResult.Empty -> Unit
+                is DataResult.Error,
+                is DataResult.NoPermission -> {
+                    val lastSucceededPinnedGen =
+                        synchronized(sidebarOrderStateLock) {
+                            lastSucceededPinnedWriteGenByServer[serverId] ?: 0L
+                        }
+                    rollbackSidebarOrderFieldsIfLatest(serverId, sessionGeneration) { currentOrder, fields ->
+                        var restored = currentOrder
+                        if (changedChannelOrder && fields.channelOrder == generation) {
+                            restored = restored.copy(channelOrder = previous.channelOrder)
+                        }
+                        if (changedChannelSort && fields.channelSortMode == generation) {
+                            restored = restored.copy(channelSortMode = previous.channelSortMode)
+                        }
+                        if (changedJointSort && fields.jointChannelSortMode == generation) {
+                            restored = restored.copy(jointChannelSortMode = previous.jointChannelSortMode)
+                        }
+                        if (changedDmOrder && fields.dmOrder == generation) {
+                            restored = restored.copy(dmOrder = previous.dmOrder)
+                        }
+                        if (changedDmSort && fields.dmSortMode == generation) {
+                            restored = restored.copy(dmSortMode = previous.dmSortMode)
+                        }
+                        if (
+                            changedPinned &&
+                                fields.pinnedOrder == generation &&
+                                generation > lastSucceededPinnedGen &&
+                                sidebarOrderGenerationFor(serverId) == generation
+                        ) {
+                            restored =
+                                restored.copy(
+                                    pinned = previous.pinned,
+                                    pinnedChannelIds = previous.pinnedChannelIds,
+                                    pinnedAgentIds = previous.pinnedAgentIds,
+                                    pinnedOrder = previous.pinnedOrder,
+                                )
+                        }
+                        if (changedPinnedSort && fields.pinnedSortMode == generation) {
+                            restored = restored.copy(pinnedSortMode = previous.pinnedSortMode)
+                        }
+                        restored
                     }
-                    if (changedChannelSort && fields.channelSortMode == generation) {
-                        restored = restored.copy(channelSortMode = previous.channelSortMode)
+                    if (sessionGeneration == homeSessionGeneration.value) {
+                        notifyPinUpdateFailure("Unable to reorder sidebar", result.failureTraceIdOrNull())
                     }
-                    if (changedJointSort && fields.jointChannelSortMode == generation) {
-                        restored = restored.copy(jointChannelSortMode = previous.jointChannelSortMode)
-                    }
-                    if (changedDmOrder && fields.dmOrder == generation) {
-                        restored = restored.copy(dmOrder = previous.dmOrder)
-                    }
-                    if (changedDmSort && fields.dmSortMode == generation) {
-                        restored = restored.copy(dmSortMode = previous.dmSortMode)
-                    }
-                    if (changedPinned && fields.pinnedOrder == generation && sidebarOrderGenerationFor(serverId) == generation) {
-                        restored =
-                            restored.copy(
-                                pinned = previous.pinned,
-                                pinnedChannelIds = previous.pinnedChannelIds,
-                                pinnedAgentIds = previous.pinnedAgentIds,
-                                pinnedOrder = previous.pinnedOrder,
-                            )
-                    }
-                    if (changedPinnedSort && fields.pinnedSortMode == generation) {
-                        restored = restored.copy(pinnedSortMode = previous.pinnedSortMode)
-                    }
-                    restored
-                }
-                if (sessionGeneration == homeSessionGeneration.value) {
-                    notifyPinUpdateFailure("Unable to reorder sidebar", result.failureTraceIdOrNull())
                 }
             }
         }
@@ -5352,7 +5475,7 @@ private data class HomeNotificationAuthority(
         val restored = restore(currentOrder, fields)
         if (restored != currentOrder) {
             synchronized(sidebarOrderStateLock) {
-                sidebarPinChangeVersion += 1L
+                bumpSidebarPinChangeVersionLocked(serverId)
             }
             applySidebarOrderLocally(serverId = serverId, next = restored)
         }
@@ -5378,28 +5501,28 @@ private data class HomeNotificationAuthority(
         val generation =
             beginSidebarOrderMutation(
                 serverId = serverId,
+                sentOrderSnapshot = next,
                 updateFields = { fields, gen -> fields.copy(channelSortMode = gen) },
             )
         applySidebarOrderLocally(serverId = serverId, next = next)
         val request = SettingsServerSidebarOrderUpdateRequest(channelSortMode = next.channelSortMode)
-        when (val result = executeSidebarOrderUpdate(serverId, sessionGeneration, request)) {
-            is DataResult.Content -> {
-                if (canApplySidebarOrderWriteResponse(serverId, sessionGeneration, generation)) {
-                    applySidebarOrderLocally(serverId = serverId, next = result.data)
-                }
-            }
-            is DataResult.Empty -> Unit
-            is DataResult.Error,
-            is DataResult.NoPermission -> {
-                rollbackSidebarOrderFieldsIfLatest(serverId, sessionGeneration) { currentOrder, fields ->
-                    if (fields.channelSortMode == generation) {
-                        currentOrder.copy(channelSortMode = previousMode)
-                    } else {
-                        currentOrder
+        runSidebarOrderMutation(serverId, sessionGeneration, generation, request) { result ->
+            when (result) {
+                is DataResult.Content ->
+                    applyOrAdvanceSectionsVersionFromWriteResponse(serverId, sessionGeneration, generation, result.data)
+                is DataResult.Empty -> Unit
+                is DataResult.Error,
+                is DataResult.NoPermission -> {
+                    rollbackSidebarOrderFieldsIfLatest(serverId, sessionGeneration) { currentOrder, fields ->
+                        if (fields.channelSortMode == generation) {
+                            currentOrder.copy(channelSortMode = previousMode)
+                        } else {
+                            currentOrder
+                        }
                     }
-                }
-                if (sessionGeneration == homeSessionGeneration.value) {
-                    notifyPinUpdateFailure("Unable to update channel sort mode", result.failureTraceIdOrNull())
+                    if (sessionGeneration == homeSessionGeneration.value) {
+                        notifyPinUpdateFailure("Unable to update channel sort mode", result.failureTraceIdOrNull())
+                    }
                 }
             }
         }
@@ -5425,28 +5548,28 @@ private data class HomeNotificationAuthority(
         val generation =
             beginSidebarOrderMutation(
                 serverId = serverId,
+                sentOrderSnapshot = next,
                 updateFields = { fields, gen -> fields.copy(jointChannelSortMode = gen) },
             )
         applySidebarOrderLocally(serverId = serverId, next = next)
         val request = SettingsServerSidebarOrderUpdateRequest(jointChannelSortMode = next.jointChannelSortMode)
-        when (val result = executeSidebarOrderUpdate(serverId, sessionGeneration, request)) {
-            is DataResult.Content -> {
-                if (canApplySidebarOrderWriteResponse(serverId, sessionGeneration, generation)) {
-                    applySidebarOrderLocally(serverId = serverId, next = result.data)
-                }
-            }
-            is DataResult.Empty -> Unit
-            is DataResult.Error,
-            is DataResult.NoPermission -> {
-                rollbackSidebarOrderFieldsIfLatest(serverId, sessionGeneration) { currentOrder, fields ->
-                    if (fields.jointChannelSortMode == generation) {
-                        currentOrder.copy(jointChannelSortMode = previousMode)
-                    } else {
-                        currentOrder
+        runSidebarOrderMutation(serverId, sessionGeneration, generation, request) { result ->
+            when (result) {
+                is DataResult.Content ->
+                    applyOrAdvanceSectionsVersionFromWriteResponse(serverId, sessionGeneration, generation, result.data)
+                is DataResult.Empty -> Unit
+                is DataResult.Error,
+                is DataResult.NoPermission -> {
+                    rollbackSidebarOrderFieldsIfLatest(serverId, sessionGeneration) { currentOrder, fields ->
+                        if (fields.jointChannelSortMode == generation) {
+                            currentOrder.copy(jointChannelSortMode = previousMode)
+                        } else {
+                            currentOrder
+                        }
                     }
-                }
-                if (sessionGeneration == homeSessionGeneration.value) {
-                    notifyPinUpdateFailure("Unable to update joint channel sort mode", result.failureTraceIdOrNull())
+                    if (sessionGeneration == homeSessionGeneration.value) {
+                        notifyPinUpdateFailure("Unable to update joint channel sort mode", result.failureTraceIdOrNull())
+                    }
                 }
             }
         }
@@ -5469,13 +5592,32 @@ private data class HomeNotificationAuthority(
     ) {
         sidebarOrderMutex.withLock {
             if (sessionGeneration != homeSessionGeneration.value) return@withLock
-            val reloadFence = captureSidebarOrderFetchFence(serverId)
+            val (canStartNow, reloadStartGen) =
+                synchronized(sidebarOrderStateLock) {
+                    val inFlight = (sidebarOrderMutationsInFlightByServer[serverId] ?: 0) > 0
+                    if (inFlight) {
+                        pendingConflictReloadServers.add(serverId)
+                    }
+                    (!inFlight) to (sidebarOrderGenerationByServer[serverId] ?: 0L)
+                }
+            if (!canStartNow) return@withLock
             when (val result = loadSidebarOrder(serverId)) {
                 is DataResult.Content -> {
-                    if (
-                        sessionGeneration == homeSessionGeneration.value &&
-                            canApplyFetchedSidebarOrder(reloadFence, serverId)
-                    ) {
+                    val shouldApply =
+                        synchronized(sidebarOrderStateLock) {
+                            if (sessionGeneration != homeSessionGeneration.value) {
+                                false
+                            } else if ((sidebarOrderMutationsInFlightByServer[serverId] ?: 0) > 0) {
+                                pendingConflictReloadServers.add(serverId)
+                                false
+                            } else if ((sidebarOrderGenerationByServer[serverId] ?: 0L) != reloadStartGen) {
+                                false
+                            } else {
+                                bumpSidebarPinChangeVersionLocked(serverId)
+                                true
+                            }
+                        }
+                    if (shouldApply) {
                         applySidebarOrderLocally(serverId = serverId, next = result.data)
                     }
                 }
@@ -5513,6 +5655,8 @@ private data class HomeNotificationAuthority(
                 beginSidebarOrderMutation(
                     serverId = serverId,
                     pinnedItems = changedPinnedItems,
+                    sentPinnedList = if (changedPinnedItems.isNotEmpty()) next.typedPinnedOrLegacy() else null,
+                    sentOrderSnapshot = next,
                     updateFields = { fields, gen ->
                         fields.copy(
                             sections = gen,
@@ -5532,25 +5676,28 @@ private data class HomeNotificationAuthority(
                     // the server keeps the conversation pinned.
                     pinned = next.pinned.takeIf { it != previous.pinned }
                 )
-            when (val result = executeSidebarOrderUpdate(serverId, sessionGeneration, request)) {
-                is DataResult.Content -> {
-                    if (canApplySidebarOrderWriteResponse(serverId, sessionGeneration, generation)) {
-                        applySidebarOrderLocally(serverId = serverId, next = result.data)
-                    } else if (sessionGeneration == homeSessionGeneration.value) {
-                        val currentOrder = currentLocalSidebarOrderFor(serverId)
-                        if (currentOrder != null && result.data.sectionsVersion > currentOrder.sectionsVersion) {
-                            applySidebarOrderLocally(
+            runSidebarOrderMutation(serverId, sessionGeneration, generation, request) { result ->
+                when (result) {
+                    is DataResult.Content ->
+                        applyOrAdvanceSectionsVersionFromWriteResponse(serverId, sessionGeneration, generation, result.data)
+                    is DataResult.Empty -> Unit
+                    is DataResult.Error -> {
+                        if (result.error.code == "http_409") {
+                            markConflictReloadPending(serverId, sessionGeneration)
+                        } else {
+                            rollbackSidebarSectionsIfLatest(
                                 serverId = serverId,
-                                next = currentOrder.copy(sectionsVersion = result.data.sectionsVersion),
+                                sessionGeneration = sessionGeneration,
+                                generation = generation,
+                                previous = previous,
+                                pinnedChanged = changedPinnedItems.isNotEmpty(),
                             )
+                            if (sessionGeneration == homeSessionGeneration.value) {
+                                notifyPinUpdateFailure(failureMessage, result.error.traceId)
+                            }
                         }
                     }
-                }
-                is DataResult.Empty -> Unit
-                is DataResult.Error -> {
-                    if (result.error.code == "http_409") {
-                        reloadSidebarOrderAfterConflict(serverId, sessionGeneration)
-                    } else {
+                    is DataResult.NoPermission -> {
                         rollbackSidebarSectionsIfLatest(
                             serverId = serverId,
                             sessionGeneration = sessionGeneration,
@@ -5559,20 +5706,8 @@ private data class HomeNotificationAuthority(
                             pinnedChanged = changedPinnedItems.isNotEmpty(),
                         )
                         if (sessionGeneration == homeSessionGeneration.value) {
-                            notifyPinUpdateFailure(failureMessage, result.error.traceId)
+                            notifyPinUpdateFailure(failureMessage, result.blocker.traceId)
                         }
-                    }
-                }
-                is DataResult.NoPermission -> {
-                    rollbackSidebarSectionsIfLatest(
-                        serverId = serverId,
-                        sessionGeneration = sessionGeneration,
-                        generation = generation,
-                        previous = previous,
-                        pinnedChanged = changedPinnedItems.isNotEmpty(),
-                    )
-                    if (sessionGeneration == homeSessionGeneration.value) {
-                        notifyPinUpdateFailure(failureMessage, result.blocker.traceId)
                     }
                 }
             }
@@ -5586,6 +5721,10 @@ private data class HomeNotificationAuthority(
         previous: SettingsServerSidebarOrderSnapshot,
         pinnedChanged: Boolean,
     ) {
+        val lastSucceededPinnedGen =
+            synchronized(sidebarOrderStateLock) {
+                lastSucceededPinnedWriteGenByServer[serverId] ?: 0L
+            }
         rollbackSidebarOrderFieldsIfLatest(serverId, sessionGeneration) { currentOrder, fields ->
             if (fields.sections != generation) return@rollbackSidebarOrderFieldsIfLatest currentOrder
             val withSections =
@@ -5594,7 +5733,12 @@ private data class HomeNotificationAuthority(
                     sectionOrder = previous.sectionOrder,
                     sectionPlacements = previous.sectionPlacements,
                 )
-            if (pinnedChanged && fields.pinnedOrder == generation && sidebarOrderGenerationFor(serverId) == generation) {
+            if (
+                pinnedChanged &&
+                    fields.pinnedOrder == generation &&
+                    generation > lastSucceededPinnedGen &&
+                    sidebarOrderGenerationFor(serverId) == generation
+            ) {
                 withSections.copy(
                     pinned = previous.pinned,
                     pinnedChannelIds = previous.pinnedChannelIds,
@@ -6590,6 +6734,7 @@ private data class HomeNotificationAuthority(
         val generation =
             beginSidebarOrderMutation(
                 serverId = serverId,
+                sentOrderSnapshot = next,
                 hiddenDmIds = listOf(conversationId),
             )
         applySidebarOrderLocally(serverId = serverId, next = next)
@@ -6598,41 +6743,41 @@ private data class HomeNotificationAuthority(
             reduceState(_state.value.copy(selectedConversationId = null))
         }
         val request = SettingsServerSidebarOrderUpdateRequest(hiddenDmIds = next.hiddenDmIds)
-        when (val result = executeSidebarOrderUpdate(serverId, sessionGeneration, request)) {
-            is DataResult.Content -> {
-                if (canApplySidebarOrderWriteResponse(serverId, sessionGeneration, generation)) {
-                    applySidebarOrderLocally(serverId = serverId, next = result.data)
-                }
-            }
-            is DataResult.Empty -> Unit
-            is DataResult.Error,
-            is DataResult.NoPermission -> {
-                val shouldRevert =
-                    synchronized(sidebarOrderStateLock) {
-                        sessionGeneration == homeSessionGeneration.value &&
-                            sidebarHiddenDmGenByServer[serverId]?.get(conversationId) == generation
-                    }
-                if (shouldRevert) {
-                    val currentOrder = currentLocalSidebarOrderFor(serverId)
-                    if (currentOrder != null) {
-                        val restored = currentOrder.withDirectMessagesUnhidden(setOf(conversationId))
-                        if (restored !== currentOrder) {
-                            synchronized(sidebarOrderStateLock) {
-                                sidebarPinChangeVersion += 1L
-                            }
-                            applySidebarOrderLocally(serverId = serverId, next = restored)
+        runSidebarOrderMutation(serverId, sessionGeneration, generation, request) { result ->
+            when (result) {
+                is DataResult.Content ->
+                    applyOrAdvanceSectionsVersionFromWriteResponse(serverId, sessionGeneration, generation, result.data)
+                is DataResult.Empty -> Unit
+                is DataResult.Error,
+                is DataResult.NoPermission -> {
+                    val shouldRevert =
+                        synchronized(sidebarOrderStateLock) {
+                            sessionGeneration == homeSessionGeneration.value &&
+                                sidebarHiddenDmGenByServer[serverId]?.get(conversationId) == generation &&
+                                generation > (lastSucceededHiddenDmWriteGenByServer[serverId] ?: 0L)
                         }
+                    if (shouldRevert) {
+                        val currentOrder = currentLocalSidebarOrderFor(serverId)
+                        if (currentOrder != null) {
+                            val restored = currentOrder.withDirectMessagesUnhidden(setOf(conversationId))
+                            if (restored !== currentOrder) {
+                                synchronized(sidebarOrderStateLock) {
+                                    bumpSidebarPinChangeVersionLocked(serverId)
+                                }
+                                applySidebarOrderLocally(serverId = serverId, next = restored)
+                            }
+                        }
+                        restoreClearedSelectionIfStillOnServer(
+                            sessionGeneration = sessionGeneration,
+                            serverId = serverId,
+                            accountId = accountId,
+                            conversationId = conversationId,
+                            clearedSelection = clearedSelection,
+                        )
                     }
-                    restoreClearedSelectionIfStillOnServer(
-                        sessionGeneration = sessionGeneration,
-                        serverId = serverId,
-                        accountId = accountId,
-                        conversationId = conversationId,
-                        clearedSelection = clearedSelection,
-                    )
-                }
-                if (sessionGeneration == homeSessionGeneration.value) {
-                    notifyPinUpdateFailure("Unable to close chat", result.failureTraceIdOrNull())
+                    if (sessionGeneration == homeSessionGeneration.value) {
+                        notifyPinUpdateFailure("Unable to close chat", result.failureTraceIdOrNull())
+                    }
                 }
             }
         }
@@ -6651,20 +6796,20 @@ private data class HomeNotificationAuthority(
         val generation =
             beginSidebarOrderMutation(
                 serverId = serverId,
+                sentOrderSnapshot = next,
                 hiddenDmIds = listOf(conversationId),
             )
         applySidebarOrderLocally(serverId = serverId, next = next)
         val request = SettingsServerSidebarOrderUpdateRequest(hiddenDmIds = next.hiddenDmIds)
-        when (val result = executeSidebarOrderUpdate(serverId, sessionGeneration, request)) {
-            is DataResult.Content -> {
-                if (canApplySidebarOrderWriteResponse(serverId, sessionGeneration, generation)) {
-                    applySidebarOrderLocally(serverId = serverId, next = result.data)
-                }
+        runSidebarOrderMutation(serverId, sessionGeneration, generation, request) { result ->
+            when (result) {
+                is DataResult.Content ->
+                    applyOrAdvanceSectionsVersionFromWriteResponse(serverId, sessionGeneration, generation, result.data)
+                is DataResult.Empty -> Unit
+                // Best effort, as on the web: the row stays shown here; the next sidebar-order load agrees with the server.
+                is DataResult.Error,
+                is DataResult.NoPermission -> diagnosticsLogger("home_reopen_closed_conversation_failed serverId=${serverId.value}")
             }
-            is DataResult.Empty -> Unit
-            // Best effort, as on the web: the row stays shown here; the next sidebar-order load agrees with the server.
-            is DataResult.Error,
-            is DataResult.NoPermission -> diagnosticsLogger("home_reopen_closed_conversation_failed serverId=${serverId.value}")
         }
     }
 
@@ -7050,6 +7195,59 @@ private data class HomeNotificationAuthority(
         return applyHomeSnapshotLocally { snapshot -> snapshot.withChannelActivityMute(settings) }
     }
 
+    private enum class RealtimeSidebarOrderGate {
+        ApplyNow,
+        SuppressedQueued,
+        DropSupersededEcho,
+    }
+
+    private fun gatePerReceiverServerOrder(update: PerReceiverServerOrderUpdate): RealtimeSidebarOrderGate =
+        synchronized(sidebarOrderStateLock) {
+            val serverId = update.serverId
+            if ((sidebarOrderMutationsInFlightByServer[serverId] ?: 0) <= 0) {
+                return@synchronized RealtimeSidebarOrderGate.ApplyNow
+            }
+            val latestGen = sidebarOrderGenerationByServer[serverId] ?: 0L
+            val sentByGen = sentOrderByGenByServer[serverId]
+            val isSupersededOwnEcho =
+                sentByGen != null &&
+                    sentByGen.entries.any { (gen, sentOrder) ->
+                        gen < latestGen && sentOrder == update.sidebarOrder
+                    }
+            if (isSupersededOwnEcho) {
+                return@synchronized RealtimeSidebarOrderGate.DropSupersededEcho
+            }
+            val existing = queuedPerReceiverServerOrderByServer[serverId]
+            if (existing == null || update.version >= existing.version) {
+                queuedPerReceiverServerOrderByServer[serverId] = update
+            }
+            RealtimeSidebarOrderGate.SuppressedQueued
+        }
+
+    private fun gatePerReceiverPinned(update: PerReceiverPinnedUpdate): RealtimeSidebarOrderGate =
+        synchronized(sidebarOrderStateLock) {
+            val serverId = update.serverId
+            if ((sidebarOrderMutationsInFlightByServer[serverId] ?: 0) <= 0) {
+                return@synchronized RealtimeSidebarOrderGate.ApplyNow
+            }
+            val sentByGen = sentPinnedByGenByServer[serverId]
+            val latestPinGen = sentByGen?.keys?.maxOrNull() ?: 0L
+            val incomingPinned = update.sidebarOrder.typedPinnedOrLegacy()
+            val isSupersededOwnEcho =
+                sentByGen != null &&
+                    sentByGen.entries.any { (gen, sentPinned) ->
+                        gen < latestPinGen && sentPinned == incomingPinned
+                    }
+            if (isSupersededOwnEcho) {
+                return@synchronized RealtimeSidebarOrderGate.DropSupersededEcho
+            }
+            val existing = queuedPerReceiverPinnedByServer[serverId]
+            if (existing == null || update.version >= existing.version) {
+                queuedPerReceiverPinnedByServer[serverId] = update
+            }
+            RealtimeSidebarOrderGate.SuppressedQueued
+        }
+
     private fun applyPerReceiverServerOrder(update: PerReceiverServerOrderUpdate): Boolean {
         if (!canApplyPerReceiverState(
                 serverId = update.serverId,
@@ -7060,19 +7258,35 @@ private data class HomeNotificationAuthority(
         ) {
             return false
         }
+        when (gatePerReceiverServerOrder(update)) {
+            RealtimeSidebarOrderGate.SuppressedQueued -> {
+                diagnosticsLogger(
+                    "per_receiver_server_order_suppressed reason=local_mutation_in_flight_queued " +
+                        "serverId=${update.serverId.value} version=${update.version}"
+                )
+                return false
+            }
+            RealtimeSidebarOrderGate.DropSupersededEcho -> {
+                perReceiverStateVersionStore.recordApplied(
+                    serverId = update.serverId,
+                    memberId = update.memberId,
+                    scope = PerReceiverStateScope.ServerOrder,
+                    incomingVersion = update.version
+                )
+                diagnosticsLogger(
+                    "per_receiver_server_order_suppressed reason=superseded_local_echo " +
+                        "serverId=${update.serverId.value} version=${update.version}"
+                )
+                return false
+            }
+            RealtimeSidebarOrderGate.ApplyNow -> Unit
+        }
         perReceiverStateVersionStore.recordApplied(
             serverId = update.serverId,
             memberId = update.memberId,
             scope = PerReceiverStateScope.ServerOrder,
             incomingVersion = update.version
         )
-        if (hasInFlightSidebarOrderMutation(update.serverId)) {
-            diagnosticsLogger(
-                "per_receiver_server_order_suppressed reason=local_mutation_in_flight " +
-                    "serverId=${update.serverId.value} version=${update.version}"
-            )
-            return false
-        }
         return applySidebarOrderLocally(
             serverId = update.serverId,
             next = update.sidebarOrder
@@ -7089,21 +7303,37 @@ private data class HomeNotificationAuthority(
         ) {
             return false
         }
+        when (gatePerReceiverPinned(update)) {
+            RealtimeSidebarOrderGate.SuppressedQueued -> {
+                diagnosticsLogger(
+                    "per_receiver_pinned_suppressed reason=local_mutation_in_flight_queued " +
+                        "serverId=${update.serverId.value} version=${update.version}"
+                )
+                return false
+            }
+            RealtimeSidebarOrderGate.DropSupersededEcho -> {
+                perReceiverStateVersionStore.recordApplied(
+                    serverId = update.serverId,
+                    memberId = update.memberId,
+                    scope = PerReceiverStateScope.Pinned,
+                    incomingVersion = update.version
+                )
+                diagnosticsLogger(
+                    "per_receiver_pinned_suppressed reason=superseded_local_echo " +
+                        "serverId=${update.serverId.value} version=${update.version}"
+                )
+                return false
+            }
+            RealtimeSidebarOrderGate.ApplyNow -> Unit
+        }
         perReceiverStateVersionStore.recordApplied(
             serverId = update.serverId,
             memberId = update.memberId,
             scope = PerReceiverStateScope.Pinned,
             incomingVersion = update.version
         )
-        if (hasInFlightSidebarOrderMutation(update.serverId)) {
-            diagnosticsLogger(
-                "per_receiver_pinned_suppressed reason=local_mutation_in_flight " +
-                    "serverId=${update.serverId.value} version=${update.version}"
-            )
-            return false
-        }
         synchronized(sidebarOrderStateLock) {
-            sidebarPinChangeVersion += 1L
+            bumpSidebarPinChangeVersionLocked(update.serverId)
         }
         return applySidebarOrderLocally(
             serverId = update.serverId,

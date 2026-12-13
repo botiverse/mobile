@@ -457,6 +457,286 @@ class SharedHomeStoreMutationGenerationsAndRollbackTest {
         assertFalse(failures.isEmpty())
     }
 
+    @Test
+    fun suppressedRealtimePinDuringReorderReplaysAfterWriteFinishesAndCrossServerWriteDoesNotSuppress() = runTest {
+        val initial =
+            SettingsServerSidebarOrderSnapshot(
+                channelOrder = listOf("channel-1", "channel-2"),
+                channelSortMode = "manual",
+                pinnedSortMode = "manual",
+            )
+        val reorderGate = CompletableDeferred<DataResult<SettingsServerSidebarOrderSnapshot>>()
+        val sessionStore = InMemoryRaftAuthSessionStore(authSessionFixture())
+        val store =
+            SharedHomeStore(
+                authStore = sessionStore,
+                dataSource =
+                    SharedHomeDataSource(
+                        sessionStore = sessionStore,
+                        api = RootEmptyHomeApi,
+                        parseHome = { payload, _ -> DataResult.Content(sampleHome(payload.serverId, initial)) },
+                    ),
+                scope = backgroundScope,
+                loadSidebarOrder = { DataResult.Content(initial) },
+                updateSidebarOrder = { reorderGate.await() },
+            )
+        store.accept(SharedHomeIntent.Start)
+
+        // Start a channel reorder on server-1.
+        val reorderJob = launch {
+            store.accept(SharedHomeIntent.ReorderSidebar(channelOrder = listOf("channel-2", "channel-1")))
+        }
+        runCurrent()
+        assertEquals(listOf("channel-2", "channel-1"), store.sidebarOrder().channelOrder)
+
+        // While server-1's reorder is in flight, another device pins channel-2 on server-1.
+        store.accept(
+            SharedHomeIntent.ApplyRealtimeEvent(
+                serverId = "server-1",
+                event =
+                    PerReceiverPinnedChanged(
+                        serverId = ServerId("server-1"),
+                        pinned = listOf(SettingsServerSidebarPinnedItem(kind = "channel", id = "channel-2")),
+                        pinnedVersion = 5L,
+                    ),
+            )
+        )
+        assertEquals(emptyList(), store.sidebarOrder().pinnedChannelIds, "suppressed while local write is in flight")
+
+        // Switch to server-2 while server-1's write is still in flight: server-2 realtime pin must NOT be suppressed.
+        store.accept(SharedHomeIntent.SelectServer(ServerId("server-2")))
+        store.accept(
+            SharedHomeIntent.ApplyRealtimeEvent(
+                serverId = "server-2",
+                event =
+                    PerReceiverPinnedChanged(
+                        serverId = ServerId("server-2"),
+                        pinned = listOf(SettingsServerSidebarPinnedItem(kind = "channel", id = "channel-1")),
+                        pinnedVersion = 2L,
+                    ),
+            )
+        )
+        assertEquals(listOf("channel-1"), store.sidebarOrder().pinnedChannelIds)
+
+        // Switch back to server-1 and finish the reorder with a server snapshot produced BEFORE channel-2's pin.
+        store.accept(SharedHomeIntent.SelectServer(ServerId("server-1")))
+        reorderGate.complete(
+            DataResult.Content(
+                initial.copy(
+                    channelOrder = listOf("channel-2", "channel-1"),
+                    pinned = emptyList(),
+                    pinnedChannelIds = emptyList(),
+                    pinnedOrder = emptyList(),
+                )
+            )
+        )
+        reorderJob.join()
+
+        assertEquals(listOf("channel-2", "channel-1"), store.sidebarOrder().channelOrder)
+        assertEquals(
+            listOf("channel-2"),
+            store.sidebarOrder().pinnedChannelIds,
+            "queued realtime pin must replay once server-1's in-flight mutation finishes",
+        )
+    }
+
+    @Test
+    fun lateFailureAfterNewerPinOrCloseDirectMessageSucceededDoesNotUndoSavedItem() = runTest {
+        val initial = SettingsServerSidebarOrderSnapshot(pinnedSortMode = "manual")
+        val pinGateA = CompletableDeferred<DataResult<SettingsServerSidebarOrderSnapshot>>()
+        val pinGateB = CompletableDeferred<DataResult<SettingsServerSidebarOrderSnapshot>>()
+        val closeGateX = CompletableDeferred<DataResult<SettingsServerSidebarOrderSnapshot>>()
+        val closeGateY = CompletableDeferred<DataResult<SettingsServerSidebarOrderSnapshot>>()
+        var pinCall = 0
+        var closeCall = 0
+        val sessionStore = InMemoryRaftAuthSessionStore(authSessionFixture())
+        val homeWithTwoDms =
+            sampleHome(ServerId("server-1"), initial).copy(
+                directMessages =
+                    listOf(
+                        HomeDirectMessageRow(
+                            threadId = ThreadId("dm-1"),
+                            channelId = ChannelId("dm-1"),
+                            name = "Peer 1",
+                            directMessagePeerType = "human",
+                            presenceMemberId = MemberId("user-2"),
+                            unreadCountKnown = true,
+                        ),
+                        HomeDirectMessageRow(
+                            threadId = ThreadId("dm-2"),
+                            channelId = ChannelId("dm-2"),
+                            name = "Peer 2",
+                            directMessagePeerType = "human",
+                            presenceMemberId = MemberId("user-3"),
+                            unreadCountKnown = true,
+                        ),
+                    )
+            )
+        val store =
+            SharedHomeStore(
+                authStore = sessionStore,
+                dataSource =
+                    SharedHomeDataSource(
+                        sessionStore = sessionStore,
+                        api = RootEmptyHomeApi,
+                        parseHome = { _, _ -> DataResult.Content(homeWithTwoDms) },
+                    ),
+                scope = backgroundScope,
+                loadSidebarOrder = { DataResult.Content(initial) },
+                updateSidebarOrder = { request ->
+                    if (request.hiddenDmIds != null) {
+                        closeCall += 1
+                        if (closeCall == 1) closeGateX.await() else closeGateY.await()
+                    } else {
+                        pinCall += 1
+                        if (pinCall == 1) pinGateA.await() else pinGateB.await()
+                    }
+                },
+            )
+        store.accept(SharedHomeIntent.Start)
+
+        // 1. Pin channel-1 (gen 1: [channel-1]), then pin channel-2 (gen 2: [channel-1, channel-2]).
+        // Gen 2 succeeds first on the server, then Gen 1 fails late -> channel-1 must remain pinned!
+        val pin1 = launch { store.accept(SharedHomeIntent.TogglePinned("channel-1")) }
+        runCurrent()
+        val pin2 = launch { store.accept(SharedHomeIntent.TogglePinned("channel-2")) }
+        runCurrent()
+
+        pinGateB.complete(
+            DataResult.Content(
+                initial.copy(
+                    pinned =
+                        listOf(
+                            SettingsServerSidebarPinnedItem(kind = "channel", id = "channel-1"),
+                            SettingsServerSidebarPinnedItem(kind = "channel", id = "channel-2"),
+                        ),
+                    pinnedChannelIds = listOf("channel-1", "channel-2"),
+                    pinnedOrder = listOf("channel-1", "channel-2"),
+                )
+            )
+        )
+        pin2.join()
+        pinGateA.complete(DataResult.Error(ScreenError(code = "pin_timeout", retryable = true)))
+        pin1.join()
+        assertEquals(
+            listOf("channel-1", "channel-2"),
+            store.sidebarOrder().pinnedChannelIds,
+            "failed earlier pin must not undo a pin already persisted by a later full-list write",
+        )
+
+        // 2. Close dm-1 (gen 3: [dm-1]), then close dm-2 (gen 4: [dm-1, dm-2]).
+        // Gen 4 succeeds first, then Gen 3 fails late -> dm-1 must remain hidden!
+        val close1 = launch { store.accept(SharedHomeIntent.CloseDirectMessage("dm-1")) }
+        runCurrent()
+        val close2 = launch { store.accept(SharedHomeIntent.CloseDirectMessage("dm-2")) }
+        runCurrent()
+
+        closeGateY.complete(
+            DataResult.Content(
+                store.sidebarOrder().copy(hiddenDmIds = listOf("dm-1", "dm-2"))
+            )
+        )
+        close2.join()
+        closeGateX.complete(DataResult.Error(ScreenError(code = "close_timeout", retryable = true)))
+        close1.join()
+        assertEquals(
+            listOf("dm-1", "dm-2"),
+            store.sidebarOrder().hiddenDmIds,
+            "failed earlier DM close must not unhide a DM already persisted by a later full-list write",
+        )
+    }
+
+    @Test
+    fun conflict409ReloadAppliesAuthoritativeOrderAndDroppedPinResponsePreservesSectionsVersion() = runTest {
+        val initial = SettingsServerSidebarOrderSnapshot(pinnedSortMode = "manual", sectionsVersion = 1L)
+        val pinGateA = CompletableDeferred<DataResult<SettingsServerSidebarOrderSnapshot>>()
+        val pinGateB = CompletableDeferred<DataResult<SettingsServerSidebarOrderSnapshot>>()
+        val requests = mutableListOf<SettingsServerSidebarOrderUpdateRequest>()
+        val conflictReloadedOrder =
+            initial.copy(
+                customSections = listOf(SettingsServerSidebarCustomSection(id = "sec-server", name = "From Server")),
+                sectionOrder = listOf("sec-server"),
+                sectionsVersion = 9L,
+            )
+        var loadCount = 0
+        val sessionStore = InMemoryRaftAuthSessionStore(authSessionFixture())
+        val store =
+            SharedHomeStore(
+                authStore = sessionStore,
+                dataSource =
+                    SharedHomeDataSource(
+                        sessionStore = sessionStore,
+                        api = RootEmptyHomeApi,
+                        parseHome = { payload, _ -> DataResult.Content(sampleHome(payload.serverId, initial)) },
+                    ),
+                scope = backgroundScope,
+                loadSidebarOrder = {
+                    loadCount += 1
+                    DataResult.Content(if (loadCount == 1) initial else conflictReloadedOrder)
+                },
+                updateSidebarOrder = { request ->
+                    requests += request
+                    when (requests.size) {
+                        1 -> pinGateA.await()
+                        2 -> pinGateB.await()
+                        3 ->
+                            DataResult.Content(
+                                storeOrderSnapshot(initial, request).copy(
+                                    customSections = request.customSections ?: emptyList(),
+                                    sectionOrder = request.sectionOrder ?: emptyList(),
+                                    sectionsVersion = 6L,
+                                )
+                            )
+                        else -> DataResult.Error(ScreenError(code = "http_409", retryable = false))
+                    }
+                },
+            )
+        store.accept(SharedHomeIntent.Start)
+
+        // Pin A and Pin B concurrently; B finishes first at sectionsVersion=2, then dropped A returns sectionsVersion=5.
+        val pinA = launch { store.accept(SharedHomeIntent.TogglePinned("channel-1")) }
+        runCurrent()
+        val pinB = launch { store.accept(SharedHomeIntent.TogglePinned("channel-2")) }
+        runCurrent()
+
+        pinGateB.complete(
+            DataResult.Content(
+                initial.copy(
+                    pinned =
+                        listOf(
+                            SettingsServerSidebarPinnedItem(kind = "channel", id = "channel-1"),
+                            SettingsServerSidebarPinnedItem(kind = "channel", id = "channel-2"),
+                        ),
+                    pinnedChannelIds = listOf("channel-1", "channel-2"),
+                    pinnedOrder = listOf("channel-1", "channel-2"),
+                    sectionsVersion = 2L,
+                )
+            )
+        )
+        pinB.join()
+        pinGateA.complete(
+            DataResult.Content(
+                initial.copy(
+                    pinned = listOf(SettingsServerSidebarPinnedItem(kind = "channel", id = "channel-1")),
+                    pinnedChannelIds = listOf("channel-1"),
+                    pinnedOrder = listOf("channel-1"),
+                    sectionsVersion = 5L,
+                )
+            )
+        )
+        pinA.join()
+        assertEquals(5L, store.sidebarOrder().sectionsVersion, "dropped pin response must preserve higher sectionsVersion")
+
+        // Next section edit must send sectionsVersion = 5L.
+        store.accept(SharedHomeIntent.CreateSidebarSection(name = "Local Section", emoji = null))
+        assertEquals(5L, requests[2].sectionsVersion)
+
+        // A section edit hitting http_409 must reload and apply the authoritative server order (not drop the reload).
+        store.accept(SharedHomeIntent.CreateSidebarSection(name = "Conflicting Section", emoji = null))
+        assertEquals(9L, store.sidebarOrder().sectionsVersion)
+        assertEquals(listOf("sec-server"), store.sidebarOrder().sectionOrder)
+    }
+
     private fun storeOrderSnapshot(
         base: SettingsServerSidebarOrderSnapshot,
         request: SettingsServerSidebarOrderUpdateRequest,

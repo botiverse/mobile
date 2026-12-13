@@ -573,10 +573,8 @@ sealed interface TasksPresentationIntent {
     private val statusJobsByTaskKey: MutableMap<String, Job> = LinkedHashMap()
     private val assignJobsByTaskKey: MutableMap<String, Job> = LinkedHashMap()
 
-    private fun taskMutationJobKey(taskId: TaskId): String {
-        val serverKey = useCase.currentServerId()?.value?.trim().orEmpty()
-        return "$serverKey\u0000${taskId.value.trim()}"
-    }
+    private fun taskMutationJobKey(taskId: TaskId): String =
+        taskId.value.trim()
 
     private fun cancelAllTaskMutationJobs() {
         val jobs =
