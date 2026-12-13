@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.isJointActivityRow
 import build.raft.app.model.InboxItemKind
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -19,8 +20,71 @@ import kotlinx.serialization.json.JsonPrimitive
  *
  * Read-only tracing: never mutates the store and never throws.
  * No IDs, names, or raw seqs are included — closed-set enums and bounded whole numbers only.
+ *
+ * Each flip is also sent as `slock.state.transition` (the family `activity:inplace_check` uses, which
+ * may carry a row id), event [ActivityUnreadFlipTraceEvent], entityId the row's inbox key (web
+ * `store/inboxUnreadFlipTrace.ts`, #raft-architecture:#67): [ActivityUnreadStateFlipped.rowFlipTraceAttrs].
+ * A clear made by a server answer carries that row as the answer served it there
+ * ([ActivityUnreadFlipAnsweredRow], slock #19019); the event above never does.
  */
 @RaftCoreInternalApi const val RaftActivityUnreadStateFlippedTraceName = "slock.activity.unread_state_flipped"
+
+/** The `slock.state.transition` event each flip is also sent as (web `activity:unread_flip`). */
+@RaftCoreInternalApi const val ActivityUnreadFlipTraceEvent = "activity:unread_flip"
+
+/**
+ * slock #19019 (#raft-architecture:#67): a row as a server answer served it (a list load or a row
+ * re-read), before this store's read and Done holds, live keeps and merges. Only a clear
+ * (`direction=to_read`) that answer made carries it, as the `answered_*` fields of
+ * `activity:unread_flip`'s `outcomeDetail`. Ids, seqs and the backend name only; `-` for none.
+ */
+@RaftCoreInternalApi data class ActivityUnreadFlipAnsweredRow(
+    val unreadCount: Int,
+    /** The served `latestActivitySeq`. */
+    val seq: String?,
+    /** A thread's `latestActivityMessageId`, a channel or DM's `lastMessageId`. */
+    val lastMessageId: String?,
+    /** `readState.maxReadSeq` when the row was served with a `present` cursor. */
+    val maxReadSeq: String?,
+    /** That cursor's `readState.readStateVersion`. */
+    val readStateVersion: Long?,
+    /**
+     * The cursor the served count used (`materializedLastReadSeq`). `GET /api/channels/inbox` does not
+     * serve it today (slock `mapInboxPolicyRowsToItems` leaves it out), so this stays null (`-`), as on web.
+     */
+    val materializedReadSeq: String? = null,
+    /** The answer's `X-Raft-Inbox-Backend`. */
+    val backend: String?,
+) {
+    /** The `answered_*` fields, in web's order, each led by `;`. */
+    fun outcomeDetail(): String =
+        ";answered_unread_count=$unreadCount" +
+            ";answered_seq=${seq.orDash()}" +
+            ";answered_last_message_id=${lastMessageId.orDash()}" +
+            ";answered_max_read_seq=${maxReadSeq.orDash()}" +
+            ";answered_read_state_version=${readStateVersion?.toString().orDash()}" +
+            ";answered_materialized_read_seq=${materializedReadSeq.orDash()}" +
+            ";answered_backend=${backend.orDash()}"
+
+    companion object {
+        /** [item] exactly as the answer served it; [backend]: the answer's `X-Raft-Inbox-Backend`. */
+        fun of(item: InboxItem, backend: String?): ActivityUnreadFlipAnsweredRow =
+            ActivityUnreadFlipAnsweredRow(
+                unreadCount = item.unreadCount,
+                seq = item.latestActivitySeq,
+                lastMessageId = if (item.kind == InboxItemKind.Thread) item.latestActivityMessageId?.value else item.lastMessageId?.value,
+                maxReadSeq = item.readStateMaxReadSeq,
+                readStateVersion = item.readStateVersion,
+                backend = backend,
+            )
+
+        /** The conversation rows of one answer, by inbox key. */
+        fun byKey(items: List<InboxItem>, backend: String?): Map<String, ActivityUnreadFlipAnsweredRow> =
+            items.asSequence().filter { it.unreadFlipRowKindOrNull() != null }.associate { it.key to of(it, backend) }
+    }
+}
+
+private fun String?.orDash(): String = this?.trim()?.takeIf { it.isNotEmpty() } ?: "-"
 
 /** Unread counts are clamped at this ceiling (web `UNREAD_COUNT_CAP = 100`). */
 @RaftCoreInternalApi const val ActivityUnreadFlipCountCap = 100
@@ -83,6 +147,14 @@ import kotlinx.serialization.json.JsonPrimitive
     val unreadBefore: Int,
     val unreadAfter: Int,
     val flipsInChange: Int,
+    /** The row's inbox key (`activity:unread_flip`'s entityId only; never on the event above). */
+    val entityId: String = "",
+    /** A joint conversation's row (`activity:unread_flip`'s `joint=`). */
+    val joint: Boolean = false,
+    /** A clear made by a server answer: the row as that answer served it. Null for any other flip. */
+    val answered: ActivityUnreadFlipAnsweredRow? = null,
+    /** When the flip was seen (`activity:unread_flip`'s `meta.timestamp`). */
+    val timestampMillis: Long = 0L,
 ) {
     fun toTraceAttrs(): JsonObject =
         JsonObject(
@@ -97,6 +169,36 @@ import kotlinx.serialization.json.JsonPrimitive
                 put("unread_after", JsonPrimitive(unreadAfter.coerceIn(0, ActivityUnreadFlipCountCap)))
                 put("flips_in_change", JsonPrimitive(flipsInChange.coerceIn(0, ActivityUnreadFlipsInChangeCap)))
             },
+        )
+
+    /** Web `activity:unread_flip`'s `outcomeDetail`, then the answered row on an answer's clear. */
+    fun rowFlipOutcomeDetail(): String =
+        "direction=${direction.wireValue};source=${source.wireValue};cause=${cause.wireValue}" +
+            ";joint=${if (joint) 1 else 0};row_kind=${rowKind.wireValue};seq_changed=${seqChanged.wireValue}" +
+            (answered?.outcomeDetail() ?: "")
+
+    /** The same flip as `slock.state.transition` (web `emitStateTransitionTrace`): entityId the row's inbox key. */
+    fun rowFlipTraceAttrs(): JsonObject =
+        JsonObject(
+            mapOf(
+                "key" to
+                    JsonObject(
+                        mapOf(
+                            "domain" to JsonPrimitive(ActivityInPlaceCheckTraceDomain),
+                            "event" to JsonPrimitive(ActivityUnreadFlipTraceEvent),
+                            "outcome" to JsonPrimitive("applied"),
+                            "entityId" to JsonPrimitive(entityId),
+                        ),
+                    ),
+                "meta" to
+                    JsonObject(
+                        mapOf(
+                            "outcomeDetail" to JsonPrimitive(rowFlipOutcomeDetail()),
+                            "touched" to JsonPrimitive(1),
+                            "timestamp" to JsonPrimitive(timestampMillis),
+                        ),
+                    ),
+            ),
         )
 }
 
@@ -146,6 +248,8 @@ import kotlinx.serialization.json.JsonPrimitive
         previous: List<InboxItem>,
         next: List<InboxItem>,
         source: ActivityUnreadFlipSource,
+        /** The rows of the server answer this change applies, as served (by inbox key); null: no answer. */
+        answered: Map<String, ActivityUnreadFlipAnsweredRow>? = null,
     ): List<ActivityUnreadStateFlipped> {
         if (previous === next || source == ActivityUnreadFlipSource.UserAction) return emptyList()
         if (previous.isEmpty() || next.isEmpty()) return emptyList()
@@ -196,6 +300,10 @@ import kotlinx.serialization.json.JsonPrimitive
                         unreadBefore = old.unreadCount.coerceIn(0, ActivityUnreadFlipCountCap),
                         unreadAfter = row.unreadCount.coerceIn(0, ActivityUnreadFlipCountCap),
                         flipsInChange = totalFlips.coerceIn(0, ActivityUnreadFlipsInChangeCap),
+                        entityId = row.key,
+                        joint = row.isJointActivityRow(),
+                        answered = if (toUnread) null else answered?.get(row.key),
+                        timestampMillis = now,
                     ),
                 )
             }
@@ -211,6 +319,7 @@ import kotlinx.serialization.json.JsonPrimitive
         next: SharedActivityState,
         source: ActivityUnreadFlipSource,
         sink: (serverId: String, event: ActivityUnreadStateFlipped) -> Unit,
+        answered: Map<String, ActivityUnreadFlipAnsweredRow>? = null,
     ) {
         try {
             if (previous.ownerServerId != next.ownerServerId || previous.ownerUserId != next.ownerUserId) {
@@ -221,7 +330,7 @@ import kotlinx.serialization.json.JsonPrimitive
             val serverId = next.ownerServerId?.trim()?.takeIf { it.isNotEmpty() } ?: return
             val previousItems = previous.snapshot?.items ?: return
             val nextItems = next.snapshot?.items ?: return
-            val events = detectFlips(previousItems, nextItems, source)
+            val events = detectFlips(previousItems, nextItems, source, answered)
             for (event in events) {
                 sink(serverId, event)
             }

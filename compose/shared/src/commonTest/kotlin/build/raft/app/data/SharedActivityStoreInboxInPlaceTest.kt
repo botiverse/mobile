@@ -152,6 +152,36 @@ class SharedActivityStoreInboxInPlaceTest {
     }
 
     /**
+     * #raft-architecture:#81 (thread E, `thread_reply` `unread=2/3`, no `reread=position`): a
+     * `thread:updated` whose reply count is more than one past the row's carries replies this client
+     * never saw. The in-place patch counts the one reply it carries; the list is then read
+     * (throttled), as the position path re-reads the row (`row_reply_gap`). Before, nothing read it
+     * and the row stayed one or more short until a later read. One reply past the row (no gap) still
+     * reads nothing.
+     */
+    @Test
+    fun aThreadUpdatedPastTheRowsReplyCountByMoreThanOneReadsTheList() = runTest {
+        val f = loadedStore(listOf(otherRow, threadRow), inPlace = true)
+
+        f.store.dispatch(reply("r-21", seq = 21L, replyCount = 3))
+        advanceTimeBy(ActivityRealtimeBackgroundRefreshIntervalMillis + 1L)
+        runCurrent()
+        assertEquals(1, f.inbox.reads.size, "one reply past the row: in place, no read")
+        assertEquals(1, f.store.state.value.items.first { it.key == threadRow.key }.unreadCount)
+
+        // Replies 4 and 5 never reached this client: the frame for reply 6 says so by its count.
+        f.store.dispatch(reply("r-26", seq = 26L, replyCount = 6))
+        runCurrent()
+        val row = f.store.state.value.items.first { it.key == threadRow.key }
+        assertEquals(MessageId("r-26") to 6, row.latestActivityMessageId to row.replyCount, "the frame's reply still patches the row")
+        assertEquals(2, row.unreadCount, "the frame's own reply counts; the missed ones wait for the read")
+        advanceTimeBy(ActivityRealtimeBackgroundRefreshIntervalMillis + 1L)
+        runCurrent()
+        assertEquals(2, f.inbox.reads.size, "the gap reads the list")
+        assertEquals(InboxRefreshTriggerCount(InboxRefreshTrigger.ThreadReply), f.inbox.reads.last().trigger)
+    }
+
+    /**
      * `activity:inplace_check` thread_reply `unread=0/1;mention=0/1`: the shell still had the thread
      * selected, but no page was reading it (covered by a page opened from it, scrolled up, held
      * unread), so the server counted the reply that the in-place patch had shown as read. A live

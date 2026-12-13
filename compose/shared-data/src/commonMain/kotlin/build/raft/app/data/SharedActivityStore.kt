@@ -640,6 +640,23 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     /** `inbox_row_position_v1`: one report per lowering per 90 s (web #15560); under the realtime lock. */
     private val listRowLoweredDedupe = ActivityListRowLoweredDedupe()
     private val unreadFlipTrace = ActivityUnreadFlipTrace(nowMillis)
+
+    /**
+     * slock #19019: while a server answer (a list load, a row re-read) is applied, its rows as served
+     * (before holds and keeps), by inbox key, for the clears it makes ([withAnsweredRowsForFlips]).
+     */
+    private var unreadFlipAnswered: Map<String, ActivityUnreadFlipAnsweredRow>? = null
+
+    /** Web `withInboxAnsweredRows`: the flips [block] commits carry [served]'s rows as the answer served them. */
+    private inline fun <T> withAnsweredRowsForFlips(served: List<InboxItem>, backend: String?, block: () -> T): T {
+        val previous = unreadFlipAnswered
+        unreadFlipAnswered = ActivityUnreadFlipAnsweredRow.byKey(served, backend)
+        try {
+            return block()
+        } finally {
+            unreadFlipAnswered = previous
+        }
+    }
     private val doneReappearTrace = ActivityDoneReappearTrace(nowMillis)
     private val ownActivityRequests = OwnActivityRequestTracker(nowMillis, mintId = activityClientRequestIdGenerator)
     private var scopedMarkReadPredictionSource: Pair<ChannelId, ActivityUnreadFlipSource>? = null
@@ -3127,8 +3144,21 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val reply =
             event.latestReply?.toActivityLiveMessage(event)
                 ?: return RealtimeRowPatch.NeedsRead.also { applyThreadUpdatedPatch(event, intent) }
+        // #raft-architecture:#81: a reply count more than one past the listed row's means replies this
+        // client never saw (web isThreadReplyGap). The frame counts one of them; the others only the
+        // server can count, so the list is read again, as the position path re-reads the row
+        // (`row_reply_gap`). Before, this path took the one reply and kept the rest uncounted until
+        // some later read.
+        val existing = snapshot.items[existingIndex]
+        val replyGap = event.replyCount - existing.replyCount > 1
         val replyPatch = patchThreadRowWithMessage(existingIndex, reply, intent, current, snapshot, inPlace)
         val metaPatched = applyThreadUpdatedPatch(event, intent)
+        if (replyGap) {
+            diagnosticsLogger(
+                "activity_inplace event=reply_gap key=${existing.key} replyCount=${event.replyCount}/${existing.replyCount}"
+            )
+            return RealtimeRowPatch.NeedsRead
+        }
         return if (replyPatch == RealtimeRowPatch.Unchanged && metaPatched) RealtimeRowPatch.Patched else replyPatch
     }
 
@@ -4429,7 +4459,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     if (ownerUserId != null && result.data.items.isNotEmpty() && result.data.staleReason == null) {
                         onIngestActivityPreviews?.invoke(read.serverId, ownerUserId, result.data.items)
                     }
-                    applyRowAnswerLocked(applicable, result.data.items, backend, read.readMark.takeIf { result.data.staleReason == null })?.let(jobs::add)
+                    withAnsweredRowsForFlips(result.data.items, backend) {
+                        applyRowAnswerLocked(applicable, result.data.items, backend, read.readMark.takeIf { result.data.staleReason == null })
+                    }?.let(jobs::add)
                 }
                 result is DataResult.Empty -> applyRowAnswerLocked(applicable, emptyList(), backend, null)?.let(jobs::add)
                 // A failed row read falls back to the list read (an audit is not judged).
@@ -6077,20 +6109,23 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                             result is DataResult.Content &&
                                             result.data.staleReason == null &&
                                             result.data.hasMore
+                                    val answeredSnapshot = (result as? DataResult.Content)?.data
                                     keptShownOverStale =
-                                        applyLoadResult(
-                                            result = result,
-                                            server = server,
-                                            append = !refresh,
-                                            senderProfiles = senderProfiles,
-                                            intent = intent,
-                                            backgroundRefresh = backgroundRefresh,
-                                            // #raft-architecture:01d79dc0 / Web preserveLoadedInboxTail:
-                                            // a reset reads one window (<= 100 rows) and preserves
-                                            // the loaded All tail below it instead of chaining
-                                            // multi-page offset reads that can drop moving rows.
-                                            keepUnfetchedTail = preserveLoadedTail
-                                        )
+                                        withAnsweredRowsForFlips(answeredSnapshot?.items.orEmpty(), answeredSnapshot?.inboxBackend) {
+                                            applyLoadResult(
+                                                result = result,
+                                                server = server,
+                                                append = !refresh,
+                                                senderProfiles = senderProfiles,
+                                                intent = intent,
+                                                backgroundRefresh = backgroundRefresh,
+                                                // #raft-architecture:01d79dc0 / Web preserveLoadedInboxTail:
+                                                // a reset reads one window (<= 100 rows) and preserves
+                                                // the loaded All tail below it instead of chaining
+                                                // multi-page offset reads that can drop moving rows.
+                                                keepUnfetchedTail = preserveLoadedTail
+                                            )
+                                        }
                                     if (refresh && result is DataResult.Content && result.data.staleReason == null) {
                                         lastRowsReadAtEpochMillis = nowEpochMillis()
                                     }
@@ -9221,6 +9256,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             next = finalState,
             source = unreadFlipSource,
             sink = unreadFlipSink,
+            answered = unreadFlipAnswered,
         )
         doneReappearTrace.observeTransition(
             previous = previousState,
