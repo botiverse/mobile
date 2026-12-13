@@ -806,7 +806,7 @@ internal fun ThreadPageHeader(
                             RaftNativeNavBarTitleLeading.Channel(headerDisplay.channelKindGlyph)
                         else -> null
                     },
-                refreshing = payload.backgroundRefreshing,
+                refreshing = threadHeaderRefreshIndicatorVisible(payload),
                 chevron =
                     if (pullable) {
                         if (pullOpen) RaftNativeNavBarTitleChevron.Up else RaftNativeNavBarTitleChevron.Down
@@ -1861,6 +1861,30 @@ private fun threadHeaderSideColumnActions(
         onOpenTimeline = onOpenTimeline,
         onDeleteTask = onDeleteTask,
     )
+}
+
+/**
+ * Whether the conversation header may show a background-refresh spinner: only while a refresh is in
+ * flight before any conversation content (loaded messages, reply origin, or a settled empty state)
+ * is already rendered on screen. Once cached or loaded content is visible, background reconciliation
+ * runs silently without spinning in the header.
+ */
+internal fun threadHeaderRefreshIndicatorVisible(payload: RaftThreadScreenPayload): Boolean {
+    if (!payload.backgroundRefreshing) return false
+    val hasDisplayedContent =
+        payload.status == "content" ||
+            payload.messages.isNotEmpty() ||
+            payload.originMessage != null ||
+            !payload.originPreview.isNullOrBlank() ||
+            (
+                payload.status == "empty" &&
+                    !threadEmptyStandInAwaitsFirstLoad(
+                        status = payload.status,
+                        durableLastKnown = payload.durableLastKnown,
+                        mainLoadFailed = payload.mainLoadFailed,
+                    )
+            )
+    return !hasDisplayedContent
 }
 
 @Composable

@@ -1311,20 +1311,33 @@ internal fun stampSharedActivityDiagnosticsSequence(message: String): String =
  */
 private val sharedActivityDiagnosticsSequence = atomic(0L)
 
+internal fun activityHasDisplayedSnapshotContent(
+    state: SharedActivityState,
+    conversationListPending: Boolean = false,
+    toAnswerUiState: ActivityToAnswerUiState = ActivityToAnswerUiState.Disabled,
+): Boolean =
+    if (toAnswerUiState.showing) {
+        toAnswerUiState.state.items.isNotEmpty()
+    } else {
+        state.snapshot != null && !conversationListPending
+    }
+
 /**
- * Which refresh chrome the Activity page asks for (ticket 67609860, artin 10-28). The header's
- * top-right indicator shows only for [SharedActivityState.headerRefreshing]: the open, a server /
- * filter switch, or a resume / re-entry refresh after a while. Realtime, sync and periodic
- * background loads show nothing; the user's pull shows the pull indicator alone, never the header
- * one too (artin task #22). The header indicator is further delayed and held by
- * [rememberRaftDelayedIndicatorVisible] so a quick reload never flashes it.
+ * Which refresh chrome the Activity page asks for (ticket 67609860, artin 10-28). Once the active
+ * filter already has a cached snapshot rendered on screen ([hasDisplayedContent]), background
+ * refreshes stay silent in the header; when no content is displayed yet, the header indicator may
+ * show after [rememberRaftDelayedIndicatorVisible], and a user pull owns the pull indicator alone
+ * (artin task #22).
  */
 internal fun activityRefreshPresentation(
     headerRefreshing: Boolean,
-    pullRefreshing: Boolean
+    pullRefreshing: Boolean,
+    hasDisplayedContent: Boolean = false,
 ): ActivityRefreshPresentation =
     ActivityRefreshPresentation(
-        headerRefreshing = raftHeaderRefreshIndicatorVisible(refreshing = headerRefreshing, pullRefreshing = pullRefreshing),
+        headerRefreshing =
+            !hasDisplayedContent &&
+                raftHeaderRefreshIndicatorVisible(refreshing = headerRefreshing, pullRefreshing = pullRefreshing),
         pullRefreshing = pullRefreshing
     )
 
@@ -1533,7 +1546,18 @@ private fun SharedActivityPanelContent(
     prewarmActive: Boolean = active,
     toAnswerUiState: ActivityToAnswerUiState = ActivityToAnswerUiState.Disabled,
 ) {
-    val refreshPresentation = activityRefreshPresentation(state.headerRefreshing, state.pullRefreshing)
+    val hasDisplayedContent =
+        activityHasDisplayedSnapshotContent(
+            state = state,
+            conversationListPending = conversationListPending,
+            toAnswerUiState = toAnswerUiState,
+        )
+    val refreshPresentation =
+        activityRefreshPresentation(
+            headerRefreshing = state.headerRefreshing,
+            pullRefreshing = state.pullRefreshing,
+            hasDisplayedContent = hasDisplayedContent,
+        )
     // Delayed and held so a quick reload never flashes; a pull hides it at once.
     val headerRefreshIndicatorVisible =
         rememberRaftDelayedIndicatorVisible(refreshPresentation.headerRefreshing) && !refreshPresentation.pullRefreshing

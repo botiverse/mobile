@@ -803,13 +803,25 @@ class RaftHomeComponentsTest {
     }
 
     @Test
-    fun homeHeaderRefreshIndicatorHidesWhilePullIndicatorShows() {
-        // Non-pull refreshes (open, resume, realtime) keep the header spinner.
-        assertTrue(homeHeaderRefreshIndicatorVisible(contentRefreshing = true, pullRefreshing = false))
+    fun homeHeaderRefreshIndicatorHidesWhilePullIndicatorOrCachedContentShows() {
+        // Initial / empty load without cached rows still allows the header spinner when not pulled.
+        assertTrue(homeHeaderRefreshIndicatorVisible(contentRefreshing = true, pullRefreshing = false, hasDisplayedContent = false))
+        // Once cached rows are already on screen, background refreshes stay silent in the header.
+        assertFalse(homeHeaderRefreshIndicatorVisible(contentRefreshing = true, pullRefreshing = false, hasDisplayedContent = true))
         // artin task #22: a pulled refresh shows the pull indicator only.
-        assertFalse(homeHeaderRefreshIndicatorVisible(contentRefreshing = true, pullRefreshing = true))
-        assertFalse(homeHeaderRefreshIndicatorVisible(contentRefreshing = false, pullRefreshing = true))
-        assertFalse(homeHeaderRefreshIndicatorVisible(contentRefreshing = false, pullRefreshing = false))
+        assertFalse(homeHeaderRefreshIndicatorVisible(contentRefreshing = true, pullRefreshing = true, hasDisplayedContent = false))
+        assertFalse(homeHeaderRefreshIndicatorVisible(contentRefreshing = true, pullRefreshing = true, hasDisplayedContent = true))
+        assertFalse(homeHeaderRefreshIndicatorVisible(contentRefreshing = false, pullRefreshing = true, hasDisplayedContent = false))
+        assertFalse(homeHeaderRefreshIndicatorVisible(contentRefreshing = false, pullRefreshing = false, hasDisplayedContent = false))
+    }
+
+    @Test
+    fun homeServerDrawerHeaderHidesSpinnerWhenCachedConversationsAreShown() {
+        assertTrue(homeServerDrawerHeaderSpinning(HomeServerDrawerLoadStatus.Loading, hasCachedConversations = false))
+        assertTrue(homeServerDrawerHeaderSpinning(HomeServerDrawerLoadStatus.Refreshing, hasCachedConversations = false))
+        assertFalse(homeServerDrawerHeaderSpinning(HomeServerDrawerLoadStatus.Loading, hasCachedConversations = true))
+        assertFalse(homeServerDrawerHeaderSpinning(HomeServerDrawerLoadStatus.Refreshing, hasCachedConversations = true))
+        assertFalse(homeServerDrawerHeaderSpinning(HomeServerDrawerLoadStatus.Loaded, hasCachedConversations = false))
     }
 
     @Test
