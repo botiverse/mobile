@@ -885,12 +885,31 @@ private fun TestScope.runJointLiveCase(case: ActivityRowContractCase): List<Stri
                 val before = h.row()?.jointMessageId()
                 val readsBefore = h.inbox.reads.size
                 val mentions = if (step.mentionsViewer) listOf(MessageMention(type = "user", id = ViewerId)) else emptyList()
-                val author = if (step.counts == false) ViewerId else "user-2"
-                h.store.dispatch(
-                    SharedActivityIntent.ApplyRealtimeEvent(
-                        MessageNew(message(id, channelId = JointChannel, authorId = author, timestamp = step.createdAt ?: "", seq = seq).copy(mentions = mentions))
-                    )
-                )
+                val event =
+                    when (step.counts) {
+                        true ->
+                            MessageNew(
+                                message(id, channelId = JointChannel, authorId = "user-2", timestamp = step.createdAt ?: "", seq = seq)
+                                    .copy(mentions = mentions)
+                            )
+                        false ->
+                            MessageNew(
+                                message(id, channelId = JointChannel, authorId = ViewerId, timestamp = step.createdAt ?: "", seq = seq)
+                                    .copy(mentions = mentions)
+                            )
+                        null ->
+                            MessageNew(
+                                message(id, channelId = JointChannel, authorId = "system", timestamp = step.createdAt ?: "", seq = seq).let {
+                                    it.copy(
+                                        messageType = MessageType.System,
+                                        author = it.author.copy(kind = MemberKind.System),
+                                        mentions = mentions,
+                                    )
+                                },
+                                systemProvenance = null,
+                            )
+                    }
+                h.store.dispatch(SharedActivityIntent.ApplyRealtimeEvent(event))
                 settle()
                 val placed = h.row()?.jointMessageId() == id
                 val readAsked = h.inbox.reads.size > readsBefore || h.inbox.pending != null
