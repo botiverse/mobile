@@ -6894,12 +6894,11 @@
     <string name="external_agent_from_card_run_by_proposer_option">%1$s runs it</string>
     <string name="external_agent_from_card_run_by_human_option">I’ll sign it in myself</string>
     <string name="external_agent_from_card_consent_proposer">%1$s will run and control this agent and will get its login.</string>
-    <string name="external_agent_from_card_consent_hosted">The login will be saved on the Computer where %1$s runs.</string>
-    <string name="external_agent_from_card_consent_human">You sign it in on the machine that runs it. Only enter a code shown in your own terminal.</string>
+    <string name="external_agent_from_card_consent_proposer_hosted">%1$s will run and control this agent and get its login, saved on the Computer where %1$s runs.</string>
+    <string name="external_agent_from_card_consent_human">You sign it in yourself on the machine where it runs.</string>
     <string name="external_agent_from_card_channels">Joins</string>
     <string name="external_agent_from_card_channel_unknown">A channel you can’t see</string>
     <string name="external_agent_from_card_channel_not_visible">You can’t see this channel, so it can’t be added here.</string>
-    <string name="external_agent_from_card_seat">Uses 1 seat.</string>
     <string name="external_agent_from_card_create">Create agent</string>
     <string name="external_agent_from_card_created_title">Created %1$s</string>
     <string name="external_agent_from_card_waiting_for_claim">Waiting for %1$s to claim its login, until %2$s. Its page shows when it signs in.</string>

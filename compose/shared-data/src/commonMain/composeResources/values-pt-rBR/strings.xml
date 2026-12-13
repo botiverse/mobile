@@ -6673,12 +6673,11 @@
     <string name="external_agent_from_card_run_by_proposer_option">%1$s o executa</string>
     <string name="external_agent_from_card_run_by_human_option">Eu mesmo vou conectá-lo</string>
     <string name="external_agent_from_card_consent_proposer">%1$s vai executar e controlar este agente e vai receber o login dele.</string>
-    <string name="external_agent_from_card_consent_hosted">O login será salvo no Computer onde %1$s é executado.</string>
-    <string name="external_agent_from_card_consent_human">Você faz o login dele na máquina que o executa. Digite apenas um código mostrado no seu próprio terminal.</string>
+    <string name="external_agent_from_card_consent_proposer_hosted">%1$s vai executar e controlar este agente e receber o login dele, que fica salvo no Computer onde %1$s é executado.</string>
+    <string name="external_agent_from_card_consent_human">Você mesmo faz o login na máquina onde ele é executado.</string>
     <string name="external_agent_from_card_channels">Entra em</string>
     <string name="external_agent_from_card_channel_unknown">Um canal que você não vê</string>
     <string name="external_agent_from_card_channel_not_visible">Você não vê este canal, então ele não pode ser adicionado aqui.</string>
-    <string name="external_agent_from_card_seat">Usa 1 assento.</string>
     <string name="external_agent_from_card_create">Criar agente</string>
     <string name="external_agent_from_card_created_title">%1$s criado</string>
     <string name="external_agent_from_card_waiting_for_claim">Aguardando %1$s resgatar o login, até %2$s. A página dele mostra quando ele entrar.</string>

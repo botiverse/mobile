@@ -6673,12 +6673,11 @@
     <string name="external_agent_from_card_run_by_proposer_option">%1$s이(가) 실행</string>
     <string name="external_agent_from_card_run_by_human_option">내가 직접 로그인</string>
     <string name="external_agent_from_card_consent_proposer">%1$s이(가) 이 에이전트를 실행하고 제어하며 로그인을 받습니다.</string>
-    <string name="external_agent_from_card_consent_hosted">로그인은 %1$s이(가) 실행되는 Computer에 저장됩니다.</string>
-    <string name="external_agent_from_card_consent_human">이 에이전트를 실행하는 기기에서 직접 로그인합니다. 내 터미널에 표시된 코드만 입력하세요.</string>
+    <string name="external_agent_from_card_consent_proposer_hosted">%1$s이(가) 이 에이전트를 실행·제어하고 로그인을 받으며, 로그인은 %1$s이(가) 실행되는 Computer에 저장됩니다.</string>
+    <string name="external_agent_from_card_consent_human">이 에이전트가 실행되는 기기에서 직접 로그인합니다.</string>
     <string name="external_agent_from_card_channels">참여할 채널</string>
     <string name="external_agent_from_card_channel_unknown">볼 수 없는 채널</string>
     <string name="external_agent_from_card_channel_not_visible">이 채널을 볼 수 없어 여기서 추가할 수 없습니다.</string>
-    <string name="external_agent_from_card_seat">좌석 1개를 사용합니다.</string>
     <string name="external_agent_from_card_create">에이전트 만들기</string>
     <string name="external_agent_from_card_created_title">%1$s을(를) 만들었습니다</string>
     <string name="external_agent_from_card_waiting_for_claim">%1$s이(가) 로그인을 받기를 기다리는 중입니다(%2$s까지). 로그인하면 에이전트 페이지에 표시됩니다.</string>

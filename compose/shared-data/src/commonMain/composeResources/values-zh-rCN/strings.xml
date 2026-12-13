@@ -6893,12 +6893,11 @@
     <string name="external_agent_from_card_run_by_proposer_option">由 %1$s 运行</string>
     <string name="external_agent_from_card_run_by_human_option">我自己登录</string>
     <string name="external_agent_from_card_consent_proposer">%1$s 将运行并控制这个 Agent，会拿到它的登录。</string>
-    <string name="external_agent_from_card_consent_hosted">登录会保存在 %1$s 所在的 Computer 上。</string>
-    <string name="external_agent_from_card_consent_human">由你在运行它的机器上登录。只输入你自己终端上显示的代码。</string>
+    <string name="external_agent_from_card_consent_proposer_hosted">%1$s 将运行并控制这个 Agent，并拿到它的登录（保存在 %1$s 所在的 Computer 上）。</string>
+    <string name="external_agent_from_card_consent_human">由你自己在运行它的机器上登录。</string>
     <string name="external_agent_from_card_channels">加入频道</string>
     <string name="external_agent_from_card_channel_unknown">你看不到的频道</string>
     <string name="external_agent_from_card_channel_not_visible">你看不到这个频道，无法在这里加入。</string>
-    <string name="external_agent_from_card_seat">占用 1 个席位。</string>
     <string name="external_agent_from_card_create">创建 Agent</string>
     <string name="external_agent_from_card_created_title">已创建 %1$s</string>
     <string name="external_agent_from_card_waiting_for_claim">等 %1$s 领取登录，截止 %2$s。它登录后，它的页面会显示。</string>

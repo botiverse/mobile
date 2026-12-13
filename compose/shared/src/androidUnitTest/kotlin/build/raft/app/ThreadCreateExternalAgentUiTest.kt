@@ -187,15 +187,19 @@ class ThreadCreateExternalAgentUiTest {
         }
         waitForIdle()
         onNodeWithText("Create external agent").assertExists()
-        onNodeWithText("@scout will run and control this agent and will get its login.").assertExists()
-        onNodeWithText("Uses 1 seat.").assertExists()
+        // One line says who runs it, that they get its login, and where the login is saved; no seat line.
+        onNodeWithText("@scout will run and control this agent and get its login, saved on the Computer where @scout runs.").assertExists()
+        onNodeWithTag("external-agent-card-run-by-human").assertExists()
+        onNodeWithTag("external-agent-card-seat").assertDoesNotExist()
+        onNodeWithText("Uses 1 seat.").assertDoesNotExist()
         // A channel the viewer can't see is never ticked and can't be.
         onNodeWithTag("external-agent-card-channel-$channelHidden").assertIsOff().assertIsNotEnabled()
         onNodeWithTag("external-agent-card-channel-$channelA").assertIsOn()
         onNodeWithTag("external-agent-card-channel-$channelB").assertIsOn().performClick()
         onNodeWithTag("external-agent-card-run-by-human").performClick()
         waitForIdle()
-        onNodeWithText("You sign it in on the machine that runs it. Only enter a code shown in your own terminal.").assertExists()
+        onNodeWithText("You sign it in yourself on the machine where it runs.").assertExists()
+        onNodeWithText("@scout will run and control this agent and get its login, saved on the Computer where @scout runs.").assertDoesNotExist()
         onNodeWithText("Create agent").assertIsEnabled().performClick()
         waitForIdle()
 
@@ -224,6 +228,8 @@ class ThreadCreateExternalAgentUiTest {
             }
         }
         waitForIdle()
+        // Known to be external: the line says who runs it and gets its login, not a Computer it is saved on.
+        onNodeWithText("@scout will run and control this agent and will get its login.").assertExists()
         onNodeWithText("Create agent").performClick()
         waitForIdle()
         onNodeWithTag("external-agent-card-error").assertExists()

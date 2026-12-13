@@ -2,7 +2,9 @@ package build.raft.app.thread
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -54,8 +56,10 @@ import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftCheckboxRow
 import build.raft.designsystem.components.RaftDialog
 import build.raft.designsystem.components.RaftDialogSheet
+import build.raft.designsystem.components.RaftDialogSheetSurface
 import build.raft.designsystem.components.RaftDialogSize
 import build.raft.designsystem.components.RaftField
+import build.raft.designsystem.components.RaftRadioGroup
 import build.raft.designsystem.components.RaftRadioRow
 import build.raft.designsystem.components.RaftTextField
 import build.raft.designsystem.components.RaftTextFieldDefaults
@@ -71,7 +75,7 @@ import kotlinx.coroutines.launch
 // and switch "run by the agent that proposed it" to "I'll sign it in myself", never the other way;
 // what they confirm is said in so many words (the proposer will run and control it and get its
 // login; unless the proposer is known to be external, that the login is saved on the Computer it
-// runs on; that it takes a seat). Create sends the card's own confirm (step-up
+// runs on), in one line under the choice. Create sends the card's own confirm (step-up
 // `agent_credential_mint` first when the server asks); then, run by the proposer, that it waits
 // for the proposer to claim its login, else the browser sign-in steps. The done card's Cancel login
 // (`open` cancel_external_agent_login, schemaVersion 14) asks first, then cancels by the card.
@@ -218,6 +222,8 @@ internal fun ThreadCreateExternalAgentDialogContent(
     onDismiss: () -> Unit,
     serverUrl: String = externalAgentServerUrl(null),
     formatTimestamp: ((String) -> String?)? = null,
+    /** Draws the sheet's surface without its window, for screenshot fixtures. */
+    surfaceOnly: Boolean = false,
 ) {
     val defaults = remember(card) { card.externalAgentCardDefaults() }
     var name by remember(card) { mutableStateOf(defaults.name) }
@@ -246,6 +252,7 @@ internal fun ThreadCreateExternalAgentDialogContent(
             serverUrl = serverUrl,
             formatTimestamp = formatTimestamp,
             onDone = { latestOnDismiss() },
+            surfaceOnly = surfaceOnly,
         )
         return
     }
@@ -280,7 +287,8 @@ internal fun ThreadCreateExternalAgentDialogContent(
     RaftDesignSystemTheme {
         val colors = RaftTheme.colors
         val typography = RaftTheme.typography
-        RaftDialogSheet(
+        ExternalAgentSheet(
+            surfaceOnly = surfaceOnly,
             onDismissRequest = { if (!busy) latestOnDismiss() },
             title = stringResource(Res.string.external_agent_from_card_title),
             commitLabel = stringResource(Res.string.external_agent_from_card_create),
@@ -288,11 +296,10 @@ internal fun ThreadCreateExternalAgentDialogContent(
             modifier = Modifier.testTag(ExternalAgentFromCardDialogTestTag),
             commitEnabled = name.isNotBlank() && !busy,
             commitLoading = busy,
-            cancelLabel = stringResource(Res.string.common_cancel),
             closeEnabled = !busy,
         ) {
             Column(
-                Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 val shownError = refusal?.text(proposerName) ?: error
@@ -331,46 +338,39 @@ internal fun ThreadCreateExternalAgentDialogContent(
                         inputModifier = rememberRaftTextareaEditorModifier(),
                     )
                 }
-                RaftField(
-                    label = stringResource(Res.string.external_agent_from_card_run_by),
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !busy,
-                    // The login lands on the proposer's Computer, whose owner can read it: said unless
-                    // the proposer is known to be external (web `proposerKnownExternal`).
-                    description =
-                        if (runBy == ExternalAgentRunBy.Proposer && !proposerKnownExternal) {
-                            stringResource(Res.string.external_agent_from_card_consent_hosted, proposerName)
-                        } else {
-                            null
-                        },
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                RaftField(label = stringResource(Res.string.external_agent_from_card_run_by), modifier = Modifier.fillMaxWidth(), enabled = !busy) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         // The card's own `human` offers no choice at all: only ever towards the person signing it in.
                         if (defaults.runBy == ExternalAgentRunBy.Proposer) {
-                            RaftRadioRow(
-                                label = stringResource(Res.string.external_agent_from_card_run_by_proposer_option, proposerName),
-                                selected = runBy == ExternalAgentRunBy.Proposer,
-                                onClick = { runBy = ExternalAgentRunBy.Proposer },
-                                modifier = Modifier.testTag("external-agent-card-run-by-proposer"),
-                                enabled = !busy,
-                            )
-                            RaftRadioRow(
-                                label = stringResource(Res.string.external_agent_from_card_run_by_human_option),
-                                selected = runBy == ExternalAgentRunBy.Human,
-                                onClick = { runBy = ExternalAgentRunBy.Human },
-                                modifier = Modifier.testTag("external-agent-card-run-by-human"),
-                                enabled = !busy,
-                            )
+                            RaftRadioGroup(Modifier.fillMaxWidth()) {
+                                RaftRadioRow(
+                                    label = stringResource(Res.string.external_agent_from_card_run_by_proposer_option, proposerName),
+                                    selected = runBy == ExternalAgentRunBy.Proposer,
+                                    onClick = { runBy = ExternalAgentRunBy.Proposer },
+                                    modifier = Modifier.testTag("external-agent-card-run-by-proposer"),
+                                    enabled = !busy,
+                                )
+                                RaftRadioRow(
+                                    label = stringResource(Res.string.external_agent_from_card_run_by_human_option),
+                                    selected = runBy == ExternalAgentRunBy.Human,
+                                    onClick = { runBy = ExternalAgentRunBy.Human },
+                                    modifier = Modifier.testTag("external-agent-card-run-by-human"),
+                                    enabled = !busy,
+                                )
+                            }
                         }
-                        // What the person confirms, in so many words: not helper text, the consent itself.
+                        // What the person confirms, in one line that follows the choice: not helper text,
+                        // the consent itself. Run by the proposer, it runs and controls it and gets its
+                        // login, and (unless known to be external, web `proposerKnownExternal`) the
+                        // login is saved on the proposer's Computer, whose owner can read it.
                         RaftText(
-                            if (runBy == ExternalAgentRunBy.Proposer) {
-                                stringResource(Res.string.external_agent_from_card_consent_proposer, proposerName)
-                            } else {
-                                stringResource(Res.string.external_agent_from_card_consent_human)
+                            when {
+                                runBy == ExternalAgentRunBy.Human -> stringResource(Res.string.external_agent_from_card_consent_human)
+                                proposerKnownExternal -> stringResource(Res.string.external_agent_from_card_consent_proposer, proposerName)
+                                else -> stringResource(Res.string.external_agent_from_card_consent_proposer_hosted, proposerName)
                             },
                             modifier = Modifier.testTag("external-agent-card-consent"),
-                            style = typography.callout.copy(fontWeight = FontWeight.SemiBold),
+                            style = typography.callout,
                             color = colors.foreground,
                         )
                     }
@@ -393,12 +393,6 @@ internal fun ThreadCreateExternalAgentDialogContent(
                         }
                     }
                 }
-                RaftText(
-                    stringResource(Res.string.external_agent_from_card_seat),
-                    modifier = Modifier.testTag("external-agent-card-seat"),
-                    style = typography.footnote,
-                    color = colors.foregroundMuted,
-                )
             }
         }
     }
@@ -406,13 +400,14 @@ internal fun ThreadCreateExternalAgentDialogContent(
 
 /** Made: the channels it joined, then the claim wait (run by the proposer) or the browser sign-in steps. Never "connected". */
 @Composable
-private fun ThreadExternalAgentCreatedContent(
+internal fun ThreadExternalAgentCreatedContent(
     created: CreateExternalAgentOutcome.Created,
     proposerName: String,
     channelName: (id: String) -> String?,
     serverUrl: String,
     formatTimestamp: ((String) -> String?)?,
     onDone: () -> Unit,
+    surfaceOnly: Boolean = false,
 ) {
     val agentLabel = "@${created.name.removePrefix("@")}"
     val dateTimeContext = currentRaftDateTimeContext(null)
@@ -422,7 +417,8 @@ private fun ThreadExternalAgentCreatedContent(
     RaftDesignSystemTheme {
         val colors = RaftTheme.colors
         val typography = RaftTheme.typography
-        RaftDialogSheet(
+        ExternalAgentSheet(
+            surfaceOnly = surfaceOnly,
             onDismissRequest = onDone,
             title = stringResource(Res.string.external_agent_from_card_created_title, agentLabel),
             commitLabel = stringResource(Res.string.common_done),
@@ -431,7 +427,7 @@ private fun ThreadExternalAgentCreatedContent(
             cancelVisible = false,
         ) {
             Column(
-                Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 val unknownChannel = stringResource(Res.string.external_agent_from_card_channel_unknown)
@@ -481,6 +477,51 @@ private fun ThreadExternalAgentCreatedContent(
                 }
             }
         }
+    }
+}
+
+/** The sheet in its window, or with [surfaceOnly] its surface alone (screenshot fixtures). */
+@Composable
+private fun ExternalAgentSheet(
+    surfaceOnly: Boolean,
+    onDismissRequest: () -> Unit,
+    title: String,
+    commitLabel: String,
+    onCommit: () -> Unit,
+    modifier: Modifier,
+    commitEnabled: Boolean = true,
+    commitLoading: Boolean = false,
+    closeEnabled: Boolean = true,
+    cancelVisible: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (surfaceOnly) {
+        RaftDialogSheetSurface(
+            title = title,
+            commitLabel = commitLabel,
+            onCommit = onCommit,
+            onClose = onDismissRequest,
+            modifier = modifier,
+            commitEnabled = commitEnabled,
+            commitLoading = commitLoading,
+            closeLabel = stringResource(Res.string.common_close),
+            closeEnabled = closeEnabled,
+            content = content,
+        )
+    } else {
+        RaftDialogSheet(
+            onDismissRequest = onDismissRequest,
+            title = title,
+            commitLabel = commitLabel,
+            onCommit = onCommit,
+            modifier = modifier,
+            commitEnabled = commitEnabled,
+            commitLoading = commitLoading,
+            cancelLabel = stringResource(Res.string.common_cancel),
+            closeEnabled = closeEnabled,
+            cancelVisible = cancelVisible,
+            content = content,
+        )
     }
 }
 

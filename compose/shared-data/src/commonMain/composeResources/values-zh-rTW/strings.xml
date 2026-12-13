@@ -6673,12 +6673,11 @@
     <string name="external_agent_from_card_run_by_proposer_option">由 %1$s 執行</string>
     <string name="external_agent_from_card_run_by_human_option">我自己登入</string>
     <string name="external_agent_from_card_consent_proposer">%1$s 將執行並控制這個 Agent，會拿到它的登入。</string>
-    <string name="external_agent_from_card_consent_hosted">登入會儲存在 %1$s 所在的 Computer 上。</string>
-    <string name="external_agent_from_card_consent_human">由你在執行它的機器上登入。只輸入你自己終端機上顯示的驗證碼。</string>
+    <string name="external_agent_from_card_consent_proposer_hosted">%1$s 將執行並控制這個 Agent，並拿到它的登入（儲存在 %1$s 所在的 Computer 上）。</string>
+    <string name="external_agent_from_card_consent_human">由你自己在執行它的機器上登入。</string>
     <string name="external_agent_from_card_channels">加入頻道</string>
     <string name="external_agent_from_card_channel_unknown">你看不到的頻道</string>
     <string name="external_agent_from_card_channel_not_visible">你看不到這個頻道，無法在這裡加入。</string>
-    <string name="external_agent_from_card_seat">佔用 1 個席位。</string>
     <string name="external_agent_from_card_create">建立 Agent</string>
     <string name="external_agent_from_card_created_title">已建立 %1$s</string>
     <string name="external_agent_from_card_waiting_for_claim">等 %1$s 領取登入，期限至 %2$s。它登入後，它的頁面會顯示。</string>

@@ -783,7 +783,7 @@ private fun McpModelConnectDialog(
         modifier = Modifier.testTag(McpModelConnectDialogTag),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (showKindChoice) {
@@ -953,7 +953,7 @@ private fun McpModelAgentChoiceDialog(
         modifier = Modifier.testTag(McpModelGiveDialogTag),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             McpModelAgentChecklist(
