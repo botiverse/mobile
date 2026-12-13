@@ -167,7 +167,6 @@ class SharedHomeStoreMutationGenerationsAndRollbackTest {
                 hiddenDmIds = emptyList(),
             )
         var loadCount = 0
-        val refreshHomeGate = CompletableDeferred<HomeSnapshot>()
         val refreshSidebarGate = CompletableDeferred<DataResult<SettingsServerSidebarOrderSnapshot>>()
         val sessionStore = InMemoryRaftAuthSessionStore(authSessionFixture())
         val store =
@@ -179,11 +178,7 @@ class SharedHomeStoreMutationGenerationsAndRollbackTest {
                         api = RootEmptyHomeApi,
                         parseHome = { payload, _ ->
                             loadCount += 1
-                            if (loadCount == 1) {
-                                DataResult.Content(sampleHome(payload.serverId, initial))
-                            } else {
-                                DataResult.Content(refreshHomeGate.await())
-                            }
+                            DataResult.Content(sampleHome(payload.serverId, initial))
                         },
                     ),
                 scope = backgroundScope,
@@ -211,7 +206,6 @@ class SharedHomeStoreMutationGenerationsAndRollbackTest {
 
         // Older Home load finishes returning the pre-mutation sidebarOrder in both payloads.
         refreshSidebarGate.complete(DataResult.Content(initial))
-        refreshHomeGate.complete(sampleHome(ServerId("server-1"), initial))
         store.awaitRealtimeSettled()
         runCurrent()
 
@@ -504,7 +498,7 @@ class SharedHomeStoreMutationGenerationsAndRollbackTest {
         assertEquals(emptyList(), store.sidebarOrder().pinnedChannelIds, "suppressed while local write is in flight")
 
         // Switch to server-2 while server-1's write is still in flight: server-2 realtime pin must NOT be suppressed.
-        store.accept(SharedHomeIntent.SelectServer(ServerId("server-2")))
+        store.accept(SharedHomeIntent.SelectServer("server-2"))
         store.accept(
             SharedHomeIntent.ApplyRealtimeEvent(
                 serverId = "server-2",
@@ -519,7 +513,7 @@ class SharedHomeStoreMutationGenerationsAndRollbackTest {
         assertEquals(listOf("channel-1"), store.sidebarOrder().pinnedChannelIds)
 
         // Switch back to server-1 and finish the reorder with a server snapshot produced BEFORE channel-2's pin.
-        store.accept(SharedHomeIntent.SelectServer(ServerId("server-1")))
+        store.accept(SharedHomeIntent.SelectServer("server-1"))
         reorderGate.complete(
             DataResult.Content(
                 initial.copy(
