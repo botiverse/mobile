@@ -208,14 +208,25 @@ import kotlin.time.TimeSource
  * #raft-architecture:#67 (Tenny f9020bd2): whether a served row (this marker) ends a read hold of a conversation's
  * read cursor ([held], the row as read here). The read moved the cursor past every message the conversation had,
  * quiet lines too, so a served marker past the row as shown can be one the read covered (an answer computed before
- * the read landed, still counting it). Before the read's ack ([ackSeq] null) no served answer ends the hold (a live
- * counted message, a failed write or the deadline does); after it, only a marker past the ack's `maxReadSeq` does.
+ * the read landed, still counting it). Before the read's ack ([ackSeq] null) no served answer ends the hold, except
+ * one that has a live counted message after the read; after it, a marker past the ack's `maxReadSeq` does too. A
+ * failed write or the deadline also ends it.
  * A thread row also needs a higher reply count ([isNewerThan]).
  */
-@RaftCoreInternalApi fun ActivityOverlayMarker.isPastReadAck(held: ActivityOverlayMarker, ackSeq: String?): Boolean {
-    if (ackSeq == null || seq == null) return false
+@RaftCoreInternalApi fun ActivityOverlayMarker.isPastReadAck(
+    held: ActivityOverlayMarker,
+    ackSeq: String?,
+    /** The newest live counted message after the read ([ActivityLocalMutationOverlay.noteLiveCounted]). */
+    liveCountedSeq: String? = null,
+): Boolean {
+    // A row read with no seq (an anchor-only marker, an old server): no cursor to compare, as before.
+    if (held.seq == null) return isNewerThan(held)
+    val served = seq ?: return false
     val threadAdvanced = !held.isThread || replyCount > held.replyCount
-    return compareActivitySeq(seq, ackSeq) > 0 && (threadAdvanced || held.storageFrontier)
+    if (!threadAdvanced && !held.storageFrontier) return false
+    val pastAck = ackSeq != null && compareActivitySeq(served, ackSeq) > 0
+    val hasLiveCounted = liveCountedSeq != null && compareActivitySeq(served, liveCountedSeq) >= 0
+    return pastAck || hasLiveCounted
 }
 
 @RaftCoreInternalApi fun isCanonicalActivitySeq(value: String): Boolean =
@@ -333,6 +344,11 @@ import kotlin.time.TimeSource
         val readCursor: Boolean = false,
         /** A [readCursor] hold: the read ack's `maxReadSeq` (null: no ack yet, so no served answer ends the hold). */
         val ackSeq: String? = null,
+        /**
+         * A [readCursor] hold: the newest live message that counted after the read, past what it covered. A served
+         * answer that has it (its marker at or past it) is taken: that message is after the read.
+         */
+        val liveCountedSeq: String? = null,
     )
 
     private val lock = SynchronizedObject()
@@ -423,19 +439,22 @@ import kotlin.time.TimeSource
     /**
      * #raft-architecture:#67 (Tenny f9020bd2): a live message on [key]'s conversation that counts as unread, at [seq].
      * Past what the read here covered (the row as read and the live seqs it had applied, or the ack's `maxReadSeq`),
-     * it is activity after the read: the read hold ends (web `releaseActivityReadHoldForMessage`). Returns true iff
-     * it did. A joint row keeps its own rule.
+     * it is activity after the read: a served answer that has it ends the hold (web `inFlightReadHoldsAnswer`: a row
+     * a live counted message raised after the read takes the answer with it). An answer older than it is still held,
+     * so the read messages it counts stay read. Returns true iff it was recorded. A joint row keeps its own rule.
      */
-    fun releaseForLiveCounted(owner: ActivityOverlayOwner, key: String, seq: String): Boolean =
+    fun noteLiveCounted(owner: ActivityOverlayOwner, key: String, seq: String): Boolean =
         synchronized(lock) {
-            val entry = entries[owner]?.get(key) ?: return@synchronized false
+            val scoped = entries[owner] ?: return@synchronized false
+            val entry = scoped[key] ?: return@synchronized false
             if (!entry.readCursor || !isCanonicalActivitySeq(seq)) return@synchronized false
             val reach = heldReadLocked(entry)
             val covered =
                 (reach is ActivityHeldRead.Through && compareActivitySeq(seq, reach.seq) <= 0) ||
                     (entry.ackSeq != null && compareActivitySeq(seq, entry.ackSeq) <= 0)
             if (covered) return@synchronized false
-            removeLocked(owner, key)
+            if (entry.liveCountedSeq != null && compareActivitySeq(seq, entry.liveCountedSeq) <= 0) return@synchronized false
+            scoped[key] = entry.copy(liveCountedSeq = seq)
             true
         }
 
@@ -506,7 +525,8 @@ import kotlin.time.TimeSource
             val released =
                 when {
                     entry.marker.joint && entry.marker.anchor != null -> jointReadHoldEnds(item, entry.marker)
-                    entry.readCursor -> item.activityOverlayMarker().isPastReadAck(entry.marker, entry.ackSeq)
+                    entry.readCursor ->
+                        item.activityOverlayMarker().isPastReadAck(entry.marker, entry.ackSeq, entry.liveCountedSeq)
                     else -> item.activityOverlayMarker().isNewerThan(entry.marker)
                 }
             if (expired || released) {

@@ -21,8 +21,8 @@ import kotlin.test.assertTrue
  * does not move the shown row). The reader reads it here, so the server's read cursor goes to 105. An answer the
  * server computed before the read committed carries `readState.latestActivity` 105 (no quiet filter) and unread 1.
  * The hold used to end on any served marker past the one shown (105 > 100) and the row showed unread 1 again
- * until the next answer. Now: before the read's ack no served answer ends the hold; after it, only a marker past
- * the ack's `maxReadSeq` does. A live counted message past the read ends it at once.
+ * until the next answer. Now: before the read's ack no served answer ends the hold, except one that has a live
+ * counted message after the read; after it, a marker past the ack's `maxReadSeq` does too.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ActivityReadHoldAckBoundTest {
@@ -129,7 +129,7 @@ class ActivityReadHoldAckBoundTest {
     }
 
     @Test
-    fun aLiveCountedMessagePastTheReadEndsTheHoldBeforeTheAck() = runTest {
+    fun anAnswerWithALiveCountedMessageAfterTheReadIsTakenBeforeTheAck() = runTest {
         val f =
             loadedStore(
                 listOf(snapshot(listOf(rowAt(100, unread = 1))), snapshot(listOf(rowAt(101, unread = 2)))),
@@ -141,7 +141,7 @@ class ActivityReadHoldAckBoundTest {
         f.store.dispatch(SharedActivityIntent.ApplyRealtimeEvent(MessageNew(message("m-101", channelId = "channel-1", seq = 101L))))
         runCurrent()
         refresh(f)
-        assertEquals(2, f.unread(), "a message after the read ended the hold: the answer is shown")
+        assertEquals(2, f.unread(), "the answer has 101, a message after the read: it is taken")
     }
 
     @Test
@@ -190,19 +190,19 @@ class ActivityReadHoldAckBoundTest {
     }
 
     @Test
-    fun aLiveCountedMessageEndsTheHoldOnlyPastWhatTheReadCovered() {
+    fun aLiveCountedMessagePastWhatTheReadCoveredLetsOnlyAnAnswerThatHasItThrough() {
         val overlay = ActivityLocalMutationOverlay(nowMillis = { 0L })
         val row = rowAt(100, unread = 1)
         overlay.remember(overlayOwner, row, readThroughSeq = "102", readCursor = true)
-        assertFalse(overlay.releaseForLiveCounted(overlayOwner, row.key, "102"), "applied when read: covered")
-        assertTrue(overlay.contains(overlayOwner, row.key))
-        assertTrue(overlay.releaseForLiveCounted(overlayOwner, row.key, "103"))
-        assertFalse(overlay.contains(overlayOwner, row.key))
+        assertFalse(overlay.noteLiveCounted(overlayOwner, row.key, "102"), "applied when read: covered")
+        assertTrue(overlay.noteLiveCounted(overlayOwner, row.key, "103"))
+        assertTrue(overlay.holds(overlayOwner, rowAt(102, unread = 2)), "an answer older than 103 still counts read messages")
+        assertFalse(overlay.holds(overlayOwner, rowAt(103, unread = 2)), "an answer that has 103 is taken")
 
         val generation = overlay.remember(overlayOwner, row, readCursor = true)!!
         overlay.confirm(overlayOwner, row.key, generation, ackSeq = "105")
-        assertFalse(overlay.releaseForLiveCounted(overlayOwner, row.key, "105"), "the ack covers it")
-        assertTrue(overlay.releaseForLiveCounted(overlayOwner, row.key, "106"))
+        assertFalse(overlay.noteLiveCounted(overlayOwner, row.key, "105"), "the ack covers it")
+        assertTrue(overlay.holds(overlayOwner, rowAt(105, unread = 1)))
     }
 
     @Test

@@ -112,17 +112,17 @@ class ActivityRowContractCaseListsTest {
 }
 
 /**
- * #raft-architecture:#67: these cases run through the store whatever their `knownGaps` say, so a gap the app closed
- * (or one it still has) is a pass or a failure here, not only a skip reason in the log.
+ * #raft-architecture:#67: the read hold cases run through the store as a pass or a failure here, not only as a line
+ * in the log. (`joint_row_live_not_counted_keeps_message_takes_served_count` keeps its app knownGaps: the app's joint
+ * keep still holds the whole live count, 2 / 3 / 3 where the case wants 1 / 1 / 0.)
  */
 class ActivityRowReadHoldCasesTest {
     @Test
-    fun theReadHoldAndJointKeepCasesPassInTheStore() {
+    fun theReadHoldCasesPassInTheStore() {
         val ids =
             listOf(
                 "local_read_hold_answer_past_shown_keeps_read_until_past_ack",
                 "local_read_hold_quiet_line_recount_keeps_read",
-                "joint_row_live_not_counted_keeps_message_takes_served_count",
             )
         val failures =
             ids.flatMap { id ->

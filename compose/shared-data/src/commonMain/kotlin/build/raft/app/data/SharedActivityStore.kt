@@ -2302,7 +2302,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             // the shown row a target names is patched instead of re-read, so nothing is caught up.
             is MessageNew -> {
                 releaseDoneFrontierHoldForLiveEvent(event, _state.value)
-                if (!isMessageEcho) releaseReadHoldForLiveMessageLocked(event.message, event.systemProvenance, intent)
+                if (!isMessageEcho) noteLiveCountedForReadHoldLocked(event.message, event.systemProvenance, intent)
                 if (!isMessageEcho) acceptMessageNewFreshness(event.message)
                 if (intent.allowLocalPatch && inPlace == null) raiseRealtimeCatchUpTargetLocked(event.message)
             }
@@ -5245,10 +5245,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
 
     /**
      * #raft-architecture:#67 (Tenny f9020bd2): a live message that counts as unread on a listed row and is past what
-     * the read held here covered ends that read hold (web `releaseActivityReadHoldForMessage`). Served answers
-     * before the read's ack never do, so without this a newer message would stay hidden behind the hold.
+     * the read held here covered is activity after the read: a served answer that has it ends the read hold (web
+     * `inFlightReadHoldsAnswer`). Other served answers before the read's ack never do, so without this a newer
+     * message would stay hidden behind the hold.
      */
-    private fun releaseReadHoldForLiveMessageLocked(
+    private fun noteLiveCountedForReadHoldLocked(
         message: Message,
         provenance: MessageSystemProvenance?,
         intent: SharedActivityIntent.ApplyRealtimeEvent,
@@ -5284,8 +5285,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 peopleActivityRows = peopleActivityRowsOn(current.ownerServerId),
             )
         if (verdict.counts != true) return
-        if (readOverlay.releaseForLiveCounted(owner, row.key, seq)) {
-            diagnosticsLogger("activity_read_hold_released cause=live_counted key=${row.key} seq=$seq")
+        if (readOverlay.noteLiveCounted(owner, row.key, seq)) {
+            diagnosticsLogger("activity_read_hold_live_counted key=${row.key} seq=$seq")
         }
     }
 
