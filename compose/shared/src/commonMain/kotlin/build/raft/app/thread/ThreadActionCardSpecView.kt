@@ -659,19 +659,30 @@ internal fun ThreadActionCardSpecView(
                 result = finalResult,
             )
         }
+    // A plain card's Close (server `withPlainCardClose`) is drawn as the question card's header ×,
+    // not in the row (raft-design #1669); a card with its own refusal (request, question) has none.
+    val headerCloseId = remember(shown, isQuestion, isPreparedRequest) { if (isQuestion || isPreparedRequest) null else shown.spec.headerCloseButtonId() }
+    val drawn = remember(shown, headerCloseId) { if (headerCloseId == null) shown else shown.copy(spec = shown.spec.withoutElements { id, _ -> id == headerCloseId }) }
     val currentCard by rememberUpdatedState(effectiveCard)
     val error = threadActionCardSpecErrorText(slice.error)
     val mayAnswer = canOperate && effectiveCard.actionCardSpecStatus() == RaftActionCardStatus.Prepared
     // Who may answer a question card may close it instead (slock #16473); while that close waits
     // for its Undo or is in flight, the card is not answered.
-    val canClose = effectiveCard.questionAnswererCanClose(canAnswer = mayAnswer, nowMillis = nowMillis)
+    val canCloseQuestion = effectiveCard.questionAnswererCanClose(canAnswer = mayAnswer, nowMillis = nowMillis)
+    // The plain card's × is there while its Close could run (stripped above when this viewer can't operate the card).
+    val canClosePlain = headerCloseId != null && !effectiveDone && effectiveCard.actionCardSpecStatus() == RaftActionCardStatus.Prepared
+    val canClose = canCloseQuestion || canClosePlain
     val closeUndoable =
         rememberQuestionUndoableClose(messageId = messageId, canClose = canClose) {
-            host.onIntent(ThreadActionCardSpecIntent.CloseQuestion(messageId, currentCard))
+            if (canCloseQuestion) {
+                host.onIntent(ThreadActionCardSpecIntent.CloseQuestion(messageId, currentCard))
+            } else {
+                headerCloseId?.let(onAction)
+            }
         }
     var answerWaiting by remember(messageId) { mutableStateOf(false) }
     val closeWaiting = canClose && closeUndoable.waiting
-    val closingInFlight = slice.busy == ACTION_CARD_CLOSE_ELEMENT_ID
+    val closingInFlight = slice.busy == ACTION_CARD_CLOSE_ELEMENT_ID || (headerCloseId != null && slice.busy == headerCloseId)
     val canAnswer = mayAnswer && !closeWaiting && !closingInFlight
     val closeControl: (@Composable () -> Unit)? =
         if (canClose) {
@@ -776,11 +787,11 @@ internal fun ThreadActionCardSpecView(
             questionPastDeadline = questionPastDeadline,
         )
     RaftActionCardView(
-        card = shown,
+        card = drawn,
         state = frame,
         entityName = { ref, serverId -> names.actionCardSpecEntityName(ref, serverId, viewerServerId) },
         onAction = { elementId ->
-            val button = shown.button(elementId)
+            val button = drawn.button(elementId)
             val openAction = button?.action as? ActionCardSpecAction.Open
             if (openAction?.intent == ActionCardSpecIntent.McpAccountConnect) {
                 if (!effectiveDone && !effectiveCard.hasEnded) {
@@ -1089,6 +1100,35 @@ internal fun ActionCardSpecTree.withoutSpecCloseButtons(): ActionCardSpecTree =
     withoutElements { _, node ->
         node is ActionCardSpecButton && node.action is ActionCardSpecAction.Close
     }
+
+/** The label key of the Close that the server's `withPlainCardClose` ends a plain card's actions row with (slock `actionCardSpecBuilder.ts`). */
+internal const val ACTION_CARD_PLAIN_CLOSE_LABEL_KEY: String = "actionCard.verb.closeCard"
+
+/** Where a spec Button is drawn: in the card's buttons, or as the question card's header `×` (raft-design #1669). */
+internal enum class ActionCardButtonPlacement {
+    ButtonRow,
+    HeaderClose,
+}
+
+/**
+ * A plain card's Close goes to the header `×` (raft-design #1669, #triage:#839): only a `close`
+ * button whose label key is [ACTION_CARD_PLAIN_CLOSE_LABEL_KEY], never by its words or where it
+ * sits. Every other button stays in the row, including other `close` buttons (an invite card's
+ * Decline / Not now) and any close this build does not recognise, so nothing is dropped.
+ */
+internal fun actionCardButtonPlacement(button: ActionCardSpecButton): ActionCardButtonPlacement =
+    if (button.action is ActionCardSpecAction.Close && button.label.key == ACTION_CARD_PLAIN_CLOSE_LABEL_KEY) {
+        ActionCardButtonPlacement.HeaderClose
+    } else {
+        ActionCardButtonPlacement.ButtonRow
+    }
+
+/** The element id of the Close this card draws as its header `×` ([actionCardButtonPlacement]), or null. */
+internal fun ActionCardSpecTree.headerCloseButtonId(): String? =
+    elements.entries
+        .firstOrNull { (id, node) ->
+            id != root && node is ActionCardSpecButton && actionCardButtonPlacement(node) == ActionCardButtonPlacement.HeaderClose
+        }?.key
 
 /** Drops `open invite_external` buttons when the viewer cannot operate the card. */
 internal fun ActionCardSpecTree.withoutInviteExternalButtons(): ActionCardSpecTree =
