@@ -12,7 +12,9 @@ name: iOS Release unsigned probe
 #   - no IPA export, no IPA validation, no Hands / TestFlight / upload jobs;
 #   - fixed version inputs (1.39.1, build 999);
 #   - a background memory sampler (every 5 s) whose log is uploaded as an artifact;
-#   - timeout 240 min instead of 120, so a slow link is measured rather than cut off.
+#   - timeout 240 min instead of 120, so a slow link is measured rather than cut off;
+#   - COLD: no Gradle cache (setup-gradle cache-disabled) and no ~/.konan actions/cache, so the
+#     K/N toolchain download and every compile are inside the measured durations.
 # The Share Extension stays embedded (the release secret is configured, so release archives include it).
 
 on:
@@ -132,8 +134,12 @@ jobs:
       - name: Apply Gradle cache policy
         uses: ./.github/actions/gradle-cache-policy
 
+      # COLD: no Gradle cache restore/save (the release job will stop trusting caches a
+      # third-party runner could have written).
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-disabled: true
 
       # Verbatim from ios-release.yml; RAFT_MACOS_RUNNER=xcode-27 takes the 1024m / 5g branch.
       - name: Configure isolated Kotlin/Native Release JVM (JDK 25 + G1GC 32m)
@@ -184,11 +190,12 @@ jobs:
           echo "version=${KOTLIN_VERSION}" >> "$GITHUB_OUTPUT"
           echo "Kotlin ${KOTLIN_VERSION}"
 
-      - name: Cache Kotlin/Native (~/.konan)
-        uses: actions/cache@v6
-        with:
-          path: ~/.konan
-          key: konan-v1-${{ runner.os }}-${{ runner.arch }}-kotlin-${{ steps.kotlin.outputs.version }}
+      # COLD: no ~/.konan actions/cache restore; the K/N toolchain downloads inside Gradle.
+      - name: Confirm cold Kotlin/Native and Gradle homes
+        shell: bash
+        run: |
+          ls -d ~/.konan 2>/dev/null && du -sh ~/.konan || echo "~/.konan absent (cold)"
+          du -sh "${GRADLE_USER_HOME:-$HOME/.gradle}"/caches 2>/dev/null || echo "Gradle caches absent (cold)"
 
       - name: Ensure shared framework placeholder
         working-directory: compose
