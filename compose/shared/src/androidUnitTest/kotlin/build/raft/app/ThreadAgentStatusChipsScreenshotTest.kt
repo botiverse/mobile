@@ -2,6 +2,9 @@ package build.raft.app
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -25,7 +28,12 @@ import build.raft.app.model.AgentStatus
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MemberId
 import build.raft.app.model.ServerId
+import build.raft.app.thread.RaftThreadMessageItem
+import build.raft.app.thread.ThreadAgentStatusRowHeight
 import build.raft.app.thread.ThreadAgentStatusWorkingRow
+import build.raft.app.thread.ThreadMessageCard
+import build.raft.app.thread.ThreadMessageListEndFade
+import build.raft.app.thread.raftMessageBodyTextStyle
 import build.raft.app.thread.ThreadAgentTypingUi
 import build.raft.app.thread.ThreadFailedTurnLine
 import build.raft.app.thread.ThreadFailedTurnRow
@@ -71,6 +79,58 @@ class ThreadAgentStatusChipsScreenshotTest {
     @Test
     @Config(sdk = [34], qualifiers = "w1280dp-h360dp-mdpi")
     fun wideDark() = capture("thread.agent-status-chips.wide.dark", RaftAppAppearance.Dark)
+
+    /**
+     * A long reply scrolled under the chips (artin, #proj-mobile:7ebe2479): the chips float over the
+     * list on its end fade, the solid strip under the row and the fade above it.
+     */
+    @Test
+    @Config(sdk = [34], qualifiers = "w390dp-h260dp-xxhdpi")
+    fun messageUnderChipsLight() = captureOverList("thread.agent-status-chips.over-list", RaftAppAppearance.Light)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w390dp-h260dp-xxhdpi")
+    fun messageUnderChipsDark() = captureOverList("thread.agent-status-chips.over-list.dark", RaftAppAppearance.Dark)
+
+    private fun captureOverList(name: String, appearance: RaftAppAppearance) {
+        RaftRobolectricScreenshot.capture(name, appearance, reportDir = "build/reports/home-screenshots", activities = activities) {
+            val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
+            CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+                RaftDesignSystemTheme {
+                    val source = remember { workingSource() }
+                    Box(Modifier.fillMaxSize().background(RaftColor.Canvas)) {
+                        // Unbounded, so the reply runs on under the bottom edge, as in a scrolled list.
+                        Column(Modifier.fillMaxSize().wrapContentHeight(Alignment.Top, unbounded = true).padding(top = 8.dp)) {
+                            ThreadMessageCard(
+                                message = longReply,
+                                messageBodyTextStyle = raftMessageBodyTextStyle("md"),
+                                isMarkdownTagValid = { false },
+                                timestampLabel = "9:14 AM",
+                                onShowActions = {},
+                                onOpenMember = {},
+                                onOpenThread = {},
+                                onOpenTask = {},
+                                onOpenTaskStatusMenu = {},
+                                onToggleReaction = {},
+                                onOpenAttachment = {},
+                                onOpenMarkdownTag = { _, _ -> },
+                                onOpenMarkdownUrl = {},
+                            )
+                        }
+                        // As ThreadMessagesListOverlays stacks them: the end fade, then the chips on it.
+                        ThreadMessageListEndFade(
+                            typingLineShown = true,
+                            lineHeight = ThreadAgentStatusRowHeight,
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                        Box(Modifier.align(Alignment.BottomCenter)) {
+                            FailedLine(listOf(niko()), typing = working(2, source))
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     @Composable
     private fun States() {
@@ -184,6 +244,23 @@ class ThreadAgentStatusChipsScreenshotTest {
         }
     }
 }
+
+private val longReply =
+    RaftThreadMessageItem(
+        id = "m-3",
+        authorId = "agent-niko",
+        authorName = "Niko",
+        authorKind = "agent",
+        avatarLabel = "N",
+        seq = 3,
+        timestampLabel = "2026-10-23T09:14:00Z",
+        body =
+            "Two incidents yesterday, both resolved. The first was a slow deploy of the API at 14:05: " +
+                "a migration held a lock on the messages table for six minutes, so sends queued and " +
+                "retried. The second was the push relay dropping notifications for about twenty " +
+                "minutes after a certificate rotation. I filed follow-ups for both: run long " +
+                "migrations in batches, and alert when the relay's delivery rate falls.",
+    )
 
 private val workingAgents =
     listOf(
