@@ -187,7 +187,7 @@ private fun InPlaceUnreadContext.readBefore(row: InboxItem, message: Message): B
  * Web `InboxLiveUnread` + `liveUnreadFields`: [counts] one more unread, [mention] the message
  * @-mentions the reader (a thread system line the server does not count still lights the @).
  */
-private data class InPlaceLiveUnread(val counts: Boolean, val mention: Boolean)
+private data class InPlaceLiveUnread(val counts: Boolean, val mention: Boolean, val judged: Boolean = true)
 
 /**
  * The followed-thread unread rule (slock infra/risingwave/sql/070-followed-thread-stats-v3.sql,
@@ -2565,7 +2565,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // In place: a thread row or reply without a seq is left to the re-read (web
         // liveUnreadFields: its recency guard is by message id only, so a late older reply would
         // count twice).
-        val unread = inPlace?.unreadFor(existing, message, snapshot, provenance)
+        val unread = liveUnreadForPatchLocked(existing, message, snapshot, provenance, intent, inPlace)
 
         val patched =
             existing.copy(
@@ -2585,10 +2585,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 readStateLatestActivitySeq = existing.advancedActivityFrontier(message.seq)
             ).withLiveUnread(unread, message.id).withActivityFollowStateProjection()
         advanceReplyThreadContent(existing, patched, realtimeMessageId = message.id.value)
-        rememberRealtimeHighWater(patched, seq = incomingSeq, inPlaceUnread = unread != null)
+        // #raft-architecture:#67 (slock#19021, web `rememberLocalChannelActivity` `counts`): the patch keeps its unread
+        // over an older answer only when the live message raised the count; one that did not takes the answer's count.
+        rememberRealtimeHighWater(patched, seq = incomingSeq, inPlaceUnread = unread?.counts == true)
         applyPatchedActivityItem(patched, existingIndex, current, snapshot, intent)
-        if (unread != null) inPlaceDriftCheck.notePatched(patched, intent.inPlaceTrigger(), readBefore = inPlace?.readBefore(existing, message) == true)
-        return if (inPlace == null || unread != null) RealtimeRowPatch.Patched else RealtimeRowPatch.NeedsRead
+        if (unread?.judged == true) inPlaceDriftCheck.notePatched(patched, intent.inPlaceTrigger(), readBefore = inPlace?.readBefore(existing, message) == true)
+        return if (inPlace == null || unread?.judged == true) RealtimeRowPatch.Patched else RealtimeRowPatch.NeedsRead
     }
 
     /**
@@ -2639,7 +2641,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             if (existing.latestActivitySeq == null) return RealtimeRowPatch.NeedsRead
             if (compareActivitySeq(incomingSeq, existing.latestActivitySeq) <= 0) return RealtimeRowPatch.Unchanged
         }
-        val unread = inPlace?.unreadFor(existing, message, snapshot, (intent.event as? MessageNew)?.systemProvenance)
+        val unread = liveUnreadForPatchLocked(existing, message, snapshot, provenance, intent, inPlace)
         val patched =
             existing.copy(
                 lastMessageId = message.id,
@@ -2667,11 +2669,46 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 replyCount = 0,
                 seq = incomingSeq,
                 holdUntilMillis = nowMillis() + ActivityLocalMutationHoldMillis,
-                inPlaceUnread = unread != null
+                // #raft-architecture:#67 (slock#19021, web `rememberLocalChannelActivity` `counts`): the patch keeps its
+                // unread over an older answer only while a live raise counted; one that did not takes the answer's count.
+                inPlaceUnread = unread?.counts == true || realtimeHighWater[patched.key]?.inPlaceUnread == true
             )
         applyPatchedActivityItem(patched, existingIndex, current, snapshot, intent)
-        if (unread != null) inPlaceDriftCheck.notePatched(patched, intent.inPlaceTrigger(), readBefore = inPlace?.readBefore(existing, message) == true)
-        return if (inPlace == null || unread != null) RealtimeRowPatch.Patched else RealtimeRowPatch.NeedsRead
+        if (unread?.judged == true) inPlaceDriftCheck.notePatched(patched, intent.inPlaceTrigger(), readBefore = inPlace?.readBefore(existing, message) == true)
+        return if (inPlace == null || unread?.judged == true) RealtimeRowPatch.Patched else RealtimeRowPatch.NeedsRead
+    }
+
+    /**
+     * Judges whether a live message counts on [existing] when patched outside [applyLiveByPositionLocked]:
+     * a joint row under `inbox_row_position_v1` uses the shared unread predicate ([activityRowLiveVerdict],
+     * matching `reduceActivityJointRow`), leaving unjudged system lines (`counts == null`) uncounted while
+     * lighting `@` and requesting a list re-read; the flag-off path keeps [InPlaceUnreadContext.unreadFor].
+     */
+    private fun liveUnreadForPatchLocked(
+        existing: InboxItem,
+        message: Message,
+        snapshot: InboxSnapshot,
+        provenance: MessageSystemProvenance?,
+        intent: SharedActivityIntent.ApplyRealtimeEvent,
+        inPlace: InPlaceUnreadContext?,
+    ): InPlaceLiveUnread? {
+        if (inPlace == null) return null
+        if (!existing.isJointActivityRow() || !rowPositionOnLocked()) {
+            return inPlace.unreadFor(existing, message, snapshot, provenance)
+        }
+        val streamChannelId = (message.channelId ?: message.threadChannelId)?.value ?: return null
+        if (inPlace.readBefore(existing, message)) return InPlaceLiveUnread(counts = false, mention = false)
+        val verdict =
+            activityRowLiveVerdict(
+                row = existing,
+                message = message,
+                provenance = provenance,
+                principalId = inPlace.principalId,
+                activityMuted = intent.activityMuted,
+                readOnArrival = inPlace.readsOnArrival(streamChannelId, message.seq, snapshot),
+                peopleActivityRows = peopleActivityRowsOn(_state.value.ownerServerId),
+            )
+        return InPlaceLiveUnread(counts = verdict.counts == true, mention = verdict.mention, judged = verdict.counts != null)
     }
 
     /**
