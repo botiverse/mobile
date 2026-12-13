@@ -33,7 +33,10 @@ class SharedActivityStoreDeferredUnfollowTest {
         var committedUnfollowKeys = emptySet<String>()
 
         val listed: List<InboxItem>
-            get() = activitySwipeListedItems(store.state.value.items, undo.hiddenKey, committedUnfollowKeys)
+            get() =
+                store.state.value.items.let { items ->
+                    activitySwipeListedItems(items, undo, items.mapTo(HashSet(), InboxItem::key), committedUnfollowKeys)
+                }
 
         fun unfollow(item: InboxItem) =
             apply(undo.swipe(item, ActivitySwipeDeferredAction.Unfollow, ownerUserId, ownerServerId))
