@@ -396,7 +396,9 @@ class ThreadActionCardQuestionInlineUiTest {
                 Snapshot.sendApplyNotifications()
                 waitForIdle()
                 onNodeWithText("SQLite").assertIsNotEnabled()
-                onNodeWithText("Postgres").assertIsEnabled()
+                onNodeWithText("Postgres").assertIsNotEnabled()
+                assertEquals("answer", store.state.value.slice("m-q").busy)
+                assertNotNull(store.state.value.slice("m-q").inlineValues)
             }
 
             // Deliver the executed card prop from the thread store: switches straight to the answered line
