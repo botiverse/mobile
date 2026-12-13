@@ -56,6 +56,7 @@ class ActivityReadHoldAckRereadTest {
             activityStore(
                 scope = backgroundScope,
                 inboxRepository = inbox,
+                realtimeBackgroundRefreshIntervalMillis = ActivityRealtimeBackgroundRefreshIntervalMillis,
                 nowMillis = { testScheduler.currentTime },
                 inboxInPlaceEnabled = { rowPosition },
                 inboxRowPositionEnabled = { rowPosition },
@@ -91,7 +92,7 @@ class ActivityReadHoldAckRereadTest {
             )
         )
         runCurrent()
-        advanceTimeBy(maxOf(ActivityRowRereadDelayMillis, ActivityRealtimeBackgroundRefreshIntervalMillis) + 1L)
+        advanceTimeBy(ActivityRowRereadDelayMillis + ActivityRealtimeBackgroundRefreshIntervalMillis + 1L)
         runCurrent()
     }
 
