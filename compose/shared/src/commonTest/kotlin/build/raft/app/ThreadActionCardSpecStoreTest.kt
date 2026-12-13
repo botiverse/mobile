@@ -42,6 +42,7 @@ import build.raft.app.data.parseActionCardSpec
 import build.raft.app.data.stripActionCardSpec
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.settings.RaftUpgradeGate
+import build.raft.app.thread.ActionCardExecuteStepUpActions
 import build.raft.app.thread.ActionCardFormDraft
 import build.raft.app.thread.RaftMessageLink
 import build.raft.app.thread.ThreadActionCardSpecEffect
@@ -330,13 +331,14 @@ class ThreadActionCardSpecStoreTest {
     }
 
     /**
-     * iOS, legacy passkeys only: an `agent:create_external` card's Create agent (schemaVersion 15,
-     * a plain execute) steps up under `agent_credential_mint`, so "Verify it's you" offers Continue
-     * in browser and its start names that key (400 `invalid_action` without one). Another card's
-     * execute names none and gets no Continue in browser.
+     * iOS, legacy passkeys only: each card kind whose execute the server steps up under a key
+     * (ActionCardExecuteStepUpActions, slock actionCardSecondFactor.ts) runs it under that key, so
+     * "Verify it's you" offers Continue in browser and its start names the key (400
+     * `invalid_action` without one). Another card's execute names none and gets no Continue in
+     * browser.
      */
     @Test
-    fun anExternalAgentCardsExecuteStepsUpUnderItsKeySoTheBrowserIsOffered() = runTest {
+    fun aStepUpCardsExecuteNamesItsKeySoTheBrowserIsOffered() = runTest {
         val refusal =
             DataResult.Error(
                 ScreenError(
@@ -370,26 +372,37 @@ class ThreadActionCardSpecStoreTest {
                     ),
             )
 
-        val external = coordinator()
-        val h = Harness(this, external)
-        h.answer(refusal)
-        h.store.dispatch(ThreadActionCardSpecIntent.Press("m-1", "go", card(type = AgentCreateExternalActionCardType), spec("go" to execute)))
-        runCurrent()
-        external.accept(SecondFactorStepUpIntent.Submit)
-        runCurrent()
-        val dialog = assertNotNull(external.state.value)
-        assertTrue(dialog.continuesInBrowser, "legacy passkeys only: Continue in browser")
-        external.accept(SecondFactorStepUpIntent.ContinueInBrowser)
-        runCurrent()
-        assertEquals(listOf(EXTERNAL_AGENT_CARD_STEP_UP_ACTION), starts.map { it.action })
+        // slock actionCardSecondFactor.ts's `step_up` rows (staging 4a166d59), one by one.
+        assertEquals(
+            mapOf(
+                AgentCreateExternalActionCardType to "agent_credential_mint",
+                "integration:register_app" to "integration_app_register",
+            ),
+            ActionCardExecuteStepUpActions,
+        )
         assertEquals("agent_credential_mint", EXTERNAL_AGENT_CARD_STEP_UP_ACTION)
+        ActionCardExecuteStepUpActions.entries.forEachIndexed { index, (kind, key) ->
+            starts.clear()
+            val stepUp = coordinator()
+            val h = Harness(this, stepUp)
+            h.answer(refusal)
+            h.store.dispatch(ThreadActionCardSpecIntent.Press("m-$index", "go", card(type = kind), spec("go" to execute)))
+            runCurrent()
+            stepUp.accept(SecondFactorStepUpIntent.Submit)
+            runCurrent()
+            val dialog = assertNotNull(stepUp.state.value, kind)
+            assertTrue(dialog.continuesInBrowser, "$kind, legacy passkeys only: Continue in browser")
+            stepUp.accept(SecondFactorStepUpIntent.ContinueInBrowser)
+            runCurrent()
+            assertEquals(listOf(key), starts.map { it.action }, kind)
+        }
 
         // Any other card's execute names no key: no Continue in browser, nothing started.
         starts.clear()
         val other = coordinator()
         val h2 = Harness(this, other)
         h2.answer(refusal)
-        h2.store.dispatch(ThreadActionCardSpecIntent.Press("m-2", "go", card(type = "integration:approve_agent_login"), spec("go" to execute)))
+        h2.store.dispatch(ThreadActionCardSpecIntent.Press("m-other", "go", card(type = "integration:approve_agent_login"), spec("go" to execute)))
         runCurrent()
         other.accept(SecondFactorStepUpIntent.Submit)
         runCurrent()
