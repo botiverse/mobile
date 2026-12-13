@@ -785,8 +785,12 @@ private const val PRESERVED_UNAUTHORIZED_BACKOFF_MILLIS = 30_000L
 @RaftCoreInternalApi const val AUTH_REFRESH_TRANSIENT_FAILURE_REUSE_MILLIS = 5_000L
 // task #788: internal so the streaming-upload scheduler backstop can be
 // checked-derived from the authoritative refresh budget instead of a magic
-// number. Value unchanged.
-@RaftCoreInternalApi const val AUTH_REFRESH_ATTEMPT_TIMEOUT_MILLIS = 4_000L
+// number.
+// #proj-mobile:#650 (Hands c6fbb4bd): strictly above RAFT_KTOR_CONNECT_TIMEOUT_MILLIS (5 s) so a
+// slow cold TLS handshake never self-cancels POST /api/auth/refresh into a 401 storm, while
+// AUTH_REFRESH_MAX_ATTEMPTS * AUTH_REFRESH_ATTEMPT_TIMEOUT_MILLIS (24 s) stays strictly under
+// RAFT_KTOR_REQUEST_TIMEOUT_MILLIS (30 s) and RaftRequestScheduler's 30 s default wall-clock bound.
+@RaftCoreInternalApi const val AUTH_REFRESH_ATTEMPT_TIMEOUT_MILLIS = 12_000L
 
 /**
  * task #788: declared ceiling for refresh attempts a single middleware wait
@@ -802,7 +806,8 @@ private const val PRESERVED_UNAUTHORIZED_BACKOFF_MILLIS = 30_000L
  * while it ran. Not cached as a transient failure: the first caller after the return refreshes again.
  */
 @RaftCoreInternalApi const val AUTH_REFRESH_INTERRUPTED_CODE = "refresh_interrupted"
-private const val AUTH_REFRESH_REPLAY_RETRY_WINDOW_MILLIS = 8_000L
+@RaftCoreInternalApi const val AUTH_REFRESH_REPLAY_RETRY_WINDOW_MILLIS =
+    AUTH_REFRESH_MAX_ATTEMPTS * AUTH_REFRESH_ATTEMPT_TIMEOUT_MILLIS
 
 /**
  * How long the server keeps a refresh replay receipt (`X-Slock-Auth-Refresh-Attempt-Id`). A replay

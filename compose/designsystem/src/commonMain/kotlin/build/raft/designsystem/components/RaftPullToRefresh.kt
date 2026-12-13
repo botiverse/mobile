@@ -59,7 +59,8 @@ import build.raft.designsystem.theme.RaftTheme
  * gestures listen to user-input nested scroll only, so programmatic scrolls and flings pass untouched.
  * [silent] (#proj-mobile:#512) keeps the rubber band but shows no spinner, plays no haptic and holds no
  * gap; a release past the threshold calls [onSilentRefresh] instead of [onRefresh]. [onPullIgnored]
- * reports a pull released past the threshold that started nothing (iOS style; Android reports nothing).
+ * reports a pull that started nothing (iOS style past threshold while disabled/refreshing, and Android
+ * silent pulls that stop short of the threshold or are disabled).
  */
 @Composable
 fun RaftPullToRefresh(
@@ -83,6 +84,7 @@ fun RaftPullToRefresh(
                 enabled = enabled,
                 silent = silent,
                 onSilentRefresh = onSilentRefresh,
+                onPullIgnored = onPullIgnored,
                 contentAlignment = contentAlignment,
                 content = content,
             )
@@ -103,6 +105,8 @@ fun RaftPullToRefresh(
     }
 }
 
+private const val RaftMaterialSilentIgnoredMinFraction = 0.25f
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RaftMaterialPullToRefreshBox(
@@ -112,11 +116,11 @@ private fun RaftMaterialPullToRefreshBox(
     enabled: Boolean,
     silent: Boolean,
     onSilentRefresh: () -> Unit,
+    onPullIgnored: (reason: String) -> Unit,
     contentAlignment: Alignment,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val standardEnabled = enabled && !silent
-    val silentEnabled = enabled && silent
     val state = rememberPullToRefreshState()
     val colors = RaftTheme.colors
     // The pull's threshold buzz (raft-design foundations/haptics: pull to refresh, `threshold` as the
@@ -124,8 +128,10 @@ private fun RaftMaterialPullToRefreshBox(
     // back under the line buzzes again; the design system's dead zone keeps a hovering finger quiet.
     val thresholdHaptic = rememberRaftThresholdHaptic()
     val triggerPx = with(LocalDensity.current) { PullToRefreshDefaults.PositionalThreshold.toPx() }
+    val latestEnabled by rememberUpdatedState(enabled)
     val latestRefreshing by rememberUpdatedState(isRefreshing)
     val latestOnSilentRefresh by rememberUpdatedState(onSilentRefresh)
+    val latestOnPullIgnored by rememberUpdatedState(onPullIgnored)
     val latestTriggerPx by rememberUpdatedState(triggerPx)
     LaunchedEffect(state, thresholdHaptic, triggerPx, standardEnabled) {
         if (!standardEnabled) return@LaunchedEffect
@@ -148,8 +154,8 @@ private fun RaftMaterialPullToRefreshBox(
     // native stretch overscroll (rubber-band) remains intact; on release past threshold, invoke
     // silent debounced sync with no spinner, no haptic, and no hold gap.
     val silentOverscroll = remember { FloatArray(1) }
-    LaunchedEffect(silentEnabled) {
-        if (!silentEnabled) silentOverscroll[0] = 0f
+    LaunchedEffect(silent) {
+        if (!silent) silentOverscroll[0] = 0f
     }
     val silentConnection =
         remember(silentOverscroll) {
@@ -168,15 +174,22 @@ private fun RaftMaterialPullToRefreshBox(
                 override suspend fun onPreFling(available: Velocity): Velocity {
                     val pulled = silentOverscroll[0]
                     silentOverscroll[0] = 0f
-                    if (pulled * 0.5f >= latestTriggerPx) {
-                        latestOnSilentRefresh()
+                    val effectivePull = pulled * 0.5f
+                    when {
+                        !latestEnabled ->
+                            if (effectivePull >= latestTriggerPx) {
+                                latestOnPullIgnored("disabled")
+                            }
+                        effectivePull >= latestTriggerPx -> latestOnSilentRefresh()
+                        effectivePull >= latestTriggerPx * RaftMaterialSilentIgnoredMinFraction ->
+                            latestOnPullIgnored("below_threshold")
                     }
                     return Velocity.Zero
                 }
             }
         }
     val boxModifier =
-        if (silentEnabled) {
+        if (silent) {
             modifier
                 // Observe upward finger drag on Initial pass before AndroidEdgeEffectOverscrollEffect
                 // consumes it to un-stretch, and reset on every fresh Press so stale overscroll never leaks.

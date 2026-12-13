@@ -153,7 +153,7 @@ class SharedRaftUploadTimeoutChainTest {
     /**
      * The 401→refresh→second-attempt chain runs the auth refresh on its real
      * coordinator dispatcher, so this tooth uses short real delays instead of
-     * the virtual clock (a virtual 4s refresh timeout would race the real
+     * the virtual clock (a virtual refresh timeout would race the real
      * thread nondeterministically). The near-budget duration property of the
      * same chain is covered by [outerBoundAdmitsFullLegalChainDuration] at
      * the scheduler layer, where the whole flow stays on the virtual clock.

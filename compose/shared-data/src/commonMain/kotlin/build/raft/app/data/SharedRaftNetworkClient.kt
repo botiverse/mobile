@@ -47,7 +47,7 @@ import kotlin.time.TimeSource
  * The NetworkKMM per-attempt 180s stays the single authoritative deadline
  * (product ruling: per-attempt semantics); this bound only fires if the
  * transport deadline machinery itself fails, so a Foreground semaphore permit
- * can never leak on an unbounded upload. 2×180s + 2×4s + 15s = 383s.
+ * can never leak on an unbounded upload. 2×180s + 2×12s + 15s = 399s.
  */
 @RaftCoreInternalApi const val RAFT_UPLOAD_SCHEDULER_BACKSTOP_MILLIS =
     RAFT_AUTH_MAX_REQUEST_ATTEMPTS * RAFT_UPLOAD_TOTAL_TIMEOUT_MILLIS +
