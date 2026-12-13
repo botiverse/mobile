@@ -79,6 +79,7 @@ import build.raft.app.AttachmentOwnerLease
 import build.raft.app.EmptyRaftAgentStatusResolver
 import build.raft.app.LocalAgentLoungeComposerName
 import build.raft.app.LocalThreadComposerExpandState
+import build.raft.app.LocalThreadComposerFloatStack
 import build.raft.app.LocalThreadComposerSuggestionPortal
 import build.raft.app.ProcessAttachmentAuthScopes
 import build.raft.app.RaftAppSpacing
@@ -102,6 +103,7 @@ import build.raft.app.SharedThreadComposerAttachment
 import build.raft.app.SharedThreadComposerDraftState
 import build.raft.app.SharedThreadComposerDraftViewModel
 import build.raft.app.ThreadComposerExpandState
+import build.raft.app.ThreadComposerFloatStack
 import build.raft.app.ThreadComposerExpandedMessageListStripHeight
 import build.raft.app.ThreadComposerSendAdmission
 import build.raft.app.ThreadComposerSendRequest
@@ -1324,6 +1326,10 @@ internal fun ThreadRouteScaffold(
                                 CompositionLocalProvider(build.raft.designsystem.components.LocalRaftPaneGridHeadTabs provides null) {
                                     val composerExpandState =
                                         remember(slots.scaffoldPlan.rootIdentity) { ThreadComposerExpandState() }
+                                    // What floats on the composer's top edge over the list's end, shared by
+                                    // the list and the composer so the mention card stacks above the rest.
+                                    val composerFloatStack =
+                                        remember(slots.scaffoldPlan.rootIdentity) { ThreadComposerFloatStack() }
                                     val composerExpandKey =
                                         slots.composerDock?.args?.surface?.expandConversationKey.orEmpty()
                                     val composerExpanded =
@@ -1336,7 +1342,10 @@ internal fun ThreadRouteScaffold(
                                     // bodyCover or expanded composer so neither the message list nor the live
                                     // composer ever reparents or detaches.
                                     Box(Modifier.weight(1f).fillMaxWidth()) {
-                                        CompositionLocalProvider(LocalThreadComposerExpandState provides composerExpandState) {
+                                        CompositionLocalProvider(
+                                            LocalThreadComposerExpandState provides composerExpandState,
+                                            LocalThreadComposerFloatStack provides composerFloatStack,
+                                        ) {
                                             Column(Modifier.fillMaxSize()) {
                                                 Column(
                                                     modifier =

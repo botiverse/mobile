@@ -2022,7 +2022,11 @@ internal fun ThreadComposerScreen() {
                     }
                 }
             }
-            CompositionLocalProvider(LocalThreadComposerSuggestionPortal provides suggestionPortal) {
+            // No list above this standalone composer: its mention card stays stacked inside.
+            CompositionLocalProvider(
+                LocalThreadComposerSuggestionPortal provides suggestionPortal,
+                LocalThreadComposerMentionCardFloats provides false,
+            ) {
                 Box(
                     modifier =
                         Modifier
@@ -2923,6 +2927,8 @@ private fun ThreadComposerContentLeafBody(
         expandState != null && threadComposerCanExpand(expandable = true, windowWidthDp = raftWindowWidth())
     val composerExpanded =
         expandState?.isExpanded(conversationKey = expandConversationKey, canExpand = canExpandComposer) == true
+    // Expanded, the composer fills the page and the list is a fixed strip: the card stays inside.
+    val mentionCardFloats = LocalThreadComposerMentionCardFloats.current && !composerExpanded
     val liveMarkdownFinePointer = LocalThreadComposerLiveMarkdownFinePointerOverride.current ?: raftPlatformHasFinePointer()
     val liveMarkdownActive =
         threadComposerLiveMarkdownActive(
@@ -3045,6 +3051,9 @@ private fun ThreadComposerContentLeafBody(
     // How high what sits above the composer frame stands, in px (see the measured column below).
     var contentAboveFrameHeight by remember(state.instanceId) { mutableStateOf(0) }
     val contentAboveFrame = contentAboveFrameHeight > 0
+    // The floating mention card's height in px (0 when none), above the stack and its gap.
+    var floatingCardHeight by remember(state.instanceId) { mutableStateOf(0) }
+    val floatStack = LocalThreadComposerFloatStack.current
     val focusCoordinator = currentRaftFocusCoordinator()
     val focusRegion = LocalRaftFocusRegion.current
     val focusModalToken = LocalRaftFocusModalToken.current
@@ -4074,8 +4083,34 @@ private fun ThreadComposerContentLeafBody(
                 .then(if (composerExpanded) Modifier.fillMaxHeight() else Modifier)
                 .padding(top = contentPaddingTop, bottom = contentPaddingBottom)
         ) {
+            val onOpenMentionDetails: () -> Unit = {
+                currentDismissSuggestions()
+                softwareKeyboardController?.hide()
+            }
+            // The mention prompt card floats over the end of the list, pinned above the composer:
+            // it takes no room, so it coming or going moves neither the list nor the composer
+            // (artin, #proj-mobile:7ebe2479).
+            val showsFloatingCard = mentionCardFloats && state.pendingMentionActions.isNotEmpty()
+            LaunchedEffect(showsFloatingCard) {
+                if (!showsFloatingCard) floatingCardHeight = 0
+            }
+            if (showsFloatingCard) {
+                ThreadComposerFloatingCard(
+                    onHeightChanged = { nextHeight ->
+                        if (floatingCardHeight != nextHeight) floatingCardHeight = nextHeight
+                    },
+                ) {
+                    ThreadComposerPendingMentionCard(
+                        state = state,
+                        surface = surface,
+                        initialMentionActionDetailsVisible = initialMentionActionDetailsVisible,
+                        onEvent = onEvent,
+                        onOpenMentionDetails = onOpenMentionDetails,
+                    )
+                }
+            }
             // Everything stacked above the composer frame (status, attachment tray, mention
-            // notice and cards): measured, so whatever sits on the frame's top edge (the otter)
+            // notice): measured, so whatever sits on the frame's top edge (the otter)
             // can lie on top of any of it, clear of its buttons, without listing them (artin 11-02).
             ThreadComposerAboveFrameStack(
                 voiceDictationHost = voiceDictationHost,
@@ -4084,11 +4119,9 @@ private fun ThreadComposerContentLeafBody(
                 attachmentPreviewEnabled = attachmentPreviewEnabled,
                 surface = surface,
                 initialMentionActionDetailsVisible = initialMentionActionDetailsVisible,
+                mentionCardFloats = mentionCardFloats,
                 onEvent = onEvent,
-                onOpenMentionDetails = {
-                    currentDismissSuggestions()
-                    softwareKeyboardController?.hide()
-                },
+                onOpenMentionDetails = onOpenMentionDetails,
                 onHeightChanged = { nextHeight ->
                     if (contentAboveFrameHeight != nextHeight) contentAboveFrameHeight = nextHeight
                 },
@@ -4599,19 +4632,23 @@ private fun ThreadComposerContentLeafBody(
                 }
                 // Web MessageInput `frameEdge`: drawn on the frame's top edge, after the frame (the
                 // assistant's otter). Neither this box nor its parents clip, so it reaches up over the list.
-                val stackedAbove = with(density) { contentAboveFrameHeight.toDp() }
+                // The stack and its 6dp gap to the frame, then the floating card, its gap and
+                // whatever else floats under it.
+                val stackedAbovePx =
+                    (if (contentAboveFrame) contentAboveFrameHeight + with(density) { 6.dp.roundToPx() } else 0) +
+                        if (floatingCardHeight > 0) {
+                            floatingCardHeight +
+                                with(density) {
+                                    (ThreadComposerFloatingCardGap + (floatStack?.occupiedAboveComposer ?: 0.dp)).roundToPx()
+                                }
+                        } else {
+                            0
+                        }
                 frameEdge?.invoke(
                     hasReplyTextForSend || state.pendingAttachments.isNotEmpty(),
                     focused,
-                    // The stack and its 6dp gap to the frame.
-                    if (contentAboveFrame) stackedAbove + 6.dp else 0.dp,
+                    with(density) { stackedAbovePx.toDp() },
                 )
-                val stackedAbovePx =
-                    if (contentAboveFrame) {
-                        contentAboveFrameHeight + with(density) { 6.dp.roundToPx() }
-                    } else {
-                        0
-                    }
                 ThreadVoiceDictationPostDictationSlot(
                     host = voiceDictationHost,
                     composerEditable = composerEnabled,
@@ -4631,6 +4668,7 @@ private fun ThreadComposerAboveFrameStack(
     attachmentPreviewEnabled: Boolean,
     surface: ThreadComposerSurface,
     initialMentionActionDetailsVisible: Boolean,
+    mentionCardFloats: Boolean,
     onEvent: (action: String, value: String?, asTask: Boolean?, attachmentId: String?) -> Unit,
     onOpenMentionDetails: () -> Unit,
     onHeightChanged: (Int) -> Unit,
@@ -4676,22 +4714,8 @@ private fun ThreadComposerAboveFrameStack(
                 onEvent(action, null, null, attachmentId)
             }
         }
-        val localizedMentionActionNotice =
-            state.mentionActionNotice?.takeIf { it.isNotBlank() }?.let { notice ->
-                if (notice == ThreadComposerMentionBatchPartialNoticeVisualMarker) {
-                    stringResource(Res.string.thread_composer_mention_batch_error_member_authority)
-                } else {
-                    notice
-                }
-            }
-        val localizedMentionActionNoticeTitle =
-            state.mentionActionNoticeTitle?.takeIf { it.isNotBlank() }?.let { title ->
-                if (title == ThreadComposerMentionBatchPartialNoticeTitleVisualMarker) {
-                    stringResource(Res.string.thread_composer_mention_batch_result_summary, 1, 3)
-                } else {
-                    title
-                }
-            }
+        val localizedMentionActionNotice = state.localizedMentionActionNotice()
+        val localizedMentionActionNoticeTitle = state.localizedMentionActionNoticeTitle()
         localizedMentionActionNotice?.let { notice ->
             MentionActionNotice(title = localizedMentionActionNoticeTitle, detail = notice)
         }
@@ -4703,33 +4727,73 @@ private fun ThreadComposerAboveFrameStack(
                 onDismiss = { onEvent(ThreadComposerDismissUnresolvedMentionsEvent, null, null, null) }
             )
         }
-        if (state.pendingMentionActions.isNotEmpty()) {
-            val localPendingMentionTargets = LocalPendingMentionTargetMap.current
-            val pendingMentionTargetMap =
-                remember(localPendingMentionTargets, state.pendingMentionTargets, state.memberSuggestions) {
-                    buildPendingMentionTargetMap(memberSuggestions = state.memberSuggestions)
-                        .mergedWith(state.pendingMentionTargets)
-                        .mergedWith(localPendingMentionTargets)
-                }
-            PendingMentionActionBanner(
-                actions = state.pendingMentionActions,
-                pendingMentionTargetMap = pendingMentionTargetMap,
-                channelLabel = surface.localizedMentionScopeChannelLabel(),
-                actionStates = state.mentionActionStates,
-                removingIds = state.removingMentionActionIds.toSet(),
-                executingIds = state.executingMentionActionIds.toSet(),
-                executingStates = state.executingMentionActionStates,
-                onInvite = { resolutionId -> onEvent("inviteMention", resolutionId, null, null) },
-                onNotify = { resolutionId -> onEvent("notifyMention", resolutionId, null, null) },
-                onDismiss = { resolutionId -> onEvent("dismissMention", resolutionId, null, null) },
-                onAddAll = { onEvent("addAllMentions", null, null, null) },
-                mentionActionNoticeTitle = localizedMentionActionNoticeTitle,
-                mentionActionNotice = localizedMentionActionNotice,
-                initialDetailsVisible = initialMentionActionDetailsVisible,
-                onOpenDetails = onOpenMentionDetails,
+        // Floating (the default): drawn over the list by ThreadComposerFloatingCard instead.
+        if (!mentionCardFloats) {
+            ThreadComposerPendingMentionCard(
+                state = state,
+                surface = surface,
+                initialMentionActionDetailsVisible = initialMentionActionDetailsVisible,
+                onEvent = onEvent,
+                onOpenMentionDetails = onOpenMentionDetails,
             )
         }
     }
+}
+
+@Composable
+private fun ThreadComposerUiState.localizedMentionActionNotice(): String? =
+    mentionActionNotice?.takeIf { it.isNotBlank() }?.let { notice ->
+        if (notice == ThreadComposerMentionBatchPartialNoticeVisualMarker) {
+            stringResource(Res.string.thread_composer_mention_batch_error_member_authority)
+        } else {
+            notice
+        }
+    }
+
+@Composable
+private fun ThreadComposerUiState.localizedMentionActionNoticeTitle(): String? =
+    mentionActionNoticeTitle?.takeIf { it.isNotBlank() }?.let { title ->
+        if (title == ThreadComposerMentionBatchPartialNoticeTitleVisualMarker) {
+            stringResource(Res.string.thread_composer_mention_batch_result_summary, 1, 3)
+        } else {
+            title
+        }
+    }
+
+/** The mention prompt card ("@X isn't in #channel · Add / Ignore"), when the last send left any. */
+@Composable
+private fun ThreadComposerPendingMentionCard(
+    state: ThreadComposerUiState,
+    surface: ThreadComposerSurface,
+    initialMentionActionDetailsVisible: Boolean,
+    onEvent: (action: String, value: String?, asTask: Boolean?, attachmentId: String?) -> Unit,
+    onOpenMentionDetails: () -> Unit,
+) {
+    if (state.pendingMentionActions.isEmpty()) return
+    val localPendingMentionTargets = LocalPendingMentionTargetMap.current
+    val pendingMentionTargetMap =
+        remember(localPendingMentionTargets, state.pendingMentionTargets, state.memberSuggestions) {
+            buildPendingMentionTargetMap(memberSuggestions = state.memberSuggestions)
+                .mergedWith(state.pendingMentionTargets)
+                .mergedWith(localPendingMentionTargets)
+        }
+    PendingMentionActionBanner(
+        actions = state.pendingMentionActions,
+        pendingMentionTargetMap = pendingMentionTargetMap,
+        channelLabel = surface.localizedMentionScopeChannelLabel(),
+        actionStates = state.mentionActionStates,
+        removingIds = state.removingMentionActionIds.toSet(),
+        executingIds = state.executingMentionActionIds.toSet(),
+        executingStates = state.executingMentionActionStates,
+        onInvite = { resolutionId -> onEvent("inviteMention", resolutionId, null, null) },
+        onNotify = { resolutionId -> onEvent("notifyMention", resolutionId, null, null) },
+        onDismiss = { resolutionId -> onEvent("dismissMention", resolutionId, null, null) },
+        onAddAll = { onEvent("addAllMentions", null, null, null) },
+        mentionActionNoticeTitle = state.localizedMentionActionNoticeTitle(),
+        mentionActionNotice = state.localizedMentionActionNotice(),
+        initialDetailsVisible = initialMentionActionDetailsVisible,
+        onOpenDetails = onOpenMentionDetails,
+    )
 }
 
 @Composable
