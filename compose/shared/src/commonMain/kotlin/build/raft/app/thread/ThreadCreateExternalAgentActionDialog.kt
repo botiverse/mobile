@@ -2,6 +2,7 @@ package build.raft.app.thread
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -54,6 +55,7 @@ import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftCheckboxRow
 import build.raft.designsystem.components.RaftDialog
 import build.raft.designsystem.components.RaftDialogSheet
+import build.raft.designsystem.components.RaftDialogSheetSurface
 import build.raft.designsystem.components.RaftDialogSize
 import build.raft.designsystem.components.RaftField
 import build.raft.designsystem.components.RaftRadioRow
@@ -218,6 +220,8 @@ internal fun ThreadCreateExternalAgentDialogContent(
     onDismiss: () -> Unit,
     serverUrl: String = externalAgentServerUrl(null),
     formatTimestamp: ((String) -> String?)? = null,
+    /** Draws the sheet's surface without its window, for screenshot fixtures. */
+    surfaceOnly: Boolean = false,
 ) {
     val defaults = remember(card) { card.externalAgentCardDefaults() }
     var name by remember(card) { mutableStateOf(defaults.name) }
@@ -246,6 +250,7 @@ internal fun ThreadCreateExternalAgentDialogContent(
             serverUrl = serverUrl,
             formatTimestamp = formatTimestamp,
             onDone = { latestOnDismiss() },
+            surfaceOnly = surfaceOnly,
         )
         return
     }
@@ -280,7 +285,8 @@ internal fun ThreadCreateExternalAgentDialogContent(
     RaftDesignSystemTheme {
         val colors = RaftTheme.colors
         val typography = RaftTheme.typography
-        RaftDialogSheet(
+        ExternalAgentSheet(
+            surfaceOnly = surfaceOnly,
             onDismissRequest = { if (!busy) latestOnDismiss() },
             title = stringResource(Res.string.external_agent_from_card_title),
             commitLabel = stringResource(Res.string.external_agent_from_card_create),
@@ -288,7 +294,6 @@ internal fun ThreadCreateExternalAgentDialogContent(
             modifier = Modifier.testTag(ExternalAgentFromCardDialogTestTag),
             commitEnabled = name.isNotBlank() && !busy,
             commitLoading = busy,
-            cancelLabel = stringResource(Res.string.common_cancel),
             closeEnabled = !busy,
         ) {
             Column(
@@ -406,13 +411,14 @@ internal fun ThreadCreateExternalAgentDialogContent(
 
 /** Made: the channels it joined, then the claim wait (run by the proposer) or the browser sign-in steps. Never "connected". */
 @Composable
-private fun ThreadExternalAgentCreatedContent(
+internal fun ThreadExternalAgentCreatedContent(
     created: CreateExternalAgentOutcome.Created,
     proposerName: String,
     channelName: (id: String) -> String?,
     serverUrl: String,
     formatTimestamp: ((String) -> String?)?,
     onDone: () -> Unit,
+    surfaceOnly: Boolean = false,
 ) {
     val agentLabel = "@${created.name.removePrefix("@")}"
     val dateTimeContext = currentRaftDateTimeContext(null)
@@ -422,7 +428,8 @@ private fun ThreadExternalAgentCreatedContent(
     RaftDesignSystemTheme {
         val colors = RaftTheme.colors
         val typography = RaftTheme.typography
-        RaftDialogSheet(
+        ExternalAgentSheet(
+            surfaceOnly = surfaceOnly,
             onDismissRequest = onDone,
             title = stringResource(Res.string.external_agent_from_card_created_title, agentLabel),
             commitLabel = stringResource(Res.string.common_done),
@@ -481,6 +488,51 @@ private fun ThreadExternalAgentCreatedContent(
                 }
             }
         }
+    }
+}
+
+/** The sheet in its window, or with [surfaceOnly] its surface alone (screenshot fixtures). */
+@Composable
+private fun ExternalAgentSheet(
+    surfaceOnly: Boolean,
+    onDismissRequest: () -> Unit,
+    title: String,
+    commitLabel: String,
+    onCommit: () -> Unit,
+    modifier: Modifier,
+    commitEnabled: Boolean = true,
+    commitLoading: Boolean = false,
+    closeEnabled: Boolean = true,
+    cancelVisible: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (surfaceOnly) {
+        RaftDialogSheetSurface(
+            title = title,
+            commitLabel = commitLabel,
+            onCommit = onCommit,
+            onClose = onDismissRequest,
+            modifier = modifier,
+            commitEnabled = commitEnabled,
+            commitLoading = commitLoading,
+            closeLabel = stringResource(Res.string.common_close),
+            closeEnabled = closeEnabled,
+            content = content,
+        )
+    } else {
+        RaftDialogSheet(
+            onDismissRequest = onDismissRequest,
+            title = title,
+            commitLabel = commitLabel,
+            onCommit = onCommit,
+            modifier = modifier,
+            commitEnabled = commitEnabled,
+            commitLoading = commitLoading,
+            cancelLabel = stringResource(Res.string.common_cancel),
+            closeEnabled = closeEnabled,
+            cancelVisible = cancelVisible,
+            content = content,
+        )
     }
 }
 
