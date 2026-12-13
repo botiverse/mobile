@@ -127,4 +127,36 @@ class HomeServerSwitcherRowTest {
             homeServerSwitcherInitialScroll(selectedIndex = 6, serverCount = 8, rowHeightPx = 100),
         )
     }
+
+    @Test
+    fun dragHandleLayoutClampsOverlapAtNarrowAndZeroWidths() {
+        // Normal 24dp handle at 3x density (72px) with 6dp overlap (18px) keeps exact 54px width and -18px offset.
+        assertEquals(
+            HomeServerSwitcherDragHandleLayout(widthPx = 54, offsetXPx = -18),
+            homeServerSwitcherDragHandleLayout(measuredWidthPx = 72, desiredOverlapPx = 18),
+        )
+        // Hands iOS crash 9d5eaba0: zero-width measure must clamp to 0px instead of -18px.
+        assertEquals(
+            HomeServerSwitcherDragHandleLayout(widthPx = 0, offsetXPx = 0),
+            homeServerSwitcherDragHandleLayout(measuredWidthPx = 0, desiredOverlapPx = 18),
+        )
+        // Narrower than overlap clamps reported width to 0px and shifts only by measured width.
+        assertEquals(
+            HomeServerSwitcherDragHandleLayout(widthPx = 0, offsetXPx = -10),
+            homeServerSwitcherDragHandleLayout(measuredWidthPx = 10, desiredOverlapPx = 18),
+        )
+        assertEquals(
+            HomeServerSwitcherDragHandleLayout(widthPx = 0, offsetXPx = -18),
+            homeServerSwitcherDragHandleLayout(measuredWidthPx = 18, desiredOverlapPx = 18),
+        )
+        // Defensive negative inputs also stay non-negative without throwing.
+        assertEquals(
+            HomeServerSwitcherDragHandleLayout(widthPx = 0, offsetXPx = 0),
+            homeServerSwitcherDragHandleLayout(measuredWidthPx = -5, desiredOverlapPx = 18),
+        )
+        assertEquals(
+            HomeServerSwitcherDragHandleLayout(widthPx = 72, offsetXPx = 0),
+            homeServerSwitcherDragHandleLayout(measuredWidthPx = 72, desiredOverlapPx = -4),
+        )
+    }
 }
