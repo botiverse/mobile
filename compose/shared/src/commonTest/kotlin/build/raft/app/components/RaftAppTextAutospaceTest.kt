@@ -28,7 +28,7 @@ import kotlinx.coroutines.runBlocking
 
 /**
  * #proj-mobile:#625: CJK/Latin auto spacing is drawn only when the server flag is on (unknown is
- * off) and the Appearance switch, on by default, is on.
+ * off) and the Appearance switch, off by default, is on.
  */
 class RaftAppTextAutospaceTest {
     private var now = 1_000L
@@ -139,12 +139,15 @@ class RaftAppTextAutospaceTest {
     }
 
     @Test
-    fun theSettingIsOnUntilTurnedOffAndIsKeptOnTheDevice() {
+    fun theSettingIsOffUntilTurnedOnAndIsKeptOnTheDevice() {
         val store = SyncTestPreferences()
+        assertFalse(RaftTextAutospacePreference.enabled { store })
+        RaftTextAutospacePreference.setEnabled(true) { store }
+        assertTrue(RaftTextAutospacePreference.enabled { store })
+        RaftTextAutospacePreference.resetForTest() // the next app start reads it back
         assertTrue(RaftTextAutospacePreference.enabled { store })
         RaftTextAutospacePreference.setEnabled(false) { store }
-        assertFalse(RaftTextAutospacePreference.enabled { store })
-        RaftTextAutospacePreference.resetForTest() // the next app start reads it back
+        RaftTextAutospacePreference.resetForTest()
         assertFalse(RaftTextAutospacePreference.enabled { store })
     }
 

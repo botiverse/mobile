@@ -275,7 +275,7 @@ internal fun SettingsAppearanceAppRows(
 
 /**
  * "Space between Chinese and English": the CJK/Latin gaps in the app's text, on this device
- * ([RaftTextAutospacePreference], on by default). A change redraws every text at once.
+ * ([RaftTextAutospacePreference], off by default). A change redraws every text at once.
  */
 @Composable
 private fun SettingsTextAutospaceRow() {
