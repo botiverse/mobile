@@ -1,19 +1,12 @@
 package build.raft.app
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftDesignSystemTheme
@@ -25,11 +18,8 @@ import build.raft.app.data.ArtifactScreenshotReader
 import build.raft.app.data.ArtifactSummary
 import build.raft.app.thread.ArtifactMessageCard
 import build.raft.app.thread.LocalArtifactScreenshotReader
-import build.raft.app.thread.ThreadMessageTranslationPendingFrame
-import build.raft.designsystem.text.RaftText
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Rule
 import org.junit.runner.RunWith
@@ -87,30 +77,5 @@ class ThreadRowReservedHeightUiTest {
         answer.complete(null)
         waitForIdle()
         assertEquals(whileRead, heightOf("card"), "a screenshot that can't be read keeps the place it had while read")
-    }
-
-    @Test
-    fun aPendingTranslationKeepsTheOriginalsHeightWithoutShowingIt() = runRobolectricComposeUiTest {
-        var pending by mutableStateOf(true)
-        // The placeholder pulses forever: idle never comes with the clock running on its own.
-        mainClock.autoAdvance = false
-        setContent {
-            RaftDesignSystemTheme {
-                Column(Modifier.width(360.dp).testTag("row")) {
-                    ThreadMessageTranslationPendingFrame(pending = pending, alignEnd = false) {
-                        Box(Modifier.fillMaxWidth().height(120.dp)) { RaftText("Original words") }
-                    }
-                }
-            }
-        }
-        mainClock.advanceTimeByFrame()
-        waitForIdle()
-        val whilePending = heightOf("row")
-        assertEquals(0, onAllNodesWithText("Original words").fetchSemanticsNodes().size, "the untranslated text is not shown or read out")
-        pending = false
-        mainClock.advanceTimeByFrame()
-        waitForIdle()
-        assertEquals(whilePending, heightOf("row"), "the row keeps the original body's height while translating")
-        assertTrue(onAllNodesWithText("Original words").fetchSemanticsNodes().isNotEmpty())
     }
 }

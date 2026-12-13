@@ -754,6 +754,13 @@ internal fun ThreadOriginCard(
      * opens never render 2+ simultaneous loading placeholders.
      */
     suppressOriginLoadingPlaceholder: Boolean = false,
+    /**
+     * #228: the parent's translation, as any other message's (web ThreadPanel passes its parent
+     * to MessageItem and to the visible-window translation batch as `leading`).
+     */
+    translation: ThreadMessageTranslationUi? = null,
+    onToggleTranslationOriginal: () -> Unit = {},
+    onRetryTranslation: () -> Unit = {},
 ) {
     Column(
         modifier = modifier.fillMaxWidth()
@@ -885,6 +892,9 @@ internal fun ThreadOriginCard(
                                 longMessageCollapse = longMessageCollapse,
                                 onToggleLongMessage = { onToggleLongMessage(origin.id) },
                                 onRetryActivityPreview = { onThreadEvent("retryActivityPreview", origin.id, null, null) },
+                                translation = translation?.takeIf { it.messageId == origin.id },
+                                onToggleTranslationOriginal = onToggleTranslationOriginal,
+                                onRetryTranslation = onRetryTranslation,
                             )
                         }
                     }
