@@ -16,6 +16,7 @@ import build.raft.app.data.AgentMigrateBatchActionCardType
 import build.raft.app.data.AgentCreateExternalActionCardType
 import build.raft.app.data.ChannelInviteExternalActionCardType
 import build.raft.app.data.ConnectMcpActionCardType
+import build.raft.app.data.EXTERNAL_AGENT_CARD_STEP_UP_ACTION
 import build.raft.app.data.ExternalInviteAddressesOutcome
 import build.raft.app.data.PlanUpgradeActionCardType
 import build.raft.app.data.ProPricing
@@ -145,6 +146,16 @@ internal fun ActionCardSpecCard.withoutFeedbackTicketButtons(): ActionCardSpecCa
 /** Whether [this] tree contains any Button matching [predicate] (web `treeHasButton`, schemaVersion 11). */
 internal fun ActionCardSpecTree.hasButton(predicate: (ActionCardSpecAction) -> Boolean): Boolean =
     elements.values.any { node -> node is ActionCardSpecButton && predicate(node.action) }
+
+/**
+ * The `StepUpAction` key (slock `stepUpGate.ts` `STEP_UP_ACTIONS`) of a card's execute, where the
+ * server's second-step rule for its kind is a step-up with one (`actionCardSecondFactor.ts`):
+ * `agent:create_external`'s Create agent (schemaVersion 15) is `agent_credential_mint`, the same
+ * key its dialog's confirm steps up with. Null for the rest (approver-class or none): the dialog
+ * then offers no Continue in browser, whose start needs the key.
+ */
+internal fun ThreadActionCard.executeStepUpAction(): String? =
+    if (type.equals(AgentCreateExternalActionCardType, ignoreCase = true)) EXTERNAL_AGENT_CARD_STEP_UP_ACTION else null
 
 /** The `open` intents that lead to buying: the upgrade dialog and a seat request's Add Seats. */
 internal val ActionCardSpecUpgradeIntents: Set<ActionCardSpecIntent> = setOf(ActionCardSpecIntent.UpgradeDialog, ActionCardSpecIntent.AddSeats)
@@ -1144,7 +1155,13 @@ internal class ThreadActionCardSpecStore(
         form: ExecuteActionFormBody?,
     ): DataResult<ActionCardExecuteOutcome>? {
         val coordinator = stepUp ?: return execute(messageId, card, form)
-        return when (val outcome = coordinator.run { execute(messageId, card, form) }) {
+        val outcome =
+            when (val action = card.executeStepUpAction()) {
+                null -> coordinator.run { execute(messageId, card, form) }
+                // Named, so "Verify it's you" can offer Continue in browser (its start needs the key).
+                else -> coordinator.run(webTarget = null, action = action) { execute(messageId, card, form) }
+            }
+        return when (outcome) {
             is SecondFactorStepUpOutcome.Completed -> outcome.result
             SecondFactorStepUpOutcome.Cancelled -> null
         }

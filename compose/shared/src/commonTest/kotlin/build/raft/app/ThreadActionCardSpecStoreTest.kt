@@ -1,6 +1,17 @@
 package build.raft.app
 
 import build.raft.app.data.ACTION_CARD_OPEN_IN_WEB_LABEL
+import build.raft.app.data.parseSharedSecondFactorStepUpRequired
+import build.raft.app.data.SecondFactorWebStepUp
+import build.raft.app.data.SecondFactorPasskeyOptionsResult
+import build.raft.app.data.InMemoryRaftKeyValueStore
+import build.raft.app.data.EXTERNAL_AGENT_CARD_STEP_UP_ACTION
+import build.raft.app.data.AppWebStepUpStartResult
+import build.raft.app.data.AppWebStepUpStartBody
+import build.raft.app.data.AppWebStepUpPkce
+import build.raft.app.data.AppWebStepUpPendingStore
+import build.raft.app.data.AppWebStepUpCompleteResult
+import build.raft.app.data.AgentCreateExternalActionCardType
 import build.raft.app.data.ActionCardExecuteOutcome
 import build.raft.app.data.ActionCardFormIssueCode
 import build.raft.app.data.ActionCardFormValue
@@ -316,6 +327,76 @@ class ThreadActionCardSpecStoreTest {
         assertNull(confirm.error)
         assertTrue(h.store.state.value.errors.isEmpty())
         assertNull(stepUp.state.value)
+    }
+
+    /**
+     * iOS, legacy passkeys only: an `agent:create_external` card's Create agent (schemaVersion 15,
+     * a plain execute) steps up under `agent_credential_mint`, so "Verify it's you" offers Continue
+     * in browser and its start names that key (400 `invalid_action` without one). Another card's
+     * execute names none and gets no Continue in browser.
+     */
+    @Test
+    fun anExternalAgentCardsExecuteStepsUpUnderItsKeySoTheBrowserIsOffered() = runTest {
+        val refusal =
+            DataResult.Error(
+                ScreenError(
+                    code = "action_execute_contract_mismatch",
+                    secondFactorStepUp =
+                        parseSharedSecondFactorStepUpRequired(
+                            403,
+                            """{"error":"Confirm it's you with your second step before creating an agent key.","code":"second_factor_step_up_required","methods":["passkey"]}""",
+                        ),
+                )
+            )
+        val starts = mutableListOf<AppWebStepUpStartBody>()
+        fun coordinator() =
+            SecondFactorStepUpCoordinator(
+                stepUp = { error("no code: the web verifies this sign-in") },
+                passkeyOptions = { SecondFactorPasskeyOptionsResult.Refused(SecondFactorStepUpResult.PasskeyRpUnavailable("current", listOf("legacy"))) },
+                nativePasskeys = true,
+                passkeyRpGroup = "current",
+                webStepUp =
+                    SecondFactorWebStepUp(
+                        start = { body ->
+                            starts += body
+                            AppWebStepUpStartResult.Started("r-1", "https://app.raft.build/login/app/verify?request=r-1", "2026-12-13T15:05:00Z")
+                        },
+                        complete = { AppWebStepUpCompleteResult.Verified },
+                        returnUri = "raft://login/callback",
+                        pending = AppWebStepUpPendingStore({ InMemoryRaftKeyValueStore() }, now = { 1_000L }),
+                        pkce = { AppWebStepUpPkce("v".repeat(43), "c".repeat(43)) },
+                        generation = { "gen-1" },
+                        log = {},
+                    ),
+            )
+
+        val external = coordinator()
+        val h = Harness(this, external)
+        h.answer(refusal)
+        h.store.dispatch(ThreadActionCardSpecIntent.Press("m-1", "go", card(type = AgentCreateExternalActionCardType), spec("go" to execute)))
+        runCurrent()
+        external.accept(SecondFactorStepUpIntent.Submit)
+        runCurrent()
+        val dialog = assertNotNull(external.state.value)
+        assertTrue(dialog.continuesInBrowser, "legacy passkeys only: Continue in browser")
+        external.accept(SecondFactorStepUpIntent.ContinueInBrowser)
+        runCurrent()
+        assertEquals(listOf(EXTERNAL_AGENT_CARD_STEP_UP_ACTION), starts.map { it.action })
+        assertEquals("agent_credential_mint", EXTERNAL_AGENT_CARD_STEP_UP_ACTION)
+
+        // Any other card's execute names no key: no Continue in browser, nothing started.
+        starts.clear()
+        val other = coordinator()
+        val h2 = Harness(this, other)
+        h2.answer(refusal)
+        h2.store.dispatch(ThreadActionCardSpecIntent.Press("m-2", "go", card(type = "integration:approve_agent_login"), spec("go" to execute)))
+        runCurrent()
+        other.accept(SecondFactorStepUpIntent.Submit)
+        runCurrent()
+        val plain = assertNotNull(other.state.value)
+        assertFalse(plain.continuesInBrowser)
+        assertNull(plain.webStepUp)
+        assertTrue(starts.isEmpty())
     }
 
     @Test
