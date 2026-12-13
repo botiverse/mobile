@@ -718,18 +718,22 @@ import kotlinx.coroutines.launch
         snapshot: AgentWorkersReadSnapshot.Known,
         receivedAtMillis: Long,
     ): Boolean {
-        if (snapshot.stale || receivedAtMillis < record.stoppedAtMillis) {
-            return true
-        }
         val recordLaunchId = record.launchId
         val rowLaunchId = row.launchId
         if (recordLaunchId != null && rowLaunchId != null) {
-            return rowLaunchId == recordLaunchId
+            if (rowLaunchId != recordLaunchId) return false
+            return true
         }
         val recordSinceMillis = record.sinceEpochMillis
         val rowSinceMillis = row.sinceEpochMillis
+        if (recordSinceMillis != null && rowSinceMillis != null && rowSinceMillis > recordSinceMillis) {
+            return false
+        }
+        if (snapshot.stale || receivedAtMillis < record.stoppedAtMillis) {
+            return true
+        }
         if (recordSinceMillis != null && rowSinceMillis != null) {
-            return rowSinceMillis <= recordSinceMillis
+            return true
         }
         val recordSince = record.since
         if (recordSince != null) {

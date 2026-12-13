@@ -832,7 +832,7 @@ class AgentWorkersStoreTest {
         assertEquals(listOf("w2"), store.state.value.workers.map { it.worker })
 
         // Stop w2, then before an omitting snapshot arrives, a brand-new launch reuses worker id "w2"
-        // (distinct launchId + newer since) in a fresh post-stop snapshot: new run is NOT suppressed.
+        // (distinct launchId + newer since), even inside a stale snapshot: new run is NOT suppressed.
         now = 1_020_000L
         store.dispatch(AgentWorkersIntent.Stop(agent1, "w2", "#eng:#8"))
         runCurrent()
@@ -850,7 +850,7 @@ class AgentWorkersStoreTest {
                 state = AgentWorkerState.Running,
                 launchId = "worker-w2-relaunch",
             )
-        nextAnswer = known(ageMs = 200L, stale = false, workers = listOf(relaunchedW2), digest = "d3")
+        nextAnswer = known(ageMs = 200L, stale = true, workers = listOf(relaunchedW2), digest = "d3")
         advanceTimeBy(AGENT_WORKERS_AFTER_STOP_READ_MS)
         runCurrent()
         assertEquals(listOf("w2"), store.state.value.workers.map { it.worker })

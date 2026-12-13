@@ -301,16 +301,30 @@ import kotlinx.coroutines.launch
         var loaded: Boolean = false
         val unreadEntries = linkedMapOf<String, FollowedTaskUnreadEntry>()
         val knownConversationToTaskId = mutableMapOf<String, String>()
-        val readWatermarksByConversation = mutableMapOf<String, ConfirmedReadWatermark>()
-        val readWatermarksByTaskId = mutableMapOf<String, ConfirmedReadWatermark>()
+        val readWatermarksByConversation = linkedMapOf<String, ConfirmedReadWatermark>()
+        val readWatermarksByTaskId = linkedMapOf<String, ConfirmedReadWatermark>()
+        val clearedWithoutWatermarkConversationsDuringFlight = mutableSetOf<String>()
+        val clearedWithoutWatermarkTaskIdsDuringFlight = mutableSetOf<String>()
 
         fun storeWatermark(conversationId: String?, taskId: String?, watermark: ConfirmedReadWatermark) {
             if (!conversationId.isNullOrEmpty()) {
+                readWatermarksByConversation.remove(conversationId)
                 readWatermarksByConversation[conversationId] = watermark
+                trimMapCap(readWatermarksByConversation)
             }
             val effectiveTaskId = taskId ?: watermark.taskId
             if (!effectiveTaskId.isNullOrEmpty()) {
+                readWatermarksByTaskId.remove(effectiveTaskId)
                 readWatermarksByTaskId[effectiveTaskId] = watermark
+                trimMapCap(readWatermarksByTaskId)
+            }
+        }
+
+        private fun <V> trimMapCap(map: LinkedHashMap<String, V>, cap: Int = 256) {
+            val iter = map.entries.iterator()
+            while (map.size > cap && iter.hasNext()) {
+                iter.next()
+                iter.remove()
             }
         }
 
@@ -368,9 +382,16 @@ import kotlinx.coroutines.launch
             ?: mutableState.value.taskIdForConversation(cleanServerId, conversationId)
     }
 
-    /** Marks a task conversation read locally or from a zero-unread read-state push: clears its dot at once. */
+    /** Marks a task conversation read locally: clears its dot at once. */
     fun markConversationRead(serverId: String, conversationId: ChannelId, taskId: TaskId? = null) {
-        removeConversation(serverId, conversationId, taskId, maxReadSeq = null)
+        removeConversation(
+            serverId = serverId,
+            conversationId = conversationId,
+            taskId = taskId,
+            maxReadSeq = null,
+            recordReadWatermark = true,
+            explicitTaskRead = true,
+        )
     }
 
     /** Marks a task conversation read up to an explicit canonical [maxReadSeq] watermark when known. */
@@ -380,12 +401,26 @@ import kotlinx.coroutines.launch
         taskId: TaskId? = null,
         maxReadSeq: String?,
     ) {
-        removeConversation(serverId, conversationId, taskId, maxReadSeq = maxReadSeq)
+        removeConversation(
+            serverId = serverId,
+            conversationId = conversationId,
+            taskId = taskId,
+            maxReadSeq = maxReadSeq,
+            recordReadWatermark = true,
+            explicitTaskRead = true,
+        )
     }
 
-    /** Marks a task conversation unfollowed locally: clears its dot at once. */
+    /** Marks a task conversation unfollowed locally: clears its dot without leaving a read watermark. */
     fun markConversationUnfollowed(serverId: String, conversationId: ChannelId, taskId: TaskId? = null) {
-        removeConversation(serverId, conversationId, taskId, maxReadSeq = null)
+        removeConversation(
+            serverId = serverId,
+            conversationId = conversationId,
+            taskId = taskId,
+            maxReadSeq = null,
+            recordReadWatermark = false,
+            explicitTaskRead = false,
+        )
     }
 
     /** Immediate refresh for foreground return, reconnect, or page visibility. */
@@ -444,11 +479,13 @@ import kotlinx.coroutines.launch
                 event.scopes.forEach { scope ->
                     val count = scope.unreadCount
                     if (count == 0 && !scope.markedUnread) {
-                        markConversationRead(
+                        removeConversation(
                             serverId = target,
                             conversationId = scope.scopeId,
                             taskId = null,
                             maxReadSeq = scope.maxReadSeq?.takeIf { it > 0L }?.toString(),
+                            recordReadWatermark = true,
+                            explicitTaskRead = false,
                         )
                     } else if ((count != null && count > 0) || scope.markedUnread) {
                         clearConversationWatermark(target, scope.scopeId)
@@ -469,7 +506,14 @@ import kotlinx.coroutines.launch
                 val conversationChannelId = event.conversationChannelId
                 val taskId = event.taskId
                 if (conversationChannelId != null) {
-                    removeConversation(target, conversationChannelId, taskId)
+                    removeConversation(
+                        serverId = target,
+                        conversationId = conversationChannelId,
+                        taskId = taskId,
+                        maxReadSeq = null,
+                        recordReadWatermark = false,
+                        explicitTaskRead = false,
+                    )
                 } else {
                     val removedLocally = removeTask(target, taskId)
                     if (!removedLocally && mutableState.value.hasUnreadFor(target)) {
@@ -508,6 +552,8 @@ import kotlinx.coroutines.launch
             slot.knownConversationToTaskId.clear()
             slot.readWatermarksByConversation.clear()
             slot.readWatermarksByTaskId.clear()
+            slot.clearedWithoutWatermarkConversationsDuringFlight.clear()
+            slot.clearedWithoutWatermarkTaskIdsDuringFlight.clear()
         }
         slots.clear()
         mutableState.value = SharedFollowedTaskUnreadState()
@@ -557,11 +603,13 @@ import kotlinx.coroutines.launch
         conversationId: ChannelId,
         taskId: TaskId? = null,
         maxReadSeq: String? = null,
+        recordReadWatermark: Boolean = true,
+        explicitTaskRead: Boolean = false,
     ) {
         val cleanServerId = serverId.trim().takeIf(String::isNotEmpty) ?: return
         val cleanConversationId = conversationId.value.trim().takeIf(String::isNotEmpty) ?: return
         val cleanTaskId = taskId?.value?.trim()?.takeIf(String::isNotEmpty)
-        val slot = slots.getOrPut(cleanServerId) { ServerSlot() }
+        val slot = slots[cleanServerId] ?: return
         slot.mutationGeneration += 1L
         if (cleanTaskId != null) {
             slot.knownConversationToTaskId[cleanConversationId] = cleanTaskId
@@ -576,37 +624,59 @@ import kotlinx.coroutines.launch
         val previousWatermark =
             slot.readWatermarksByConversation[cleanConversationId]
                 ?: resolvedTaskId?.let(slot.readWatermarksByTaskId::get)
-        val explicitSeq = maxReadSeq?.trim()?.takeIf(::isCanonicalActivitySeq)
-        val entrySeq = existingEntry?.latestActivitySeq?.trim()?.takeIf(::isCanonicalActivitySeq)
-        val mergedSeq = maxCanonicalActivitySeq(maxCanonicalActivitySeq(previousWatermark?.seq, entrySeq), explicitSeq)
-        val entryAt = existingEntry?.latestActivityAt?.trim()?.takeIf(String::isNotEmpty)
-        val entryAtMillis = entryAt?.let { parseRaftTimestampEpochMillisOrNull(it, localOffsetMinutes = 0) }
-        val (mergedAt, mergedAtMillis) =
-            if (entryAtMillis != null && (previousWatermark?.activityAtMillis == null || entryAtMillis >= previousWatermark.activityAtMillis)) {
-                entryAt to entryAtMillis
-            } else {
-                (previousWatermark?.activityAt ?: entryAt) to (previousWatermark?.activityAtMillis ?: entryAtMillis)
+        val loadInFlight = slot.loadJob?.isActive == true
+        if (!recordReadWatermark) {
+            slot.clearWatermark(cleanConversationId, resolvedTaskId)
+            if (loadInFlight) {
+                slot.clearedWithoutWatermarkConversationsDuringFlight += cleanConversationId
+                if (resolvedTaskId != null) {
+                    slot.clearedWithoutWatermarkTaskIdsDuringFlight += resolvedTaskId
+                }
             }
-        val mergedReplyCount =
-            when {
-                existingEntry?.replyCount != null && previousWatermark?.replyCount != null ->
-                    maxOf(existingEntry.replyCount, previousWatermark.replyCount)
-                else -> existingEntry?.replyCount ?: previousWatermark?.replyCount
+        } else {
+            val isRelevantToFollowedTasks =
+                explicitTaskRead ||
+                    cleanTaskId != null ||
+                    existingEntry != null ||
+                    previousWatermark != null ||
+                    cleanConversationId in slot.knownConversationToTaskId ||
+                    loadInFlight
+            if (isRelevantToFollowedTasks) {
+                val explicitSeq = maxReadSeq?.trim()?.takeIf(::isCanonicalActivitySeq)
+                val entrySeq = existingEntry?.latestActivitySeq?.trim()?.takeIf(::isCanonicalActivitySeq)
+                val mergedSeq = maxCanonicalActivitySeq(maxCanonicalActivitySeq(previousWatermark?.seq, entrySeq), explicitSeq)
+                val entryAt = existingEntry?.latestActivityAt?.trim()?.takeIf(String::isNotEmpty)
+                val entryAtMillis = entryAt?.let { parseRaftTimestampEpochMillisOrNull(it, localOffsetMinutes = 0) }
+                val (mergedAt, mergedAtMillis) =
+                    if (entryAtMillis != null && (previousWatermark?.activityAtMillis == null || entryAtMillis >= previousWatermark.activityAtMillis)) {
+                        entryAt to entryAtMillis
+                    } else {
+                        (previousWatermark?.activityAt ?: entryAt) to (previousWatermark?.activityAtMillis ?: entryAtMillis)
+                    }
+                val mergedReplyCount =
+                    when {
+                        existingEntry?.replyCount != null && previousWatermark?.replyCount != null ->
+                            maxOf(existingEntry.replyCount, previousWatermark.replyCount)
+                        else -> existingEntry?.replyCount ?: previousWatermark?.replyCount
+                    }
+                val watermark =
+                    ConfirmedReadWatermark(
+                        taskId = resolvedTaskId ?: previousWatermark?.taskId,
+                        seq = mergedSeq,
+                        messageId = existingEntry?.latestActivityMessageId ?: previousWatermark?.messageId,
+                        activityAt = mergedAt,
+                        activityAtMillis = mergedAtMillis,
+                        replyCount = mergedReplyCount,
+                        wasMarkedUnread = if (existingEntry != null) existingEntry.markedUnread else (previousWatermark?.wasMarkedUnread == true),
+                        mutationGeneration = slot.mutationGeneration,
+                    )
+                if (watermark.hasActivityMarkers || loadInFlight) {
+                    slot.storeWatermark(cleanConversationId, watermark.taskId, watermark)
+                    if (existingEntry != null && existingEntry.conversationId != cleanConversationId) {
+                        slot.storeWatermark(existingEntry.conversationId, watermark.taskId, watermark)
+                    }
+                }
             }
-        val watermark =
-            ConfirmedReadWatermark(
-                taskId = resolvedTaskId ?: previousWatermark?.taskId,
-                seq = mergedSeq,
-                messageId = existingEntry?.latestActivityMessageId ?: previousWatermark?.messageId,
-                activityAt = mergedAt,
-                activityAtMillis = mergedAtMillis,
-                replyCount = mergedReplyCount,
-                wasMarkedUnread = if (existingEntry != null) existingEntry.markedUnread else (previousWatermark?.wasMarkedUnread == true),
-                mutationGeneration = slot.mutationGeneration,
-            )
-        slot.storeWatermark(cleanConversationId, watermark.taskId, watermark)
-        if (existingEntry != null && existingEntry.conversationId != cleanConversationId) {
-            slot.storeWatermark(existingEntry.conversationId, watermark.taskId, watermark)
         }
         var changed = slot.unreadEntries.remove(cleanConversationId) != null
         if (resolvedTaskId != null) {
@@ -625,28 +695,13 @@ import kotlinx.coroutines.launch
     private fun removeTask(serverId: String, taskId: TaskId): Boolean {
         val cleanServerId = serverId.trim().takeIf(String::isNotEmpty) ?: return false
         val cleanTaskId = taskId.value.trim().takeIf(String::isNotEmpty) ?: return false
-        val slot = slots.getOrPut(cleanServerId) { ServerSlot() }
+        val slot = slots[cleanServerId] ?: return false
         slot.mutationGeneration += 1L
-        val matchingEntries = slot.unreadEntries.values.filter { it.taskId == cleanTaskId }
-        val representative = matchingEntries.firstOrNull()
-        val previousWatermark = slot.readWatermarksByTaskId[cleanTaskId]
-        val entryAt = representative?.latestActivityAt?.trim()?.takeIf(String::isNotEmpty)
-        val entryAtMillis = entryAt?.let { parseRaftTimestampEpochMillisOrNull(it, localOffsetMinutes = 0) }
-        val watermark =
-            ConfirmedReadWatermark(
-                taskId = cleanTaskId,
-                seq = maxCanonicalActivitySeq(previousWatermark?.seq, representative?.latestActivitySeq?.takeIf(::isCanonicalActivitySeq)),
-                messageId = representative?.latestActivityMessageId ?: previousWatermark?.messageId,
-                activityAt = entryAt ?: previousWatermark?.activityAt,
-                activityAtMillis = entryAtMillis ?: previousWatermark?.activityAtMillis,
-                replyCount = representative?.replyCount ?: previousWatermark?.replyCount,
-                wasMarkedUnread = representative?.markedUnread ?: (previousWatermark?.wasMarkedUnread == true),
-                mutationGeneration = slot.mutationGeneration,
-            )
-        slot.storeWatermark(representative?.conversationId, cleanTaskId, watermark)
-        matchingEntries.forEach { entry ->
-            slot.storeWatermark(entry.conversationId, cleanTaskId, watermark)
+        slot.clearWatermark(null, cleanTaskId)
+        if (slot.loadJob?.isActive == true) {
+            slot.clearedWithoutWatermarkTaskIdsDuringFlight += cleanTaskId
         }
+        val matchingEntries = slot.unreadEntries.values.filter { it.taskId == cleanTaskId }
         if (matchingEntries.isEmpty()) return false
         matchingEntries.forEach { slot.unreadEntries.remove(it.conversationId) }
         publishServerSlot(cleanServerId, slot)
@@ -690,6 +745,8 @@ import kotlinx.coroutines.launch
         val requestGeneration = slot.generation
         val fetchMutationGeneration = slot.mutationGeneration
         slot.rereadPendingReason = null
+        slot.clearedWithoutWatermarkConversationsDuringFlight.clear()
+        slot.clearedWithoutWatermarkTaskIdsDuringFlight.clear()
         slot.loadJob =
             scope.launch {
                 val fetched =
@@ -724,6 +781,12 @@ import kotlinx.coroutines.launch
                                 slot.knownConversationToTaskId[cleanConversationId] = cleanTaskId
                             }
                             val effectiveTaskId = cleanTaskId ?: slot.knownConversationToTaskId[cleanConversationId]
+                            val clearedWithoutWatermarkInFlight =
+                                cleanConversationId in slot.clearedWithoutWatermarkConversationsDuringFlight ||
+                                    (effectiveTaskId != null && effectiveTaskId in slot.clearedWithoutWatermarkTaskIdsDuringFlight)
+                            if (clearedWithoutWatermarkInFlight) {
+                                return@forEach
+                            }
                             fetchedConversationIds += cleanConversationId
                             if (effectiveTaskId != null) {
                                 fetchedTaskIds += effectiveTaskId
@@ -746,13 +809,18 @@ import kotlinx.coroutines.launch
                                     val adopted = watermark.adoptIfMissingMarkers(normalizedEntry, effectiveTaskId)
                                     slot.storeWatermark(cleanConversationId, effectiveTaskId, adopted)
                                 }
-                                normalizedEntry.hasAdvancedPast(watermark) -> {
+                                !watermark.hasActivityMarkers || normalizedEntry.hasAdvancedPast(watermark) -> {
                                     slot.clearWatermark(cleanConversationId, effectiveTaskId)
                                     slot.unreadEntries[cleanConversationId] = normalizedEntry
                                 }
                                 else -> {
-                                    val adopted = watermark.adoptIfMissingMarkers(normalizedEntry, effectiveTaskId)
-                                    slot.storeWatermark(cleanConversationId, effectiveTaskId, adopted)
+                                    if (effectiveTaskId != null && watermark.taskId == null) {
+                                        slot.storeWatermark(
+                                            cleanConversationId,
+                                            effectiveTaskId,
+                                            watermark.copy(taskId = effectiveTaskId),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -778,6 +846,8 @@ import kotlinx.coroutines.launch
                         publishServerSlot(serverId, slot)
                     }
                 }
+                slot.clearedWithoutWatermarkConversationsDuringFlight.clear()
+                slot.clearedWithoutWatermarkTaskIdsDuringFlight.clear()
                 slot.loadJob = null
                 val nextReason = slot.rereadPendingReason
                 slot.rereadPendingReason = null
@@ -788,6 +858,7 @@ import kotlinx.coroutines.launch
     }
 
     private fun FollowedTaskUnreadEntry.hasAdvancedPast(watermark: ConfirmedReadWatermark): Boolean {
+        if (!watermark.hasActivityMarkers) return true
         if (!watermark.wasMarkedUnread && markedUnread) return true
         val entrySeq = latestActivitySeq?.trim()?.takeIf(::isCanonicalActivitySeq)
         val watermarkSeq = watermark.seq?.takeIf(::isCanonicalActivitySeq)
@@ -824,7 +895,9 @@ import kotlinx.coroutines.launch
         if (cleanEntryMessageId != null && watermark.messageId != null) {
             return cleanEntryMessageId != watermark.messageId
         }
-        return false
+        // Entry and watermark carry disjoint marker kinds (e.g. seq-only watermark vs time-only entry):
+        // do not suppress post-read activity when no marker kind is comparable.
+        return true
     }
 }
 

@@ -743,24 +743,48 @@ import kotlinx.coroutines.sync.withLock
                             // suppressed delta so the badge stays consistent with the tab.
                             val rawUnread = result.data.totalUnreadCount.coerceAtLeast(0)
                             val rawTotal = result.data.totalCount.coerceAtLeast(0)
+                            val isFreshSummary = result.data.staleReason == null
                             // Delta is only meaningful while a non-authoritative
                             // suppression fact is measured against the server
                             // baseline known when that fact was recorded; without
-                            // one, raw aggregates pass through, and later summary
-                            // fetches do not recompute the offset against their own
-                            // raw totals.
-                            val baselineServerUnread = entry.factBaselineServerUnread
-                            val baselineServerTotal = entry.factBaselineServerTotal
+                            // one, raw aggregates pass through. As fresh summaries
+                            // catch up downward toward the fact, clamp the baseline
+                            // down monotonically and retire the lock once
+                            // `raw <= latestFact` so catch-up never under-counts.
+                            val factUnread = entry.latestFactUnread
+                            val baselineUnread = entry.factBaselineServerUnread
                             val suppressedUnread =
-                                entry.latestFactUnread
-                                    ?.takeIf { baselineServerUnread != null }
-                                    ?.let { factUnread -> (baselineServerUnread - factUnread).coerceAtLeast(0) }
-                                    ?: 0
+                                if (factUnread == null || baselineUnread == null) {
+                                    0
+                                } else if (isFreshSummary && rawUnread <= factUnread) {
+                                    entry.latestFactUnread = null
+                                    entry.factBaselineServerUnread = null
+                                    0
+                                } else {
+                                    val effectiveBaseline =
+                                        if (isFreshSummary) minOf(baselineUnread, rawUnread) else baselineUnread
+                                    if (isFreshSummary) {
+                                        entry.factBaselineServerUnread = effectiveBaseline
+                                    }
+                                    (effectiveBaseline - factUnread).coerceAtLeast(0)
+                                }
+                            val factTotal = entry.latestFactTotal
+                            val baselineTotal = entry.factBaselineServerTotal
                             val suppressedTotal =
-                                entry.latestFactTotal
-                                    ?.takeIf { baselineServerTotal != null }
-                                    ?.let { factTotal -> (baselineServerTotal - factTotal).coerceAtLeast(0) }
-                                    ?: 0
+                                if (factTotal == null || baselineTotal == null) {
+                                    0
+                                } else if (isFreshSummary && rawTotal <= factTotal) {
+                                    entry.latestFactTotal = null
+                                    entry.factBaselineServerTotal = null
+                                    0
+                                } else {
+                                    val effectiveBaseline =
+                                        if (isFreshSummary) minOf(baselineTotal, rawTotal) else baselineTotal
+                                    if (isFreshSummary) {
+                                        entry.factBaselineServerTotal = effectiveBaseline
+                                    }
+                                    (effectiveBaseline - factTotal).coerceAtLeast(0)
+                                }
                             entry.lastServerUnread = rawUnread
                             entry.lastServerTotal = rawTotal
                             entry.projection =
@@ -781,6 +805,10 @@ import kotlinx.coroutines.sync.withLock
                         } else {
                             entry.projection = result.toProjection(entry.projection, nextProjectionRevision(), attempt.reason)
                             if (result is DataResult.Empty) {
+                                entry.latestFactUnread = null
+                                entry.latestFactTotal = null
+                                entry.factBaselineServerUnread = null
+                                entry.factBaselineServerTotal = null
                                 entry.lastServerUnread = 0
                                 entry.lastServerTotal = 0
                             }

@@ -413,6 +413,56 @@ class ProcessActivityUnreadStoreTest {
         assertEquals(15, reconciled.totalUnreadCount)
     }
 
+    @Test
+    fun partialAndFullServerCatchUpAfterNonAuthoritativeFactNeverUnderCountsAndRetiresLock() = runBlocking {
+        val ownerFlow = MutableStateFlow<ProcessActivityUnreadOwner?>(owner())
+        val responses =
+            ArrayDeque(
+                listOf(
+                    ActivityUnreadSummarySnapshot(totalUnreadCount = 14, totalCount = 14),
+                    // Partial catch-up: 2 of 3 reads applied on server (raw 12 -> badge 11, not 9).
+                    ActivityUnreadSummarySnapshot(totalUnreadCount = 12, totalCount = 12),
+                    // Full catch-up: all 3 reads applied on server (raw 11 -> badge 11, not 8; lock retires).
+                    ActivityUnreadSummarySnapshot(totalUnreadCount = 11, totalCount = 11),
+                    // Next new unread after full catch-up shows raw 12 immediately without any authoritative load.
+                    ActivityUnreadSummarySnapshot(totalUnreadCount = 12, totalCount = 12),
+                )
+            )
+        val store =
+            store(ownerFlow) { _, _ ->
+                DataResult.Content(responses.removeFirst())
+            }
+
+        store.onForeground(ServerId("server-1"), epoch = 1L, reason = "foreground")
+        awaitFresh(store) { it.totalUnreadCount == 14 && it.requestGeneration == 1L }
+
+        store.submitFact(
+            ActivityUnreadSummaryFact(
+                accountId = "account-1",
+                serverId = "server-1",
+                totalUnreadCount = 11,
+                totalCount = 11,
+                authoritative = false,
+                source = "local_read",
+            )
+        )
+
+        store.refresh(ServerId("server-1"), reason = "partial_catchup")
+        val partial = awaitFresh(store) { it.requestGeneration == 2L }
+        assertEquals(11, partial.totalUnreadCount)
+        assertEquals(11, partial.totalCount)
+
+        store.refresh(ServerId("server-1"), reason = "full_catchup")
+        val caughtUp = awaitFresh(store) { it.requestGeneration == 3L }
+        assertEquals(11, caughtUp.totalUnreadCount)
+        assertEquals(11, caughtUp.totalCount)
+
+        store.refresh(ServerId("server-1"), reason = "new_unread_after_catchup")
+        val afterNewUnread = awaitFresh(store) { it.requestGeneration == 4L }
+        assertEquals(12, afterNewUnread.totalUnreadCount)
+        assertEquals(12, afterNewUnread.totalCount)
+    }
+
     private fun store(
         ownerFlow: MutableStateFlow<ProcessActivityUnreadOwner?>,
         projectionCache: ProcessActivityUnreadProjectionCache? = null,

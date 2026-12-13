@@ -650,6 +650,97 @@ class SharedFollowedTaskUnreadStoreTest {
         assertTrue(store.state.value.hasUnreadFor("srv-1"))
     }
 
+    @Test
+    fun markerlessReadUnfollowRefollowAndDisjointMarkersNeverHidePostReadRepliesOrLeakSlots() = runTest {
+        var currentEntries = emptySet<FollowedTaskUnreadEntry>()
+        val foreground = MutableStateFlow(true)
+        val store =
+            SharedFollowedTaskUnreadStore(
+                dataSource =
+                    object : FollowedTaskUnreadDataSource {
+                        override suspend fun readUnreadTaskConversationIds(
+                            serverId: ServerId,
+                            fetchReason: InboxFetchReason,
+                        ): Set<String> = currentEntries.mapTo(linkedSetOf()) { it.conversationId }
+
+                        override suspend fun readUnreadTaskEntries(
+                            serverId: ServerId,
+                            fetchReason: InboxFetchReason,
+                        ): Set<FollowedTaskUnreadEntry> = currentEntries
+                    },
+                scope = this,
+                appForeground = foreground,
+                realtimeThrottleMillis = 0L,
+            )
+
+        // Zero-unread read-state pushes on an unfetched server create no slot or state.
+        store.applyRealtimeEvent(
+            eventServerId = "srv-unfetched",
+            event =
+                PerReceiverReadStateChanged(
+                    serverId = ServerId("srv-unfetched"),
+                    scopes = listOf(PerReceiverReadStateScope(ChannelId("ch-general"), maxReadSeq = null, readStateVersion = 1L, unreadCount = 0, markedUnread = false)),
+                ),
+            currentUserId = "user-me",
+        )
+        assertFalse(store.state.value.isLoadedFor("srv-unfetched"))
+
+        store.load("srv-1")
+        advanceUntilIdle()
+        assertFalse(store.state.value.hasUnreadFor("srv-1"))
+
+        // 1. Markerless read on conversation X (not currently in unreadEntries), then backgrounded so
+        //    MessageNew is missed; teammate replies at seq 110 -> foreground fetch MUST light the dot!
+        store.markConversationRead("srv-1", ChannelId("task-conv-x"), TaskId("task-x"))
+        foreground.value = false
+        currentEntries =
+            setOf(
+                FollowedTaskUnreadEntry(
+                    conversationId = "task-conv-x",
+                    taskId = "task-x",
+                    latestActivitySeq = "110",
+                    latestActivityMessageId = "msg-110",
+                )
+            )
+        foreground.value = true
+        store.refresh("srv-1", InboxFetchReason.Visibility)
+        advanceUntilIdle()
+        assertEquals(setOf("task-conv-x"), store.state.value.unreadConversationIdsFor("srv-1"))
+
+        // 2. Unfollowing clears the dot immediately WITHOUT leaving a read watermark, so if the user
+        //    re-follows while seq 110 is still unread, the next fetch shows the dot again.
+        store.markConversationUnfollowed("srv-1", ChannelId("task-conv-x"), TaskId("task-x"))
+        assertFalse(store.state.value.hasUnreadFor("srv-1"))
+        store.refresh("srv-1", InboxFetchReason.Manual)
+        advanceUntilIdle()
+        assertEquals(setOf("task-conv-x"), store.state.value.unreadConversationIdsFor("srv-1"))
+
+        // 3. Disjoint marker kinds (seq-only watermark from PerReceiverReadStateChanged vs time-only fetched entry)
+        //    do not suppress post-read activity forever.
+        store.applyRealtimeEvent(
+            eventServerId = "srv-1",
+            event =
+                PerReceiverReadStateChanged(
+                    serverId = ServerId("srv-1"),
+                    scopes = listOf(PerReceiverReadStateScope(ChannelId("task-conv-x"), maxReadSeq = 110L, readStateVersion = 2L, unreadCount = 0, markedUnread = false)),
+                ),
+            currentUserId = "user-me",
+        )
+        assertFalse(store.state.value.hasUnreadFor("srv-1"))
+        currentEntries =
+            setOf(
+                FollowedTaskUnreadEntry(
+                    conversationId = "task-conv-x",
+                    taskId = "task-x",
+                    latestActivitySeq = null,
+                    latestActivityAt = "2026-12-13T19:00:00Z",
+                )
+            )
+        store.refresh("srv-1", InboxFetchReason.Visibility)
+        advanceUntilIdle()
+        assertEquals(setOf("task-conv-x"), store.state.value.unreadConversationIdsFor("srv-1"))
+    }
+
     private fun sampleMessageNew(
         channelKind: ConversationKind,
         messageType: MessageType,
