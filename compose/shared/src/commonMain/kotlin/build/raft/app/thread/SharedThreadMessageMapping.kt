@@ -342,18 +342,25 @@ internal fun computePreReadLandingUnreadWitness(
         }
     }
     val cleanUserId = currentUserId?.trim()?.takeIf { it.isNotEmpty() }
-    val pageUnread =
-        messages.count { message ->
-            val seq = message.seq ?: return@count false
-            if (seq <= serverMaxReadSeq) return@count false
-            if (message.deletedAt != null) return@count false
-            if (message.messageType == build.raft.app.model.MessageType.System) return@count false
-            val isOwnHumanMessage =
-                cleanUserId != null &&
-                    message.author.kind == build.raft.app.model.MemberKind.Human &&
-                    message.author.id.value == cleanUserId
-            !isOwnHumanMessage
+    var pageUnread = 0
+    var earliestUnreadSeq = Long.MAX_VALUE
+    var earliestUnreadId: String? = null
+    for (message in messages) {
+        val seq = message.seq ?: continue
+        if (seq <= serverMaxReadSeq) continue
+        if (message.deletedAt != null) continue
+        if (message.messageType == build.raft.app.model.MessageType.System) continue
+        val isOwnHumanMessage =
+            cleanUserId != null &&
+                message.author.kind == build.raft.app.model.MemberKind.Human &&
+                message.author.id.value == cleanUserId
+        if (isOwnHumanMessage) continue
+        pageUnread += 1
+        if (seq < earliestUnreadSeq || earliestUnreadId == null) {
+            earliestUnreadSeq = seq
+            earliestUnreadId = message.id.value.trim().takeIf { it.isNotEmpty() }
         }
+    }
     val oldestSeq = messages.mapNotNull { it.seq }.minOrNull()
     val truncatedBefore = canLoadMoreBefore && (oldestSeq == null || oldestSeq > serverMaxReadSeq)
     val truncatedWindow = canLoadMoreAfter || truncatedBefore
@@ -367,6 +374,7 @@ internal fun computePreReadLandingUnreadWitness(
         unreadCount = resolvedUnread,
         serverMaxReadSeq = serverMaxReadSeq,
         truncatedWindow = truncatedWindow,
+        firstUnreadMessageId = if (!truncatedBefore) earliestUnreadId else null,
     )
 }
 

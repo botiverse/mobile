@@ -462,6 +462,8 @@ internal data class ThreadJumpInputs(
     val jumpFocusNonce: Int = 0,
     /** A pill jump is loading its parent ([SharedThreadState.unreadThreadJumpLoading]): the pill is busy. */
     val jumpLoading: Boolean = false,
+    /** Pre-read unread latch for the floating `"↑ N unread"` jump pill on latest-open visits. */
+    val entryUnreadLatch: ThreadEntryUnreadLatch? = null,
 )
 
 /** The loaded messages as thread-parent candidates, with the list's live reply state where it has one. */

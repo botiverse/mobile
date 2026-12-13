@@ -85,6 +85,12 @@ internal data class SharedThreadState(
      * so cached opens do not flash [ThreadLoadingState], and resets on route start / clear.
      */
     val loadingIndicatorRevealed: Boolean = false,
+    /**
+     * #proj-mobile:#646: latched pre-read unread info `(unreadCount, firstUnreadMessageId,
+     * serverMaxReadSeq)` for the current conversation visit when opened at the latest message,
+     * captured before `MarkVisibleRead` clears `unreadCount` or advances `maxReadSeq`.
+     */
+    val entryUnreadLatch: ThreadEntryUnreadLatch? = null,
 )
 
 /**

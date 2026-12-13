@@ -71,6 +71,9 @@ internal fun rememberThreadRouteJump(
     val jumpLoading by remember(threadViewModel) {
         threadViewModel.unreadThreadJumpLoadingFlow()
     }.collectAsState(threadViewModel.state.value.unreadThreadJumpLoading)
+    val entryUnreadLatch by remember(threadViewModel) {
+        threadViewModel.entryUnreadLatchFlow()
+    }.collectAsState(threadViewModel.state.value.entryUnreadLatch)
     val jumpInputs =
         remember(
             jumpChannelId,
@@ -80,6 +83,7 @@ internal fun rememberThreadRouteJump(
             jumpUnreadThreadParents,
             jumpFocusNonce,
             jumpLoading,
+            entryUnreadLatch,
         ) {
             ThreadJumpInputs(
                 channelId = jumpChannelId,
@@ -91,6 +95,7 @@ internal fun rememberThreadRouteJump(
                 unreadThreadParents = jumpUnreadThreadParents.filterValues { parent -> parent.parentChannelId == jumpChannelId },
                 jumpFocusNonce = jumpFocusNonce,
                 jumpLoading = jumpLoading,
+                entryUnreadLatch = entryUnreadLatch,
             )
         }
     // #wg-mobile-sync:#256: a parent's inline replies count its thread's new replies as the channel

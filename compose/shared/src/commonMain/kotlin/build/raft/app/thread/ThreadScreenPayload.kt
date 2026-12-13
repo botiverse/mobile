@@ -264,16 +264,18 @@ internal class ThreadLandingUnreadWitness(
     val unreadCount: Int?,
     val serverMaxReadSeq: Long?,
     val truncatedWindow: Boolean,
+    val firstUnreadMessageId: String? = null,
 ) {
     override fun equals(other: Any?): Boolean = other is ThreadLandingUnreadWitness
 
     override fun hashCode(): Int = 0
 
     override fun toString(): String =
-        "ThreadLandingUnreadWitness(unreadCount=$unreadCount, serverMaxReadSeq=$serverMaxReadSeq, truncatedWindow=$truncatedWindow)"
+        "ThreadLandingUnreadWitness(unreadCount=$unreadCount, serverMaxReadSeq=$serverMaxReadSeq, " +
+            "truncatedWindow=$truncatedWindow, firstUnreadMessageId=$firstUnreadMessageId)"
 
     companion object {
-        val None: ThreadLandingUnreadWitness = ThreadLandingUnreadWitness(null, null, false)
+        val None: ThreadLandingUnreadWitness = ThreadLandingUnreadWitness(null, null, false, null)
     }
 }
 

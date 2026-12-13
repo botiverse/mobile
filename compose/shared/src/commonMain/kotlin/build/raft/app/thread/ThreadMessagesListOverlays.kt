@@ -13,6 +13,7 @@ import build.raft.designsystem.components.RaftMessageListJumpPill
 import build.raft.designsystem.components.RaftMessageListJumpSide
 import build.raft.designsystem.theme.RaftScale
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.tokens.RaftSize
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -85,6 +86,7 @@ internal fun BoxScope.ThreadMessagesListOverlays(
     unreadThreadJump: ThreadUnreadThreadJump?,
     nextUnreadThread: ThreadUnreadThreadJump?,
     unreadThreadPill: @Composable (ThreadUnreadThreadJump) -> Unit,
+    entryUnreadJump: ThreadEntryUnreadJumpContext? = null,
     onThreadEvent: ThreadEventHandler,
     diagnosticsLogger: (String) -> Unit,
 ) {
@@ -210,13 +212,32 @@ internal fun BoxScope.ThreadMessagesListOverlays(
         unreadThreadPill = unreadThreadPill,
         diagnosticsLogger = diagnosticsLogger,
     )
-    unreadThreadJump?.takeIf { it.direction == ThreadUnreadThreadJumpDirection.Earliest }?.let { earliest ->
+    val earliestUnreadThread = unreadThreadJump?.takeIf { it.direction == ThreadUnreadThreadJumpDirection.Earliest }
+    earliestUnreadThread?.let { earliest ->
         RaftMessageListJumpControls(
             modifier = Modifier.align(Alignment.TopCenter).raftSafeAreaHorizontalPadding().zIndex(ThreadJumpControlsZIndex).raftNativeDispatchCapture(),
             side = RaftMessageListJumpSide.Top,
         ) {
             unreadThreadPill(earliest)
         }
+    }
+    if (entryUnreadJump != null) {
+        ThreadEntryUnreadJumpOverlay(
+            threadInstanceKey = threadInstanceKey,
+            renderPayload = renderPayload,
+            renderConfig = renderConfig,
+            listState = listState,
+            initialBottomAnchorReady = initialBottomAnchorReady,
+            shareSelectionActive = shareSelectionActive,
+            shareSelectionCaptureActive = shareSelectionCaptureActive,
+            earliestUnreadThreadShown = earliestUnreadThread != null,
+            stackedBelowEarliestInset = RaftSize.IconButton,
+            context = entryUnreadJump,
+            onFocusUnloadedMessage = { messageId ->
+                onThreadEvent(ThreadOutlineJumpAction, messageId, null, null)
+            },
+            diagnosticsLogger = diagnosticsLogger,
+        )
     }
 }
 
