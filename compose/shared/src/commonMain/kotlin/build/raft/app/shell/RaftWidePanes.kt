@@ -18,6 +18,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import build.raft.app.CHANNEL_SETTINGS_PAGE
+import build.raft.app.LocalRaftArtifactColumnExpand
 import build.raft.app.LocalRaftArtifactOpenInColumn
 import build.raft.app.LocalRaftArtifactViewerColumnWidthDp
 import build.raft.app.LocalRaftArtifactViewerInColumn
@@ -37,6 +38,7 @@ import build.raft.app.thread.THREAD_PAGE
 import build.raft.app.toKuiklyJson
 import build.raft.designsystem.components.LocalRaftPaneGridColumnShown
 import build.raft.designsystem.components.RaftPaneGridExpand
+import build.raft.designsystem.components.raftPaneGridCellExpand
 import build.raft.designsystem.focus.RaftFocusRegion
 import build.raft.designsystem.focus.RaftFocusRegionHost
 import kotlinx.serialization.json.JsonObject
@@ -639,6 +641,9 @@ internal fun RaftArtifactColumnCell(
     val currentOpenSupporting by rememberUpdatedState(openSupporting)
     val platform = LocalRaftHost.current.navigator
     val shown = LocalRaftPaneGridColumnShown.current
+    // The row's Expand for this column (#proj-mobile:#636, rule 5), which the page draws after its ⋯ once it draws the
+    // only bar (`#host=row-expand`, `hostExpanded`); Back restores an expanded row first (the row's own handler).
+    val columnExpand = raftPaneGridCellExpand(RAFT_ARTIFACT_COLUMN_CELL)
     val entry = pane().entry
     RaftBackHandler(enabled = entry != null && active && shown && backOn(), label = "wide_artifact_column", blocksBackSwipe = false) {
         currentOnChange(currentPane().cleared())
@@ -663,6 +668,7 @@ internal fun RaftArtifactColumnCell(
                     LocalRaftSidePanePage provides sidePane,
                     LocalRaftArtifactViewerInColumn provides true,
                     LocalRaftArtifactViewerColumnWidthDp provides maxWidth.value,
+                    LocalRaftArtifactColumnExpand provides columnExpand,
                 ) {
                     page(entry, active && shown)
                 }

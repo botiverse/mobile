@@ -34,7 +34,7 @@ class RaftArtifactViewerFloatWindowHostMenuTest {
         assertEquals("desktop-mode,copy-link,share-link", raftArtifactViewerHostMenu(desktopModeOffered = true, floatWindowOffered = column))
         assertEquals("copy-link,share-link", raftArtifactViewerHostMenu(desktopModeOffered = false, floatWindowOffered = column))
         val url = raftArtifactViewerEmbeddedPageUrl(web, artifact, channel, hostHead = 48, langTag = "zh-CN", desktopModeOffered = false, floatWindowOffered = column)
-        assertTrue("hostMenu=copy-link,share-link&" in url)
+        assertTrue("hostMenu=copy-link,share-link,row-expand&" in url)
         assertFalse("float-window" in url)
         assertFalse(raftArtifactViewerHostMenuOffersFloatWindow(url))
         assertFalse(raftArtifactViewerHostMenuOffersFloatWindow(raftArtifactViewerWarmUrl(web, channel, 48, "zh-CN", false, floatWindowOffered = false)))
@@ -62,6 +62,7 @@ class RaftArtifactViewerFloatWindowHostMenuTest {
                     when (action) {
                         RaftArtifactViewerHostAction.DesktopMode -> false
                         RaftArtifactViewerHostAction.FloatWindow -> float
+                        RaftArtifactViewerHostAction.RowExpand -> false
                         else -> true
                     }
                 assertEquals(expected, action.wireName in raftArtifactViewerHostMenu(false, float).split(','))

@@ -82,6 +82,7 @@ import build.raft.app.thread.RaftMessageLinkIngress
 import build.raft.app.thread.openTarget
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
+import build.raft.designsystem.components.RaftPaneGridExpandControl
 import build.raft.designsystem.gesture.RaftTakeBackSwipe
 import build.raft.designsystem.theme.RaftTheme
 import kotlinx.coroutines.delay
@@ -259,6 +260,21 @@ internal val LocalRaftArtifactViewerInColumn = compositionLocalOf { false }
  * dp; null outside a column. Desktop Mode is offered by it there, not by the window's.
  */
 internal val LocalRaftArtifactViewerColumnWidthDp = compositionLocalOf<Float?> { null }
+
+/**
+ * The row's Expand for the Artifact column the viewer stands in (#proj-mobile:#636, #189 rule 5: the shell's
+ * `RaftPaneGridExpand`, region `artifact`); null outside a planned row's column. The page draws it after its ⋯
+ * (`#host=row-expand`), told its state by `hostExpanded` ([raftArtifactViewerHostExpanded]).
+ */
+internal val LocalRaftArtifactColumnExpand = compositionLocalOf<RaftPaneGridExpandControl?> { null }
+
+/**
+ * `hostExpanded` for [control] (the column's Expand, [LocalRaftArtifactColumnExpand]): on while the column is the one
+ * expanded, off where the row offers Expand (another column beside it), null (absent: the page draws none) elsewhere,
+ * as web `useRowExpand`'s `shown`.
+ */
+internal fun raftArtifactViewerHostExpanded(control: RaftPaneGridExpandControl?): Boolean? =
+    control?.takeIf { it.shown }?.pressed
 
 /**
  * True where an Artifact opened here opens in a wide split viewer pane: a conversation, its thread
@@ -828,6 +844,9 @@ private fun RaftArtifactViewerScreen() {
     val pageUrl = remember(webBaseUrl, shown) { raftArtifactViewerPageUrl(webBaseUrl, shown) }
     // Desktop Mode's state for the page's own ⋯ (`hostDesktop`; null: not offered here).
     val hostDesktop: Boolean? = desktopMode.takeIf { desktopModeOffered }
+    // The row's Expand in the Artifact column (`hostExpanded`; null: not offered here or now).
+    val columnExpand = LocalRaftArtifactColumnExpand.current?.takeIf { inColumn }
+    val hostExpanded: Boolean? = raftArtifactViewerHostExpanded(columnExpand)
     // In the Artifact column, the head the page's toolbar lines up with (`hostHead`: the conversation's head height,
     // by the input in use); null as a page of its own, where the page keeps its phone toolbar.
     val hostHead: Int? = raftArtifactViewerHostHeadHere()
@@ -858,21 +877,25 @@ private fun RaftArtifactViewerScreen() {
     val documentDesktopModeOffered = remember(params.toString(), webRetry) { desktopModeOffered }
     // The same for the float window ([floatWindowOffered]): its document's `hostMenu` names it only where it is offered.
     val documentFloatWindowOffered = remember(params.toString(), webRetry) { floatWindowOffered }
-    // With Desktop Mode's state and the head height at open; the App keeps both current in the address afterwards.
+    // With Desktop Mode's state, the row's Expand state and the head height at open; the App keeps them current in the
+    // address afterwards (none of them reloads the document).
     val embeddedPageUrl =
         remember(webBaseUrl, bodyTarget, conversationId, langTag, activeOpening, documentDesktopModeOffered, documentFloatWindowOffered) {
-            raftArtifactViewerWithHostDesktop(
-                raftArtifactViewerEmbeddedPageUrl(
-                    webBaseUrl,
-                    bodyTarget,
-                    conversationId,
-                    hostHead,
-                    langTag,
-                    activeOpening,
-                    desktopModeOffered = documentDesktopModeOffered,
-                    floatWindowOffered = documentFloatWindowOffered,
+            raftArtifactViewerWithHostExpanded(
+                raftArtifactViewerWithHostDesktop(
+                    raftArtifactViewerEmbeddedPageUrl(
+                        webBaseUrl,
+                        bodyTarget,
+                        conversationId,
+                        hostHead,
+                        langTag,
+                        activeOpening,
+                        desktopModeOffered = documentDesktopModeOffered,
+                        floatWindowOffered = documentFloatWindowOffered,
+                    ),
+                    hostDesktop,
                 ),
-                hostDesktop,
+                hostExpanded,
             )
         }
     var freshReloadUsed by remember(params.toString()) { mutableStateOf(false) }
@@ -1204,6 +1227,7 @@ private fun RaftArtifactViewerScreen() {
                             controller = controller,
                             desktopMode = desktopMode,
                             hostDesktop = hostDesktop,
+                            hostExpanded = hostExpanded,
                             desktopModeOffered = documentDesktopModeOffered,
                             floatWindowOffered = documentFloatWindowOffered,
                             retry = webRetry,
@@ -1254,6 +1278,9 @@ private fun RaftArtifactViewerScreen() {
                                     // Float window (dm:@artin:#175): hands off warm keep-alive slot to Mini-Window overlay.
                                     RaftArtifactViewerHostAction.FloatWindow ->
                                         if (canFloatWindow) minimizeToMiniWindow("page")
+                                    // The column's Expand (#proj-mobile:#636): fills the row, or restores it. Its new
+                                    // state reaches the page as `hostExpanded`, in place.
+                                    RaftArtifactViewerHostAction.RowExpand -> columnExpand?.takeIf { it.shown }?.toggle()
                                 }
                             },
                             onPageDrawsBar = { pageDrawsBar = it },
@@ -1319,6 +1346,8 @@ private fun RaftArtifactViewerWebBody(
     desktopMode: Boolean,
     /** `hostDesktop` the address keeps ([raftArtifactViewerHostDesktopScript]); null: not offered. */
     hostDesktop: Boolean?,
+    /** `hostExpanded` the address keeps ([raftArtifactViewerHostExpandedScript]); null: the row offers no Expand. */
+    hostExpanded: Boolean? = null,
     /** Whether Desktop Mode was offered when this body was made: its document's `hostMenu` ([raftArtifactViewerHostMenu]). */
     desktopModeOffered: Boolean,
     /** Whether the float window was offered when this body was made: its document's `hostMenu` too. */
@@ -1761,6 +1790,14 @@ private fun RaftArtifactViewerWebBody(
         if (raftArtifactViewerNavigation(address, scope.webOrigin, shownTarget.id) !is RaftArtifactViewerNavigation.Stay) return@LaunchedEffect
         if (raftArtifactViewerAddressSaysDesktop(address, hostDesktop)) return@LaunchedEffect
         controller.evaluateJavaScript(raftArtifactViewerHostDesktopScript(scope.webOrigin, hostDesktop))
+    }
+    // `hostExpanded` follows the row's Expand (pressed, pressed again, Back, another Artifact opened) and comes back if
+    // a route dropped it: replaced in place, never a reload.
+    LaunchedEffect(visible, address, hostExpanded) {
+        if (!visible || address.isBlank() || pendingHostAction != null) return@LaunchedEffect
+        if (raftArtifactViewerNavigation(address, scope.webOrigin, shownTarget.id) !is RaftArtifactViewerNavigation.Stay) return@LaunchedEffect
+        if (raftArtifactViewerAddressSaysExpanded(address, hostExpanded)) return@LaunchedEffect
+        controller.evaluateJavaScript(raftArtifactViewerHostExpandedScript(scope.webOrigin, hostExpanded))
     }
     // `hostHead` too follows the input in use (a mouse used, then a finger) and comes back if a route dropped it.
     LaunchedEffect(visible, address, hostHead) {

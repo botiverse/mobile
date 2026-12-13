@@ -52,6 +52,7 @@ import build.raft.app.shell.LocalRaftPaneGridStore
 import build.raft.app.shell.LocalRaftSidePanePage
 import build.raft.app.shell.RAFT_COLUMN_MOVE_LEFT_TEST_TAG
 import build.raft.app.shell.RAFT_COLUMN_MOVE_RIGHT_TEST_TAG
+import build.raft.app.shell.RAFT_ARTIFACT_COLUMN_CELL
 import build.raft.app.shell.RaftArtifactColumnPane
 import build.raft.app.shell.RaftPaneEntry
 import build.raft.app.shell.RaftPaneGrid
@@ -148,6 +149,9 @@ class RaftArtifactColumnUiTest {
     private var viewerUrl: String? = null
     private var conversationHostHead: Int? = null
 
+    /** What the column's viewer tells its page of the row's Expand (`hostExpanded`; null: none offered). */
+    private var viewerHostExpanded: Boolean? = null
+
     private val conversationPayload =
         RaftThreadScreenPayload(
             instanceId = "c1",
@@ -176,6 +180,7 @@ class RaftArtifactColumnUiTest {
         pageDrawsBar = false
         viewerUrl = null
         conversationHostHead = null
+        viewerHostExpanded = null
         var dispatcher: OnBackPressedDispatcher? = null
         val transport = HostBridgeTransport { _, _, _ -> }
         val platform =
@@ -340,6 +345,13 @@ class RaftArtifactColumnUiTest {
         Column(Modifier.fillMaxSize().testTag("page:${entry.pageName}")) {
             if (raftSidePaneShowsBack()) Button("back:${entry.pageName}") { navigator.closePage() }
             if (pane != null) Button("close:${entry.pageName}") { pane.close() }
+            if (entry.pageName == RAFT_ARTIFACT_VIEWER_PAGE) {
+                // The page's Expand after its ⋯ (`#host=row-expand`), as the viewer handles it, and what it is told.
+                val columnExpand = LocalRaftArtifactColumnExpand.current
+                val told = raftArtifactViewerHostExpanded(columnExpand)
+                SideEffect { viewerHostExpanded = told }
+                Button(VIEWER_EXPAND) { columnExpand?.takeIf { it.shown }?.toggle() }
+            }
         }
     }
 
@@ -521,6 +533,45 @@ class RaftArtifactColumnUiTest {
             cardsOpen = false
         }
 
+    // #proj-mobile:#636: the Artifact column's Expand (the page's, `#host=row-expand`) is the row's (rule 5) as the
+    // thread's and the cards' are: the column fills the row, the conversation at 160; pressed again, or Back, the row
+    // is as it was, the Artifact still open. The page is told the state (`hostExpanded`) all along.
+    @Test
+    fun theArtifactColumnsExpandFillsTheRowAndRestoreOrBackPutsItBack() =
+        runRobolectricComposeUiTest {
+            layout = RaftChannelSideLayoutStore()
+            rowWidth = 1280f
+            val back = showWorkspace()
+            click("artifact-card")
+            near(480f, widthDp(column), "the Artifact column")
+            assertEquals(false, viewerHostExpanded, "offered beside the conversation and not pressed")
+            click(VIEWER_EXPAND)
+            assertEquals(RAFT_ARTIFACT_COLUMN_CELL, expand.region)
+            near(1120f, widthDp(column), "the Artifact fills the row")
+            near(160f, widthDp(RAFT_PANE_GRID_MAIN_TEST_TAG), "the conversation at 160")
+            assertEquals(true, viewerHostExpanded)
+            onAllNodesWithTag(viewer, useUnmergedTree = true).assertCountEquals(1)
+            assertSettled()
+            // Pressed again: restored.
+            click(VIEWER_EXPAND)
+            assertEquals(null, expand.region)
+            near(480f, widthDp(column), "as it was")
+            assertEquals(false, viewerHostExpanded)
+            // Expanded again, Back restores it first: the Artifact stays open and nothing else closes.
+            click(VIEWER_EXPAND)
+            assertEquals(true, viewerHostExpanded)
+            back.press()
+            assertEquals(null, expand.region)
+            assertTrue(artifact.isOpen, "the Artifact still open")
+            assertEquals(0, pageBacks)
+            assertEquals(false, viewerHostExpanded)
+            near(480f, widthDp(column), "as it was")
+            assertSettled()
+            // Back again closes the column, as before.
+            back.press()
+            assertFalse(artifact.isOpen)
+        }
+
     // `hostHead` (agreed with the web owner): beside the conversation, the column's head ends where the conversation's
     // head ends, by touch and with a mouse: the App's bar while the page loads, and the page's own once it draws the only
     // bar, the page being told the conversation head's height in the address it opens at. A prewarm in the
@@ -568,5 +619,6 @@ class RaftArtifactColumnUiTest {
         const val CONVERSATION_HEAD = "conversation-head"
         const val VIEWER_PAGE = "artifact-viewer-page"
         const val PAGE_BAR = "artifact-page-bar"
+        const val VIEWER_EXPAND = "artifact-viewer-expand"
     }
 }

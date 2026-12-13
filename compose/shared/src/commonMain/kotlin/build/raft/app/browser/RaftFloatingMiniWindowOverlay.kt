@@ -1629,7 +1629,9 @@ private fun RaftFloatingArtifactWebBody(
                 coroutineScope.launch { raftArtifactViewerShareLink(bridge, link, copiedMessage) }
             }
             RaftArtifactViewerHostAction.DesktopMode,
-            RaftArtifactViewerHostAction.FloatWindow -> Unit
+            RaftArtifactViewerHostAction.FloatWindow,
+            // The Artifact column's alone: a float window's document never names it.
+            RaftArtifactViewerHostAction.RowExpand -> Unit
         }
         pendingHostAction = null
     }
