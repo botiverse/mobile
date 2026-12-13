@@ -1,5 +1,6 @@
 package build.raft.app
 
+import android.os.Looper
 import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsNode
@@ -69,8 +71,11 @@ import build.raft.app.thread.ThreadReplyPageTitle
 import build.raft.app.thread.raftMessageBodyTextStyle
 import build.raft.app.thread.rememberThreadOutlineState
 import build.raft.app.thread.toThreadOutlineItem
+import build.raft.app.thread.toThreadReplyMetadataMap
 import build.raft.app.thread.toThreadTimelineRenderConfig
 import build.raft.app.thread.toThreadTimelineSlice
+import java.io.File
+import java.time.Duration
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -80,6 +85,7 @@ import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -349,93 +355,101 @@ class ThreadEntryUnreadJumpScreenshotTest {
         verify: (View) -> Unit,
     ) {
         StringDesc.localeType = locale.stringDescLocaleType
-        RaftRobolectricScreenshot.capture(
-            name = name,
+        var capturedRoot: View? = null
+        RaftRobolectricScreenshot.render(
             appearance = appearance,
-            reportDir = REPORT_DIR,
             activities = activities,
-            interact = verify,
-        ) {
-            CompositionLocalProvider(
-                LocalActivity provides RaftPageActivity(livePager),
-                LocalThreadReverseLayout provides true,
-                LocalThreadHeaderMenuEventBus provides QuietEventBus,
-                LocalThreadActionCardSpecHost provides ThreadActionCardSpecHost(viewerUserId = VIEWER_USER_ID),
-                LocalThreadOutlineApi provides outlineApi,
-            ) {
-                RaftDesignSystemTheme {
-                    val outlineChannelId =
-                        payload.sourceThreadId?.takeIf { payload.surfaceKind == RaftThreadSurfaceKind.ReplyThread }
-                    val outlineState = rememberThreadOutlineState(outlineChannelId)
-                    LaunchedEffect(outlineState) {
-                        outlineState?.loadNewest()
-                    }
-                    CompositionLocalProvider(LocalThreadOutlineState provides outlineState) {
-                        Column(Modifier.fillMaxSize().background(RaftColor.SurfaceWhite)) {
-                            if (headerDisplay != null) {
-                                ThreadPageHeader(
-                                    payload = payload,
-                                    headerDisplay = headerDisplay,
-                                    originReplyCount = payload.messages.size,
-                                    applyTopSafeArea = false,
-                                    onBack = {},
-                                    onOpenInChannel = {},
-                                    onOpenMemberProfile = {},
-                                    onOpenSearch = {},
-                                    onShowMembers = {},
-                                    onShowSettings = {},
-                                )
-                            } else {
-                                ThreadPageHeader(
-                                    payload = payload,
-                                    applyTopSafeArea = false,
-                                    onBack = {},
-                                    onOpenInChannel = {},
-                                    onOpenMemberProfile = {},
-                                    onOpenSearch = {},
-                                    onShowMembers = {},
-                                    onShowSettings = {},
-                                )
-                            }
-                            Box(Modifier.weight(1f).fillMaxWidth().background(RaftColor.Canvas)) {
-                                ThreadMessagesList(
-                                    threadInstanceKey = payload.instanceId,
-                                    routeActive = true,
-                                    hostForeground = true,
-                                    renderConfig = payload.toThreadTimelineRenderConfig(),
-                                    messageBodyTextStyle = raftMessageBodyTextStyle("md"),
-                                    timelineSlice = payload.toThreadTimelineSlice(),
-                                    replyMetadataByParentId = emptyMap(),
-                                    activeReplyDraftParentMessageIds = emptySet(),
-                                    composerKeyboardInsetDp = 0f,
-                                    linkedTasksProjection =
-                                        ThreadLinkedTasksProjection(authoritative = true, lookup = emptyMap()),
-                                    highlightedMentions = emptySet(),
-                                    jumpInputs = jumpInputs,
-                                    onThreadEvent = ThreadEventHandler { _, _, _, _, _, _ -> },
-                                    onLoadNewer = { ThreadNewerPageLoadOutcome.Empty },
-                                    onJumpToLatest = { ThreadLatestJumpOutcome.Landed },
-                                    onOpenMember = {},
-                                    onMentionAuthor = {},
-                                    onOpenMarkdownTag = { _, _ -> },
-                                    onOpenMarkdownUrl = {},
-                                )
-                            }
-                            ThreadComposerDock {
-                                ThreadComposerContent(
-                                    payload =
-                                        RaftThreadComposerPayload(
-                                            instanceId = "${payload.instanceId}-composer",
-                                            placeholder = composerPlaceholder,
-                                        ),
-                                    onEvent = { _, _, _, _ -> },
-                                    attachmentPreviewEnabled = false,
-                                )
+            interact = { composeRoot ->
+                flushComposeLayout(composeRoot)
+                capturedRoot = composeRoot
+            },
+            content = {
+                CompositionLocalProvider(
+                    LocalActivity provides RaftPageActivity(livePager),
+                    LocalThreadReverseLayout provides true,
+                    LocalThreadHeaderMenuEventBus provides QuietEventBus,
+                    LocalThreadActionCardSpecHost provides ThreadActionCardSpecHost(viewerUserId = VIEWER_USER_ID),
+                    LocalThreadOutlineApi provides outlineApi,
+                ) {
+                    RaftDesignSystemTheme {
+                        val outlineChannelId =
+                            payload.sourceThreadId?.takeIf { payload.surfaceKind == RaftThreadSurfaceKind.ReplyThread }
+                        val outlineState = rememberThreadOutlineState(outlineChannelId)
+                        LaunchedEffect(outlineState) {
+                            outlineState?.loadNewest()
+                        }
+                        CompositionLocalProvider(LocalThreadOutlineState provides outlineState) {
+                            Column(Modifier.fillMaxSize().background(RaftColor.SurfaceWhite)) {
+                                if (headerDisplay != null) {
+                                    ThreadPageHeader(
+                                        payload = payload,
+                                        headerDisplay = headerDisplay,
+                                        originReplyCount = payload.messages.size,
+                                        applyTopSafeArea = false,
+                                        onBack = {},
+                                        onOpenInChannel = {},
+                                        onOpenMemberProfile = {},
+                                        onOpenSearch = {},
+                                        onShowMembers = {},
+                                        onShowSettings = {},
+                                    )
+                                } else {
+                                    ThreadPageHeader(
+                                        payload = payload,
+                                        applyTopSafeArea = false,
+                                        onBack = {},
+                                        onOpenInChannel = {},
+                                        onOpenMemberProfile = {},
+                                        onOpenSearch = {},
+                                        onShowMembers = {},
+                                        onShowSettings = {},
+                                    )
+                                }
+                                Box(Modifier.weight(1f).fillMaxWidth().background(RaftColor.Canvas)) {
+                                    ThreadMessagesList(
+                                        threadInstanceKey = payload.instanceId,
+                                        routeActive = true,
+                                        hostForeground = true,
+                                        renderConfig = payload.toThreadTimelineRenderConfig(),
+                                        messageBodyTextStyle = raftMessageBodyTextStyle("md"),
+                                        timelineSlice = payload.toThreadTimelineSlice(),
+                                        replyMetadataByParentId = payload.toThreadReplyMetadataMap(),
+                                        activeReplyDraftParentMessageIds = emptySet(),
+                                        composerKeyboardInsetDp = 0f,
+                                        linkedTasksProjection =
+                                            ThreadLinkedTasksProjection(authoritative = true, lookup = emptyMap()),
+                                        highlightedMentions = emptySet(),
+                                        jumpInputs = jumpInputs,
+                                        onThreadEvent = ThreadEventHandler { _, _, _, _, _, _ -> },
+                                        onLoadNewer = { ThreadNewerPageLoadOutcome.Empty },
+                                        onJumpToLatest = { ThreadLatestJumpOutcome.Landed },
+                                        onOpenMember = {},
+                                        onMentionAuthor = {},
+                                        onOpenMarkdownTag = { _, _ -> },
+                                        onOpenMarkdownUrl = {},
+                                    )
+                                }
+                                ThreadComposerDock {
+                                    ThreadComposerContent(
+                                        payload =
+                                            RaftThreadComposerPayload(
+                                                instanceId = "${payload.instanceId}-composer",
+                                                placeholder = composerPlaceholder,
+                                            ),
+                                        onEvent = { _, _, _, _ -> },
+                                        attachmentPreviewEnabled = false,
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
+            },
+        ) { _, bitmap ->
+            RaftRobolectricScreenshot.verifyOrRecord(name, bitmap, File(REPORT_DIR))
+            val root = requireNotNull(capturedRoot) { "Expected settled compose root" }
+            flushComposeLayout(root)
+            verify(root)
         }
     }
 
@@ -599,6 +613,16 @@ class ThreadEntryUnreadJumpScreenshotTest {
                     kind = "human",
                 )
             }
+        }
+
+        fun flushComposeLayout(root: View) {
+            val composeRoot = root as ViewRootForTest
+            repeat(5) {
+                Snapshot.sendApplyNotifications()
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+                composeRoot.measureAndLayoutForTest()
+            }
+            shadowOf(Looper.getMainLooper()).idle()
         }
 
         fun findNodeWithTag(root: View, tag: String): SemanticsNode {
