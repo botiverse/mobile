@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.components.raftLookOverlaySurface
 import build.raft.app.data.ChannelRepository
 import build.raft.app.data.ConversationRepository
+import build.raft.app.data.readAgentMigrationStarterNotice
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
 import build.raft.app.data.HomeDirectMessageRow
@@ -306,6 +307,7 @@ private suspend fun loadSendPromptDmPreview(
                         createdAtEpochMillis = parseRaftTimestampEpochMillisOrNull(message.timestampLabel),
                         timestampLabel = message.timestampLabel,
                         isSystem = message.messageType == MessageType.System,
+                        systemSubtype = message.systemSubtype,
                     )
                 }
             )
@@ -853,8 +855,11 @@ private fun SendPromptPreviewMessageRow(
         }
 
     if (message.isSystem) {
+        // A migration starter notice (stored in English and Chinese) in the reader's language (#proj-mobile:#644).
+        val starterNotice = remember(message.systemSubtype, message.content) { readAgentMigrationStarterNotice(message.systemSubtype, message.content) }
+        val systemText = starterNotice?.let { build.raft.app.thread.agentMigrationStarterNoticeText(it) } ?: message.content
         RaftText(
-            text = message.content,
+            text = systemText,
             style = typography.callout,
             color = colors.foregroundMuted,
             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
