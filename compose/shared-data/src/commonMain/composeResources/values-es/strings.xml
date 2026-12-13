@@ -6866,6 +6866,13 @@
     <string name="task_assignment_notice_unassigned">🔓 %1$s quitó la asignación de %2$s</string>
     <string name="task_assignment_notice_unassigned_from">🔓 %1$s quitó a %3$s de %2$s</string>
     <string name="agent_migration_notice_support_ref">Referencia de soporte de la migración: %1$s</string>
+    <string name="system_notice_duration_seconds_one">%1$d segundo</string>
+    <string name="system_notice_duration_seconds_other">%1$d segundos</string>
+    <string name="system_notice_duration_minutes_one">%1$d minuto</string>
+    <string name="system_notice_duration_minutes_other">%1$d minutos</string>
+    <string name="system_notice_duration_hours_one">%1$d hora</string>
+    <string name="system_notice_duration_hours_other">%1$d horas</string>
+    <string name="system_notice_duration_hours_fraction">%1$d,%2$d horas</string>
     <string name="thread_system_group_task_renamed_one">✏️ %1$s renombró #%2$d %3$d vez; ahora “%4$s”</string>
     <string name="thread_system_group_task_renamed_other">✏️ %1$s renombró #%2$d %3$d veces; ahora “%4$s”</string>
     <string name="thread_system_group_task_edited_one">✏️ %1$s editó #%2$d %3$d vez; ahora “%4$s”</string>
