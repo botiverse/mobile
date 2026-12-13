@@ -1,0 +1,419 @@
+name: iOS Release unsigned probe
+
+# MEASUREMENT ONLY, DO NOT MERGE (#wg-cost:2e7e9b11).
+# Replays ios-release.yml's build_ios_release build steps on GitHub's free standard
+# `xcode-27` runner (3-core M1, 7 GB, Xcode 27.1) to measure whether the device Release
+# archive fits: same Xcode selection for that runner, same Gradle / konanc JVM settings
+# (the xcode-27 branch: Gradle 1024m, konanc 5g), same iosArm64 Release framework link,
+# same `xcodebuild archive -destination generic/platform=iOS -configuration Release`.
+# Differences from the release job, all deliberate:
+#   - no `environment:`, no secrets referenced, no profile preflight / keychain import;
+#   - archive with CODE_SIGNING_ALLOWED=NO / CODE_SIGNING_REQUIRED=NO and no team/profile;
+#   - no IPA export, no IPA validation, no Hands / TestFlight / upload jobs;
+#   - fixed version inputs (1.39.1, build 999);
+#   - a background memory sampler (every 5 s) whose log is uploaded as an artifact;
+#   - timeout 240 min instead of 120, so a slow link is measured rather than cut off.
+# The Share Extension stays embedded (the release secret is configured, so release archives include it).
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/ios-release-unsigned-probe.yml
+  workflow_dispatch:
+
+env:
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dkotlin.compiler.execution.strategy=in-process"
+  GRADLE_MAX_WORKERS: "1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-release-unsigned-probe-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    name: Unsigned device Release archive (xcode-27)
+    runs-on: xcode-27
+    timeout-minutes: 240
+    env:
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+      PROBE_RUNNER: xcode-27
+      # Same resolution as ios-release.yml's resolve job for runner xcode-27 + xcode_app_path=auto.
+      XCODE_APP_PATH: /Applications/Xcode_27.1.app
+      PROBE_VERSION_MAJOR: "1"
+      PROBE_VERSION_MINOR: "39"
+      PROBE_VERSION_PATCH: "1"
+      PROBE_VERSION_BUILD: "999"
+      RAFT_GIT_COMMIT: ${{ github.sha }}
+    steps:
+      - name: Start memory sampler
+        shell: bash
+        run: |
+          set -euo pipefail
+          MEM_DIR="${RUNNER_TEMP}/mem-probe"
+          mkdir -p "${MEM_DIR}"
+          MEM_LOG="${MEM_DIR}/mem-samples.log"
+          echo "MEM_DIR=${MEM_DIR}" >> "$GITHUB_ENV"
+          echo "MEM_LOG=${MEM_LOG}" >> "$GITHUB_ENV"
+          cat > "${MEM_DIR}/sampler.sh" <<'SAMPLER'
+          #!/usr/bin/env bash
+          # Every 5 s: one "S" line (vm_stat pages, swap, memory_pressure free %) and the top
+          # 12 processes by RSS ("P" lines). Never exits on a tool error.
+          log="$1"
+          pagesize="$(sysctl -n hw.pagesize)"
+          echo "H memsize=$(sysctl -n hw.memsize) pagesize=${pagesize} ncpu=$(sysctl -n hw.ncpu)" >> "$log"
+          while :; do
+            ts="$(date +%s)"
+            vm="$(vm_stat 2>/dev/null)"
+            pg() { printf '%s\n' "$vm" | awk -F: -v k="$1" '$1==k {gsub(/[ .]/,"",$2); print $2; exit}'; }
+            swap="$(sysctl -n vm.swapusage 2>/dev/null | sed -E 's/.*used = ([0-9.]+)M.*/\1/')"
+            freepct="$(memory_pressure -Q 2>/dev/null | sed -n -E 's/.*free percentage: ([0-9]+)%.*/\1/p')"
+            echo "S ${ts} free=$(pg 'Pages free') active=$(pg 'Pages active') inactive=$(pg 'Pages inactive') speculative=$(pg 'Pages speculative') wired=$(pg 'Pages wired down') compressor=$(pg 'Pages occupied by compressor') purgeable=$(pg 'Pages purgeable') swapins=$(pg 'Swapins') swapouts=$(pg 'Swapouts') swap_used_mb=${swap:-NA} free_pct=${freepct:-NA}" >> "$log"
+            ps -axo rss=,pid=,args= 2>/dev/null | sort -nr | head -n 12 | while read -r rss pid args; do
+              echo "P ${ts} ${rss} ${pid} ${args:0:240}"
+            done >> "$log"
+            sleep 5
+          done
+          SAMPLER
+          chmod +x "${MEM_DIR}/sampler.sh"
+          nohup "${MEM_DIR}/sampler.sh" "${MEM_LOG}" > "${MEM_DIR}/sampler.out" 2>&1 &
+          echo $! > "${MEM_DIR}/sampler.pid"
+          echo "M $(date +%s) job-start" >> "${MEM_LOG}"
+          sleep 1
+          head -n 3 "${MEM_LOG}"
+
+      # Same as release: third-party runners may start an artifact proxy; harmless on GitHub.
+      - name: Warm macOS artifact proxy
+        shell: bash
+        run: sleep 5
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve fixed probe version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION_CODE="$(scripts/ci/version_code.sh "$PROBE_VERSION_MAJOR" "$PROBE_VERSION_MINOR" "$PROBE_VERSION_PATCH" "$PROBE_VERSION_BUILD")"
+          VERSION_NAME="${PROBE_VERSION_MAJOR}.${PROBE_VERSION_MINOR}.${PROBE_VERSION_PATCH}"
+          echo "RAFT_IOS_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "RAFT_IOS_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "Probe version ${VERSION_NAME} (${VERSION_CODE}); runner ${PROBE_RUNNER}, Xcode ${XCODE_APP_PATH}"
+
+      - name: Pin Xcode
+        shell: bash
+        run: |
+          echo "M $(date +%s) pin-xcode" >> "${MEM_LOG}"
+          bash scripts/ci/select_ios_xcode.sh || {
+            echo "Xcode installs on this runner (pick a non-symlink path):"
+            ls -ld /Applications/Xcode*.app || true
+            exit 1
+          }
+
+      - name: Record Xcode and iOS SDK
+        id: toolchain
+        continue-on-error: true
+        env:
+          RAFT_DEFAULT_XCODE_APP: /Applications/Xcode_27.2.app
+          RAFT_XCODE_LANE_DELIBERATE: "1"
+        run: bash scripts/ci/record_ios_toolchain.sh
+
+      - name: Setup JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Apply Gradle cache policy
+        uses: ./.github/actions/gradle-cache-policy
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      # Verbatim from ios-release.yml; RAFT_MACOS_RUNNER=xcode-27 takes the 1024m / 5g branch.
+      - name: Configure isolated Kotlin/Native Release JVM (JDK 25 + G1GC 32m)
+        shell: bash
+        env:
+          RAFT_MACOS_RUNNER: xcode-27
+        run: |
+          set -euo pipefail
+          [ -n "${JAVA_HOME:-}" ] || { echo "::error::JAVA_HOME is empty"; exit 1; }
+          if [ -f compose/gradle/gradle-daemon-jvm.properties ]; then
+            mv compose/gradle/gradle-daemon-jvm.properties "${RUNNER_TEMP}/gradle-daemon-jvm.properties.bak"
+          fi
+          GRADLE_HEAP=1536m
+          KONAN_HEAP=28g
+          if [ "${RAFT_MACOS_RUNNER}" = "macos-latest" ] || [ "${RAFT_MACOS_RUNNER}" = "xcode-27" ]; then
+            GRADLE_HEAP=1024m
+            KONAN_HEAP=5g
+            echo "::warning::${RAFT_MACOS_RUNNER} has ~7GB RAM; Kotlin/Native release archive runs with a 5g konanc heap and may OOM. Prefer instabox-macos-large (the default) or xcode-27-xlarge."
+          fi
+          GUH="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "$GUH"
+          props="$GUH/gradle.properties"
+          if [ -f "$props" ]; then
+            rc=0
+            grep -v -E '^(org\.gradle\.jvmargs|org\.gradle\.java\.home|kotlin\.native\.disableCompilerDaemon|kotlin\.native\.jvmArgs)=' "$props" > "${props}.tmp" || rc=$?
+            [ "$rc" -le 1 ] || exit "$rc"
+            mv "${props}.tmp" "$props"
+            [ -s "$props" ] && printf '\n' >> "$props"
+          fi
+          {
+            printf 'org.gradle.java.home=%s\n' "${JAVA_HOME}"
+            printf 'org.gradle.jvmargs=-Xmx%s -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -XX:+UseCompactObjectHeaders -Dfile.encoding=UTF-8\n' "${GRADLE_HEAP}"
+            printf 'kotlin.native.disableCompilerDaemon=true\n'
+            printf 'kotlin.native.jvmArgs=-Xmx%s -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseG1GC -XX:G1HeapRegionSize=32m -XX:+UseCompactObjectHeaders -XX:G1PeriodicGCInterval=30000 -XX:G1PeriodicGCSystemLoadThreshold=0 -XX:MaxHeapFreeRatio=25 -XX:MinHeapFreeRatio=10\n' "${KONAN_HEAP}"
+          } >> "$props"
+          echo "Release JVM for ${RAFT_MACOS_RUNNER}: Gradle=${GRADLE_HEAP}, konanc=${KONAN_HEAP} (JDK 25 + CompactObjectHeaders + G1GC 32m)"
+          echo "GRADLE_HEAP=${GRADLE_HEAP} KONAN_HEAP=${KONAN_HEAP}" > "${MEM_DIR}/heap-settings.txt"
+          echo "--- effective \$GRADLE_USER_HOME/gradle.properties (JVM keys) ---"
+          grep -E '^(org\.gradle\.jvmargs|kotlin\.native\.)' "$props"
+
+      - name: Resolve Kotlin version
+        id: kotlin
+        shell: bash
+        run: |
+          set -euo pipefail
+          KOTLIN_VERSION="$(sed -n 's/^kotlin[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' compose/gradle/libs.versions.toml | head -n 1)"
+          [ -n "${KOTLIN_VERSION}" ] || { echo "::error::kotlin version not found in compose/gradle/libs.versions.toml"; exit 1; }
+          echo "version=${KOTLIN_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Kotlin ${KOTLIN_VERSION}"
+
+      - name: Cache Kotlin/Native (~/.konan)
+        uses: actions/cache@v6
+        with:
+          path: ~/.konan
+          key: konan-v1-${{ runner.os }}-${{ runner.arch }}-kotlin-${{ steps.kotlin.outputs.version }}
+
+      - name: Ensure shared framework placeholder
+        working-directory: compose
+        shell: bash
+        run: |
+          echo "M $(date +%s) dummy-framework" >> "${MEM_LOG}"
+          ./gradlew :shared:generateDummyFramework --no-daemon --console=plain --max-workers=${{ env.GRADLE_MAX_WORKERS }} --stacktrace
+
+      - name: Pod install
+        working-directory: compose/iosApp
+        shell: bash
+        run: |
+          echo "M $(date +%s) pod-install" >> "${MEM_LOG}"
+          pod install
+
+      - name: Test diagnostics path admission
+        shell: bash
+        run: compose/iosApp/scripts/test_diagnostics_path_admission.sh
+
+      - name: Test diagnostics snapshot names
+        shell: bash
+        run: compose/iosApp/scripts/test_diagnostics_snapshot_names.sh
+
+      - name: Test diagnostics environment rows
+        shell: bash
+        run: compose/iosApp/scripts/test_diagnostics_environment_rows.sh
+
+      - name: Verify Compose UI patch and compile iosArm64 klibs
+        working-directory: compose
+        shell: bash
+        run: |
+          echo "M $(date +%s) compile-iosArm64" >> "${MEM_LOG}"
+          ./gradlew :verifyComposeUiPatch :shared:compileKotlinIosArm64 \
+            --no-daemon \
+            --console=plain \
+            --max-workers=${{ env.GRADLE_MAX_WORKERS }} \
+            --stacktrace
+
+      - name: Build shared framework (Release, iosArm64)
+        working-directory: compose
+        shell: bash
+        run: |
+          echo "M $(date +%s) link-release-framework" >> "${MEM_LOG}"
+          ./gradlew :shared:syncFramework \
+            -Pkotlin.native.cocoapods.platform=iphoneos \
+            -Pkotlin.native.cocoapods.archs=arm64 \
+            -Pkotlin.native.cocoapods.configuration=Release \
+            --no-daemon \
+            --console=plain \
+            --max-workers=${{ env.GRADLE_MAX_WORKERS }} \
+            --stacktrace
+
+      # Same xcodebuild archive as the release, minus every signing setting.
+      - name: Archive app (unsigned)
+        working-directory: compose/iosApp
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "M $(date +%s) archive" >> "${MEM_LOG}"
+          mkdir -p "${RUNNER_TEMP}/ios-release"
+          ARCHIVE_PATH="${RUNNER_TEMP}/ios-release/iosApp.xcarchive"
+          BUILD_SETTINGS=(
+            "MARKETING_VERSION=${RAFT_IOS_VERSION_NAME}"
+            "CURRENT_PROJECT_VERSION=${RAFT_IOS_VERSION_CODE}"
+            "RAFT_IOS_VERSION_NAME=${RAFT_IOS_VERSION_NAME}"
+            "RAFT_IOS_VERSION_CODE=${RAFT_IOS_VERSION_CODE}"
+            "RAFT_GIT_COMMIT=${GITHUB_SHA}"
+            "CODE_SIGNING_ALLOWED=NO"
+            "CODE_SIGNING_REQUIRED=NO"
+            "CODE_SIGN_IDENTITY="
+            "ARCHS=arm64"
+            "OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED=YES"
+            "RAFT_IOS_REUSE_LINKED_FRAMEWORK=YES"
+          )
+          ARCHIVE_LOG="${RUNNER_TEMP}/ios-release/xcodebuild-archive.log"
+          xcodebuild \
+            -workspace iosApp.xcworkspace \
+            -scheme iosApp \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "${ARCHIVE_PATH}" \
+            "${BUILD_SETTINGS[@]}" \
+            archive | tee "${ARCHIVE_LOG}"
+          echo "ARCHIVE_PATH=${ARCHIVE_PATH}" >> "$GITHUB_ENV"
+          if grep -E '> Task :shared:link[A-Za-z0-9]*Framework[A-Za-z0-9]*$' "${ARCHIVE_LOG}"; then
+            echo "::warning::xcodebuild relinked the shared framework inside the archive (expected SKIPPED); the archive took the slow path."
+          fi
+          APP_PATH="$(find "${ARCHIVE_PATH}/Products/Applications" -maxdepth 1 -type d -name '*.app' | head -n 1)"
+          [ -n "${APP_PATH}" ] || { echo "::error::No .app in archive"; exit 1; }
+          echo "Archive: $(du -sh "${ARCHIVE_PATH}" | cut -f1); app: ${APP_PATH##*/}"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP_PATH}/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "${APP_PATH}/Info.plist"
+          lipo -info "${APP_PATH}/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${APP_PATH}/Info.plist")"
+          ls "${APP_PATH}/PlugIns" 2>/dev/null || echo "(no PlugIns)"
+          echo "M $(date +%s) archive-done" >> "${MEM_LOG}"
+
+      - name: Restore Gradle daemon JVM criteria
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f "${RUNNER_TEMP}/gradle-daemon-jvm.properties.bak" ]; then
+            mv "${RUNNER_TEMP}/gradle-daemon-jvm.properties.bak" compose/gradle/gradle-daemon-jvm.properties
+          fi
+
+      - name: Stop sampler and summarize memory
+        if: always()
+        shell: bash
+        run: |
+          set -uo pipefail
+          [ -n "${MEM_LOG:-}" ] || { echo "sampler never started"; exit 0; }
+          echo "M $(date +%s) job-end" >> "${MEM_LOG}"
+          kill "$(cat "${MEM_DIR}/sampler.pid")" 2>/dev/null || true
+          sleep 1
+          # Any OS-level kill evidence (jetsam / OOM) during the job.
+          # Bounded to 120 s: `log show` can be slow on a busy unified log.
+          log show --last 4h --style compact --predicate 'eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "memorystatus_kill" OR eventMessage CONTAINS[c] "low swap"' > "${MEM_DIR}/kernel-memory-events.raw" 2>/dev/null &
+          LOG_PID=$!
+          for _ in $(seq 120); do kill -0 "$LOG_PID" 2>/dev/null || break; sleep 1; done
+          kill "$LOG_PID" 2>/dev/null || true
+          tail -n 200 "${MEM_DIR}/kernel-memory-events.raw" > "${MEM_DIR}/kernel-memory-events.log" 2>/dev/null || true
+          rm -f "${MEM_DIR}/kernel-memory-events.raw"
+          echo "kernel memory events: $(wc -l < "${MEM_DIR}/kernel-memory-events.log") lines"
+          tail -n 20 "${MEM_DIR}/kernel-memory-events.log" || true
+          python3 -I - "${MEM_LOG}" "${MEM_DIR}/heap-settings.txt" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import re, sys
+          log, heap = sys.argv[1], sys.argv[2]
+          try:
+              heap_txt = open(heap).read().strip()
+          except OSError:
+              heap_txt = "(not written)"
+          memsize = pagesize = None
+          samples, marks, procs = [], [], {}
+          for line in open(log, errors="replace"):
+              parts = line.rstrip("\n").split(" ")
+              if parts[0] == "H":
+                  kv = dict(p.split("=", 1) for p in parts[1:])
+                  memsize, pagesize, ncpu = int(kv["memsize"]), int(kv["pagesize"]), kv["ncpu"]
+              elif parts[0] == "M":
+                  marks.append((int(parts[1]), parts[2]))
+              elif parts[0] == "S":
+                  kv = dict(p.split("=", 1) for p in parts[2:])
+                  def n(k):
+                      try: return int(kv[k])
+                      except (KeyError, ValueError): return 0
+                  mb = lambda pages: pages * pagesize / 1048576
+                  try: swap = float(kv.get("swap_used_mb", "nan"))
+                  except ValueError: swap = float("nan")
+                  try: fp = int(kv.get("free_pct", ""))
+                  except ValueError: fp = None
+                  samples.append(dict(ts=int(parts[1]),
+                      used=mb(n("active") + n("wired") + n("compressor")),
+                      app=mb(n("active") + n("inactive") - n("purgeable")),
+                      wired=mb(n("wired")), compressed=mb(n("compressor")), free=mb(n("free")),
+                      swap=swap, free_pct=fp, swapouts=n("swapouts")))
+              elif parts[0] == "P" and len(parts) >= 5:
+                  ts, rss, args = int(parts[1]), int(parts[2]) / 1024, " ".join(parts[4:])
+                  exe = args.split(" ")[0]
+                  base = exe.rsplit("/", 1)[-1]
+                  if "org.jetbrains.kotlin.cli.utilities.MainKt" in args or ("java" in base and "kotlin-native" in args):
+                      cls = "konanc (K/N JVM)"
+                  elif "GradleWrapperMain" in args or "GradleMain" in args or "GradleDaemon" in args:
+                      cls = "gradle JVM"
+                  elif base == "xcodebuild":
+                      cls = "xcodebuild"
+                  elif base in ("ld", "ld64", "ld-prime"):
+                      cls = "ld"
+                  elif base == "swift-frontend":
+                      cls = "swift-frontend"
+                  elif base.startswith("clang"):
+                      cls = "clang"
+                  elif base == "java":
+                      cls = "other java"
+                  else:
+                      continue
+                  if rss > procs.get(cls, (0, 0, ""))[0]:
+                      procs[cls] = (rss, ts, args[:160])
+          if not samples:
+              print("### Memory probe\n\nNo samples recorded."); sys.exit(0)
+          def phase(ts):
+              name = "?"
+              for t, m in marks:
+                  if t <= ts: name = m
+              return name
+          t0 = samples[0]["ts"]
+          def at(ts): return f"+{(ts - t0) // 60}m{(ts - t0) % 60:02d}s"
+          def peak(key):
+              s = max(samples, key=lambda x: (x[key] if x[key] == x[key] else -1))
+              return s
+          print("### Memory probe (xcode-27, unsigned device Release archive)\n")
+          print(f"- RAM {memsize/1073741824:.1f} GiB, {ncpu} CPUs, {len(samples)} samples every 5 s; heap settings: `{heap_txt}`")
+          print("- 'used' = active + wired + compressor-occupied pages; 'app' = active + inactive - purgeable\n")
+          print("| Metric | Peak | When | Phase |\n|---|---|---|---|")
+          for key, label in (("used", "Used (MB)"), ("app", "App memory (MB)"), ("compressed", "Compressed (MB)"), ("swap", "Swap used (MB)")):
+              s = peak(key)
+              print(f"| {label} | {s[key]:.0f} | {at(s['ts'])} | {phase(s['ts'])} |")
+          lows = [s for s in samples if s["free_pct"] is not None]
+          if lows:
+              s = min(lows, key=lambda x: x["free_pct"])
+              print(f"| Min memory_pressure free % | {s['free_pct']}% | {at(s['ts'])} | {phase(s['ts'])} |")
+          print(f"| Swapouts (pages, cumulative) | {samples[-1]['swapouts'] - samples[0]['swapouts']} | | |")
+          print("\n| Process class | Peak RSS (MB) | When | Phase | Command (cut) |\n|---|---|---|---|---|")
+          for cls, (rss, ts, args) in sorted(procs.items(), key=lambda kv: -kv[1][0]):
+              print(f"| {cls} | {rss:.0f} | {at(ts)} | {phase(ts)} | `{args.replace('|', '/')}` |")
+          print("\n| Phase | Start | Peak used (MB) | Peak swap (MB) |\n|---|---|---|---|")
+          for i, (t, m) in enumerate(marks):
+              end = marks[i + 1][0] if i + 1 < len(marks) else 1 << 62
+              ss = [s for s in samples if t <= s["ts"] < end]
+              if ss:
+                  print(f"| {m} | {at(t)} | {max(s['used'] for s in ss):.0f} | {max((s['swap'] for s in ss if s['swap'] == s['swap']), default=0):.0f} |")
+          last = samples[-1]
+          print(f"\nLast sample {at(last['ts'])} ({phase(last['ts'])}): used {last['used']:.0f} MB, swap {last['swap']:.0f} MB, free {last['free_pct']}%")
+          PY
+
+      - name: Upload memory probe log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-release-unsigned-probe-memory
+          path: |
+            ${{ runner.temp }}/mem-probe/
+            ${{ runner.temp }}/ios-release/*.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Gradle failure diagnostics
+        if: failure()
+        uses: ./.github/actions/gradle-failure-diagnostics
