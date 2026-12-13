@@ -64,6 +64,14 @@ internal fun BoxScope.ThreadMessagesListOverlays(
     failedTurns: ThreadFailedTurnsUi? = null,
     workerConversation: ThreadWorkerConversationUi? = null,
     agentTypingLineShown: Boolean,
+    bottomLine: ThreadBottomLine =
+        threadBottomLine(
+            chipsEnabled = false,
+            hasFailedTurns = failedTurns != null,
+            hasTyping = agentTyping != null,
+            channelWorking = agentTyping?.workingNow != null,
+            hasWorkerLine = workerConversation != null,
+        ),
     bottomLineHeight: Dp = ThreadAgentTypingLineHeight,
     onFailedTurnLineHeightMeasured: (Dp) -> Unit = {},
     outlineOriginJumpRequestState: MutableState<Int>,
@@ -165,24 +173,34 @@ internal fun BoxScope.ThreadMessagesListOverlays(
         )
     }
     if (agentTypingLineShown) {
-        when {
-            failedTurns != null ->
-                ThreadFailedTurnLine(
-                    failedTurns = failedTurns,
-                    agentTyping = agentTyping,
-                    onMeasuredHeightDp = onFailedTurnLineHeightMeasured,
-                    modifier = Modifier.align(Alignment.BottomCenter).zIndex(ThreadAgentTypingLineZIndex),
-                )
-            agentTyping != null ->
-                ThreadAgentTypingLine(
-                    typing = agentTyping,
-                    modifier = Modifier.align(Alignment.BottomCenter).zIndex(ThreadAgentTypingLineZIndex),
-                )
-            workerConversation != null ->
-                ThreadWorkerConversationLine(
-                    workerLine = workerConversation,
-                    modifier = Modifier.align(Alignment.BottomCenter).zIndex(ThreadAgentTypingLineZIndex),
-                )
+        val lineModifier = Modifier.align(Alignment.BottomCenter).zIndex(ThreadAgentTypingLineZIndex)
+        when (bottomLine) {
+            ThreadBottomLine.StatusChips ->
+                if (failedTurns != null) {
+                    ThreadFailedTurnLine(
+                        failedTurns = failedTurns,
+                        agentTyping = agentTyping,
+                        onMeasuredHeightDp = onFailedTurnLineHeightMeasured,
+                        modifier = lineModifier,
+                        chips = true,
+                    )
+                } else if (agentTyping != null) {
+                    ThreadAgentStatusWorkingRow(typing = agentTyping, modifier = lineModifier)
+                }
+            ThreadBottomLine.FailedTurnLine ->
+                if (failedTurns != null) {
+                    ThreadFailedTurnLine(
+                        failedTurns = failedTurns,
+                        agentTyping = agentTyping,
+                        onMeasuredHeightDp = onFailedTurnLineHeightMeasured,
+                        modifier = lineModifier,
+                    )
+                }
+            ThreadBottomLine.TypingLine ->
+                if (agentTyping != null) ThreadAgentTypingLine(typing = agentTyping, modifier = lineModifier)
+            ThreadBottomLine.WorkerLine ->
+                if (workerConversation != null) ThreadWorkerConversationLine(workerLine = workerConversation, modifier = lineModifier)
+            ThreadBottomLine.None -> Unit
         }
     }
     ThreadBottomJumpControlsOverlay(

@@ -594,6 +594,14 @@ const val MOBILE_THREAD_OPEN_GAP_HOLD_V0_FEATURE_FLAG_KEY: String = "mobile_thre
  */
 const val MOBILE_SYNC_CORE_PREFETCH_V0_FEATURE_FLAG_KEY: String = "mobile_sync_core_prefetch_v0"
 
+/**
+ * Agent status chips above the composer (#proj-mobile:#640, web `AgentTypingLine.tsx` under the same
+ * key): per server, default OFF (unresolved or missing evaluates false), on for internal servers in
+ * production and on in staging. ON: the failed-turn and channel working line becomes one 40dp row of
+ * status chips; OFF keeps the text line exactly as before.
+ */
+const val AGENT_STATUS_CHIPS_V0_FEATURE_FLAG_KEY: String = "agent_status_chips_v0"
+
 /** Effective Early access policy across a signed-in account's joined servers. */
 data class RaftEarlyAccessFlagPolicy(
     val visible: Boolean = false,
@@ -725,6 +733,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MOBILE_THREAD_OPEN_GAP_HOLD_V0_FEATURE_FLAG_KEY,
     // Sync Core silent background prefetch, Phase 1 (#proj-mobile:#604, default OFF).
     MOBILE_SYNC_CORE_PREFETCH_V0_FEATURE_FLAG_KEY,
+    // Agent status chips above the composer (#proj-mobile:#640, default OFF; on for internal servers).
+    AGENT_STATUS_CHIPS_V0_FEATURE_FLAG_KEY,
     // Minimum supported build (RaftMinBuildGate): the threshold is the flag's variant.
     MOBILE_MIN_BUILD_ANDROID_V1_FEATURE_FLAG_KEY,
     MOBILE_MIN_BUILD_IOS_V1_FEATURE_FLAG_KEY,
@@ -1389,6 +1399,10 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isFailedTurnNoticeEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, FAILED_TURN_NOTICE_FEATURE_FLAG_KEY)
+
+    /** Agent status chips above the composer ([AGENT_STATUS_CHIPS_V0_FEATURE_FLAG_KEY]): per server, default OFF. */
+    @RaftCoreInternalApi fun isAgentStatusChipsEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, AGENT_STATUS_CHIPS_V0_FEATURE_FLAG_KEY)
 
     /**
      * Quota Reset Auto-Resume gate (`#proj-runtime:#151`, botiverse/slock

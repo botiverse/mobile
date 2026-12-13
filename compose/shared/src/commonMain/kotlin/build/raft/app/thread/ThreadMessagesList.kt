@@ -615,11 +615,21 @@ private fun ThreadMessagesListContent(
     val activeWorkerConversation = if (agentTyping == null && failedTurns == null) workerConversation else null
     val agentTypingLineShown = (failedTurns != null || agentTyping != null || activeWorkerConversation != null) && !shareSelectionCaptureActive
     var measuredFailedTurnLineHeight by remember { mutableStateOf(ThreadAgentTypingLineHeight) }
+    // agent_status_chips_v0 (#proj-mobile:#640): a failure or a channel's working line becomes one
+    // 40dp row of chips; off, the text line as before.
+    val bottomLine =
+        threadBottomLine(
+            chipsEnabled = LocalThreadAgentStatusChips.current,
+            hasFailedTurns = failedTurns != null,
+            hasTyping = agentTyping != null,
+            channelWorking = agentTyping?.workingNow != null,
+            hasWorkerLine = activeWorkerConversation != null,
+        )
     val effectiveBottomLineHeight =
-        if (failedTurns != null) {
-            measuredFailedTurnLineHeight.coerceAtLeast(ThreadAgentTypingLineHeight)
-        } else {
-            ThreadAgentTypingLineHeight
+        when (bottomLine) {
+            ThreadBottomLine.StatusChips -> ThreadAgentStatusRowHeight
+            ThreadBottomLine.FailedTurnLine -> measuredFailedTurnLineHeight.coerceAtLeast(ThreadAgentTypingLineHeight)
+            else -> ThreadAgentTypingLineHeight
         }
     // Task #1125: offline stand-in chrome (top inset + tip overlay), see threadOfflineLastKnownChrome.
     val offlineLastKnownChrome =
@@ -3088,6 +3098,7 @@ private fun ThreadMessagesListContent(
             failedTurns = failedTurns,
             workerConversation = activeWorkerConversation,
             agentTypingLineShown = agentTypingLineShown,
+            bottomLine = bottomLine,
             bottomLineHeight = effectiveBottomLineHeight,
             onFailedTurnLineHeightMeasured = { measuredFailedTurnLineHeight = it },
             outlineOriginJumpRequestState = outlineOriginJumpRequestState,
