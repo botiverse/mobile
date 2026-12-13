@@ -7266,7 +7266,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             .mapNotNull { ack -> ack.maxReadSeq?.takeIf { it >= 0L }?.let { ack.channelId.value to it.toString() } }
                             .toMap()
                     val channelByKey = snapshot.items.associate { it.key to it.readReceiptChannelId()?.value }
-                    readOverlay.confirmAll(overlayOwner, readGenerations) { key -> channelByKey[key]?.let(ackByChannel::get) }
+                    val reread = readOverlay.confirmReadAll(overlayOwner, readGenerations) { key -> channelByKey[key]?.let(ackByChannel::get) }
+                    if (reread.isNotEmpty()) {
+                        val scopeByKey = snapshot.items.associate { it.key to it.activityRowScopeId() }
+                        synchronized(realtimeOwnerLock) { rereadRowsPastReadAckLocked(reread.mapNotNull { scopeByKey[it] }) }
+                    }
                     onUnreadCountsChanged()
                     // Web refreshes in the background after a successful read-all
                     // (slock 1bb70cbeb, inboxStore.ts:1405-1408); the read hold keeps a
@@ -8240,7 +8244,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     // `maxReadSeq` bounds the hold (#raft-architecture:#67).
                     val ack = (result as? DataResult.Content)?.data
                     val ackSeq = (ack?.maxReadSeq ?: ack?.seq)?.takeIf { it >= 0L }?.toString()
-                    readOverlay.confirmAll(overlayOwner, readGenerations) { ackSeq }
+                    val reread = readOverlay.confirmReadAll(overlayOwner, readGenerations) { ackSeq }
+                    if (reread.isNotEmpty()) {
+                        synchronized(realtimeOwnerLock) { rereadRowsPastReadAckLocked(listOfNotNull(item.activityRowScopeId())) }
+                    }
                     onUnreadCountsChanged()
                     val readSeq = (result as? DataResult.Content)?.data?.readSeq
                     recordVersionedBadgeLocalLowering(
@@ -8471,7 +8478,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         readPredictionRemovedUnread = readPredictionRemovedUnread - request.channelId
                     }
                     val ackSeq = maxReadSeq?.takeIf { it >= 0L }?.toString()
-                    readOverlay.confirmAll(overlayOwner(current), generations) { ackSeq }
+                    val reread = readOverlay.confirmReadAll(overlayOwner(current), generations) { ackSeq }
+                    if (reread.isNotEmpty()) rereadRowsPastReadAckLocked(listOf(request.channelId.value))
                     readPredictionHolds = readPredictionHolds - request.channelId
                     offPageReadPredictionRevisions = offPageReadPredictionRevisions - request.channelId
                     return@synchronized true
@@ -9690,6 +9698,33 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     ) {
         if (owner == null) return
         generations.forEach { (key, generation) -> confirm(owner, key, generation, ackSeqFor(key)) }
+    }
+
+    /**
+     * This device's read write answered: starts each row's hold with the ack's `maxReadSeq` ([ackSeqFor]) and returns
+     * the row keys whose hold kept an answer the ack does not cover ([ActivityLocalMutationOverlay.confirmRead]).
+     */
+    private fun ActivityLocalMutationOverlay.confirmReadAll(
+        owner: ActivityOverlayOwner?,
+        generations: Map<String, Long>,
+        ackSeqFor: (String) -> String?,
+    ): Set<String> {
+        if (owner == null) return emptySet()
+        return generations
+            .filter { (key, generation) -> confirmRead(owner, key, generation, ackSeqFor(key)) == ActivityReadAckOutcome.Reread }
+            .keys
+    }
+
+    /**
+     * #raft-architecture:#67 (web `releaseInFlightRead`): a read hold kept an answer its ack does not cover; nothing
+     * else may come to show it (the Unread filter, a missed live message), so the row is read once (`row_unjudged`),
+     * and inserted if the list no longer has it.
+     */
+    private fun rereadRowsPastReadAckLocked(scopeIds: Collection<String>) {
+        scopeIds.distinct().forEach { scopeId ->
+            diagnosticsLogger("activity_read_hold_reread scopeId=$scopeId trigger=row_unjudged")
+            requestRowInsertLocked(scopeId, InboxRefreshTrigger.RowUnjudged)
+        }
     }
 
     private fun ActivityLocalMutationOverlay.forgetAll(

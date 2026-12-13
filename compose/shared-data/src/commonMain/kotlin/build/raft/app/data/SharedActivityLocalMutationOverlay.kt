@@ -218,9 +218,12 @@ import kotlin.time.TimeSource
     ackSeq: String?,
     /** The newest live counted message after the read ([ActivityLocalMutationOverlay.noteLiveCounted]). */
     liveCountedSeq: String? = null,
+    /** This device's write answered ([ActivityLocalMutationOverlay.confirmRead]). */
+    acked: Boolean = false,
 ): Boolean {
-    // A row read with no seq (an anchor-only marker, an old server): no cursor to compare, as before.
-    if (held.seq == null) return isNewerThan(held)
+    // A row read with no seq (an anchor-only marker, an old server): no cursor to compare, as before. Nor once the
+    // write answered with no `maxReadSeq`: no cursor to hold by, so a newer marker ends it (web: no ack hold then).
+    if (held.seq == null || (acked && ackSeq == null)) return isNewerThan(held)
     val served = seq ?: return false
     val threadAdvanced = !held.isThread || replyCount > held.replyCount
     if (!threadAdvanced && !held.storageFrontier) return false
@@ -302,6 +305,12 @@ import kotlin.time.TimeSource
     data class Through(val seq: String) : ActivityHeldRead
 }
 
+/** What this device's read ack does to a read hold ([ActivityLocalMutationOverlay.confirmRead]). */
+@RaftCoreInternalApi enum class ActivityReadAckOutcome { NotArmed, Held, Reread }
+
+/** A kept answer's activity with no seq ([ActivityLocalMutationOverlay.confirmRead] cannot judge it). */
+private const val ActivityKeptUnknown = "unknown"
+
 /** Outcome of evaluating a Done overlay entry against a freshly served row. */
 @RaftCoreInternalApi sealed interface ActivityDoneHoldOutcome {
     data object NotHeld : ActivityDoneHoldOutcome
@@ -349,6 +358,13 @@ import kotlin.time.TimeSource
          * answer that has it (its marker at or past it) is taken: that message is after the read.
          */
         val liveCountedSeq: String? = null,
+        /** A [readCursor] hold: this device's write answered ([confirmRead]), with or without [ackSeq]. */
+        val acked: Boolean = false,
+        /**
+         * A [readCursor] hold: the newest marker seq of a served answer it kept read ([holds]); [ActivityKeptUnknown]
+         * when one had no seq; null: none. The read's ack judges it ([confirmRead]).
+         */
+        val keptSeq: String? = null,
     )
 
     private val lock = SynchronizedObject()
@@ -458,10 +474,48 @@ import kotlin.time.TimeSource
             true
         }
 
+    private fun Entry.higherKept(item: InboxItem): String {
+        val served = item.activityOverlayMarker().seq ?: return ActivityKeptUnknown
+        val kept = keptSeq ?: return served
+        if (kept == ActivityKeptUnknown) return kept
+        return if (compareActivitySeq(served, kept) > 0) served else kept
+    }
+
     private fun Entry.higherAck(seq: String?): String? {
         val next = seq?.takeIf(::isCanonicalActivitySeq) ?: return ackSeq
         return if (ackSeq == null || compareActivitySeq(next, ackSeq) > 0) next else ackSeq
     }
+
+    /**
+     * #raft-architecture:#67 (web `releaseInFlightRead`): this device's read write for [key] answered, with the ack's
+     * `maxReadSeq` ([ackSeq], null: none). Starts the hold as [confirm] does. When the hold kept a served answer read
+     * whose activity is past the ack, or unknown, or the ack has no seq, that answer had something the read may not
+     * cover, which no later answer may come to show (a row not listed, the Unread filter, a missed live message):
+     * [ActivityReadAckOutcome.Reread] asks the caller to read the row once. An answer the ack covers asks nothing.
+     * A live counted message the ack covers no longer lets an answer through ([noteLiveCounted]).
+     */
+    fun confirmRead(owner: ActivityOverlayOwner, key: String, generation: Long, ackSeq: String?): ActivityReadAckOutcome =
+        synchronized(lock) {
+            val scoped = entries[owner] ?: return@synchronized ActivityReadAckOutcome.NotArmed
+            val entry = scoped[key] ?: return@synchronized ActivityReadAckOutcome.NotArmed
+            if (entry.generation != generation) return@synchronized ActivityReadAckOutcome.NotArmed
+            val ack = ackSeq?.takeIf(::isCanonicalActivitySeq)
+            val nextAck = entry.higherAck(ack)
+            scoped[key] =
+                entry.copy(
+                    expiresAtMillis = nowMillis() + holdMillis,
+                    ackSeq = nextAck,
+                    acked = entry.readCursor || entry.acked,
+                    keptSeq = null,
+                    // Tenny (#67 480ca4ee): a live message the ack covers was read too (the read reached it on the
+                    // server), so it no longer lets an answer through: only one past the ack does.
+                    liveCountedSeq =
+                        entry.liveCountedSeq?.takeUnless { live -> nextAck != null && compareActivitySeq(live, nextAck) <= 0 },
+                )
+            val kept = entry.keptSeq ?: return@synchronized ActivityReadAckOutcome.Held
+            val covered = kept != ActivityKeptUnknown && ack != null && compareActivitySeq(kept, ack) <= 0
+            if (covered) ActivityReadAckOutcome.Held else ActivityReadAckOutcome.Reread
+        }
 
     /** Undo or failed write: drop the row immediately ([generation] null = any). */
     fun forget(owner: ActivityOverlayOwner, key: String, generation: Long? = null) {
@@ -526,13 +580,15 @@ import kotlin.time.TimeSource
                 when {
                     entry.marker.joint && entry.marker.anchor != null -> jointReadHoldEnds(item, entry.marker)
                     entry.readCursor ->
-                        item.activityOverlayMarker().isPastReadAck(entry.marker, entry.ackSeq, entry.liveCountedSeq)
+                        item.activityOverlayMarker().isPastReadAck(entry.marker, entry.ackSeq, entry.liveCountedSeq, entry.acked)
                     else -> item.activityOverlayMarker().isNewerThan(entry.marker)
                 }
             if (expired || released) {
                 removeLocked(owner, item.key)
                 false
             } else {
+                // Before the ack: the newest activity of an answer kept read, for the ack to judge (confirmRead).
+                if (entry.readCursor && !entry.acked) scoped[item.key] = entry.copy(keptSeq = entry.higherKept(item))
                 true
             }
         }
