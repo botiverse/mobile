@@ -36,6 +36,8 @@ import build.raft.app.data.SharedActivityIntent
 import build.raft.app.data.SharedActivitySenderProfile
 import build.raft.app.data.loungeAgentDisplayName
 import build.raft.app.data.activityDoneRequestFrontier
+import build.raft.app.data.readReceiptChannelId
+import build.raft.app.data.toInboxDoneFrontier
 import build.raft.app.data.compareActivitySeq
 import build.raft.app.data.isCanonicalActivitySeq
 import build.raft.app.data.isCanonicalPositiveActivitySeq
@@ -343,12 +345,28 @@ internal data class ActivityPendingSwipeDone(
 /** One step of [ActivitySwipeDoneUndoState]: the next state, and the waiting row to commit now, if any. */
 internal data class ActivitySwipeDoneTransition(val state: ActivitySwipeDoneUndoState, val commit: ActivityPendingSwipeDone?)
 
+/** How long a sent Done keeps its row out while the Store still lists it (a safety net: the Store normally drops it within frames). */
+internal const val ActivitySentDoneHoldMillis: Long = 5_000L
+
+/** A row whose Done was sent: the copy sent, and when ([ActivitySwipeDoneUndoState.sentDone]). */
+@Immutable
+internal data class ActivitySentDone(val item: InboxItem, val sentAtMillis: Long)
+
 /**
  * At most one swiped Done or Unfollow waits for undo; a newer one commits the older one. Pure; unit-tested.
+ *
+ * #224 (artin's video): the row Done'd before drew again for one frame when the next Done committed it.
+ * The panel let go of the row in the frame it sent the Done, but the Store applies a Done on its own
+ * dispatcher, so its list still held the row for a frame or more. So a sent Done keeps its row out
+ * ([sentDone]) until the Store's list no longer holds it ([observe]); the Store's row showing newer
+ * activity, or [ActivitySentDoneHoldMillis] passing with the Store still holding it (it refused the
+ * write), lets it show again.
  */
 @Immutable
 internal data class ActivitySwipeDoneUndoState(
     val pending: ActivityPendingSwipeDone? = null,
+    /** Rows whose Done is sent and that the Store's list has not dropped yet, by key. */
+    val sentDone: Map<String, ActivitySentDone> = emptyMap(),
     private val nextToken: Long = 1L,
 ) {
     /** The row hidden from the list while its Done or Unfollow waits. */
@@ -363,17 +381,18 @@ internal data class ActivitySwipeDoneUndoState(
     ): ActivitySwipeDoneTransition {
         if (pending?.item?.key == item.key) return ActivitySwipeDoneTransition(this, commit = null)
         return ActivitySwipeDoneTransition(
-            ActivitySwipeDoneUndoState(
-                ActivityPendingSwipeDone(
-                    item = item,
-                    token = nextToken,
-                    action = action,
-                    listOwnerUserId = listOwnerUserId,
-                    listOwnerServerId = listOwnerServerId,
-                    clickedAtMillis = clickedAtMillis,
-                    wasUnreadAtClick = item.unreadCount > 0,
-                ),
-                nextToken + 1,
+            copy(
+                pending =
+                    ActivityPendingSwipeDone(
+                        item = item,
+                        token = nextToken,
+                        action = action,
+                        listOwnerUserId = listOwnerUserId,
+                        listOwnerServerId = listOwnerServerId,
+                        clickedAtMillis = clickedAtMillis,
+                        wasUnreadAtClick = item.unreadCount > 0,
+                    ),
+                nextToken = nextToken + 1,
             ),
             commit = pending,
         )
@@ -390,23 +409,89 @@ internal data class ActivitySwipeDoneUndoState(
 
     /** Another row's action or the list owner goes away: commit now rather than drop the person's action. */
     fun flush(): ActivitySwipeDoneTransition = ActivitySwipeDoneTransition(copy(pending = null), pending)
+
+    /**
+     * The Done of [item] was sent to the Store at [nowMillis]. Set in the same state write that ends its
+     * toast, so the row is never let go before the Store's list has dropped it.
+     */
+    fun doneSent(item: InboxItem, nowMillis: Long): ActivitySwipeDoneUndoState =
+        copy(sentDone = sentDone + (item.key to ActivitySentDone(item, nowMillis)))
+
+    /** The sent Done of row [key] was undone (an object row's toast): the row shows again as the Store has it. */
+    fun doneUndone(key: String): ActivitySwipeDoneUndoState =
+        if (key in sentDone) copy(sentDone = sentDone - key) else this
+
+    /**
+     * Whether [row], as the Store lists it now, is out of the list: the waiting row, or a sent Done the
+     * Store still lists without newer activity than the person marked Done.
+     */
+    fun hides(row: InboxItem): Boolean {
+        if (row.key == pending?.item?.key) return true
+        val sent = sentDone[row.key] ?: return false
+        return !activitySwipeDoneHasNewerActivity(sent.item, row)
+    }
+
+    /**
+     * Forgets each sent Done the Store's list ([storeItems]) no longer holds (from then on it is the
+     * Store's to list), shows with newer activity, or still holds after [ActivitySentDoneHoldMillis].
+     */
+    fun observe(storeItems: List<InboxItem>, nowMillis: Long): ActivitySwipeDoneUndoState {
+        if (sentDone.isEmpty()) return this
+        val storeByKey = storeItems.associateBy(InboxItem::key)
+        val next =
+            sentDone.filter { (key, sent) ->
+                val row = storeByKey[key]
+                row != null &&
+                    !activitySwipeDoneHasNewerActivity(sent.item, row) &&
+                    nowMillis - sent.sentAtMillis < ActivitySentDoneHoldMillis
+            }
+        return if (next.size == sentDone.size) this else copy(sentDone = next)
+    }
+
+    /** When the oldest sent Done's hold runs out, or null with none. */
+    fun nextSentDoneExpiryMillis(): Long? = sentDone.values.minOfOrNull { it.sentAtMillis + ActivitySentDoneHoldMillis }
 }
 
 /**
- * The rows the list shows: without the one hidden behind its toast ([hiddenKey]), and without a thread
- * unfollowed here ([committedUnfollowKeys]) while it stays unfollowed (a failed or reversed Unfollow
- * shows it again).
+ * The rows the list draws: the presented rows ([presentedOrder], which keep their slots and content and
+ * hold new rows behind the "new updates" pill until adopted, so the top edge settles in the same frame as
+ * a change: SharedInboxPanel settleTopEdge) that the Store still lists now ([storeItems]). A row the
+ * Store dropped (a Done, a refresh) is never drawn a frame late from the presented copy, in stable order
+ * too while new rows wait, and also when it was the last row. So the drawn rows are always a subset of
+ * the Store's list.
+ */
+internal fun activityDrawnItems(presentedOrder: List<InboxItem>, storeItems: List<InboxItem>): List<InboxItem> {
+    if (presentedOrder.isEmpty() || presentedOrder === storeItems) return presentedOrder
+    // The list is only shown for a loaded Store list (SharedActivityPanelContent): empty is loaded-empty.
+    if (storeItems.isEmpty()) return emptyList()
+    val storeKeys = storeItems.mapTo(HashSet(), InboxItem::key)
+    return if (presentedOrder.all { it.key in storeKeys }) presentedOrder else presentedOrder.filter { it.key in storeKeys }
+}
+
+/**
+ * The rows the list shows: the [drawn] rows without those [done] holds out
+ * ([ActivitySwipeDoneUndoState.hides]), and without a thread unfollowed here ([committedUnfollowKeys])
+ * while it stays unfollowed (a failed or reversed Unfollow shows it again).
  */
 internal fun activitySwipeListedItems(
-    items: List<InboxItem>,
-    hiddenKey: String?,
+    drawn: List<InboxItem>,
+    done: ActivitySwipeDoneUndoState,
     committedUnfollowKeys: Set<String>,
 ): List<InboxItem> {
-    if (hiddenKey == null && committedUnfollowKeys.isEmpty()) return items
-    return items.filterNot { item ->
-        item.key == hiddenKey || (item.key in committedUnfollowKeys && !item.isFollowedActivityThread)
+    if (done.pending == null && done.sentDone.isEmpty() && committedUnfollowKeys.isEmpty()) return drawn
+    return drawn.filterNot { item ->
+        done.hides(item) || (item.key in committedUnfollowKeys && !item.isFollowedActivityThread)
     }
 }
+
+/**
+ * Whether the Store takes [item] out of its list when its Done is sent (SharedActivityStore.markDone): a
+ * row with a usable Done frontier and a channel to write to, or a mention action (local only). For any
+ * other row the Store refuses the write and keeps the row, so the list does not hold it out either.
+ */
+internal fun activityDoneRemovesStoreRow(item: InboxItem): Boolean =
+    item.kind == InboxItemKind.MentionAction ||
+        (item.activityDoneRequestFrontier().toInboxDoneFrontier() != null && item.readReceiptChannelId() != null)
 
 /** Outcome of comparing a waiting Done row against the store's current copy of that row. */
 internal sealed interface ActivitySwipeDoneDecision {
