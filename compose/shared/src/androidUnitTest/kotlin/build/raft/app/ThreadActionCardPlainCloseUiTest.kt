@@ -31,6 +31,7 @@ import build.raft.app.thread.QUESTION_SUBMIT_UNDO_MS
 import build.raft.app.thread.ThreadActionCardSpecHost
 import build.raft.app.thread.ThreadActionCardSpecIntent
 import build.raft.app.thread.ThreadActionCardSpecPress
+import build.raft.app.thread.ThreadActionCardSpecState
 import build.raft.app.thread.ThreadActionCardSpecStore
 import build.raft.app.thread.ThreadActionCardSpecView
 import build.raft.app.thread.actionCardSpecToRender
@@ -43,6 +44,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -115,6 +118,7 @@ class ThreadActionCardPlainCloseUiTest {
         store: ThreadActionCardSpecStore,
         visible: () -> Boolean = { true },
         owner: LifecycleOwner? = null,
+        hostState: StateFlow<ThreadActionCardSpecState> = store.state,
     ) {
         val timeContext = RaftTimeContext(localOffsetMinutes = 0, todayEpochDay = raftEpochDayForDate(2026, 11, 9), nowEpochMillis = nowMillis)
         setContent {
@@ -126,7 +130,7 @@ class ThreadActionCardPlainCloseUiTest {
                 RaftTheme(appearance = RaftAppearance.Light) {
                     CompositionLocalProvider(
                         LocalThreadActionCardSpecHost provides
-                            ThreadActionCardSpecHost(state = store.state, onIntent = store::dispatch, viewerUserId = "u-maya"),
+                            ThreadActionCardSpecHost(state = hostState, onIntent = store::dispatch, viewerUserId = "u-maya"),
                         LocalThreadViewerServerId provides "s-1",
                         LocalRaftTimeContextProvider provides RaftTimeContextProvider(timeContext),
                     ) {
@@ -263,5 +267,24 @@ class ThreadActionCardPlainCloseUiTest {
         assertEquals(listOf("m-plain"), closeCalls)
         advance(undoMs * 3)
         assertEquals(1, closeCalls.size, "sent once")
+    }
+
+    @Test
+    fun whileAnotherPressOnTheCardRunsTheXStaysButIsDisabled() = runRobolectricComposeUiTest {
+        val closeCalls = mutableListOf<String>()
+        val hostState = MutableStateFlow(ThreadActionCardSpecState(busy = mapOf("m-plain" to "go")))
+        mountCard(cardState = { plainCard() }, store = store(closeCalls), hostState = hostState)
+
+        // Create channel's request is on its way: the × is still in the header, not pressable.
+        onNodeWithTag(ACTION_CARD_QUESTION_CLOSE_BUTTON_TAG).assertExists().assertIsNotEnabled()
+        onNodeWithTag(ACTION_CARD_QUESTION_CLOSE_BUTTON_TAG).performClick()
+        waitForIdle()
+        onNodeWithTag(ACTION_CARD_QUESTION_CLOSE_UNDO_ROW_TAG).assertDoesNotExist()
+        assertEquals(emptyList(), closeCalls)
+
+        // Once it is done, the × can be pressed again.
+        hostState.value = ThreadActionCardSpecState()
+        waitForIdle()
+        onNodeWithTag(ACTION_CARD_QUESTION_CLOSE_BUTTON_TAG).assertIsEnabled()
     }
 }

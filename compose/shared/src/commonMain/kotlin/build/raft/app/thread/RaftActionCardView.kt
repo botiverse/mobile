@@ -558,8 +558,9 @@ internal fun ActionCardCommittedByLine.annotated(): AnnotatedString {
             withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.foreground)) { append(name) }
             append(text.substring(at + name.length))
         }
+        // A narrow line wraps before the name, never between the name and its time (web CommittedByLine, slock #19003).
         if (timeLabel != null) {
-            append(" · ")
+            append(raftKeepTogether(" · "))
             withStyle(
                 SpanStyle(
                     fontFamily = timeStyle.fontFamily,
@@ -567,7 +568,7 @@ internal fun ActionCardCommittedByLine.annotated(): AnnotatedString {
                     fontWeight = FontWeight.Normal,
                     fontFeatureSettings = "tnum",
                 ),
-            ) { append(timeLabel) }
+            ) { append(raftKeepTogether(timeLabel)) }
         }
     }
 }

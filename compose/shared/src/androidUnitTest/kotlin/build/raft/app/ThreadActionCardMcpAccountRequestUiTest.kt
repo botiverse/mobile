@@ -552,7 +552,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
         assertEquals(0, host.getCalls)
         onNodeWithText("Scout wants to use Ava’s Notion account").assertExists()
         onNodeWithText("Answered").assertExists()
-        onNodeWithText("Answered by Ava · 10:40").assertExists()
+        onNodeWithText("Answered by Ava\u00A0·\u00A010:40").assertExists()
     }
 
     @Test

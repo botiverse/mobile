@@ -47,6 +47,7 @@ import build.raft.app.components.RaftSlotIcon
 import build.raft.app.currentRaftDateTimeContext
 import build.raft.app.currentRaftTimeContextProvider
 import build.raft.app.data.ActionCardSpecAction
+import build.raft.app.format.raftKeepTogether
 import build.raft.app.data.ActionCardSpecButton
 import build.raft.app.data.ActionCardSpecCard
 import build.raft.app.data.ActionCardSpecEntityKind
@@ -299,7 +300,8 @@ internal fun ThreadActionCard.actionCardEndedLine(): String? {
             }
         val at = closedAt?.trim()?.takeIf { it.isNotBlank() }
         val time = at?.let { raw -> context?.formatTimestampLabel(raw)?.takeIf { it != raw } }
-        return time?.let { "$label · $it" } ?: label
+        // A narrow line wraps before the name, never between the name and its time (web ActionCardClosedByLine, slock #19003).
+        return time?.let { "$label${raftKeepTogether(" · $it")}" } ?: label
     }
     if (isWithdrawn && !isPreparedRequestAction) {
         return stringResource(Res.string.thread_action_card_withdrawn_line)
@@ -487,7 +489,7 @@ internal fun ThreadActionCardSpecView(
                 UpgradeCardPastFreeLine.NotFree -> stringResource(Res.string.action_card_upgrade_done_not_free)
             }
         } else {
-            committedBy?.let { by -> executedTimeLabel?.let { "$by · $it" } ?: by } ?: executedTimeLabel
+            committedBy?.let { by -> executedTimeLabel?.let { "$by${raftKeepTogether(" · $it")}" } ?: by } ?: executedTimeLabel
         }
     // Web `CommittedByLine`: the name `font-semibold text-foreground`, the time `font-mono text-mono-meta`.
     val committedByLine =
@@ -690,7 +692,8 @@ internal fun ThreadActionCardSpecView(
                 ActionCardQuestionCloseControl(
                     waiting = closeWaiting,
                     closing = closingInFlight,
-                    enabled = slice.busy == null && !answerWaiting,
+                    // Another press on the card on its way (its request, or a typed press): the × stays, disabled (web slock #19003).
+                    enabled = slice.busyElement(typedPending) == null && !answerWaiting,
                     onStartClose = { closeUndoable.start(Unit) },
                     onUndo = { closeUndoable.undo() },
                 )

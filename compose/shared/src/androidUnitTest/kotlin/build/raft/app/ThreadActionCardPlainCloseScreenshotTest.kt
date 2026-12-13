@@ -27,10 +27,12 @@ import build.raft.app.thread.LocalThreadViewerServerId
 import build.raft.app.thread.ThreadActionCardEntityKind
 import build.raft.app.thread.ThreadActionCardNameLookup
 import build.raft.app.thread.ThreadActionCardSpecHost
+import build.raft.app.thread.ThreadActionCardSpecState
 import build.raft.app.thread.ThreadActionCardSpecView
 import build.raft.app.thread.actionCardSpecToRender
 import build.raft.designsystem.theme.RaftTheme
 import kotlin.test.Test
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -41,11 +43,12 @@ import org.robolectric.annotation.GraphicsMode
  * a prepared create-channel card as slock's builder writes it with `withPlainCardClose` (the `×` at
  * the end of the header, only Create channel in the row), an invite-style card whose own `close`
  * (Not now) stays in the row with no `×`, and the card once closed (grey Closed, "Closed by Maya ·
- * time", folded). Light and dark, on a phone and wide. Goldens in `src/androidUnitTest/screenshots`.
+ * time", folded), the × disabled while Create channel runs, and long names on the closed and done
+ * lines (wrapping before the name, "name · time" kept together, web slock #19003). Light and dark, on a phone and wide. Goldens in `src/androidUnitTest/screenshots`.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "w390dp-h900dp-xxhdpi")
+@Config(sdk = [34], qualifiers = "w390dp-h1500dp-xxhdpi")
 class ThreadActionCardPlainCloseScreenshotTest {
     @get:org.junit.Rule
     val activities = RobolectricComposeActivityRule()
@@ -55,11 +58,11 @@ class ThreadActionCardPlainCloseScreenshotTest {
     @Test fun phoneDark() = capture("thread.action-card.plain-close.dark", RaftAppAppearance.Dark)
 
     @Test
-    @Config(qualifiers = "w840dp-h700dp-xhdpi")
+    @Config(qualifiers = "w840dp-h1100dp-xhdpi")
     fun wideLight() = capture("thread.action-card.plain-close.wide", RaftAppAppearance.Light)
 
     @Test
-    @Config(qualifiers = "w840dp-h700dp-xhdpi")
+    @Config(qualifiers = "w840dp-h1100dp-xhdpi")
     fun wideDark() = capture("thread.action-card.plain-close.wide.dark", RaftAppAppearance.Dark)
 
     private fun capture(name: String, appearance: RaftAppAppearance) =
@@ -92,7 +95,15 @@ private const val NOT_NOW_CLOSE =
 private fun PlainCloseCards() {
     // 2026-11-09 10:03 UTC.
     val timeContext = RaftTimeContext(localOffsetMinutes = 0, todayEpochDay = raftEpochDayForDate(2026, 11, 9), nowEpochMillis = 1_794_218_580_000L)
-    val names = ThreadActionCardNameLookup { kind, id -> if (kind == ThreadActionCardEntityKind.Human && id == "u-maya") "Maya" else null }
+    val names =
+        ThreadActionCardNameLookup { kind, id ->
+            when {
+                kind != ThreadActionCardEntityKind.Human -> null
+                id == "u-maya" -> "Maya"
+                id == "u-long" -> "Maximilian Alexander Whitfield"
+                else -> null
+            }
+        }
     fun card(json: String, state: String = "prepared") =
         ThreadActionCard(
             type = "channel:create",
@@ -105,23 +116,25 @@ private fun PlainCloseCards() {
         )
 
     @Composable
-    fun Show(card: ThreadActionCard, id: String) {
+    fun Show(card: ThreadActionCard, id: String, busyElement: String? = null, executedTimeLabel: String? = null) {
         val spec = requireNotNull(card.actionCardSpecToRender(capabilities = RAFT_APP_ACTION_CARD_CAPABILITIES))
-        ThreadActionCardSpecView(
-            messageId = id,
-            card = card,
-            spec = spec,
-            commitEnabled = true,
-            typedPending = false,
-            executedTimeLabel = null,
-            onAction = {},
-        )
+        val state = remember(id, busyElement) { MutableStateFlow(ThreadActionCardSpecState(busy = busyElement?.let { mapOf(id to it) }.orEmpty())) }
+        CompositionLocalProvider(LocalThreadActionCardSpecHost provides ThreadActionCardSpecHost(state = state, viewerUserId = "u-maya")) {
+            ThreadActionCardSpecView(
+                messageId = id,
+                card = card,
+                spec = spec,
+                commitEnabled = true,
+                typedPending = false,
+                executedTimeLabel = executedTimeLabel,
+                onAction = {},
+            )
+        }
     }
     CompositionLocalProvider(
         LocalRaftTimeContextProvider provides RaftTimeContextProvider(timeContext),
         LocalThreadActionCardNames provides names,
         LocalThreadViewerServerId provides "s-1",
-        LocalThreadActionCardSpecHost provides ThreadActionCardSpecHost(viewerUserId = "u-maya"),
     ) {
         RaftDesignSystemTheme {
             Column(
@@ -130,7 +143,16 @@ private fun PlainCloseCards() {
             ) {
                 Show(card(createChannelWith(PLAIN_CLOSE)), "m-plain")
                 Show(card(createChannelWith(NOT_NOW_CLOSE)), "m-not-now")
+                // Create channel on its way: the × stays in the header, disabled.
+                Show(card(createChannelWith(PLAIN_CLOSE)), "m-busy", busyElement = "createChannel")
                 Show(card(createChannelWith(PLAIN_CLOSE), state = "closed"), "m-closed")
+                // A long name on a narrow line: it wraps before the name, "name · time" kept together.
+                Show(card(createChannelWith(PLAIN_CLOSE), state = "closed").copy(closedBy = ThreadActionCardClosedBy("u-long", "max")), "m-closed-long")
+                Show(
+                    card(createChannelWith(PLAIN_CLOSE), state = "executed").copy(executedByUserName = "Maximilian Alexander Whitfield"),
+                    "m-done-long",
+                    executedTimeLabel = "12/13 10:01",
+                )
             }
         }
     }
