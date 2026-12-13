@@ -29,6 +29,7 @@ import build.raft.app.data.stripActionCardSpec
 import build.raft.app.data.toCreateExternalAgentOutcome
 import build.raft.app.data.toExternalAgentLoginCancelOutcome
 import build.raft.app.data.toThreadActionCard
+import build.raft.designsystem.theme.RaftStrings
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -353,5 +354,22 @@ class ExternalAgentCardTest {
             ExternalAgentSubmitResult.Refused(ExternalAgentConfirmRefusal.Forbidden),
             submitCreateExternalAgent(FakeApi(noPermission), null, null, "m-3", card(), choice(), { _, _ -> }, { false }),
         )
+    }
+
+    @Test
+    fun joinedChannelsUseTheLocalesListSeparator() {
+        val names = mapOf("c-1" to "general", "c-2" to "#ops")
+        val ids = listOf("c-1", "c-2", "c-gone")
+        // common_list_pair: "、" in zh-CN / zh-TW / ja, ", " in the other locales.
+        assertEquals(
+            "#general、#ops、一个你看不到的频道",
+            externalAgentJoinedChannels(ids, names::get, "一个你看不到的频道", RaftStrings(listPair = "%1\$s、%2\$s")),
+        )
+        assertEquals(
+            "#general, #ops, A channel you can’t see",
+            externalAgentJoinedChannels(ids, names::get, "A channel you can’t see", RaftStrings(listPair = "%1\$s, %2\$s")),
+        )
+        assertEquals("#general", externalAgentJoinedChannels(listOf("c-1"), names::get, "?", RaftStrings(listPair = "%1\$s、%2\$s")))
+        assertEquals("", externalAgentJoinedChannels(emptyList(), names::get, "?", RaftStrings()))
     }
 }
