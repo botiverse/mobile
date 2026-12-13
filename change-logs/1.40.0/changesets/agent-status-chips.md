@@ -2,7 +2,7 @@
 type: changed
 area: messaging
 platforms: [android, ios, desktop]
-pull_request: TBD
+pull_request: 6812
 rollout: flag:agent_status_chips_v0
 ---
 
