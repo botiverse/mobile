@@ -453,17 +453,16 @@ internal data class ActivitySwipeDoneUndoState(
 }
 
 /**
- * The rows the list draws, in one place, from the Store's list now ([storeItems]): in the order the
- * reader is shown ([presentedOrder], which keeps its slots and holds new rows behind the "new updates"
- * pill until it is adopted), with the Store's content, and only rows the Store lists now. A row the
- * Store dropped (a Done, a refresh) is never drawn a frame late, whatever the presented order still
- * holds; a row the Store added waits in the presented order as before.
+ * The rows the list draws: the presented rows ([presentedOrder], which keep their slots and content and
+ * hold new rows behind the "new updates" pill until adopted, so the top edge settles in the same frame as
+ * a change: SharedInboxPanel settleTopEdge) that the Store still lists now ([storeItems]). A row the
+ * Store dropped (a Done, a refresh) is never drawn a frame late from the presented copy, in stable order
+ * too while new rows wait.
  */
 internal fun activityDrawnItems(presentedOrder: List<InboxItem>, storeItems: List<InboxItem>): List<InboxItem> {
-    if (presentedOrder.isEmpty() || storeItems.isEmpty()) return presentedOrder
-    if (presentedOrder === storeItems) return storeItems
-    val storeByKey = storeItems.associateBy(InboxItem::key)
-    return presentedOrder.mapNotNull { presented -> storeByKey[presented.key] }
+    if (presentedOrder.isEmpty() || storeItems.isEmpty() || presentedOrder === storeItems) return presentedOrder
+    val storeKeys = storeItems.mapTo(HashSet(), InboxItem::key)
+    return if (presentedOrder.all { it.key in storeKeys }) presentedOrder else presentedOrder.filter { it.key in storeKeys }
 }
 
 /**

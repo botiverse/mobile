@@ -81,9 +81,10 @@ class ActivityDoneListInvariantTest {
     }
 
     @Test
-    fun theDrawnListTakesTheStoresContentInThePresentedOrder() {
+    fun theDrawnListKeepsThePresentedRowsTheStoreStillLists() {
+        // Content and order stay presented (the top edge settles with them); only dropped rows go at once.
         val newerB = row("b", seq = "42")
-        assertEquals(listOf(a, newerB), activityDrawnItems(listOf(a, b), listOf(newerB, a)))
+        assertEquals(listOf(a, b), activityDrawnItems(listOf(a, b, c), listOf(newerB, a)))
         // An empty Store list (still loading) keeps what is presented.
         assertEquals(listOf(a, b), activityDrawnItems(listOf(a, b), emptyList()))
     }
@@ -105,7 +106,7 @@ class ActivityDoneListInvariantTest {
         // Dropped and listed again with newer activity, even if no frame saw it gone.
         val newerA = row("a", seq = "42")
         val storeAgain = listOf(newerA, b)
-        assertEquals(listOf("a", "b"), shown(presented = all, store = storeAgain, done = done))
+        assertEquals(listOf("a", "b"), shown(presented = storeAgain, store = storeAgain, done = done))
         assertTrue(done.observe(storeAgain, nowMillis = 16L).sentDone.isEmpty())
     }
 
