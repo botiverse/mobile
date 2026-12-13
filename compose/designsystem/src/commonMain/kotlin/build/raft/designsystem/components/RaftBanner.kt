@@ -248,7 +248,9 @@ fun RaftBanner(
                         val line = text.lineHeight.roundToPx()
                         val inset = ((RaftIconButtonSize.Md.box - 16.dp) / 2).roundToPx()
                         val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
-                        layout(placeable.width - inset, line) { placeable.place(0, (line - placeable.height) / 2) }
+                        layout((placeable.width - inset).coerceAtLeast(0), line) {
+                            placeable.place(0, (line - placeable.height) / 2)
+                        }
                     },
             ) {
                 RaftGlyphIcon(RaftGlyph.X, size = 16.dp)
