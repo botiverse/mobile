@@ -40,10 +40,14 @@ class ActivityDoneListInvariantTest {
     private fun shown(presented: List<InboxItem>, store: List<InboxItem>, done: ActivitySwipeDoneUndoState): List<String> =
         activitySwipeListedItems(activityDrawnItems(presented, store), done, emptySet()).map(InboxItem::key)
 
-    /** What SharedInboxPanel.applySwipeDone does: the committed Done moves to the sent hold in the same write. */
+    /** What SharedInboxPanel.applySwipeDone does: a committed Done (never Unfollow/Mute) moves to the sent hold in the same write. */
     private fun ActivitySwipeDoneTransition.applied(nowMillis: Long = 0L): ActivitySwipeDoneUndoState {
         val committed = commit ?: return state
-        return if (activityDoneRemovesStoreRow(committed.item)) state.doneSent(committed.item, nowMillis) else state
+        return if (committed.action == ActivitySwipeDeferredAction.Done && activityDoneRemovesStoreRow(committed.item)) {
+            state.doneSent(committed.item, nowMillis)
+        } else {
+            state
+        }
     }
 
     @Test
