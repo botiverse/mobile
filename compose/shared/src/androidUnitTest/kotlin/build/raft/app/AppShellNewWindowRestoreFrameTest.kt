@@ -4,9 +4,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
 import build.raft.app.compat.pager.PageData
@@ -83,7 +84,10 @@ class AppShellNewWindowRestoreFrameUiTest {
 
             waitForIdle()
             onNodeWithTag(AppShellRestoreFrameTestTag).assertIsDisplayed()
-            onNodeWithText("Activity").assertIsDisplayed()
+            val activityLabels = onAllNodesWithText("Activity")
+            activityLabels.assertCountEquals(2)
+            activityLabels[0].assertIsDisplayed()
+            activityLabels[1].assertIsDisplayed()
             onNodeWithTag(AppShellRestoreFrameSkeletonTestTag, useUnmergedTree = true).assertDoesNotExist()
         }
 
