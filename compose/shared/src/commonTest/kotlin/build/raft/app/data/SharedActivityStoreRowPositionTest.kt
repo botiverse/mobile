@@ -134,8 +134,11 @@ class SharedActivityStoreRowPositionTest {
         // An answer at 12 has a message the read does not cover: its unread stands.
         val past = readThenAnswer(rowPosition = true, snapshot(listOf(lagging)), snapshot(listOf(newer)))
         assertEquals(1 to "12", past.row(channelRow.key).let { it.unreadCount to it.latestActivitySeq })
-        // Flag off: the hold sits at the served marker (10), so the lagging 11 brings the unread back (as before).
-        assertEquals(1, readThenAnswer(rowPosition = false, snapshot(listOf(lagging))).row(channelRow.key).unreadCount)
+        // Flag off too: the read is at 11 and covers the lagging 11 (#raft-architecture:#67, Tenny f9020bd2: the hold
+        // ends past the read's own seq, not past the served marker 10 it was taken at); 12 is past it.
+        assertEquals(0, readThenAnswer(rowPosition = false, snapshot(listOf(lagging))).row(channelRow.key).unreadCount)
+        val pastOff = readThenAnswer(rowPosition = false, snapshot(listOf(lagging)), snapshot(listOf(newer)))
+        assertEquals(1 to "12", pastOff.row(channelRow.key).let { it.unreadCount to it.latestActivitySeq })
     }
 
     @Test

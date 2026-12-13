@@ -135,6 +135,7 @@ mention seq as its position.
 | `read` | `seq` | The viewer's read up to `seq` is applied (a persisted read, a read change's `refSeq`). |
 | `localRead` | `seq`, `messageId?` (`joint_live` only) | position and `joint_live` only: a read made here, not yet persisted (a local read hold). It covers the applied seqs at or below seq and never a live message above it. A loader without a local hold applies it as read. `joint_live`: the read of the message the row shows, held by its id (`seq` is display only). |
 | `markUnread` | none | The viewer marks the conversation unread (the read cursor moves back). |
+| `recount` | `seq`, `throughSeq`, `unreadCount`, `hasMention` | position only: the client re-counts the conversation from its loaded messages under the read cursor it holds (web: a read-state projection after a message load, a live message or a gap sync) and would raise the row shown read. Judged by `seq`, the newest message it COUNTED: at or below the row's read seq the row stays read; past it, the row takes the re-count's unread and @. `throughSeq`, the newest message it LOADED (a quiet line, the viewer's own), is never compared. Only the raise of a row shown read is this act's. A loader that does not re-count from loaded messages (the app) skips it. |
 | `syncDelete` | `position` (seq or `null`), `reason` (`done`/`left`/`not_listed`) | `sync_inbox_row` only: an `inbox_row` delete arrives. |
 | `leftOut` | `by` (`firstWindow`/`rowRead`) | `left_out` only: an answer that leaves the row out arrives: a first-window list answer (offset 0), or a single-row re-read asked for this row that the client accepts as decisive (rule `left_out` 3: after its retries while the view may be behind). |
 | `readState` | `readStateVersion`, `maxReadSeq`, `markedUnread?` (only `true`) | `read_state_fold` only: the ledger is offered this read state (a `read_state:updated`, a sync read change, a served row's `readState`); a version at or below the one held is stale. Then the fold runs. |
@@ -432,8 +433,14 @@ fallback bound (`JOINT_LIVE_KEEP_MS`, 90 s; web: the stale-list bound
    gate.
 2. An answer leaves the row as the live message showed it until it carries
    that message (by id; a thread: or a higher reply count than the row showed
-   with it); then the answer is taken. Past the bound from the latest live
-   message, the answer is taken as it is (artin's unread, read, unread flip).
+   with it); then the answer is taken. The kept count is the live one only
+   when a live raise counted (`counts: true`): a live message that did not
+   count (false or null) keeps its message and takes the answer's count, as
+   web and the app do (Tenny 31826b2c, point 2); a raise that counted stays
+   the kept count over later live messages that do not, within the bound
+   (Tenny 8d7b996f). Past the bound from the
+   latest live message, the answer is taken as it is (artin's unread, read,
+   unread flip).
 3. A read here (`localRead`, the open conversation) shows the row read and
    holds it read against answers at the message read (by id) that do not have
    the read yet, and against answers at an older message (by `messageAt`, or
@@ -442,7 +449,8 @@ fallback bound (`JOINT_LIVE_KEEP_MS`, 90 s; web: the stale-list bound
    the bound (AndyLok, #67 ac9589e7).
 
 `wait` moves the clock. `joint_row_keeps_live_unread_until_answer_carries_message_id`,
-`joint_thread_takes_answer_with_more_replies`.
+`joint_thread_takes_answer_with_more_replies`,
+`joint_row_live_not_counted_keeps_message_takes_served_count`.
 
 ### The left-out rule (`left_out`)
 
@@ -611,3 +619,6 @@ while the flag is off) differs, web's loader lists the case in its own
 | 2026-12-10 | Tenny | #raft-architecture:#67 (52bcc443; 03bfa492; AndyLok ac9589e7; Lagoon 67760816) | `joint_row_keeps_live_unread_until_answer_carries_message_id`; `stream_only_pull_before_row_change_repulls_and_keeps_nudge` (row `j`) | A joint row is judged by message id, never by seq across the two spaces: its live count is kept until an answer carries the live message, a read here is held until an answer has it, only a same-id live message is a duplicate; 90 s fallback bound (`JOINT_LIVE_KEEP_MS`). An excluded row never sets a stream-only `expected`. | web (this change); app since mobile#6705 (76f451df, 1.39.0; knownGaps removed) |
 | 2026-12-10 | Tenny | #raft-architecture:#67 (9959d843, a0310958) | `joint_row_keeps_live_unread_until_answer_carries_message_id` (steps 3, 4, 6, 7, 12, 16, 20, 24), `joint_thread_takes_answer_with_more_replies`; `stream_only_pull_before_row_change_repulls_and_keeps_nudge` (row `k`) | A joint row has no comparable seq between live and served: a live message is placed by id, then by the server's createdAt (strictly after the row's latest message's: applied; the same time, older or a time missing: re-read), never by seq. A read hold also holds over an older message's answer, and ends only on a newer one by time. A thread's reply count is its other anchor. A socket message known to be a joint conversation's sets no stream-only `expected`, its row held or not. | web (this change); app since mobile#6705 (76f451df, 1.39.0; knownGaps removed) |
 | 2026-12-12 | Tenny | #raft-architecture:#67 (ce33cbad, 7ff778c3) | `live_at_or_below_read_seq_read_first`, `live_at_or_below_read_seq_equal`, `live_at_or_below_read_seq_after_mark_unread_counts` | A live message at or below the row's read seq is applied with `counts: false`, `mention: false` (shared `applyLive`): a read from another device that lands before the message's `message:new` leaves it read. Not under a Mark as Unread's ceiling (the read seq is cleared then): a late message counts. Web's flag-off legacy patch follows it in the same change (`liveUnreadFields`: the scope's accepted read, not marked unread), and the drift check marks such a patch `;read_before=1`. | app until the mobile port (its vendored copy runs these cases once synced) |
+| 2026-12-13 | Tenny | #raft-architecture:#67 (31826b2c point 2, dac8875c) | `joint_row_live_not_counted_keeps_message_takes_served_count` | A joint row's keep holds the live count only when a live raise counted: a live message that did not count (false or null) keeps its message over an answer without it and takes the answer's count (the shared reducer used to keep the whole row). Not the #67 root cause (a stale stored read-state projection, fixed separately). | web (this change: its store driver sends a non-counting message as the viewer's own); app (knownGaps, after sync) |
+| 2026-12-13 | Tenny | #raft-architecture:#67 (8d7b996f) | `local_read_hold_quiet_line_recount_keeps_read` | A client re-count that would raise a row shown read is judged by the newest message it counted (`recount`, new act, `seq`), never by the newest one it loaded (`throughSeq`): a quiet line loaded past a read held here does not bring the read messages back. | app skips `recount` (no client re-count, Lagoon 6ddbf85a) |
+| 2026-12-13 | Tenny | #raft-architecture:#67 (f9020bd2) | `local_read_hold_answer_past_shown_keeps_read_until_past_ack` | A read hold is bounded by the read's own cursor, not by the row as shown: the read moves the cursor past a quiet line the row does not show, so an answer past the shown position can be one the read covered. Before the read's ack no answer ends the hold (a live counted message past the read, a failed write or the deadline does); after it, only an answer past the ack's `maxReadSeq` does. | app (this change, mobile); web knownGaps until its store driver drives a non-counting live message and a persisted `read` (Scout) |
