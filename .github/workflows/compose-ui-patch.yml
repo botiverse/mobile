@@ -14,8 +14,12 @@ on:
         default: false
       runner:
         description: macOS arm64 runner label (upstream uses macos-26-xlarge; macos-26 is the 7 GB hosted runner)
-        type: string
+        type: choice
         default: macos-26
+        options:
+          - macos-26
+          - macos-26-xlarge
+          - instabox-macos-large
       xcode_app_path:
         description: Xcode used to build (upstream CI for v1.12.2 uses Xcode 26.5)
         type: string

@@ -129,8 +129,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  runner-allowlist:
+    name: Check runner label
+    # Only GitHub-hosted macOS labels and the InstaBox provider may run this repo's jobs:
+    # never a personal or self-hosted machine (#wg-cost:2e7e9b11).
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Reject runner labels outside the allowlist
+        env:
+          RUNNER_LABEL: ${{ inputs.macos_runner || 'auto' }}
+        run: |
+          case "${RUNNER_LABEL}" in
+            macos-latest|macos-latest-xlarge|macos-26|macos-26-xlarge|xcode-27|xcode-27-xlarge|instabox-macos-large|auto) echo "runner ${RUNNER_LABEL} allowed" ;;
+            *) echo "::error::Runner '${RUNNER_LABEL}' is not allowed. Use one of: macos-latest macos-latest-xlarge macos-26 macos-26-xlarge xcode-27 xcode-27-xlarge instabox-macos-large auto"; exit 1 ;;
+          esac
+
   build-app:
     name: Build installable Simulator app
+    needs: runner-allowlist
     # push has no inputs: free GitHub xcode-27 + Xcode 27.1 + Debug. workflow_call passes the same inputs.
     runs-on: ${{ ((inputs.macos_runner || 'auto') == 'auto') && ((inputs.configuration || 'Debug') == 'Release' && 'instabox-macos-large' || 'xcode-27') || inputs.macos_runner }}
     env:

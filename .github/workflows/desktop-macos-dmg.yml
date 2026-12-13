@@ -96,8 +96,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  runner-allowlist:
+    name: Check runner label
+    # Only GitHub-hosted macOS labels and the InstaBox provider may run this repo's jobs:
+    # never a personal or self-hosted machine (#wg-cost:2e7e9b11).
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Reject runner labels outside the allowlist
+        env:
+          RUNNER_LABEL: ${{ inputs.runner || 'macos-latest' }}
+        run: |
+          case "${RUNNER_LABEL}" in
+            macos-latest|macos-latest-xlarge|macos-26|macos-26-xlarge|xcode-27|xcode-27-xlarge|instabox-macos-large) echo "runner ${RUNNER_LABEL} allowed" ;;
+            *) echo "::error::Runner '${RUNNER_LABEL}' is not allowed. Use one of: macos-latest macos-latest-xlarge macos-26 macos-26-xlarge xcode-27 xcode-27-xlarge instabox-macos-large"; exit 1 ;;
+          esac
+
   package-dmg:
     name: Package unsigned macOS dmg
+    needs: runner-allowlist
     # Dispatch and push keep the GitHub-hosted Mac (no `runner` input there); callers pick
     # the runner (default macos-latest). Do not key this on github.event_name: in a called
     # workflow that is the caller's event.
