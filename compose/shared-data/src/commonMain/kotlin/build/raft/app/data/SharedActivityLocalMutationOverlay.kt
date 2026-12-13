@@ -773,8 +773,10 @@ private const val ActivityKeptUnknown = "unknown"
         }
 
     /**
-     * Releases any settled hold on [threadChannelId] whose target follow state disagrees with an
-     * external local follow write (e.g. following/unfollowing from the Thread screen itself).
+     * Releases any hold (settled or in-flight) on [threadChannelId] whose target follow state
+     * disagrees with an external local follow write (e.g. following/unfollowing from the Thread
+     * screen itself). Removing an in-flight entry also prevents its later [confirm] from arming a
+     * 90s hold after a newer opposing write has superseded it.
      */
     fun noteExternalFollowWrite(owner: ActivityOverlayOwner, threadChannelId: String, following: Boolean) {
         val cleanThreadId = threadChannelId.trim().takeIf { it.isNotEmpty() } ?: return
@@ -784,7 +786,7 @@ private const val ActivityKeptUnknown = "unknown"
             while (iter.hasNext()) {
                 val entry = iter.next().value
                 val matches = entry.threadChannelId == cleanThreadId || entry.key == "thread:$cleanThreadId"
-                if (matches && !entry.inFlight && entry.following != following) {
+                if (matches && entry.following != following) {
                     iter.remove()
                 }
             }

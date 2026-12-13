@@ -2980,8 +2980,8 @@ internal fun SharedActivityList(
                 committedUnfollows.dispatch(unfollowedKey)
                 latestOnIntent(
                     intent.copy(
-                        onSettled = { accepted ->
-                            committedUnfollows.settle(unfollowedKey, accepted)
+                        onSettled = { keepCommitted ->
+                            committedUnfollows.settle(unfollowedKey, keepCommitted)
                         }
                     )
                 )

@@ -228,8 +228,8 @@ class ActivityDoneListInvariantTest {
         unfollows = unfollows.observe(storeRefollowed)
         assertTrue(unfollows.isEmpty)
 
-        // Same-turn rejection before Store ever projected false: settle(accepted = false) restores at once.
-        val rejected = ActivityCommittedUnfollowState().dispatch("ta").settle("ta", accepted = false)
+        // Same-turn rejection before Store ever projected false: settle(keepCommitted = false) restores at once.
+        val rejected = ActivityCommittedUnfollowState().dispatch("ta").settle("ta", keepCommitted = false)
         assertTrue(rejected.isEmpty)
         assertEquals(listOf("ta", "tb", "tc"), shownWithUnfollows(initialAll, initialAll, ActivitySwipeDoneUndoState(), rejected))
     }

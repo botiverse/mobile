@@ -4276,7 +4276,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val cachedFollowed = knownFollowedThreads[event.threadChannelId.value]
         val localOverride =
             threadFollowOverlay.overrideForThread(
-                owner = overlayOwner(_state.value.takeIf { it.ownerServerId == serverId }),
+                owner = _state.value.takeIf { it.ownerServerId == serverId }?.let(::overlayOwner),
                 threadChannelId = event.threadChannelId.value,
                 parentMessageId = event.parentMessageId.value,
             )
@@ -8013,6 +8013,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         if (heldItem != null) updateThreadFollowProjection(item.key, following = false)
         scope.launch {
             var accepted = false
+            var overlayForgotten = false
             try {
                 val threadChannelId = currentItem.threadChannelId
                 val result = try {
@@ -8067,6 +8068,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 } else {
                     if (owner != null && followGeneration != null) {
                         threadFollowOverlay.forget(owner, currentItem.key, followGeneration)
+                        overlayForgotten = true
                     }
                     rollbackThreadUnfollowAfterFailure(
                         previous = previous,
@@ -8079,7 +8081,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 }
                 takeDeferredThreadFollow(item.key)?.let(::followThread)
             } finally {
-                if (!accepted && owner != null && followGeneration != null) {
+                if (!accepted && !overlayForgotten && owner != null && followGeneration != null) {
                     threadFollowOverlay.forget(owner, currentItem.key, followGeneration)
                 }
                 intent.onSettled?.invoke(accepted)
@@ -8111,6 +8113,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         if (currentItem != null) updateThreadFollowProjection(item.key, following = true)
         scope.launch {
             var accepted = false
+            var overlayForgotten = false
             try {
                 val parentMessageId = target.parentMessageId
                 val taskConversationId = target.threadChannelId?.takeIf { target.isTaskConversation }
@@ -8165,6 +8168,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 } else {
                     if (owner != null && followGeneration != null) {
                         threadFollowOverlay.forget(owner, target.key, followGeneration)
+                        overlayForgotten = true
                     }
                     rollbackThreadFollowAfterFailure(
                         previous = previous,
@@ -8174,7 +8178,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 }
                 takeDeferredThreadFollow(item.key)?.let(::followThread)
             } finally {
-                if (!accepted && owner != null && followGeneration != null) {
+                if (!accepted && !overlayForgotten && owner != null && followGeneration != null) {
                     threadFollowOverlay.forget(owner, target.key, followGeneration)
                 }
             }
@@ -10562,7 +10566,7 @@ sealed interface SharedActivityIntent {
         val item: InboxItem,
         val listOwnerUserId: String? = null,
         val listOwnerServerId: String? = null,
-        val onSettled: ((accepted: Boolean) -> Unit)? = null,
+        val onSettled: ((keepCommitted: Boolean) -> Unit)? = null,
     ) : SharedActivityIntent
     data class FollowThread(val item: InboxItem) : SharedActivityIntent
     data class MarkRead(val item: InboxItem, val fromOpen: Boolean = false) : SharedActivityIntent

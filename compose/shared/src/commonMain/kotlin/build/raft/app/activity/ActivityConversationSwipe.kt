@@ -493,14 +493,14 @@ internal data class ActivityCommittedUnfollowState(
         )
 
     /**
-     * Settles [key] when the Store's mutation request completes or is rejected:
-     * - `accepted == false`: clears both [dispatchedKeys] and [committedKeys] immediately so even
+     * Settles [key] when the Store's mutation request completes, no-ops, or is rejected:
+     * - `keepCommitted == false`: clears both [dispatchedKeys] and [committedKeys] immediately so even
      *   a same-turn failure restores the row without waiting for any timer.
-     * - `accepted == true`: clears [dispatchedKeys] if not already cleared by [observe];
-     *   [committedKeys] keeps the unfollowed row out for this visit.
+     * - `keepCommitted == true`: clears [dispatchedKeys] if not already cleared by [observe];
+     *   [committedKeys] keeps the unfollowed row out while the Store's row remains unfollowed.
      */
-    fun settle(key: String, accepted: Boolean): ActivityCommittedUnfollowState =
-        if (!accepted) {
+    fun settle(key: String, keepCommitted: Boolean): ActivityCommittedUnfollowState =
+        if (!keepCommitted) {
             if (key !in committedKeys && key !in dispatchedKeys) {
                 this
             } else {
@@ -560,9 +560,9 @@ internal class ActivityCommittedUnfollowHolder {
         }
     }
 
-    fun settle(key: String, accepted: Boolean) {
+    fun settle(key: String, keepCommitted: Boolean) {
         synchronized(lock) {
-            val next = state.settle(key, accepted)
+            val next = state.settle(key, keepCommitted)
             if (next !== state) state = next
         }
     }

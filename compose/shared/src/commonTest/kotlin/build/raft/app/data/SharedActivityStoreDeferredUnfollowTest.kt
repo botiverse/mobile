@@ -417,4 +417,21 @@ class SharedActivityStoreDeferredUnfollowTest {
         assertEquals(2, store.state.value.totalUnreadCount)
         assertFalse(panel.listed.none { it.key == threadA.key })
     }
+
+    @Test
+    fun externalFollowWriteReleasesInFlightUnfollowOverlaySoLaterConfirmDoesNotHold() {
+        var now = 1_000L
+        val overlay = ActivityThreadFollowOverlay(nowMillis = { now })
+        val owner = ActivityOverlayOwner(serverId = "server-1", userId = "user-1")
+        val generation = overlay.remember(owner, threadA, following = false)
+        assertEquals(false, overlay.overrideForThread(owner, threadA.threadChannelId?.value, threadA.parentMessageId?.value))
+
+        // Person follows from the Thread screen while the Activity unfollow request is still in flight.
+        overlay.noteExternalFollowWrite(owner, threadA.threadChannelId!!.value, following = true)
+        assertNull(overlay.overrideForThread(owner, threadA.threadChannelId?.value, threadA.parentMessageId?.value))
+
+        // When the older Activity unfollow HTTP response finally arrives, confirm() must not re-arm a 90s hold.
+        assertFalse(overlay.confirm(owner, threadA.key, generation))
+        assertEquals(ActivityThreadFollowHoldOutcome.NoOverride, overlay.evaluate(owner, threadA, fresh = false))
+    }
 }
