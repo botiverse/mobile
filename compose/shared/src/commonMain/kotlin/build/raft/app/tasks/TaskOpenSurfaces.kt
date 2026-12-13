@@ -717,7 +717,7 @@ internal fun TaskPendingSurfaceContent(
             editable = edits != null && channelTasksState?.standIn != true,
             // Web canWriteTasksInChannel: the host says whether the reader may write the task's channel.
             canWriteChannel = canWriteTaskChannel(task.channelId),
-            statusUpdating = channelTasksState?.statusUpdatingTaskId == task.id.value,
+            statusUpdating = channelTasksState?.isTaskUpdating(task.id.value) == true,
             sending = flow.sending || flow.handingOff,
             errorText = flow.errorText,
             errorTraceId = flow.errorTraceId,

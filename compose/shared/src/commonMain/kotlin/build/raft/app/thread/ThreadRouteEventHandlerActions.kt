@@ -255,6 +255,7 @@ internal fun ThreadRouteEventHandler.handleToggleReaction(itemId: String, tab: S
                     }
                     val nextSelected = toggleTarget.nextSelected
                     val previousReactions = toggleTarget.message.reactions
+                    val previousEmojiReaction = previousReactions.firstOrNull { it.emoji == tab.trim() }
                     pendingReactionKeys = pendingReactionKeys + reactionKey
                     pendingReactionVisuals =
                         pendingReactionVisuals +
@@ -281,12 +282,22 @@ internal fun ThreadRouteEventHandler.handleToggleReaction(itemId: String, tab: S
                                             )
                                         RaftReactionFavorites.store.recordReactionUsage(ownerKey, tab)
                                     }
-                                    threadViewModel.dispatch(SharedThreadIntent.ApplyMessageMutation(result.data))
+                                    threadViewModel.dispatch(
+                                        SharedThreadIntent.ApplyMessageMutation(
+                                            summary = result.data,
+                                            mutatedEmoji = tab,
+                                        )
+                                    )
                                 }
                                 is DataResult.Empty,
                                 is DataResult.Error -> {
                                     threadViewModel.dispatch(
-                                        SharedThreadIntent.ApplyMessageReactions(itemId, previousReactions)
+                                        SharedThreadIntent.RollbackMessageReactionSelection(
+                                            messageId = itemId,
+                                            emoji = tab,
+                                            previousSelected = !nextSelected,
+                                            previousReaction = previousEmojiReaction,
+                                        )
                                     )
                                     bridge.errorToast(unableToUpdateReactionLabel, result)
                                     haptics?.result(false)
@@ -294,7 +305,12 @@ internal fun ThreadRouteEventHandler.handleToggleReaction(itemId: String, tab: S
                                 is DataResult.NoPermission -> {
                                     if (routeAuthRequired(result)) return@launch
                                     threadViewModel.dispatch(
-                                        SharedThreadIntent.ApplyMessageReactions(itemId, previousReactions)
+                                        SharedThreadIntent.RollbackMessageReactionSelection(
+                                            messageId = itemId,
+                                            emoji = tab,
+                                            previousSelected = !nextSelected,
+                                            previousReaction = previousEmojiReaction,
+                                        )
                                     )
                                     bridge.errorToast(unableToUpdateReactionLabel, result.blocker)
                                     haptics?.result(false)

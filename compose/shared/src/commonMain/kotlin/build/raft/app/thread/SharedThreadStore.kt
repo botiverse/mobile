@@ -657,6 +657,7 @@ internal class SharedThreadStore(
             is SharedThreadIntent.DismissLocalFailedSend,
             is SharedThreadIntent.ReplaceLocalSendWithSentPage,
             is SharedThreadIntent.ApplyMessageReactionSelection,
+            is SharedThreadIntent.RollbackMessageReactionSelection,
             is SharedThreadIntent.ApplyMessageReactions,
             is SharedThreadIntent.ApplyReplyThreadRead,
             is SharedThreadIntent.ApplyMessageThreadFollowed,
@@ -783,13 +784,21 @@ internal class SharedThreadStore(
                 )
             is SharedThreadIntent.ApplyMessageReactionSelection ->
                 applyMessageReactionSelection(intent.messageId, intent.emoji, intent.selected)
+            is SharedThreadIntent.RollbackMessageReactionSelection ->
+                rollbackMessageReactionSelection(
+                    messageId = intent.messageId,
+                    emoji = intent.emoji,
+                    previousSelected = intent.previousSelected,
+                    previousReaction = intent.previousReaction,
+                )
             is SharedThreadIntent.ApplyMessageReactions ->
                 applyMessageReactions(intent.messageId, intent.reactions)
             is SharedThreadIntent.ApplyReplyThreadRead ->
                 applyReplyThreadRead(intent.parentMessageId, intent.threadChannelId)
             is SharedThreadIntent.ApplyMessageThreadFollowed ->
                 applyMessageThreadFollowed(intent.parentMessageId, intent.threadChannelId, intent.followed, intent.replyCount)
-            is SharedThreadIntent.ApplyMessageMutation -> applyMessageMutation(intent.summary)
+            is SharedThreadIntent.ApplyMessageMutation ->
+                applyMessageMutation(intent.summary, intent.mutatedEmoji)
             is SharedThreadIntent.ApplyActionCard -> applyActionCard(intent.messageId, intent.card)
             is SharedThreadIntent.ApplyMessageSaved -> applyMessageSaved(intent.messageId, intent.saved)
             is SharedThreadIntent.ApplyLocalMessageMutation -> {
@@ -4610,14 +4619,32 @@ internal class SharedThreadStore(
     private fun applyMessageReactionSelection(messageId: String, emoji: String, selected: Boolean) {
         val guard = PendingReactionRealtimeGuard(
             messageId = messageId.trim(),
-            emoji = emoji,
-            selected = selected
+            emoji = emoji.trim(),
+            selected = selected,
+            inFlight = true,
         )
         if (guard.messageId.isNotBlank() && guard.emoji.isNotBlank()) {
             pendingReactionRealtimeGuards[guard.key] = guard
         }
         reducePayloadPatch { payload ->
             payload.withMessageReaction(messageId, emoji, selected)
+        }
+    }
+
+    private fun rollbackMessageReactionSelection(
+        messageId: String,
+        emoji: String,
+        previousSelected: Boolean,
+        previousReaction: RaftThreadReactionItem?,
+    ) {
+        clearReactionRealtimeGuard(messageId, emoji)
+        reducePayloadPatch { payload ->
+            payload.withRolledBackMessageReaction(
+                messageId = messageId,
+                emoji = emoji,
+                previousSelected = previousSelected,
+                previousReaction = previousReaction,
+            )
         }
     }
 
@@ -4653,18 +4680,25 @@ internal class SharedThreadStore(
         }
     }
 
-    private suspend fun applyMessageMutation(summary: MessageMutationSummary) {
+    private suspend fun applyMessageMutation(
+        summary: MessageMutationSummary,
+        mutatedEmoji: String? = null,
+    ) {
         val session = dataSource.readSession()
         val currentUserId = session?.user?.id
         val currentUserName = session?.user?.bestDisplayName
-        confirmReactionRealtimeGuards(summary, currentUserId)
+        val inFlightOtherGuards = confirmReactionRealtimeGuards(summary, currentUserId, mutatedEmoji)
         val currentPayload = _state.value.payload
         val canonicalPayload = currentPayload.withMessageMutationSummary(summary, currentUserId, currentUserName)
-        val selected =
+        val cachedAndSelected =
             dataSource
                 .cacheCanonicalPayload(canonicalPayload, visiblePayloadOwnerScopeId)
                 .withRouteContext(currentPayload)
                 .preserveStableTimelineFrom(currentPayload, preserveSelectedReactions = false)
+        val selected =
+            inFlightOtherGuards.fold(cachedAndSelected) { acc, guard ->
+                acc.withMessageReaction(guard.messageId, guard.emoji, guard.selected)
+            }
         reducePayloadPatch { payload ->
             if (!routeStillCurrent(currentPayload, "thread_reaction", "mutation_apply", payload)) {
                 return@reducePayloadPatch payload
@@ -4676,17 +4710,27 @@ internal class SharedThreadStore(
                 if (payload === currentPayload) {
                     selected
                 } else {
-                    payload
-                        .withMessageMutationSummary(summary, currentUserId, currentUserName)
-                        .withRouteContext(payload)
-                        .preserveStableTimelineFrom(payload, preserveSelectedReactions = false)
+                    val baseRebased =
+                        payload
+                            .withMessageMutationSummary(summary, currentUserId, currentUserName)
+                            .withRouteContext(payload)
+                            .preserveStableTimelineFrom(payload, preserveSelectedReactions = false)
+                    inFlightOtherGuards.fold(baseRebased) { acc, guard ->
+                        acc.withMessageReaction(guard.messageId, guard.emoji, guard.selected)
+                    }
                 }
             payload.withThreadContentProjectionFrom(rebased)
         }
     }
 
-    private fun confirmReactionRealtimeGuards(summary: MessageMutationSummary, currentUserId: String?) =
-        threadRealtimeFolding.confirmReactionRealtimeGuards(summary, currentUserId)
+    private fun confirmReactionRealtimeGuards(
+        summary: MessageMutationSummary,
+        currentUserId: String?,
+        mutatedEmoji: String? = null,
+    ) = threadRealtimeFolding.confirmReactionRealtimeGuards(summary, currentUserId, mutatedEmoji)
+
+    private fun clearReactionRealtimeGuard(messageId: String, emoji: String) =
+        threadRealtimeFolding.clearReactionRealtimeGuard(messageId, emoji)
 
     private fun clearReactionRealtimeGuards(messageId: String) = threadRealtimeFolding.clearReactionRealtimeGuards(messageId)
 

@@ -165,7 +165,7 @@ internal fun ThreadRouteTaskHead(
         task = taskConversationTask,
         state = taskConversationHeaderState,
         details = taskConversationDetailsState,
-        statusUpdating = taskConversationTasksState?.statusUpdatingTaskId == taskConversationTask.id.value,
+        statusUpdating = taskConversationTasksState?.isTaskUpdating(taskConversationTask.id.value) == true,
         assigneeCandidates = taskConversationMembersSlice.members,
         timeContext = taskConversationTimeContext,
         onUpdateStatus = { status ->

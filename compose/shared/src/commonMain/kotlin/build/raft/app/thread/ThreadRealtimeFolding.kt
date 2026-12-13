@@ -37,7 +37,8 @@ import kotlin.time.TimeSource
 internal data class PendingReactionRealtimeGuard(
     val messageId: String,
     val emoji: String,
-    val selected: Boolean
+    val selected: Boolean,
+    val inFlight: Boolean = true,
 )
 
 /**
@@ -817,18 +818,37 @@ internal class ThreadRealtimeFolding(
         return preserveReactions
     }
 
-    fun confirmReactionRealtimeGuards(summary: MessageMutationSummary, currentUserId: String?) {
+    fun confirmReactionRealtimeGuards(
+        summary: MessageMutationSummary,
+        currentUserId: String?,
+        mutatedEmoji: String? = null,
+    ): List<PendingReactionRealtimeGuard> {
         val messageId = summary.messageId.trim()
-        if (messageId.isBlank()) return
+        if (messageId.isBlank()) return emptyList()
+        val cleanMutatedEmoji = mutatedEmoji?.trim()?.takeIf { it.isNotBlank() }
         val canonicalReactions = summary.reactions.toThreadReactionItems(currentUserId)
+        val inFlightOtherGuards = mutableListOf<PendingReactionRealtimeGuard>()
         pendingReactionRealtimeGuards
             .values
             .filter { guard -> guard.messageId == messageId }
             .forEach { guard ->
-                if (canonicalReactions.selectedForEmoji(guard.emoji) != guard.selected) {
+                val isMutatedTarget = cleanMutatedEmoji == null || guard.emoji == cleanMutatedEmoji
+                if (!isMutatedTarget && guard.inFlight) {
+                    inFlightOtherGuards += guard
+                } else if (canonicalReactions.selectedForEmoji(guard.emoji) == guard.selected) {
+                    pendingReactionRealtimeGuards[guard.key] = guard.copy(inFlight = false)
+                } else {
                     pendingReactionRealtimeGuards.remove(guard.key)
                 }
             }
+        return inFlightOtherGuards
+    }
+
+    fun clearReactionRealtimeGuard(messageId: String, emoji: String) {
+        val cleanMessageId = messageId.trim()
+        val cleanEmoji = emoji.trim()
+        if (cleanMessageId.isBlank() || cleanEmoji.isBlank()) return
+        pendingReactionRealtimeGuards.remove("$cleanMessageId\u0000$cleanEmoji")
     }
 
     fun clearReactionRealtimeGuards(messageId: String) {

@@ -391,6 +391,12 @@ internal sealed interface SharedThreadIntent {
         val emoji: String,
         val selected: Boolean
     ) : SharedThreadIntent
+    data class RollbackMessageReactionSelection(
+        val messageId: String,
+        val emoji: String,
+        val previousSelected: Boolean,
+        val previousReaction: RaftThreadReactionItem? = null,
+    ) : SharedThreadIntent
     data class ApplyMessageReactions(
         val messageId: String,
         val reactions: List<RaftThreadReactionItem>
@@ -405,7 +411,10 @@ internal sealed interface SharedThreadIntent {
         val followed: Boolean,
         val replyCount: Int = 0
     ) : SharedThreadIntent
-    data class ApplyMessageMutation(val summary: MessageMutationSummary) : SharedThreadIntent
+    data class ApplyMessageMutation(
+        val summary: MessageMutationSummary,
+        val mutatedEmoji: String? = null,
+    ) : SharedThreadIntent
     data class ApplyActionCard(val messageId: String, val card: ThreadActionCard) : SharedThreadIntent
     data class ApplyMessageSaved(val messageId: String, val saved: Boolean) : SharedThreadIntent
     /** Message edit & delete (`#proj-mobile:#523`): a saved edit / delete shown before its `message:updated`. */

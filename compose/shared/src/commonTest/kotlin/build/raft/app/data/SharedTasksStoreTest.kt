@@ -970,6 +970,152 @@ class SharedTasksStoreTest {
         runtimeScope.cancel()
     }
 
+    @Test
+    fun concurrentStatusAndAssignMutationsOnDifferentTasksCompleteIndependentlyWithoutCancellingFirst() = runBlocking {
+        val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val taskA = task("task-1", TaskStatus.Todo, revision = 1L)
+        val taskB = task("task-2", TaskStatus.Todo, revision = 1L)
+        val taskC = task("task-3", TaskStatus.InProgress, revision = 1L)
+        val taskD = task("task-4", TaskStatus.InProgress, revision = 1L)
+        val assigneeC = MemberProfile(MemberId("user-2"), "Nathan Peer", "nathan", MemberKind.Human)
+        val assigneeD = MemberProfile(MemberId("user-3"), "Cindy Peer", "cindy", MemberKind.Human)
+        val statusGates =
+            mapOf(
+                TaskId("task-1") to CompletableDeferred<DataResult<TaskActionResult>>(),
+                TaskId("task-2") to CompletableDeferred<DataResult<TaskActionResult>>(),
+            )
+        val assignGates =
+            mapOf(
+                TaskId("task-3") to CompletableDeferred<DataResult<TaskActionResult>>(),
+                TaskId("task-4") to CompletableDeferred<DataResult<TaskActionResult>>(),
+            )
+        val authStore =
+            InMemoryRaftAuthSessionStore(
+                StoredAuthSession(
+                    user = StoredAuthUser(id = "user-1", email = "user@slock.ai"),
+                    accessToken = "token",
+                    refreshToken = "refresh",
+                    selectedServerId = "server-1",
+                )
+            )
+        val sharedDataStore = SharedTasksDataStore(currentServerIdProvider = { "server-1" })
+        val initialSnapshot =
+            TaskSnapshot(
+                tasks = listOf(taskA, taskB, taskC, taskD),
+                summaryCounts = mapOf(TaskStatus.Todo to 2, TaskStatus.InProgress to 2),
+            )
+        sharedDataStore.publishSnapshot(
+            serverId = "server-1",
+            scope = SharedTasksScope.Server,
+            snapshot = initialSnapshot,
+        )
+        val repository =
+            object : SharedTasksRepository {
+                override fun observeTasks(
+                    serverId: ServerId,
+                    scope: SharedTasksScope,
+                    filter: TaskFilter,
+                ): Flow<DataResult<TaskSnapshot>> = flowOf(DataResult.Content(initialSnapshot))
+
+                override suspend fun refreshTasks(
+                    serverId: ServerId,
+                    scope: SharedTasksScope,
+                    filter: TaskFilter,
+                    priority: DataRequestPriority,
+                ): DataResult<TaskSnapshot> = DataResult.Content(initialSnapshot)
+
+                override suspend fun updateTaskStatus(
+                    serverId: ServerId,
+                    taskId: TaskId,
+                    status: TaskStatus,
+                ): DataResult<TaskActionResult> = requireNotNull(statusGates[taskId]).await()
+
+                override suspend fun assignTask(
+                    serverId: ServerId,
+                    taskId: TaskId,
+                    assignee: MemberProfile?,
+                    expectedRevision: Long?,
+                ): DataResult<TaskActionResult> = requireNotNull(assignGates[taskId]).await()
+
+                override suspend fun createTasks(
+                    serverId: ServerId,
+                    channelId: ChannelId,
+                    titles: List<String>,
+                ): DataResult<TaskSnapshot> = DataResult.Error(ScreenError("not_configured"))
+            }
+        val viewModel =
+            SharedTasksViewModel(
+                authStore = authStore,
+                dataSource = noOpTasksDataSource(),
+                sharedTasksDataStore = sharedDataStore,
+                runtimeScopeOverride = runtimeScope,
+                useCase = SharedTasksUseCase(authStore = authStore, repository = repository),
+            )
+        viewModel.dispatch(SharedTasksRouteIntent.SeedContent(initialSnapshot))
+
+        // Start status update on Task A, then status update on Task B while Task A is still in flight.
+        viewModel.dispatch(SharedTasksRouteIntent.UpdateStatus(taskA, TaskStatus.Done))
+        viewModel.dispatch(SharedTasksRouteIntent.UpdateStatus(taskB, TaskStatus.InProgress))
+
+        // Start assign on Task C, then assign on Task D while Task C is still in flight.
+        viewModel.dispatch(SharedTasksRouteIntent.AssignTask(taskC, assigneeC))
+        viewModel.dispatch(SharedTasksRouteIntent.AssignTask(taskD, assigneeD))
+        yield()
+
+        val midFlight = viewModel.state.value
+        assertEquals(setOf("task-1", "task-2"), midFlight.statusUpdatingTaskIds)
+        assertEquals(setOf("task-3", "task-4"), midFlight.assignUpdatingTaskIds)
+        assertTrue(midFlight.isTaskUpdating("task-1"))
+        assertTrue(midFlight.isTaskUpdating("task-2"))
+        assertTrue(midFlight.isTaskUpdating("task-3"))
+        assertTrue(midFlight.isTaskUpdating("task-4"))
+
+        val midFlightTasks = assertIs<ScreenLoadState.Content<TasksContent>>(midFlight.loadState).data.tasks.associateBy { it.id.value }
+        assertEquals(TaskStatus.Done, midFlightTasks.getValue("task-1").status, "task-1 must not be cancelled or rolled back by task-2")
+        assertEquals(TaskStatus.InProgress, midFlightTasks.getValue("task-2").status)
+        assertEquals(MemberId("user-2"), midFlightTasks.getValue("task-3").assignee?.id, "task-3 must not be cancelled or rolled back by task-4")
+        assertEquals(MemberId("user-3"), midFlightTasks.getValue("task-4").assignee?.id)
+
+        // Task B finishes before Task A; Task A stays busy and keeps its optimistic status.
+        statusGates.getValue(TaskId("task-2")).complete(
+            DataResult.Content(TaskActionResult(taskB.copy(status = TaskStatus.InProgress, revision = 2L)))
+        )
+        yield()
+        assertTrue(viewModel.state.value.isTaskUpdating("task-1"))
+        assertFalse(viewModel.state.value.isTaskUpdating("task-2"))
+
+        // Task A, Task C, and Task D finish cleanly.
+        statusGates.getValue(TaskId("task-1")).complete(
+            DataResult.Content(TaskActionResult(taskA.copy(status = TaskStatus.Done, revision = 2L)))
+        )
+        assignGates.getValue(TaskId("task-4")).complete(
+            DataResult.Content(TaskActionResult(taskD.copy(assignee = assigneeD, revision = 2L)))
+        )
+        assignGates.getValue(TaskId("task-3")).complete(
+            DataResult.Content(TaskActionResult(taskC.copy(assignee = assigneeC, revision = 2L)))
+        )
+        yield()
+
+        val settled = viewModel.state.value
+        assertEquals(emptySet(), settled.statusUpdatingTaskIds)
+        assertEquals(emptySet(), settled.assignUpdatingTaskIds)
+        assertNull(settled.statusUpdatingTaskId)
+        val settledTasks = assertIs<ScreenLoadState.Content<TasksContent>>(settled.loadState).data.tasks.associateBy { it.id.value }
+        assertEquals(TaskStatus.Done, settledTasks.getValue("task-1").status)
+        assertEquals(TaskStatus.InProgress, settledTasks.getValue("task-2").status)
+        assertEquals(MemberId("user-2"), settledTasks.getValue("task-3").assignee?.id)
+        assertEquals(MemberId("user-3"), settledTasks.getValue("task-4").assignee?.id)
+
+        val projectedById = sharedDataStore.projection("server-1", SharedTasksScope.Server).tasks.associateBy { it.id.value }
+        assertEquals(TaskStatus.Done, projectedById.getValue("task-1").status)
+        assertEquals(TaskStatus.InProgress, projectedById.getValue("task-2").status)
+        assertEquals(MemberId("user-2"), projectedById.getValue("task-3").assignee?.id)
+        assertEquals(MemberId("user-3"), projectedById.getValue("task-4").assignee?.id)
+
+        viewModel.clear()
+        runtimeScope.cancel()
+    }
+
     private class FakeTasksRepository(
         private val loadResult: DataResult<TaskSnapshot> =
             DataResult.Error(ScreenError("not_configured")),
