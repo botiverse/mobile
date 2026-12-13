@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -198,6 +199,13 @@ class HeaderBackgroundRefreshUiTest {
     @Test
     fun activityHeaderHidesSpinnerWhenActiveFilterSnapshotIsDisplayedAndShowsItWhilePending() =
         runRobolectricComposeUiTest {
+            mainClock.autoAdvance = false
+            fun settleFrames() {
+                Snapshot.sendApplyNotifications()
+                mainClock.advanceTimeByFrame()
+                waitForIdle()
+            }
+
             val snapshot =
                 InboxSnapshot(
                     server = ServerSummary(ServerId("srv-1"), "Raft"),
@@ -242,8 +250,9 @@ class HeaderBackgroundRefreshUiTest {
                 }
             }
 
+            settleFrames()
             mainClock.advanceTimeBy(500L)
-            waitForIdle()
+            settleFrames()
             onNodeWithContentDescription("Refreshing").assertDoesNotExist()
 
             // When no snapshot is displayed yet, the delayed header indicator can still reveal.
@@ -257,8 +266,9 @@ class HeaderBackgroundRefreshUiTest {
                         headerRefreshAllowed = true,
                     )
             }
+            settleFrames()
             mainClock.advanceTimeBy(500L)
-            waitForIdle()
+            settleFrames()
             onNodeWithContentDescription("Refreshing").assertIsDisplayed()
         }
 }
