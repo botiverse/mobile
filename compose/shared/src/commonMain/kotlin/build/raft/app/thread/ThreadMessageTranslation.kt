@@ -1,8 +1,40 @@
 package build.raft.app.thread
 
-import build.raft.designsystem.components.RaftTextLinkVariant
-import build.raft.designsystem.components.RaftTextLink
-import build.raft.app.resources.*
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import build.raft.app.RaftLucideIcon
+import build.raft.app.RaftLucideIconName
+import build.raft.app.available
+import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.SharedMessageTranslationCandidate
 import build.raft.app.data.SharedMessageTranslationEntry
 import build.raft.app.data.SharedMessageTranslationSettings
@@ -12,52 +44,20 @@ import build.raft.app.data.TranslationDisplayPreference
 import build.raft.app.data.TranslationModePreference
 import build.raft.app.data.isSilentTranslationEntry
 import build.raft.app.raftArgbHex
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.testTag
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import build.raft.app.RaftLucideIcon
-import build.raft.app.RaftLucideIconName
-import build.raft.app.available
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.unit.Constraints
-import build.raft.app.components.RaftDesignSystemTheme
-import build.raft.designsystem.components.RaftSkeleton
-import build.raft.designsystem.components.RaftSkeletonVariant
+import build.raft.app.resources.*
+import build.raft.designsystem.components.LocalRaftSpinnerStillStep
+import build.raft.designsystem.components.RaftTextLink
+import build.raft.designsystem.components.RaftTextLinkVariant
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
+import kotlinx.coroutines.delay
 
 /**
  * Per-message translation render model, aligned with the React `MessageItem`
  * translation behavior:
  *  - translated + showing translation → substitute the body
- *  - pending + showing translation → placeholder block instead of the body
+ *  - pending → the original body stays; the indicator row says Translating… once the wait
+ *    passes [ThreadTranslationPendingIndicatorDelayMillis] (no placeholder bars)
  *  - indicator row under the content: Translating… / Show original /
  *    Show translation / Translation unavailable · Retry
  *  - silent skip reasons render nothing at all
@@ -80,7 +80,6 @@ internal data class ThreadMessageTranslationUi(
     val messageId: String,
     val displayBody: String? = null,
     val bilingualOriginalBody: String? = null,
-    val pendingPlaceholder: Boolean = false,
     val showOriginal: Boolean = false,
     val indicator: ThreadMessageTranslationIndicatorUi? = null,
 )
@@ -104,6 +103,16 @@ internal fun RaftThreadMessageItem.isTranslationEligible(settings: SharedMessage
         // The stored attachments-only placeholder is not words: nothing to translate (web
         // translationStore `shouldSkipClientSide`, botiverse/slock #17700).
         !hasAttachmentsOnlyPlaceholderBody()
+
+/**
+ * The messages a thread page asks to translate: a reply thread's parent shown at its top first
+ * (#228; web AuthenticatedThreadPanel passes it as the batch's `leading` message), then the
+ * timeline's own messages, each once.
+ */
+internal fun ThreadTimelineSlice.translationMessages(): List<RaftThreadMessageItem> {
+    val origin = originMessage?.takeIf { hasThreadOriginItem() } ?: return messages
+    return if (messages.any { it.id == origin.id }) messages else listOf(origin) + messages
+}
 
 /** The long-press menu's Translate entry (web MessageItem `showManualTranslationAction`). */
 internal enum class ThreadMessageMenuTranslateState {
@@ -180,13 +189,10 @@ internal fun resolveThreadMessageTranslationUi(
                 activeDisplay == TranslationDisplayPreference.Bilingual &&
                 it.isNotBlank()
         }
-    val pendingPlaceholder =
-        entry.status == SharedMessageTranslationStatus.Pending && !showOriginal
     return ThreadMessageTranslationUi(
         messageId = message.id,
         displayBody = translatedBody,
         bilingualOriginalBody = bilingualOriginalBody,
-        pendingPlaceholder = pendingPlaceholder,
         showOriginal = showOriginal,
         indicator = entry.toTranslationIndicatorUi(showOriginal),
     )
@@ -232,7 +238,7 @@ internal fun ThreadMessageTranslationIndicator(
     indicator: ThreadMessageTranslationIndicatorUi,
     onToggleOriginal: () -> Unit,
     onRetry: () -> Unit,
-    stillPulse: Boolean = false,
+    stillPulse: Boolean = LocalRaftSpinnerStillStep.current != null,
 ) {
     val localizedMessage =
         when {
@@ -331,83 +337,38 @@ internal fun ThreadMessageTranslationIndicator(
     }
 }
 
-@Composable
-internal fun ThreadMessageTranslationPendingPlaceholder() {
-    RaftSkeleton(modifier = Modifier.width(ThreadTranslationPlaceholderLastLineWidth), variant = RaftSkeletonVariant.Line)
-}
+/**
+ * How long a translation may take before its "Translating…" line shows (#proj-mobile:#228, artin:
+ * fewer loading states, as chat apps do): a translation that comes back sooner shows nothing in
+ * between. Tests and fixtures may override [LocalThreadTranslationPendingIndicatorDelayMillis] (e.g. `0L`).
+ */
+internal const val ThreadTranslationPendingIndicatorDelayMillis = 300L
 
-/** The web's single placeholder line; here also the width of the last line of a taller block. */
-private val ThreadTranslationPlaceholderLastLineWidth = 176.dp
-private val ThreadTranslationPlaceholderLineHeight = 12.dp
-private val ThreadTranslationPlaceholderLineGap = 8.dp
-
-/** At most this many bars are drawn; a taller original keeps its height with the rest left empty. */
-internal const val ThreadTranslationPlaceholderMaxLines = 16
+internal val LocalThreadTranslationPendingIndicatorDelayMillis =
+    staticCompositionLocalOf { ThreadTranslationPendingIndicatorDelayMillis }
 
 /**
- * How many 12dp placeholder bars, [gapPx] apart, fit in the original body's [reservedHeightPx]:
- * one per text line, roughly, and never fewer than one.
- */
-internal fun threadTranslationPlaceholderLineCount(reservedHeightPx: Int, lineHeightPx: Int, gapPx: Int): Int {
-    val pitch = lineHeightPx + gapPx
-    if (pitch <= 0 || reservedHeightPx < lineHeightPx) return 1
-    return ((reservedHeightPx + gapPx) / pitch).coerceIn(1, ThreadTranslationPlaceholderMaxLines)
-}
-
-/**
- * A message body while its automatic translation is read (#proj-mobile:#201). The web draws only
- * the 176dp placeholder line there, so a long message shrinks to one line and grows again when the
- * translation comes, moving everything above it on the reversed list. Here the original [body] is
- * still composed and measured, so the row keeps the original's height, but it is not placed: it
- * draws nothing, takes no taps and is not read out, and the reader sees placeholder bars, not the
- * untranslated text (as on the web). The bars fill that height, one per line of the original
- * (artin: a tall row with one bar at the top looked empty), full width with a 176dp last line.
- * When [pending] is false the body is simply the body.
+ * Whether the translation line under a message shows now: at once for a translated or failed
+ * message, and for a pending one only after [delayMillis] of waiting (keyed by the message, so
+ * another message's wait never carries over). The original body stays in place meanwhile.
  */
 @Composable
-internal fun ThreadMessageTranslationPendingFrame(
-    pending: Boolean,
-    alignEnd: Boolean,
-    body: @Composable () -> Unit,
-) {
-    if (!pending) {
-        body()
-        return
+internal fun rememberThreadTranslationIndicatorVisible(
+    messageId: String,
+    indicator: ThreadMessageTranslationIndicatorUi?,
+    delayMillis: Long = LocalThreadTranslationPendingIndicatorDelayMillis.current,
+): Boolean {
+    val pending = indicator?.pending == true
+    var waited by remember(messageId, pending, delayMillis) { mutableStateOf(delayMillis <= 0L) }
+    LaunchedEffect(messageId, pending, delayMillis) {
+        if (!pending || delayMillis <= 0L) return@LaunchedEffect
+        delay(delayMillis)
+        waited = true
     }
-    val measuredOnly: @Composable () -> Unit = { Box(Modifier.clearAndSetSemantics { }) { body() } }
-    val bars: @Composable () -> Unit = {
-        repeat(ThreadTranslationPlaceholderMaxLines) {
-            RaftSkeleton(modifier = Modifier.fillMaxWidth(), variant = RaftSkeletonVariant.Line)
-        }
-    }
-    Layout(contents = listOf(measuredOnly, bars)) { measurables, constraints ->
-        val reserved = measurables[0].map { it.measure(constraints) }
-        val reservedWidth = reserved.maxOfOrNull { it.width } ?: 0
-        val reservedHeight = reserved.maxOfOrNull { it.height } ?: 0
-        val lineHeight = ThreadTranslationPlaceholderLineHeight.roundToPx()
-        val gap = ThreadTranslationPlaceholderLineGap.roundToPx()
-        val lastLineWidth = ThreadTranslationPlaceholderLastLineWidth.roundToPx()
-        val lineCount = threadTranslationPlaceholderLineCount(reservedHeight, lineHeight, gap)
-        val fullWidth = maxOf(reservedWidth, lastLineWidth).coerceAtMost(constraints.maxWidth)
-        // Only the bars that are placed are measured; the others draw nothing.
-        val placed =
-            measurables[1].take(lineCount).mapIndexed { index, bar ->
-                val barWidth = if (index == lineCount - 1) minOf(lastLineWidth, fullWidth) else fullWidth
-                bar.measure(Constraints.fixedWidth(barWidth).copy(maxHeight = constraints.maxHeight))
-            }
-        val barsHeight = placed.sumOf { it.height } + gap * (placed.size - 1).coerceAtLeast(0)
-        val width =
-            maxOf(reservedWidth, placed.maxOfOrNull { it.width } ?: 0)
-                .coerceIn(constraints.minWidth, constraints.maxWidth)
-        val height = maxOf(reservedHeight, barsHeight).coerceIn(constraints.minHeight, constraints.maxHeight)
-        layout(width, height) {
-            // The original is measured only: an unplaced child draws nothing and is not hit.
-            var y = 0
-            placed.forEach { bar ->
-                bar.place(if (alignEnd) width - bar.width else 0, y)
-                y += bar.height + gap
-            }
-        }
+    return when {
+        indicator == null -> false
+        pending -> waited
+        else -> true
     }
 }
 

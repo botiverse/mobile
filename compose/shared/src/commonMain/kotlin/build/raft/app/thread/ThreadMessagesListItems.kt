@@ -311,6 +311,22 @@ internal fun LazyListScope.threadMessageItems(
                         null
                     },
                 suppressOriginLoadingPlaceholder = suppressOriginLoadingPlaceholder,
+                translation =
+                    renderPayload.originMessage?.takeIf { translationStore != null }?.let { origin ->
+                        resolveThreadMessageTranslationUi(origin, translationState)
+                    },
+                onToggleTranslationOriginal = {
+                    renderPayload.originMessage?.let { origin ->
+                        val showingOriginal =
+                            resolveThreadMessageTranslationUi(origin, translationState)?.showOriginal ?: false
+                        translationStore?.setShowOriginal(origin.id, !showingOriginal)
+                    }
+                },
+                onRetryTranslation = {
+                    renderPayload.originMessage?.let { origin ->
+                        translationStore?.retryTranslation(origin.toTranslationCandidate())
+                    }
+                },
             )
         }
     }

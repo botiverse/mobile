@@ -155,7 +155,32 @@ class ThreadMessageTranslationUiTest {
     }
 
     @Test
-    fun originalDefaultViewKeepsOriginalUntilToggledToTranslatedAndSkipsPendingPlaceholder() {
+    fun pendingEntryKeepsOriginalBodyAcrossTranslatedAndBilingualViews() {
+        val pendingEntry =
+            SharedMessageTranslationEntry(
+                messageId = "m1",
+                status = SharedMessageTranslationStatus.Pending,
+                originalContent = "你好",
+            )
+
+        val translatedPending = resolveThreadMessageTranslationUi(message(), state(pendingEntry))
+        checkNotNull(translatedPending)
+        assertNull(translatedPending.displayBody)
+        assertNull(translatedPending.bilingualOriginalBody)
+        assertFalse(translatedPending.showOriginal)
+        assertTrue(translatedPending.indicator?.pending == true)
+
+        val bilingualSettings = availableSettings(preferredDisplay = TranslationDisplayPreference.Bilingual)
+        val bilingualPending = resolveThreadMessageTranslationUi(message(), state(pendingEntry, settings = bilingualSettings))
+        checkNotNull(bilingualPending)
+        assertNull(bilingualPending.displayBody)
+        assertNull(bilingualPending.bilingualOriginalBody)
+        assertFalse(bilingualPending.showOriginal)
+        assertTrue(bilingualPending.indicator?.pending == true)
+    }
+
+    @Test
+    fun originalDefaultViewKeepsOriginalUntilToggledToTranslatedAndKeepsOriginalWhilePending() {
         val originalSettings = availableSettings(preferredDisplay = TranslationDisplayPreference.Original)
 
         val defaultUi = resolveThreadMessageTranslationUi(message(), state(translatedEntry(), settings = originalSettings))
@@ -181,7 +206,9 @@ class ThreadMessageTranslationUiTest {
             )
         val pendingUi = resolveThreadMessageTranslationUi(message(), state(pendingEntry, settings = originalSettings))
         checkNotNull(pendingUi)
-        assertFalse(pendingUi.pendingPlaceholder)
+        assertNull(pendingUi.displayBody)
+        assertNull(pendingUi.bilingualOriginalBody)
         assertTrue(pendingUi.showOriginal)
+        assertTrue(pendingUi.indicator?.pending == true)
     }
 }
