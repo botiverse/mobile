@@ -13,6 +13,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
@@ -56,6 +57,7 @@ import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.ThreadActionCardSpecHost
 import build.raft.app.thread.ThreadComposerDock
+import build.raft.app.thread.ThreadEntryUnreadJumpDismissTestTag
 import build.raft.app.thread.ThreadEntryUnreadJumpPillTestTag
 import build.raft.app.thread.ThreadEntryUnreadLatch
 import build.raft.app.thread.ThreadEventHandler
@@ -65,6 +67,7 @@ import build.raft.app.thread.ThreadLatestJumpOutcome
 import build.raft.app.thread.ThreadLinkedTasksProjection
 import build.raft.app.thread.ThreadMessagesList
 import build.raft.app.thread.ThreadNewerPageLoadOutcome
+import build.raft.app.thread.ThreadOutlineJumpAction
 import build.raft.app.thread.ThreadOutlineRailTestTag
 import build.raft.app.thread.ThreadPageHeader
 import build.raft.app.thread.ThreadReplyPageTitle
@@ -79,6 +82,9 @@ import java.time.Duration
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.JsonObject
 import org.junit.Rule
@@ -91,13 +97,13 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * Floating `"↑ N unread"` entry-unread jump pill over a bottom-anchored [ThreadMessagesList]
- * (#proj-mobile:#646):
- *  - `thread.entry-unread-jump`: phone, light, `en`, `"↑ 12 unread"` at the top right;
- *  - `thread.entry-unread-jump.zh-CN.dark`: phone, dark, `zh-CN`, `"↑ 99+ 条未读"` (`99+` cap);
- *  - `thread.entry-unread-jump.stacked-earliest-thread`: stacked `RaftSize.IconButton` below the
- *    top-center `"↑ Earliest unread thread (2)"` pill;
+ * (#proj-mobile:#646), unified with `raft-ui` `MessageListJumpControls` (top-centered split pill
+ * with joined `✕` dismiss):
+ *  - `thread.entry-unread-jump`: phone, light, `en`, `"↑ 12 unread"` + `✕` centered at the top;
+ *  - `thread.entry-unread-jump.zh-CN.dark`: phone, dark, `zh-CN`, `"↑ 99+ 条未读"` + `✕` (`99+` cap);
+ *  - `thread.entry-unread-jump.stacked-earliest-thread`: centered stack below `"↑ Earliest unread thread (2)"`;
  *  - `thread.entry-unread-jump.wide-outline-rail`: wide reply thread with the right-hand outline
- *    rail visible, showing `reserveOutlineRailInset` (`endObstructionInset`) clearing the rail.
+ *    rail visible, centered in the message pane clear of the rail.
  *
  * Reports land in `build/reports/home-screenshots/`; verify / record as [RaftRobolectricScreenshot].
  */
@@ -168,9 +174,13 @@ class ThreadEntryUnreadJumpScreenshotTest {
                 ),
             verify = { root ->
                 val pill = findNodeWithTag(root, ThreadEntryUnreadJumpPillTestTag)
+                val dismiss = findNodeWithTag(root, ThreadEntryUnreadJumpDismissTestTag)
                 val pillText = findNodeWithText(root, "12 unread")
                 assertTrue(pill.boundsInRoot.width > 0f && pill.boundsInRoot.height > 0f)
+                assertTrue(dismiss.boundsInRoot.width > 0f && dismiss.boundsInRoot.height > 0f)
                 assertTrue(pillText.boundsInRoot.width > 0f)
+                val groupCenter = (pill.boundsInRoot.left + dismiss.boundsInRoot.right) / 2f
+                assertTrue(kotlin.math.abs(groupCenter - root.width / 2f) <= 6f, "Expected centered group ($groupCenter vs ${root.width / 2f})")
             },
         )
     }
@@ -203,9 +213,13 @@ class ThreadEntryUnreadJumpScreenshotTest {
                 ),
             verify = { root ->
                 val pill = findNodeWithTag(root, ThreadEntryUnreadJumpPillTestTag)
+                val dismiss = findNodeWithTag(root, ThreadEntryUnreadJumpDismissTestTag)
                 val pillText = findNodeWithText(root, "99+ 条未读")
                 assertTrue(pill.boundsInRoot.width > 0f && pill.boundsInRoot.height > 0f)
+                assertTrue(dismiss.boundsInRoot.width > 0f && dismiss.boundsInRoot.height > 0f)
                 assertTrue(pillText.boundsInRoot.width > 0f)
+                val groupCenter = (pill.boundsInRoot.left + dismiss.boundsInRoot.right) / 2f
+                assertTrue(kotlin.math.abs(groupCenter - root.width / 2f) <= 6f, "Expected centered group ($groupCenter vs ${root.width / 2f})")
             },
         )
     }
@@ -334,13 +348,107 @@ class ThreadEntryUnreadJumpScreenshotTest {
                 ),
             verify = { root ->
                 val pill = findNodeWithTag(root, ThreadEntryUnreadJumpPillTestTag)
+                val dismiss = findNodeWithTag(root, ThreadEntryUnreadJumpDismissTestTag)
                 val rail = findNodeWithTag(root, ThreadOutlineRailTestTag)
                 assertTrue(
-                    pill.boundsInRoot.right < rail.boundsInRoot.left,
-                    "Expected entry unread pill (${pill.boundsInRoot}) to clear outline rail (${rail.boundsInRoot})",
+                    dismiss.boundsInRoot.right < rail.boundsInRoot.left,
+                    "Expected entry unread pill group (${pill.boundsInRoot}..${dismiss.boundsInRoot}) to clear outline rail (${rail.boundsInRoot})",
                 )
             },
         )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w390dp-h560dp-xxhdpi")
+    fun unloadedTapShowsBusyLoadingAndDismissHidesPill() {
+        StringDesc.localeType = AppLocale.English.stringDescLocaleType
+        val payload = channelPayload(messages = chineseTailMessages(), canLoadMoreBefore = true)
+        val jumpEvents = mutableListOf<Pair<String, String?>>()
+        RaftRobolectricScreenshot.render(
+            appearance = RaftAppAppearance.Light,
+            activities = activities,
+            interact = { composeRoot ->
+                flushComposeLayout(composeRoot)
+                val initialPill = findNodeWithTag(composeRoot, ThreadEntryUnreadJumpPillTestTag)
+                assertNull(initialPill.config.getOrNull(SemanticsProperties.Disabled))
+                findNodeWithText(composeRoot, "12 unread")
+
+                val clickedJump = initialPill.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
+                assertEquals(true, clickedJump)
+                flushComposeLayout(composeRoot)
+
+                assertEquals(listOf(ThreadOutlineJumpAction to "m-3"), jumpEvents)
+                val busyPill = findNodeWithTag(composeRoot, ThreadEntryUnreadJumpPillTestTag)
+                assertNotNull(busyPill.config.getOrNull(SemanticsProperties.Disabled))
+                findNodeWithText(composeRoot, "Loading messages…")
+
+                val dismiss = findNodeWithTag(composeRoot, ThreadEntryUnreadJumpDismissTestTag)
+                val clickedDismiss = dismiss.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
+                assertEquals(true, clickedDismiss)
+                flushComposeLayout(composeRoot)
+
+                val composeViewRoot = composeRoot as ViewRootForTest
+                val remaining =
+                    composeViewRoot.semanticsOwner
+                        .getAllSemanticsNodes(mergingEnabled = false)
+                        .any { node ->
+                            val tag = node.config.getOrNull(SemanticsProperties.TestTag)
+                            tag == ThreadEntryUnreadJumpPillTestTag || tag == ThreadEntryUnreadJumpDismissTestTag
+                        }
+                assertEquals(false, remaining)
+            },
+            content = {
+                CompositionLocalProvider(
+                    LocalActivity provides RaftPageActivity(livePager),
+                    LocalThreadReverseLayout provides true,
+                    LocalThreadHeaderMenuEventBus provides QuietEventBus,
+                    LocalThreadActionCardSpecHost provides ThreadActionCardSpecHost(viewerUserId = VIEWER_USER_ID),
+                    LocalThreadOutlineApi provides null,
+                ) {
+                    RaftDesignSystemTheme {
+                        CompositionLocalProvider(LocalThreadOutlineState provides null) {
+                            Box(Modifier.fillMaxSize().background(RaftColor.Canvas)) {
+                                ThreadMessagesList(
+                                    threadInstanceKey = payload.instanceId,
+                                    routeActive = true,
+                                    hostForeground = true,
+                                    renderConfig = payload.toThreadTimelineRenderConfig(),
+                                    messageBodyTextStyle = raftMessageBodyTextStyle("md"),
+                                    timelineSlice = payload.toThreadTimelineSlice(),
+                                    replyMetadataByParentId = payload.toThreadReplyMetadataMap(),
+                                    activeReplyDraftParentMessageIds = emptySet(),
+                                    composerKeyboardInsetDp = 0f,
+                                    linkedTasksProjection =
+                                        ThreadLinkedTasksProjection(authoritative = true, lookup = emptyMap()),
+                                    highlightedMentions = emptySet(),
+                                    jumpInputs =
+                                        ThreadJumpInputs(
+                                            channelId = CHANNEL_ID,
+                                            entryUnreadLatch =
+                                                ThreadEntryUnreadLatch(
+                                                    visitGeneration = 1L,
+                                                    unreadCount = 12,
+                                                    firstUnreadMessageId = "m-3",
+                                                    serverMaxReadSeq = 2L,
+                                                ),
+                                        ),
+                                    onThreadEvent =
+                                        ThreadEventHandler { action, itemId, _, _, _, _ ->
+                                            jumpEvents += action to itemId
+                                        },
+                                    onLoadNewer = { ThreadNewerPageLoadOutcome.Empty },
+                                    onJumpToLatest = { ThreadLatestJumpOutcome.Landed },
+                                    onOpenMember = {},
+                                    onMentionAuthor = {},
+                                    onOpenMarkdownTag = { _, _ -> },
+                                    onOpenMarkdownUrl = {},
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+        ) { _, _ -> }
     }
 
     private fun captureConversation(
@@ -562,9 +670,9 @@ class ThreadEntryUnreadJumpScreenshotTest {
             val lines =
                 listOf(
                     Triple("Ada", false, "已完成会话打开直达最新消息的联调。\n列表在首帧稳定锚定到底部。"),
-                    Triple("Grace", false, "未读计数在自动标记已读前完成锁存，右上角气泡可以准确回跳。"),
-                    Triple("Lagoon", false, "超过 99 条未读时统一显示为 99+，点击后自动加载上下文并定位到首条未读。"),
-                    Triple("Me", true, "深色模式下的对比度与边框层次也核对过了，视觉表现和底栏按钮一致。"),
+                    Triple("Grace", false, "未读计数在自动标记已读前完成锁存，顶部居中跳转胶囊可以准确回跳。"),
+                    Triple("Lagoon", false, "超过 99 条未读时统一显示为 99+，右侧带关闭按钮，点击跳转支持加载态。"),
+                    Triple("Me", true, "深色模式下的对比度与边框层次也核对过了，视觉交互和现有跳转胶囊完全一致。"),
                 )
             return (101..130).map { seq ->
                 val (author, own, sample) = lines[(seq - 101) % lines.size]
@@ -572,8 +680,8 @@ class ThreadEntryUnreadJumpScreenshotTest {
                 val body =
                     when (seq) {
                         128 -> "向上滚动到首条未读消息进入可视区域时，悬浮跳转按钮会自动消失。"
-                        129 -> "远距离跳转直接定位并高亮首条未读消息，避免长列表连续滚动闪烁。\n分页加载衔接正常。"
-                        130 -> "最新构建已打包完成，欢迎在深色模式下检查右上角未读气泡样式。"
+                        129 -> "远距离跳转直接定位并高亮首条未读消息，避免长列表连续滚动闪烁。\n不想往上翻也可以点右侧关闭。"
+                        130 -> "最新构建已打包完成，欢迎在深色模式下检查顶部居中未读胶囊样式。"
                         else -> sample
                     }
                 fixtureMessage(
@@ -591,7 +699,7 @@ class ThreadEntryUnreadJumpScreenshotTest {
             val lines =
                 listOf(
                     Triple("Ada", false, "Checked wide tablet split view with the reply-thread outline rail active.\nRow text wraps clear of the 36dp rail inset."),
-                    Triple("Grace", false, "Confirmed the top-right unread jump pill shifts inward by the same end inset."),
+                    Triple("Grace", false, "Confirmed the top-centered unread jump pill shifts inward by the outline rail inset."),
                     Triple("Me", true, "Verified own-message ticks render darker on the outline rail beside the timeline."),
                     Triple("Ada", false, "Tested tapping the pill when the first unread reply sits twenty messages up."),
                 )
@@ -599,7 +707,7 @@ class ThreadEntryUnreadJumpScreenshotTest {
                 val (author, own, sample) = lines[(index - 1) % lines.size]
                 val body =
                     when (index) {
-                        28 -> "Outline ticks track the visible reply range smoothly while scrolling.\nNo overlap with the top-right jump pill."
+                        28 -> "Outline ticks track the visible reply range smoothly while scrolling.\nNo overlap with the top jump pill."
                         29 -> "Both the message body column and the floating pill respect reserveOutlineRailInset."
                         30 -> "Wide reply-thread layout looks crisp — ready to record the Roborazzi golden."
                         else -> sample

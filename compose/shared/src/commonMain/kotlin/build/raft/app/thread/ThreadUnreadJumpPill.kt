@@ -21,16 +21,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import build.raft.app.raftNativeDispatchCapture
-import build.raft.app.resources.Res
-import build.raft.app.resources.StringDesc
-import build.raft.app.resources.desc
-import build.raft.app.resources.format
-import build.raft.app.resources.localized
-import build.raft.app.resources.thread_jump_unread_messages_many
-import build.raft.app.resources.thread_jump_unread_messages_one
+import build.raft.app.resources.*
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftMessageListJumpControls
 import build.raft.designsystem.components.RaftMessageListJumpPill
+import build.raft.designsystem.components.RaftMessageListJumpPillDismiss
+import build.raft.designsystem.components.RaftMessageListJumpPillGroup
 import build.raft.designsystem.components.RaftMessageListJumpSide
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import kotlin.math.abs
@@ -48,7 +44,11 @@ internal const val ThreadUnreadJumpAnimatedMaxDistanceItems = 15
 /** Test tag on the floating `"↑ N unread"` jump pill. */
 internal const val ThreadEntryUnreadJumpPillTestTag = "thread_entry_unread_jump_pill"
 
+/** Test tag on the `✕` dismiss button joined to the floating `"↑ N unread"` jump pill. */
+internal const val ThreadEntryUnreadJumpDismissTestTag = "thread_entry_unread_jump_dismiss"
+
 private const val ThreadEntryUnreadReleaseGuardMillis = 64L
+private const val ThreadEntryUnreadUnloadedFocusTimeoutMillis = 15_000L
 private const val ThreadEntryUnreadPillZIndex = 5f
 
 /**
@@ -406,9 +406,10 @@ private data class ThreadEntryUnreadScrollRequest(
 )
 
 /**
- * Restartable leaf hosting the WeChat-style floating `"↑ N unread"` jump-to-first-unread pill at
- * the top-end of [ThreadMessagesListContent] so viewport observation and dismissal stay isolated
- * from the enclosing list composable.
+ * Restartable leaf hosting the top message-list jump controls (`Earliest Unread Thread (N)` and the
+ * `"↑ N unread"` entry-unread split pill with its joined `✕` dismiss) inside a single centered
+ * [RaftMessageListJumpControls] (`side = Top`) so viewport observation, loading state, and dismissal
+ * stay unified with every other message-list jump control in `raft-ui`.
  */
 @Composable
 internal fun BoxScope.ThreadEntryUnreadJumpOverlay(
@@ -419,8 +420,8 @@ internal fun BoxScope.ThreadEntryUnreadJumpOverlay(
     initialBottomAnchorReady: Boolean,
     shareSelectionActive: Boolean,
     shareSelectionCaptureActive: Boolean,
-    earliestUnreadThreadShown: Boolean,
-    stackedBelowEarliestInset: Dp,
+    earliestUnreadThread: ThreadUnreadThreadJump? = null,
+    unreadThreadPill: @Composable (ThreadUnreadThreadJump) -> Unit = {},
     context: ThreadEntryUnreadJumpContext,
     onFocusUnloadedMessage: (String) -> Unit,
     diagnosticsLogger: (String) -> Unit,
@@ -429,6 +430,8 @@ internal fun BoxScope.ThreadEntryUnreadJumpOverlay(
     val visitKey = latch?.visitGeneration
     var dismissed by remember(threadInstanceKey, visitKey) { mutableStateOf(false) }
     var tapInFlight by remember(threadInstanceKey, visitKey) { mutableStateOf(false) }
+    var loadingUnloadedTargetId by remember(threadInstanceKey, visitKey) { mutableStateOf<String?>(null) }
+    var loadingUnreadCount by remember(threadInstanceKey, visitKey) { mutableIntStateOf(0) }
     var nextRequestId by remember(threadInstanceKey, visitKey) { mutableIntStateOf(0) }
     var scrollRequest by remember(threadInstanceKey, visitKey) { mutableStateOf<ThreadEntryUnreadScrollRequest?>(null) }
     var visibleMessageIndexes by remember(threadInstanceKey, visitKey) { mutableStateOf<IntRange?>(null) }
@@ -439,6 +442,45 @@ internal fun BoxScope.ThreadEntryUnreadJumpOverlay(
             delay(ThreadEntryUnreadReleaseGuardMillis)
             dismissed = true
             tapInFlight = false
+        }
+    }
+
+    val unloadedTargetSettled =
+        loadingUnloadedTargetId?.let { targetId ->
+            renderPayload.messages.any { it.id == targetId } ||
+                renderPayload.originMessage?.id == targetId ||
+                (!renderPayload.canLoadMoreBefore &&
+                    renderPayload.status == "content" &&
+                    !renderConfig.backgroundRefreshing &&
+                    renderPayload.olderMessagesStatus != "loading")
+        } == true
+    val unloadedTargetErrored =
+        loadingUnloadedTargetId != null &&
+            (renderPayload.status == "error" || renderPayload.olderMessagesStatus == "error")
+
+    LaunchedEffect(
+        threadInstanceKey,
+        visitKey,
+        loadingUnloadedTargetId,
+        unloadedTargetSettled,
+        unloadedTargetErrored,
+    ) {
+        val targetId = loadingUnloadedTargetId ?: return@LaunchedEffect
+        if (unloadedTargetSettled) {
+            loadingUnloadedTargetId = null
+            dismissed = true
+            diagnosticsLogger("thread_entry_unread_pill result=unloaded_target_settled target=${targetId.take(8)}")
+            return@LaunchedEffect
+        }
+        if (unloadedTargetErrored) {
+            loadingUnloadedTargetId = null
+            diagnosticsLogger("thread_entry_unread_pill result=unloaded_target_error target=${targetId.take(8)}")
+            return@LaunchedEffect
+        }
+        delay(ThreadEntryUnreadUnloadedFocusTimeoutMillis)
+        if (loadingUnloadedTargetId == targetId) {
+            loadingUnloadedTargetId = null
+            diagnosticsLogger("thread_entry_unread_pill result=unloaded_target_timeout target=${targetId.take(8)}")
         }
     }
 
@@ -588,84 +630,110 @@ internal fun BoxScope.ThreadEntryUnreadJumpOverlay(
             olderMessagesLoadFailed = renderPayload.olderMessagesStatus == "error",
         )
 
-    LaunchedEffect(threadInstanceKey, visitKey, decision.shouldAutoDismiss) {
-        if (decision.shouldAutoDismiss && !dismissed && !tapInFlight) {
+    LaunchedEffect(threadInstanceKey, visitKey, decision.shouldAutoDismiss, loadingUnloadedTargetId) {
+        if (decision.shouldAutoDismiss && !dismissed && !tapInFlight && loadingUnloadedTargetId == null) {
             dismissed = true
             diagnosticsLogger("thread_entry_unread_pill result=auto_dismissed count=${latch?.unreadCount ?: 0}")
         }
     }
 
     val pill = decision.pill
-    val showOverlay =
-        pill != null &&
+    val isLoadingUnloaded = loadingUnloadedTargetId != null && !dismissed
+    val showEntryPill =
+        (pill != null || isLoadingUnloaded) &&
             context.routeActive &&
             context.hostForeground &&
             !context.inlineSearchVisible &&
             !shareSelectionActive &&
             !shareSelectionCaptureActive
-    if (!showOverlay || pill == null) return
+    val showEarliestThread = earliestUnreadThread != null && !shareSelectionCaptureActive
+    if (!showEntryPill && !showEarliestThread) return
 
-    val topPadding =
-        context.topObstructionInset + (if (earliestUnreadThreadShown) stackedBelowEarliestInset else 0.dp)
     RaftMessageListJumpControls(
         modifier =
             Modifier
-                .align(Alignment.TopEnd)
+                .align(Alignment.TopCenter)
                 .raftSafeAreaHorizontalPadding()
-                .padding(top = topPadding, end = context.endObstructionInset)
+                .padding(top = context.topObstructionInset, end = context.endObstructionInset)
                 .zIndex(ThreadEntryUnreadPillZIndex)
                 .raftNativeDispatchCapture(),
         side = RaftMessageListJumpSide.Top,
     ) {
-        RaftMessageListJumpPill(
-            text = threadEntryUnreadJumpLabelDesc(pill.unreadCount).localized(),
-            icon = RaftGlyph.ArrowUp,
-            modifier = Modifier.testTag(ThreadEntryUnreadJumpPillTestTag),
-            onClick = {
-                if (tapInFlight || dismissed) return@RaftMessageListJumpPill
-                listState.noteUserNavigation()
-                context.timelinePlacementTracker.clear()
-                val retiredFocused =
-                    focusedAnchorIdentityForViewportReplacement(
-                        pendingIdentity = context.pendingFocusedMessageAnchorIdentityState.value,
-                        sessionIdentity = context.focusedAnchorState.focusedAnchorSessionIdentity,
-                    )
-                if (retiredFocused != null) {
-                    context.focusedAnchorState.scrollInterruptedFocusedMessageAnchorIdentity = retiredFocused
-                    context.activeFocusedMessageIdState.value = null
-                }
-                context.latestLocalSendBottomAnchorActiveKeyState.value = null
-                context.pendingKeyboardBottomAnchorState.value = false
-                context.allowBottomAutoAnchorState.value = false
-                context.initialBottomAnchorReadyState.value = true
-                context.userScrollGeneration.value += 1
-                when (val action = pill.action) {
-                    is ThreadEntryUnreadJumpAction.ScrollToLoadedMessage -> {
-                        tapInFlight = true
-                        val reqId = nextRequestId + 1
-                        nextRequestId = reqId
-                        diagnosticsLogger(
-                            "thread_entry_unread_pill_click mode=loaded count=${pill.unreadCount} " +
-                                "target=${action.messageId.take(8)} index=${action.messageIndex}"
-                        )
-                        scrollRequest =
-                            ThreadEntryUnreadScrollRequest(
-                                id = reqId,
-                                messageId = action.messageId,
-                                startUserScrollGeneration = context.userScrollGeneration.value,
+        if (showEarliestThread && earliestUnreadThread != null) {
+            unreadThreadPill(earliestUnreadThread)
+        }
+        if (showEntryPill) {
+            val displayCount = pill?.unreadCount ?: loadingUnreadCount.coerceAtLeast(1)
+            RaftMessageListJumpPillGroup {
+                RaftMessageListJumpPill(
+                    text =
+                        if (isLoadingUnloaded) {
+                            stringResource(Res.string.thread_jump_latest_loading)
+                        } else {
+                            threadEntryUnreadJumpLabelDesc(displayCount).localized()
+                        },
+                    icon = RaftGlyph.ArrowUp,
+                    busy = isLoadingUnloaded,
+                    modifier = Modifier.testTag(ThreadEntryUnreadJumpPillTestTag),
+                    onClick = {
+                        val activePill = pill ?: return@RaftMessageListJumpPill
+                        if (tapInFlight || isLoadingUnloaded || dismissed) return@RaftMessageListJumpPill
+                        listState.noteUserNavigation()
+                        context.timelinePlacementTracker.clear()
+                        val retiredFocused =
+                            focusedAnchorIdentityForViewportReplacement(
+                                pendingIdentity = context.pendingFocusedMessageAnchorIdentityState.value,
+                                sessionIdentity = context.focusedAnchorState.focusedAnchorSessionIdentity,
                             )
-                    }
-                    is ThreadEntryUnreadJumpAction.FocusUnloadedMessage -> {
-                        tapInFlight = true
-                        diagnosticsLogger(
-                            "thread_entry_unread_pill_click mode=focus_unloaded count=${pill.unreadCount} " +
-                                "target=${action.messageId.take(8)}"
-                        )
-                        onFocusUnloadedMessage(action.messageId)
-                    }
-                }
-            },
-        )
+                        if (retiredFocused != null) {
+                            context.focusedAnchorState.scrollInterruptedFocusedMessageAnchorIdentity = retiredFocused
+                            context.activeFocusedMessageIdState.value = null
+                        }
+                        context.latestLocalSendBottomAnchorActiveKeyState.value = null
+                        context.pendingKeyboardBottomAnchorState.value = false
+                        context.allowBottomAutoAnchorState.value = false
+                        context.initialBottomAnchorReadyState.value = true
+                        context.userScrollGeneration.value += 1
+                        when (val action = activePill.action) {
+                            is ThreadEntryUnreadJumpAction.ScrollToLoadedMessage -> {
+                                tapInFlight = true
+                                val reqId = nextRequestId + 1
+                                nextRequestId = reqId
+                                diagnosticsLogger(
+                                    "thread_entry_unread_pill_click mode=loaded count=${activePill.unreadCount} " +
+                                        "target=${action.messageId.take(8)} index=${action.messageIndex}"
+                                )
+                                scrollRequest =
+                                    ThreadEntryUnreadScrollRequest(
+                                        id = reqId,
+                                        messageId = action.messageId,
+                                        startUserScrollGeneration = context.userScrollGeneration.value,
+                                    )
+                            }
+                            is ThreadEntryUnreadJumpAction.FocusUnloadedMessage -> {
+                                loadingUnreadCount = activePill.unreadCount
+                                loadingUnloadedTargetId = action.messageId
+                                diagnosticsLogger(
+                                    "thread_entry_unread_pill_click mode=focus_unloaded count=${activePill.unreadCount} " +
+                                        "target=${action.messageId.take(8)}"
+                                )
+                                onFocusUnloadedMessage(action.messageId)
+                            }
+                        }
+                    },
+                )
+                RaftMessageListJumpPillDismiss(
+                    label = stringResource(Res.string.thread_jump_unread_thread_dismiss),
+                    modifier = Modifier.testTag(ThreadEntryUnreadJumpDismissTestTag),
+                    onClick = {
+                        loadingUnloadedTargetId = null
+                        tapInFlight = false
+                        dismissed = true
+                        diagnosticsLogger("thread_entry_unread_pill result=dismissed count=$displayCount")
+                    },
+                )
+            }
+        }
     }
 }
 
