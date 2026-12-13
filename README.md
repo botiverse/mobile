@@ -53,6 +53,10 @@ purpose that does not compete with Raft, and each version becomes available
 under the Apache License 2.0 two years after its release. The LICENSE file is
 the authoritative text.
 
+One module is licensed differently: `compose/message-sync-core` (published to npm as
+`@botiverse/raft-message-sync-core`) is under the
+[Apache License 2.0](compose/message-sync-core/LICENSE), not FSL-1.1-ALv2.
+
 "Raft" and the Raft logo are trademarks of Botiverse, Inc. and are not covered by
 the license.
 

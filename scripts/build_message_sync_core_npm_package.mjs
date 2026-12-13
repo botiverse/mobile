@@ -26,6 +26,7 @@ import zlib from 'node:zlib';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
+const MODULE_LICENSE_PATH = 'compose/message-sync-core/LICENSE';
 
 const ENTRY_MODULE = 'raft-message-sync-core.mjs';
 const ENTRY_DTS = 'raft-message-sync-core.d.mts';
@@ -260,6 +261,7 @@ Pure ESM, zero-dependency message sync core compiled from \`botiverse/mobile\` (
 - **Module format:** Pure ESM (\`"type": "module"\`, \`"sideEffects": false\`, zero CJS/\`require\`, **zero top-level \`await\`**)
 - **64-bit sequence numbers:** Native JavaScript \`bigint\` (lossless above \`Number.MAX_SAFE_INTEGER\` / \`2^53\`)
 - **Unsigned 64-bit revisions (\`bodyRevision\`, \`cardRevision\`):** Canonical decimal \`string\` (matches \`@botiverse/raft-sync-core\` \`uint64.ts\`)
+- **License:** Apache-2.0 (see \`LICENSE\`)
 
 ## Chunk Isolation Rule (Web / \`botiverse/slock\`)
 
@@ -848,7 +850,7 @@ async function main() {
   const pkgDir = path.join(args.outDir, 'package');
   fs.mkdirSync(pkgDir, { recursive: true });
 
-  const shippedFiles = new Set(['index.mjs', 'index.d.mts', 'README.md']);
+  const shippedFiles = new Set(['index.mjs', 'index.d.mts', 'README.md', 'LICENSE']);
 
   for (const relMjs of reachableMjs) {
     fs.copyFileSync(path.join(args.distDir, relMjs), path.join(pkgDir, relMjs));
@@ -863,6 +865,8 @@ async function main() {
 
   fs.writeFileSync(path.join(pkgDir, 'index.mjs'), `export * from './${ENTRY_MODULE}';\n`);
   fs.writeFileSync(path.join(pkgDir, 'README.md'), buildPackageReadme(version, fullSha));
+  // This module is Apache-2.0 (artin, #wg-opensource:43ea53d4), unlike the repo's FSL-1.1-ALv2.
+  fs.copyFileSync(path.join(REPO_ROOT, MODULE_LICENSE_PATH), path.join(pkgDir, 'LICENSE'));
 
   const pkgJson = {
     name: PACKAGE_NAME,
@@ -882,7 +886,7 @@ async function main() {
     engines: {
       node: '>=20',
     },
-    license: 'UNLICENSED',
+    license: 'Apache-2.0',
     repository: {
       type: 'git',
       url: 'https://github.com/botiverse/mobile.git',
