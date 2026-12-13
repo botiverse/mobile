@@ -39,6 +39,7 @@ import build.raft.app.data.ToAnswerStatus
 import build.raft.app.thread.RaftThreadFileItem
 import build.raft.app.thread.RaftThreadFilesPayload
 import build.raft.app.thread.ThreadFilesContent
+import build.raft.designsystem.components.RaftPullToRefresh
 import build.raft.designsystem.theme.RaftAppearance
 import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.designsystem.theme.RaftScale
@@ -222,5 +223,106 @@ class RaftRealtimePullToRefreshUiTest {
         assertEquals(0, list.firstVisibleItemScrollOffset)
         assertEquals(0, pulls, "pulling past the top never triggers standard pull-to-refresh")
         assertTrue(silentPulls > 0, "pulling past the top triggers silent background sync")
+    }
+
+    @Test
+    fun flagOnAndroidSilentShortPullReportsBelowThresholdIgnored() = runRobolectricComposeUiTest {
+        var pulls = 0
+        var silentPulls = 0
+        val ignored = mutableListOf<String>()
+        show(flagOn = true) {
+            val list = rememberLazyListState()
+            val pullMode = rememberRaftRealtimePagePullToRefreshMode()
+            RaftPullToRefresh(
+                isRefreshing = false,
+                onRefresh = { pulls += 1 },
+                modifier = Modifier.fillMaxSize(),
+                enabled = pullMode.enabled,
+                silent = pullMode.silent,
+                onSilentRefresh = { silentPulls += 1 },
+                onPullIgnored = { reason -> ignored += reason },
+            ) {
+                LazyColumn(Modifier.fillMaxSize().testTag("silent-ignored-list"), state = list) {
+                    items((0 until 20).toList()) { index ->
+                        Box(Modifier.fillMaxWidth().height(56.dp)) { BasicText("Row $index") }
+                    }
+                }
+            }
+        }
+        // Short pull (~100 dp): past the 25% min-ignored floor (40 dp) but under the 160 dp trigger.
+        onRoot().performTouchInput {
+            val shortDelta = 100.dp.toPx()
+            swipe(
+                start = Offset(centerX, height * 0.15f),
+                end = Offset(centerX, height * 0.15f + shortDelta),
+                durationMillis = 400,
+            )
+        }
+        mainClock.advanceTimeBy(1_000)
+        assertEquals(0, pulls)
+        assertEquals(0, silentPulls)
+        assertEquals(listOf("below_threshold"), ignored)
+
+        // Full pull past threshold while at top triggers silent refresh and does not report ignored.
+        pullDown()
+        assertEquals(0, pulls)
+        assertEquals(1, silentPulls)
+        assertEquals(listOf("below_threshold"), ignored)
+
+        // Dragging down then all the way back up cancels the pull cleanly without logging ignored.
+        onRoot().performTouchInput {
+            down(Offset(centerX, height * 0.15f))
+            moveTo(Offset(centerX, height * 0.85f), delayMillis = 300)
+            moveTo(Offset(centerX, height * 0.15f), delayMillis = 300)
+            up()
+        }
+        mainClock.advanceTimeBy(1_000)
+        assertEquals(0, pulls)
+        assertEquals(1, silentPulls)
+        assertEquals(listOf("below_threshold"), ignored)
+    }
+
+    @Test
+    fun flagOnAndroidSilentDisabledPastThresholdReportsDisabledIgnored() = runRobolectricComposeUiTest {
+        var pulls = 0
+        var silentPulls = 0
+        val ignored = mutableListOf<String>()
+        show(flagOn = true) {
+            val list = rememberLazyListState()
+            RaftPullToRefresh(
+                isRefreshing = false,
+                onRefresh = { pulls += 1 },
+                modifier = Modifier.fillMaxSize(),
+                enabled = false,
+                silent = true,
+                onSilentRefresh = { silentPulls += 1 },
+                onPullIgnored = { reason -> ignored += reason },
+            ) {
+                LazyColumn(Modifier.fillMaxSize().testTag("silent-disabled-list"), state = list) {
+                    items((0 until 20).toList()) { index ->
+                        Box(Modifier.fillMaxWidth().height(56.dp)) { BasicText("Row $index") }
+                    }
+                }
+            }
+        }
+        // Short pull while disabled does not report disabled or below_threshold.
+        onRoot().performTouchInput {
+            val shortDelta = 100.dp.toPx()
+            swipe(
+                start = Offset(centerX, height * 0.15f),
+                end = Offset(centerX, height * 0.15f + shortDelta),
+                durationMillis = 400,
+            )
+        }
+        mainClock.advanceTimeBy(1_000)
+        assertEquals(0, pulls)
+        assertEquals(0, silentPulls)
+        assertEquals(emptyList(), ignored)
+
+        // Full pull past threshold while disabled reports disabled and starts nothing.
+        pullDown()
+        assertEquals(0, pulls)
+        assertEquals(0, silentPulls)
+        assertEquals(listOf("disabled"), ignored)
     }
 }

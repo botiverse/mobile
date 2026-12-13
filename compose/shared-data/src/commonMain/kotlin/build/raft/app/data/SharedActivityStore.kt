@@ -672,6 +672,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private var lastRowsReadAtEpochMillis: Long? = null
     /** Start time of [loadJob] when it is a foreground reset load (not LoadMore / background). */
     private var foregroundResetLoadStartedAtMillis: Long? = null
+    /** Start time of [loadJob] when it is any reset load (foreground or background; null for LoadMore). */
+    private var inFlightResetLoadStartedAtMillis: Long? = null
     /** The generation of a non-pull refresh a pull joined: it shows the pull spinner until it lands. */
     private var pullJoinedGeneration: Long? = null
     /**
@@ -1400,10 +1402,29 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
 
     private val silentPullGate =
         RaftFreshnessGate(
-            nowMillis = ::raftForegroundGateNowMillis,
+            nowMillis = nowMillis,
             trackOutcome = true,
         )
+    private var silentPullGateOwnerToken: Long = 0L
     private var silentPullJob: Job? = null
+
+    /**
+     * Evaluates whether a [SharedActivityIntent.SilentPull] should supersede the currently active
+     * [loadJob] instead of joining it (#proj-mobile:#650, matching [SharedActivityIntent.PullRefresh]'s
+     * [ActivityPullJoinsInFlightRefreshWindowMillis] 10 s stale window).
+     */
+    private fun silentPullSupersedeDecisionLocked(current: SharedActivityState): Pair<String?, Long?> {
+        val inFlightAgeMillis =
+            inFlightResetLoadStartedAtMillis?.let { startedAt -> (nowMillis() - startedAt).coerceAtLeast(0L) }
+        val supersedeReason =
+            when {
+                inFlightAgeMillis == null -> "not_refresh"
+                current.snapshot == null -> "no_rows"
+                inFlightAgeMillis >= ActivityPullJoinsInFlightRefreshWindowMillis -> "stale_in_flight"
+                else -> null
+            }
+        return supersedeReason to inFlightAgeMillis
+    }
 
     /**
      * Dispatches (or joins a fresh in-flight) [SharedActivityIntent.Refresh] and returns whether
@@ -1412,19 +1433,18 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * silent pull-to-refresh (#proj-mobile:#512).
      */
     suspend fun refreshForFreshness(): Boolean {
-        val ownExternal =
+        val gateToken: Long =
             synchronized(realtimeOwnerLock) {
-                if (!silentPullGate.isInFlight()) {
-                    silentPullGate.onExternalCatchUpStarted(_state.value.ownerServerId)
-                    true
-                } else {
-                    false
-                }
+                val token = ++silentPullGateOwnerToken
+                silentPullJob?.cancel()
+                silentPullJob = null
+                silentPullGate.onExternalCatchUpStarted(_state.value.ownerServerId)
+                token
             }
         var succeeded = false
         var cancelled = false
         try {
-            val (job, outcome) =
+            val handle =
                 scope.raftWithStoreScope {
                     activitySurfaceHidden = false
                     load(
@@ -1434,17 +1454,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         intent = SharedActivityIntent.Refresh,
                         fetchReason = InboxFetchReason.Visibility
                     )
-                    synchronized(realtimeOwnerLock) { loadJob to loadOutcome }
                 }
-            job?.join()
-            succeeded = outcome?.await() ?: false
+            handle?.first?.join()
+            succeeded = handle?.second?.await() ?: false
             return succeeded
         } catch (cancellation: CancellationException) {
             cancelled = true
             throw cancellation
         } finally {
-            if (ownExternal) {
-                synchronized(realtimeOwnerLock) {
+            synchronized(realtimeOwnerLock) {
+                if (silentPullGateOwnerToken == gateToken) {
                     silentPullGate.onCatchUpCompleted(
                         succeeded = if (cancelled) false else succeeded,
                         visible = false,
@@ -1455,47 +1474,31 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     /**
-     * Silent background refresh for Activity pull-to-refresh (#proj-mobile:#512): joins an active
-     * in-flight load or starts a `Background`-priority load with `headerIndicator = false` and
-     * `backgroundRefresh = true`, so neither the pull spinner nor the header refresh spinner flashes.
+     * Silent background refresh for Activity pull-to-refresh (#proj-mobile:#512, #650): joins a
+     * fresh in-flight reset load (< [ActivityPullJoinsInFlightRefreshWindowMillis]), supersedes a
+     * stale (>= 10 s) / empty-snapshot / non-refresh in-flight load, or starts a `Background` load
+     * with `headerIndicator = false` so neither the pull spinner nor the header spinner flashes.
      */
     suspend fun refreshSilentForFreshness(): Boolean {
-        val ownExternal =
+        val gateToken: Long =
             synchronized(realtimeOwnerLock) {
-                if (!silentPullGate.isInFlight()) {
-                    silentPullGate.onExternalCatchUpStarted(_state.value.ownerServerId)
-                    true
-                } else {
-                    false
-                }
+                val token = ++silentPullGateOwnerToken
+                silentPullJob?.cancel()
+                silentPullJob = null
+                silentPullGate.onExternalCatchUpStarted(_state.value.ownerServerId)
+                token
             }
         var succeeded = false
         var cancelled = false
         try {
-            val (job, outcome) =
-                scope.raftWithStoreScope {
-                    val activeExisting = synchronized(realtimeOwnerLock) { loadJob?.takeIf { it.isActive } }
-                    if (activeExisting == null) {
-                        load(
-                            refresh = true,
-                            pullRefresh = false,
-                            backgroundRefresh = true,
-                            headerIndicator = false,
-                            intent = SharedActivityIntent.SilentPull,
-                            fetchReason = InboxFetchReason.Visibility,
-                        )
-                    }
-                    synchronized(realtimeOwnerLock) { loadJob to loadOutcome }
-                }
-            job?.join()
-            succeeded = outcome?.await() ?: false
+            succeeded = runSilentRefreshLoad()
             return succeeded
         } catch (cancellation: CancellationException) {
             cancelled = true
             throw cancellation
         } finally {
-            if (ownExternal) {
-                synchronized(realtimeOwnerLock) {
+            synchronized(realtimeOwnerLock) {
+                if (silentPullGateOwnerToken == gateToken) {
                     silentPullGate.onCatchUpCompleted(
                         succeeded = if (cancelled) false else succeeded,
                         visible = false,
@@ -1505,34 +1508,80 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         }
     }
 
+    private suspend fun runSilentRefreshLoad(): Boolean {
+        val handle =
+            scope.raftWithStoreScope {
+                load(
+                    refresh = true,
+                    pullRefresh = false,
+                    backgroundRefresh = true,
+                    headerIndicator = false,
+                    intent = SharedActivityIntent.SilentPull,
+                    fetchReason = InboxFetchReason.Visibility,
+                )
+            }
+        handle?.first?.join()
+        return handle?.second?.await() ?: false
+    }
+
     /**
-     * Silent pull-to-refresh on Activity (#proj-mobile:#512): runs [refreshSilentForFreshness]
-     * under a 10 s debounce window counting realtime pushes and foreground/reconnect catch-up.
+     * Silent pull-to-refresh on Activity (#proj-mobile:#512, #650): runs [runSilentRefreshLoad]
+     * under a 10 s debounce window counting realtime pushes and foreground/reconnect catch-up, while
+     * still allowing a pull to supersede a stale (>= 10 s) in-flight load even if the gate was held.
      */
     fun requestSilentPull() {
-        val shouldStart =
+        val launched =
             synchronized(realtimeOwnerLock) {
-                silentPullGate.tryStartSilentPull(_state.value.ownerServerId)
-            }
-        if (!shouldStart) return
-        silentPullJob =
-            scope.launch {
-                var succeeded = false
-                var cancelled = false
-                try {
-                    succeeded = refreshSilentForFreshness()
-                } catch (cancellation: CancellationException) {
-                    cancelled = true
-                    throw cancellation
-                } finally {
-                    synchronized(realtimeOwnerLock) {
-                        silentPullGate.onCatchUpCompleted(
-                            succeeded = if (cancelled) false else succeeded,
-                            visible = false,
-                        )
+                val current = _state.value
+                val inFlightLoad = loadJob?.takeUnless { it.isCompleted }
+                val inFlightAgeMillis =
+                    if (inFlightLoad != null) {
+                        inFlightResetLoadStartedAtMillis?.let { startedAt -> (nowMillis() - startedAt).coerceAtLeast(0L) }
+                    } else {
+                        null
                     }
+                val staleSupersede =
+                    inFlightAgeMillis != null && inFlightAgeMillis >= ActivityPullJoinsInFlightRefreshWindowMillis
+                val gateToken: Long =
+                    if (silentPullGate.tryStartSilentPull(current.ownerServerId)) {
+                        ++silentPullGateOwnerToken
+                    } else if (staleSupersede) {
+                        val token = ++silentPullGateOwnerToken
+                        silentPullJob?.cancel()
+                        silentPullJob = null
+                        silentPullGate.onExternalCatchUpStarted(current.ownerServerId)
+                        token
+                    } else {
+                        val ignoredReason = if (silentPullGate.isInFlight()) "silent_in_flight" else "silent_debounced"
+                        diagnosticsLogger(
+                            "store_load domain=activity phase=pull_ignored reason=$ignoredReason " +
+                                "generation=$loadGeneration"
+                        )
+                        return
+                    }
+                scope.launch(start = CoroutineStart.LAZY) {
+                    var succeeded = false
+                    var cancelled = false
+                    try {
+                        succeeded = runSilentRefreshLoad()
+                    } catch (cancellation: CancellationException) {
+                        cancelled = true
+                        throw cancellation
+                    } finally {
+                        synchronized(realtimeOwnerLock) {
+                            if (silentPullGateOwnerToken == gateToken) {
+                                silentPullGate.onCatchUpCompleted(
+                                    succeeded = if (cancelled) false else succeeded,
+                                    visible = false,
+                                )
+                            }
+                        }
+                    }
+                }.also { job ->
+                    silentPullJob = job
                 }
             }
+        launched.start()
     }
 
     fun clear() {
@@ -1541,12 +1590,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             loadGeneration += 1L
             loadJob?.cancel()
             loadJob = null
+            silentPullGateOwnerToken += 1L
             silentPullJob?.cancel()
             silentPullJob = null
             silentPullGate.reset()
             loadOutcome?.complete(false)
             loadOutcome = null
             foregroundResetLoadStartedAtMillis = null
+            inFlightResetLoadStartedAtMillis = null
             realtimeBackgroundReconcileJob?.cancel()
             realtimeBackgroundReconcileJob = null
             realtimeBackgroundReconcileDirty = false
@@ -2110,6 +2161,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 clearRealtimeHighWaterLocked()
                 resetRealtimeCatchUpLocked()
                 resetInPlaceReconcileLocked()
+                silentPullGateOwnerToken += 1L
                 silentPullJob?.cancel()
                 silentPullJob = null
                 silentPullGate.reset()
@@ -5890,17 +5942,35 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         fetchReason: InboxFetchReason? = null,
         /** What asked for a realtime-fallback read; sent as `X-Raft-Fetch-Trigger` (see [InboxRefreshTrigger]). */
         fetchTrigger: InboxRefreshTriggerCount? = null
-    ) {
-        val job =
+    ): Pair<Job, CompletableDeferred<Boolean>>? {
+        var shouldStart = false
+        val handle =
             synchronized(realtimeOwnerLock) {
                 val current = _state.value
                 val inFlightLoad = loadJob?.takeUnless { job -> job.isCompleted }
-                if (backgroundRefresh && inFlightLoad != null) return@synchronized null
+                val isSilentPull = intent == SharedActivityIntent.SilentPull
+                if (!isSilentPull && backgroundRefresh && inFlightLoad != null) return@synchronized null
                 if (backgroundRefresh && !appForeground.value) {
                     // No inbox read in the background (stale recovery, reconcile): one is owed for the return.
                     realtimeReconcileOwedOnForeground = true
                     diagnosticsLogger("store_load domain=activity phase=deferred reason=app_background")
                     return@synchronized null
+                }
+                var silentPullSupersededInFlight = false
+                if (isSilentPull && inFlightLoad != null) {
+                    val (supersedeReason, inFlightAgeMillis) = silentPullSupersedeDecisionLocked(current)
+                    if (supersedeReason == null) {
+                        diagnosticsLogger(
+                            "store_load domain=activity phase=silent_pull_joined generation=$loadGeneration " +
+                                "inFlightAgeMs=$inFlightAgeMillis"
+                        )
+                        return@synchronized loadOutcome?.let { inFlightLoad to it }
+                    }
+                    silentPullSupersededInFlight = true
+                    diagnosticsLogger(
+                        "store_load domain=activity phase=silent_pull_supersedes reason=$supersedeReason " +
+                            "generation=$loadGeneration inFlightAgeMs=${inFlightAgeMillis ?: -1}"
+                    )
                 }
                 if (pullRefresh && inFlightLoad != null) {
                     // Hands f6c3f3a6: a pull over a visible refresh still in flight joins it and
@@ -5920,7 +5990,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             "store_load domain=activity phase=pull_joined generation=$loadGeneration " +
                                 "inFlightAgeMs=$inFlightAgeMillis"
                         )
-                        return@synchronized null
+                        return@synchronized loadOutcome?.let { inFlightLoad to it }
                     }
                     diagnosticsLogger(
                         "store_load domain=activity phase=pull_supersedes reason=$supersedeReason " +
@@ -5937,7 +6007,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             "store_load domain=activity phase=coalesced intent=refresh " +
                                 "generation=$loadGeneration inFlightAgeMs=$inFlightAgeMillis"
                         )
-                        return@synchronized null
+                        return@synchronized loadOutcome?.let { inFlightLoad to it }
                     }
                     if (inFlightAgeMillis != null) {
                         diagnosticsLogger(
@@ -5949,6 +6019,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 if (!refresh && (current.loading || current.refreshing || current.loadingMore || !current.hasMore)) {
                     return@synchronized null
                 }
+                val effectiveBackgroundRefresh =
+                    backgroundRefresh && !(isSilentPull && current.snapshot == null)
                 val generation = ++loadGeneration
                 listReadMark = perReceiverStateVersionStore.readStateAcceptMark()
                 loadFetchLabel = fetchReason to fetchTrigger
@@ -5959,18 +6031,36 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     lastResetLoadStartedAtMillis = startedAtMillis
                     resetLoadsStarted += 1
                 }
-                foregroundResetLoadStartedAtMillis = startedAtMillis.takeIf { refresh && !backgroundRefresh }
+                foregroundResetLoadStartedAtMillis = startedAtMillis.takeIf { refresh && !effectiveBackgroundRefresh }
+                inFlightResetLoadStartedAtMillis = startedAtMillis.takeIf { refresh }
+                if (
+                    silentPullSupersededInFlight &&
+                    effectiveBackgroundRefresh &&
+                    (current.loading || current.refreshing || current.headerRefreshAllowed || current.pullRefreshing || current.loadingMore)
+                ) {
+                    reduceState(
+                        intent,
+                        current.copy(
+                            loading = false,
+                            refreshing = false,
+                            headerRefreshAllowed = false,
+                            pullRefreshing = false,
+                            loadingMore = false,
+                        ),
+                    )
+                }
                 loadJob?.cancel()
                 loadOutcome?.complete(false)
                 val outcome = CompletableDeferred<Boolean>()
                 loadOutcome = outcome
                 // This load owns the background flag now: a superseded background load's own
                 // clean-up below is fenced off by the generation.
-                val backgroundRefreshing = refresh && backgroundRefresh && current.snapshot != null
+                val backgroundRefreshing = refresh && effectiveBackgroundRefresh && _state.value.snapshot != null
                 if (_state.value.backgroundRefreshing != backgroundRefreshing) {
                     _state.update { state -> state.copy(backgroundRefreshing = backgroundRefreshing) }
                 }
-                val showsHeaderIndicator = refresh && headerIndicator && !pullRefresh && !backgroundRefresh
+                val showsHeaderIndicator = refresh && headerIndicator && !pullRefresh && !effectiveBackgroundRefresh
+                shouldStart = true
                 scope.launch(start = CoroutineStart.LAZY) {
                     var loadSucceeded = false
                     val startedAt = TimeSource.Monotonic.markNow()
@@ -5982,7 +6072,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         logActivityLoadStart(
                             refresh = refresh,
                             pullRefresh = pullRefresh,
-                            backgroundRefresh = backgroundRefresh,
+                            backgroundRefresh = effectiveBackgroundRefresh,
                             headerIndicator = showsHeaderIndicator,
                             filter = filter,
                             generation = generation
@@ -5990,7 +6080,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         val session = authStore.readSession()
                         if (session == null) {
                             synchronized(realtimeOwnerLock) {
-                                if (!backgroundRefresh) setLoadError("unauthenticated", append = !refresh)
+                                if (!effectiveBackgroundRefresh) setLoadError("unauthenticated", append = !refresh)
                             }
                             logActivityLoad(
                                 result = "error",
@@ -5998,7 +6088,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 refresh = refresh,
                                 append = !refresh,
                                 filter = filter,
-                                backgroundRefresh = backgroundRefresh,
+                                backgroundRefresh = effectiveBackgroundRefresh,
                                 durationMs = startedAt.elapsedNow().inWholeMilliseconds,
                                 generation = generation,
                                 pullRefresh = pullRefresh
@@ -6008,7 +6098,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         val serverId = session.currentServerId?.let(::ServerId)
                         if (serverId == null) {
                             synchronized(realtimeOwnerLock) {
-                                if (!backgroundRefresh) setLoadError("server_missing", append = !refresh)
+                                if (!effectiveBackgroundRefresh) setLoadError("server_missing", append = !refresh)
                             }
                             logActivityLoad(
                                 result = "error",
@@ -6016,7 +6106,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 refresh = refresh,
                                 append = !refresh,
                                 filter = filter,
-                                backgroundRefresh = backgroundRefresh,
+                                backgroundRefresh = effectiveBackgroundRefresh,
                                 durationMs = startedAt.elapsedNow().inWholeMilliseconds,
                                 generation = generation,
                                 pullRefresh = pullRefresh
@@ -6027,7 +6117,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         val server = session.servers.firstOrNull { it.id == serverId.value }?.toServerSummary()
                         if (server == null) {
                             synchronized(realtimeOwnerLock) {
-                                if (!backgroundRefresh) setLoadError("server_missing", append = !refresh)
+                                if (!effectiveBackgroundRefresh) setLoadError("server_missing", append = !refresh)
                             }
                             // task #436: this exit previously logged nothing. After a start
                             // line, silence is read as "never terminated" — the stuck
@@ -6039,7 +6129,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 refresh = refresh,
                                 append = !refresh,
                                 filter = filter,
-                                backgroundRefresh = backgroundRefresh,
+                                backgroundRefresh = effectiveBackgroundRefresh,
                                 durationMs = startedAt.elapsedNow().inWholeMilliseconds,
                                 generation = generation,
                                 pullRefresh = pullRefresh
@@ -6062,6 +6152,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 clearRealtimeHighWaterLocked()
                                 resetRealtimeCatchUpLocked()
                                 resetSelectedReadFollowupsLocked()
+                                silentPullGateOwnerToken += 1L
                                 silentPullJob?.cancel()
                                 silentPullJob = null
                                 silentPullGate.reset()
@@ -6107,7 +6198,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 } else {
                                     stateBeforeRequest
                                 }
-                            if (backgroundRefresh) {
+                            if (effectiveBackgroundRefresh) {
                                 reduceState(intent, stateWithLocalProfiles)
                             } else {
                                 reduceState(
@@ -6158,7 +6249,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 currentSession.currentServerId == serverId.value
                         if (!requestSessionStillCurrent) {
                             synchronized(realtimeOwnerLock) {
-                                if (generation == loadGeneration && !backgroundRefresh) {
+                                if (generation == loadGeneration && !effectiveBackgroundRefresh) {
                                     val current = _state.value
                                     reduceState(
                                         intent,
@@ -6177,7 +6268,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 refresh = refresh,
                                 append = !refresh,
                                 filter = filter,
-                                backgroundRefresh = backgroundRefresh,
+                                backgroundRefresh = effectiveBackgroundRefresh,
                                 durationMs = startedAt.elapsedNow().inWholeMilliseconds,
                                 generation = generation,
                                 pullRefresh = pullRefresh
@@ -6212,7 +6303,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                                 append = !refresh,
                                                 senderProfiles = senderProfiles,
                                                 intent = intent,
-                                                backgroundRefresh = backgroundRefresh,
+                                                backgroundRefresh = effectiveBackgroundRefresh,
                                                 // #raft-architecture:01d79dc0 / Web preserveLoadedInboxTail:
                                                 // a reset reads one window (<= 100 rows) and preserves
                                                 // the loaded All tail below it instead of chaining
@@ -6231,7 +6322,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 reason = "superseded_before_apply",
                                 generation = generation,
                                 pullRefresh = pullRefresh,
-                                backgroundRefresh = backgroundRefresh,
+                                backgroundRefresh = effectiveBackgroundRefresh,
                                 durationMs = startedAt.elapsedNow().inWholeMilliseconds
                             )
                             return@launch
@@ -6250,7 +6341,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             refresh = refresh,
                             append = !refresh,
                             filter = filter,
-                            backgroundRefresh = backgroundRefresh,
+                            backgroundRefresh = effectiveBackgroundRefresh,
                             durationMs = startedAt.elapsedNow().inWholeMilliseconds,
                             generation = generation,
                             pullRefresh = pullRefresh,
@@ -6263,7 +6354,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             reason = "cancelled",
                             generation = generation,
                             pullRefresh = pullRefresh,
-                            backgroundRefresh = backgroundRefresh,
+                            backgroundRefresh = effectiveBackgroundRefresh,
                             durationMs = startedAt.elapsedNow().inWholeMilliseconds
                         )
                         throw cancellation
@@ -6273,7 +6364,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 if (generation != loadGeneration) {
                                     false
                                 } else {
-                                    if (!backgroundRefresh) setLoadError("activity_network", append = !refresh)
+                                    if (!effectiveBackgroundRefresh) setLoadError("activity_network", append = !refresh)
                                     // A failed read ends the realtime catch-up (web parity, slock #11208).
                                     if (refresh) resetRealtimeCatchUpLocked()
                                     true
@@ -6284,7 +6375,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 reason = "superseded_before_error",
                                 generation = generation,
                                 pullRefresh = pullRefresh,
-                                backgroundRefresh = backgroundRefresh,
+                                backgroundRefresh = effectiveBackgroundRefresh,
                                 durationMs = startedAt.elapsedNow().inWholeMilliseconds
                             )
                             return@launch
@@ -6295,7 +6386,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             refresh = refresh,
                             append = !refresh,
                             filter = filter,
-                            backgroundRefresh = backgroundRefresh,
+                            backgroundRefresh = effectiveBackgroundRefresh,
                             durationMs = startedAt.elapsedNow().inWholeMilliseconds,
                             generation = generation,
                             pullRefresh = pullRefresh
@@ -6304,7 +6395,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         outcome.complete(loadSucceeded)
                         synchronized(realtimeOwnerLock) {
                             if (pullJoinedGeneration == generation) pullJoinedGeneration = null
-                            if (backgroundRefresh && generation == loadGeneration && _state.value.backgroundRefreshing) {
+                            if (generation == loadGeneration) {
+                                inFlightResetLoadStartedAtMillis = null
+                            }
+                            if (effectiveBackgroundRefresh && generation == loadGeneration && _state.value.backgroundRefreshing) {
                                 _state.update { state -> state.copy(backgroundRefreshing = false) }
                             }
                         }
@@ -6312,9 +6406,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 }.also { launched ->
                     launched.invokeOnCompletion { outcome.complete(false) }
                     loadJob = launched
-                }
+                } to outcome
             }
-        job?.start()
+        if (shouldStart) {
+            handle?.first?.start()
+        }
+        return handle
     }
 
     /**

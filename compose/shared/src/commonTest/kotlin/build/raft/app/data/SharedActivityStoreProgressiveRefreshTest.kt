@@ -9,6 +9,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
@@ -69,9 +70,18 @@ class SharedActivityStoreProgressiveRefreshTest {
         inbox: ScriptedInboxRepository,
         logs: MutableList<String> = mutableListOf(),
         tailHasMore: Boolean = false,
-        totalCount: Int = 250
+        totalCount: Int = 250,
+        nowMillis: () -> Long = activityTestClock(scope),
+        nowEpochMillis: () -> Long = { 0L },
     ): SharedActivityStore {
-        val store = activityStore(scope, inbox, diagnosticsLogger = { line -> logs += line })
+        val store =
+            activityStore(
+                scope,
+                inbox,
+                nowMillis = nowMillis,
+                nowEpochMillis = nowEpochMillis,
+                diagnosticsLogger = { line -> logs += line },
+            )
         store.dispatch(SharedActivityIntent.LoadInitial)
         inbox.answer(0, page(rows.take(100), nextOffset = 100, totalCount = totalCount))
         store.dispatch(SharedActivityIntent.LoadMore)
@@ -207,6 +217,179 @@ class SharedActivityStoreProgressiveRefreshTest {
         assertTrue(logs.any { "phase=pull_joined" in it }, logs.joinToString("\n"))
         inbox.answer(3, page(rows.take(100), nextOffset = 100, totalCount = 250))
         assertFalse(store.state.value.pullRefreshing)
+        scope.cancel()
+    }
+
+    @Test
+    fun silentPullJoinsFreshInFlightRefreshThenSupersedesOnceStale() = runBlocking {
+        // #proj-mobile:#650 (Hands c6fbb4bd): under mobile_realtime_pull_refresh_off_v0, a silent
+        // pull joins a fresh (< 10 s) in-flight refresh without spinning up a duplicate read, then
+        // supersedes once the stuck load reaches ActivityPullJoinsInFlightRefreshWindowMillis even
+        // though silentPullGate is held.
+        var now = 1_000L
+        var epochNow = 100_000L
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val inbox = ScriptedInboxRepository()
+        val logs = mutableListOf<String>()
+        val store = loadedStore(scope, inbox, logs, nowMillis = { now }, nowEpochMillis = { epochNow })
+
+        // Make shown rows old so Refresh raises headerRefreshing as well as refreshing.
+        epochNow += 120_000L
+        store.dispatch(SharedActivityIntent.Refresh)
+        assertEquals(4, inbox.calls.size)
+        assertTrue(store.state.value.refreshing)
+        assertTrue(store.state.value.headerRefreshing)
+
+        // Fresh (< 10 s): first silent pull joins the in-flight load.
+        now += 3_000L
+        store.dispatch(SharedActivityIntent.SilentPull)
+        assertEquals(4, inbox.calls.size, "fresh silent pull joins in-flight refresh")
+        assertFalse(store.state.value.pullRefreshing)
+        assertTrue(logs.any { "phase=silent_pull_joined" in it }, logs.joinToString("\n"))
+
+        // Still fresh (< 10 s): second silent pull logs silent_in_flight without restarting.
+        now += 2_000L
+        store.dispatch(SharedActivityIntent.SilentPull)
+        assertEquals(4, inbox.calls.size)
+        assertTrue(logs.any { "phase=pull_ignored reason=silent_in_flight" in it }, logs.joinToString("\n"))
+
+        // Past the 10 s stale window: silent pull supersedes the stuck load and clears orphaned spinners.
+        now += ActivityPullJoinsInFlightRefreshWindowMillis
+        store.dispatch(SharedActivityIntent.SilentPull)
+        assertEquals(5, inbox.calls.size, "stale silent pull supersedes stuck in-flight load")
+        assertTrue(logs.any { "phase=silent_pull_supersedes reason=stale_in_flight" in it }, logs.joinToString("\n"))
+        assertFalse(store.state.value.refreshing, "orphaned refreshing flag cleared on supersede")
+        assertFalse(store.state.value.headerRefreshing, "orphaned header spinner cleared on supersede")
+        assertFalse(store.state.value.pullRefreshing)
+
+        val fresh = activityItem("fresh-after-supersede", unreadCount = 1)
+        inbox.answer(4, page(listOf(fresh) + rows.take(99), nextOffset = 100, totalCount = 251, totalUnreadCount = 1))
+        assertEquals(fresh.key, store.keys.first())
+        assertFalse(store.state.value.refreshing)
+        assertFalse(store.state.value.backgroundRefreshing)
+        scope.cancel()
+    }
+
+    @Test
+    fun silentPullSupersedeErrorClearsOrphanedForegroundSpinnerAndKeepsRows() = runBlocking {
+        var now = 1_000L
+        var epochNow = 100_000L
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val inbox = ScriptedInboxRepository()
+        val store = loadedStore(scope, inbox, nowMillis = { now }, nowEpochMillis = { epochNow })
+
+        epochNow += 120_000L
+        store.dispatch(SharedActivityIntent.Refresh)
+        assertTrue(store.state.value.refreshing)
+        assertTrue(store.state.value.headerRefreshing)
+
+        now += ActivityPullJoinsInFlightRefreshWindowMillis
+        store.dispatch(SharedActivityIntent.SilentPull)
+        assertEquals(5, inbox.calls.size)
+        inbox.answer(4, DataResult.Error(ScreenError(code = "network_error", retryable = true)))
+
+        assertEquals(250, store.state.value.items.size, "existing rows remain visible on silent failure")
+        assertFalse(store.state.value.loading)
+        assertFalse(store.state.value.refreshing, "refreshing must not stay stuck after superseded failure")
+        assertFalse(store.state.value.headerRefreshing, "header spinner must not stay stuck after superseded failure")
+        assertFalse(store.state.value.pullRefreshing)
+        assertFalse(store.state.value.backgroundRefreshing)
+        scope.cancel()
+    }
+
+    @Test
+    fun silentPullSupersedingStuckEmptyInitialLoadSurfacesErrorInsteadOfStuckLoading() = runBlocking {
+        var now = 1_000L
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val inbox = ScriptedInboxRepository()
+        val logs = mutableListOf<String>()
+        val store = activityStore(scope, inbox, nowMillis = { now }, diagnosticsLogger = logs::add)
+
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        assertEquals(1, inbox.calls.size)
+        assertTrue(store.state.value.loading)
+
+        now += ActivityPullJoinsInFlightRefreshWindowMillis
+        store.dispatch(SharedActivityIntent.SilentPull)
+        assertEquals(2, inbox.calls.size)
+        assertTrue(logs.any { "phase=silent_pull_supersedes reason=no_rows" in it }, logs.joinToString("\n"))
+
+        // Rapid follow-up silent pull while the replacement empty load is still fresh (< 10 s)
+        // must not cancel and restart it.
+        now += 500L
+        store.dispatch(SharedActivityIntent.SilentPull)
+        assertEquals(2, inbox.calls.size)
+        assertTrue(logs.any { "phase=pull_ignored reason=silent_in_flight" in it }, logs.joinToString("\n"))
+
+        inbox.answer(1, DataResult.Error(ScreenError(code = "network_error", retryable = true)))
+        assertFalse(store.state.value.loading)
+        assertEquals("network_error", store.state.value.errorCode)
+
+        // Idle silent pull on the error screen (snapshot == null) also surfaces errors cleanly.
+        now += 1_000L
+        store.dispatch(SharedActivityIntent.SilentPull)
+        assertEquals(3, inbox.calls.size)
+        inbox.answer(2, DataResult.Error(ScreenError(code = "server_unavailable", retryable = true)))
+        assertFalse(store.state.value.loading)
+        assertEquals("server_unavailable", store.state.value.errorCode)
+        scope.cancel()
+    }
+
+    @Test
+    fun silentPullDebouncedWithinWindowLogsPullIgnoredAndRunsAfterWindow() = runBlocking {
+        var now = 1_000L
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val inbox = ScriptedInboxRepository()
+        val logs = mutableListOf<String>()
+        val store = loadedStore(scope, inbox, logs, nowMillis = { now })
+
+        store.dispatch(SharedActivityIntent.SilentPull)
+        assertEquals(4, inbox.calls.size)
+        inbox.answer(3, page(rows.take(100), nextOffset = 100, totalCount = 250))
+
+        now += 3_000L
+        store.dispatch(SharedActivityIntent.SilentPull)
+        assertEquals(4, inbox.calls.size, "silent pull inside 10 s window is debounced")
+        assertTrue(logs.any { "phase=pull_ignored reason=silent_debounced" in it }, logs.joinToString("\n"))
+
+        // Past the 10 s virtual-clock coalesce window, silent pull executes again.
+        now += RAFT_FRESHNESS_COALESCE_MILLIS
+        store.dispatch(SharedActivityIntent.SilentPull)
+        assertEquals(5, inbox.calls.size, "silent pull after 10 s virtual window runs again")
+        inbox.answer(4, page(rows.take(100), nextOffset = 100, totalCount = 250))
+        scope.cancel()
+    }
+
+    @Test
+    fun refreshForFreshnessSupersedingSilentPullRetainsGateOwnershipAndDebouncesAfterSuccess() = runBlocking {
+        var now = 1_000L
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val inbox = ScriptedInboxRepository()
+        val logs = mutableListOf<String>()
+        val store = loadedStore(scope, inbox, logs, nowMillis = { now })
+
+        // Start a silent pull (background load); then a foreground freshness refresh supersedes it.
+        store.dispatch(SharedActivityIntent.SilentPull)
+        assertEquals(4, inbox.calls.size)
+
+        now += 500L
+        val freshnessDeferred = scope.async { store.refreshForFreshness() }
+        assertEquals(5, inbox.calls.size, "foreground freshness catch-up supersedes background silent pull")
+
+        // While freshness is still in flight, another silent pull (< 10 s) must be treated as in-flight.
+        now += 500L
+        store.dispatch(SharedActivityIntent.SilentPull)
+        assertEquals(5, inbox.calls.size)
+        assertTrue(logs.any { "phase=pull_ignored reason=silent_in_flight" in it }, logs.joinToString("\n"))
+
+        // Once freshness succeeds, its completion commits the 10 s debounce window on silentPullGate.
+        inbox.answer(4, page(rows.take(100), nextOffset = 100, totalCount = 250))
+        assertTrue(freshnessDeferred.await())
+
+        now += 2_000L
+        store.dispatch(SharedActivityIntent.SilentPull)
+        assertEquals(5, inbox.calls.size, "freshness success must debounce silent pull inside 10 s")
+        assertTrue(logs.any { "phase=pull_ignored reason=silent_debounced" in it }, logs.joinToString("\n"))
         scope.cancel()
     }
 }

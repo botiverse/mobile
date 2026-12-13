@@ -1,5 +1,7 @@
 package build.raft.app.data
 
+import build.raft.app.network.RAFT_KTOR_CONNECT_TIMEOUT_MILLIS
+import build.raft.app.network.RAFT_KTOR_REQUEST_TIMEOUT_MILLIS
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -191,7 +193,7 @@ class SharedAuthRefreshSingleFlightTest {
                             transportDiagnostics = diagnostics,
                         )
                     ),
-                beforeResponse = { now += 9_000L },
+                beforeResponse = { now += AUTH_REFRESH_REPLAY_RETRY_WINDOW_MILLIS + 1_000L },
             )
         val result =
             SharedAuthRefreshCoordinator(sessionStore = store, authApi = api, clockMillis = { now })
@@ -201,5 +203,51 @@ class SharedAuthRefreshSingleFlightTest {
         assertEquals(1, api.refreshCalls, "past the replay window: no second attempt")
         assertEquals("refresh_replay_window_elapsed", failure.contractCode)
         assertEquals(diagnostics, failure.transportDiagnostics)
+    }
+
+    @Test
+    fun refreshTimeoutOutlivesConnectAndStaysUnderRequestBudget() {
+        assertTrue(
+            AUTH_REFRESH_ATTEMPT_TIMEOUT_MILLIS > RAFT_KTOR_CONNECT_TIMEOUT_MILLIS,
+            "a single refresh attempt must outlive a 5 s cold connect / slow TLS handshake",
+        )
+        assertTrue(
+            AUTH_REFRESH_MAX_ATTEMPTS * AUTH_REFRESH_ATTEMPT_TIMEOUT_MILLIS < RAFT_KTOR_REQUEST_TIMEOUT_MILLIS,
+            "the worst-case refresh flight must stay strictly under the 30 s caller request budget",
+        )
+        assertEquals(
+            AUTH_REFRESH_MAX_ATTEMPTS * AUTH_REFRESH_ATTEMPT_TIMEOUT_MILLIS,
+            AUTH_REFRESH_REPLAY_RETRY_WINDOW_MILLIS,
+        )
+        assertEquals(399_000L, RAFT_UPLOAD_SCHEDULER_BACKSTOP_MILLIS)
+    }
+
+    @Test
+    fun slowFirstAttemptWithinReplayWindowStillGetsItsSingleReplayRetry() = runBlocking {
+        // #proj-mobile:#650 (Hands c6fbb4bd): a cold TLS handshake taking > 4 s (and up to the
+        // 12 s attempt budget) still fits inside AUTH_REFRESH_REPLAY_RETRY_WINDOW_MILLIS so one
+        // transport failure gets its single same-token replay instead of failing on attempt 1.
+        var now = 5_000_000L
+        val store = InMemoryRaftAuthSessionStore(authRefreshFixtureSession("cold-access", "cold-refresh"))
+        val api =
+            FakeRefreshAuthApi(
+                refreshTokenAssertion = "cold-refresh",
+                responses =
+                    listOf(
+                        AuthApiResult.Failure(code = 0, errorBodyText = """{"error":"network_error"}"""),
+                        AuthApiResult.Success(AuthRefreshResponse("cold-new-access", "cold-new-refresh")),
+                    ),
+                beforeResponse = {
+                    if (now == 5_000_000L) now += AUTH_REFRESH_ATTEMPT_TIMEOUT_MILLIS
+                },
+            )
+
+        val result =
+            SharedAuthRefreshCoordinator(sessionStore = store, authApi = api, clockMillis = { now })
+                .refreshSession(failedAccessToken = "cold-access", clearOnUnauthorized = false, reason = "proactive_expired", caller = "inbox")
+
+        assertEquals(2, api.refreshCalls)
+        assertEquals("cold-new-access", (result as SharedAuthRefreshResult.Success).session.accessToken)
+        assertEquals("cold-new-refresh", store.readSession()?.refreshToken)
     }
 }

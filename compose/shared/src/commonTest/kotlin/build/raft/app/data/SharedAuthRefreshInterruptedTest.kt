@@ -39,7 +39,7 @@ class SharedAuthRefreshInterruptedTest {
                 responses = listOf(retired, AuthApiResult.Success(AuthRefreshResponse("resume-new-access", "resume-new-refresh"))),
                 beforeResponse = { call ->
                     if (call == 1) {
-                        // Suspended mid-refresh for 275 s, then back: past the 8 s replay window.
+                        // Suspended mid-refresh for 275 s, then back: past the replay window.
                         visibility.edge(toForeground = false)
                         now += 275_000L
                         visibility.edge(toForeground = true)
