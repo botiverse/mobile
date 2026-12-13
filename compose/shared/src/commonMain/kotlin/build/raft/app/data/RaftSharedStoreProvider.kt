@@ -1287,6 +1287,37 @@ internal class RaftSharedStoreProvider private constructor(
     /** Owner/server/query-scoped LRU snapshot cache for Artifacts Home Frame-1 warm renders (#proj-mobile:#386). */
     internal val artifactsHomeSnapshotCache = ArtifactsHomeSnapshotCache()
 
+    /**
+     * #proj-mobile:#638: pre-seeds the [task] snapshot in [threadPayloadStore] before pushing a
+     * task conversation from a surface that already holds [task] (Tasks tab, pending task
+     * hand-off), so the pushed page builds its header on Frame 1 while leaving the authoritative
+     * ref cache to the server fetch.
+     */
+    internal fun seedTaskConversationHeaderHint(
+        serverId: String?,
+        principalId: String?,
+        conversationChannelId: ChannelId,
+        task: build.raft.app.model.TaskSummary,
+    ) {
+        val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val cleanPrincipalId = principalId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val cleanConversationId = conversationChannelId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanConversationChannelId = ChannelId(cleanConversationId)
+        val matchesConversation =
+            task.conversationChannelId == null ||
+                task.conversationChannelId == cleanConversationChannelId ||
+                build.raft.app.parseConversationKindOrNull(task.channelType) == ConversationKind.Joint
+        if (!matchesConversation) return
+        val key =
+            build.raft.app.thread.SharedTaskConversationRefKey(
+                environmentId = apiEnvironmentStore.current().apiBaseUrl,
+                principalId = cleanPrincipalId,
+                serverId = cleanServerId,
+                conversationChannelId = cleanConversationId,
+            )
+        threadPayloadStore.seedTaskConversationHeaderHint(key = key, task = task)
+    }
+
     /** The account's local data on sign-out and on server-access loss (see the class). */
     private val accountLocalData =
         AccountLocalData(

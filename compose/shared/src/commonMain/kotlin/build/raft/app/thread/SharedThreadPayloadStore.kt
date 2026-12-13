@@ -179,6 +179,7 @@ internal class SharedThreadPayloadStore(
     // (bounded, least recently used first) so a reopen resolves composer access without a request.
     private val taskConversationRefLock = SynchronizedObject()
     private val taskConversationRefs = LinkedHashMap<SharedTaskConversationRefKey, TaskConversationChannelRef>()
+    private val taskConversationSeedTasks = LinkedHashMap<SharedTaskConversationRefKey, build.raft.app.model.TaskSummary>()
     private val taskConversationRefFlights =
         mutableMapOf<SharedTaskConversationRefKey, Deferred<DataResult<TaskConversationChannelRef>>>()
 
@@ -186,6 +187,30 @@ internal class SharedThreadPayloadStore(
         synchronized(taskConversationRefLock) {
             taskConversationRefs.remove(key)?.also { taskConversationRefs[key] = it }
         }
+
+    fun cachedTaskConversationSeedTask(key: SharedTaskConversationRefKey): build.raft.app.model.TaskSummary? =
+        synchronized(taskConversationRefLock) {
+            taskConversationSeedTasks.remove(key)?.also { taskConversationSeedTasks[key] = it }
+        }
+
+    /**
+     * #proj-mobile:#638: pre-seeds the known [task] snapshot right before opening from a surface
+     * that already holds the [build.raft.app.model.TaskSummary] (such as the app shell's Tasks
+     * tab), so the pushed page builds its header in Frame 1 instead of mid-slide. Leaves
+     * [taskConversationRefs] untouched so the authoritative ref still comes from the server fetch.
+     */
+    fun seedTaskConversationHeaderHint(
+        key: SharedTaskConversationRefKey,
+        task: build.raft.app.model.TaskSummary,
+    ) {
+        synchronized(taskConversationRefLock) {
+            taskConversationSeedTasks.remove(key)
+            taskConversationSeedTasks[key] = task
+            while (taskConversationSeedTasks.size > SharedThreadTaskConversationRefCacheLimit) {
+                taskConversationSeedTasks.remove(taskConversationSeedTasks.keys.first())
+            }
+        }
+    }
 
     /**
      * The ref of a task conversation: the cached one, else one shared fetch. The fetch runs on this
@@ -246,6 +271,7 @@ internal class SharedThreadPayloadStore(
         val cancelled =
             synchronized(taskConversationRefLock) {
                 taskConversationRefs.keys.removeAll(matching)
+                taskConversationSeedTasks.keys.removeAll(matching)
                 val flights = taskConversationRefFlights.filterKeys(matching)
                 flights.keys.forEach(taskConversationRefFlights::remove)
                 flights.values
@@ -417,6 +443,7 @@ internal class SharedThreadPayloadStore(
      */
     fun dropServer(serverId: String) {
         if (serverId.isBlank()) return
+        clearTaskConversationRefs { key -> key.serverId == serverId }
         freshnessLedger.retireOwnersMatching(serverId = serverId) { true }
         synchronized(recencyLock) {
             payloads.update { current -> current.filterKeys { key -> key.payloadKey.serverId != serverId } }
@@ -432,6 +459,7 @@ internal class SharedThreadPayloadStore(
      */
     fun evictConversation(serverId: String, threadId: String, ownerScopeId: String) {
         if (serverId.isBlank() || threadId.isBlank() || ownerScopeId.isBlank()) return
+        clearTaskConversationRefs { key -> key.serverId == serverId && key.conversationChannelId == threadId }
         val key = sharedThreadOwnedPayloadCacheKey(ownerScopeId, serverId, threadId)
         freshnessLedger.advanceAndRun(serverId, threadId, ownerScopeId, cause = "access_lost") { _, _ ->
             synchronized(recencyLock) {

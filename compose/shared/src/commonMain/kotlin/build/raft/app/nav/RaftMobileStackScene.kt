@@ -122,7 +122,14 @@ class RaftMobileStackScene<T : Any>(
         // (RaftMobileStackShellOnceUiTest covers push, pop and predictive back).
         if (scope.transition.targetState == EnterExitState.Visible) {
             val root = entries.first()
-            motion.rootShown = root === top || (root === below && pushed && (entering || sliding))
+            // #proj-mobile:#638: keep the covered root shown through the final slide frame until
+            // the settle effect advances `motion.settledTop` and closes `transitions?.onSettled`
+            // (so the covered shell tab does not run its `LocalRaftPageShown=false` teardown
+            // recomposition inside the transition's last frame).
+            val settlingPushOverRoot =
+                root === below && pushed && slide != null && motion.settledTop == root.contentKey
+            motion.rootShown =
+                root === top || (root === below && pushed && (entering || sliding)) || settlingPushOverRoot
         }
         entries.forEach { entry ->
             key(entry.contentKey) {

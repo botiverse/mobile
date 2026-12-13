@@ -1903,6 +1903,27 @@ internal class SharedThreadDataSource(
     suspend fun loadTaskConversationTitle(conversationChannelId: ChannelId): String? =
         itemActions.loadTaskConversationTitle(conversationChannelId)
 
+    private fun taskConversationRefKey(
+        conversationChannelId: ChannelId,
+        session: StoredAuthSession?,
+        serverIdOverride: String? = null,
+    ): SharedTaskConversationRefKey? {
+        val readerSession = session ?: return null
+        val principalId = readerSession.user.id.trim().takeIf { it.isNotEmpty() } ?: return null
+        val cleanConversationId = conversationChannelId.value.trim().takeIf { it.isNotEmpty() } ?: return null
+        val serverId =
+            serverIdOverride?.trim()?.takeIf { it.isNotEmpty() }
+                ?: selectedServerStore?.selectedServerId?.value?.trim()?.takeIf { it.isNotEmpty() }
+                ?: readerSession.currentServerId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return null
+        return SharedTaskConversationRefKey(
+            environmentId = cacheEnvironmentIdProvider(),
+            principalId = principalId,
+            serverId = serverId,
+            conversationChannelId = cleanConversationId,
+        )
+    }
+
     /**
      * The task and parent channel behind [conversationChannelId] when this process already resolved
      * them for [session] ([loadTaskConversationRef]'s cache); no I/O, null when not cached.
@@ -1910,17 +1931,23 @@ internal class SharedThreadDataSource(
     fun peekTaskConversationRef(
         conversationChannelId: ChannelId,
         session: StoredAuthSession?,
+        serverIdOverride: String? = null,
     ): TaskConversationChannelRef? {
-        val readerSession = session ?: return null
-        val serverId = readerSession.currentServerId?.takeIf { it.isNotBlank() } ?: return null
-        return payloadCache.cachedTaskConversationRef(
-            SharedTaskConversationRefKey(
-                environmentId = cacheEnvironmentIdProvider(),
-                principalId = readerSession.user.id,
-                serverId = serverId,
-                conversationChannelId = conversationChannelId.value,
-            )
-        )
+        val key = taskConversationRefKey(conversationChannelId, session, serverIdOverride) ?: return null
+        return payloadCache.cachedTaskConversationRef(key)
+    }
+
+    /**
+     * The [TaskSummary] pre-seeded by the opening surface (such as the app shell's Tasks tab,
+     * #proj-mobile:#638) for [conversationChannelId] under [session]; no I/O, null when absent.
+     */
+    fun peekTaskConversationSeedTask(
+        conversationChannelId: ChannelId,
+        session: StoredAuthSession?,
+        serverIdOverride: String? = null,
+    ): build.raft.app.model.TaskSummary? {
+        val key = taskConversationRefKey(conversationChannelId, session, serverIdOverride) ?: return null
+        return payloadCache.cachedTaskConversationSeedTask(key)
     }
 
     /** Task v2: the task and parent channel behind a task conversation channel. */
@@ -1936,15 +1963,7 @@ internal class SharedThreadDataSource(
             } catch (_: Throwable) {
                 DataResult.Error(ScreenError(code = "task_conversation_ref_network", retryable = true, traceId = null))
             }
-        val session = readSession()
-        val serverId = session?.currentServerId?.takeIf { it.isNotBlank() } ?: return load()
-        val key =
-            SharedTaskConversationRefKey(
-                environmentId = cacheEnvironmentIdProvider(),
-                principalId = session.user.id,
-                serverId = serverId,
-                conversationChannelId = conversationChannelId.value,
-            )
+        val key = taskConversationRefKey(conversationChannelId, readSession()) ?: return load()
         // The ref never changes: a reopen reads it from the process-wide cache, and the shared fetch
         // outlives a caller that stops waiting (see [SharedThreadPayloadStore.taskConversationRef]).
         return payloadCache.taskConversationRef(key) { load() }

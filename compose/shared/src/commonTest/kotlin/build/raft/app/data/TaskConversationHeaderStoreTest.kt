@@ -474,6 +474,161 @@ class TaskConversationHeaderStoreTest {
         assertNull(refOnly.state.value.barTask(listed = null), "no cached task: the head waits for the list")
     }
 
+    @Test
+    fun seedTaskConversationHeaderFallsBackToServerScopeAndSeededTaskFromAppShell() = runTest {
+        // #proj-mobile:#638: opening from the app shell's Tasks tab or Activity often has no
+        // SharedTasksScope.Channel projection yet, but does have SharedTasksScope.Server or the
+        // TaskSummary handed over by openTaskPage.
+        val serverTask = task(TaskStatus.InProgress)
+        val serverStore = SharedTasksDataStore()
+        serverStore.loadSnapshot("server-1", SharedTasksScope.Server, forceRefresh = true) {
+            DataResult.Content(TaskSnapshot(tasks = listOf(serverTask), summaryCounts = emptyMap()))
+        }
+
+        // 1. Cached ref + empty channel scope -> resolves task from SharedTasksScope.Server.
+        val fromServerWithRef =
+            TaskConversationHeaderViewModel(
+                conversationChannelId = ChannelId("conv-1"),
+                loadRef = { error("seeded ref must not load") },
+                follow = { DataResult.Content(ThreadActionResult(it, changed = true)) },
+                unfollow = { DataResult.Content(ThreadActionResult(it, changed = true)) },
+                scopeOverride = this,
+            )
+        build.raft.app.thread.seedTaskConversationHeader(
+            headerViewModel = fromServerWithRef,
+            ref = TaskConversationChannelRef(ChannelId("conv-1"), ChannelId("channel-1"), TaskId("task-1")),
+            serverId = "server-1",
+            tasksDataStore = serverStore,
+        )
+        assertEquals(TaskConversationRefStatus.Resolved, fromServerWithRef.state.value.refStatus)
+        assertEquals(serverTask, fromServerWithRef.state.value.barTask(listed = null))
+
+        // 2. No cached ref (e.g. Activity / notification open) -> resolves ref + task from SharedTasksScope.Server.
+        val fromServerWithoutRef =
+            TaskConversationHeaderViewModel(
+                conversationChannelId = ChannelId("conv-1"),
+                loadRef = { error("server projection ref must not reload") },
+                follow = { DataResult.Content(ThreadActionResult(it, changed = true)) },
+                unfollow = { DataResult.Content(ThreadActionResult(it, changed = true)) },
+                scopeOverride = this,
+            )
+        build.raft.app.thread.seedTaskConversationHeader(
+            headerViewModel = fromServerWithoutRef,
+            ref = null,
+            serverId = "server-1",
+            tasksDataStore = serverStore,
+        )
+        assertEquals(
+            TaskConversationChannelRef(ChannelId("conv-1"), ChannelId("channel-1"), TaskId("task-1")),
+            fromServerWithoutRef.state.value.ref,
+        )
+        assertEquals(serverTask, fromServerWithoutRef.state.value.barTask(listed = null))
+
+        // 3. Empty SharedTasksDataStore + seededTask handed over by openTaskPage -> seeds ref + task on Frame 1.
+        val fromOpenTaskSeed =
+            TaskConversationHeaderViewModel(
+                conversationChannelId = ChannelId("conv-1"),
+                loadRef = { error("seededTask ref must not reload") },
+                follow = { DataResult.Content(ThreadActionResult(it, changed = true)) },
+                unfollow = { DataResult.Content(ThreadActionResult(it, changed = true)) },
+                scopeOverride = this,
+            )
+        build.raft.app.thread.seedTaskConversationHeader(
+            headerViewModel = fromOpenTaskSeed,
+            ref = null,
+            serverId = "server-1",
+            tasksDataStore = SharedTasksDataStore(),
+            seededTask = serverTask,
+        )
+        assertEquals(
+            TaskConversationChannelRef(ChannelId("conv-1"), ChannelId("channel-1"), TaskId("task-1")),
+            fromOpenTaskSeed.state.value.ref,
+        )
+        assertEquals(serverTask, fromOpenTaskSeed.state.value.barTask(listed = null))
+
+        // 4. SharedThreadPayloadStore hint cache round-trips only the seed task and never populates
+        //    the authoritative server ref cache (taskConversationRefs).
+        val payloadStore = build.raft.app.thread.SharedThreadPayloadStore(backgroundScope, prewarmStartIntervalMillis = 0L)
+        val key =
+            build.raft.app.thread.SharedTaskConversationRefKey(
+                environmentId = "https://api.test",
+                principalId = "user-1",
+                serverId = "server-1",
+                conversationChannelId = "conv-1",
+            )
+        payloadStore.seedTaskConversationHeaderHint(key = key, task = serverTask)
+        assertNull(payloadStore.cachedTaskConversationRef(key), "client hint must not populate taskConversationRefs")
+        assertEquals(serverTask, payloadStore.cachedTaskConversationSeedTask(key))
+
+        payloadStore.seedTaskConversationHeaderHint(key = key, task = serverTask.copy(status = TaskStatus.Done))
+        assertNull(payloadStore.cachedTaskConversationRef(key))
+        assertEquals(TaskStatus.Done, payloadStore.cachedTaskConversationSeedTask(key)?.status)
+
+        val fetchedRef = TaskConversationChannelRef(ChannelId("conv-1"), ChannelId("channel-1"), TaskId("task-1"))
+        val loadedRef = payloadStore.taskConversationRef(key) { DataResult.Content(fetchedRef) }
+        assertEquals(DataResult.Content(fetchedRef), loadedRef)
+        assertEquals(fetchedRef, payloadStore.cachedTaskConversationRef(key))
+
+        // 5. Tenny rule 2: conversation eviction and server drop clear cached task refs and seeded tasks.
+        val otherConvKey = key.copy(conversationChannelId = "conv-2")
+        val otherServerKey = key.copy(serverId = "server-2")
+        val otherConvRef = TaskConversationChannelRef(ChannelId("conv-2"), ChannelId("channel-1"), TaskId("task-2"))
+        val otherServerRef = TaskConversationChannelRef(ChannelId("conv-1"), ChannelId("channel-9"), TaskId("task-9"))
+        payloadStore.taskConversationRef(otherConvKey) { DataResult.Content(otherConvRef) }
+        payloadStore.seedTaskConversationHeaderHint(
+            key = otherConvKey,
+            task = serverTask.copy(id = TaskId("task-2"), conversationChannelId = ChannelId("conv-2")),
+        )
+        payloadStore.taskConversationRef(otherServerKey) { DataResult.Content(otherServerRef) }
+        payloadStore.seedTaskConversationHeaderHint(
+            key = otherServerKey,
+            task = serverTask.copy(id = TaskId("task-9")),
+        )
+        payloadStore.evictConversation(serverId = "server-1", threadId = "conv-1", ownerScopeId = "owner-1")
+        assertNull(payloadStore.cachedTaskConversationRef(key))
+        assertNull(payloadStore.cachedTaskConversationSeedTask(key))
+        assertEquals(TaskId("task-2"), payloadStore.cachedTaskConversationRef(otherConvKey)?.taskId)
+        assertEquals(TaskId("task-2"), payloadStore.cachedTaskConversationSeedTask(otherConvKey)?.id)
+        assertEquals(TaskId("task-9"), payloadStore.cachedTaskConversationRef(otherServerKey)?.taskId)
+        assertEquals(TaskId("task-9"), payloadStore.cachedTaskConversationSeedTask(otherServerKey)?.id)
+
+        payloadStore.dropServer("server-1")
+        assertNull(payloadStore.cachedTaskConversationRef(otherConvKey))
+        assertNull(payloadStore.cachedTaskConversationSeedTask(otherConvKey))
+        assertEquals(TaskId("task-9"), payloadStore.cachedTaskConversationRef(otherServerKey)?.taskId)
+        assertEquals(TaskId("task-9"), payloadStore.cachedTaskConversationSeedTask(otherServerKey)?.id)
+
+        // 6. Mismatched non-joint seededTask is ignored; joint-channel task with local conversation id is accepted.
+        val mismatchedViewModel =
+            TaskConversationHeaderViewModel(
+                conversationChannelId = ChannelId("conv-1"),
+                loadRef = { error("not loaded") },
+                follow = { DataResult.Content(ThreadActionResult(it, changed = true)) },
+                unfollow = { DataResult.Content(ThreadActionResult(it, changed = true)) },
+                scopeOverride = this,
+            )
+        build.raft.app.thread.seedTaskConversationHeader(
+            headerViewModel = mismatchedViewModel,
+            ref = null,
+            serverId = "server-1",
+            tasksDataStore = SharedTasksDataStore(),
+            seededTask = serverTask.copy(conversationChannelId = ChannelId("conv-other")),
+        )
+        assertEquals(TaskConversationRefStatus.Loading, mismatchedViewModel.state.value.refStatus)
+        assertNull(mismatchedViewModel.state.value.barTask(listed = null))
+
+        val jointTask = serverTask.copy(channelType = "joint", conversationChannelId = ChannelId("conv-canonical"))
+        build.raft.app.thread.seedTaskConversationHeader(
+            headerViewModel = mismatchedViewModel,
+            ref = null,
+            serverId = "server-1",
+            tasksDataStore = SharedTasksDataStore(),
+            seededTask = jointTask,
+        )
+        assertEquals(TaskConversationRefStatus.Resolved, mismatchedViewModel.state.value.refStatus)
+        assertEquals(jointTask, mismatchedViewModel.state.value.barTask(listed = null))
+    }
+
     private fun task(status: TaskStatus): TaskSummary =
         parseSharedServerTasksPayload("""{"tasks":[${taskDtoJson(conversationFollowed = null)}]}""")
             ?.tasks

@@ -776,6 +776,14 @@ private fun TaskPendingConversationRoute(pageVisible: Boolean) {
                 shellInstanceId = storeScope.shellInstanceId,
                 initialServerId = serverId,
             )
+        (resolvedConversationChannelId ?: targetTask.conversationChannelId)?.let { convId ->
+            sharedStores.seedTaskConversationHeaderHint(
+                serverId = serverId,
+                principalId = session?.user?.id,
+                conversationChannelId = convId,
+                task = targetTask,
+            )
+        }
         RaftProductEvents.recorder.markTaskThreadOpening(launchPayload.instanceId)
         RaftRatingPrompt.onTaskOpened(targetTask)
         bridge.log(

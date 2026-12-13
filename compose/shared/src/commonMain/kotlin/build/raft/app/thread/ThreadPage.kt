@@ -2081,21 +2081,59 @@ internal data class ThreadTaskConversationState(
 
 /**
  * Seeds [headerViewModel] from what this process already knows ([ref] from the task conversation ref
- * cache, its task from the channel's shared task projection); no I/O, nothing without a cached ref.
+ * cache, [seededTask] handed over by the opening surface such as `openTaskPage`, or the server-wide
+ * / channel shared task projections in [tasksDataStore]); no I/O, nothing without a routable ref
+ * for this server (#proj-mobile:#269, #proj-mobile:#638).
  */
 internal fun seedTaskConversationHeader(
     headerViewModel: TaskConversationHeaderViewModel,
     ref: TaskConversationChannelRef?,
     serverId: String?,
     tasksDataStore: SharedTasksDataStore?,
+    seededTask: TaskSummary? = null,
 ) {
-    if (ref == null) return
+    val conversationChannelId = headerViewModel.state.value.conversationChannelId
+    val matchingSeededTask =
+        seededTask?.takeIf { candidate ->
+            candidate.conversationChannelId == null ||
+                candidate.conversationChannelId == conversationChannelId ||
+                build.raft.app.parseConversationKindOrNull(candidate.channelType) == ConversationKind.Joint
+        }
+    val serverTasks by lazy(LazyThreadSafetyMode.NONE) {
+        tasksDataStore?.projection(serverId, SharedTasksScope.Server)?.tasks.orEmpty()
+    }
+    val serverTaskByConversation by lazy(LazyThreadSafetyMode.NONE) {
+        serverTasks.firstOrNull { candidate ->
+            candidate.conversationChannelId == conversationChannelId && candidate.channelId != null
+        }
+    }
+    val resolvedRef =
+        ref
+            ?: matchingSeededTask?.channelId?.let { parentChannelId ->
+                TaskConversationChannelRef(
+                    conversationChannelId = conversationChannelId,
+                    parentChannelId = parentChannelId,
+                    taskId = matchingSeededTask.id,
+                )
+            }
+            ?: serverTaskByConversation?.let { matched ->
+                matched.channelId?.let { parentChannelId ->
+                    TaskConversationChannelRef(
+                        conversationChannelId = conversationChannelId,
+                        parentChannelId = parentChannelId,
+                        taskId = matched.id,
+                    )
+                }
+            }
+            ?: return
     val task =
         tasksDataStore
-            ?.projection(serverId, SharedTasksScope.Channel(ref.parentChannelId))
+            ?.projection(serverId, SharedTasksScope.Channel(resolvedRef.parentChannelId))
             ?.tasks
-            ?.firstOrNull { it.id == ref.taskId }
-    headerViewModel.seed(ref, task)
+            ?.firstOrNull { it.id == resolvedRef.taskId }
+            ?: serverTasks.firstOrNull { it.id == resolvedRef.taskId }
+            ?: matchingSeededTask?.takeIf { it.id == resolvedRef.taskId }
+    headerViewModel.seed(resolvedRef, task)
 }
 
 @Composable
@@ -2179,9 +2217,10 @@ private fun rememberThreadTaskConversationState(
                 // in the push's first frame (seeded ref and task), not in the middle of the slide.
                 seedTaskConversationHeader(
                     headerViewModel = headerViewModel,
-                    ref = dataSource.peekTaskConversationRef(taskConversationId, currentSession),
+                    ref = dataSource.peekTaskConversationRef(taskConversationId, currentSession, currentServerId),
                     serverId = currentServerId,
                     tasksDataStore = tasksDataStore,
+                    seededTask = dataSource.peekTaskConversationSeedTask(taskConversationId, currentSession, currentServerId),
                 )
             }
         }
