@@ -1257,6 +1257,13 @@ internal class BridgeModule : Module() {
             }
         }
 
+    /** Opens this app's system settings page (Photos, Camera, Microphone permissions). */
+    suspend fun openAppSettings(): Boolean {
+        val command = JSONObject()
+        command.put("action", "openAppSettings")
+        return settingsCapability(command)?.optString("status") == "ok"
+    }
+
     /**
      * Keeps a native settings capability callback alive until the host marks the response
      * terminal. Used only for fenced, progress-bearing operations such as feedback diagnostics.

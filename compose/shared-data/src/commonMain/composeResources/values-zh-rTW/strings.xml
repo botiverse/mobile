@@ -1359,6 +1359,7 @@
     <string name="thread_image_preview_retry_save_to_photos">重新儲存到照片</string>
     <string name="thread_image_preview_saved_to_photos">已儲存到照片</string>
     <string name="thread_image_preview_photos_permission_denied">請在「設定」中允許取用照片，然後再試一次。</string>
+    <string name="thread_attachment_camera_permission_denied">請在「設定」中允許取用相機，然後再試一次。</string>
     <string name="thread_image_preview_photos_permission_restricted">此裝置限制了照片的取用。</string>
     <string name="thread_image_preview_photos_unsupported">此附件不是支援的圖片格式。</string>
     <string name="thread_image_preview_photos_save_failed">無法將此圖片儲存到照片，請再試一次。</string>

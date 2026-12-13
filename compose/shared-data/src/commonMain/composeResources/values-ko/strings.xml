@@ -1359,6 +1359,7 @@
     <string name="thread_image_preview_retry_save_to_photos">사진에 다시 저장</string>
     <string name="thread_image_preview_saved_to_photos">사진에 저장했어요</string>
     <string name="thread_image_preview_photos_permission_denied">설정에서 사진 접근을 허용한 후 다시 시도해 주세요.</string>
+    <string name="thread_attachment_camera_permission_denied">설정에서 카메라 접근을 허용한 후 다시 시도해 주세요.</string>
     <string name="thread_image_preview_photos_permission_restricted">이 기기에서는 사진 접근이 제한되어 있어요.</string>
     <string name="thread_image_preview_photos_unsupported">이 첨부 파일은 지원되는 이미지가 아니에요.</string>
     <string name="thread_image_preview_photos_save_failed">이 이미지를 사진에 저장하지 못했어요. 다시 시도해 주세요.</string>

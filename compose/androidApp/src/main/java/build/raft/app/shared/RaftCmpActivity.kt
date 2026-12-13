@@ -6009,6 +6009,10 @@ internal class RaftBridgeModule(
                             openNotificationSettingsCapability()
                             mapOf("status" to "ok")
                         }
+                        "openAppSettings" -> {
+                            openAppSettingsCapability()
+                            mapOf("status" to "ok")
+                        }
                         "mobileOAuthLink" -> return startMobileOAuthLink(request, callback)
                         "appLoginPrepare" -> prepareAppLoginCapability()
                         "appLoginOpen" -> openAppLoginCapability(request)
@@ -6431,13 +6435,17 @@ internal class RaftBridgeModule(
                     }
                 }
                 .onFailure {
-                    appContext.startActivity(
-                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                data = Uri.fromParts("package", appContext.packageName, null)
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                    )
+                    openAppSettingsCapability()
                 }
+    }
+
+    private fun openAppSettingsCapability() {
+        appContext.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", appContext.packageName, null)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+        )
     }
 
     private fun loadSettingsAbout(): Map<String, Any> {

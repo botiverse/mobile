@@ -4467,6 +4467,10 @@ NSString *const RaftBridgeCallbackKey = @"callback";
         [self raft_openNotificationSettingsWithCallback:callback];
         return;
     }
+    if ([action isEqualToString:@"openAppSettings"]) {
+        [self raft_openAppSettingsWithCallback:callback];
+        return;
+    }
     if ([action isEqualToString:@"appLoginPrepare"]) {
         callback([[RaftIosMobileOAuthHost shared] prepareAppLogin]);
         return;
@@ -4829,39 +4833,10 @@ static NSDictionary *RaftFeedbackDiagnosticsBindingPayload(NSDictionary *binding
         return;
     }
 
-    PHAuthorizationStatus status = [PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite];
-    if (status == PHAuthorizationStatusAuthorized || status == PHAuthorizationStatusLimited) {
-        [self raft_presentPhotoPicker];
-        return;
-    }
-    if (status == PHAuthorizationStatusDenied || status == PHAuthorizationStatusRestricted) {
-        [self raft_finishAttachmentPicker:@{
-            @"code" : @403,
-            @"bodyText" : @"",
-            @"errorCode" : @"attachment_permission_denied",
-            @"errorBodyText" : @"Photo library access is denied"
-        }];
-        return;
-    }
-    __weak typeof(self) weakSelf = self;
-    [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelReadWrite handler:^(PHAuthorizationStatus authorizationStatus) {
-        RaftBridgeRunOnMain(^{
-            __strong typeof(weakSelf) strongSelf = weakSelf;
-            if (!strongSelf || !strongSelf.raft_attachmentPickerCallback) {
-                return;
-            }
-            if (authorizationStatus == PHAuthorizationStatusAuthorized || authorizationStatus == PHAuthorizationStatusLimited) {
-                [strongSelf raft_presentPhotoPicker];
-            } else {
-                [strongSelf raft_finishAttachmentPicker:@{
-                    @"code" : @403,
-                    @"bodyText" : @"",
-                    @"errorCode" : @"attachment_permission_denied",
-                    @"errorBodyText" : @"Photo library access is denied"
-                }];
-            }
-        });
-    }];
+    // PHPickerViewController runs out-of-process and delivers picked items via NSItemProvider
+    // (raft_exportPhotoPickerResults: does not read assetIdentifier or PHAsset), so it does not
+    // require PHPhotoLibrary authorization.
+    [self raft_presentPhotoPicker];
 }
 
 - (void)compressThreadImage:(NSDictionary *)args {
@@ -6385,8 +6360,7 @@ static NSDictionary *RaftAttachmentCacheStatusDict(NSString *directoryPath) {
             }];
             return;
         }
-        PHPickerConfiguration *configuration =
-            [[PHPickerConfiguration alloc] initWithPhotoLibrary:PHPhotoLibrary.sharedPhotoLibrary];
+        PHPickerConfiguration *configuration = [[PHPickerConfiguration alloc] init];
         configuration.filter = [PHPickerFilter anyFilterMatchingSubfilters:@[
             PHPickerFilter.imagesFilter,
             PHPickerFilter.videosFilter
@@ -7333,6 +7307,36 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
                         @"status" : @"error",
                         @"code" : @"notification_settings_open_failed",
                         @"message" : @"iOS notification settings could not be opened."
+                    });
+            }];
+    });
+}
+
+- (void)raft_openAppSettingsWithCallback:(RaftBridgeCallback)callback {
+    RaftBridgeRunOnMain(^{
+        NSURL *settingsUrl = [NSURL URLWithString:UIApplicationOpenSettingsURLString];
+        if (!settingsUrl) {
+            callback(@{
+                @"status" : @"error",
+                @"code" : @"app_settings_url_unavailable",
+                @"message" : @"iOS app settings are unavailable."
+            });
+            return;
+        }
+        [[UIApplication sharedApplication]
+            openURL:settingsUrl
+            options:@{}
+            completionHandler:^(BOOL success) {
+                callback(success
+                    ? @{
+                        @"status" : @"ok",
+                        @"code" : @"app_settings_opened",
+                        @"message" : @"iOS app settings were opened."
+                    }
+                    : @{
+                        @"status" : @"error",
+                        @"code" : @"app_settings_open_failed",
+                        @"message" : @"iOS app settings could not be opened."
                     });
             }];
     });

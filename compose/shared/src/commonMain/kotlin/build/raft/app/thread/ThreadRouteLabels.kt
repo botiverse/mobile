@@ -100,6 +100,7 @@ internal data class ThreadRouteLabels(
     val externalShareOtherServerTemplate: String,
     val externalShareOtherServerGenericLabel: String,
     val appSumoStorageLimitLabel: String = "",
+    val openSettingsActionLabel: String = "",
 )
 
 @Composable
@@ -272,6 +273,7 @@ internal fun threadRouteLabels(): ThreadRouteLabels {
     val externalShareOtherServerGenericLabel =
         stringResource(Res.string.thread_composer_external_share_other_server_generic)
     val appSumoStorageLimitLabel = stringResource(Res.string.upgrade_dialog_appsumo_upload_limit_title)
+    val openSettingsActionLabel = stringResource(Res.string.background_kill_notice_action_open_settings)
     return ThreadRouteLabels(
         actionCardSuccessLabels = actionCardSuccessLabels,
         actionCardFailureLabels = actionCardFailureLabels,
@@ -358,5 +360,6 @@ internal fun threadRouteLabels(): ThreadRouteLabels {
         externalShareOtherServerTemplate = externalShareOtherServerTemplate,
         externalShareOtherServerGenericLabel = externalShareOtherServerGenericLabel,
         appSumoStorageLimitLabel = appSumoStorageLimitLabel,
+        openSettingsActionLabel = openSettingsActionLabel,
     )
 }
