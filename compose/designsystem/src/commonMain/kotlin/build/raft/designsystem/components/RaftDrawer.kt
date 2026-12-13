@@ -111,6 +111,12 @@ import kotlinx.coroutines.launch
  * inside the callback so the drawer finishes closing immediately without waiting for the 180ms exit
  * transition; leaving [visible] `true` treats the dismiss as rejected and slides the sheet back to
  * its detent.
+ *
+ * [dismissByDragEnabled] false keeps a drag (on the handle, a drag area or a list handing its
+ * overscroll over) from closing the drawer: it still moves between detents, but never below the
+ * lowest, and a fling down from there stays. Back, the scrim and the content's own close stay as
+ * they are. Pass false while dismissing would throw away something the reader is in the middle of
+ * (a text selection in the sheet), so a drag meant for the content never closes it.
  */
 @Composable
 fun RaftDrawer(
@@ -123,10 +129,12 @@ fun RaftDrawer(
     state: RaftDrawerState? = null,
     fill: RaftDrawerFill = RaftDrawerFill.Popover,
     keepsHostKeyboard: Boolean = false,
+    dismissByDragEnabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val reducedMotion = rememberRaftReducedMotion()
     state?.reducedMotion = reducedMotion
+    state?.dismissByDragEnabled = dismissByDragEnabled
     // Launch recovery on a scope independent of the LaunchedEffect key: animateTo clears
     // dismissedByDrag on its first line, which changes the LaunchedEffect key and would cancel an
     // animation launched directly inside the effect.
@@ -255,6 +263,14 @@ class RaftDrawerState(
     internal var reducedMotion: Boolean = false
 
     /**
+     * Whether a drag may take it below the lowest detent and close it ([RaftDrawer]'s
+     * `dismissByDragEnabled`, written by the drawer). False: a drag stops at the lowest detent and
+     * a release never closes.
+     */
+    var dismissByDragEnabled: Boolean = true
+        internal set
+
+    /**
      * The height of the drawer's window under the status bar, in px, as its last layout measured
      * it (0 before the first): what a [RaftDrawerDetent.Fraction] is a fraction of. Not snapshot
      * state; read it where the drawer's content is laid out (an `onGloballyPositioned`).
@@ -300,10 +316,16 @@ class RaftDrawerState(
 
     internal val draggable = DraggableState { deltaDown -> moveBy(deltaDown) }
 
-    /** Moves it [deltaDown] px down (negative: up), within closed and the highest detent. */
+    /**
+     * Moves it [deltaDown] px down (negative: up), within closed and the highest detent; with
+     * [dismissByDragEnabled] false, never lower than the lowest detent (or than it already is, if a
+     * drag had it lower when dismissing was turned off).
+     */
     internal fun moveBy(deltaDown: Float) {
         dismissedByDrag = false
-        heldExtent = (extent - deltaDown).coerceIn(0f, max(highestPx, 0f))
+        val top = max(highestPx, 0f)
+        val floor = if (dismissByDragEnabled) 0f else minOf(lowestPx, extent).coerceIn(0f, top)
+        heldExtent = (extent - deltaDown).coerceIn(floor, top)
     }
 
     /** [detent] if it is still one of [detents], else the lowest of them (where a rejected drag-to-dismiss returns). */
@@ -334,10 +356,15 @@ class RaftDrawerState(
         }
     }
 
-    /** Settles after a drag released at [velocityDown] px/s (positive down); true when it closes. */
+    /**
+     * Settles after a drag released at [velocityDown] px/s (positive down); true when it closes.
+     * With [dismissByDragEnabled] false it never closes: where it would, it returns to the lowest detent.
+     */
     internal suspend fun settle(velocityDown: Float, flingPx: Float): Boolean {
         val byHeight = detents.sortedBy(::anchorPx)
-        val stop = raftDrawerSettle(extent, velocityDown, byHeight.map(::anchorPx), flingPx)
+        val stop =
+            raftDrawerSettle(extent, velocityDown, byHeight.map(::anchorPx), flingPx)
+                .let { if (it < 0 && !dismissByDragEnabled) 0 else it }
         if (stop < 0) {
             animateExtentTo(0f)
             dismissedByDrag = true

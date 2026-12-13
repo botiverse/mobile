@@ -19,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -388,6 +389,9 @@ internal fun ThreadMessageActionSheet(
     var mode by remember(message.id) { mutableStateOf(initialMode) }
     var confirmDeleteLocal by remember(message.id) { mutableStateOf(false) }
     var dismissActionDispatched by remember(message.id) { mutableStateOf(false) }
+    // Select Text with text selected: a drag down (the head, the handle, the text at its top) must
+    // not close the sheet and throw the selection away; ×, Back and the scrim still do (#225).
+    var selectTextHasSelection by remember(message.id) { mutableStateOf(false) }
 
     val currentOnSelectTextOpened by rememberUpdatedState(onSelectTextOpened)
     val currentOnEmojiPickerOpened by rememberUpdatedState(onEmojiPickerOpened)
@@ -626,6 +630,7 @@ internal fun ThreadMessageActionSheet(
             onHidden = { currentOnDismiss() },
             state = sheetState,
             keepsHostKeyboard = mode == ThreadMessageSheetMode.Actions,
+            dismissByDragEnabled = threadMessageSheetDismissByDrag(mode, selectTextHasSelection),
         ) {
             ThreadSheetWindowImePolicy(keepsHostKeyboard = mode == ThreadMessageSheetMode.Actions)
             // Composed in the drawer's window, before its own Back (which closes it): a sub-page
@@ -799,6 +804,8 @@ internal fun ThreadMessageActionSheet(
                     val shownText = remember(message.body, selectTextMode) { threadSelectTextSheetText(message.body, selectTextMode) }
                     val liveSelectedText = selection.selectedTextState
                     val hasSelection = liveSelectedText.isNotBlank()
+                    SideEffect { selectTextHasSelection = liveSelectedText.isNotEmpty() }
+                    DisposableEffect(Unit) { onDispose { selectTextHasSelection = false } }
                     val colors = RaftTheme.colors
                     val typography = RaftTheme.typography
                     val scrollState = rememberScrollState()
@@ -952,6 +959,13 @@ internal fun ThreadMessageActionSheet(
         }
     }
 }
+
+/**
+ * Whether a drag may close the message sheet: not on Select Text while text is selected there
+ * ([RaftDrawer]'s `dismissByDragEnabled`), so a drag meant for the text never discards the selection.
+ */
+internal fun threadMessageSheetDismissByDrag(mode: ThreadMessageSheetMode, hasSelection: Boolean): Boolean =
+    !(mode == ThreadMessageSheetMode.SelectText && hasSelection)
 
 @Composable
 private fun ThreadMessageSheetSubHeader(
