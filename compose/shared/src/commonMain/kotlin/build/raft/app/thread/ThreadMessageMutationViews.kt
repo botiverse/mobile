@@ -97,6 +97,7 @@ internal fun rememberThreadMessageMutationHost(
     bridge: BridgeModule,
     composerDraftViewModel: SharedThreadComposerDraftViewModel,
     threadViewModel: SharedThreadViewModel,
+    timelineSlice: ThreadTimelineSlice = threadViewModel.currentTimelineSlice,
 ): ThreadMessageMutationHost? {
     val server = serverId?.trim()?.takeIf { it.isNotEmpty() }
     val enabled = rememberMessageEditDeleteEnabled(sharedStores.serverFeatureFlags, server?.let(::ServerId))
@@ -151,10 +152,12 @@ internal fun rememberThreadMessageMutationHost(
             }
         }
     if (host != null) {
-        LaunchedEffect(host, threadViewModel) {
-            threadViewModel.payloadFlow().collect { payload ->
+        LaunchedEffect(host, timelineSlice.status, timelineSlice.messages, timelineSlice.originMessage) {
+            if (timelineSlice.status != "loading" || timelineSlice.messages.isNotEmpty() || timelineSlice.originMessage != null) {
+                val messages = timelineSlice.messages
+                val origin = timelineSlice.originMessage
                 host.onMessagesChanged { id ->
-                    payload.messages.firstOrNull { it.id == id } ?: payload.originMessage?.takeIf { it.id == id }
+                    messages.firstOrNull { it.id == id } ?: origin?.takeIf { it.id == id }
                 }
             }
         }

@@ -663,6 +663,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private val ownActivityRequests = OwnActivityRequestTracker(nowMillis, mintId = activityClientRequestIdGenerator)
     private var scopedMarkReadPredictionSource: Pair<ChannelId, ActivityUnreadFlipSource>? = null
     private val doneOverlay = ActivityLocalMutationOverlay(nowMillis, localMutationHoldMillis)
+    private val threadFollowOverlay = ActivityThreadFollowOverlay(nowMillis, localMutationHoldMillis)
     private val doneFrontierHold = ActivityDoneFrontierHold(nowMillis)
     /** `#triage:#823`: every Done write goes through its server's queue, at most 3 in flight. */
     private val doneWriteQueue = ActivityDoneWriteQueue()
@@ -875,8 +876,6 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * currently listed in Activity (e.g., previously marked Done or paged out).
      */
     private val knownFollowedThreads = LinkedHashMap<String, ActivityKnownFollowedThread>()
-    /** Session-local Follow / Unfollow overrides keyed by parentMessageId and threadChannelId (guarded by realtimeOwnerLock). */
-    private val threadFollowOverrides = LinkedHashMap<String, Boolean>()
 
     /**
      * `inbox_row_position_v1`: this list is [owner]'s badge's only writer (Tenny, #triage:#244), shown
@@ -1592,6 +1591,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         synchronized(realtimeOwnerLock) {
             readOverlay.clear()
             doneOverlay.clear()
+            threadFollowOverlay.clear()
             doneFrontierHold.clear()
             unreadFlipTrace.reset()
             doneReappearTrace.reset()
@@ -2883,8 +2883,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             is SyncCoreViewerStateWrite.ReadPredicted,
             is SyncCoreViewerStateWrite.ReadAcknowledged,
             is SyncCoreViewerStateWrite.ReadFailed,
-            is SyncCoreViewerStateWrite.MarkedDone,
-            is SyncCoreViewerStateWrite.ThreadFollowChanged -> return
+            is SyncCoreViewerStateWrite.MarkedDone -> return
+            is SyncCoreViewerStateWrite.ThreadFollowChanged -> {
+                overlayOwner(current)?.let { owner ->
+                    threadFollowOverlay.noteExternalFollowWrite(owner, write.channelId.value, write.following)
+                }
+                return
+            }
         }
     }
 
@@ -3693,7 +3698,6 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         rowRereadFlushJob = null
         freshListOwner = null
         knownFollowedThreads.clear()
-        threadFollowOverrides.clear()
     }
 
     /** One `activity:inplace_check` to [serverId]'s trace stream (web `emitStateTransitionTrace`). */
@@ -4271,8 +4275,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             )
         val cachedFollowed = knownFollowedThreads[event.threadChannelId.value]
         val localOverride =
-            threadFollowOverrides[event.parentMessageId.value]
-                ?: threadFollowOverrides[event.threadChannelId.value]
+            threadFollowOverlay.overrideForThread(
+                owner = overlayOwner(_state.value.takeIf { it.ownerServerId == serverId }),
+                threadChannelId = event.threadChannelId.value,
+                parentMessageId = event.parentMessageId.value,
+            )
         val follow =
             when {
                 localOverride == true -> ActivityKnownThreadFollow.Followed
@@ -4297,6 +4304,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     private fun rememberFollowedThreadLocked(item: InboxItem, unreadCleared: Boolean = false) {
+        val owner = overlayOwner()
+        if (owner != null &&
+            threadFollowOverlay.overrideForThread(owner, item.threadChannelId?.value, item.parentMessageId?.value) == false
+        ) {
+            item.threadChannelId?.value?.let(knownFollowedThreads::remove)
+            return
+        }
         val known = item.toActivityKnownFollowedThread(unreadCleared = unreadCleared) ?: return
         knownFollowedThreads.remove(known.threadChannelId)
         knownFollowedThreads[known.threadChannelId] = known
@@ -4305,19 +4319,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         }
     }
 
-    private fun recordThreadFollowOverrideLocked(item: InboxItem, following: Boolean) {
-        item.parentMessageId?.value?.takeIf { it.isNotBlank() }?.let { id ->
-            threadFollowOverrides.remove(id)
-            threadFollowOverrides[id] = following
-        }
-        item.threadChannelId?.value?.takeIf { it.isNotBlank() }?.let { id ->
-            threadFollowOverrides.remove(id)
-            threadFollowOverrides[id] = following
-            if (!following) knownFollowedThreads.remove(id)
-        }
-        while (threadFollowOverrides.size > ActivityInPlaceExpectationsCap) {
-            threadFollowOverrides.remove(threadFollowOverrides.keys.first())
-        }
+    private fun forgetKnownFollowedThreadLocked(item: InboxItem) {
+        item.threadChannelId?.value?.takeIf { it.isNotBlank() }?.let(knownFollowedThreads::remove)
     }
 
     /**
@@ -4554,6 +4557,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         item.activityRowScopeId() in askedByScope
                 }
                 .withActivityThreadTaskProjection(serverId, tasksDataStore)
+                .reconcileLocallyFollowedThreads(current.selectedFilter, owner, fresh = true)
+                .items
                 .reconcileLocallyClearedUnreadItems(current.selectedFilter, owner)
                 .reconcileLocallyDoneItems(owner)
                 .items
@@ -4947,7 +4952,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         extra -> served.firstMentionMessageId ?: current.firstMentionMessageId
                         else -> served.firstMentionMessageId
                     }
-            )
+            ).withActivityFollowStateProjection()
         if (emitLog) {
             diagnosticsLogger(
                 "activity_row_position event=answer scopeId=$scopeId pa=${pa ?: "-"} result=merged " +
@@ -6697,13 +6702,20 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 is DataResult.Content -> {
                     val projectedData = projectedContentData
                         ?: error("content projection missing")
-                    val locallyRead =
+                    val followReconciled =
                         projectedData.items
                             .withActivityThreadTaskProjection(result.data.server.id.value, tasksDataStore)
+                            .reconcileLocallyFollowedThreads(
+                                filter = current.selectedFilter,
+                                owner = owner,
+                                fresh = result.data.staleReason == null,
+                            )
+                    val locallyRead =
+                        followReconciled.items
                             .reconcileLocallyClearedUnreadItems(current.selectedFilter, owner)
                     val pageItems = locallyRead.reconcileLocallyDoneItems(owner)
                     if (result.data.staleReason == null) {
-                        rememberFollowedThreadsFromItemsLocked(result.data.items)
+                        rememberFollowedThreadsFromItemsLocked(followReconciled.items)
                     }
                     // A remembered (`X-Raft-Stale`) answer can be minutes old: it judges nothing.
                     if (!append && result.data.staleReason == null) {
@@ -6779,6 +6791,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         maxOf(
                             0,
                             projectedData.totalUnreadCount -
+                                followReconciled.suppressedUnreadCount -
                                 pageItems.suppressedUnreadCount -
                                 pageItems.suppressedDoneUnreadCount +
                                 positionUnreadDelta
@@ -6807,9 +6820,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                     items = items,
                                     totalCount =
                                         if (current.selectedFilter == InboxFilter.Unread) {
-                                            maxOf(0, projectedData.totalCount - pageItems.removedUnreadRows - pageItems.removedDoneRows)
+                                            maxOf(
+                                                0,
+                                                projectedData.totalCount -
+                                                    followReconciled.removedRows -
+                                                    pageItems.removedUnreadRows -
+                                                    pageItems.removedDoneRows
+                                            )
                                         } else {
-                                            maxOf(0, projectedData.totalCount - pageItems.removedDoneRows)
+                                            maxOf(0, projectedData.totalCount - followReconciled.removedRows - pageItems.removedDoneRows)
                                         },
                                     totalUnreadCount =
                                         canonicalUnreadCount,
@@ -7936,9 +7955,17 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      */
     private fun unfollowThread(intent: SharedActivityIntent.UnfollowThread) {
         val item = intent.item
-        if (!item.isThreadActivityItem() || item.isUnfollowedActivityThread) return
+        if (!item.isThreadActivityItem()) {
+            intent.onSettled?.invoke(false)
+            return
+        }
+        if (item.isUnfollowedActivityThread) {
+            intent.onSettled?.invoke(true)
+            return
+        }
         val state = _state.value
-        val heldItem = state.items.firstOrNull { it.key == item.key }
+        val heldIndex = state.items.indexOfFirst { it.key == item.key }
+        val heldItem = state.items.getOrNull(heldIndex)
         // A deferred Unfollow (Activity's Undo toast) can land after the list moved to another
         // filter: still unfollow the swiped row, but only for the account and server it was listed for.
         val sameListOwner =
@@ -7960,63 +7987,103 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
         }
         // Nothing is written for a row of another list: Home gets back the unread it cleared.
-        val currentItem = heldItem ?: item.takeIf { sameListOwner } ?: return settleHome(HomeThreadUnfollowPhase.Restored)
+        val currentItem = heldItem ?: item.takeIf { sameListOwner } ?: run {
+            settleHome(HomeThreadUnfollowPhase.Restored)
+            intent.onSettled?.invoke(false)
+            return
+        }
         // Already unfollowed (the server counts no unread for it): the clear stands.
-        if (currentItem.isUnfollowedActivityThread) return settleHome(HomeThreadUnfollowPhase.Confirmed)
-        if (!beginThreadFollowMutation(item.key)) return
+        if (currentItem.isUnfollowedActivityThread) {
+            settleHome(HomeThreadUnfollowPhase.Confirmed)
+            intent.onSettled?.invoke(true)
+            return
+        }
+        if (!beginThreadFollowMutation(item.key)) {
+            intent.onSettled?.invoke(true)
+            return
+        }
         val previous = _state.value
+        val owner = overlayOwner(previous)
+        val followGeneration =
+            synchronized(realtimeOwnerLock) {
+                forgetKnownFollowedThreadLocked(currentItem)
+                owner?.let { threadFollowOverlay.remember(it, currentItem, following = false) }
+            }
+        val originalRetained = item.key in previous.retainedReadRowKeys
         if (heldItem != null) updateThreadFollowProjection(item.key, following = false)
         scope.launch {
-            val threadChannelId = currentItem.threadChannelId
-            val result = try {
-                if (threadChannelId == null) {
-                    DataResult.Error(ScreenError("activity_thread_channel_missing"))
-                } else {
-                    conversationRepository.unfollowThread(threadChannelId)
-                }
-            } catch (error: Throwable) {
-                if (error is CancellationException) throw error
-                DataResult.Error(ScreenError("activity_unfollow_failed", serverMessage = error.message))
-            } finally {
-                // A cancelled request must release the duplicate-request fence;
-                // otherwise a transient scope cancellation disables the row's
-                // next explicit action until the store is reset.
-                finishThreadFollowMutation(item.key)
-            }
-            settleHome(
-                if (result.isAcceptedThreadFollowMutation()) HomeThreadUnfollowPhase.Confirmed else HomeThreadUnfollowPhase.Restored
-            )
-            if (result.isAcceptedThreadFollowMutation()) {
-                val targetServerId = intent.listOwnerServerId ?: previous.ownerServerId ?: previous.snapshot?.server?.id?.value
-                recordVersionedBadgeLocalLowering(
-                    serverId = targetServerId,
-                    loweredUnreadCount = currentItem.unreadCount,
-                    isTimeOnlyAction = true,
-                )
-                if (threadChannelId != null) {
-                    publishLocalViewerStateWrite(
-                        serverId = targetServerId,
-                        userId = intent.listOwnerUserId ?: previous.ownerUserId,
-                    ) { writeOwner ->
-                        SyncCoreViewerStateWrite.ThreadFollowChanged(
-                            owner = writeOwner,
-                            channelId = threadChannelId,
-                            following = false,
-                            parentChannelId = currentItem.parentChannelId,
-                            taskId = currentItem.taskConversation?.taskId,
-                        )
+            var accepted = false
+            try {
+                val threadChannelId = currentItem.threadChannelId
+                val result = try {
+                    if (threadChannelId == null) {
+                        DataResult.Error(ScreenError("activity_thread_channel_missing"))
+                    } else {
+                        conversationRepository.unfollowThread(threadChannelId)
                     }
+                } catch (error: Throwable) {
+                    if (error is CancellationException) throw error
+                    DataResult.Error(ScreenError("activity_unfollow_failed", serverMessage = error.message))
+                } finally {
+                    // A cancelled request must release the duplicate-request fence;
+                    // otherwise a transient scope cancellation disables the row's
+                    // next explicit action until the store is reset.
+                    finishThreadFollowMutation(item.key)
                 }
-                onUnreadCountsChanged()
-                // The mutation response is the server acknowledgement for
-                // this explicit user action.  A later Activity refresh (or
-                // re-entry) remains the canonical reconciliation point; do
-                // not issue a second request here that could race the action
-                // and briefly resurrect a stale follow state.
-            } else {
-                refreshAfterFailure(previous, result.failureCodeOr("activity_unfollow_failed"))
+                accepted = result.isAcceptedThreadFollowMutation()
+                settleHome(
+                    if (accepted) HomeThreadUnfollowPhase.Confirmed else HomeThreadUnfollowPhase.Restored
+                )
+                if (accepted) {
+                    if (owner != null && followGeneration != null) {
+                        threadFollowOverlay.confirm(owner, currentItem.key, followGeneration)
+                    }
+                    val targetServerId = intent.listOwnerServerId ?: previous.ownerServerId ?: previous.snapshot?.server?.id?.value
+                    recordVersionedBadgeLocalLowering(
+                        serverId = targetServerId,
+                        loweredUnreadCount = currentItem.unreadCount,
+                        isTimeOnlyAction = true,
+                    )
+                    if (threadChannelId != null) {
+                        publishLocalViewerStateWrite(
+                            serverId = targetServerId,
+                            userId = intent.listOwnerUserId ?: previous.ownerUserId,
+                        ) { writeOwner ->
+                            SyncCoreViewerStateWrite.ThreadFollowChanged(
+                                owner = writeOwner,
+                                channelId = threadChannelId,
+                                following = false,
+                                parentChannelId = currentItem.parentChannelId,
+                                taskId = currentItem.taskConversation?.taskId,
+                            )
+                        }
+                    }
+                    onUnreadCountsChanged()
+                    // The mutation response is the server acknowledgement for
+                    // this explicit user action.  A later Activity refresh (or
+                    // re-entry) remains the canonical reconciliation point; do
+                    // not issue a second request here that could race the action
+                    // and briefly resurrect a stale follow state.
+                } else {
+                    if (owner != null && followGeneration != null) {
+                        threadFollowOverlay.forget(owner, currentItem.key, followGeneration)
+                    }
+                    rollbackThreadUnfollowAfterFailure(
+                        previous = previous,
+                        originalRow = heldItem,
+                        originalIndex = heldIndex,
+                        originalFilter = previous.selectedFilter,
+                        originalRetained = originalRetained,
+                        code = result.failureCodeOr("activity_unfollow_failed"),
+                    )
+                }
+                takeDeferredThreadFollow(item.key)?.let(::followThread)
+            } finally {
+                if (!accepted && owner != null && followGeneration != null) {
+                    threadFollowOverlay.forget(owner, currentItem.key, followGeneration)
+                }
+                intent.onSettled?.invoke(accepted)
             }
-            takeDeferredThreadFollow(item.key)?.let(::followThread)
         }
     }
 
@@ -8038,59 +8105,79 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             return
         }
         val previous = _state.value
-        if (currentItem != null) updateThreadFollowProjection(item.key, following = true)
         val target = currentItem ?: item
+        val owner = overlayOwner(previous)
+        val followGeneration = owner?.let { threadFollowOverlay.remember(it, target, following = true) }
+        if (currentItem != null) updateThreadFollowProjection(item.key, following = true)
         scope.launch {
-            val parentMessageId = target.parentMessageId
-            val taskConversationId = target.threadChannelId?.takeIf { target.isTaskConversation }
-            val result = try {
-                when {
-                    // Task v2 (web `followActivityThread`): a task conversation has no parent
-                    // message; it is followed by its own (local) channel id.
-                    taskConversationId != null -> conversationRepository.followTaskConversation(taskConversationId)
-                    parentMessageId == null -> DataResult.Error(ScreenError("activity_parent_message_missing"))
-                    else -> conversationRepository.followThread(parentMessageId)
+            var accepted = false
+            try {
+                val parentMessageId = target.parentMessageId
+                val taskConversationId = target.threadChannelId?.takeIf { target.isTaskConversation }
+                val result = try {
+                    when {
+                        // Task v2 (web `followActivityThread`): a task conversation has no parent
+                        // message; it is followed by its own (local) channel id.
+                        taskConversationId != null -> conversationRepository.followTaskConversation(taskConversationId)
+                        parentMessageId == null -> DataResult.Error(ScreenError("activity_parent_message_missing"))
+                        else -> conversationRepository.followThread(parentMessageId)
+                    }
+                } catch (error: Throwable) {
+                    if (error is CancellationException) throw error
+                    DataResult.Error(ScreenError("activity_follow_failed", serverMessage = error.message))
+                } finally {
+                    finishThreadFollowMutation(item.key)
                 }
-            } catch (error: Throwable) {
-                if (error is CancellationException) throw error
-                DataResult.Error(ScreenError("activity_follow_failed", serverMessage = error.message))
-            } finally {
-                finishThreadFollowMutation(item.key)
-            }
-            if (result.isAcceptedThreadFollowMutation()) {
-                val followServerId = _state.value.ownerServerId ?: previous.ownerServerId
-                val resolvedThreadId = (result as? DataResult.Content)?.data?.threadChannelId ?: target.threadChannelId
-                if (!followServerId.isNullOrBlank()) {
-                    onThreadFollowProjection(
-                        SharedHomeIntent.NoteLoungeThreadFollowed(
-                            serverId = followServerId,
-                            parentChannelId = target.parentChannelId?.value,
-                            threadChannelId = resolvedThreadId?.value,
-                        )
-                    )
-                    if (resolvedThreadId != null) {
-                        publishLocalViewerStateWrite(
-                            serverId = followServerId,
-                            userId = _state.value.ownerUserId ?: previous.ownerUserId,
-                        ) { writeOwner ->
-                            SyncCoreViewerStateWrite.ThreadFollowChanged(
-                                owner = writeOwner,
-                                channelId = resolvedThreadId,
-                                following = true,
-                                parentChannelId = target.parentChannelId,
-                                taskId = target.taskConversation?.taskId,
+                accepted = result.isAcceptedThreadFollowMutation()
+                if (accepted) {
+                    if (owner != null && followGeneration != null) {
+                        threadFollowOverlay.confirm(owner, target.key, followGeneration)
+                    }
+                    val followServerId = _state.value.ownerServerId ?: previous.ownerServerId
+                    val resolvedThreadId = (result as? DataResult.Content)?.data?.threadChannelId ?: target.threadChannelId
+                    if (!followServerId.isNullOrBlank()) {
+                        onThreadFollowProjection(
+                            SharedHomeIntent.NoteLoungeThreadFollowed(
+                                serverId = followServerId,
+                                parentChannelId = target.parentChannelId?.value,
+                                threadChannelId = resolvedThreadId?.value,
                             )
+                        )
+                        if (resolvedThreadId != null) {
+                            publishLocalViewerStateWrite(
+                                serverId = followServerId,
+                                userId = _state.value.ownerUserId ?: previous.ownerUserId,
+                            ) { writeOwner ->
+                                SyncCoreViewerStateWrite.ThreadFollowChanged(
+                                    owner = writeOwner,
+                                    channelId = resolvedThreadId,
+                                    following = true,
+                                    parentChannelId = target.parentChannelId,
+                                    taskId = target.taskConversation?.taskId,
+                                )
+                            }
                         }
                     }
+                    onUnreadCountsChanged()
+                    if (currentItem == null) {
+                        load(refresh = true, pullRefresh = false, backgroundRefresh = true, intent = SharedActivityIntent.Refresh, fetchReason = InboxFetchReason.Manual)
+                    }
+                } else {
+                    if (owner != null && followGeneration != null) {
+                        threadFollowOverlay.forget(owner, target.key, followGeneration)
+                    }
+                    rollbackThreadFollowAfterFailure(
+                        previous = previous,
+                        originalRow = currentItem,
+                        code = result.failureCodeOr("activity_follow_failed"),
+                    )
                 }
-                onUnreadCountsChanged()
-                if (currentItem == null) {
-                    load(refresh = true, pullRefresh = false, backgroundRefresh = true, intent = SharedActivityIntent.Refresh, fetchReason = InboxFetchReason.Manual)
+                takeDeferredThreadFollow(item.key)?.let(::followThread)
+            } finally {
+                if (!accepted && owner != null && followGeneration != null) {
+                    threadFollowOverlay.forget(owner, target.key, followGeneration)
                 }
-            } else {
-                refreshAfterFailure(previous, result.failureCodeOr("activity_follow_failed"))
             }
-            takeDeferredThreadFollow(item.key)?.let(::followThread)
         }
     }
 
@@ -8157,8 +8244,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         synchronized(realtimeOwnerLock) {
             val current = _state.value
             val snapshot = current.snapshot ?: return@synchronized
-            snapshot.items.firstOrNull { it.key == key }?.let { target ->
-                recordThreadFollowOverrideLocked(target, following)
+            val target = snapshot.items.firstOrNull { it.key == key } ?: return@synchronized
+            if (!following) {
+                forgetKnownFollowedThreadLocked(target)
+                realtimeHighWater.remove(key)
+                target.activityRowScopeId()?.let { scopeId -> rowPositions.start(scopeId, target.latestActivitySeq) }
             }
             val updatedSnapshot =
                 snapshot.projectActivityFollowMutation(
@@ -8169,9 +8259,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 )
             reduceState(
                 if (following) {
-                    SharedActivityIntent.FollowThread(snapshot.items.firstOrNull { it.key == key } ?: return@synchronized)
+                    SharedActivityIntent.FollowThread(target)
                 } else {
-                    SharedActivityIntent.UnfollowThread(snapshot.items.firstOrNull { it.key == key } ?: return@synchronized)
+                    SharedActivityIntent.UnfollowThread(target)
                 },
                 current.copy(
                     snapshot = updatedSnapshot,
@@ -8185,6 +8275,159 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     pendingDeferredHide = current.pendingDeferredHide?.takeUnless { it.itemKey == key }
                 )
             )
+        }
+    }
+
+    private fun rollbackThreadUnfollowAfterFailure(
+        previous: SharedActivityState,
+        originalRow: InboxItem?,
+        originalIndex: Int,
+        originalFilter: InboxFilter,
+        originalRetained: Boolean,
+        code: String,
+    ) {
+        var shouldRefresh = false
+        synchronized(realtimeOwnerLock) {
+            val current = _state.value
+            if (current.ownerServerId != previous.ownerServerId || current.ownerUserId != previous.ownerUserId) {
+                return@synchronized
+            }
+            shouldRefresh = true
+            if (originalRow != null) {
+                rememberFollowedThreadLocked(originalRow)
+            }
+            val snapshot = current.snapshot
+            val nextSnapshot =
+                if (snapshot == null || originalRow == null || current.selectedFilter != originalFilter) {
+                    snapshot
+                } else {
+                    val existingIndex = snapshot.items.indexOfFirst { it.key == originalRow.key }
+                    if (existingIndex >= 0) {
+                        val existing = snapshot.items[existingIndex]
+                        val unreadDelta =
+                            if (existing.isUnfollowedActivityThread) {
+                                (originalRow.unreadCount - existing.unreadCount).coerceAtLeast(0)
+                            } else {
+                                0
+                            }
+                        val restoredItems =
+                            snapshot.items.toMutableList().apply {
+                                this[existingIndex] =
+                                    existing.copy(
+                                        isFollowing = originalRow.isFollowing,
+                                        unreadCount = maxOf(existing.unreadCount, originalRow.unreadCount),
+                                        firstUnreadMessageId = existing.firstUnreadMessageId ?: originalRow.firstUnreadMessageId,
+                                        hasMention = existing.hasMention || originalRow.hasMention,
+                                    )
+                            }
+                        snapshot.copy(
+                            items = restoredItems,
+                            totalUnreadCount = snapshot.totalUnreadCount + unreadDelta,
+                        )
+                    } else {
+                        val insertAt = originalIndex.coerceIn(0, snapshot.items.size)
+                        val restoredItems =
+                            snapshot.items.toMutableList().apply {
+                                add(insertAt, originalRow)
+                            }
+                        val alreadyLeftCount =
+                            !originalFilter.keepsReadActivityRows() &&
+                                originalRetained &&
+                                !originalRow.showsUnread
+                        snapshot.copy(
+                            items = restoredItems,
+                            totalCount = if (alreadyLeftCount) snapshot.totalCount else snapshot.totalCount + 1,
+                            totalUnreadCount = snapshot.totalUnreadCount + originalRow.unreadCount.coerceAtLeast(0),
+                        )
+                    }
+                }
+            val nextRetained =
+                if (originalRetained && originalRow != null) {
+                    current.retainedReadRowKeys + originalRow.key
+                } else {
+                    current.retainedReadRowKeys
+                }
+            val updatedFilters =
+                if (nextSnapshot != null) {
+                    mapOf(current.selectedFilter to nextSnapshot)
+                } else {
+                    emptyMap()
+                }
+            _state.value =
+                current.copy(
+                    snapshot = nextSnapshot,
+                    filterSnapshots = updatedFilters,
+                    retainedReadRowKeys = nextRetained,
+                    loading = false,
+                    refreshing = false,
+                    pullRefreshing = false,
+                    loadingMore = false,
+                    errorCode = code,
+                )
+        }
+        if (shouldRefresh) {
+            load(refresh = true, pullRefresh = false, intent = SharedActivityIntent.Refresh, fetchReason = InboxFetchReason.Manual)
+        }
+    }
+
+    private fun rollbackThreadFollowAfterFailure(
+        previous: SharedActivityState,
+        originalRow: InboxItem?,
+        code: String,
+    ) {
+        var shouldRefresh = false
+        synchronized(realtimeOwnerLock) {
+            val current = _state.value
+            if (current.ownerServerId != previous.ownerServerId || current.ownerUserId != previous.ownerUserId) {
+                return@synchronized
+            }
+            shouldRefresh = true
+            val snapshot = current.snapshot
+            val nextSnapshot =
+                if (snapshot == null || originalRow == null) {
+                    snapshot
+                } else {
+                    val existingIndex = snapshot.items.indexOfFirst { it.key == originalRow.key }
+                    if (existingIndex < 0) {
+                        snapshot
+                    } else {
+                        val existing = snapshot.items[existingIndex]
+                        forgetKnownFollowedThreadLocked(existing)
+                        val restoredItems =
+                            snapshot.items.toMutableList().apply {
+                                this[existingIndex] =
+                                    existing.copy(
+                                        isFollowing = originalRow.isFollowing,
+                                        unreadCount = 0,
+                                        firstUnreadMessageId = null,
+                                        hasMention = false,
+                                    )
+                            }
+                        snapshot.copy(
+                            items = restoredItems,
+                            totalUnreadCount = (snapshot.totalUnreadCount - existing.unreadCount.coerceAtLeast(0)).coerceAtLeast(0),
+                        ).projectActivityFilter(current.selectedFilter)
+                    }
+                }
+            val updatedFilters =
+                if (nextSnapshot != null) {
+                    mapOf(current.selectedFilter to nextSnapshot)
+                } else {
+                    emptyMap()
+                }
+            _state.value =
+                current.copy(
+                    snapshot = nextSnapshot,
+                    filterSnapshots = updatedFilters,
+                    loading = false,
+                    refreshing = false,
+                    pullRefreshing = false,
+                    loadingMore = false,
+                    errorCode = code,
+                )
+        }
+        if (shouldRefresh) {
+            load(refresh = true, pullRefresh = false, intent = SharedActivityIntent.Refresh, fetchReason = InboxFetchReason.Manual)
         }
     }
 
@@ -8902,6 +9145,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             val served =
                                 listOf(parsed)
                                     .withActivityThreadTaskProjection(serverId, tasksDataStore)
+                                    .reconcileLocallyFollowedThreads(current.selectedFilter, owner, fresh = true)
+                                    .items
                                     .reconcileLocallyClearedUnreadItems(current.selectedFilter, owner)
                                     .reconcileLocallyDoneItems(owner)
                                     .items
@@ -9343,6 +9588,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     intent is SharedActivityIntent.MarkUnread ||
                     intent is SharedActivityIntent.MarkDone ||
                     intent is SharedActivityIntent.ApplyRemoteDone ||
+                    intent is SharedActivityIntent.UnfollowThread ||
+                    intent is SharedActivityIntent.FollowThread ||
                     intent is SharedActivityIntent.MarkAllRead ||
                     intent is SharedActivityIntent.ApplyReadReceiptPrediction
                 ) {
@@ -9779,6 +10026,55 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     ) {
         if (owner == null) return
         generations.forEach { (key, generation) -> forget(owner, key, generation) }
+    }
+
+    private data class ActivityFollowReconcileResult(
+        val items: List<InboxItem>,
+        val suppressedUnreadCount: Int = 0,
+        val removedRows: Int = 0,
+    )
+
+    private fun List<InboxItem>.reconcileLocallyFollowedThreads(
+        filter: InboxFilter,
+        owner: ActivityOverlayOwner?,
+        fresh: Boolean,
+    ): ActivityFollowReconcileResult {
+        if (owner == null || !threadFollowOverlay.hasEntries(owner)) {
+            return ActivityFollowReconcileResult(items = this)
+        }
+        val reconciled = ArrayList<InboxItem>(size)
+        var suppressedUnreadCount = 0
+        var removedRows = 0
+        for (item in this) {
+            when (threadFollowOverlay.evaluate(owner, item, fresh = fresh)) {
+                ActivityThreadFollowHoldOutcome.NoOverride,
+                ActivityThreadFollowHoldOutcome.AlreadyMatches -> {
+                    reconciled += item
+                }
+                ActivityThreadFollowHoldOutcome.OverrideToUnfollowed -> {
+                    suppressedUnreadCount += item.unreadCount.coerceAtLeast(0)
+                    if (filter.listsUnfollowedActivityThreads) {
+                        reconciled +=
+                            item.copy(
+                                isFollowing = false,
+                                unreadCount = 0,
+                                firstUnreadMessageId = null,
+                                hasMention = false,
+                            )
+                    } else {
+                        removedRows += 1
+                    }
+                }
+                ActivityThreadFollowHoldOutcome.OverrideToFollowed -> {
+                    reconciled += item.copy(isFollowing = true)
+                }
+            }
+        }
+        return ActivityFollowReconcileResult(
+            items = reconciled,
+            suppressedUnreadCount = suppressedUnreadCount,
+            removedRows = removedRows,
+        )
     }
 
     private fun forgetUnreadCleared(key: String) {
@@ -10266,6 +10562,7 @@ sealed interface SharedActivityIntent {
         val item: InboxItem,
         val listOwnerUserId: String? = null,
         val listOwnerServerId: String? = null,
+        val onSettled: ((accepted: Boolean) -> Unit)? = null,
     ) : SharedActivityIntent
     data class FollowThread(val item: InboxItem) : SharedActivityIntent
     data class MarkRead(val item: InboxItem, val fromOpen: Boolean = false) : SharedActivityIntent

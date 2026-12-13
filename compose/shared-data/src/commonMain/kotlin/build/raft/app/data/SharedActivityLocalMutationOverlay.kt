@@ -663,3 +663,250 @@ private const val ActivityKeptUnknown = "unknown"
         }
     }
 }
+
+/** Outcome of evaluating a local thread follow/unfollow hold against a served row. */
+@RaftCoreInternalApi enum class ActivityThreadFollowHoldOutcome {
+    NoOverride,
+    AlreadyMatches,
+    OverrideToUnfollowed,
+    OverrideToFollowed,
+}
+
+/**
+ * Per-owner, generation-fenced local mutation overlay for thread Follow / Unfollow writes.
+ *
+ * Bridges both the in-flight mutation window and the post-ack RisingWave view lag so a refresh,
+ * paged load, row reread, sync row upsert, or unlisted `thread:updated` event never resurrects an
+ * unfollowed thread as followed+unread (or flips a newly followed thread back to unfollowed).
+ *
+ * Release conditions (no wall-clock guesswork):
+ * - A fresh (`staleReason == null`) server row already reflects the target `isFollowing` state.
+ * - For an unfollow hold, a fresh server row carries a direct `@mention` on strictly newer activity
+ *   than the held snapshot (server-side auto-refollow on mention).
+ * - The mutation request fails / is rejected / is cancelled ([forget]), or a newer follow/unfollow
+ *   on the same thread supersedes the generation ([remember], [noteExternalFollowWrite]).
+ * - Backstop [holdMillis] / [pendingBackstopMillis] if no fresh row ever reports back.
+ */
+@RaftCoreInternalApi class ActivityThreadFollowOverlay(
+    private val nowMillis: () -> Long,
+    private val holdMillis: Long = ActivityLocalMutationHoldMillis,
+    private val pendingBackstopMillis: Long = ActivityLocalMutationRequestTimeoutMillis + holdMillis,
+    private val maxEntriesPerOwner: Int = 256,
+) {
+    private data class Entry(
+        val key: String,
+        val threadChannelId: String?,
+        val parentMessageId: String?,
+        val following: Boolean,
+        val marker: ActivityOverlayMarker,
+        val generation: Long,
+        val inFlight: Boolean,
+        val expiresAtMillis: Long,
+    )
+
+    private val lock = SynchronizedObject()
+    private var nextGeneration = 0L
+    private val entries = mutableMapOf<ActivityOverlayOwner, LinkedHashMap<String, Entry>>()
+
+    fun hasEntries(owner: ActivityOverlayOwner): Boolean =
+        synchronized(lock) {
+            sweepExpiredLocked(nowMillis())
+            entries[owner]?.isNotEmpty() == true
+        }
+
+    fun remember(
+        owner: ActivityOverlayOwner,
+        item: InboxItem,
+        following: Boolean,
+    ): Long =
+        synchronized(lock) {
+            val now = nowMillis()
+            sweepExpiredLocked(now)
+            val threadId = item.threadChannelId?.value?.trim()?.takeIf { it.isNotEmpty() }
+            val parentMsgId = item.parentMessageId?.value?.trim()?.takeIf { it.isNotEmpty() }
+            val scoped = entries.getOrPut(owner) { LinkedHashMap() }
+            scoped.remove(item.key)
+            if (threadId != null || parentMsgId != null) {
+                val iter = scoped.entries.iterator()
+                while (iter.hasNext()) {
+                    val existing = iter.next().value
+                    if (matchesSameThread(existing, threadId, parentMsgId)) iter.remove()
+                }
+            }
+            val generation = ++nextGeneration
+            scoped[item.key] =
+                Entry(
+                    key = item.key,
+                    threadChannelId = threadId,
+                    parentMessageId = parentMsgId,
+                    following = following,
+                    marker = item.activityOverlayMarker(),
+                    generation = generation,
+                    inFlight = true,
+                    expiresAtMillis = now + pendingBackstopMillis,
+                )
+            trimCapLocked(scoped)
+            generation
+        }
+
+    fun confirm(owner: ActivityOverlayOwner, key: String, generation: Long): Boolean =
+        synchronized(lock) {
+            val scoped = entries[owner] ?: return@synchronized false
+            val entry = scoped[key] ?: return@synchronized false
+            if (entry.generation != generation) return@synchronized false
+            scoped[key] =
+                entry.copy(
+                    inFlight = false,
+                    expiresAtMillis = nowMillis() + holdMillis,
+                )
+            true
+        }
+
+    fun forget(owner: ActivityOverlayOwner, key: String, generation: Long? = null): Boolean =
+        synchronized(lock) {
+            val scoped = entries[owner] ?: return@synchronized false
+            val current = scoped[key] ?: return@synchronized false
+            if (generation != null && current.generation != generation) return@synchronized false
+            scoped.remove(key)
+            if (scoped.isEmpty()) entries.remove(owner)
+            true
+        }
+
+    /**
+     * Releases any settled hold on [threadChannelId] whose target follow state disagrees with an
+     * external local follow write (e.g. following/unfollowing from the Thread screen itself).
+     */
+    fun noteExternalFollowWrite(owner: ActivityOverlayOwner, threadChannelId: String, following: Boolean) {
+        val cleanThreadId = threadChannelId.trim().takeIf { it.isNotEmpty() } ?: return
+        synchronized(lock) {
+            val scoped = entries[owner] ?: return@synchronized
+            val iter = scoped.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next().value
+                val matches = entry.threadChannelId == cleanThreadId || entry.key == "thread:$cleanThreadId"
+                if (matches && !entry.inFlight && entry.following != following) {
+                    iter.remove()
+                }
+            }
+            if (scoped.isEmpty()) entries.remove(owner)
+        }
+    }
+
+    /** Active local follow override for an unlisted realtime `thread:updated` check, or null. */
+    fun overrideForThread(
+        owner: ActivityOverlayOwner?,
+        threadChannelId: String?,
+        parentMessageId: String?,
+    ): Boolean? {
+        if (owner == null) return null
+        val cleanThreadId = threadChannelId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanParentMsgId = parentMessageId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanThreadId == null && cleanParentMsgId == null) return null
+        return synchronized(lock) {
+            val now = nowMillis()
+            sweepExpiredLocked(now)
+            val scoped = entries[owner] ?: return@synchronized null
+            if (cleanThreadId != null) {
+                scoped["thread:$cleanThreadId"]?.let { return@synchronized it.following }
+            }
+            scoped.values.lastOrNull { entry ->
+                matchesSameThread(entry, cleanThreadId, cleanParentMsgId)
+            }?.following
+        }
+    }
+
+    fun evaluate(
+        owner: ActivityOverlayOwner,
+        item: InboxItem,
+        fresh: Boolean,
+    ): ActivityThreadFollowHoldOutcome {
+        if (item.kind != InboxItemKind.Thread) return ActivityThreadFollowHoldOutcome.NoOverride
+        return synchronized(lock) {
+            val now = nowMillis()
+            sweepExpiredLocked(now)
+            val scoped = entries[owner] ?: return@synchronized ActivityThreadFollowHoldOutcome.NoOverride
+            val entry = findMatchingEntryLocked(scoped, item) ?: return@synchronized ActivityThreadFollowHoldOutcome.NoOverride
+            if (entry.following) {
+                if (item.isFollowedActivityThread) {
+                    if (!entry.inFlight && fresh) {
+                        removeEntryLocked(owner, scoped, entry.key)
+                        return@synchronized ActivityThreadFollowHoldOutcome.NoOverride
+                    }
+                    return@synchronized ActivityThreadFollowHoldOutcome.AlreadyMatches
+                }
+                return@synchronized ActivityThreadFollowHoldOutcome.OverrideToFollowed
+            } else {
+                if (item.isUnfollowedActivityThread) {
+                    if (!entry.inFlight && fresh) {
+                        removeEntryLocked(owner, scoped, entry.key)
+                        return@synchronized ActivityThreadFollowHoldOutcome.NoOverride
+                    }
+                    return@synchronized ActivityThreadFollowHoldOutcome.AlreadyMatches
+                }
+                val refollowedByNewerMention =
+                    !entry.inFlight &&
+                        fresh &&
+                        item.hasMention &&
+                        entry.marker.hasFrontier &&
+                        item.activityOverlayMarker().isNewerThan(entry.marker)
+                if (refollowedByNewerMention) {
+                    removeEntryLocked(owner, scoped, entry.key)
+                    return@synchronized ActivityThreadFollowHoldOutcome.NoOverride
+                }
+                return@synchronized ActivityThreadFollowHoldOutcome.OverrideToUnfollowed
+            }
+        }
+    }
+
+    fun clear() {
+        synchronized(lock) { entries.clear() }
+    }
+
+    private fun matchesSameThread(entry: Entry, threadId: String?, parentMsgId: String?): Boolean {
+        if (threadId != null && entry.threadChannelId != null) {
+            return threadId == entry.threadChannelId
+        }
+        if (threadId != null && entry.key == "thread:$threadId") {
+            return true
+        }
+        return parentMsgId != null && entry.parentMessageId == parentMsgId
+    }
+
+    private fun findMatchingEntryLocked(scoped: LinkedHashMap<String, Entry>, item: InboxItem): Entry? {
+        scoped[item.key]?.let { return it }
+        val threadId = item.threadChannelId?.value?.trim()?.takeIf { it.isNotEmpty() }
+        val parentMsgId = item.parentMessageId?.value?.trim()?.takeIf { it.isNotEmpty() }
+        if (threadId == null && parentMsgId == null) return null
+        return scoped.values.lastOrNull { entry ->
+            matchesSameThread(entry, threadId, parentMsgId)
+        }
+    }
+
+    private fun removeEntryLocked(owner: ActivityOverlayOwner, scoped: LinkedHashMap<String, Entry>, key: String) {
+        scoped.remove(key)
+        if (scoped.isEmpty()) entries.remove(owner)
+    }
+
+    private fun trimCapLocked(scoped: LinkedHashMap<String, Entry>) {
+        if (scoped.size <= maxEntriesPerOwner) return
+        val iter = scoped.entries.iterator()
+        while (scoped.size > maxEntriesPerOwner && iter.hasNext()) {
+            val candidate = iter.next().value
+            if (!candidate.inFlight) iter.remove()
+        }
+        val forceIter = scoped.entries.iterator()
+        while (scoped.size > maxEntriesPerOwner && forceIter.hasNext()) {
+            forceIter.next()
+            forceIter.remove()
+        }
+    }
+
+    private fun sweepExpiredLocked(now: Long) {
+        val owners = entries.entries.iterator()
+        while (owners.hasNext()) {
+            val scoped = owners.next().value
+            scoped.values.removeAll { entry -> now > entry.expiresAtMillis }
+            if (scoped.isEmpty()) owners.remove()
+        }
+    }
+}

@@ -222,7 +222,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.update
 import build.raft.app.data.RaftAgentLounges
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.runningFold
@@ -872,8 +871,8 @@ internal fun SharedHomeActivityScreen(
         remember(networkClient) {
             RaftIntegrationsActionsPushApiClient(RaftIntegrationsActionsPushNetworkApi(networkClient))
         }
-    val closingToAnswerIdsFlow = remember(activitySummaryServerId) { MutableStateFlow<Set<String>>(emptySet()) }
-    val closingToAnswerIds by closingToAnswerIdsFlow.collectAsState()
+    val closingToAnswer = remember(activitySummaryServerId) { ToAnswerClosingState() }
+    val closingToAnswerIds = closingToAnswer.ids
     val copyLinkCopiedMessage = stringResource(Res.string.artifacts_menu_link_copied)
     val copyLinkFailedMessage = stringResource(Res.string.thread_error_copy_link)
     val closeCardFailedMessage = stringResource(Res.string.thread_action_card_execute_failed)
@@ -899,13 +898,17 @@ internal fun SharedHomeActivityScreen(
     }
     val closeToAnswerCard: (ToAnswerItem) -> Unit = { item ->
         val messageId = item.messageId
-        if (messageId !in sharedStores.toAnswerStore.state.value.ended && messageId !in closingToAnswerIdsFlow.value) {
-            closingToAnswerIdsFlow.update { it + messageId }
+        if (messageId !in sharedStores.toAnswerStore.state.value.ended && closingToAnswer.tryStart(messageId)) {
             sharedStores.threadSendScope.launch {
+                var handedToStoreEnded = false
                 try {
                     when (val result = toAnswerActionsApi.closeQuestionActionCard(MessageId(messageId))) {
-                        is DataResult.Content ->
+                        is DataResult.Content -> {
                             sharedStores.toAnswerStore.endRow(messageId, toAnswerEndedFromCloseOutcome(result.data))
+                            val settled = sharedStores.toAnswerStore.state.value
+                            handedToStoreEnded =
+                                messageId in settled.ended || settled.items.none { row -> row.messageId == messageId }
+                        }
                         is DataResult.NoPermission ->
                             bridge.toast(result.blocker.serverMessage?.takeIf { it.isNotBlank() } ?: closeCardFailedMessage)
                         is DataResult.Error ->
@@ -918,20 +921,29 @@ internal fun SharedHomeActivityScreen(
                 } catch (_: Throwable) {
                     bridge.toast(closeCardFailedMessage)
                 } finally {
-                    closingToAnswerIdsFlow.update { it - messageId }
+                    if (!handedToStoreEnded) {
+                        closingToAnswer.remove(messageId)
+                    }
                 }
             }
         }
     }
+    val activeServerToAnswerState =
+        if (toAnswerEnabled && toAnswerState.serverId == activitySummaryServerId.value) {
+            toAnswerState
+        } else {
+            SharedToAnswerState()
+        }
+    LaunchedEffect(closingToAnswer, activeServerToAnswerState.ended, activeServerToAnswerState.items) {
+        closingToAnswer.reconcile(activeServerToAnswerState)
+    }
     val toAnswerUiState =
         if (toAnswerEnabled) {
             val serverId = activitySummaryServerId.value
-            val serverToAnswerState =
-                if (toAnswerState.serverId == serverId) toAnswerState else SharedToAnswerState()
             ActivityToAnswerUiState(
                 enabled = true,
                 selected = showingToAnswer,
-                state = serverToAnswerState,
+                state = activeServerToAnswerState,
                 pullRefreshing = toAnswerPullRefreshing,
                 closingMessageIds = closingToAnswerIds,
                 onSelect = {
@@ -2764,7 +2776,8 @@ internal fun SharedActivityList(
     var swipeDoneUndo by remember { mutableStateOf(ActivitySwipeDoneUndoState()) }
     // Threads unfollowed here while this list is shown stay out of it (web `unfollowedKeys`), though a
     // filter that lists unfollowed threads (All, Pinned) keeps them; one followed again shows again.
-    var committedUnfollowKeys by remember(presentationOwnerIdentity) { mutableStateOf(emptySet<String>()) }
+    val committedUnfollows = remember(presentationOwnerIdentity) { ActivityCommittedUnfollowHolder() }
+    val committedUnfollowState = committedUnfollows.state
     var objectUndo by remember { mutableStateOf(ActivityObjectUndoState()) }
     val openArtifactWebPage = rememberRaftWebPageOpener()
     val activityObjectWebBaseUrl =
@@ -2802,13 +2815,17 @@ internal fun SharedActivityList(
     val listToday = listTimeContext?.activityTodayEpochDay()
     val listOffsetMinutes = listTimeContext?.localOffsetMinutes
     // #224: the one place the list is computed: the rows drawn from the Store's list now, minus the rows
-    // the person marked Done (swipeDoneUndo), read together in this composition.
+    // the person marked Done (swipeDoneUndo) or unfollowed here (committedUnfollowState, evaluated against
+    // storeItems so neither the Store dispatch hop nor presentedItems lag flashes the row), read together.
     val conversationListEntries =
-        remember(renderedItems, swipeDoneUndo, committedUnfollowKeys, listToday, listOffsetMinutes) {
-            val listed = activitySwipeListedItems(renderedItems, swipeDoneUndo, committedUnfollowKeys)
+        remember(renderedItems, storeItems, swipeDoneUndo, committedUnfollowState, listToday, listOffsetMinutes) {
+            val listed = activitySwipeListedItems(renderedItems, swipeDoneUndo, committedUnfollowState, storeItems = storeItems)
             activityConversationListEntries(listed, listTimeContext)
         }
     val panelClock = remember { activityMonotonicClock() }
+    LaunchedEffect(committedUnfollows, storeItems, committedUnfollowState) {
+        committedUnfollows.observe(storeItems)
+    }
     // A sent Done is forgotten once the Store's list has dropped the row (or shows it newer, or the hold ran out).
     LaunchedEffect(storeItems, swipeDoneUndo.sentDone) {
         while (swipeDoneUndo.sentDone.isNotEmpty()) {
@@ -2956,9 +2973,21 @@ internal fun SharedActivityList(
                 latestOnIntent(intent)
                 activityDoneRemovesStoreRow(intent.item)
             }
+            is SharedActivityIntent.UnfollowThread -> {
+                // Kept out of this list in the same write that ends its toast; settled deterministically
+                // by the Store's live state or mutation settlement callback (never a wall-clock timer).
+                val unfollowedKey = pending.item.key
+                committedUnfollows.dispatch(unfollowedKey)
+                latestOnIntent(
+                    intent.copy(
+                        onSettled = { accepted ->
+                            committedUnfollows.settle(unfollowedKey, accepted)
+                        }
+                    )
+                )
+                false
+            }
             else -> {
-                // Kept out of this list from now on; the store's own projection takes over.
-                committedUnfollowKeys = committedUnfollowKeys + pending.item.key
                 latestOnIntent(intent)
                 false
             }

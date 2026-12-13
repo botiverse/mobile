@@ -33,6 +33,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -828,6 +829,11 @@ class ThreadMessageMutationTest {
         advanceUntilIdle()
         assertEquals(listOf("s1" to "m1"), h.api.deleteRequests)
         assertEquals(listOf<ThreadLocalMessageMutation>(ThreadLocalMessageMutation.Deleted("m1", "2026-12-02T08:01:00.000Z", "author")), h.applied)
+        // Held across the async SharedThreadStore hop until the rendered timeline observes the retraction.
+        assertTrue("m1" in h.host.pendingLocalDeletes.value.forEveryone)
+        h.host.onMessagesChanged { id ->
+            if (id == "m1") own().copy(deletedAt = "2026-12-02T08:01:00.000Z", deletedBy = ThreadMessageDeletedByAuthor) else null
+        }
         assertTrue(h.host.pendingLocalDeletes.value.isEmpty)
         assertTrue(h.toasts.isEmpty())
     }
@@ -855,6 +861,11 @@ class ThreadMessageMutationTest {
         assertEquals(listOf("s1" to "m-other"), h.api.hideRequests)
         assertEquals(listOf<ThreadLocalMessageMutation>(ThreadLocalMessageMutation.Hidden("m-other", keepPlaceholder = true)), h.applied)
         assertEquals(listOf("m-other"), h.hiddenConfirmed)
+        // Held across the async SharedThreadStore hop until the rendered timeline observes the hide.
+        assertTrue("m-other" in h.host.pendingLocalDeletes.value.hiddenForMe)
+        h.host.onMessagesChanged { id ->
+            if (id == "m-other") other.asHiddenForMePlaceholder() else null
+        }
         assertTrue(h.host.pendingLocalDeletes.value.isEmpty)
         assertTrue(h.toasts.isEmpty())
     }
@@ -1124,5 +1135,103 @@ class ThreadMessageMutationTest {
         late.host.requestDelete(own(), canPost = true)
         assertNull(late.host.deleteRequest.value)
         assertEquals(listOf<ThreadMessageMutationToast>(ThreadMessageMutationToast.DeleteExpired(2)), late.toasts)
+    }
+
+    @Test
+    fun confirmedDeletesHoldOverlayUntilTimelineReflectsMutationAndOverlapIsIdempotent() = runTest {
+        val h = Harness(this, createdMillis + 1_000L)
+        val plain = own(id = "m-plain", body = "secret plain")
+        val root = own(id = "m-root", body = "secret root").copy(replyCount = 2)
+        val everyone = own(id = "m-all", body = "secret for everyone")
+        val baseSlice =
+            ThreadTimelineSlice(
+                status = "content",
+                originStatus = "idle",
+                messages = listOf(plain, root, everyone),
+                originMessage = null,
+                focusedMessageId = null,
+                focusedMessageRequestNonce = 0,
+                canLoadMoreBefore = false,
+                canLoadMoreAfter = false,
+                olderMessagesStatus = "idle",
+                newerMessagesStatus = "idle",
+                emptyTitle = "",
+                emptyDetail = null,
+                sourceThreadId = "c1",
+                alignOwnMessagesRight = false,
+                compactConsecutiveMessages = true,
+                surfaceKind = "channel",
+                showMessageSaveAction = true,
+                showReactionActions = true,
+                showTaskOpenActions = false,
+                showTaskStatusActions = false,
+                canConvertMessagesToTasks = false,
+                beginningReplyCountLabel = null,
+            )
+
+        // Initial timeline observed before any mutation commits.
+        h.host.onMessagesChanged { id -> baseSlice.messages.firstOrNull { it.id == id } }
+
+        // 1. Plain Hide-for-me + Delete-for-everyone committed together after Undo expires.
+        h.host.requestDelete(plain, canPost = true)
+        h.host.selectDeleteChoice(ThreadMessageDeleteChoice.ForMe)
+        h.host.confirmDelete()
+        h.host.requestDelete(everyone, canPost = true)
+        h.host.selectDeleteChoice(ThreadMessageDeleteChoice.ForEveryone)
+        h.host.confirmDelete()
+
+        advanceTimeBy(ThreadMessageDeleteUndoMillis)
+        advanceUntilIdle()
+        assertEquals(2, h.applied.size)
+
+        // Frame before SharedThreadStore accepts ApplyLocalMessageMutation: baseSlice still has original rows,
+        // pendingLocalDeletes still holds both -> zero 1-frame flash of original message bodies!
+        assertEquals(setOf("m-plain"), h.host.pendingLocalDeletes.value.hiddenForMe)
+        assertTrue("m-all" in h.host.pendingLocalDeletes.value.forEveryone)
+        val preStoreRendered = baseSlice.withPendingLocalDeletes(h.host.pendingLocalDeletes.value)
+        assertEquals(listOf("m-root", "m-all"), preStoreRendered.messages.map { it.id })
+        assertTrue(preStoreRendered.messages.last().isRetracted)
+
+        // An unrelated message update arrives while Store still has not applied m-plain / m-all: neither prunes early.
+        h.host.onMessagesChanged { id -> baseSlice.messages.firstOrNull { it.id == id } }
+        assertEquals(setOf("m-plain"), h.host.pendingLocalDeletes.value.hiddenForMe)
+        assertTrue("m-all" in h.host.pendingLocalDeletes.value.forEveryone)
+
+        // Transition frame: SharedThreadStore has now applied both mutations, while pendingLocalDeletes has not pruned yet.
+        // withPendingLocalDeletes must be strictly idempotent (no double tombstone, no extra allocation).
+        val storeAppliedSlice =
+            baseSlice.copy(
+                messages =
+                    listOf(
+                        root,
+                        everyone.copy(deletedAt = "2026-12-02T08:01:00.000Z", deletedBy = ThreadMessageDeletedByAuthor).withoutRetractedContent(),
+                    ),
+            )
+        assertSame(storeAppliedSlice, storeAppliedSlice.withPendingLocalDeletes(h.host.pendingLocalDeletes.value))
+
+        // Effect observes storeAppliedSlice -> prunes both pending entries cleanly.
+        h.host.onMessagesChanged { id -> storeAppliedSlice.messages.firstOrNull { it.id == id } }
+        assertTrue(h.host.pendingLocalDeletes.value.isEmpty)
+
+        // 2. Realtime echo arriving BEFORE HTTP response finishes prunes immediately on HTTP commit.
+        val gate = CompletableDeferred<Unit>()
+        h.api.hideGate = gate
+        h.api.hide = MessageHideResult.Done(messageId = "m-root", channelId = "c1", hiddenForMe = true)
+        h.host.requestDelete(root, canPost = true)
+        h.host.selectDeleteChoice(ThreadMessageDeleteChoice.ForMe)
+        h.host.confirmDelete()
+        advanceTimeBy(ThreadMessageDeleteUndoMillis)
+        runCurrent()
+        assertEquals(listOf("s1" to "m-plain", "s1" to "m-root"), h.api.hideRequests)
+
+        // Realtime message:hidden updates the timeline while HTTP PUT is still in flight.
+        val rootHiddenSlice = storeAppliedSlice.copy(messages = listOf(root.asHiddenForMePlaceholder(), storeAppliedSlice.messages.last()))
+        h.host.onMessagesChanged { id -> rootHiddenSlice.messages.firstOrNull { it.id == id } }
+        assertEquals(setOf("m-root"), h.host.pendingLocalDeletes.value.hiddenForMe, "in-flight request keeps overlay until HTTP settles")
+
+        // HTTP PUT returns Done -> sees latest timeline already has hiddenForMe=true and prunes at once.
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(h.host.pendingLocalDeletes.value.isEmpty)
     }
 }
