@@ -2585,7 +2585,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 readStateLatestActivitySeq = existing.advancedActivityFrontier(message.seq)
             ).withLiveUnread(unread, message.id).withActivityFollowStateProjection()
         advanceReplyThreadContent(existing, patched, realtimeMessageId = message.id.value)
-        rememberRealtimeHighWater(patched, seq = incomingSeq, inPlaceUnread = unread != null)
+        // #raft-architecture:#67 (slock#19021, web `rememberLocalChannelActivity` `counts`): the patch keeps its unread
+        // over an older answer only when the live message raised the count; one that did not takes the answer's count.
+        rememberRealtimeHighWater(patched, seq = incomingSeq, inPlaceUnread = unread?.counts == true)
         applyPatchedActivityItem(patched, existingIndex, current, snapshot, intent)
         if (unread != null) inPlaceDriftCheck.notePatched(patched, intent.inPlaceTrigger(), readBefore = inPlace?.readBefore(existing, message) == true)
         return if (inPlace == null || unread != null) RealtimeRowPatch.Patched else RealtimeRowPatch.NeedsRead
@@ -2667,7 +2669,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 replyCount = 0,
                 seq = incomingSeq,
                 holdUntilMillis = nowMillis() + ActivityLocalMutationHoldMillis,
-                inPlaceUnread = unread != null
+                // #raft-architecture:#67 (slock#19021, web `rememberLocalChannelActivity` `counts`): the patch keeps its
+                // unread over an older answer only while a live raise counted; one that did not takes the answer's count.
+                inPlaceUnread = unread?.counts == true || realtimeHighWater[patched.key]?.inPlaceUnread == true
             )
         applyPatchedActivityItem(patched, existingIndex, current, snapshot, intent)
         if (unread != null) inPlaceDriftCheck.notePatched(patched, intent.inPlaceTrigger(), readBefore = inPlace?.readBefore(existing, message) == true)
