@@ -2,7 +2,7 @@
 type: changed
 area: action-cards
 platforms: [android, ios, desktop]
-pull_request: TBD
+pull_request: 6810
 rollout: full
 ---
 
