@@ -40,6 +40,8 @@ on:
       - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/SharedActivityStore.kt"
       - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/SharedActivityLocalMutationOverlay.kt"
       - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/ActivityRowPositionLedger.kt"
+      # The in-place check the inplace_check cases drive (#raft-architecture:#81).
+      - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/ActivityInPlaceDriftCheck.kt"
       - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/ActivityDoneFrontierHold.kt"
       - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/SyncChangesStoreRouter.kt"
       - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/DataSnapshots.kt"

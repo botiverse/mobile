@@ -1,5 +1,7 @@
 package build.raft.app.contract
 
+import build.raft.app.data.ActivityInPlaceCheck
+import build.raft.app.data.ActivityInPlaceNoopSample
 import build.raft.app.data.ActivityLedgerFoldEvent
 import build.raft.app.data.ActivityLedgerFoldOutcome
 import build.raft.app.data.ActivityRealtimeBackgroundRefreshIntervalMillis
@@ -84,6 +86,10 @@ internal val AppActivityRowKnownGaps: Map<String, String> =
         // uncounted, as the server does (Tenny ac2d6317: rare, visible in the audit's read_before).
         "live_at_or_below_read_seq_after_mark_unread_counts" to
             "store harness: its read act is a newer read state, not a stale read ack (reducer and ledger tests cover it)",
+        // slock#19035 (#raft-architecture:#67, Tenny f9020bd2), vendored with #raft-architecture:#81's cases: the
+        // store ports it in mobile#6823, which drops this entry; whichever lands second re-syncs.
+        "local_read_hold_answer_past_shown_keeps_read_until_past_ack" to
+            "the read hold still ends past the row as shown, not past the read's own cursor (mobile#6823 ports it)",
     )
 
 /** One way the app can run a case: [decline] says why it cannot (null = it can). */
@@ -104,7 +110,7 @@ internal sealed interface ActivityRowCasePlan {
 }
 
 internal val ActivityRowCaseDrivers: List<ActivityRowCaseDriver> =
-    listOf(positionDriver(), syncInboxRowDriver(), leftOutDriver(), readStateFoldDriver(), predicateDriver(), jointLiveDriver())
+    listOf(positionDriver(), syncInboxRowDriver(), leftOutDriver(), readStateFoldDriver(), predicateDriver(), jointLiveDriver(), inPlaceCheckDriver())
 
 internal fun planActivityRowCase(case: ActivityRowContractCase): ActivityRowCasePlan {
     if (case.status == "pending-product-decision") {
@@ -206,7 +212,10 @@ private class ActivityRowHarness(val store: SharedActivityStore, val inbox: Scri
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
-private fun TestScope.loadedHarness(row: InboxItem): ActivityRowHarness {
+private fun TestScope.loadedHarness(
+    row: InboxItem,
+    inPlaceCheckSink: (serverId: String, check: ActivityInPlaceCheck) -> Unit = { _, _ -> },
+): ActivityRowHarness {
     val inbox = ScriptedInbox(snapshot(listOf(row), serverId = ServerIdValue))
     val store =
         activityStore(
@@ -217,6 +226,7 @@ private fun TestScope.loadedHarness(row: InboxItem): ActivityRowHarness {
             nowMillis = { testScheduler.currentTime },
             inboxInPlaceEnabled = { true },
             inboxRowPositionEnabled = { true },
+            inPlaceCheckSink = inPlaceCheckSink,
         )
     store.dispatch(SharedActivityIntent.LoadInitial)
     runCurrent()
@@ -952,5 +962,126 @@ private fun TestScope.runJointLiveCase(case: ActivityRowContractCase): List<Stri
         }
     }
     check("at the end", case.expect!!.row, case.expect.reread)
+    return failures
+}
+
+// ---- inplace_check -------------------------------------------------------------------------------
+
+/**
+ * `inplace_check` (#raft-architecture:#81): the position harness with the store's
+ * `activity:inplace_check` sink. A `liveMessage` or `read` is driven as in a position case; an
+ * `answer` answers the row re-read the store has in flight (the case's late message asked for it),
+ * and the checks the store sends for the row during that step are compared with the step's `checks`.
+ */
+private fun inPlaceCheckDriver() =
+    ActivityRowCaseDriver(
+        name = "inplace_check",
+        decline = { case ->
+            when {
+                case.rule != "inplace_check" -> "not an inplace_check case"
+                case.given.row == null -> "no given.row"
+                case.expect?.checks == null -> "no expected checks"
+                case.checkpoints.any { it.afterStep !in 1..case.steps.size } -> "a checkpoint is out of range"
+                else -> null
+            }
+        },
+        run = { case -> runInPlaceCheckCase(case) },
+    )
+
+/** A sent check in the case's terms (`;answer_behind=1`, `;merged=U/P`, `;after_up_to_answer=1`, sample rate). */
+private fun ActivityInPlaceCheck.toCaseCheck(): ActivityRowInPlaceCheck {
+    val fields = outcomeDetail.split(';').mapNotNull { part -> part.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap()
+    val merged =
+        fields["merged"]?.let { value ->
+            val (unread, position) = value.split('/', limit = 2)
+            ActivityRowInPlaceMerged(unread.toInt(), position.takeUnless { it == "-" })
+        }
+    return ActivityRowInPlaceCheck(
+        result = result,
+        outcome = outcome.wireValue,
+        answerBehind = fields["answer_behind"] == "1",
+        merged = merged,
+        afterUpToAnswer = fields["after_up_to_answer"] == "1",
+        reported = if (sampleRate == 1) "always" else "sampled",
+    )
+}
+
+/**
+ * [sent] against [expected], in order. An expected `sampled` check may be missing (sampled out); one
+ * sent says its sample rate ([ActivityInPlaceNoopSample]). Every other expected check is sent with
+ * sample rate 1, and nothing else is sent.
+ */
+private fun inPlaceCheckMismatches(where: String, expected: List<ActivityRowInPlaceCheck>, sent: List<ActivityInPlaceCheck>): List<String> {
+    val actual = sent.map { it.toCaseCheck() }
+    var next = 0
+    for (want in expected) {
+        val got = actual.getOrNull(next)
+        if (got == want) {
+            if (want.reported == "sampled" && sent[next].sampleRate != ActivityInPlaceNoopSample) {
+                return listOf("$where: ${want.result} sent with sample rate ${sent[next].sampleRate}")
+            }
+            next++
+        } else if (want.reported != "sampled") {
+            return listOf("$where: checks: expected $expected, got $actual")
+        }
+    }
+    return if (next == actual.size) emptyList() else listOf("$where: checks: expected $expected, got $actual")
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+private fun TestScope.runInPlaceCheckCase(case: ActivityRowContractCase): List<String> {
+    val failures = mutableListOf<String>()
+    val sent = mutableListOf<ActivityInPlaceCheck>()
+    val h = loadedHarness(case.given.row!!.toChannelRow()) { _, check -> sent += check }
+    val shown = activityRowMismatches("as served", case.given.row.toExpectation(), h.observed())
+    if (shown.isNotEmpty()) return listOf("the harness did not show the given row: $shown")
+
+    case.steps.forEachIndexed { index, step ->
+        val before = sent.size
+        when (step) {
+            is ActivityRowStep.LiveMessage -> {
+                val seq = step.seq.toLongOrNull() ?: return listOf("step ${index + 1}: seq ${step.seq} is not a 64-bit seq")
+                h.store.dispatch(step.toIntent(seq))
+            }
+            is ActivityRowStep.Read -> {
+                val seq = step.seq.toLongOrNull() ?: return listOf("step ${index + 1}: seq ${step.seq} is not a 64-bit seq")
+                h.store.dispatch(
+                    SharedActivityIntent.ApplyRealtimeEvent(
+                        PerReceiverReadStateChanged(
+                            serverId = ServerId(ServerIdValue),
+                            scopes =
+                                listOf(
+                                    PerReceiverReadStateScope(
+                                        ChannelId(PositionChannel),
+                                        maxReadSeq = seq,
+                                        readStateVersion = h.nextReadStateVersion(),
+                                    )
+                                ),
+                        )
+                    )
+                )
+            }
+            is ActivityRowStep.Answer -> {
+                // A row re-read's answer: the store must have one in flight.
+                val pending = h.inbox.pending
+                if (pending == null || h.inbox.reads.lastOrNull()?.rowIds == null) {
+                    return failures + "step ${index + 1}: the store has no row re-read in flight to answer"
+                }
+                pending.complete(snapshot(listOf(step.row.toChannelRow()), serverId = ServerIdValue))
+            }
+            else -> return failures + "step ${index + 1}: ${step::class.simpleName} is not an inplace_check act"
+        }
+        settle()
+        val stepChecks = sent.subList(before, sent.size).filter { it.entityId == h.rowKey }
+        val last = index == case.steps.lastIndex
+        case.checkpoints.filter { it.afterStep == index + 1 }.forEach { checkpoint ->
+            checkpoint.row?.let { failures += activityRowMismatches("after step ${index + 1}", it, h.observed()) }
+            checkpoint.checks?.let { failures += inPlaceCheckMismatches("after step ${index + 1}", it, stepChecks) }
+        }
+        if (last) {
+            case.expect!!.row?.let { failures += activityRowMismatches("at the end", it, h.observed()) }
+            failures += inPlaceCheckMismatches("at the end", case.expect.checks!!, stepChecks)
+        }
+    }
     return failures
 }

@@ -51,6 +51,12 @@ schema.
   time passing (the no-answer watchdog) on its cursor, rows, totals and next
   request. Shared: `reduceInboxRowsPull` too. See
   [The stream-only rule](#the-stream-only-rule-sync_inbox_stream_only).
+- **`inplace_check`**: the in-place reconcile check
+  (`activity:inplace_check`) a client records when a row re-read's answer
+  comes, and above all when that answer is behind the row: which row is
+  judged, the result's name, and whether the check is sampled. Telemetry
+  only; the row itself follows the position rule. See
+  [The in-place check rule](#the-in-place-check-rule-inplace_check).
 
 Shared implementation: [`reduceActivityRow`](../../src/activityRowPosition.ts)
 and [`activityLiveUnread`](../../src/activityUnreadPredicate.ts) in
@@ -84,15 +90,15 @@ case per file in `cases/`.
 | --- | --- |
 | `formatVersion` | `1`. See [Versioning](#versioning). |
 | `id` | The file name without `.json`, `snake_case`. Predicate cases start with `predicate_`. |
-| `rule` | `position`, `predicate`, `sync_inbox_row`, `read_state_fold`, `left_out`, `sync_inbox_pull`, `sync_inbox_stream_only` or `joint_live`. |
+| `rule` | `position`, `predicate`, `sync_inbox_row`, `read_state_fold`, `left_out`, `sync_inbox_pull`, `sync_inbox_stream_only`, `joint_live` or `inplace_check`. |
 | `title`, `why` | What the case says, and why the rule is so. |
 | `status` | `agreed`, or `pending-product-decision`: not agreed between the sides yet (see [Not agreed yet](#not-agreed-yet)). |
 | `sources` | Where web / app / server implement it today. Documentation only. |
 | `knownGaps` | An agreed rule a side does not follow yet: `{client, reason, followUp}` (`client`: `web`, `app`, `server`). That side skips the case and reports the reason. |
-| `given` | `position`, `sync_inbox_row`, `read_state_fold`, `left_out`, `joint_live` (with `messageId`): `row`, the row as its last answer delivered it (nothing applied yet). `predicate`: `viewer {type, id}`, `scope`, `message`. `sync_inbox_pull`: `session {cursor, rows, totals?}`, the client's cursor (`null`: none yet) and the rows it holds. `sync_inbox_stream_only`: the same, plus `streamOnly?` (the latest answer said true; absent: false), `loadedThrough?` (where the loaded pages end, an activity time; absent or `null`: the end of the list) and `received?` (the row ids received from the stream or the bootstrap since the last bootstrap). |
-| `steps` | `position`, `sync_inbox_row`, `read_state_fold`, `left_out`, `sync_inbox_pull`, `sync_inbox_stream_only`, `joint_live`: acts in order. `predicate`: always `[]`. |
-| `checkpoints` | `position`, `sync_inbox_row`, `left_out`: `{afterStep (1-based), row?, reread?}`; `sync_inbox_row` and `left_out` also `removed?`. `read_state_fold`: `{afterStep, row?, events?}`. `joint_live`: `{afterStep, row?, reread?}`. `sync_inbox_pull`, `sync_inbox_stream_only`: `{afterStep, session}`. |
-| `expect` | `position`: `{row?, reread}`. `sync_inbox_row`, `left_out`: `{row?, reread, removed?}`. `read_state_fold`: `{row?}`. `joint_live`: `{row, reread?}` (`reread`: a live message was placed for a re-read). `predicate`: `{verdict}`. `sync_inbox_pull`, `sync_inbox_stream_only`: `{session}`. |
+| `given` | `position`, `sync_inbox_row`, `read_state_fold`, `left_out`, `inplace_check`, `joint_live` (with `messageId`): `row`, the row as its last answer delivered it (nothing applied yet). `predicate`: `viewer {type, id}`, `scope`, `message`. `sync_inbox_pull`: `session {cursor, rows, totals?}`, the client's cursor (`null`: none yet) and the rows it holds. `sync_inbox_stream_only`: the same, plus `streamOnly?` (the latest answer said true; absent: false), `loadedThrough?` (where the loaded pages end, an activity time; absent or `null`: the end of the list) and `received?` (the row ids received from the stream or the bootstrap since the last bootstrap). |
+| `steps` | `position`, `sync_inbox_row`, `read_state_fold`, `left_out`, `sync_inbox_pull`, `sync_inbox_stream_only`, `joint_live`, `inplace_check` (`liveMessage`, `answer`, `read`): acts in order. `predicate`: always `[]`. |
+| `checkpoints` | `position`, `sync_inbox_row`, `left_out`: `{afterStep (1-based), row?, reread?}`; `sync_inbox_row` and `left_out` also `removed?`. `read_state_fold`: `{afterStep, row?, events?}`. `joint_live`: `{afterStep, row?, reread?}`. `sync_inbox_pull`, `sync_inbox_stream_only`: `{afterStep, session}`. `inplace_check`: `{afterStep, row?, checks?}`. |
+| `expect` | `position`: `{row?, reread}`. `sync_inbox_row`, `left_out`: `{row?, reread, removed?}`. `read_state_fold`: `{row?}`. `joint_live`: `{row, reread?}` (`reread`: a live message was placed for a re-read). `predicate`: `{verdict}`. `sync_inbox_pull`, `sync_inbox_stream_only`: `{session}`. `inplace_check`: `{row?, checks}` (`checks`: the last step's). |
 | `decision` | Pending cases only: `{question, owner, candidates[]}`. |
 
 ### The row (`given.row`, an `answer`'s `row`)
@@ -452,6 +458,54 @@ fallback bound (`JOINT_LIVE_KEEP_MS`, 90 s; web: the stale-list bound
 `joint_thread_takes_answer_with_more_replies`,
 `joint_row_live_not_counted_keeps_message_takes_served_count`.
 
+### The in-place check rule (`inplace_check`)
+
+A client checks the rows it patched in place against the answers that come
+after (`activity:inplace_check`, `slock.state.transition` domain `inbox`;
+reading guide: `docs/observability/reading-telemetry.md`, "How much of a row
+did the answer cover?"). These cases pin the check on a row re-read's answer
+(`?ids=`, scope `row`), whatever its trigger (`ambiguous_seq`, `row_unjudged`,
+`position_audit`, ...). The row itself is kept by the position rule; the
+check only reports. Rule agreed by Tenny in #raft-architecture:#81
+(option A, fd900748; the mark, 8e6dea96).
+
+1. **An answer behind the row** (its position older than the row's shown
+   position): the check judges the **merged** row (the row once the answer
+   is taken, the answer plus the live messages applied above its position)
+   against the row shown, never the raw answer. That is verified only up to
+   the answer: the part above it is this client's own live messages, equal by
+   construction. So the result is `match_up_to_answer`, or the drift
+   (`unread`, `mention`, `position`, joined by `+`) with `_up_to_answer`,
+   with `;answer_behind=1;merged=<unreadCount>/<position>` in the detail. It
+   is always sent (sample rate 1), never counted as a plain match, and its
+   outcome is always `noop`, its drift included: conflict counts are for full
+   judgments only, and a difference up to the answer is read by the result
+   name (Tenny, 56812907). Only an
+   audit (`position_audit`) still reads its row once more for it
+   (`followup=behind`); any other re-read asks for no follow-up.
+2. **The mark.** A row with an `_up_to_answer` check is marked, in memory only
+   (never persisted; lost with the process). The next **full judgment** of
+   the row (a check whose result is `match` or a drift without
+   `_up_to_answer`, by a row re-read, a list answer or a sync row) is always
+   sent (sample rate 1), says `;after_up_to_answer=1`, and clears the mark.
+   Another `_up_to_answer` check keeps the mark and does not carry it; a
+   check that judges nothing (`expired`, `not_judged`, `served_ahead` and its
+   follow-up or expiry) leaves it as it is, and so do `absent` and
+   `appeared`, which say nothing about the row's values (Tenny, 56812907).
+3. Otherwise as before: a plain match is sampled (one in the client's
+   sample); a drift is always sent.
+
+A check in a case: `{result, outcome, answerBehind, merged?, afterUpToAnswer,
+reported}` (`outcome`: `noop` or `conflict`); `merged` (`{unreadCount, position}`) with `answerBehind` only;
+`reported`: `always` (sample rate 1) or `sampled` (a client may drop it by
+its sample; if sent, with its sample rate). `checks` lists what the step
+recorded for the row, in order; `[]`: nothing (a live message records no
+row re-read check). The shared check runs the cases through a reference
+judge on the shared rule's rows (`judgeInPlaceAnswer` in
+`activityRowContractCaseRunner.ts`); no product code shares it.
+`inplace_check_answer_behind_match_up_to_answer`,
+`inplace_check_answer_behind_judges_merged_drift`.
+
 ### The left-out rule (`left_out`)
 
 A list answer speaks only for the rows it covers (Tenny, #raft-architecture:#66).
@@ -592,9 +646,10 @@ A web `knownGaps` entry here is about web with `inbox_row_position_v1` on
 are the `inbox_row.v2` cases (web and app, follow-up "#raft-architecture:#68
 consumers") and the stream-only ones (follow-up "#raft-architecture:#67 stage
 3 consumers"): web's loader skips them until its v2 consumer lands, and turns
-them on in the same PR. Where web's flag-off live patch (`inboxInPlaceUnread.ts`, kept as it was
-while the flag is off) differs, web's loader lists the case in its own
-`FLAG_OFF_DIFFERS`, not here.
+them on in the same PR. Web runs the `inplace_check` cases through its store
+and its own check (#raft-architecture:#82). Where web's flag-off live patch
+(`inboxInPlaceUnread.ts`, kept as it was while the flag is off) differs,
+web's loader lists the case in its own `FLAG_OFF_DIFFERS`, not here.
 
 ## Decisions
 
@@ -621,4 +676,5 @@ while the flag is off) differs, web's loader lists the case in its own
 | 2026-12-12 | Tenny | #raft-architecture:#67 (ce33cbad, 7ff778c3) | `live_at_or_below_read_seq_read_first`, `live_at_or_below_read_seq_equal`, `live_at_or_below_read_seq_after_mark_unread_counts` | A live message at or below the row's read seq is applied with `counts: false`, `mention: false` (shared `applyLive`): a read from another device that lands before the message's `message:new` leaves it read. Not under a Mark as Unread's ceiling (the read seq is cleared then): a late message counts. Web's flag-off legacy patch follows it in the same change (`liveUnreadFields`: the scope's accepted read, not marked unread), and the drift check marks such a patch `;read_before=1`. | app until the mobile port (its vendored copy runs these cases once synced) |
 | 2026-12-13 | Tenny | #raft-architecture:#67 (31826b2c point 2, dac8875c) | `joint_row_live_not_counted_keeps_message_takes_served_count` | A joint row's keep holds the live count only when a live raise counted: a live message that did not count (false or null) keeps its message over an answer without it and takes the answer's count (the shared reducer used to keep the whole row). Not the #67 root cause (a stale stored read-state projection, fixed separately). | web (this change: its store driver sends a non-counting message as the viewer's own); app (knownGaps, after sync) |
 | 2026-12-13 | Tenny | #raft-architecture:#67 (8d7b996f) | `local_read_hold_quiet_line_recount_keeps_read` | A client re-count that would raise a row shown read is judged by the newest message it counted (`recount`, new act, `seq`), never by the newest one it loaded (`throughSeq`): a quiet line loaded past a read held here does not bring the read messages back. | app skips `recount` (no client re-count, Lagoon 6ddbf85a) |
-| 2026-12-13 | Tenny | #raft-architecture:#67 (f9020bd2) | `local_read_hold_answer_past_shown_keeps_read_until_past_ack` | A read hold is bounded by the read's own cursor, not by the row as shown: the read moves the cursor past a quiet line the row does not show, so an answer past the shown position can be one the read covered. Before the read's ack no answer ends the hold (a live counted message past the read, a failed write or the deadline does); after it, only an answer past the ack's `maxReadSeq` does. | app (this change, mobile); web knownGaps until its store driver drives a non-counting live message and a persisted `read` (Scout) |
+| 2026-12-13 | Tenny | #raft-architecture:#67 (f9020bd2) | `local_read_hold_answer_past_shown_keeps_read_until_past_ack` | A read hold is bounded by the read's own cursor, not by the row as shown: the read moves the cursor past a quiet line the row does not show, so an answer past the shown position can be one the read covered. Before the read's ack no answer ends the hold (a live counted message past the read, a failed write or the deadline does); after it, only an answer past the ack's `maxReadSeq` does. | app (this change, mobile); web (follow-up: its store driver sends the quiet line and holds the read-all until the `read`; web's in-flight read hold keeps a served answer from ending it before its own ack, and another device's read is not that ack, Tenny 19269854) |
+| 2026-12-13 | Tenny | #raft-architecture:#81 (fd900748 option A, 8e6dea96) | `inplace_check_answer_behind_match_up_to_answer`, `inplace_check_answer_behind_judges_merged_drift` | A row re-read's answer behind the row, whatever the trigger, judges the merged row: `match_up_to_answer` / `<drift>_up_to_answer`, `answer_behind=1`, the merged values, always sent with outcome noop (56812907); only an audit reads its row once more. The row's next full judgment is always sent with `after_up_to_answer=1`, then the in-memory mark is cleared; another partial check, `absent` and `appeared` keep it. | none: web since slock#19032 (its loader runs both cases, #raft-architecture:#82); app since mobile#6824 |
