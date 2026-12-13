@@ -140,9 +140,9 @@ jobs:
         env:
           RUNNER_LABEL: ${{ inputs.macos_runner || 'auto' }}
         run: |
-          case " macos-latest macos-latest-xlarge macos-26 macos-26-xlarge xcode-27 xcode-27-xlarge instabox-macos-large auto " in
-            *" ${RUNNER_LABEL} "*) echo "runner ${RUNNER_LABEL} allowed" ;;
-            *) echo "::error::Runner '${RUNNER_LABEL}' is not allowed. Use one of: macos-latest macos-latest-xlarge macos-26 macos-26-xlarge xcode-27 xcode-27-xlarge instabox-macos-large"; exit 1 ;;
+          case "${RUNNER_LABEL}" in
+            macos-latest|macos-latest-xlarge|macos-26|macos-26-xlarge|xcode-27|xcode-27-xlarge|instabox-macos-large|auto) echo "runner ${RUNNER_LABEL} allowed" ;;
+            *) echo "::error::Runner '${RUNNER_LABEL}' is not allowed. Use one of: macos-latest macos-latest-xlarge macos-26 macos-26-xlarge xcode-27 xcode-27-xlarge instabox-macos-large auto"; exit 1 ;;
           esac
 
   build-app:

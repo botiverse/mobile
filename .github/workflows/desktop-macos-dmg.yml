@@ -107,8 +107,8 @@ jobs:
         env:
           RUNNER_LABEL: ${{ inputs.runner || 'macos-latest' }}
         run: |
-          case " macos-latest macos-latest-xlarge macos-26 macos-26-xlarge xcode-27 xcode-27-xlarge instabox-macos-large auto " in
-            *" ${RUNNER_LABEL} "*) echo "runner ${RUNNER_LABEL} allowed" ;;
+          case "${RUNNER_LABEL}" in
+            macos-latest|macos-latest-xlarge|macos-26|macos-26-xlarge|xcode-27|xcode-27-xlarge|instabox-macos-large) echo "runner ${RUNNER_LABEL} allowed" ;;
             *) echo "::error::Runner '${RUNNER_LABEL}' is not allowed. Use one of: macos-latest macos-latest-xlarge macos-26 macos-26-xlarge xcode-27 xcode-27-xlarge instabox-macos-large"; exit 1 ;;
           esac
 
