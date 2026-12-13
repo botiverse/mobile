@@ -438,7 +438,7 @@ internal data class ActivitySwipeDoneUndoState(
     fun observe(storeKeys: Set<String>, listedKeys: Set<String>): ActivitySwipeDoneUndoState {
         if (sentDoneKeys.isEmpty()) return this
         val next =
-            buildMap {
+            buildMap<String, Boolean> {
                 sentDoneKeys.forEach { (key, storeDropped) ->
                     if (key in storeKeys) {
                         if (!storeDropped) put(key, false)
