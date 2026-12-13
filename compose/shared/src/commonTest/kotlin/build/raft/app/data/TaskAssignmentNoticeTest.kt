@@ -231,4 +231,16 @@ class TaskAssignmentNoticeTest {
         val projectedLine = projected(json(otter, null, includePreviousAssignee = true, previousAssignee = xx))?.claimOrUnassignLine()
         assertEquals(TaskAssignmentLine(TaskAssignmentLineKind.UnassignedFrom, 51, otter, xx), projectedLine)
     }
+
+    @Test
+    fun theStoredLineQuotesTheTaskTitle() {
+        assertEquals("Ship it", taskTitleInAssignmentLineText("📌 Otter took #51 \"Ship it\"", 51))
+        assertEquals("Ship it", taskTitleInAssignmentLineText("📌 Otter took #51 \"Ship it\" from @bob", 51))
+        assertEquals("Ship it", taskTitleInAssignmentLineText("🔓 Otter unassigned #51 \"Ship it\"", 51))
+        assertEquals("Say \"hi\" twice", taskTitleInAssignmentLineText("📌 Otter took #51 \"Say \"hi\" twice\"", 51))
+        assertNull(taskTitleInAssignmentLineText("📌 Otter took #51", 51))
+        assertNull(taskTitleInAssignmentLineText("📌 Otter took #52 \"Other\"", 51))
+        assertNull(taskTitleInAssignmentLineText("📌 Otter took #51 \"", 51))
+        assertNull(taskTitleInAssignmentLineText("", 51))
+    }
 }

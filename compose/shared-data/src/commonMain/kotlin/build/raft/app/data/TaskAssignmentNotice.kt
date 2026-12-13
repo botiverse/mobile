@@ -294,3 +294,17 @@ fun TaskAssignmentNotice.claimOrUnassignLine(): TaskAssignmentLine? {
         TaskAssignmentLine(TaskAssignmentLineKind.Took, taskNumber, actor)
     }
 }
+
+/**
+ * The quoted title in an assignment line's stored English text (`📌 Otter took #51 "Ship it" from
+ * @bob`, `🔓 Otter unassigned #51 "Ship it"`): what follows `#<taskNumber> "` up to the line's last
+ * `"` (handles carry no quote). Null when the text has no such quote, or it is empty. A fallback for
+ * when the conversation does not know the task's title.
+ */
+fun taskTitleInAssignmentLineText(text: String, taskNumber: Int): String? {
+    val marker = "#$taskNumber \""
+    val start = text.indexOf(marker).takeIf { it >= 0 }?.plus(marker.length) ?: return null
+    val end = text.lastIndexOf('"')
+    if (end <= start) return null
+    return text.substring(start, end).trim().takeIf { it.isNotEmpty() }
+}

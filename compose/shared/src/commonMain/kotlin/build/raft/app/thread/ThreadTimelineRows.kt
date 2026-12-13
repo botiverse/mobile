@@ -172,7 +172,7 @@ internal fun ThreadSystemMessageRow(
     // A task claim or unassign line, in the reader's language from its structure (its text is the
     // English record; hand-offs are cards above). #proj-mobile:#644.
     val taskAssignmentLine = remember(message.metadata, message.messageType) { message.taskClaimOrUnassignLine() }
-    val taskAssignmentText = taskAssignmentLine?.let { taskAssignmentLineText(it) }
+    val taskAssignmentText = taskAssignmentLine?.let { taskAssignmentLineText(it, message.body) }
     // A migration starter notice stored in English and Chinese: only the reader's language, then
     // its support ref. Anything not in the expected shape stays as stored. #proj-mobile:#644.
     val starterNotice = remember(message.body, message.systemSubtype, message.messageType) { message.agentMigrationStarterNotice() }

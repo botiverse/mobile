@@ -10,6 +10,7 @@ import build.raft.app.data.claimOrUnassignLine
 import build.raft.app.data.readAgentMigrationStarterNotice
 import build.raft.app.data.summarizeTaskAmendTitle
 import build.raft.app.data.taskAssignmentNoticeOf
+import build.raft.app.data.taskTitleInAssignmentLineText
 import build.raft.app.resources.*
 
 /*
@@ -48,9 +49,13 @@ private fun taskAssignmentPartyName(party: TaskAssignmentNoticeParty): String {
 
 /** A claim or unassign line in the reader's language: "📌 Otter took #51 "Ship it"", "🔓 Otter removed Bob from #51". */
 @Composable
-internal fun taskAssignmentLineText(line: TaskAssignmentLine): String {
+internal fun taskAssignmentLineText(line: TaskAssignmentLine, storedText: String = ""): String {
     val actor = taskAssignmentPartyName(line.actor)
-    val title = LocalThreadTaskTitlesByNumber.current[line.taskNumber]?.let(::summarizeTaskAmendTitle)?.takeIf { it.isNotBlank() }
+    // The conversation's title for the task, else the one quoted in the stored English line.
+    val title =
+        (LocalThreadTaskTitlesByNumber.current[line.taskNumber] ?: taskTitleInAssignmentLineText(storedText, line.taskNumber))
+            ?.let(::summarizeTaskAmendTitle)
+            ?.takeIf { it.isNotBlank() }
     val task =
         if (title != null) {
             stringResource(Res.string.task_assignment_notice_task_titled, line.taskNumber, title)

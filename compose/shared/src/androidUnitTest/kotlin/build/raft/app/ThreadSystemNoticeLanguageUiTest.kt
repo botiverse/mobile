@@ -145,15 +145,17 @@ class ThreadSystemNoticeLanguageUiTest {
         }
 
     @Test
-    fun claimAndUnassignLinesInChineseWithoutAKnownTitle() =
+    fun claimAndUnassignLinesInChineseTakeTheTitleFromTheStoredLineWhenTheConversationDoesNotKnowIt() =
         runRobolectricComposeUiTest {
             val f = SystemNoticeLanguageFixtures
             StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
-            rows(f.took, f.tookFrom, f.unassigned, f.unassignedFrom)
+            val noQuotedTitle = f.took.copy(id = "t3", body = "📌 Otter took #51")
+            rows(f.took, f.tookFrom, f.unassigned, f.unassignedFrom, noQuotedTitle)
+            onNodeWithText("📌 Otter 认领了 #51「Ship it」", useUnmergedTree = true).assertExists()
+            onNodeWithText("📌 Otter 从 Bob 手里认领了 #51「Ship it」", useUnmergedTree = true).assertExists()
+            onNodeWithText("🔓 Otter 取消了 #51「Ship it」的指派", useUnmergedTree = true).assertExists()
+            onNodeWithText("🔓 Otter 取消了 xxchan 在 #51「Ship it」上的指派", useUnmergedTree = true).assertExists()
             onNodeWithText("📌 Otter 认领了 #51", useUnmergedTree = true).assertExists()
-            onNodeWithText("📌 Otter 从 Bob 手里认领了 #51", useUnmergedTree = true).assertExists()
-            onNodeWithText("🔓 Otter 取消了 #51 的指派", useUnmergedTree = true).assertExists()
-            onNodeWithText("🔓 Otter 取消了 xxchan 在 #51 上的指派", useUnmergedTree = true).assertExists()
             onNode(hasText("took", substring = true), useUnmergedTree = true).assertDoesNotExist()
         }
 }
