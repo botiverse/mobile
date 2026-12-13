@@ -3939,6 +3939,7 @@
     <string name="settings_computers_runtime_auth_pi_key_hint">可在你的 %1$s 账户设置中找到。</string>
     <string name="settings_computers_runtime_auth_pi_key_success">已保存到这台 Computer。Agent 使用 %1$s 时，Pi 会检查这个密钥。</string>
     <string name="settings_computers_runtime_auth_pi_signed_in">已在这台 Computer 上登录</string>
+    <string name="settings_computers_runtime_auth_pi_status_saved_unverified">本地已保存（未验证）</string>
     <string name="settings_computers_runtime_auth_pi_scope_note">保存在这台 Computer 上，对这个账户的所有 %1$s Agent 生效，也对在 Raft 之外运行的 %1$s 生效。</string>
     <string name="settings_computers_runtime_auth_pi_paste_address_label">粘贴你最终到达的页面地址</string>
     <string name="settings_computers_runtime_auth_pi_paste_address_hint">登录后，浏览器会跳转到一个无法打开的页面。把地址栏中的完整地址粘贴到这里。</string>

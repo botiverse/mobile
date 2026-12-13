@@ -7118,6 +7118,7 @@
     <string name="settings_computers_runtime_auth_pi_key_hint">可在你的 %1$s 帳戶設定中找到。</string>
     <string name="settings_computers_runtime_auth_pi_key_success">已儲存到這台電腦。Agent 使用 %1$s 時，Pi 會檢查這個金鑰。</string>
     <string name="settings_computers_runtime_auth_pi_signed_in">已在這台電腦上登入</string>
+    <string name="settings_computers_runtime_auth_pi_status_saved_unverified">本機已儲存（未驗證）</string>
     <string name="settings_computers_runtime_auth_pi_scope_note">儲存在這台電腦上，對這個帳戶的所有 %1$s Agent 生效，也對在 Raft 之外執行的 %1$s 生效。</string>
     <string name="settings_computers_runtime_auth_pi_paste_address_label">貼上你最後到達的頁面網址</string>
     <string name="settings_computers_runtime_auth_pi_paste_address_hint">登入後，瀏覽器會跳到一個無法開啟的頁面。把網址列中的完整網址貼到這裡。</string>
