@@ -3930,7 +3930,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val following = if (kind != InboxItemKind.Thread) "" else ";following=${if (isUnfollowedActivityThread) 0 else 1}"
         val messageType = if (message.messageType == MessageType.System) "system" else "chat"
         val arrival = if (readOnArrival) ";read_on_arrival=1" else ""
-        return ";own=${if (own) 1 else 0};sender_type=${message.author.kind.activitySenderType()};message_type=$messageType$following$arrival"
+        // #raft-architecture:#81: a patch on a list that is not fresh (its last reset read failed or was a
+        // remembered page, or it came from the cache) builds on rows that may already be behind.
+        val current = _state.value
+        val fresh = current.ownerServerId != null && freshListOwner == (current.ownerServerId to current.ownerUserId)
+        val listFresh = if (fresh) "" else ";list_fresh=0"
+        return ";own=${if (own) 1 else 0};sender_type=${message.author.kind.activitySenderType()};message_type=$messageType$following$arrival$listFresh"
     }
 
     /** The row at a newer message: its preview, sender and seq, not its unread (web `advancedRow` + `movedFrontiers`). */
@@ -4272,6 +4277,22 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         scheduleRowRereadFlushLocked()
     }
 
+    /**
+     * #raft-architecture:#81: sync `inbox_row` changes a list that is not fresh could not take. Each listed
+     * row of the position rule they name is re-read once (`?ids=`, batched, trigger `other`), marked
+     * [ActivityRowRereadPending.notFreshSync] so a hidden list reads it too (in the foreground).
+     */
+    private fun requestNotFreshSyncRowRereadsLocked(snapshot: InboxSnapshot, changes: List<RaftSyncInboxRowChange>) {
+        val listed = snapshot.items.filter { it.isActivityPositionRow() }.mapNotNullTo(mutableSetOf()) { it.activityRowScopeId() }
+        val named = changes.map { it.id }.filter { it in listed }.distinct()
+        if (named.isEmpty()) return
+        for (scopeId in named) {
+            requestRowRereadLocked(scopeId, InboxRefreshTrigger.Other)
+            rowRereadPending[scopeId]?.let { entry -> rowRereadPending[scopeId] = entry.copy(notFreshSync = true) }
+        }
+        diagnosticsLogger("activity_sync_rows event=not_fresh_reread rows=${named.size}")
+    }
+
     /** #raft-architecture:#66 (web `requestLeftOutReread`): re-ask a live-moved row [omitted] row reads left out. */
     private fun requestLeftOutRereadLocked(scopeId: String, trigger: InboxRefreshTrigger, omitted: Int) {
         val priorOmitted = rowRereadPending[scopeId]?.leftOutRetries
@@ -4346,24 +4367,36 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             // the list read it owes on the return or the show stands for these rows; an audit is not
             // judged (web: a hidden page reads nothing).
             val hidden = surfaceHiddenLocked()
-            if (!appForeground.value || (hidden && (audit || !listOwnsBadgeLocked()))) {
-                if (audit) {
-                    ready.forEach { (_, entry) -> recordAuditNotJudgedLocked(entry, ActivityAuditNotJudgedCause.PageHidden) }
-                } else {
-                    jobs += scheduleRealtimeBackgroundReconcileLocked(trigger.trigger)
+            val gated = !appForeground.value || (hidden && (audit || !listOwnsBadgeLocked()))
+            // #raft-architecture:#81: rows a sync page changed while the list was not fresh are read even
+            // hidden (in the foreground): nothing else brings their changes before the show.
+            val (readNow, deferred) =
+                when {
+                    !gated -> ready to emptyList()
+                    appForeground.value && !audit -> ready.partition { (_, entry) -> entry.notFreshSync }
+                    else -> emptyList<Pair<String, ActivityRowRereadPending>>() to ready
                 }
+            if (deferred.isNotEmpty()) {
+                if (audit) {
+                    deferred.forEach { (_, entry) -> recordAuditNotJudgedLocked(entry, ActivityAuditNotJudgedCause.PageHidden) }
+                } else {
+                    val deferredTrigger = deferred.map { it.second.trigger }.reduce { folded, next -> folded.foldWith(next)!! }
+                    jobs += scheduleRealtimeBackgroundReconcileLocked(deferredTrigger.trigger)
+                }
+            }
+            if (readNow.isEmpty()) {
                 if (rowRereadPending.isNotEmpty()) scheduleRowRereadFlushLocked()
             } else {
                 if (rowRereadPending.entries.any { (id, entry) -> id !in rowRereadInFlight && (rowPositionOn || entry.insertRetries != null) }) {
                     scheduleRowRereadFlushLocked()
                 }
-                val ids = ready.map { it.first }
+                val ids = readNow.map { it.first }
                 rowRereadInFlight += ids
                 request =
                     ActivityRowReadRequest(
                         serverId = serverId,
-                        ready = ready,
-                        trigger = trigger,
+                        ready = readNow,
+                        trigger = if (readNow.size == ready.size) trigger else readNow.map { it.second.trigger }.reduce { folded, next -> folded.foldWith(next)!! },
                         audit = audit,
                         revisions = ids.associateWith { rowReadRevisions[it] ?: 0L },
                         readMark = perReceiverStateVersionStore.readStateAcceptMark()
@@ -8722,6 +8755,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     freshListOwner != (serverId to current.ownerUserId)
                 ) {
                     diagnosticsLogger("activity_sync_rows serverId=$serverId changes=${changes.size} result=not_applied")
+                    // #raft-architecture:#81: the list is this server's and kept by the position rule, only not
+                    // fresh (its last reset read failed or was a remembered page, or it came from the cache). It
+                    // cannot take the changes, but it still shows those rows, and live messages keep patching them
+                    // in place: the rows the changes name are read again (`?ids=`), even while the list is hidden,
+                    // instead of waiting for the read on the show.
+                    if (current.ownerServerId == serverId && snapshot != null && rowPositionOnLocked()) {
+                        requestNotFreshSyncRowRereadsLocked(snapshot, changes)
+                    }
                     return@synchronized RaftSyncInboxRowsOutcome.NotApplied
                 }
                 val owner = overlayOwner(current)
