@@ -104,7 +104,7 @@ class ThreadMentionCardFloatUiTest {
             onNode(hasText("Dismiss") and hasClickAction()).assertIsDisplayed().performClick()
             onNode(hasText("Add") and hasClickAction()).performClick()
             waitForIdle()
-            assertEquals(listOf("dismissMention" to "res-volta", "inviteMention" to "res-volta"), events)
+            assertEquals<List<Pair<String, String?>>>(listOf("dismissMention" to "res-volta", "inviteMention" to "res-volta"), events)
         }
 
     @Test
