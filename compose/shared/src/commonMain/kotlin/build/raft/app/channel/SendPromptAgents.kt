@@ -40,6 +40,8 @@ internal data class SendPromptPreviewMessage(
     val createdAtEpochMillis: Long? = null,
     val timestampLabel: String = "",
     val isSystem: Boolean = false,
+    /** A system line's producer (`systemSubtype`): a migration starter notice shows in the reader's language. */
+    val systemSubtype: String? = null,
 )
 
 /** State of the Send-to-agent DM look-back (null/Loading, Loaded, or Failed; slock #16396). */

@@ -249,3 +249,48 @@ fun taskAssignmentNoticeOf(metadata: Map<String, String>): TaskAssignmentNotice?
         previousAssigneeRecorded = previousParty != null || previousNone,
     )
 }
+
+/**
+ * What a claim or unassign line says (the one-line notices [isTaskHandoff] leaves out). The App
+ * draws it in the reader's language from the line's structure instead of its English text
+ * (`taskConversationNotice.ts` `buildTaskAssignmentNotice`, `buildTaskReleaseNoticeMetadata`).
+ */
+enum class TaskAssignmentLineKind {
+    /** "📌 Otter took #51": the actor took the task, nobody else held it. */
+    Took,
+
+    /** "📌 Otter took #51 from Bob": the actor took it from [TaskAssignmentLine.other]. */
+    TookFrom,
+
+    /** "🔓 Otter unassigned #51": the assignee was cleared (also a release of one's own task). */
+    Unassigned,
+
+    /** "🔓 Otter removed Bob from #51": the actor cleared someone else, [TaskAssignmentLine.other]. */
+    UnassignedFrom,
+}
+
+/** A claim or unassign line's parts. */
+data class TaskAssignmentLine(
+    val kind: TaskAssignmentLineKind,
+    val taskNumber: Int,
+    val actor: TaskAssignmentNoticeParty,
+    /** Who held the task before, for [TaskAssignmentLineKind.TookFrom] and [TaskAssignmentLineKind.UnassignedFrom]. */
+    val other: TaskAssignmentNoticeParty? = null,
+)
+
+/** The claim or unassign line this notice is; null for a hand-off to someone else (drawn as a card). */
+fun TaskAssignmentNotice.claimOrUnassignLine(): TaskAssignmentLine? {
+    if (isTaskHandoff) return null
+    val previous = previousAssignee?.takeIf { !it.sameParty(actor) }
+    return if (assignee == null) {
+        if (previous != null) {
+            TaskAssignmentLine(TaskAssignmentLineKind.UnassignedFrom, taskNumber, actor, previous)
+        } else {
+            TaskAssignmentLine(TaskAssignmentLineKind.Unassigned, taskNumber, actor)
+        }
+    } else if (previous != null) {
+        TaskAssignmentLine(TaskAssignmentLineKind.TookFrom, taskNumber, actor, previous)
+    } else {
+        TaskAssignmentLine(TaskAssignmentLineKind.Took, taskNumber, actor)
+    }
+}

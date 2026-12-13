@@ -169,12 +169,24 @@ internal fun ThreadSystemMessageRow(
     // (its stored text is the English UTC record; web MessageItem `deliveryHoldNoticeLine`).
     val deliveryHoldNotice = remember(message.metadata) { deliveryHoldNoticeOf(message.metadata) }
     val deliveryHoldLine = deliveryHoldNotice?.let { deliveryHoldNoticeLine(it) }
+    // A task claim or unassign line, in the reader's language from its structure (its text is the
+    // English record; hand-offs are cards above). #proj-mobile:#644.
+    val taskAssignmentLine = remember(message.metadata, message.messageType) { message.taskClaimOrUnassignLine() }
+    val taskAssignmentText = taskAssignmentLine?.let { taskAssignmentLineText(it) }
+    // A migration starter notice stored in English and Chinese: only the reader's language, then
+    // its support ref. Anything not in the expected shape stays as stored. #proj-mobile:#644.
+    val starterNotice = remember(message.body, message.systemSubtype, message.messageType) { message.agentMigrationStarterNotice() }
+    val starterNoticeText = starterNotice?.let { agentMigrationStarterNoticeText(it) }
     val systemBody =
-        remember(message.body, message.metadata, message.systemEventType, expanded, announcementLine, taskAmendLine, deliveryHoldLine) {
+        remember(message.body, message.metadata, message.systemEventType, expanded, announcementLine, taskAmendLine, deliveryHoldLine, taskAssignmentText, starterNoticeText) {
             when {
                 announcementLine != null -> announcementLine
                 taskAmendLine != null -> taskAmendLine
                 deliveryHoldLine != null -> deliveryHoldLine
+                taskAssignmentText != null -> taskAssignmentText
+                starterNoticeText != null && expanded ->
+                    listOf(starterNoticeText, message.expandedSystemDetails()).filter { it.isNotBlank() }.joinToString("\n")
+                starterNoticeText != null -> starterNoticeText
                 expanded -> message.expandedSystemContent()
                 else -> message.systemContentSummary()
             }

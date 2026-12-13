@@ -6859,6 +6859,12 @@
     <string name="task_amend_notice_renamed">✏️ %1$s renomeou #%2$d para “%3$s”</string>
     <string name="task_amend_notice_renamed_and_description">✏️ %1$s renomeou #%2$d para “%3$s” e editou a descrição</string>
     <string name="task_amend_notice_description">✏️ %1$s editou a descrição de #%2$d “%3$s”</string>
+    <string name="task_assignment_notice_task_titled">#%1$d “%2$s”</string>
+    <string name="task_assignment_notice_took">📌 %1$s assumiu %2$s</string>
+    <string name="task_assignment_notice_took_from">📌 %1$s assumiu %2$s no lugar de %3$s</string>
+    <string name="task_assignment_notice_unassigned">🔓 %1$s removeu a atribuição de %2$s</string>
+    <string name="task_assignment_notice_unassigned_from">🔓 %1$s removeu %3$s de %2$s</string>
+    <string name="agent_migration_notice_support_ref">Referência de suporte da migração: %1$s</string>
     <string name="thread_system_group_task_renamed_one">✏️ %1$s renomeou #%2$d %3$d vez; agora “%4$s”</string>
     <string name="thread_system_group_task_renamed_other">✏️ %1$s renomeou #%2$d %3$d vezes; agora “%4$s”</string>
     <string name="thread_system_group_task_edited_one">✏️ %1$s editou #%2$d %3$d vez; agora “%4$s”</string>

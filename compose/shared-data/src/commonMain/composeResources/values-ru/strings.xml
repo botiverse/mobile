@@ -6859,6 +6859,12 @@
     <string name="task_amend_notice_renamed">✏️ %1$s: задача #%2$d переименована в «%3$s»</string>
     <string name="task_amend_notice_renamed_and_description">✏️ %1$s: задача #%2$d переименована в «%3$s», описание изменено</string>
     <string name="task_amend_notice_description">✏️ %1$s: изменено описание задачи #%2$d «%3$s»</string>
+    <string name="task_assignment_notice_task_titled">#%1$d «%2$s»</string>
+    <string name="task_assignment_notice_took">📌 %1$s: задача %2$s взята в работу</string>
+    <string name="task_assignment_notice_took_from">📌 %1$s: задача %2$s взята в работу у исполнителя %3$s</string>
+    <string name="task_assignment_notice_unassigned">🔓 %1$s: с задачи %2$s снят исполнитель</string>
+    <string name="task_assignment_notice_unassigned_from">🔓 %1$s: исполнитель %3$s снят с задачи %2$s</string>
+    <string name="agent_migration_notice_support_ref">Номер поддержки миграции: %1$s</string>
     <string name="thread_system_group_task_renamed_one">✏️ %1$s: задача #%2$d переименована %3$d раз, сейчас «%4$s»</string>
     <string name="thread_system_group_task_renamed_other">✏️ %1$s: задача #%2$d переименована %3$d раза, сейчас «%4$s»</string>
     <string name="thread_system_group_task_edited_one">✏️ %1$s: задача #%2$d изменена %3$d раз, сейчас «%4$s»</string>

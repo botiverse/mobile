@@ -7018,6 +7018,12 @@
     <string name="task_amend_notice_renamed">✏️ %1$s が #%2$d の名前を「%3$s」に変更しました</string>
     <string name="task_amend_notice_renamed_and_description">✏️ %1$s が #%2$d の名前を「%3$s」に変更し、説明を編集しました</string>
     <string name="task_amend_notice_description">✏️ %1$s が #%2$d「%3$s」の説明を編集しました</string>
+    <string name="task_assignment_notice_task_titled">#%1$d「%2$s」</string>
+    <string name="task_assignment_notice_took">📌 %1$s が %2$s を担当しました</string>
+    <string name="task_assignment_notice_took_from">📌 %1$s が %2$s を %3$s から引き継いで担当しました</string>
+    <string name="task_assignment_notice_unassigned">🔓 %1$s が %2$s の割り当てを解除しました</string>
+    <string name="task_assignment_notice_unassigned_from">🔓 %1$s が %2$s から %3$s の割り当てを解除しました</string>
+    <string name="agent_migration_notice_support_ref">移行サポート番号：%1$s</string>
     <string name="thread_system_group_task_renamed_one">✏️ %1$s が #%2$d のタイトルを %3$d 回変更しました（現在:「%4$s」）</string>
     <string name="thread_system_group_task_renamed_other">✏️ %1$s が #%2$d のタイトルを %3$d 回変更しました（現在:「%4$s」）</string>
     <string name="thread_system_group_task_edited_one">✏️ %1$s が #%2$d を %3$d 回編集しました（現在のタイトル:「%4$s」）</string>
