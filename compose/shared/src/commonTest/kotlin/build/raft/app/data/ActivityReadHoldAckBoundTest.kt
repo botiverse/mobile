@@ -110,10 +110,11 @@ class ActivityReadHoldAckBoundTest {
     }
 
     @Test
-    fun aConfirmedReadWithoutAMaxReadSeqIsHeldUntilTheDeadline() = runTest {
+    fun aReadAnsweredWithoutAMaxReadSeqEndsOnANewerMarker() = runTest {
+        // No cursor to hold by once the write answered with none: as web (no ack hold then), a newer marker ends it.
         val f =
             loadedStore(
-                listOf(snapshot(listOf(rowAt(100, unread = 1))), snapshot(listOf(rowAt(106, unread = 1)))),
+                listOf(snapshot(listOf(rowAt(100, unread = 1))), snapshot(listOf(rowAt(100, unread = 1))), snapshot(listOf(rowAt(106, unread = 1)))),
                 rowPosition = false,
             )
         f.readHere()
@@ -121,11 +122,9 @@ class ActivityReadHoldAckBoundTest {
         f.readAck(maxReadSeq = null)
         runCurrent()
         refresh(f)
-        assertEquals(0, f.unread(), "no ack seq: no served answer ends the hold")
-
-        testScheduler.advanceTimeBy(ActivityLocalMutationHoldMillis + 1L)
+        assertEquals(0, f.unread(), "the same marker: still the row as read")
         refresh(f)
-        assertEquals(1, f.unread(), "the 90 s deadline does")
+        assertEquals(1, f.unread(), "a newer marker, with no cursor to judge it by")
     }
 
     @Test
