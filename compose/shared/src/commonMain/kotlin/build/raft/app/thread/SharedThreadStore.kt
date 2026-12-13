@@ -258,6 +258,11 @@ internal class SharedThreadStore(
             .map { threadState -> threadState.unreadThreadJumpLoading }
             .distinctUntilChanged()
 
+    fun entryUnreadLatchFlow(): Flow<ThreadEntryUnreadLatch?> =
+        state
+            .map { threadState -> threadState.entryUnreadLatch }
+            .distinctUntilChanged()
+
     // Event-driven drainer for durably journaled pending sends. Resends reuse the journaled
     // randomId so a request that committed server-side before its response was lost is deduped
     // by the server rather than duplicated; row fencing stays with the journal's exact
@@ -394,6 +399,11 @@ internal class SharedThreadStore(
     // #proj-mobile:#437: pre-read unread fallback captured before Frame 1 commits / MarkVisibleRead runs.
     @kotlin.concurrent.Volatile private var markVisibleReadDispatchedForRoute: Boolean = false
     @kotlin.concurrent.Volatile private var preReadFallbackUnreadForRoute: Int? = null
+    // #proj-mobile:#646: pre-read unread latch for the floating "↑ N unread" jump pill on latest-open visits.
+    private var entryVisitGeneration: Long = 0L
+    private var preReadSeedForVisit: ThreadPreReadUnreadSeed = ThreadPreReadUnreadSeed()
+    private var preReadOpenedAtLatestForVisit: Boolean = false
+    private var entryWitnessSettledForVisit: Boolean = false
     private var routeStaleToken = MviStaleToken.Initial
     private var routeStaleTokenValue = MviStaleToken.Initial.value
     private var nextThreadRepliesRebaselineGeneration: Long = 0L
@@ -832,6 +842,7 @@ internal class SharedThreadStore(
                     activeReplyParentMessageId = intent.activeReplyParentMessageId
                 )
             is SharedThreadIntent.MarkVisibleRead -> {
+                markVisibleReadDispatchedForRoute = true
                 threadVisibleRead.showVisibleRead()
                 markVisibleRead(intent.visibleTailIndex)
             }
@@ -1310,11 +1321,29 @@ internal class SharedThreadStore(
         val routeIdentity = routeContextPayload.resolveThreadRouteIdentity()
         val threadId = routeIdentity.timelineKey
         markVisibleReadDispatchedForRoute = false
-        preReadFallbackUnreadForRoute =
-            dataSource.immediateHomeUnreadCountOrNull(
+        val homePreReadSeed =
+            dataSource.immediateHomePreReadUnreadOrNull(
                 serverId = session?.currentServerId,
                 routeIdentity = routeIdentity,
             )
+        val activityPreReadSeed =
+            producerContext?.let { context ->
+                dataSource.activityOpenSeedPreReadUnreadIfCurrent(routeIdentity, context)
+            }
+        preReadFallbackUnreadForRoute = homePreReadSeed?.unreadCount
+        entryVisitGeneration += 1L
+        val currentVisitGeneration = entryVisitGeneration
+        val openedAtLatest = routeContextPayload.focusedMessageId.isNullOrBlank()
+        val (mergedPreReadSeed, initialEntryUnreadLatch) =
+            resolveInitialThreadEntryUnreadLatch(
+                visitGeneration = currentVisitGeneration,
+                openedAtLatest = openedAtLatest,
+                homeSeed = homePreReadSeed,
+                activitySeed = activityPreReadSeed,
+            )
+        preReadSeedForVisit = mergedPreReadSeed
+        preReadOpenedAtLatestForVisit = openedAtLatest
+        entryWitnessSettledForVisit = false
         anchorPendingStandIn = null
         dataSource.onReplyCacheFirstFrameAdmissionForTest?.invoke()
         // Hands 7e198cab: a realtime write of this conversation was refused (`poisoned`), so later messages
@@ -1588,6 +1617,7 @@ internal class SharedThreadStore(
                                         else -> false
                                     },
                                 loadingIndicatorRevealed = false,
+                                entryUnreadLatch = initialEntryUnreadLatch,
                             )
                         }
                         true
@@ -1861,6 +1891,7 @@ internal class SharedThreadStore(
                             initialHomeAccessCandidate = null,
                             writeActionsEnabled = false,
                             loadingIndicatorRevealed = isLoadingRevealElapsedForCurrentGeneration(),
+                            entryUnreadLatch = initialEntryUnreadLatch,
                         )
                     }
                 }
@@ -2095,6 +2126,7 @@ internal class SharedThreadStore(
                                             else -> false
                                         },
                                     loadingIndicatorRevealed = isLoadingRevealElapsedForCurrentGeneration(),
+                                    entryUnreadLatch = initialEntryUnreadLatch,
                                 )
                             }
                         }
@@ -2122,6 +2154,7 @@ internal class SharedThreadStore(
                             initialHomeAccessCandidate = null,
                             writeActionsEnabled = false,
                             loadingIndicatorRevealed = isLoadingRevealElapsedForCurrentGeneration(),
+                            entryUnreadLatch = initialEntryUnreadLatch,
                         )
                     }
                 }
@@ -3076,6 +3109,28 @@ internal class SharedThreadStore(
                                                     homeAccessCandidate = currentState.initialHomeAccessCandidate,
                                                 )
                                         }
+                                    val landingContentData = (result as? DataResult.Content)?.data
+                                    val landingEmpty = result is DataResult.Empty && result.reason == EmptyReason.NoMessages
+                                    val landingOkForLatch = result is DataResult.Content || landingEmpty
+                                    val refreshIsLatestLanding = basePayload.focusedMessageId.isNullOrBlank()
+                                    val shouldSettleEntryUnreadWitness = !entryWitnessSettledForVisit && landingOkForLatch
+                                    val projectedEntryUnreadLatch =
+                                        if (shouldSettleEntryUnreadWitness && refreshIsLatestLanding) {
+                                            mergeThreadEntryUnreadLatchWithLandingWitness(
+                                                visitGeneration = entryVisitGeneration,
+                                                openedAtLatest = preReadOpenedAtLatestForVisit,
+                                                seed = preReadSeedForVisit,
+                                                currentLatch = currentState.entryUnreadLatch,
+                                                witness = landingContentData?.landingUnreadWitness ?: ThreadLandingUnreadWitness.None,
+                                                landingEmpty = landingEmpty,
+                                                markVisibleReadDispatched = markVisibleReadDispatchedForRoute,
+                                            )
+                                        } else {
+                                            currentState.entryUnreadLatch
+                                        }
+                                    if (shouldSettleEntryUnreadWitness) {
+                                        entryWitnessSettledForVisit = true
+                                    }
                                     committedAccessResolution = projectedAccessResolution
                                     committedCanonicalResolved = canonicalAccessResolved
                                     currentState.copy(
@@ -3092,6 +3147,7 @@ internal class SharedThreadStore(
                                             currentState.channelAccessDenied ||
                                                 (hasRenderableContent && result.isChannelAccessDenial()),
                                         writeActionsEnabled = projectedWriteActionsEnabled,
+                                        entryUnreadLatch = projectedEntryUnreadLatch,
                                     )
                                 }
                             when (staleDropKind) {
@@ -5349,6 +5405,7 @@ internal class SharedThreadViewModel(
 
     fun unreadThreadJumpFocusNonceFlow(): Flow<Int> = store.unreadThreadJumpFocusNonceFlow()
     fun unreadThreadJumpLoadingFlow(): Flow<Boolean> = store.unreadThreadJumpLoadingFlow()
+    fun entryUnreadLatchFlow(): Flow<ThreadEntryUnreadLatch?> = store.entryUnreadLatchFlow()
 
     fun dispatch(intent: SharedThreadIntent) {
         store.dispatch(intent)

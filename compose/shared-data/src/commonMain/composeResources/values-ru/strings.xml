@@ -1404,6 +1404,8 @@
     <string name="thread_agent_typing_row">Печатает…</string>
     <string name="thread_jump_new_messages_one">1 новое сообщение</string>
     <string name="thread_jump_new_messages_many">Новых сообщений: %1$d</string>
+    <string name="thread_jump_unread_messages_one">1 непрочитанное</string>
+    <string name="thread_jump_unread_messages_many">Непрочитанных: %1$s</string>
     <string name="thread_outline_label">Хронология ветки</string>
     <string name="thread_outline_row_label">%1$s, %2$s, %3$s</string>
     <string name="thread_outline_attachments_one">1 вложение</string>

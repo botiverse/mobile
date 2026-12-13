@@ -366,6 +366,31 @@ internal fun threadActivityOpenSeedTaskTitle(
         .firstOrNull()
 }
 
+/**
+ * Pre-read unread count and `firstUnreadMessageId` that Activity already holds in memory for
+ * [routeIdentity] before `MarkVisibleRead` clears the conversation.
+ */
+internal fun threadActivityOpenSeedPreReadUnread(
+    source: ThreadActivityOpenSeedSource,
+    routeIdentity: ThreadRouteIdentity,
+    serverId: String,
+    principalId: String,
+): ThreadPreReadUnreadSeed? {
+    if (serverId.isBlank() || source.ownerServerId != serverId) return null
+    if (source.ownerUserId != null && source.ownerUserId != principalId) return null
+    val stream = routeIdentity.timelineChannelId ?: return null
+    val item =
+        source.items.firstOrNull { candidate ->
+            candidate.kind != InboxItemKind.MentionAction &&
+                candidate.activitySeedStreamId(routeIdentity) == stream &&
+                candidate.unreadCount > 0
+        } ?: return null
+    return ThreadPreReadUnreadSeed(
+        unreadCount = item.unreadCount.coerceAtLeast(0),
+        firstUnreadMessageId = item.firstUnreadMessageId?.value?.trim()?.takeIf { it.isNotEmpty() },
+    )
+}
+
 private fun InboxItem.activitySeedStreamId(routeIdentity: ThreadRouteIdentity): String? =
     when (kind) {
         InboxItemKind.Thread ->

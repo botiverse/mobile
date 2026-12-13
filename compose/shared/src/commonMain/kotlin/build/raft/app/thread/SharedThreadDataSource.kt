@@ -416,6 +416,20 @@ internal class SharedThreadDataSource(
         )
     }
 
+    internal fun activityOpenSeedPreReadUnreadIfCurrent(
+        routeIdentity: ThreadRouteIdentity,
+        context: ReplyCacheProducerContext,
+    ): ThreadPreReadUnreadSeed? {
+        val source = activityOpenSeedSource?.invoke() ?: return null
+        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        return threadActivityOpenSeedPreReadUnread(
+            source = source,
+            routeIdentity = routeIdentity,
+            serverId = context.provenance.serverId,
+            principalId = context.provenance.principalId,
+        )
+    }
+
     private val payloadCache = payloadStore ?: SharedThreadPayloadStore()
     /** Shared with Activity reply prewarm through the process-wide [SharedThreadPayloadStore]. */
     internal val foregroundLoadGate: SharedForegroundLoadGate get() = payloadCache.foregroundLoadGate
@@ -684,22 +698,59 @@ internal class SharedThreadDataSource(
     internal fun immediateHomeUnreadCountOrNull(
         serverId: String?,
         routeIdentity: ThreadRouteIdentity,
-    ): Int? {
+    ): Int? = immediateHomePreReadUnreadOrNull(serverId, routeIdentity)?.unreadCount
+
+    internal fun immediateHomePreReadUnreadOrNull(
+        serverId: String?,
+        routeIdentity: ThreadRouteIdentity,
+    ): ThreadPreReadUnreadSeed? {
         val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val snapshot = immediateHomeSnapshotLookupProvider?.invoke(ServerId(cleanServerId))?.snapshot ?: return null
         val targetId = routeIdentity.timelineChannelId ?: routeIdentity.timelineKey ?: return null
+        val frontierMaxReadSeq = snapshot.unreadReadFrontiers[targetId]?.maxReadSeq
         if (routeIdentity.surfaceKind == RaftThreadSurfaceKind.ReplyThread) {
-            return snapshot.followedThreadUnread[targetId]?.unreadCount?.coerceAtLeast(0)
+            val unreadCount = snapshot.followedThreadUnread[targetId]?.unreadCount?.coerceAtLeast(0)
+            return if (unreadCount != null || frontierMaxReadSeq != null) {
+                ThreadPreReadUnreadSeed(
+                    unreadCount = unreadCount,
+                    serverMaxReadSeq = frontierMaxReadSeq,
+                )
+            } else {
+                null
+            }
         }
         snapshot.channels
-            .firstOrNull { row -> row.channelId?.value == targetId || row.threadId.value == targetId }
-            ?.takeIf { it.unreadCountKnown }
-            ?.let { return it.unreadCount.coerceAtLeast(0) }
+            .firstOrNull { row -> row.channelId.value == targetId || row.threadId.value == targetId }
+            ?.let { row ->
+                return ThreadPreReadUnreadSeed(
+                    unreadCount = row.unreadCount.coerceAtLeast(0).takeIf { row.unreadCountKnown },
+                    firstUnreadMessageId =
+                        row.firstUnreadMessageId?.value?.trim()?.takeIf { it.isNotEmpty() && row.unreadCount > 0 },
+                    serverMaxReadSeq = row.readStateMaxReadSeq ?: frontierMaxReadSeq,
+                )
+            }
         snapshot.directMessages
-            .firstOrNull { row -> row.channelId?.value == targetId || row.threadId.value == targetId }
-            ?.takeIf { it.unreadCountKnown }
-            ?.let { return it.unreadCount.coerceAtLeast(0) }
-        return null
+            .firstOrNull { row -> row.channelId.value == targetId || row.threadId.value == targetId }
+            ?.let { row ->
+                return ThreadPreReadUnreadSeed(
+                    unreadCount = row.unreadCount.coerceAtLeast(0).takeIf { row.unreadCountKnown },
+                    firstUnreadMessageId =
+                        row.firstUnreadMessageId?.value?.trim()?.takeIf { it.isNotEmpty() && row.unreadCount > 0 },
+                    serverMaxReadSeq = row.readStateMaxReadSeq ?: frontierMaxReadSeq,
+                )
+            }
+        val lounge =
+            snapshot.directMessages.firstNotNullOfOrNull { dm ->
+                dm.lounge?.takeIf { it.channelId.value == targetId }
+            }
+                ?: snapshot.standaloneLounges.firstOrNull { it.lounge.channelId.value == targetId }?.lounge
+        if (lounge != null) {
+            return ThreadPreReadUnreadSeed(
+                unreadCount = lounge.unreadCount.coerceAtLeast(0),
+                serverMaxReadSeq = frontierMaxReadSeq,
+            )
+        }
+        return frontierMaxReadSeq?.let { ThreadPreReadUnreadSeed(serverMaxReadSeq = it) }
     }
 
     internal suspend fun captureReplyCacheProducerContext(): ReplyCacheProducerContext? =

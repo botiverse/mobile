@@ -2622,6 +2622,37 @@ private fun ThreadMessagesListContent(
                 }
             val hoistedGutterClockWidth = rememberThreadMessageGutterClockWidth()
             val hoistedRowStrings = rememberThreadMessageRowStrings()
+            val outlineHostActive =
+                renderPayload.replyThreadSurface &&
+                    RaftTheme.scale == RaftScale.Wide &&
+                    !shareSelectionActive &&
+                    !shareSelectionCaptureActive
+            val reserveOutlineRail =
+                if (outlineHostActive) {
+                    val outlineState = LocalThreadOutlineState.current
+                    if (outlineState != null) {
+                        val outlineListWidth =
+                            with(LocalDensity.current) { lazyWindowViewportWidthPxState.intValue.toDp() }
+                        if (outlineListWidth > 0.dp) {
+                            threadOutlineReserveRailInset(
+                                scale = RaftTheme.scale,
+                                listWidth = outlineListWidth,
+                                serverItems = outlineState.serverItems,
+                                serverLoaded = outlineState.loaded,
+                                leadingMessageId = renderPayload.parentMessageId ?: renderPayload.originMessage?.id,
+                                origin = renderPayload.originMessage,
+                                loadedMessages = renderPayload.messages,
+                            )
+                        } else {
+                            outlineState.railShown
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            val reserveOutlineRailInset = if (reserveOutlineRail) ThreadOutlineRailInset else 0.dp
             CompositionLocalProvider(
                 LocalThreadMessageDisplayPreferences provides hoistedMessageDisplayPreferences,
                 LocalThreadMessageGutterClockWidth provides hoistedGutterClockWidth,
@@ -2767,41 +2798,7 @@ private fun ThreadMessagesListContent(
                                 threadFindBarTopInset,
                         start = threadTimelineOuterInset(),
                         // The thread timeline's rail keeps clear of message content (web `--message-rail-inset`).
-                        end =
-                            threadTimelineOuterInset() +
-                                run {
-                                    val outlineHostActive =
-                                        renderPayload.replyThreadSurface &&
-                                            RaftTheme.scale == RaftScale.Wide &&
-                                            !shareSelectionActive &&
-                                            !shareSelectionCaptureActive
-                                    val reserveRail =
-                                        if (outlineHostActive) {
-                                            val outlineState = LocalThreadOutlineState.current
-                                            if (outlineState != null) {
-                                                val outlineListWidth =
-                                                    with(LocalDensity.current) { lazyWindowViewportWidthPxState.intValue.toDp() }
-                                                if (outlineListWidth > 0.dp) {
-                                                    threadOutlineReserveRailInset(
-                                                        scale = RaftTheme.scale,
-                                                        listWidth = outlineListWidth,
-                                                        serverItems = outlineState.serverItems,
-                                                        serverLoaded = outlineState.loaded,
-                                                        leadingMessageId = renderPayload.parentMessageId ?: renderPayload.originMessage?.id,
-                                                        origin = renderPayload.originMessage,
-                                                        loadedMessages = renderPayload.messages,
-                                                    )
-                                                } else {
-                                                    outlineState.railShown
-                                                }
-                                            } else {
-                                                false
-                                            }
-                                        } else {
-                                            false
-                                        }
-                                    if (reserveRail) ThreadOutlineRailInset else 0.dp
-                                },
+                        end = threadTimelineOuterInset() + reserveOutlineRailInset,
                     ),
             ) {
             threadMessageItems(
@@ -3090,6 +3087,31 @@ private fun ThreadMessagesListContent(
             }
         }
         val selectToHerePillDirection = selectToHereDirection.takeIf { selectToHere != null }
+        val entryUnreadJumpContext =
+            ThreadEntryUnreadJumpContext(
+                routeActive = routeActive,
+                hostForeground = hostForeground,
+                inlineSearchVisible = inlineSearchVisible,
+                topObstructionInset =
+                    threadFindBarTopInset +
+                        (if (offlineLastKnownChrome.tipVisible) ThreadOfflineLastKnownTipHeight else 0.dp),
+                endObstructionInset = reserveOutlineRailInset,
+                entryUnreadLatch = jumpInputs.entryUnreadLatch,
+                userScrollGeneration = userScrollGeneration,
+                longMessageCollapseController = longMessageCollapseController,
+                timelinePlacementTracker = timelinePlacementTracker,
+                allowBottomAutoAnchorState = allowBottomAutoAnchorState,
+                initialBottomAnchorReadyState = initialBottomAnchorReadyState,
+                latestLocalSendBottomAnchorActiveKeyState = latestLocalSendBottomAnchorActiveKeyState,
+                pendingKeyboardBottomAnchorState = pendingKeyboardBottomAnchorState,
+                activeFocusedMessageIdState = activeFocusedMessageIdState,
+                pendingFocusedMessageAnchorIdentityState = pendingFocusedMessageAnchorIdentityState,
+                focusedAnchorState = focusedAnchorState,
+                viewportControllerMutableState = viewportControllerMutableState,
+                viewportLayoutGenerationState = viewportLayoutGenerationState,
+                dispatchViewportEvent = dispatchViewportEvent,
+                awaitViewportCommandSettlement = { commandId -> awaitViewportCommandSettlement(commandId) },
+            )
         ThreadMessagesListOverlays(
             shareSelectionActive = shareSelectionActive,
             shareSelectionCaptureActive = shareSelectionCaptureActive,
@@ -3125,6 +3147,7 @@ private fun ThreadMessagesListContent(
             unreadThreadJump = unreadThreadJump,
             nextUnreadThread = nextUnreadThread,
             unreadThreadPill = unreadThreadPill,
+            entryUnreadJump = entryUnreadJumpContext,
             onThreadEvent = onThreadEventKeepingAnchor,
             diagnosticsLogger = diagnosticsLogger,
         )
