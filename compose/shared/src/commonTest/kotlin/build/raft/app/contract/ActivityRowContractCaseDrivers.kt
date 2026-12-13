@@ -487,6 +487,8 @@ private fun TestScope.runPositionCase(case: ActivityRowContractCase): List<Strin
                 )
                 runCurrent()
             }
+            // The app does not re-count from loaded messages (slock#19031, Lagoon 6ddbf85a): nothing happens.
+            is ActivityRowStep.Recount -> Unit
             // Listed in AppActivityRowKnownGaps: a read after it would be a newer read state here, not the
             // case's stale ack, so the harness does not drive it.
             ActivityRowStep.MarkUnread -> return listOf("step ${index + 1}: markUnread is not driven by the store harness")
@@ -617,6 +619,7 @@ internal fun TestScope.runReadStateFoldCase(
             is ActivityRowStep.SyncDelete,
             is ActivityRowStep.LeftOut,
             is ActivityRowStep.LocalRead,
+            is ActivityRowStep.Recount,
             is ActivityRowStep.Wait -> return listOf("step ${index + 1}: ${step::class.simpleName} is not a read_state_fold act")
         }
         settle()

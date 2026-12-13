@@ -2302,6 +2302,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             // the shown row a target names is patched instead of re-read, so nothing is caught up.
             is MessageNew -> {
                 releaseDoneFrontierHoldForLiveEvent(event, _state.value)
+                if (!isMessageEcho) releaseReadHoldForLiveMessageLocked(event.message, event.systemProvenance, intent)
                 if (!isMessageEcho) acceptMessageNewFreshness(event.message)
                 if (intent.allowLocalPatch && inPlace == null) raiseRealtimeCatchUpTargetLocked(event.message)
             }
@@ -5242,6 +5243,60 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         this == ActivityLedgerFoldOutcome.Forget ||
             (this is ActivityLedgerFoldOutcome.Events && ActivityLedgerFoldEvent.MarkUnread in events)
 
+    private fun acknowledgeReadHoldsLocked(channelId: String, maxReadSeq: Long) {
+        val owner = overlayOwner() ?: return
+        val seq = maxReadSeq.takeIf { it >= 0L }?.toString() ?: return
+        _state.value.snapshot?.items
+            ?.filter { item -> item.readReceiptChannelId()?.value == channelId }
+            ?.forEach { item -> readOverlay.acknowledge(owner, item.key, seq) }
+    }
+
+    /**
+     * #raft-architecture:#67 (Tenny f9020bd2): a live message that counts as unread on a listed row and is past what
+     * the read held here covered ends that read hold (web `releaseActivityReadHoldForMessage`). Served answers
+     * before the read's ack never do, so without this a newer message would stay hidden behind the hold.
+     */
+    private fun releaseReadHoldForLiveMessageLocked(
+        message: Message,
+        provenance: MessageSystemProvenance?,
+        intent: SharedActivityIntent.ApplyRealtimeEvent,
+    ) {
+        val current = _state.value
+        val owner = overlayOwner(current) ?: return
+        if (!readOverlay.hasEntries(owner)) return
+        val principalId = current.ownerUserId?.trim()?.takeIf { it.isNotBlank() } ?: return
+        val snapshot = current.snapshot ?: return
+        val seq = message.seq?.takeIf { it >= 0L }?.toString() ?: return
+        val streamChannelId = message.channelId ?: message.threadChannelId ?: return
+        val threadIndex = snapshot.threadRowIndex(streamChannelId)
+        val row =
+            if (threadIndex >= 0) {
+                snapshot.items[threadIndex]
+            } else {
+                snapshot.items.firstOrNull { item -> item.isChannelOrDmRow() && item.channelId == message.channelId }
+            } ?: return
+        if (!readOverlay.contains(owner, row.key)) return
+        val verdict =
+            activityRowLiveVerdict(
+                row = row,
+                message = message,
+                provenance = provenance,
+                principalId = principalId,
+                activityMuted = intent.activityMuted,
+                readOnArrival =
+                    isActiveActivityConversation(
+                        streamChannelId.value,
+                        readOnArrivalConversationId(intent.activeConversationId, snapshot, intent.event),
+                        snapshot,
+                    ),
+                peopleActivityRows = peopleActivityRowsOn(current.ownerServerId),
+            )
+        if (verdict.counts != true) return
+        if (readOverlay.releaseForLiveCounted(owner, row.key, seq)) {
+            diagnosticsLogger("activity_read_hold_released cause=live_counted key=${row.key} seq=$seq")
+        }
+    }
+
     private fun forgetUnreadClearedForScopeLocked(scopeId: String) {
         val owner = overlayOwner() ?: return
         readOverlay.forget(owner, "channel:$scopeId")
@@ -5576,6 +5631,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         intent: SharedActivityIntent,
         markedUnread: Boolean = false,
     ): Job? {
+        // #raft-architecture:#67 (Tenny f9020bd2): the server's cursor, when it reaches a row as read here, is that
+        // read's ack: a held row is then shown unread again only by a served answer past it.
+        if (!markedUnread) acknowledgeReadHoldsLocked(channelId, maxReadSeq)
         projectRemoteReadByPositionLocked(channelId, maxReadSeq, intent)?.let { cleared ->
             // The read is persisted: the hold keeps a lagging answer from bringing the rows back, up to the read's
             // own seq only (an @ applied past it stays lit through the next answers, #raft-architecture:#67).
@@ -7212,7 +7270,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             )
                         }
                     }
-                    readOverlay.confirmAll(overlayOwner, readGenerations)
+                    // #raft-architecture:#67: each conversation's ack bounds its rows' holds.
+                    val ackByChannel =
+                        (result as? DataResult.Content)?.data?.scopes.orEmpty()
+                            .mapNotNull { ack -> ack.maxReadSeq?.takeIf { it >= 0L }?.let { ack.channelId.value to it.toString() } }
+                            .toMap()
+                    val channelByKey = snapshot.items.associate { it.key to it.readReceiptChannelId()?.value }
+                    readOverlay.confirmAll(overlayOwner, readGenerations) { key -> channelByKey[key]?.let(ackByChannel::get) }
                     onUnreadCountsChanged()
                     // Web refreshes in the background after a successful read-all
                     // (slock 1bb70cbeb, inboxStore.ts:1405-1408); the read hold keeps a
@@ -8182,9 +8246,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     onUnreadCountsChanged()
                     refreshAfterFailure(previous, "activity_mark_read_failed")
                 } else {
-                    readOverlay.confirmAll(overlayOwner, readGenerations)
+                    // No coordinator: this answer is the read ack (web `markRead` -> `noteLocalReadAck`); its
+                    // `maxReadSeq` bounds the hold (#raft-architecture:#67).
+                    val ack = (result as? DataResult.Content)?.data
+                    val ackSeq = (ack?.maxReadSeq ?: ack?.seq)?.takeIf { it >= 0L }?.toString()
+                    readOverlay.confirmAll(overlayOwner, readGenerations) { ackSeq }
                     onUnreadCountsChanged()
-                    // No coordinator: this answer is the read ack (web `markRead` -> `noteLocalReadAck`).
                     val readSeq = (result as? DataResult.Content)?.data?.readSeq
                     recordVersionedBadgeLocalLowering(
                         serverId = serverId?.value,
@@ -8413,7 +8480,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         loweredUnreadForBadge = removedEntry.second
                         readPredictionRemovedUnread = readPredictionRemovedUnread - request.channelId
                     }
-                    readOverlay.confirmAll(overlayOwner(current), generations)
+                    val ackSeq = maxReadSeq?.takeIf { it >= 0L }?.toString()
+                    readOverlay.confirmAll(overlayOwner(current), generations) { ackSeq }
                     readPredictionHolds = readPredictionHolds - request.channelId
                     offPageReadPredictionRevisions = offPageReadPredictionRevisions - request.channelId
                     return@synchronized true
@@ -9577,6 +9645,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     readThroughSeq = appliedThroughLocked(item),
                     readCapSeq = readCapSeq,
                     keepsMention = item.key in mentionKeptKeys,
+                    // #raft-architecture:#67 (Tenny f9020bd2): a conversation's read is held until past its own
+                    // cursor; another device's read is already persisted, so its seq is the ack.
+                    readCursor = item.kind != InboxItemKind.Object,
+                    ackSeq = readCapSeq,
                 )?.let { item.key to it }
             }
             .toMap()
@@ -9622,10 +9694,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
 
     private fun ActivityLocalMutationOverlay.confirmAll(
         owner: ActivityOverlayOwner?,
-        generations: Map<String, Long>
+        generations: Map<String, Long>,
+        /** A read: the ack's `maxReadSeq` for each row key (null: the answer carried none for it). */
+        ackSeqFor: (String) -> String? = { null },
     ) {
         if (owner == null) return
-        generations.forEach { (key, generation) -> confirm(owner, key, generation) }
+        generations.forEach { (key, generation) -> confirm(owner, key, generation, ackSeqFor(key)) }
     }
 
     private fun ActivityLocalMutationOverlay.forgetAll(

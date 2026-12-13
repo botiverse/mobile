@@ -204,6 +204,20 @@ import kotlin.time.TimeSource
     return held.anchor != null && anchor != held.anchor && threadAdvanced
 }
 
+/**
+ * #raft-architecture:#67 (Tenny f9020bd2): whether a served row (this marker) ends a read hold of a conversation's
+ * read cursor ([held], the row as read here). The read moved the cursor past every message the conversation had,
+ * quiet lines too, so a served marker past the row as shown can be one the read covered (an answer computed before
+ * the read landed, still counting it). Before the read's ack ([ackSeq] null) no served answer ends the hold (a live
+ * counted message, a failed write or the deadline does); after it, only a marker past the ack's `maxReadSeq` does.
+ * A thread row also needs a higher reply count ([isNewerThan]).
+ */
+@RaftCoreInternalApi fun ActivityOverlayMarker.isPastReadAck(held: ActivityOverlayMarker, ackSeq: String?): Boolean {
+    if (ackSeq == null || seq == null) return false
+    val threadAdvanced = !held.isThread || replyCount > held.replyCount
+    return compareActivitySeq(seq, ackSeq) > 0 && (threadAdvanced || held.storageFrontier)
+}
+
 @RaftCoreInternalApi fun isCanonicalActivitySeq(value: String): Boolean =
     value.isNotEmpty() &&
         value.all { it in '0'..'9' } &&
@@ -312,6 +326,13 @@ import kotlin.time.TimeSource
         val readCapSeq: String? = null,
         /** A read hold only: the read left the row's @ lit (it does not reach the @), so a held answer keeps its @. */
         val keepsMention: Boolean = false,
+        /**
+         * #raft-architecture:#67 (Tenny f9020bd2): a read of a conversation (channel, DM or thread row, not joint), whose
+         * hold a served answer ends only past the read's own cursor ([ackSeq]), never past the row as shown.
+         */
+        val readCursor: Boolean = false,
+        /** A [readCursor] hold: the read ack's `maxReadSeq` (null: no ack yet, so no served answer ends the hold). */
+        val ackSeq: String? = null,
     )
 
     private val lock = SynchronizedObject()
@@ -333,6 +354,13 @@ import kotlin.time.TimeSource
         readCapSeq: String? = null,
         /** A read hold only: the read did not reach the row's @, which stays lit through a held answer. */
         keepsMention: Boolean = false,
+        /**
+         * A read hold of a conversation's read cursor (a channel, DM or thread row): a served answer ends it only past
+         * the read ack's `maxReadSeq` ([confirm], [acknowledge]); a joint row keeps its own rule ([jointReadHoldEnds]).
+         */
+        readCursor: Boolean = false,
+        /** A [readCursor] hold of a read already persisted (another device's): its `maxReadSeq`, the ack. */
+        ackSeq: String? = null,
         /**
          * A Done whose write waits in its server's Done queue (`#triage:#823`, slock #18914): no
          * deadline until [startSendCap] runs as the write is sent, so a long queue does not show
@@ -359,6 +387,8 @@ import kotlin.time.TimeSource
                     readThroughSeq = readThroughSeq?.takeIf(::isCanonicalActivitySeq),
                     readCapSeq = readCapSeq?.takeIf(::isCanonicalActivitySeq),
                     keepsMention = keepsMention,
+                    readCursor = readCursor && !marker.joint,
+                    ackSeq = ackSeq?.takeIf(::isCanonicalActivitySeq),
                 )
             generation
         }
@@ -376,15 +406,58 @@ import kotlin.time.TimeSource
             true
         }
 
-    /** Server confirmed the write: start this row's hold now. Returns true iff the hold was still armed for [generation]. */
-    fun confirm(owner: ActivityOverlayOwner, key: String, generation: Long): Boolean =
+    /**
+     * Server confirmed the write: start this row's hold now. Returns true iff the hold was still armed for [generation].
+     * [ackSeq]: the read ack's `maxReadSeq` (a read hold; null: the answer carried none).
+     */
+    fun confirm(owner: ActivityOverlayOwner, key: String, generation: Long, ackSeq: String? = null): Boolean =
         synchronized(lock) {
             val scoped = entries[owner] ?: return@synchronized false
             val entry = scoped[key] ?: return@synchronized false
             if (entry.generation != generation) return@synchronized false
-            scoped[key] = entry.copy(expiresAtMillis = nowMillis() + holdMillis)
+            scoped[key] = entry.copy(expiresAtMillis = nowMillis() + holdMillis, ackSeq = entry.higherAck(ackSeq))
             true
         }
+
+    /**
+     * #raft-architecture:#67 (Tenny f9020bd2): the server's read cursor for the conversation of [key] is at [maxReadSeq]
+     * (a read state that came after the read here). It stands as the read's ack when it reaches the row as read here
+     * (its marker seq): an older read from elsewhere, below it, says nothing about this read.
+     */
+    fun acknowledge(owner: ActivityOverlayOwner, key: String, maxReadSeq: String) {
+        synchronized(lock) {
+            val scoped = entries[owner] ?: return
+            val entry = scoped[key] ?: return
+            if (!entry.readCursor || !isCanonicalActivitySeq(maxReadSeq)) return
+            val shown = entry.marker.seq ?: return
+            if (compareActivitySeq(maxReadSeq, shown) < 0) return
+            scoped[key] = entry.copy(ackSeq = entry.higherAck(maxReadSeq))
+        }
+    }
+
+    /**
+     * #raft-architecture:#67 (Tenny f9020bd2): a live message on [key]'s conversation that counts as unread, at [seq].
+     * Past what the read here covered (the row as read and the live seqs it had applied, or the ack's `maxReadSeq`),
+     * it is activity after the read: the read hold ends (web `releaseActivityReadHoldForMessage`). Returns true iff
+     * it did. A joint row keeps its own rule.
+     */
+    fun releaseForLiveCounted(owner: ActivityOverlayOwner, key: String, seq: String): Boolean =
+        synchronized(lock) {
+            val entry = entries[owner]?.get(key) ?: return@synchronized false
+            if (!entry.readCursor || !isCanonicalActivitySeq(seq)) return@synchronized false
+            val reach = heldReadLocked(entry)
+            val covered =
+                (reach is ActivityHeldRead.Through && compareActivitySeq(seq, reach.seq) <= 0) ||
+                    (entry.ackSeq != null && compareActivitySeq(seq, entry.ackSeq) <= 0)
+            if (covered) return@synchronized false
+            removeLocked(owner, key)
+            true
+        }
+
+    private fun Entry.higherAck(seq: String?): String? {
+        val next = seq?.takeIf(::isCanonicalActivitySeq) ?: return ackSeq
+        return if (ackSeq == null || compareActivitySeq(next, ackSeq) > 0) next else ackSeq
+    }
 
     /** Undo or failed write: drop the row immediately ([generation] null = any). */
     fun forget(owner: ActivityOverlayOwner, key: String, generation: Long? = null) {
@@ -417,16 +490,20 @@ import kotlin.time.TimeSource
     fun heldRead(owner: ActivityOverlayOwner, key: String): ActivityHeldRead =
         synchronized(lock) {
             val entry = entries[owner]?.get(key) ?: return@synchronized ActivityHeldRead.None
-            val markerSeq = entry.marker.seq?.takeIf(::isCanonicalActivitySeq)
-            val through =
-                listOfNotNull(markerSeq, entry.readThroughSeq).maxWithOrNull { a, b -> compareActivitySeq(a, b) }
-            val cap = entry.readCapSeq
-            when {
-                cap != null && (through == null || compareActivitySeq(through, cap) > 0) -> ActivityHeldRead.Through(cap)
-                through == null -> ActivityHeldRead.All
-                else -> ActivityHeldRead.Through(through)
-            }
+            heldReadLocked(entry)
         }
+
+    private fun heldReadLocked(entry: Entry): ActivityHeldRead {
+        val markerSeq = entry.marker.seq?.takeIf(::isCanonicalActivitySeq)
+        val through =
+            listOfNotNull(markerSeq, entry.readThroughSeq).maxWithOrNull { a, b -> compareActivitySeq(a, b) }
+        val cap = entry.readCapSeq
+        return when {
+            cap != null && (through == null || compareActivitySeq(through, cap) > 0) -> ActivityHeldRead.Through(cap)
+            through == null -> ActivityHeldRead.All
+            else -> ActivityHeldRead.Through(through)
+        }
+    }
 
     /** Whether the read hold on [key] left the row's @ lit (the read did not reach it): a held answer keeps its @. */
     fun keepsMention(owner: ActivityOverlayOwner, key: String): Boolean =
@@ -442,10 +519,10 @@ import kotlin.time.TimeSource
             val entry = scoped[item.key] ?: return@synchronized false
             val expired = nowMillis() > entry.expiresAtMillis
             val released =
-                if (entry.marker.joint && entry.marker.anchor != null) {
-                    jointReadHoldEnds(item, entry.marker)
-                } else {
-                    item.activityOverlayMarker().isNewerThan(entry.marker)
+                when {
+                    entry.marker.joint && entry.marker.anchor != null -> jointReadHoldEnds(item, entry.marker)
+                    entry.readCursor -> item.activityOverlayMarker().isPastReadAck(entry.marker, entry.ackSeq)
+                    else -> item.activityOverlayMarker().isNewerThan(entry.marker)
                 }
             if (expired || released) {
                 removeLocked(owner, item.key)

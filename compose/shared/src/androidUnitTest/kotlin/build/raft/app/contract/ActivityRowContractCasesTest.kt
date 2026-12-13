@@ -110,3 +110,30 @@ class ActivityRowContractCaseListsTest {
         assertEquals(emptyList(), unplanned, "agreed cases no app driver can run")
     }
 }
+
+/**
+ * #raft-architecture:#67: these cases run through the store whatever their `knownGaps` say, so a gap the app closed
+ * (or one it still has) is a pass or a failure here, not only a skip reason in the log.
+ */
+class ActivityRowReadHoldCasesTest {
+    @Test
+    fun theReadHoldAndJointKeepCasesPassInTheStore() {
+        val ids =
+            listOf(
+                "local_read_hold_answer_past_shown_keeps_read_until_past_ack",
+                "local_read_hold_quiet_line_recount_keeps_read",
+                "joint_row_live_not_counted_keeps_message_takes_served_count",
+            )
+        val failures =
+            ids.flatMap { id ->
+                val decoded = decodeActivityRowContractCase(id, ActivityRowContractCasesTest.caseFile(id).readText())
+                val case = (decoded as? ActivityRowCaseDecoding.Decoded)?.case ?: return@flatMap listOf("$id: $decoded")
+                val driver =
+                    ActivityRowCaseDrivers.firstOrNull { it.decline(case) == null } ?: return@flatMap listOf("$id: no driver")
+                var found: List<String> = emptyList()
+                runTest { found = with(driver) { run(case) } }
+                found.map { "$id: $it" }
+            }
+        assertEquals(emptyList(), failures)
+    }
+}

@@ -102,6 +102,7 @@ private fun ActivityRowStep.toEvent(): ActivityRowEvent =
         // The pure reducer has no local hold: a loader without one applies the read (README "Acts").
         is ActivityRowStep.LocalRead -> ActivityRowEvent.Read(seq)
         is ActivityRowStep.Wait -> error("joint_live is driven by the store, not the position reducer")
+        is ActivityRowStep.Recount -> error("recount is skipped (the app does not re-count from loaded messages)")
     }
 
 /** The row as the case reads it: `position` is the shown one, `mentionOnly` the reducer's own flag. */
@@ -169,6 +170,8 @@ private fun runPositionOnReducer(case: ActivityRowContractCase, expect: Activity
                 row = result.row
                 reread = reread || result.reread
             }
+            // The app does not re-count from loaded messages (slock#19031, Lagoon 6ddbf85a): its reducer skips it.
+            step is ActivityRowStep.Recount -> Unit
             sync && step is ActivityRowStep.Answer -> {
                 val result = applySyncInboxRowChange(row, ActivitySyncRowChange.Upsert(step.row.toAnswer()))
                 row = result.row

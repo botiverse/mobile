@@ -86,7 +86,7 @@
       "then": {
         "properties": {
           "given": { "type": "object", "required": ["row"], "properties": { "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "viewer": false, "scope": false, "message": false, "session": false } },
-          "steps": { "type": "array", "items": { "type": "object", "properties": { "messageId": false, "createdAt": false, "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "act": { "not": { "enum": ["localRead", "readState", "readStateGone", "leftOut", "pull", "snapshot", "snapshotFailed", "page", "trigger", "wait", "pullFailed", "liveUnread", "ownAction", "ownActionFailed", "filteredList", "leaveFilteredView"] } } } } },
+          "steps": { "type": "array", "items": { "type": "object", "properties": { "messageId": false, "createdAt": false, "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "act": { "not": { "enum": ["localRead", "readState", "readStateGone", "leftOut", "pull", "snapshot", "snapshotFailed", "page", "trigger", "wait", "pullFailed", "liveUnread", "ownAction", "ownActionFailed", "filteredList", "leaveFilteredView", "recount"] } } } } },
           "checkpoints": { "type": "array", "items": { "type": "object", "properties": { "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "events": false, "session": false } } },
           "expect": { "$ref": "#/$defs/syncExpectation" }
         }
@@ -97,7 +97,7 @@
       "then": {
         "properties": {
           "given": { "type": "object", "required": ["row"], "properties": { "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "viewer": false, "scope": false, "message": false, "session": false } },
-          "steps": { "type": "array", "items": { "type": "object", "properties": { "messageId": false, "createdAt": false, "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "act": { "not": { "enum": ["localRead", "syncDelete", "readState", "readStateGone", "pull", "snapshot", "snapshotFailed", "page", "trigger", "wait", "pullFailed", "liveUnread", "ownAction", "ownActionFailed", "filteredList", "leaveFilteredView"] } } } } },
+          "steps": { "type": "array", "items": { "type": "object", "properties": { "messageId": false, "createdAt": false, "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "act": { "not": { "enum": ["localRead", "syncDelete", "readState", "readStateGone", "pull", "snapshot", "snapshotFailed", "page", "trigger", "wait", "pullFailed", "liveUnread", "ownAction", "ownActionFailed", "filteredList", "leaveFilteredView", "recount"] } } } } },
           "checkpoints": { "type": "array", "items": { "type": "object", "properties": { "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "events": false, "session": false } } },
           "expect": { "$ref": "#/$defs/syncExpectation" }
         }
@@ -108,7 +108,7 @@
       "then": {
         "properties": {
           "given": { "type": "object", "required": ["row"], "properties": { "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "viewer": false, "scope": false, "message": false, "session": false } },
-          "steps": { "type": "array", "items": { "type": "object", "properties": { "messageId": false, "createdAt": false, "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "act": { "not": { "enum": ["localRead", "syncDelete", "leftOut", "pull", "snapshot", "snapshotFailed", "page", "trigger", "wait", "pullFailed", "liveUnread", "ownAction", "ownActionFailed", "filteredList", "leaveFilteredView"] } } } } },
+          "steps": { "type": "array", "items": { "type": "object", "properties": { "messageId": false, "createdAt": false, "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "act": { "not": { "enum": ["localRead", "syncDelete", "leftOut", "pull", "snapshot", "snapshotFailed", "page", "trigger", "wait", "pullFailed", "liveUnread", "ownAction", "ownActionFailed", "filteredList", "leaveFilteredView", "recount"] } } } } },
           "checkpoints": { "type": "array", "items": { "type": "object", "properties": { "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "removed": false, "reread": false, "session": false } } },
           "expect": { "$ref": "#/$defs/foldExpectation" },
           "decision": {
@@ -446,6 +446,18 @@
           "additionalProperties": false,
           "required": ["act", "seq"],
           "properties": { "act": { "const": "localRead" }, "seq": { "$ref": "#/$defs/seq" }, "messageId": { "description": "joint_live only (optional): the id of the message read; absent: the one the row shows.", "type": "string", "minLength": 1 } }
+        },
+        {
+          "description": "position only: the client re-counts the conversation from its loaded messages under the read cursor it holds (web: a read-state projection after a message load, a live message or a gap sync) and would raise the row shown read. Only a raise of a row shown read is this act's (a lowering is each client's own projection rule). Judged by `seq`, the newest message it counted: at or below the row's read seq it counted only read messages and the row stays read; past it, the row takes the re-count's unread and @ (#raft-architecture:#67, Tenny 8d7b996f).",
+          "additionalProperties": false,
+          "required": ["act", "seq", "throughSeq", "unreadCount", "hasMention"],
+          "properties": {
+            "act": { "const": "recount" },
+            "seq": { "description": "The newest message the re-count COUNTED (same numbering as the row's position: messages.seq).", "$ref": "#/$defs/seq" },
+            "throughSeq": { "description": "The newest message it LOADED, counted or not (a quiet line, the viewer's own, a system line that does not count). Never compared: a quiet line past the read is loaded but neither counts nor moves the row.", "$ref": "#/$defs/seq" },
+            "unreadCount": { "type": "integer", "minimum": 1 },
+            "hasMention": { "type": "boolean" }
+          }
         },
         {
           "description": "The viewer marks the conversation unread (the read cursor moves back): the row's read seq is cleared and kept as a ceiling a later read must pass to raise it again.",

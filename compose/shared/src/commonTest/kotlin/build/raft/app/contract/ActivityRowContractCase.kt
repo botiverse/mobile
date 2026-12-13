@@ -183,6 +183,14 @@ internal sealed interface ActivityRowStep {
     @Serializable
     @SerialName("leftOut")
     data class LeftOut(val by: String) : ActivityRowStep
+
+    /**
+     * position only: a client re-counts the conversation from its loaded messages (web's read-state projection,
+     * slock#19031). The app does not re-count from loaded messages, so its loaders skip it (Lagoon 6ddbf85a).
+     */
+    @Serializable
+    @SerialName("recount")
+    data class Recount(val seq: String, val throughSeq: String, val unreadCount: Int, val hasMention: Boolean) : ActivityRowStep
 }
 
 /**
@@ -248,7 +256,7 @@ internal val ActivityRowStateKeys = setOf("unreadCount", "hasMention", "position
 /** `joint_live` also asserts the row's latest message and a thread's reply count (README "The row"). */
 internal val ActivityRowJointStateKeys = ActivityRowStateKeys + setOf("messageId", "messageAt", "replyCount")
 
-private val ActivityRowActs = setOf("liveMessage", "answer", "read", "markUnread", "syncDelete", "readState", "readStateGone", "leftOut", "localRead")
+private val ActivityRowActs = setOf("liveMessage", "answer", "read", "markUnread", "syncDelete", "readState", "readStateGone", "leftOut", "localRead", "recount")
 
 /** `joint_live` acts beyond [ActivityRowActs] (`localRead` is also a position act, README "Acts"). */
 private val ActivityRowJointActs = setOf("liveMessage", "answer", "localRead", "wait")
