@@ -7,11 +7,14 @@ import build.raft.app.model.ChannelId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.ServerId
+import build.raft.app.model.TaskId
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.atomicfu.atomic
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -25,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
@@ -71,7 +75,8 @@ data class TasksUiState(
     val availableFilters: List<TaskStatus> = TaskStatus.known,
     val navigationErrorCode: String? = null,
     val refreshing: Boolean = false,
-    val statusUpdatingTaskId: String? = null,
+    val statusUpdatingTaskIds: Set<String> = emptySet(),
+    val assignUpdatingTaskIds: Set<String> = emptySet(),
     val statusUpdateErrorCode: String? = null,
     val createPendingChannelId: String? = null,
     val createErrorCode: String? = null,
@@ -97,7 +102,16 @@ data class TasksUiState(
     val selectedTaskIds: Set<String> = emptySet(),
     /** True while a bulk action batch is running (web `TasksSelectionBar` `busy`). */
     val batchActionInFlight: Boolean = false,
-)
+) {
+    val statusUpdatingTaskId: String?
+        get() = statusUpdatingTaskIds.lastOrNull() ?: assignUpdatingTaskIds.lastOrNull()
+
+    val assignUpdatingTaskId: String?
+        get() = assignUpdatingTaskIds.lastOrNull()
+
+    fun isTaskUpdating(taskId: String): Boolean =
+        taskId in statusUpdatingTaskIds || taskId in assignUpdatingTaskIds
+}
 
 /** One status column's independent pagination position (task #363). */
 data class TasksStatusPageState(
@@ -232,9 +246,11 @@ sealed interface SharedTasksIntent {
     /** The task was deleted (this store's own delete): it leaves the list. */
     data class TaskRemoved(val taskId: String) : SharedTasksIntent
     data class TaskStatusUpdateFailed(val previousTask: TaskSummary, val errorCode: String) : SharedTasksIntent
+    data class TaskStatusUpdateCancelled(val taskId: String, val restoredTask: TaskSummary? = null) : SharedTasksIntent
     data class TaskAssignStarted(val taskId: String, val assignee: MemberProfile?) : SharedTasksIntent
     data class TaskAssignSucceeded(val task: TaskSummary) : SharedTasksIntent
     data class TaskAssignFailed(val previousTask: TaskSummary, val errorCode: String) : SharedTasksIntent
+    data class TaskAssignCancelled(val taskId: String, val restoredTask: TaskSummary? = null) : SharedTasksIntent
     data class NavigationFailed(val errorCode: String?) : SharedTasksIntent
     data class CreateTasksStarted(val operation: TasksCreateOperationId) : SharedTasksIntent
     data class CreateTasksSucceeded(
@@ -553,8 +569,25 @@ sealed interface TasksPresentationIntent {
     private var loadJob: Job? = null
     private var loadJobPriority: DataRequestPriority? = null
     private var observeJob: Job? = null
-    private var statusJob: Job? = null
-    private var assignJob: Job? = null
+    private val mutationJobsLock = SynchronizedObject()
+    private val statusJobsByTaskKey: MutableMap<String, Job> = LinkedHashMap()
+    private val assignJobsByTaskKey: MutableMap<String, Job> = LinkedHashMap()
+
+    private fun taskMutationJobKey(taskId: TaskId): String {
+        val serverKey = useCase.currentServerId()?.value?.trim().orEmpty()
+        return "$serverKey\u0000${taskId.value.trim()}"
+    }
+
+    private fun cancelAllTaskMutationJobs() {
+        val jobs =
+            synchronized(mutationJobsLock) {
+                val active = statusJobsByTaskKey.values.toList() + assignJobsByTaskKey.values.toList()
+                statusJobsByTaskKey.clear()
+                assignJobsByTaskKey.clear()
+                active
+            }
+        jobs.forEach { it.cancel() }
+    }
     private var lastRefreshCompletedAt: TimeMark? = null
     private var canonicalRefetchRequested = false
 
@@ -860,12 +893,34 @@ sealed interface TasksPresentationIntent {
                     )
                     return
                 }
-                statusJob?.cancel()
-                statusJob =
-                    runtimeScope.launch {
-                        ensureQueryRowInProjection(action.task)
-                        updateStatus(action.task, action.status, action.reason)
+                val jobKey = taskMutationJobKey(action.task.id)
+                val previousJob = synchronized(mutationJobsLock) { statusJobsByTaskKey.remove(jobKey) }
+                previousJob?.cancel()
+                val launched =
+                    runtimeScope.launch(start = CoroutineStart.LAZY) {
+                        try {
+                            previousJob?.join()
+                            val baseTask =
+                                if (previousJob != null) {
+                                    state.value.currentTaskSummary(action.task.id.value) ?: action.task
+                                } else {
+                                    action.task
+                                }
+                            ensureQueryRowInProjection(baseTask)
+                            updateStatus(baseTask, action.status, action.reason)
+                        } finally {
+                            val self = coroutineContext[Job]
+                            synchronized(mutationJobsLock) {
+                                if (statusJobsByTaskKey[jobKey] === self) {
+                                    statusJobsByTaskKey.remove(jobKey)
+                                }
+                            }
+                        }
                     }
+                synchronized(mutationJobsLock) {
+                    statusJobsByTaskKey[jobKey] = launched
+                }
+                launched.start()
             }
             is SharedTasksRouteIntent.AssignTask -> {
                 if (rejectAgainstStandIn("assign", action.task.id.value)) return
@@ -877,12 +932,34 @@ sealed interface TasksPresentationIntent {
                     )
                     return
                 }
-                assignJob?.cancel()
-                assignJob =
-                    runtimeScope.launch {
-                        ensureQueryRowInProjection(action.task)
-                        assignTask(action.task, action.assignee, action.reason)
+                val jobKey = taskMutationJobKey(action.task.id)
+                val previousJob = synchronized(mutationJobsLock) { assignJobsByTaskKey.remove(jobKey) }
+                previousJob?.cancel()
+                val launched =
+                    runtimeScope.launch(start = CoroutineStart.LAZY) {
+                        try {
+                            previousJob?.join()
+                            val baseTask =
+                                if (previousJob != null) {
+                                    state.value.currentTaskSummary(action.task.id.value) ?: action.task
+                                } else {
+                                    action.task
+                                }
+                            ensureQueryRowInProjection(baseTask)
+                            assignTask(baseTask, action.assignee, action.reason)
+                        } finally {
+                            val self = coroutineContext[Job]
+                            synchronized(mutationJobsLock) {
+                                if (assignJobsByTaskKey[jobKey] === self) {
+                                    assignJobsByTaskKey.remove(jobKey)
+                                }
+                            }
+                        }
                     }
+                synchronized(mutationJobsLock) {
+                    assignJobsByTaskKey[jobKey] = launched
+                }
+                launched.start()
             }
             is SharedTasksRouteIntent.ApplyTaskStatus -> {
                 store.accept(SharedTasksIntent.UpdateTaskStatus(action.taskId, action.status))
@@ -1540,10 +1617,19 @@ sealed interface TasksPresentationIntent {
                 }
             }
         } catch (cancellation: CancellationException) {
-            if (sharedStore != null && mutationPermit != null) {
-                withContext(NonCancellable) {
-                    sharedStore.rollbackStatusMutation(mutationPermit)
-                }
+            withContext(NonCancellable) {
+                val restoredTask =
+                    if (sharedStore == null) {
+                        mutationTask
+                    } else {
+                        mutationPermit?.let { permit -> sharedStore.rollbackStatusMutation(permit) }
+                    }
+                store.accept(
+                    SharedTasksIntent.TaskStatusUpdateCancelled(
+                        taskId = mutationTask.id.value,
+                        restoredTask = restoredTask,
+                    )
+                )
             }
             throw cancellation
         } catch (_: Throwable) {
@@ -1662,10 +1748,19 @@ sealed interface TasksPresentationIntent {
                 }
             }
         } catch (cancellation: CancellationException) {
-            if (sharedStore != null && mutationPermit != null) {
-                withContext(NonCancellable) {
-                    sharedStore.rollbackStatusMutation(mutationPermit)
-                }
+            withContext(NonCancellable) {
+                val restoredTask =
+                    if (sharedStore == null) {
+                        mutationTask
+                    } else {
+                        mutationPermit?.let { permit -> sharedStore.rollbackStatusMutation(permit) }
+                    }
+                store.accept(
+                    SharedTasksIntent.TaskAssignCancelled(
+                        taskId = mutationTask.id.value,
+                        restoredTask = restoredTask,
+                    )
+                )
             }
             throw cancellation
         } catch (_: Throwable) {
@@ -1998,7 +2093,7 @@ sealed interface TasksPresentationIntent {
         }
     }
 
-    override fun onCleared() {
+    fun clear() {
         loadJob?.cancel()
         observeJob?.cancel()
         queryProjectionObserveJob?.cancel()
@@ -2009,9 +2104,16 @@ sealed interface TasksPresentationIntent {
         freshnessObservers.clear()
         freshnessCatchUpInFlight = false
         freshnessGate.reset()
-        statusJob?.cancel()
+        cancelAllTaskMutationJobs()
         createJob?.cancel()
         loadMoreJob?.cancel()
+        statusSeedJob?.cancel()
+        statusLoadJobs.values.forEach { it.cancel() }
+        statusLoadJobs.clear()
+    }
+
+    override fun onCleared() {
+        clear()
         super.onCleared()
     }
 }
@@ -2158,14 +2260,22 @@ fun TasksUiState.reduce(intent: SharedTasksIntent): TasksUiState =
         is SharedTasksIntent.TaskStatusUpdateSucceeded -> withTaskStatusUpdateSuccess(intent.task)
         is SharedTasksIntent.TaskRemoved -> {
             val nextSelection = selectedTaskIds - intent.taskId
+            val nextStatusUpdating = statusUpdatingTaskIds - intent.taskId
+            val nextAssignUpdating = assignUpdatingTaskIds - intent.taskId
             val contentState = loadState as? ScreenLoadState.Content
             if (contentState == null) {
-                copy(selectedTaskIds = nextSelection)
+                copy(
+                    selectedTaskIds = nextSelection,
+                    statusUpdatingTaskIds = nextStatusUpdating,
+                    assignUpdatingTaskIds = nextAssignUpdating,
+                )
             } else {
                 val rest = contentState.data.tasks.filterNot { it.id.value == intent.taskId }
                 copy(
                     loadState = ScreenLoadState.Content(contentState.data.copy(tasks = rest, summaryCounts = rest.summaryCounts())),
                     selectedTaskIds = nextSelection,
+                    statusUpdatingTaskIds = nextStatusUpdating,
+                    assignUpdatingTaskIds = nextAssignUpdating,
                 )
             }
         }
@@ -2174,13 +2284,25 @@ fun TasksUiState.reduce(intent: SharedTasksIntent): TasksUiState =
                 previousTask = intent.previousTask,
                 errorCode = intent.errorCode
             )
+        is SharedTasksIntent.TaskStatusUpdateCancelled ->
+            withTaskMutationCancelled(
+                taskId = intent.taskId,
+                restoredTask = intent.restoredTask,
+                isAssign = false,
+            )
         is SharedTasksIntent.TaskAssignStarted ->
             withTaskAssignUpdating(taskId = intent.taskId, assignee = intent.assignee)
-        is SharedTasksIntent.TaskAssignSucceeded -> withTaskStatusUpdateSuccess(intent.task)
+        is SharedTasksIntent.TaskAssignSucceeded -> withTaskAssignUpdateSuccess(intent.task)
         is SharedTasksIntent.TaskAssignFailed ->
-            withTaskStatusUpdateFailure(
+            withTaskAssignUpdateFailure(
                 previousTask = intent.previousTask,
                 errorCode = intent.errorCode
+            )
+        is SharedTasksIntent.TaskAssignCancelled ->
+            withTaskMutationCancelled(
+                taskId = intent.taskId,
+                restoredTask = intent.restoredTask,
+                isAssign = true,
             )
         is SharedTasksIntent.NavigationFailed -> copy(navigationErrorCode = intent.errorCode)
         is SharedTasksIntent.CreateTasksStarted ->
@@ -2379,6 +2501,8 @@ fun TasksUiState.reduce(intent: SharedTasksIntent): TasksUiState =
 
 private fun TasksUiState.withCreateOperationFrom(previous: TasksUiState): TasksUiState =
     copy(
+        statusUpdatingTaskIds = previous.statusUpdatingTaskIds,
+        assignUpdatingTaskIds = previous.assignUpdatingTaskIds,
         createPendingChannelId = previous.createPendingChannelId,
         createErrorCode = previous.createErrorCode,
         createAttempt = previous.createAttempt,
@@ -2835,6 +2959,7 @@ fun TasksUiState.withTaskStatusUpdating(
     nextStatus: TaskStatus
 ): TasksUiState {
     val contentState = loadState as? ScreenLoadState.Content
+    val nextUpdatingIds = statusUpdatingTaskIds + taskId
     return if (contentState != null) {
         copy(
             loadState =
@@ -2842,13 +2967,13 @@ fun TasksUiState.withTaskStatusUpdating(
                     contentState.data.withTaskStatus(taskId = taskId, status = nextStatus)
                 ),
             navigationErrorCode = null,
-            statusUpdatingTaskId = taskId,
+            statusUpdatingTaskIds = nextUpdatingIds,
             statusUpdateErrorCode = null
         )
     } else {
         copy(
             navigationErrorCode = null,
-            statusUpdatingTaskId = taskId,
+            statusUpdatingTaskIds = nextUpdatingIds,
             statusUpdateErrorCode = null
         )
     }
@@ -2863,7 +2988,7 @@ fun TasksUiState.withTaskStatusUpdateSuccess(task: TaskSummary): TasksUiState {
             } else {
                 loadState
             },
-        statusUpdatingTaskId = null,
+        statusUpdatingTaskIds = statusUpdatingTaskIds - task.id.value,
         statusUpdateErrorCode = null
     )
 }
@@ -2880,8 +3005,57 @@ fun TasksUiState.withTaskStatusUpdateFailure(
             } else {
                 loadState
             },
-        statusUpdatingTaskId = null,
+        statusUpdatingTaskIds = statusUpdatingTaskIds - previousTask.id.value,
         statusUpdateErrorCode = errorCode
+    )
+}
+
+fun TasksUiState.withTaskAssignUpdateSuccess(task: TaskSummary): TasksUiState {
+    val contentState = loadState as? ScreenLoadState.Content
+    return copy(
+        loadState =
+            if (contentState != null) {
+                ScreenLoadState.Content(contentState.data.withTask(task))
+            } else {
+                loadState
+            },
+        assignUpdatingTaskIds = assignUpdatingTaskIds - task.id.value,
+        statusUpdateErrorCode = null
+    )
+}
+
+fun TasksUiState.withTaskAssignUpdateFailure(
+    previousTask: TaskSummary,
+    errorCode: String
+): TasksUiState {
+    val contentState = loadState as? ScreenLoadState.Content
+    return copy(
+        loadState =
+            if (contentState != null) {
+                ScreenLoadState.Content(contentState.data.withTask(previousTask))
+            } else {
+                loadState
+            },
+        assignUpdatingTaskIds = assignUpdatingTaskIds - previousTask.id.value,
+        statusUpdateErrorCode = errorCode
+    )
+}
+
+private fun TasksUiState.withTaskMutationCancelled(
+    taskId: String,
+    restoredTask: TaskSummary?,
+    isAssign: Boolean,
+): TasksUiState {
+    val contentState = loadState as? ScreenLoadState.Content
+    return copy(
+        loadState =
+            if (contentState != null && restoredTask != null) {
+                ScreenLoadState.Content(contentState.data.withTask(restoredTask))
+            } else {
+                loadState
+            },
+        statusUpdatingTaskIds = if (isAssign) statusUpdatingTaskIds else statusUpdatingTaskIds - taskId,
+        assignUpdatingTaskIds = if (isAssign) assignUpdatingTaskIds - taskId else assignUpdatingTaskIds,
     )
 }
 
@@ -2951,6 +3125,7 @@ fun TasksUiState.withTaskAssignUpdating(
     assignee: MemberProfile?
 ): TasksUiState {
     val contentState = loadState as? ScreenLoadState.Content
+    val nextUpdatingIds = assignUpdatingTaskIds + taskId
     return if (contentState != null) {
         copy(
             loadState =
@@ -2958,13 +3133,13 @@ fun TasksUiState.withTaskAssignUpdating(
                     contentState.data.withTaskAssignee(taskId = taskId, assignee = assignee)
                 ),
             navigationErrorCode = null,
-            statusUpdatingTaskId = taskId,
+            assignUpdatingTaskIds = nextUpdatingIds,
             statusUpdateErrorCode = null
         )
     } else {
         copy(
             navigationErrorCode = null,
-            statusUpdatingTaskId = taskId,
+            assignUpdatingTaskIds = nextUpdatingIds,
             statusUpdateErrorCode = null
         )
     }

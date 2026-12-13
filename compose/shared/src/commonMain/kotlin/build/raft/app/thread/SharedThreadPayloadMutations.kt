@@ -434,6 +434,33 @@ internal fun RaftThreadScreenPayload.withMessageReaction(
     )
 }
 
+internal fun RaftThreadScreenPayload.withRolledBackMessageReaction(
+    messageId: String,
+    emoji: String,
+    previousSelected: Boolean,
+    previousReaction: RaftThreadReactionItem? = null,
+): RaftThreadScreenPayload {
+    val cleanMessageId = messageId.trim()
+    val cleanEmoji = emoji.trim()
+    if (cleanMessageId.isBlank() || cleanEmoji.isBlank()) return this
+    return copy(
+        messages = messages.map { message ->
+            if (message.id == cleanMessageId) {
+                message.withRolledBackReactionSelection(cleanEmoji, previousSelected, previousReaction)
+            } else {
+                message
+            }
+        },
+        originMessage = originMessage?.let { message ->
+            if (message.id == cleanMessageId) {
+                message.withRolledBackReactionSelection(cleanEmoji, previousSelected, previousReaction)
+            } else {
+                message
+            }
+        }
+    )
+}
+
 internal fun RaftThreadScreenPayload.withMessageReactions(
     messageId: String,
     reactions: List<RaftThreadReactionItem>
@@ -584,6 +611,32 @@ private fun RaftThreadMessageItem.withReactionSelection(emoji: String, selected:
             updated
         }
     return copy(reactions = nextReactions)
+}
+
+private fun RaftThreadMessageItem.withRolledBackReactionSelection(
+    emoji: String,
+    previousSelected: Boolean,
+    previousReaction: RaftThreadReactionItem?,
+): RaftThreadMessageItem {
+    val hadEmoji = reactions.any { it.emoji == emoji }
+    val toggledBack = withReactionSelection(emoji, previousSelected)
+    if (!previousSelected || hadEmoji || previousReaction == null) {
+        return toggledBack
+    }
+    return toggledBack.copy(
+        reactions =
+            toggledBack.reactions.map { item ->
+                if (item.emoji == emoji) {
+                    previousReaction.copy(
+                        emoji = emoji,
+                        count = previousReaction.count.coerceAtLeast(1),
+                        selected = true,
+                    )
+                } else {
+                    item
+                }
+            }
+    )
 }
 
 // task #569 follow-up: the who-reacted tooltip reads reactorNames off the

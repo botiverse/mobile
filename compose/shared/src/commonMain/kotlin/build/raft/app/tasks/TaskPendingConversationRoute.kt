@@ -1008,7 +1008,7 @@ private fun TaskPendingConversationRoute(pageVisible: Boolean) {
             timeContext = timeContext,
             editable = edits != null && channelTasksState?.standIn != true,
             canWriteChannel = access.canWriteChannel,
-            statusUpdating = channelTasksState?.statusUpdatingTaskId == liveTask.id.value,
+            statusUpdating = channelTasksState?.isTaskUpdating(liveTask.id.value) == true,
             sending = controller.sending || controller.handingOff,
             errorText = controller.errorText,
             errorTraceId = controller.errorTraceId,

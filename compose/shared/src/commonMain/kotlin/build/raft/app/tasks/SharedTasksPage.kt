@@ -1272,6 +1272,7 @@ private fun SharedTasksLoadedBodyContent(
     val assigneePickerInPlace = raftComboboxPickerInPlace()
     val assigneePicker: @Composable (TaskSummary) -> Unit = { shown ->
         assigneeMenuTask?.takeIf { it.id == shown.id && it.opensTaskMutationMenus(state.standIn, canWriteTaskChannel) }?.let { task ->
+            val updating = state.isTaskUpdating(task.id.value)
             // The picker opens for the task whose assignee chip was tapped.
             assigneeMenuAnchor?.takeIf { it.belongsTo(tasksStatusMenuOwnerIdentity(task.id.value)) }
                 ?: return@let
@@ -1307,7 +1308,7 @@ private fun SharedTasksLoadedBodyContent(
                 onToggle = { id ->
                     assigneeMenuTask = null
                     assigneeMenuSearch = ""
-                    if (id != selectedId) {
+                    if (!updating && id != selectedId) {
                         val member = people.firstOrNull { it.tasksIdentityFilterId() == id }
                         if (member != null && taskAssigneePickAsksHandoffReason(member, viewerUserId ?: queryState?.viewerId)) {
                             handoffReasonTarget = task to member
@@ -1818,7 +1819,7 @@ private fun SharedTasksLoadedBodyContent(
         // tasks of a channel the reader may not write (not joined, archived), nor does the stored
         // offline stand-in before the network confirmed it.
         statusMenuTask?.takeIf { it.opensTaskMutationMenus(state.standIn, canWriteTaskChannel) }?.let { task ->
-            val updating = state.statusUpdatingTaskId == task.id.value
+            val updating = state.isTaskUpdating(task.id.value)
             val resolvedStatusAnchor =
                 statusMenuAnchor?.takeIf { it.belongsTo(tasksStatusMenuOwnerIdentity(task.id.value)) }
                     ?: return@let
