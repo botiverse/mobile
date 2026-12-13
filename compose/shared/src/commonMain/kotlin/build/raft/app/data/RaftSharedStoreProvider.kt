@@ -130,6 +130,7 @@ import build.raft.app.network.sync.ProcessDiagnosticFeatureFlagOverrides
 import build.raft.app.network.sync.SqlDelightReadStateV1Store
 import build.raft.app.network.sync.SyncCoreMessageShadowFoldLane
 import build.raft.app.network.sync.SyncCoreMessageShadowObserver
+import build.raft.app.network.sync.SyncCoreMessageShadowTelemetry
 import build.raft.app.network.sync.SyncCoreReactionShadowLane
 import build.raft.app.network.sync.PartitionDenialReason
 import kotlin.concurrent.Volatile
@@ -3467,9 +3468,21 @@ internal class RaftSharedStoreProvider private constructor(
      * then returns the decoded carry for the shadow fold+persist lane. A provider-level singleton so all
      * mapper instances share one gateway.
      */
+    /**
+     * Fleet report of the shadow compare (#raft-architecture:#79): `slock.web.message_merge_shadow`, the
+     * web's event, under the selected server. Its summary goes out when the app goes to the background.
+     */
+    private val messageShadowTelemetry: SyncCoreMessageShadowTelemetry =
+        SyncCoreMessageShadowTelemetry(
+            currentServerId = { authStore.readCommittedSessionSnapshot()?.currentServerId },
+            emit = { serverId, name, attrs -> RaftClientTraceEvents.sender.emit(serverId, name, attrs) },
+            nowMillis = { ProcessRaftDatetimeFoundationOwner.nowEpochMillis() },
+        )
+
     val messageShadowObserver: MessageShadowObserver =
         SyncCoreMessageShadowObserver(
             diagnosticsLogger = sharedInfoLogger("SyncCoreShadow", "sync_core_shadow"),
+            telemetry = messageShadowTelemetry,
         )
 
     /**
@@ -3575,6 +3588,11 @@ internal class RaftSharedStoreProvider private constructor(
     }
 
     init {
+        threadSendScope.launch {
+            RaftProcessForegroundGate.foreground.collect { foreground ->
+                if (!foreground) messageShadowTelemetry.flushSummary()
+            }
+        }
         // Minimum supported build: back in the foreground, read the gate flag again.
         RaftMinBuildGate.flagRefetch = { serverId -> serverFeatureFlagChangeRefresher.onForeground(serverId) }
         // Inbox refresh step 4, rule 6: with the flag on, a server whose Activity All list is loaded

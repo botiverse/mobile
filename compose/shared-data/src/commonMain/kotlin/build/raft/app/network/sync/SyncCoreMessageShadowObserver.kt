@@ -11,7 +11,8 @@ import kotlinx.serialization.json.JsonObject
  *
  * SHADOW mode only: for every authoritative message the legacy realtime path produces, it decodes the same
  * raw payload through the canonical ingress EXACTLY ONCE, runs the shadow-compare over that pre-decoded
- * result ([compareCanonicalShadow]) and emits a divergence diagnostic, then RETURNS the same decoded carry
+ * result ([compareCanonicalShadow]) and emits a divergence diagnostic (and, through [SyncCoreMessageShadowTelemetry],
+ * a fleet trace event), then RETURNS the same decoded carry
  * so the fold+persist and reaction lanes reuse it (no second decode). It NEVER applies anything to the
  * store — the legacy path stays sole source of truth until sole-apply.
  */
@@ -24,6 +25,8 @@ class SyncCoreMessageShadowObserver(
     // prove decode-once mechanically.
     private val decodeWire: (JsonObject, ProductionFace, (MessageWireCanonicalViolation) -> Unit) -> CanonicalMessageCarry? =
         ::decodeCanonicalMessageWire,
+    // Fleet report of the same outcome (#raft-architecture:#79): parity counted, other results one event each.
+    private val telemetry: SyncCoreMessageShadowTelemetry? = null,
 ) : MessageShadowObserver {
 
     override fun observe(eventName: String, rawElement: JsonObject, mapped: Message): CanonicalMessageCarry? {
@@ -56,6 +59,7 @@ class SyncCoreMessageShadowObserver(
                         "fields=${outcome.fields.joinToString(",")}",
                 )
         }
+        telemetry?.record(outcome, mapped)
         return decoded
     }
 }
