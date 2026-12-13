@@ -76,8 +76,12 @@ import build.raft.designsystem.tokens.RaftRadius
  */
 internal val LocalThreadAgentStatusChips = compositionLocalOf { false }
 
-/** The chips' row: the line's slot while it shows ([threadBottomSpacerAndAnchorTrailingHeight] adds 6dp). */
-internal val ThreadAgentStatusRowHeight = 40.dp
+/**
+ * The chips' row (web `AgentTypingLine` status row, raft-design working-agents "Status row"): 32, the
+ * 28 chips' taps reaching 44 past it. The list's end grows by it and 6dp more while it shows
+ * ([threadBottomSpacerAndAnchorTrailingHeight]).
+ */
+internal val ThreadAgentStatusRowHeight = 32.dp
 
 /** A chip: raft-ui's 28 control height, whose radius is `radius-chip`. */
 internal val ThreadAgentStatusChipHeight = 28.dp
@@ -138,7 +142,11 @@ internal fun threadAgentStatusWorkingStep(
 /** The failure chip: one agent (sentence + fix) or several (faces + count, opens the list). */
 @Immutable
 internal sealed interface ThreadAgentStatusFailure {
-    /** One agent: its face, the reason sentence and, when there is one, the fix after a divider. */
+    /**
+     * One agent: its face, the reason sentence and, when there is one, the fix after a divider. The
+     * sentence opens [onOpenDetail] (the list sheet with this one row, as on the web, so a cut
+     * sentence reads whole; its row opens the detail).
+     */
     data class Single(
         val serverId: String,
         val row: ThreadFailedTurnRow,

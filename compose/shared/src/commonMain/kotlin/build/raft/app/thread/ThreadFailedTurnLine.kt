@@ -562,8 +562,9 @@ internal fun ThreadFailedTurnLine(
             detailTurnId = null
         }
     }
-    LaunchedEffect(failedTurns.rows.size) {
-        if (failedTurns.rows.size < 2 && listSheetOpen) {
+    LaunchedEffect(failedTurns.rows.size, chips) {
+        // The chips open the list for one failure too; the text line only for two or more.
+        if (failedTurns.rows.size < (if (chips) 1 else 2) && listSheetOpen) {
             listSheetOpen = false
         }
     }
@@ -618,10 +619,9 @@ internal fun ThreadFailedTurnLine(
                 ThreadAgentStatusFailure.Single(
                     serverId = failedTurns.serverId,
                     row = row,
-                    onOpenDetail = {
-                        if (row.notice.canManage) failedTurns.onLoadRawDetail(row.notice)
-                        detailTurnId = row.notice.turnId
-                    },
+                    // Web slock#19011: the reason opens the list with this one row, where the
+                    // whole sentence reads and the row opens the detail.
+                    onOpenDetail = { listSheetOpen = true },
                     onAction = { action ->
                         handleFailedTurnAction(
                             row = row,

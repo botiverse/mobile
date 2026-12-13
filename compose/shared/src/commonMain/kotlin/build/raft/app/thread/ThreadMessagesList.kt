@@ -616,7 +616,7 @@ private fun ThreadMessagesListContent(
     val agentTypingLineShown = (failedTurns != null || agentTyping != null || activeWorkerConversation != null) && !shareSelectionCaptureActive
     var measuredFailedTurnLineHeight by remember { mutableStateOf(ThreadAgentTypingLineHeight) }
     // agent_status_chips_v0 (#proj-mobile:#640): a failure or a channel's working line becomes one
-    // 40dp row of chips; off, the text line as before.
+    // 32dp row of chips; off, the text line as before.
     val bottomLine =
         threadBottomLine(
             chipsEnabled = LocalThreadAgentStatusChips.current,
