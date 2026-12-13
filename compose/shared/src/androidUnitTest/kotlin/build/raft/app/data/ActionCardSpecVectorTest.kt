@@ -12,7 +12,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * Runs every case of the vendored shared action-card.v1 vector (botiverse/slock 9f6c2ea9, schemaVersion 14 (create_external_agent / cancel_external_agent_login)
+ * Runs every case of the vendored shared action-card.v1 vector (botiverse/slock 3dc90b9e, schemaVersion 15 (an
+ * `agent:create_external` card's Create agent executes; the dialog is its secondary open)
  * `packages/shared/src/actionCard.v1.vector.json`, pinned by scripts/check_action_card_v1_vector.sh)
  * through the Kotlin read parse, strip, Msg rendering and client form checks. Compared as JSON
  * values: key order is irrelevant, an absent key differs from a null one. Emit-mode verdicts are
@@ -50,6 +51,12 @@ class ActionCardSpecVectorTest {
         assertTrue(ActionCardSpecIntent.CancelExternalAgentLogin.capability in RAFT_APP_ACTION_CARD_CAPABILITIES)
         assertTrue(ActionCardSpecIntent.CancelExternalAgentLogin.resultOnly)
         assertTrue(!ActionCardSpecIntent.CreateExternalAgent.resultOnly)
+        // schemaVersion 15 (`slock#19025`): Create agent is the card's execute, the dialog its
+        // secondary open; the App keeps both buttons.
+        val oneTapCase = vector.getValue("cards").jsonArray.map { it.jsonObject }.single { it.string("name") == "create_external_agent_execute_and_edit" }
+        val oneTapParsed = checkNotNull(parseActionCardSpec(oneTapCase.getValue("card")))
+        val oneTapStrippedForApp = stripActionCardSpec(oneTapParsed, RAFT_APP_ACTION_CARD_CAPABILITIES)?.toJsonObject() ?: JsonNull
+        assertEquals(oneTapCase.getValue("strip").jsonObject.getValue("all"), oneTapStrippedForApp)
     }
 
     @Test
@@ -81,7 +88,7 @@ class ActionCardSpecVectorTest {
             }
         }
         assertEquals(emptyList(), failures)
-        assertEquals(listOf(110, 162), listOf(accepted, rejected))
+        assertEquals(listOf(111, 162), listOf(accepted, rejected))
         assertEquals(vector.getValue("cards").jsonArray.sumOf { it.jsonObject["strip"]?.jsonObject?.size ?: 0 }, strips)
     }
 
