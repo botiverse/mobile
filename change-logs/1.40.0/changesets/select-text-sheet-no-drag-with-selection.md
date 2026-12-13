@@ -2,7 +2,7 @@
 type: fixed
 area: thread
 platforms: [android, ios]
-pull_request: 0
+pull_request: 6816
 rollout: full
 ---
 
