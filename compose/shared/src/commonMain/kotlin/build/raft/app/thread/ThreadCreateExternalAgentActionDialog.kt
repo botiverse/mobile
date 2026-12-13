@@ -67,8 +67,8 @@ import build.raft.designsystem.components.RaftTextarea
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.LocalRaftStrings
 import build.raft.designsystem.theme.RaftStrings
-import build.raft.designsystem.theme.joinList
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.theme.joinList
 import kotlinx.coroutines.launch
 
 // An agent's `agent:create_external` card (botiverse/slock #18640 / #18647 / #18652 / #18809,

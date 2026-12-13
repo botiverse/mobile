@@ -2,7 +2,7 @@
 type: fixed
 area: action-cards
 platforms: [android, ios, desktop]
-pull_request: PR_NUMBER
+pull_request: 6830
 rollout: flag:agent_create_external_card_v0
 ---
 
@@ -16,4 +16,4 @@ In the sheet shown once an external agent is created, the channels after "Joined
 
 ## ja
 
-外部エージェントを作成した後の画面で、「参加済み」に続くチャンネルを、英語のカンマではなく「、」で区切るようになりました。
+外部エージェントを作成した後の画面で、「… に参加しました」に並ぶチャンネルを、英語のカンマではなく「、」で区切るようになりました。
