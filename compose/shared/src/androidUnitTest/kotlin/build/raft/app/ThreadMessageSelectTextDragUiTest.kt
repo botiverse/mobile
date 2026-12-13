@@ -1,5 +1,6 @@
 package build.raft.app
 
+import android.graphics.Rect
 import android.text.Selection
 import android.text.Spannable
 import android.widget.TextView
@@ -219,16 +220,19 @@ class ThreadMessageSelectTextDragUiTest {
             val sheet = sheetTop()
             val text = textTop()
 
-            // What a selection handle does as it is dragged past the visible text: the TextView (focused
-            // since the long press) moves the selection's end and, before drawing, brings that point
-            // into view (TextView.onPreDraw -> bringPointIntoView -> requestRectangleOnScreen), which
-            // Compose's AndroidView turns into a bring-into-view of the sheet's scrolling body.
+            // What a selection handle does as it is dragged past the visible text: the TextView moves
+            // the selection's end and, before drawing, brings that point into view
+            // (TextView.onPreDraw -> bringPointIntoView -> requestRectangleOnScreen, the last only once
+            // the view has focus, which the long press gave it on a device). Compose's AndroidView
+            // turns the rectangle request into a bring-into-view of the sheet's scrolling body; the
+            // test makes that last call itself for the text's last line.
             val view = selectionView()
             runOnIdle {
-                view.requestFocus()
                 val end = view.text.length - 1
                 Selection.setSelection(view.text as Spannable, 0, end)
-                view.bringPointIntoView(end)
+                val layout = assertNotNull(view.layout, "the TextView is laid out")
+                val line = layout.getLineForOffset(end)
+                view.requestRectangleOnScreen(Rect(0, layout.getLineTop(line), view.width, layout.getLineBottom(line)))
             }
             advance(600)
 
