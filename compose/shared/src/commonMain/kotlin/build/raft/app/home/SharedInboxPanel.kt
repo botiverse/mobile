@@ -2707,7 +2707,13 @@ internal fun SharedActivityList(
     // presentedItems list independently from the count-key lambda and the row-content lambda can
     // bind a node to the new key while its content/callback still belongs to the old index during
     // an immediate-canonical reorder (Hands e3866a35/acb153fa).
-    val renderedItems = presentedItems.filterNot { item -> item.hasUnopenableInternalJointParentSource() }
+    // #224: drawn from the Store's list now, in the presented order: a row the Store dropped is never
+    // drawn from the presented copy, which the effect above updates a frame after the Store emits.
+    val storeItems = snapshot.items
+    val renderedItems =
+        remember(presentedItems, storeItems) {
+            activityDrawnItems(presentedItems, storeItems).filterNot { item -> item.hasUnopenableInternalJointParentSource() }
+        }
     val renderedPresentationGeneration = presentationGeneration
     val renderedPresentationOwnerIdentity = presentationOwnerIdentity
     LaunchedEffect(renderedItems.isNotEmpty()) {
@@ -2771,27 +2777,22 @@ internal fun SharedActivityList(
     val listTimeContext = currentRaftDateTimeContext(timeContext)
     val listToday = listTimeContext?.activityTodayEpochDay()
     val listOffsetMinutes = listTimeContext?.localOffsetMinutes
-    // #224: the one place the list is computed. The rows drawn from the Store ([renderedItems], which the
-    // presentation adopts from snapshot.items an effect later), the Store's own list now (snapshot.items)
-    // and the rows the person marked Done (swipeDoneUndo) are read together in this composition, so no
-    // frame draws a Done row while either still carries it.
-    val storeItems = snapshot.items
+    // #224: the one place the list is computed: the rows drawn from the Store's list now, minus the rows
+    // the person marked Done (swipeDoneUndo), read together in this composition.
     val conversationListEntries =
-        remember(renderedItems, storeItems, swipeDoneUndo, committedUnfollowKeys, listToday, listOffsetMinutes) {
-            val storeKeys =
-                if (swipeDoneUndo.sentDoneKeys.isEmpty()) emptySet() else storeItems.mapTo(HashSet(), InboxItem::key)
-            val listed = activitySwipeListedItems(renderedItems, swipeDoneUndo, storeKeys, committedUnfollowKeys)
+        remember(renderedItems, swipeDoneUndo, committedUnfollowKeys, listToday, listOffsetMinutes) {
+            val listed = activitySwipeListedItems(renderedItems, swipeDoneUndo, committedUnfollowKeys)
             activityConversationListEntries(listed, listTimeContext)
         }
-    // A sent Done is let go only once both lists have let the row go (or the Store holds it again).
-    LaunchedEffect(renderedItems, storeItems, swipeDoneUndo.sentDoneKeys) {
-        if (swipeDoneUndo.sentDoneKeys.isEmpty()) return@LaunchedEffect
-        val observed =
-            swipeDoneUndo.observe(
-                storeKeys = storeItems.mapTo(HashSet(), InboxItem::key),
-                listedKeys = renderedItems.mapTo(HashSet(), InboxItem::key),
-            )
-        if (observed !== swipeDoneUndo) swipeDoneUndo = observed
+    val panelClock = remember { activityMonotonicClock() }
+    // A sent Done is forgotten once the Store's list has dropped the row (or shows it newer, or the hold ran out).
+    LaunchedEffect(storeItems, swipeDoneUndo.sentDone) {
+        while (swipeDoneUndo.sentDone.isNotEmpty()) {
+            val observed = swipeDoneUndo.observe(storeItems, panelClock())
+            if (observed !== swipeDoneUndo) swipeDoneUndo = observed
+            val expiry = observed.nextSentDoneExpiryMillis() ?: break
+            delay((expiry - panelClock()).coerceAtLeast(1L))
+        }
     }
     // LazyColumn key order as laid out, for the pill.
     val lazyItemKeys =
@@ -2887,7 +2888,6 @@ internal fun SharedActivityList(
         activeMenuItem = currentItem
         menuAnchor = anchor
     }
-    val panelClock = remember { activityMonotonicClock() }
     val latestCanonicalSnapshot by rememberUpdatedState(presentationServerId to snapshot.items)
     fun reportSwipeDoneReappeared(
         pending: ActivityPendingSwipeDone,
@@ -2964,7 +2964,7 @@ internal fun SharedActivityList(
         val committed = transition.commit
         val next =
             if (committed != null && commitSwipeDone(committed, trigger)) {
-                transition.state.doneSent(committed.item.key)
+                transition.state.doneSent(committed.item, panelClock())
             } else {
                 transition.state
             }
@@ -2994,7 +2994,7 @@ internal fun SharedActivityList(
                 listOwnerServerId = listOwnerServerId,
             )
         )
-        if (item.activityObject != null) swipeDoneUndo = swipeDoneUndo.doneSent(item.key)
+        if (item.activityObject != null) swipeDoneUndo = swipeDoneUndo.doneSent(item, panelClock())
         if (showUndoToast) {
             objectUndo = objectUndo.done(item)
         }

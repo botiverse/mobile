@@ -6,27 +6,28 @@ import build.raft.app.model.InboxItemKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
  * #224 (artin's video, frames 120 / 179 / 236): after a Done, the row Done'd before it drew again for one
- * frame. The panel let go of that row (its toast's hold) in the frame its Done was sent, while the Store
- * applies the Done on its own dispatcher and the list drawn from the Store adopts that an effect later.
+ * frame. The panel let go of that row in the frame its Done was sent, while the Store applies the Done on
+ * its own dispatcher, and the presented copy adopts the Store's list an effect later.
  *
- * The invariant tested here: the list shown is (rows drawn from the Store) minus (rows the person marked
- * Done and did not undo), computed in one place from one state, and a Done row stays in that state until
- * both the Store's list and the drawn list have let it go. Each step below is one frame's state.
+ * The invariant: the list shown is (the Store's rows now, in the presented order) minus (rows the person
+ * marked Done and did not undo), computed in one place. Each step below is one frame's state.
  */
 class ActivityDoneListInvariantTest {
 
-    private fun row(key: String) =
+    private fun row(key: String, seq: String = "41") =
         InboxItem(
             key = key,
             kind = InboxItemKind.Channel,
             channelId = ChannelId("ch-$key"),
             channelName = key,
-            doneFrontierSeq = "41",
+            latestActivitySeq = seq,
+            doneFrontierSeq = seq,
             doneFrontierSeqPresent = true,
         )
 
@@ -35,18 +36,15 @@ class ActivityDoneListInvariantTest {
     private val c = row("c")
     private val d = row("d")
 
-    /** One frame: what the list shows from the rows drawn ([drawn]), the Store's list ([store]) and [done]. */
-    private fun shown(drawn: List<InboxItem>, store: List<InboxItem>, done: ActivitySwipeDoneUndoState): List<String> =
-        activitySwipeListedItems(drawn, done, store.mapTo(HashSet(), InboxItem::key), emptySet()).map(InboxItem::key)
+    /** One frame: what the list shows from the presented order, the Store's list now and [done]. */
+    private fun shown(presented: List<InboxItem>, store: List<InboxItem>, done: ActivitySwipeDoneUndoState): List<String> =
+        activitySwipeListedItems(activityDrawnItems(presented, store), done, emptySet()).map(InboxItem::key)
 
     /** What SharedInboxPanel.applySwipeDone does: the committed Done moves to the sent hold in the same write. */
-    private fun ActivitySwipeDoneTransition.applied(): ActivitySwipeDoneUndoState {
+    private fun ActivitySwipeDoneTransition.applied(nowMillis: Long = 0L): ActivitySwipeDoneUndoState {
         val committed = commit ?: return state
-        return if (activityDoneRemovesStoreRow(committed.item)) state.doneSent(committed.item.key) else state
+        return if (activityDoneRemovesStoreRow(committed.item)) state.doneSent(committed.item, nowMillis) else state
     }
-
-    private fun ActivitySwipeDoneUndoState.observed(store: List<InboxItem>, drawn: List<InboxItem>) =
-        observe(store.mapTo(HashSet(), InboxItem::key), drawn.mapTo(HashSet(), InboxItem::key))
 
     @Test
     fun theNextDoneNeverDrawsTheRowDoneBeforeIt() {
@@ -57,34 +55,37 @@ class ActivityDoneListInvariantTest {
 
         // Done b commits a. The frame of artin's flash: a's Done is sent, the Store has not applied it.
         done = done.swipe(b).applied()
-        assertEquals(listOf("c", "d"), shown(drawn = all, store = all, done = done))
-        done = done.observed(store = all, drawn = all)
-        assertEquals(listOf("c", "d"), shown(drawn = all, store = all, done = done))
+        assertEquals(listOf("c", "d"), shown(presented = all, store = all, done = done))
+        done = done.observe(all, nowMillis = 16L)
+        assertEquals(listOf("c", "d"), shown(presented = all, store = all, done = done))
 
-        // The Store drops a (and the unread count changes); the drawn list still has it for one frame.
+        // The Store drops a (the unread count changes); the presented copy still has it for a frame.
         val storeWithoutA = listOf(b, c, d)
-        assertEquals(listOf("c", "d"), shown(drawn = all, store = storeWithoutA, done = done))
-        done = done.observed(store = storeWithoutA, drawn = all)
-        assertEquals(mapOf("a" to true), done.sentDoneKeys)
-        assertEquals(listOf("c", "d"), shown(drawn = all, store = storeWithoutA, done = done))
-
-        // The drawn list adopts the Store's: a is let go, nothing changes on screen.
-        assertEquals(listOf("c", "d"), shown(drawn = storeWithoutA, store = storeWithoutA, done = done))
-        done = done.observed(store = storeWithoutA, drawn = storeWithoutA)
-        assertTrue(done.sentDoneKeys.isEmpty())
-        assertEquals(listOf("c", "d"), shown(drawn = storeWithoutA, store = storeWithoutA, done = done))
+        assertEquals(listOf("c", "d"), shown(presented = all, store = storeWithoutA, done = done))
+        done = done.observe(storeWithoutA, nowMillis = 32L)
+        assertTrue(done.sentDone.isEmpty(), "the Store dropped it: from now on it is the Store's to list")
+        assertEquals(listOf("c", "d"), shown(presented = all, store = storeWithoutA, done = done))
+        assertEquals(listOf("c", "d"), shown(presented = storeWithoutA, store = storeWithoutA, done = done))
     }
 
     @Test
-    fun aStaleDrawnListThatKeepsTheRowNeverShowsIt() {
-        // Stable order with new rows waiting: the drawn list keeps a row the Store dropped until adoption.
-        val all = listOf(a, b, c)
-        var done = ActivitySwipeDoneUndoState().swipe(a).applied().flush().applied()
-        val storeWithoutA = listOf(b, c)
-        repeat(3) {
-            done = done.observed(store = storeWithoutA, drawn = all)
-            assertEquals(listOf("b", "c"), shown(drawn = all, store = storeWithoutA, done = done))
-        }
+    fun aRowTheStoreDroppedNeverStaysWhileNewRowsWaitBehindThePill() {
+        // Stable order: a new row n waits behind the "new updates" pill; the presented order keeps a
+        // (Done, dropped by the Store) and does not adopt the Store's order yet.
+        val n = row("n")
+        val presented = listOf(a, b, c)
+        val store = listOf(n, b, c)
+        val done = ActivitySwipeDoneUndoState()
+        repeat(3) { assertEquals(listOf("b", "c"), shown(presented = presented, store = store, done = done)) }
+        assertEquals(listOf("b", "c"), activityDrawnItems(presented, store).map(InboxItem::key), "n waits for adoption")
+    }
+
+    @Test
+    fun theDrawnListTakesTheStoresContentInThePresentedOrder() {
+        val newerB = row("b", seq = "42")
+        assertEquals(listOf(a, newerB), activityDrawnItems(listOf(a, b), listOf(newerB, a)))
+        // An empty Store list (still loading) keeps what is presented.
+        assertEquals(listOf(a, b), activityDrawnItems(listOf(a, b), emptyList()))
     }
 
     @Test
@@ -93,20 +94,34 @@ class ActivityDoneListInvariantTest {
         var done = ActivitySwipeDoneUndoState().swipe(a).applied()
         done = done.swipe(b).applied()
         done = done.undo(done.pending!!.token)
-        assertEquals(listOf("b", "c"), shown(drawn = all, store = all, done = done))
+        assertEquals(listOf("b", "c"), shown(presented = all, store = all, done = done))
     }
 
     @Test
-    fun aRowTheStoreHoldsAgainAfterDroppingItShows() {
-        // The write failed (or newer activity, or an object row's undo): the Store lists it again.
+    fun aRowTheStoreListsWithNewerActivityShowsAgain() {
         val all = listOf(a, b)
-        var done = ActivitySwipeDoneUndoState().swipe(a).applied().flush().applied()
-        done = done.observed(store = listOf(b), drawn = all)
-        assertEquals(listOf("b"), shown(drawn = all, store = listOf(b), done = done))
-        assertEquals(listOf("a", "b"), shown(drawn = all, store = all, done = done))
-        done = done.observed(store = all, drawn = all)
-        assertTrue(done.sentDoneKeys.isEmpty())
-        assertEquals(listOf("a", "b"), shown(drawn = all, store = all, done = done))
+        val done = ActivitySwipeDoneUndoState().swipe(a).applied().flush().applied()
+        assertEquals(listOf("b"), shown(presented = all, store = all, done = done))
+        // Dropped and listed again with newer activity, even if no frame saw it gone.
+        val newerA = row("a", seq = "42")
+        val storeAgain = listOf(newerA, b)
+        assertEquals(listOf("a", "b"), shown(presented = all, store = storeAgain, done = done))
+        assertTrue(done.observe(storeAgain, nowMillis = 16L).sentDone.isEmpty())
+    }
+
+    @Test
+    fun aRowTheStoreNeverDropsShowsAgainAfterTheHold() {
+        // The Store refused the write (its own copy had no usable frontier, another owner, ...): it keeps
+        // listing the row, unchanged. The hold lets go after ActivitySentDoneHoldMillis.
+        val all = listOf(a, b)
+        var done = ActivitySwipeDoneUndoState().swipe(a).applied(nowMillis = 1_000L).flush().applied(nowMillis = 1_000L)
+        assertEquals(1_000L + ActivitySentDoneHoldMillis, done.nextSentDoneExpiryMillis())
+        done = done.observe(all, nowMillis = 1_000L + ActivitySentDoneHoldMillis - 1)
+        assertEquals(listOf("b"), shown(presented = all, store = all, done = done))
+        done = done.observe(all, nowMillis = 1_000L + ActivitySentDoneHoldMillis)
+        assertTrue(done.sentDone.isEmpty())
+        assertNull(done.nextSentDoneExpiryMillis())
+        assertEquals(listOf("a", "b"), shown(presented = all, store = all, done = done))
     }
 
     @Test
@@ -115,23 +130,23 @@ class ActivityDoneListInvariantTest {
         val invalid = row("x").copy(doneFrontierSeq = null)
         assertFalse(activityDoneRemovesStoreRow(invalid))
         val done = ActivitySwipeDoneUndoState().swipe(invalid).applied().flush().applied()
-        assertEquals(listOf("x"), shown(drawn = listOf(invalid), store = listOf(invalid), done = done))
+        assertEquals(listOf("x"), shown(presented = listOf(invalid), store = listOf(invalid), done = done))
         assertTrue(activityDoneRemovesStoreRow(a))
     }
 
     @Test
     fun anObjectRowDoneUndoneShowsAgainAtOnce() {
         val all = listOf(a, b)
-        val done = ActivitySwipeDoneUndoState().doneSent("a")
-        assertEquals(listOf("b"), shown(drawn = all, store = all, done = done))
-        assertEquals(listOf("a", "b"), shown(drawn = all, store = all, done = done.doneUndone("a")))
+        val done = ActivitySwipeDoneUndoState().doneSent(a, nowMillis = 0L)
+        assertEquals(listOf("b"), shown(presented = all, store = all, done = done))
+        assertEquals(listOf("a", "b"), shown(presented = all, store = all, done = done.doneUndone("a")))
     }
 
     @Test
-    fun observingWithNothingSentIsFree() {
+    fun observingWithNothingToForgetIsFree() {
         val idle = ActivitySwipeDoneUndoState()
-        assertSame(idle, idle.observe(setOf("a"), setOf("a")))
-        val sent = idle.doneSent("a")
-        assertSame(sent, sent.observe(setOf("a"), setOf("a")))
+        assertSame(idle, idle.observe(listOf(a), nowMillis = 0L))
+        val sent = idle.doneSent(a, nowMillis = 0L)
+        assertSame(sent, sent.observe(listOf(a), nowMillis = 1L))
     }
 }
