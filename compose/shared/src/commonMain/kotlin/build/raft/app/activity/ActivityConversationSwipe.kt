@@ -457,10 +457,13 @@ internal data class ActivitySwipeDoneUndoState(
  * hold new rows behind the "new updates" pill until adopted, so the top edge settles in the same frame as
  * a change: SharedInboxPanel settleTopEdge) that the Store still lists now ([storeItems]). A row the
  * Store dropped (a Done, a refresh) is never drawn a frame late from the presented copy, in stable order
- * too while new rows wait.
+ * too while new rows wait, and also when it was the last row. So the drawn rows are always a subset of
+ * the Store's list.
  */
 internal fun activityDrawnItems(presentedOrder: List<InboxItem>, storeItems: List<InboxItem>): List<InboxItem> {
-    if (presentedOrder.isEmpty() || storeItems.isEmpty() || presentedOrder === storeItems) return presentedOrder
+    if (presentedOrder.isEmpty() || presentedOrder === storeItems) return presentedOrder
+    // The list is only shown for a loaded Store list (SharedActivityPanelContent): empty is loaded-empty.
+    if (storeItems.isEmpty()) return emptyList()
     val storeKeys = storeItems.mapTo(HashSet(), InboxItem::key)
     return if (presentedOrder.all { it.key in storeKeys }) presentedOrder else presentedOrder.filter { it.key in storeKeys }
 }

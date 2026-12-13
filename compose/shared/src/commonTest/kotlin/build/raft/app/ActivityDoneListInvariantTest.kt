@@ -85,8 +85,23 @@ class ActivityDoneListInvariantTest {
         // Content and order stay presented (the top edge settles with them); only dropped rows go at once.
         val newerB = row("b", seq = "42")
         assertEquals(listOf(a, b), activityDrawnItems(listOf(a, b, c), listOf(newerB, a)))
-        // An empty Store list (still loading) keeps what is presented.
-        assertEquals(listOf(a, b), activityDrawnItems(listOf(a, b), emptyList()))
+        // An empty Store list is a loaded, empty one: nothing presented is drawn.
+        assertEquals(emptyList(), activityDrawnItems(listOf(a, b), emptyList()))
+    }
+
+    @Test
+    fun doneOnTheLastRowNeverDrawsItAgain() {
+        val only = listOf(a)
+        var done = ActivitySwipeDoneUndoState().swipe(a).applied()
+        assertEquals(emptyList(), shown(presented = only, store = only, done = done))
+        // The toast ends: a's Done is sent, the Store has not applied it.
+        done = done.flush().applied()
+        assertEquals(emptyList(), shown(presented = only, store = only, done = done))
+        // The Store drops it: its list is empty, and the hold is forgotten before the copy catches up.
+        done = done.observe(emptyList(), nowMillis = 16L)
+        assertTrue(done.sentDone.isEmpty())
+        assertEquals(emptyList(), shown(presented = only, store = emptyList(), done = done))
+        assertEquals(emptyList(), shown(presented = emptyList(), store = emptyList(), done = done))
     }
 
     @Test
