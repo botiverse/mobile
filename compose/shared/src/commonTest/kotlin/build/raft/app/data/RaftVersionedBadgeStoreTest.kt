@@ -1395,4 +1395,92 @@ class RaftVersionedBadgeStoreTest {
         assertNull(engine.serverState("s1")?.hold)
         assertEquals(50L, engine.serverState("s1")?.lastSnapshotReadSeq)
     }
+
+    @Test
+    fun subsequentChannelReadHoldPreservesActiveDoneTimeOnlyHoldAcrossSnapshotAndPersistence() {
+        val prefs = MapPreferenceStore()
+        var now = 10_000L
+        val engine = newEngine(store = prefs, nowProvider = { now }, holdTimeoutMillis = 30_000L)
+
+        // Baseline: server s1 has 3 unread at readSeq = 5.
+        engine.applyFullSnapshot(
+            RaftVersionedBadgeSnapshot(
+                computedAt = 1_000L,
+                total = 3,
+                byServer = listOf(RaftServerBadgeTerm("s1", count = 3, readSeq = 5L)),
+            ),
+            source = RaftVersionedBadgeSource.Http,
+            nowMs = now,
+        )
+        assertEquals(3, engine.state.value.effectiveTotal)
+
+        // 1) Done lowers 3 -> 2 at t = 10_000 (arms TimeOnly hold expiring at 40_000).
+        engine.recordLocalLoweringWrite(
+            serverId = "s1",
+            newLocalCount = 2,
+            readSeq = null,
+            isTimeOnlyAction = true,
+            nowMs = now,
+        )
+        assertEquals(2, engine.state.value.effectiveTotal)
+
+        // 2) Reading another channel lowers 2 -> 1 at t = 12_000 with X-Raft-Read-Seq = 10
+        //    (arms ReadSeq hold expiring at 42_000 WITHOUT overwriting the TimeOnly hold).
+        now = 12_000L
+        engine.recordLocalLoweringWrite(
+            serverId = "s1",
+            newLocalCount = 1,
+            readSeq = 10L,
+            isTimeOnlyAction = false,
+            nowMs = now,
+        )
+        assertEquals(1, engine.state.value.effectiveTotal)
+        assertEquals(2, engine.serverState("s1")?.holds?.size)
+        assertEquals(40_000L, engine.earliestHoldExpiryMillis())
+
+        // Verify persistence round-trip preserves both active holds on s1.
+        val restored = newEngine(store = prefs, nowProvider = { now })
+        assertEquals(2, restored.serverState("s1")?.holds?.size)
+        assertEquals(40_000L, restored.earliestHoldExpiryMillis())
+        assertEquals(1, restored.state.value.effectiveTotal)
+
+        // 3) Snapshot arrives at t = 14_000 satisfying ReadSeq (readSeq = 10 >= 10) but computed
+        //    before Done landed (count = 2): ReadSeq hold is pruned, TimeOnly hold stays active
+        //    and prevents the 1 -> 2 upward bounce!
+        now = 14_000L
+        val partialCatchUp =
+            restored.applyFullSnapshot(
+                RaftVersionedBadgeSnapshot(
+                    computedAt = 2_000L,
+                    total = 2,
+                    byServer = listOf(RaftServerBadgeTerm("s1", count = 2, readSeq = 10L)),
+                ),
+                source = RaftVersionedBadgeSource.Realtime,
+                nowMs = now,
+            )
+        assertEquals(1, partialCatchUp.effectiveTotal)
+        assertEquals(1, partialCatchUp.heldServerCount)
+        assertEquals(0, partialCatchUp.holdsReleased)
+        val remainingHolds = assertNotNull(restored.serverState("s1")).holds
+        assertEquals(1, remainingHolds.size)
+        assertIs<ActiveBadgeHold.TimeOnly>(remainingHolds.single())
+
+        // Also holds against a single-server push before Done lands.
+        now = 15_000L
+        val pushBeforeDone =
+            restored.applySingleServerTerm(
+                RaftSingleServerBadgeTerm("s1", serverBadge = 2, computedAt = 2_500L, readSeq = 10L),
+                source = RaftVersionedBadgeSource.Sync,
+                nowMs = now,
+            )
+        assertEquals(1, pushBeforeDone.effectiveServerCount)
+        assertEquals(1, pushBeforeDone.heldServerCount)
+
+        // 4) At t = 40_000, the preserved TimeOnly hold expires cleanly.
+        now = 40_000L
+        val expired = restored.expireHoldsIfDue(nowMs = now)
+        assertEquals(listOf(ExpiredBadgeHold(serverId = "s1", ageMs = 30_000L)), expired)
+        assertEquals(0, restored.state.value.heldServerCount)
+        assertNull(restored.serverState("s1")?.hold)
+    }
 }

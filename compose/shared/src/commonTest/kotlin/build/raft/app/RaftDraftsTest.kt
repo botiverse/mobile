@@ -4,17 +4,26 @@ import build.raft.app.data.ArtifactReviewDraftSummary
 import build.raft.app.data.ArtifactReviewDraftsState
 import build.raft.app.data.HomeChannelRow
 import build.raft.app.data.HomeDirectMessageRow
+import build.raft.app.data.HomeSnapshot
 import build.raft.app.data.InMemoryRaftKeyValueStore
 import build.raft.app.data.RaftDraftChannelPlace
 import build.raft.app.data.RaftDraftPlaceKind
 import build.raft.app.data.RaftPendingOutboxStore
 import build.raft.app.data.SharedConversationDirectoryState
+import build.raft.app.data.SharedTasksDataStore
+import build.raft.app.data.SharedTasksScope
+import build.raft.app.data.TaskSnapshot
 import build.raft.app.data.ThreadPendingSendFailedListing
 import build.raft.app.data.ThreadPendingSendJournal
 import build.raft.app.data.parseRaftDraftChannelPlace
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
+import build.raft.app.model.MemberId
+import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
 import build.raft.app.model.MessageId
+import build.raft.app.model.ServerId
+import build.raft.app.model.ServerSummary
 import build.raft.app.model.TaskId
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
@@ -1222,5 +1231,69 @@ class RaftDraftsTest {
         assertEquals("wg-cost", listed.mentionChannelId)
         assertEquals("msg-root", listed.parentMessageId)
         assertEquals(ConversationKind.Channel, listed.parentConversationKind)
+    }
+
+    @Test
+    fun synchronousInitialDraftDirectoryTasksPlaceTaskConversationDraftsOnFirstFrameWithoutLookup() {
+        val tasksDataStore = SharedTasksDataStore()
+        val loadedTask =
+            TaskSummary(
+                id = TaskId("task-7"),
+                title = "Ship drafts",
+                status = TaskStatus.InProgress,
+                taskNumber = 7,
+                channelId = ChannelId("general"),
+                conversationChannelId = ChannelId("conv-7"),
+                updatedAtLabel = "",
+            )
+        tasksDataStore.publishSnapshot(
+            serverId = "s1",
+            scope = SharedTasksScope.Server,
+            snapshot = TaskSnapshot(tasks = listOf(loadedTask), summaryCounts = mapOf(TaskStatus.InProgress to 1)),
+        )
+        val homeSnapshot =
+            HomeSnapshot(
+                server = ServerSummary(id = ServerId("s1"), name = "Botiverse"),
+                currentMember = MemberProfile(id = MemberId("u1"), displayName = "Artin", handle = "artin", kind = MemberKind.Human),
+                channels =
+                    listOf(
+                        HomeChannelRow(
+                            threadId = topLevelThreadId(ChannelId("general")),
+                            channelId = ChannelId("general"),
+                            name = "general",
+                        )
+                    ),
+                directMessages = emptyList(),
+                unreadTotal = 0,
+            )
+
+        // Frame 1 synchronous seed before cold projectionFlow emits: task conversation draft is
+        // placed immediately alongside channel drafts with zero server channel lookups.
+        val firstFrameTasks = initialRaftDraftDirectoryTasks(tasksDataStore, "s1")
+        assertEquals(listOf(loadedTask), firstFrameTasks)
+        val firstFrameDirectory = RaftDraftDirectory.from("s1", homeSnapshot, firstFrameTasks)
+        val firstFrameListing =
+            raftDraftListing(
+                drafts =
+                    listOf(
+                        draft(root("general"), "channel draft", 10, serverId = "s1"),
+                        draft(root("conv-7"), "task draft", 50, serverId = "s1"),
+                    ),
+                directory = firstFrameDirectory,
+                lookups = emptyMap(),
+            )
+        assertEquals(2, firstFrameListing.count)
+        assertEquals(emptySet(), firstFrameListing.lookupChannelIds)
+        assertEquals(
+            listOf(
+                RaftDraftPlace.Task("conv-7", parentChannelId = "general", taskId = "task-7"),
+                RaftDraftPlace.Conversation("general", directMessage = false),
+            ),
+            firstFrameListing.entries.map { it.place },
+        )
+
+        // Switching servers synchronously reads the target server's tasks without leaking s1's tasks.
+        assertEquals(emptyList(), initialRaftDraftDirectoryTasks(tasksDataStore, "s2"))
+        assertEquals(emptyList(), initialRaftDraftDirectoryTasks(null, "s1"))
     }
 }

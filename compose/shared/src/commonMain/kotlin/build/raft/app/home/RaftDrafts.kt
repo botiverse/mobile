@@ -23,6 +23,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -769,6 +770,12 @@ internal class RaftDraftsSource(
     val serverFeatureFlags: SharedServerFeatureFlags? = null,
 )
 
+internal fun initialRaftDraftDirectoryTasks(
+    tasksDataStore: SharedTasksDataStore?,
+    serverId: String,
+): List<TaskSummary> =
+    tasksDataStore?.projection(serverId, SharedTasksScope.Server)?.tasks.orEmpty()
+
 /**
  * The current server's [RaftDraftDirectory] from its Home [snapshot] and loaded tasks; null while
  * Drafts is off ([source] null) or Home has not loaded this server yet.
@@ -777,11 +784,19 @@ internal class RaftDraftsSource(
 internal fun rememberRaftDraftDirectory(source: RaftDraftsSource?, snapshot: HomeSnapshot?): RaftDraftDirectory? {
     val serverId = snapshot?.server?.id?.value?.takeIf { it.isNotBlank() }
     if (source == null || serverId == null) return null
-    val tasksFlow =
-        remember(source.tasksDataStore, serverId) {
-            source.tasksDataStore?.projectionFlow(serverId, SharedTasksScope.Server)?.map { it.tasks } ?: flowOf(emptyList())
+    val tasks =
+        key(source.tasksDataStore, serverId) {
+            val tasksFlow =
+                remember(source.tasksDataStore, serverId) {
+                    source.tasksDataStore?.projectionFlow(serverId, SharedTasksScope.Server)?.map { it.tasks }
+                        ?: flowOf(emptyList())
+                }
+            val initialTasks =
+                remember(source.tasksDataStore, serverId) {
+                    initialRaftDraftDirectoryTasks(source.tasksDataStore, serverId)
+                }
+            tasksFlow.collectAsState(initialTasks).value
         }
-    val tasks by tasksFlow.collectAsState(emptyList())
     return remember(serverId, snapshot, tasks) { RaftDraftDirectory.from(serverId, snapshot, tasks) }
 }
 

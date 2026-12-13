@@ -66,12 +66,14 @@ import build.raft.app.model.MemberKind
 import build.raft.app.model.ServerId
 import build.raft.app.parseConversationKindOrNull
 import build.raft.app.settings.raftFeedbackCardEntryEnabled
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 
@@ -783,6 +785,33 @@ internal sealed interface ThreadActionCardSpecEffect {
     data class OpenSeatRequestInWeb(val messageId: String) : ThreadActionCardSpecEffect
 }
 
+internal class SnapshotThreadActionCardSpecStateFlow(
+    initial: ThreadActionCardSpecState = ThreadActionCardSpecState(),
+) : StateFlow<ThreadActionCardSpecState> {
+    private val backing = MutableStateFlow(initial)
+    private val snapshotState = mutableStateOf(initial)
+
+    override val replayCache: List<ThreadActionCardSpecState>
+        get() = backing.replayCache
+
+    override val value: ThreadActionCardSpecState
+        get() = backing.value
+
+    val snapshotValue: ThreadActionCardSpecState
+        get() = snapshotState.value
+
+    override suspend fun collect(collector: FlowCollector<ThreadActionCardSpecState>): Nothing =
+        backing.collect(collector)
+
+    fun updateValue(next: ThreadActionCardSpecState) {
+        if (next == backing.value) return
+        backing.value = next
+        Snapshot.withMutableSnapshot {
+            snapshotState.value = next
+        }
+    }
+}
+
 /**
  * MVI owner of spec card Buttons on a thread page (spec §3.3-§3.4, web `ActionCardSpecCard`):
  * UI → [dispatch] → [execute] (the repository: `SharedThreadDataSource.executeActionCardSpec`).
@@ -863,13 +892,15 @@ internal class ThreadActionCardSpecStore(
      */
     private val haptics: RaftHaptics? = null,
 ) {
-    private val _state = MutableStateFlow(ThreadActionCardSpecState())
-    val state: StateFlow<ThreadActionCardSpecState> = _state.asStateFlow()
+    private val _state = SnapshotThreadActionCardSpecStateFlow()
+    val state: StateFlow<ThreadActionCardSpecState> = _state
     private val effectChannel = Channel<ThreadActionCardSpecEffect>(Channel.BUFFERED)
     val effects: Flow<ThreadActionCardSpecEffect> = effectChannel.receiveAsFlow()
     private var dialogToken = 0L
     /** Message id of an open external-invite dialog whose own send/connect just called mark-executed. */
     private var markedInviteExternalMessageId: String? = null
+    /** Message ids whose inline submit succeeded and applied a terminal card, latched until [CardUpdated] observes it. */
+    private val settledInlineAwaitingCard = mutableSetOf<String>()
 
     fun dispatch(intent: ThreadActionCardSpecIntent) {
         when (intent) {
@@ -918,12 +949,21 @@ internal class ThreadActionCardSpecStore(
 
     private inline fun update(transform: (ThreadActionCardSpecState) -> ThreadActionCardSpecState) {
         val next = transform(_state.value)
-        if (next != _state.value) _state.value = next
+        _state.updateValue(next)
     }
 
     private fun press(intent: ThreadActionCardSpecIntent.Press) {
-        val current = _state.value
         val card = intent.card.expiredAsOf(nowMillis())
+        if ((card.isExecuted || card.hasEnded) && settledInlineAwaitingCard.remove(intent.messageId)) {
+            update {
+                it.copy(
+                    busy = it.busy - intent.messageId,
+                    inlineValues = it.inlineValues - intent.messageId,
+                    inlineIssues = it.inlineIssues - intent.messageId,
+                )
+            }
+        }
+        val current = _state.value
         if (threadActionCardSpecPress(card, intent.spec, intent.elementId) != ThreadActionCardSpecPress.Store) return
         if (intent.messageId in current.busy || current.confirm != null || current.form != null || current.seatRequest != null || current.inviteExternal != null) return
         val button = intent.spec.button(intent.elementId) ?: return
@@ -936,7 +976,7 @@ internal class ThreadActionCardSpecStore(
                     // Strip keeps an execute behind a confirm only with confirm.v1 and a confirm the card has.
                     val confirm = intent.spec.confirms?.get(confirmId) ?: return
                     dialogToken++
-                    _state.value =
+                    _state.updateValue(
                         current.copy(
                             errors = current.errors - intent.messageId,
                             confirm =
@@ -948,12 +988,13 @@ internal class ThreadActionCardSpecStore(
                                     destructive = button.emphasis == ActionCardSpecEmphasis.Destructive,
                                 ),
                         )
+                    )
                 }
             }
             is ActionCardSpecAction.OpenForm -> {
                 val form = intent.spec.forms?.get(action.form) ?: return
                 dialogToken++
-                _state.value =
+                _state.updateValue(
                     current.copy(
                         errors = current.errors - intent.messageId,
                         form =
@@ -966,6 +1007,7 @@ internal class ThreadActionCardSpecStore(
                                 values = initialActionCardFormValues(form),
                             ),
                     )
+                )
             }
             is ActionCardSpecAction.Open ->
                 when (action.intent) {
@@ -1167,15 +1209,27 @@ internal class ThreadActionCardSpecStore(
         }
     }
 
+    private data class CardSettleResult(
+        val error: ThreadActionCardSpecError?,
+        val appliedTerminalCard: Boolean,
+    )
+
     private fun runExecute(messageId: String, elementId: String, card: ThreadActionCard) {
         update { it.copy(busy = it.busy + (messageId to elementId), errors = it.errors - messageId) }
         scope.launch {
             val result = executeSteppingUp(messageId, card, null)
-            update { it.copy(busy = it.busy - messageId) }
-            if (result == null) return@launch
+            if (result == null) {
+                update { it.copy(busy = it.busy - messageId) }
+                return@launch
+            }
             noteApproved(result)
-            val error = cardError(messageId, card, result)
-            if (error != null) update { it.copy(errors = it.errors + (messageId to error)) }
+            val error = settleCardOutcome(messageId, card, result, latchInlineUntilCardUpdated = false).error
+            update {
+                it.copy(
+                    busy = it.busy - messageId,
+                    errors = if (error != null) it.errors + (messageId to error) else it.errors,
+                )
+            }
             haptics?.settled(actionCardSettledHaptic(result, error))
         }
     }
@@ -1184,30 +1238,70 @@ internal class ThreadActionCardSpecStore(
         if ((result as? DataResult.Content)?.data is ActionCardExecuteOutcome.Executed) onApproved()
     }
 
-    /** Applies an execute's card; what stays under the card, or null when nothing does. */
-    private fun cardError(messageId: String, card: ThreadActionCard, result: DataResult<ActionCardExecuteOutcome>): ThreadActionCardSpecError? =
+    private fun applySettledCard(
+        messageId: String,
+        updated: ThreadActionCard?,
+        latchInlineUntilCardUpdated: Boolean,
+    ): Boolean {
+        if (updated == null) return false
+        val terminal = updated.isExecuted || updated.hasEnded
+        if (latchInlineUntilCardUpdated && terminal) {
+            settledInlineAwaitingCard += messageId
+        }
+        applyCard(messageId, updated)
+        return terminal
+    }
+
+    /** Applies an execute's card; returns any error under the card and whether a terminal card was applied. */
+    private fun settleCardOutcome(
+        messageId: String,
+        card: ThreadActionCard,
+        result: DataResult<ActionCardExecuteOutcome>,
+        latchInlineUntilCardUpdated: Boolean,
+    ): CardSettleResult =
         when (result) {
             is DataResult.Content ->
                 when (val outcome = result.data) {
-                    is ActionCardExecuteOutcome.Executed -> {
-                        outcome.card?.let { applyCard(messageId, it) }
-                        null
-                    }
-                    is ActionCardExecuteOutcome.AlreadyExecuted -> {
-                        outcome.card?.let { applyCard(messageId, it) }
-                        null
-                    }
-                    is ActionCardExecuteOutcome.Ended -> {
-                        outcome.card?.let { applyCard(messageId, it) }
-                        null
-                    }
-                    is ActionCardExecuteOutcome.FormRequired -> ThreadActionCardSpecError.FormRequired
-                    is ActionCardExecuteOutcome.FormInvalid -> ThreadActionCardSpecError.Failed(outcome.serverMessage, outcome.traceId)
+                    is ActionCardExecuteOutcome.Executed ->
+                        CardSettleResult(
+                            error = null,
+                            appliedTerminalCard = applySettledCard(messageId, outcome.card, latchInlineUntilCardUpdated),
+                        )
+                    is ActionCardExecuteOutcome.AlreadyExecuted ->
+                        CardSettleResult(
+                            error = null,
+                            appliedTerminalCard = applySettledCard(messageId, outcome.card, latchInlineUntilCardUpdated),
+                        )
+                    is ActionCardExecuteOutcome.Ended ->
+                        CardSettleResult(
+                            error = null,
+                            appliedTerminalCard = applySettledCard(messageId, outcome.card, latchInlineUntilCardUpdated),
+                        )
+                    is ActionCardExecuteOutcome.FormRequired ->
+                        CardSettleResult(error = ThreadActionCardSpecError.FormRequired, appliedTerminalCard = false)
+                    is ActionCardExecuteOutcome.FormInvalid ->
+                        CardSettleResult(
+                            error = ThreadActionCardSpecError.Failed(outcome.serverMessage, outcome.traceId),
+                            appliedTerminalCard = false,
+                        )
                 }
-            is DataResult.Empty -> ThreadActionCardSpecError.Failed()
-            is DataResult.Error -> expiredOrError(messageId, card, result.error)
+            is DataResult.Empty ->
+                CardSettleResult(error = ThreadActionCardSpecError.Failed(), appliedTerminalCard = false)
+            is DataResult.Error ->
+                expiredOrErrorSettled(messageId, card, result.error, latchInlineUntilCardUpdated)
             is DataResult.NoPermission ->
-                if (onNoPermission(result)) null else ThreadActionCardSpecError.Failed(result.blocker.serverMessage?.takeIf { it.isNotBlank() }, result.blocker.traceId)
+                if (onNoPermission(result)) {
+                    CardSettleResult(error = null, appliedTerminalCard = false)
+                } else {
+                    CardSettleResult(
+                        error =
+                            ThreadActionCardSpecError.Failed(
+                                result.blocker.serverMessage?.takeIf { it.isNotBlank() },
+                                result.blocker.traceId,
+                            ),
+                        appliedTerminalCard = false,
+                    )
+                }
         }
 
     private fun inlineValuesChanged(messageId: String, values: Map<String, ActionCardFormValue>) {
@@ -1253,22 +1347,44 @@ internal class ThreadActionCardSpecStore(
         }
         scope.launch {
             val result = executeSteppingUp(messageId, card, ExecuteActionFormBody(id = intent.formId, values = intent.values))
-            update { it.copy(busy = it.busy - messageId) }
             // "Verify it's you" closed: as it was.
-            if (result == null) return@launch
+            if (result == null) {
+                update { it.copy(busy = it.busy - messageId) }
+                return@launch
+            }
             val invalid = (result as? DataResult.Content)?.data as? ActionCardExecuteOutcome.FormInvalid
             if (invalid != null && invalid.issues.isNotEmpty()) {
-                update { it.copy(inlineIssues = it.inlineIssues + (messageId to ThreadActionCardInlineIssues(invalid.issues, invalid.traceId))) }
+                update {
+                    it.copy(
+                        busy = it.busy - messageId,
+                        inlineIssues = it.inlineIssues + (messageId to ThreadActionCardInlineIssues(invalid.issues, invalid.traceId)),
+                    )
+                }
                 return@launch
             }
             noteApproved(result)
-            val error = cardError(messageId, card, result)
-            update {
-                if (error != null) {
-                    it.copy(errors = it.errors + (messageId to error))
-                } else {
-                    // Answered (or answered by someone else): the card draws its answers instead.
-                    it.copy(inlineValues = it.inlineValues - messageId, inlineIssues = it.inlineIssues - messageId)
+            val settled = settleCardOutcome(messageId, card, result, latchInlineUntilCardUpdated = true)
+            val error = settled.error
+            if (error != null) {
+                settledInlineAwaitingCard -= messageId
+                update {
+                    it.copy(
+                        busy = it.busy - messageId,
+                        errors = it.errors + (messageId to error),
+                    )
+                }
+            } else if (settled.appliedTerminalCard && messageId in settledInlineAwaitingCard) {
+                // Keep `busy` and `inlineValues` latched until the rendered card prop reaches the
+                // terminal state (`CardUpdated`), preventing a 1-frame flash back to a blank form.
+                update { it.copy(inlineIssues = it.inlineIssues - messageId) }
+            } else {
+                settledInlineAwaitingCard -= messageId
+                update {
+                    it.copy(
+                        busy = it.busy - messageId,
+                        inlineValues = it.inlineValues - messageId,
+                        inlineIssues = it.inlineIssues - messageId,
+                    )
                 }
             }
             haptics?.settled(actionCardSettledHaptic(result, error))
@@ -1295,7 +1411,6 @@ internal class ThreadActionCardSpecStore(
         update { it.copy(busy = it.busy + (messageId to ACTION_CARD_CLOSE_ELEMENT_ID), errors = it.errors - messageId) }
         scope.launch {
             val result = closeQuestion(messageId, card)
-            update { it.copy(busy = it.busy - messageId) }
             val error =
                 when (result) {
                     is DataResult.Content ->
@@ -1314,11 +1429,19 @@ internal class ThreadActionCardSpecStore(
                     is DataResult.NoPermission ->
                         if (onNoPermission(result)) null else ThreadActionCardSpecError.Failed(result.blocker.serverMessage?.takeIf { it.isNotBlank() }, result.blocker.traceId)
                 }
+            settledInlineAwaitingCard -= messageId
             update {
                 if (error != null) {
-                    it.copy(errors = it.errors + (messageId to error))
+                    it.copy(
+                        busy = it.busy - messageId,
+                        errors = it.errors + (messageId to error),
+                    )
                 } else {
-                    it.copy(inlineValues = it.inlineValues - messageId, inlineIssues = it.inlineIssues - messageId)
+                    it.copy(
+                        busy = it.busy - messageId,
+                        inlineValues = it.inlineValues - messageId,
+                        inlineIssues = it.inlineIssues - messageId,
+                    )
                 }
             }
         }
@@ -1565,7 +1688,15 @@ internal class ThreadActionCardSpecStore(
      * ([ThreadActionCardSpecError.CardChanged]); without the card, the server's words, and the card
      * is re-read ([redrawActionCardOnVersionMismatch]).
      */
-    private fun expiredOrError(messageId: String, card: ThreadActionCard, error: ScreenError): ThreadActionCardSpecError? {
+    private fun expiredOrError(messageId: String, card: ThreadActionCard, error: ScreenError): ThreadActionCardSpecError? =
+        expiredOrErrorSettled(messageId, card, error, latchInlineUntilCardUpdated = false).error
+
+    private fun expiredOrErrorSettled(
+        messageId: String,
+        card: ThreadActionCard,
+        error: ScreenError,
+        latchInlineUntilCardUpdated: Boolean,
+    ): CardSettleResult {
         val redrawn =
             redrawActionCardOnVersionMismatch(
                 scope = scope,
@@ -1573,10 +1704,13 @@ internal class ThreadActionCardSpecStore(
                 applyCard = { current -> applyCard(messageId, current) },
                 rereadCard = { rereadActionCard(messageId) },
             )
-        if (redrawn) return ThreadActionCardSpecError.CardChanged
-        if (!error.isActionCardExpiredRefusal()) return error.toThreadActionCardSpecError()
-        applyCard(messageId, card.markedExpired())
-        return null
+        if (redrawn) return CardSettleResult(error = ThreadActionCardSpecError.CardChanged, appliedTerminalCard = false)
+        if (!error.isActionCardExpiredRefusal()) {
+            return CardSettleResult(error = error.toThreadActionCardSpecError(), appliedTerminalCard = false)
+        }
+        val expiredCard = card.markedExpired()
+        val appliedTerminal = applySettledCard(messageId, expiredCard, latchInlineUntilCardUpdated)
+        return CardSettleResult(error = null, appliedTerminalCard = appliedTerminal)
     }
 
     private fun confirmExecute() {
@@ -1703,7 +1837,9 @@ internal class ThreadActionCardSpecStore(
      * its own submit runs, the answer decides.
      */
     private fun cardUpdated(messageId: String, card: ThreadActionCard) {
-        if (card.isExecuted || card.hasEnded) clearActionCardFormDrafts(messageId)
+        val terminalCard = card.isExecuted || card.hasEnded
+        if (terminalCard) clearActionCardFormDrafts(messageId)
+        val releaseLatchedInline = terminalCard && settledInlineAwaitingCard.remove(messageId)
         val current = _state.value
         val handledElsewhere = card.isExecuted || card.isFrozen
         val confirmOpen = current.confirm?.takeIf { it.messageId == messageId && it.card != card }
@@ -1713,6 +1849,9 @@ internal class ThreadActionCardSpecStore(
         var closed = false
         val next =
             current.copy(
+                busy = if (releaseLatchedInline) current.busy - messageId else current.busy,
+                inlineValues = if (terminalCard) current.inlineValues - messageId else current.inlineValues,
+                inlineIssues = if (terminalCard) current.inlineIssues - messageId else current.inlineIssues,
                 confirm =
                     when {
                         confirmOpen == null -> current.confirm
@@ -1743,7 +1882,7 @@ internal class ThreadActionCardSpecStore(
                         else -> inviteExternalOpen.copy(card = card)
                     },
             )
-        if (next != current) _state.value = next
+        _state.updateValue(next)
         if (closed) {
             dialogToken++
             effectChannel.trySend(

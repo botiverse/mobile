@@ -135,8 +135,26 @@ data class ServerBadgeState(
     val serverComputedAt: Long = 0L,
     val lastSnapshotReadSeq: Long = 0L,
     val localReadSeq: Long = 0L,
-    val hold: ActiveBadgeHold? = null,
-)
+    val holds: List<ActiveBadgeHold> = emptyList(),
+) {
+    constructor(
+        effectiveCount: Int,
+        serverComputedAt: Long = 0L,
+        lastSnapshotReadSeq: Long = 0L,
+        localReadSeq: Long = 0L,
+        hold: ActiveBadgeHold?,
+    ) : this(
+        effectiveCount = effectiveCount,
+        serverComputedAt = serverComputedAt,
+        lastSnapshotReadSeq = lastSnapshotReadSeq,
+        localReadSeq = localReadSeq,
+        holds = listOfNotNull(hold),
+    )
+
+    /** Most recently armed active hold on this server, or `null` when [holds] is empty. */
+    val hold: ActiveBadgeHold?
+        get() = holds.lastOrNull()
+}
 
 /** One expired local badge hold released at [ageMs] milliseconds after start. */
 data class ExpiredBadgeHold(
@@ -412,25 +430,93 @@ internal data class PersistedServerBadgeState(
     val lastSnapshotReadSeq: Long = 0L,
     val localReadSeq: Long = 0L,
     val hold: PersistedBadgeHold? = null,
+    val holds: List<PersistedBadgeHold> = emptyList(),
 ) {
-    fun toDomain(): ServerBadgeState =
-        ServerBadgeState(
+    fun toDomain(): ServerBadgeState {
+        val decodedHolds =
+            if (holds.isNotEmpty()) {
+                holds.mapNotNull(PersistedBadgeHold::toDomain)
+            } else {
+                listOfNotNull(hold?.toDomain())
+            }
+        return ServerBadgeState(
             effectiveCount = effectiveCount.coerceAtLeast(0),
             serverComputedAt = serverComputedAt.coerceAtLeast(0L),
             lastSnapshotReadSeq = lastSnapshotReadSeq.coerceAtLeast(0L),
             localReadSeq = localReadSeq.coerceAtLeast(0L),
-            hold = hold?.toDomain(),
+            holds = normalizeActiveBadgeHolds(decodedHolds),
         )
+    }
 
     companion object {
-        fun fromDomain(state: ServerBadgeState): PersistedServerBadgeState =
-            PersistedServerBadgeState(
+        fun fromDomain(state: ServerBadgeState): PersistedServerBadgeState {
+            val normalized = normalizeActiveBadgeHolds(state.holds)
+            return PersistedServerBadgeState(
                 effectiveCount = state.effectiveCount.coerceAtLeast(0),
                 serverComputedAt = state.serverComputedAt.coerceAtLeast(0L),
                 lastSnapshotReadSeq = state.lastSnapshotReadSeq.coerceAtLeast(0L),
                 localReadSeq = state.localReadSeq.coerceAtLeast(0L),
-                hold = state.hold?.let(PersistedBadgeHold::fromDomain),
+                hold = normalized.lastOrNull()?.let(PersistedBadgeHold::fromDomain),
+                holds = normalized.map(PersistedBadgeHold::fromDomain),
             )
+        }
+    }
+}
+
+private fun normalizeActiveBadgeHolds(raw: List<ActiveBadgeHold>): List<ActiveBadgeHold> {
+    if (raw.size <= 1) return raw
+    var latestReadSeq: ActiveBadgeHold.ReadSeq? = null
+    var latestTimeOnly: ActiveBadgeHold.TimeOnly? = null
+    var latestUntilNext: ActiveBadgeHold.UntilNextSnapshot? = null
+    val order = ArrayList<String>(3)
+    for (hold in raw) {
+        when (hold) {
+            is ActiveBadgeHold.ReadSeq -> {
+                val prev = latestReadSeq
+                latestReadSeq =
+                    if (prev == null) {
+                        hold
+                    } else {
+                        ActiveBadgeHold.ReadSeq(
+                            targetReadSeq = maxOf(prev.targetReadSeq, hold.targetReadSeq),
+                            startedAtMs = if (hold.expiresAtMs >= prev.expiresAtMs) hold.startedAtMs else prev.startedAtMs,
+                            expiresAtMs = maxOf(prev.expiresAtMs, hold.expiresAtMs),
+                        )
+                    }
+                order.remove(PERSISTED_HOLD_READ_SEQ)
+                order.add(PERSISTED_HOLD_READ_SEQ)
+            }
+            is ActiveBadgeHold.TimeOnly -> {
+                val prev = latestTimeOnly
+                latestTimeOnly =
+                    if (prev == null || hold.expiresAtMs >= prev.expiresAtMs) hold else prev
+                order.remove(PERSISTED_HOLD_TIME_ONLY)
+                order.add(PERSISTED_HOLD_TIME_ONLY)
+            }
+            is ActiveBadgeHold.UntilNextSnapshot -> {
+                val prev = latestUntilNext
+                latestUntilNext =
+                    if (prev == null) {
+                        hold
+                    } else {
+                        ActiveBadgeHold.UntilNextSnapshot(
+                            minSnapshotComputedAt = maxOf(prev.minSnapshotComputedAt, hold.minSnapshotComputedAt),
+                            startedAtMs = if (hold.expiresAtMs >= prev.expiresAtMs) hold.startedAtMs else prev.startedAtMs,
+                            expiresAtMs = maxOf(prev.expiresAtMs, hold.expiresAtMs),
+                        )
+                    }
+                order.remove(PERSISTED_HOLD_UNTIL_NEXT_SNAPSHOT)
+                order.add(PERSISTED_HOLD_UNTIL_NEXT_SNAPSHOT)
+            }
+        }
+    }
+    return order.mapNotNull { kind ->
+        when (kind) {
+            PERSISTED_HOLD_READ_SEQ -> latestReadSeq
+            PERSISTED_HOLD_TIME_ONLY -> latestTimeOnly
+            PERSISTED_HOLD_UNTIL_NEXT_SNAPSHOT -> latestUntilNext
+            else -> null
+        }
     }
 }
 
@@ -542,14 +628,14 @@ class VersionedBadgeEngine(
                 val guardedWithoutHold =
                     existing != null &&
                         existing.serverComputedAt > 0L &&
-                        existing.hold == null &&
+                        existing.holds.isEmpty() &&
                         source != RaftVersionedBadgeSource.Http &&
                         laggingLocalReadRaise
-                val (nextCount, nextHold) =
+                val (nextCount, nextHolds) =
                     if (guardedWithoutHold && existing != null) {
-                        existing.effectiveCount to null
+                        existing.effectiveCount to emptyList()
                     } else {
-                        resolveFullSnapshotCountAndHold(
+                        resolveFullSnapshotCountAndHolds(
                             existing = existing,
                             incomingCount = term.count,
                             incomingReadSeq = term.readSeq,
@@ -557,13 +643,13 @@ class VersionedBadgeEngine(
                         )
                     }
                 val guardedByReadSeqHold =
-                    existing?.hold is ActiveBadgeHold.ReadSeq &&
-                        nextHold is ActiveBadgeHold.ReadSeq &&
+                    existing?.holds?.any { it is ActiveBadgeHold.ReadSeq } == true &&
+                        nextHolds.any { it is ActiveBadgeHold.ReadSeq } &&
                         laggingLocalReadRaise
                 if (guardedWithoutHold || guardedByReadSeqHold) {
                     incrementReadSeqGuardedLocked(source)
                 }
-                if (existing?.hold != null && nextHold == null) {
+                if (existing?.holds?.isNotEmpty() == true && nextHolds.isEmpty()) {
                     holdsReleased += 1
                 }
                 val nextSnapshotReadSeq =
@@ -578,7 +664,7 @@ class VersionedBadgeEngine(
                         serverComputedAt = snapshot.computedAt,
                         lastSnapshotReadSeq = nextSnapshotReadSeq,
                         localReadSeq = existing?.localReadSeq ?: 0L,
-                        hold = nextHold,
+                        holds = nextHolds,
                     )
                 anyUpdated = true
             }
@@ -692,22 +778,22 @@ class VersionedBadgeEngine(
             val guardedWithoutHold =
                 existing != null &&
                     existing.serverComputedAt > 0L &&
-                    existing.hold == null &&
+                    existing.holds.isEmpty() &&
                     source != RaftVersionedBadgeSource.Http &&
                     laggingLocalReadRaise
-            val (nextCount, nextHold) =
+            val (nextCount, nextHolds) =
                 if (guardedWithoutHold && existing != null) {
-                    existing.effectiveCount to null
+                    existing.effectiveCount to emptyList()
                 } else {
-                    resolveSingleServerCountAndHold(
+                    resolveSingleServerCountAndHolds(
                         existing = existing,
                         incomingCount = term.serverBadge,
                         incomingReadSeq = term.readSeq,
                     )
                 }
             val guardedByReadSeqHold =
-                existing?.hold is ActiveBadgeHold.ReadSeq &&
-                    nextHold is ActiveBadgeHold.ReadSeq &&
+                existing?.holds?.any { it is ActiveBadgeHold.ReadSeq } == true &&
+                    nextHolds.any { it is ActiveBadgeHold.ReadSeq } &&
                     laggingLocalReadRaise
             if (guardedWithoutHold || guardedByReadSeqHold) {
                 incrementReadSeqGuardedLocked(source)
@@ -724,7 +810,7 @@ class VersionedBadgeEngine(
                     serverComputedAt = term.computedAt,
                     lastSnapshotReadSeq = resolvedSnapshotReadSeq,
                     localReadSeq = existing?.localReadSeq ?: 0L,
-                    hold = nextHold,
+                    holds = nextHolds,
                 )
             lastAppliedComputedAt = maxOf(lastAppliedComputedAt, term.computedAt)
             lastSource = source.toBadgeSource()
@@ -744,7 +830,7 @@ class VersionedBadgeEngine(
                     val legacy = term.legacyTotalBadge
                     if (legacy != null) {
                         val heldReduction =
-                            if ((nextHold != null || guardedWithoutHold) && nextCount < term.serverBadge) {
+                            if ((nextHolds.isNotEmpty() || guardedWithoutHold) && nextCount < term.serverBadge) {
                                 term.serverBadge - nextCount
                             } else {
                                 0
@@ -791,41 +877,53 @@ class VersionedBadgeEngine(
             val existingLocalReadSeq = existing?.localReadSeq ?: 0L
             val expiresAtMs = nowMs + holdTimeoutMillis
 
+            val existingHolds = existing?.holds.orEmpty()
             val nextLocalReadSeq: Long
-            val nextHold: ActiveBadgeHold?
+            val nextHolds: List<ActiveBadgeHold>
             when {
                 readSeq != null && readSeq > 0L -> {
                     if (countReadSeqHeader) {
                         readSeqHeadersSeenCount += 1
                     }
                     nextLocalReadSeq = maxOf(existingLocalReadSeq, readSeq)
-                    nextHold =
+                    val preservedOtherHolds = existingHolds.filterNot { it is ActiveBadgeHold.ReadSeq }
+                    nextHolds =
                         if (currentLastSnapshotReadSeq < nextLocalReadSeq) {
-                            ActiveBadgeHold.ReadSeq(
-                                targetReadSeq = nextLocalReadSeq,
-                                startedAtMs = nowMs,
-                                expiresAtMs = expiresAtMs,
-                            )
+                            preservedOtherHolds +
+                                ActiveBadgeHold.ReadSeq(
+                                    targetReadSeq = nextLocalReadSeq,
+                                    startedAtMs = nowMs,
+                                    expiresAtMs = expiresAtMs,
+                                )
                         } else {
-                            null
+                            preservedOtherHolds
                         }
                 }
                 isTimeOnlyAction -> {
                     nextLocalReadSeq = existingLocalReadSeq
-                    nextHold =
-                        ActiveBadgeHold.TimeOnly(
-                            startedAtMs = nowMs,
-                            expiresAtMs = expiresAtMs,
-                        )
+                    val preservedOtherHolds = existingHolds.filterNot { it is ActiveBadgeHold.TimeOnly }
+                    nextHolds =
+                        preservedOtherHolds +
+                            ActiveBadgeHold.TimeOnly(
+                                startedAtMs = nowMs,
+                                expiresAtMs = expiresAtMs,
+                            )
                 }
                 else -> {
                     nextLocalReadSeq = existingLocalReadSeq
-                    nextHold =
-                        ActiveBadgeHold.UntilNextSnapshot(
-                            minSnapshotComputedAt = currentServerComputedAt,
-                            startedAtMs = nowMs,
-                            expiresAtMs = expiresAtMs,
-                        )
+                    val previousMinSnapshotComputedAt =
+                        existingHolds
+                            .filterIsInstance<ActiveBadgeHold.UntilNextSnapshot>()
+                            .maxOfOrNull { it.minSnapshotComputedAt }
+                            ?: 0L
+                    val preservedOtherHolds = existingHolds.filterNot { it is ActiveBadgeHold.UntilNextSnapshot }
+                    nextHolds =
+                        preservedOtherHolds +
+                            ActiveBadgeHold.UntilNextSnapshot(
+                                minSnapshotComputedAt = maxOf(currentServerComputedAt, previousMinSnapshotComputedAt),
+                                startedAtMs = nowMs,
+                                expiresAtMs = expiresAtMs,
+                            )
                 }
             }
 
@@ -835,7 +933,7 @@ class VersionedBadgeEngine(
                     serverComputedAt = currentServerComputedAt,
                     lastSnapshotReadSeq = currentLastSnapshotReadSeq,
                     localReadSeq = nextLocalReadSeq,
-                    hold = nextHold,
+                    holds = nextHolds,
                 )
             lastSource = RaftBadgeSource.App
             persistLocked()
@@ -865,16 +963,23 @@ class VersionedBadgeEngine(
             val currentServerComputedAt = existing?.serverComputedAt ?: 0L
             val currentLastSnapshotReadSeq = existing?.lastSnapshotReadSeq ?: 0L
             val nextLocalReadSeq = maxOf(existing?.localReadSeq ?: 0L, readSeq)
-            val existingHold = existing?.hold
-            val nextHold =
-                if (existingHold is ActiveBadgeHold.ReadSeq && currentLastSnapshotReadSeq < nextLocalReadSeq) {
-                    ActiveBadgeHold.ReadSeq(
-                        targetReadSeq = nextLocalReadSeq,
-                        startedAtMs = nowMs,
-                        expiresAtMs = nowMs + holdTimeoutMillis,
-                    )
+            val existingHolds = existing?.holds.orEmpty()
+            val hasReadSeqHold = existingHolds.any { it is ActiveBadgeHold.ReadSeq }
+            val nextHolds =
+                if (hasReadSeqHold) {
+                    val preservedOtherHolds = existingHolds.filterNot { it is ActiveBadgeHold.ReadSeq }
+                    if (currentLastSnapshotReadSeq < nextLocalReadSeq) {
+                        preservedOtherHolds +
+                            ActiveBadgeHold.ReadSeq(
+                                targetReadSeq = nextLocalReadSeq,
+                                startedAtMs = nowMs,
+                                expiresAtMs = nowMs + holdTimeoutMillis,
+                            )
+                    } else {
+                        preservedOtherHolds
+                    }
                 } else {
-                    existingHold
+                    existingHolds
                 }
             servers[cleanServerId] =
                 ServerBadgeState(
@@ -882,7 +987,7 @@ class VersionedBadgeEngine(
                     serverComputedAt = currentServerComputedAt,
                     lastSnapshotReadSeq = currentLastSnapshotReadSeq,
                     localReadSeq = nextLocalReadSeq,
-                    hold = nextHold,
+                    holds = nextHolds,
                 )
             persistLocked()
             publishStateLocked()
@@ -996,50 +1101,73 @@ class VersionedBadgeEngine(
             earliestHoldExpiryMillisLocked()
         }
 
-    private fun resolveFullSnapshotCountAndHold(
+    private fun resolveFullSnapshotCountAndHolds(
         existing: ServerBadgeState?,
         incomingCount: Int,
         incomingReadSeq: Long,
         snapshotComputedAt: Long,
-    ): Pair<Int, ActiveBadgeHold?> {
-        val hold = existing?.hold ?: return incomingCount to null
-        return when (hold) {
-            is ActiveBadgeHold.ReadSeq ->
-                if (incomingReadSeq >= hold.targetReadSeq) {
-                    incomingCount to null
-                } else {
-                    existing.effectiveCount to hold
+    ): Pair<Int, List<ActiveBadgeHold>> {
+        val activeHolds = existing?.holds.orEmpty()
+        if (activeHolds.isEmpty() || existing == null) return incomingCount to emptyList()
+        val remaining = ArrayList<ActiveBadgeHold>(activeHolds.size)
+        for (hold in activeHolds) {
+            val satisfied =
+                when (hold) {
+                    is ActiveBadgeHold.ReadSeq -> incomingReadSeq >= hold.targetReadSeq
+                    is ActiveBadgeHold.UntilNextSnapshot ->
+                        hold.minSnapshotComputedAt == 0L || snapshotComputedAt > hold.minSnapshotComputedAt
+                    is ActiveBadgeHold.TimeOnly -> false
                 }
-            is ActiveBadgeHold.UntilNextSnapshot ->
-                if (hold.minSnapshotComputedAt == 0L || snapshotComputedAt > hold.minSnapshotComputedAt) {
-                    incomingCount to null
-                } else {
-                    existing.effectiveCount to hold
-                }
-            is ActiveBadgeHold.TimeOnly ->
-                minOf(existing.effectiveCount, incomingCount) to hold
+            if (!satisfied) {
+                remaining += hold
+            }
         }
+        if (remaining.isEmpty()) {
+            return incomingCount to emptyList()
+        }
+        val requiresExactHold =
+            remaining.any { it is ActiveBadgeHold.ReadSeq || it is ActiveBadgeHold.UntilNextSnapshot }
+        val nextCount =
+            if (requiresExactHold) {
+                existing.effectiveCount
+            } else {
+                minOf(existing.effectiveCount, incomingCount)
+            }
+        return nextCount to remaining
     }
 
-    private fun resolveSingleServerCountAndHold(
+    private fun resolveSingleServerCountAndHolds(
         existing: ServerBadgeState?,
         incomingCount: Int,
         incomingReadSeq: Long,
-    ): Pair<Int, ActiveBadgeHold?> {
-        val hold = existing?.hold ?: return incomingCount to null
-        return when (hold) {
-            is ActiveBadgeHold.ReadSeq ->
-                if (incomingReadSeq >= hold.targetReadSeq) {
-                    incomingCount to null
-                } else {
-                    existing.effectiveCount to hold
+    ): Pair<Int, List<ActiveBadgeHold>> {
+        val activeHolds = existing?.holds.orEmpty()
+        if (activeHolds.isEmpty() || existing == null) return incomingCount to emptyList()
+        val remaining = ArrayList<ActiveBadgeHold>(activeHolds.size)
+        for (hold in activeHolds) {
+            val satisfied =
+                when (hold) {
+                    is ActiveBadgeHold.ReadSeq -> incomingReadSeq >= hold.targetReadSeq
+                    // Only a full snapshot or hold expiry releases UntilNextSnapshot.
+                    is ActiveBadgeHold.UntilNextSnapshot -> false
+                    is ActiveBadgeHold.TimeOnly -> false
                 }
-            is ActiveBadgeHold.UntilNextSnapshot ->
-                // Only a full snapshot or hold expiry releases UntilNextSnapshot.
-                existing.effectiveCount to hold
-            is ActiveBadgeHold.TimeOnly ->
-                minOf(existing.effectiveCount, incomingCount) to hold
+            if (!satisfied) {
+                remaining += hold
+            }
         }
+        if (remaining.isEmpty()) {
+            return incomingCount to emptyList()
+        }
+        val requiresExactHold =
+            remaining.any { it is ActiveBadgeHold.ReadSeq || it is ActiveBadgeHold.UntilNextSnapshot }
+        val nextCount =
+            if (requiresExactHold) {
+                existing.effectiveCount
+            } else {
+                minOf(existing.effectiveCount, incomingCount)
+            }
+        return nextCount to remaining
     }
 
     private fun expireHoldsIfDueLocked(nowMs: Long): List<ExpiredBadgeHold> {
@@ -1048,16 +1176,25 @@ class VersionedBadgeEngine(
         val keys = servers.keys.toList()
         for (serverId in keys) {
             val current = servers[serverId] ?: continue
-            val hold = current.hold ?: continue
-            if (nowMs >= hold.expiresAtMs) {
-                val ageMs = (nowMs - hold.startedAtMs).coerceAtLeast(0L)
-                servers[serverId] = current.copy(hold = null)
-                holdExpiredCount += 1
-                if (ageMs > holdExpiredMaxAgeMs) {
-                    holdExpiredMaxAgeMs = ageMs
+            if (current.holds.isEmpty()) continue
+            val remaining = ArrayList<ActiveBadgeHold>(current.holds.size)
+            var removedAny = false
+            for (hold in current.holds) {
+                if (nowMs >= hold.expiresAtMs) {
+                    removedAny = true
+                    val ageMs = (nowMs - hold.startedAtMs).coerceAtLeast(0L)
+                    holdExpiredCount += 1
+                    if (ageMs > holdExpiredMaxAgeMs) {
+                        holdExpiredMaxAgeMs = ageMs
+                    }
+                    val list = expired ?: mutableListOf<ExpiredBadgeHold>().also { expired = it }
+                    list += ExpiredBadgeHold(serverId = serverId, ageMs = ageMs)
+                } else {
+                    remaining += hold
                 }
-                val list = expired ?: mutableListOf<ExpiredBadgeHold>().also { expired = it }
-                list += ExpiredBadgeHold(serverId = serverId, ageMs = ageMs)
+            }
+            if (removedAny) {
+                servers[serverId] = current.copy(holds = remaining)
             }
         }
         return expired ?: emptyList()
@@ -1072,7 +1209,7 @@ class VersionedBadgeEngine(
     }
 
     private fun countHeldServersLocked(): Int =
-        servers.values.count { it.hold != null }
+        servers.values.count { it.holds.isNotEmpty() }
 
     private fun countReadSeqBehindServersLocked(): Int =
         servers.values.count { state -> state.localReadSeq > state.lastSnapshotReadSeq }
@@ -1086,7 +1223,7 @@ class VersionedBadgeEngine(
         )
 
     private fun earliestHoldExpiryMillisLocked(): Long? =
-        servers.values.mapNotNull { it.hold?.expiresAtMs }.minOrNull()
+        servers.values.asSequence().flatMap { it.holds.asSequence() }.map { it.expiresAtMs }.minOrNull()
 
     private fun snapshotEffectiveByServerLocked(): Map<String, Int> {
         if (servers.isEmpty()) return emptyMap()
