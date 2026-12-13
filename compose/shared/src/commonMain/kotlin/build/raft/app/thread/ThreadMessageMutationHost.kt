@@ -140,6 +140,9 @@ internal class ThreadMessageMutationHost(
     private val pendingLock = SynchronizedObject()
     private val pendingDeleteEntries = LinkedHashMap<String, PendingDeleteEntry>()
     private val heldToasts = mutableListOf<HeldDeleteToast>()
+    private val awaitingTimelineForEveryone = LinkedHashSet<String>()
+    private val awaitingTimelineHiddenForMe = LinkedHashSet<String>()
+    private var lastObservedMessageLookup: ((String) -> RaftThreadMessageItem?)? = null
     private var undoTimerJob: Job? = null
     private var undoToastDismiss: (() -> Unit)? = null
 
@@ -328,6 +331,10 @@ internal class ThreadMessageMutationHost(
      * stays open on the box's text, from the confirmed version).
      */
     fun onMessagesChanged(find: (String) -> RaftThreadMessageItem?) {
+        synchronized(pendingLock) {
+            lastObservedMessageLookup = find
+        }
+        pruneConfirmedPendingLocalDeletes(find)
         val session = _editSession.value ?: return
         val current = find(session.messageId)
         threadMessageEditAdoptOwnEcho(session, current)?.let {
@@ -540,6 +547,9 @@ internal class ThreadMessageMutationHost(
     fun forgetLocalDeleteState() {
         synchronized(pendingLock) {
             heldToasts.clear()
+            awaitingTimelineForEveryone.clear()
+            awaitingTimelineHiddenForMe.clear()
+            lastObservedMessageLookup = null
         }
         _deleteRequest.value = null
         _pendingLocalDeletes.value = ThreadPendingLocalDeletes()
@@ -632,6 +642,12 @@ internal class ThreadMessageMutationHost(
         synchronized(pendingLock) { pendingDeleteEntries.remove(messageId) }
 
     private fun applyPendingLocalDelete(messageId: String, choice: ThreadMessageDeleteChoice) {
+        synchronized(pendingLock) {
+            when (choice) {
+                ThreadMessageDeleteChoice.ForEveryone -> awaitingTimelineForEveryone.remove(messageId)
+                ThreadMessageDeleteChoice.ForMe -> awaitingTimelineHiddenForMe.remove(messageId)
+            }
+        }
         _pendingLocalDeletes.update { current ->
             when (choice) {
                 ThreadMessageDeleteChoice.ForEveryone ->
@@ -643,12 +659,78 @@ internal class ThreadMessageMutationHost(
     }
 
     private fun clearPendingLocalDelete(messageId: String, choice: ThreadMessageDeleteChoice) {
+        synchronized(pendingLock) {
+            when (choice) {
+                ThreadMessageDeleteChoice.ForEveryone -> awaitingTimelineForEveryone.remove(messageId)
+                ThreadMessageDeleteChoice.ForMe -> awaitingTimelineHiddenForMe.remove(messageId)
+            }
+        }
         _pendingLocalDeletes.update { current ->
             when (choice) {
                 ThreadMessageDeleteChoice.ForEveryone ->
                     if (messageId in current.forEveryone) current.copy(forEveryone = current.forEveryone - messageId) else current
                 ThreadMessageDeleteChoice.ForMe ->
                     if (messageId in current.hiddenForMe) current.copy(hiddenForMe = current.hiddenForMe - messageId) else current
+            }
+        }
+    }
+
+    /**
+     * Marks [messageId]'s optimistic delete overlay as committed to [applyLocal] and holds it
+     * until [onMessagesChanged] observes the updated timeline state, preventing a 1-frame flash
+     * back to the original message while `SharedThreadStore` accepts `ApplyLocalMessageMutation`.
+     */
+    private fun markPendingLocalDeleteCommitted(messageId: String, choice: ThreadMessageDeleteChoice) {
+        val lookup =
+            synchronized(pendingLock) {
+                val active = _pendingLocalDeletes.value
+                val stillPresent =
+                    when (choice) {
+                        ThreadMessageDeleteChoice.ForEveryone -> messageId in active.forEveryone
+                        ThreadMessageDeleteChoice.ForMe -> messageId in active.hiddenForMe
+                    }
+                if (!stillPresent) return
+                when (choice) {
+                    ThreadMessageDeleteChoice.ForEveryone -> awaitingTimelineForEveryone += messageId
+                    ThreadMessageDeleteChoice.ForMe -> awaitingTimelineHiddenForMe += messageId
+                }
+                lastObservedMessageLookup
+            }
+        if (lookup != null) {
+            pruneConfirmedPendingLocalDeletes(lookup)
+        }
+    }
+
+    private fun pruneConfirmedPendingLocalDeletes(find: (String) -> RaftThreadMessageItem?) {
+        val (forEveryoneCandidates, hiddenCandidates) =
+            synchronized(pendingLock) {
+                if (awaitingTimelineForEveryone.isEmpty() && awaitingTimelineHiddenForMe.isEmpty()) return
+                awaitingTimelineForEveryone.toList() to awaitingTimelineHiddenForMe.toList()
+            }
+        val confirmedForEveryone =
+            forEveryoneCandidates.filterTo(LinkedHashSet()) { id ->
+                val current = find(id)
+                current == null || current.isRetracted || current.hiddenForMe
+            }
+        val confirmedHidden =
+            hiddenCandidates.filterTo(LinkedHashSet()) { id ->
+                val current = find(id)
+                current == null || current.hiddenForMe
+            }
+        if (confirmedForEveryone.isEmpty() && confirmedHidden.isEmpty()) return
+        synchronized(pendingLock) {
+            awaitingTimelineForEveryone.removeAll(confirmedForEveryone)
+            awaitingTimelineHiddenForMe.removeAll(confirmedHidden)
+        }
+        _pendingLocalDeletes.update { current ->
+            val nextForEveryone =
+                if (confirmedForEveryone.isEmpty()) current.forEveryone else current.forEveryone - confirmedForEveryone
+            val nextHidden =
+                if (confirmedHidden.isEmpty()) current.hiddenForMe else current.hiddenForMe - confirmedHidden
+            if (nextForEveryone.size == current.forEveryone.size && nextHidden.size == current.hiddenForMe.size) {
+                current
+            } else {
+                current.copy(forEveryone = nextForEveryone, hiddenForMe = nextHidden)
             }
         }
     }
@@ -673,8 +755,10 @@ internal class ThreadMessageMutationHost(
         when (val result = api.deleteForEveryone(ServerId(targetServerId), request.messageId)) {
             is MessageDeleteResult.Deleted -> {
                 if (sessionGeneration() != sentSessionGeneration) return
-                clearPendingLocalDelete(request.messageId, ThreadMessageDeleteChoice.ForEveryone)
-                if (!isActiveServer()) return
+                if (!isActiveServer() || targetServerId != serverId) {
+                    clearPendingLocalDelete(request.messageId, ThreadMessageDeleteChoice.ForEveryone)
+                    return
+                }
                 applyLocal(
                     ThreadLocalMessageMutation.Deleted(
                         messageId = request.messageId,
@@ -682,6 +766,7 @@ internal class ThreadMessageMutationHost(
                         deletedBy = result.deletedBy ?: ThreadMessageDeletedByAuthor,
                     )
                 )
+                markPendingLocalDeleteCommitted(request.messageId, ThreadMessageDeleteChoice.ForEveryone)
                 // No agent read-count receipt toast after deleting (`slock#18119`).
             }
             is MessageDeleteResult.Refused -> {
@@ -713,14 +798,17 @@ internal class ThreadMessageMutationHost(
         when (val result = api.hideForMe(ServerId(targetServerId), request.messageId)) {
             is MessageHideResult.Done -> {
                 if (sessionGeneration() != sentSessionGeneration) return
-                clearPendingLocalDelete(request.messageId, ThreadMessageDeleteChoice.ForMe)
-                if (!isActiveServer()) return
+                if (!isActiveServer() || targetServerId != serverId) {
+                    clearPendingLocalDelete(request.messageId, ThreadMessageDeleteChoice.ForMe)
+                    return
+                }
                 applyLocal(
                     ThreadLocalMessageMutation.Hidden(
                         messageId = result.messageId,
                         keepPlaceholder = result.hiddenForMe,
                     )
                 )
+                markPendingLocalDeleteCommitted(request.messageId, ThreadMessageDeleteChoice.ForMe)
                 onMessageHiddenConfirmed?.invoke(result.messageId, result.channelId, result.hiddenForMe)
             }
             is MessageHideResult.Refused -> {

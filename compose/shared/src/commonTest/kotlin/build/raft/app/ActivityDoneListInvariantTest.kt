@@ -40,10 +40,14 @@ class ActivityDoneListInvariantTest {
     private fun shown(presented: List<InboxItem>, store: List<InboxItem>, done: ActivitySwipeDoneUndoState): List<String> =
         activitySwipeListedItems(activityDrawnItems(presented, store), done, emptySet()).map(InboxItem::key)
 
-    /** What SharedInboxPanel.applySwipeDone does: the committed Done moves to the sent hold in the same write. */
+    /** What SharedInboxPanel.applySwipeDone does: a committed Done (never Unfollow/Mute) moves to the sent hold in the same write. */
     private fun ActivitySwipeDoneTransition.applied(nowMillis: Long = 0L): ActivitySwipeDoneUndoState {
         val committed = commit ?: return state
-        return if (activityDoneRemovesStoreRow(committed.item)) state.doneSent(committed.item, nowMillis) else state
+        return if (committed.action == ActivitySwipeDeferredAction.Done && activityDoneRemovesStoreRow(committed.item)) {
+            state.doneSent(committed.item, nowMillis)
+        } else {
+            state
+        }
     }
 
     @Test
@@ -164,5 +168,73 @@ class ActivityDoneListInvariantTest {
         assertSame(idle, idle.observe(listOf(a), nowMillis = 0L))
         val sent = idle.doneSent(a, nowMillis = 0L)
         assertSame(sent, sent.observe(listOf(a), nowMillis = 1L))
+    }
+
+    private fun threadRow(key: String, following: Boolean = true) =
+        row(key).copy(
+            kind = InboxItemKind.Thread,
+            threadChannelId = ChannelId("thread-$key"),
+            isFollowing = following,
+        )
+
+    private fun shownWithUnfollows(
+        presented: List<InboxItem>,
+        store: List<InboxItem>,
+        done: ActivitySwipeDoneUndoState,
+        unfollows: ActivityCommittedUnfollowState,
+    ): List<String> =
+        activitySwipeListedItems(
+            drawn = activityDrawnItems(presented, store),
+            done = done,
+            unfollows = unfollows,
+            storeItems = store,
+        ).map(InboxItem::key)
+
+    @Test
+    fun committedUnfollowNeverFlashesInAllOrFilteredTabsAndRestoresOnFailureOrRefollow() {
+        val ta = threadRow("ta", following = true)
+        val tb = threadRow("tb", following = true)
+        val tc = threadRow("tc", following = true)
+        val initialAll = listOf(ta, tb, tc)
+
+        // Frame 0: ta swiped Unfollow -> hidden by pending Undo toast.
+        var unfollows = ActivityCommittedUnfollowState()
+        val firstSwipe = ActivitySwipeDoneUndoState().swipe(ta, ActivitySwipeDeferredAction.Unfollow)
+        var done = firstSwipe.state
+        assertEquals(listOf("tb", "tc"), shownWithUnfollows(initialAll, initialAll, done, unfollows))
+
+        // Frame 1: tb swiped Done -> commits ta's Unfollow in the same write, before Store projects ta.
+        val secondSwipe = done.swipe(tb, ActivitySwipeDeferredAction.Done)
+        done = secondSwipe.applied()
+        unfollows = unfollows.dispatch(secondSwipe.commit!!.item.key)
+        assertEquals(listOf("tc"), shownWithUnfollows(presented = initialAll, store = initialAll, done = done, unfollows = unfollows))
+        // Observing while Store has not projected ta yet keeps ta in dispatchedKeys -> still zero flash.
+        unfollows = unfollows.observe(initialAll)
+        assertTrue("ta" in unfollows.dispatchedKeys)
+        assertEquals(listOf("tc"), shownWithUnfollows(presented = initialAll, store = initialAll, done = done, unfollows = unfollows))
+
+        // Frame 2 (All / Pinned): Store projects ta.isFollowing = false (still keeps ta in storeItems!),
+        // while presentedItems still holds the old ta (isFollowing = true) for one more frame.
+        val storeAllAfterUnfollow = listOf(ta.copy(isFollowing = false), tb, tc)
+        assertEquals(listOf("tc"), shownWithUnfollows(presented = initialAll, store = storeAllAfterUnfollow, done = done, unfollows = unfollows))
+        unfollows = unfollows.observe(storeAllAfterUnfollow)
+        assertFalse("ta" in unfollows.dispatchedKeys)
+        assertTrue("ta" in unfollows.committedKeys)
+        // Still zero flash even after dispatchedKeys cleared and before presentedItems updates!
+        assertEquals(listOf("tc"), shownWithUnfollows(presented = initialAll, store = storeAllAfterUnfollow, done = done, unfollows = unfollows))
+
+        // Frame 3: presentedItems catches up to storeAllAfterUnfollow -> ta stays out for this visit.
+        assertEquals(listOf("tc"), shownWithUnfollows(presented = storeAllAfterUnfollow, store = storeAllAfterUnfollow, done = done, unfollows = unfollows))
+
+        // Re-follow or async failure flips store's ta back to isFollowing = true -> ta shows again at once.
+        val storeRefollowed = listOf(ta, tb, tc)
+        assertEquals(listOf("ta", "tc"), shownWithUnfollows(presented = storeRefollowed, store = storeRefollowed, done = done, unfollows = unfollows))
+        unfollows = unfollows.observe(storeRefollowed)
+        assertTrue(unfollows.isEmpty)
+
+        // Same-turn rejection before Store ever projected false: settle(keepCommitted = false) restores at once.
+        val rejected = ActivityCommittedUnfollowState().dispatch("ta").settle("ta", keepCommitted = false)
+        assertTrue(rejected.isEmpty)
+        assertEquals(listOf("ta", "tb", "tc"), shownWithUnfollows(initialAll, initialAll, ActivitySwipeDoneUndoState(), rejected))
     }
 }

@@ -3,7 +3,11 @@ package build.raft.app
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ComposeUiTest
@@ -538,5 +542,101 @@ class ActivityToAnswerUiTest {
             waitForIdle()
             assertEquals(listOf("m-q2"), closed)
             onNodeWithTag(TO_ANSWER_CLOSING_ROW_TAG, useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun closeCardStaysClosedOnEveryFrameAcrossUndoExpiryAndInFlightAndRevertsOnFailure() =
+        runRobolectricComposeUiTest {
+            val item =
+                ToAnswerItem(
+                    messageId = "m-q-close",
+                    kind = ToAnswerCardKind.Question,
+                    addressee = ToAnswerAddressee.You,
+                    conversation = ToAnswerConversation("chan-1", "channel", "proj-mobile"),
+                    requester = ToAnswerRequester(ToAnswerRequesterType.Agent, "agent-1", "Scout"),
+                    text = "Keep Closed rendered while close request is in flight?",
+                    createdAt = "2026-11-27T10:02:00Z",
+                )
+            var state by
+                mutableStateOf(
+                    SharedToAnswerState(
+                        serverId = "srv-1",
+                        items = listOf(item),
+                        count = 1,
+                        status = ToAnswerStatus.Loaded,
+                    )
+                )
+            val closingState = ToAnswerClosingState()
+            val sentCloses = mutableListOf<String>()
+
+            setActivityContent {
+                LaunchedEffect(closingState, state.ended, state.items) {
+                    closingState.reconcile(state)
+                }
+                ActivityToAnswerList(
+                    state = state,
+                    pullRefreshing = false,
+                    timeContext = nowContext,
+                    closingMessageIds = closingState.ids,
+                    onOpenItem = {},
+                    onRetry = {},
+                    onPullRefresh = {},
+                    onCopyLink = {},
+                    onCloseCard = { target ->
+                        if (closingState.tryStart(target.messageId)) {
+                            sentCloses += target.messageId
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            // 1. Trigger Close card and step frame-by-frame across the Undo window expiry.
+            onAllNodesWithTag("to-answer-row")[0].performTouchInput { longClick() }
+            waitForIdle()
+            mainClock.autoAdvance = false
+            onNodeWithText("Close card").performClick()
+            advance(QUESTION_SUBMIT_UNDO_MS - 80L)
+            assertEquals(emptyList(), sentCloses)
+            onNodeWithTag(TO_ANSWER_CLOSING_ROW_TAG, useUnmergedTree = true).assertExists()
+            onNodeWithTag(TO_ANSWER_CLOSING_UNDO_TAG).assertExists()
+
+            // Step 15 individual frames across QUESTION_SUBMIT_UNDO_MS: Closed must stay rendered on
+            // EVERY frame (zero 1-frame revert to open card), and Undo leaves once committed.
+            repeat(15) {
+                Snapshot.sendApplyNotifications()
+                mainClock.advanceTimeByFrame()
+                waitForIdle()
+                onNodeWithTag(TO_ANSWER_CLOSING_ROW_TAG, useUnmergedTree = true).assertExists()
+                onNodeWithText("Closed", useUnmergedTree = true).assertExists()
+            }
+            assertEquals(listOf("m-q-close"), sentCloses)
+            onNodeWithTag(TO_ANSWER_CLOSING_UNDO_TAG).assertDoesNotExist()
+
+            // 2. Simulate close API failure -> reverts cleanly to open card.
+            runOnIdle { closingState.remove("m-q-close") }
+            advance(16L)
+            onNodeWithTag(TO_ANSWER_CLOSING_ROW_TAG, useUnmergedTree = true).assertDoesNotExist()
+            assertEquals(emptySet(), closingState.ids)
+
+            // 3. Close again and let Store endRow land -> transitions straight from closing Closed to ended Closed.
+            mainClock.autoAdvance = true
+            onAllNodesWithTag("to-answer-row")[0].performTouchInput { longClick() }
+            waitForIdle()
+            mainClock.autoAdvance = false
+            onNodeWithText("Close card").performClick()
+            advance(QUESTION_SUBMIT_UNDO_MS + 32L)
+            assertEquals(listOf("m-q-close", "m-q-close"), sentCloses)
+            onNodeWithTag(TO_ANSWER_CLOSING_ROW_TAG, useUnmergedTree = true).assertExists()
+
+            runOnIdle {
+                state = state.copy(ended = mapOf("m-q-close" to ToAnswerEnded(state = "closed")), count = 0)
+            }
+            advance(16L)
+            onNodeWithTag(TO_ANSWER_CLOSING_ROW_TAG, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag("to-answer-ended", useUnmergedTree = true)
+                .assertExists()
+                .assertTextContains("Closed")
+            assertEquals(emptySet(), closingState.ids)
         }
 }

@@ -70,32 +70,69 @@ class ActivityDoneNoFlashUiTest {
             latestActivityAt = at,
         )
 
-    private val rows = (0 until 6).map { index -> row("row$index", "2026-11-05T%02d:00:00Z".format(11 - index)) }
+    private fun threadRow(key: String, at: String) =
+        row(key, at).copy(
+            kind = InboxItemKind.Thread,
+            threadChannelId = ChannelId("thread-$key"),
+            parentChannelId = ChannelId("parent-$key"),
+            parentMessageId = MessageId("parent-msg-$key"),
+            isFollowing = true,
+            unreadCount = 1,
+        )
 
-    /** The Store: its list, and the Dones sent but not applied yet (applied on the next frame). */
+    private val rows = (0 until 6).map { index -> row("row$index", "2026-11-05T%02d:00:00Z".format(11 - index)) }
+    private val threadRows = (0 until 4).map { index -> threadRow("row$index", "2026-11-05T%02d:00:00Z".format(11 - index)) }
+
+    /** The Store: its list, and the Dones / Unfollows sent but not applied yet (applied on the next frame). */
     private class FakeStore(val items: MutableState<List<InboxItem>>) {
         val sentDone = mutableListOf<String>()
         val unapplied = mutableListOf<String>()
+        val sentUnfollow = mutableListOf<String>()
+        val unappliedUnfollow = mutableListOf<SharedActivityIntent.UnfollowThread>()
 
         fun onIntent(intent: SharedActivityIntent) {
             if (intent is SharedActivityIntent.MarkDone) {
                 sentDone += intent.item.key
                 unapplied += intent.item.key
+            } else if (intent is SharedActivityIntent.UnfollowThread) {
+                sentUnfollow += intent.item.key
+                unappliedUnfollow += intent
             }
         }
 
-        fun applyDone() {
-            if (unapplied.isEmpty()) return
-            items.value = items.value.filterNot { it.key in unapplied }
-            unapplied.clear()
+        fun applyPending() {
+            if (unapplied.isNotEmpty()) {
+                items.value = items.value.filterNot { it.key in unapplied }
+                unapplied.clear()
+            }
+            if (unappliedUnfollow.isNotEmpty()) {
+                val unfollowingKeys = unappliedUnfollow.mapTo(HashSet()) { it.item.key }
+                items.value =
+                    items.value.map { existing ->
+                        if (existing.key in unfollowingKeys) {
+                            existing.copy(isFollowing = false, unreadCount = 0)
+                        } else {
+                            existing
+                        }
+                    }
+                unappliedUnfollow.clear()
+            }
+        }
+
+        fun failUnfollow(key: String, callback: ((Boolean) -> Unit)? = null) {
+            items.value =
+                items.value.map { existing ->
+                    if (existing.key == key) existing.copy(isFollowing = true, unreadCount = 1) else existing
+                }
+            callback?.invoke(false)
         }
     }
 
     private class Harness(val store: FakeStore, val listState: LazyListState)
 
-    private fun ComposeUiTest.mount(): Harness {
+    private fun ComposeUiTest.mount(initialRows: List<InboxItem> = rows): Harness {
         build.raft.app.data.RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
-        val harness = Harness(FakeStore(mutableStateOf(rows)), LazyListState())
+        val harness = Harness(FakeStore(mutableStateOf(initialRows)), LazyListState())
         val presentation = SharedActivityPresentationStore()
         mainClock.autoAdvance = false
         setContent {
@@ -144,19 +181,27 @@ class ActivityDoneNoFlashUiTest {
             mainClock.advanceTimeByFrame()
             waitForIdle()
             val laidOut = runOnIdle { harness.laidOutRowKeys() }
-            neverShown.forEach { key -> assertFalse(key in laidOut, "frame $frame drew Done row $key: $laidOut") }
-            runOnIdle { harness.store.applyDone() }
+            neverShown.forEach { key -> assertFalse(key in laidOut, "frame $frame drew hidden row $key: $laidOut") }
+            runOnIdle { harness.store.applyPending() }
         }
     }
 
     /** The screen reader's Mark as Done on the first row that offers it (the list's first row). */
     private fun ComposeUiTest.markFirstRowDone() {
+        runFirstRowCustomAction("Mark as Done")
+    }
+
+    private fun ComposeUiTest.unfollowFirstRow() {
+        runFirstRowCustomAction("Unfollow thread")
+    }
+
+    private fun ComposeUiTest.runFirstRowCustomAction(label: String) {
         val action =
             onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.CustomActions))
                 .fetchSemanticsNodes()
                 .first()
                 .config[SemanticsActions.CustomActions]
-                .first { it.label == "Mark as Done" }
+                .first { it.label == label }
         runOnUiThread { action.action() }
     }
 
@@ -188,5 +233,31 @@ class ActivityDoneNoFlashUiTest {
             frames(harness, 30, neverShown = setOf("row0", "row1"))
             assertTrue("row2" in runOnIdle { harness.laidOutRowKeys() }, "Undo shows row2 again")
             assertEquals(listOf("row0", "row1"), harness.store.sentDone)
+        }
+
+    @Test
+    fun unfollowCommitInAllNeverFlashesAcrossStoreAndPresentedFramesAndRollsBackOnFailure() =
+        runRobolectricComposeUiTest {
+            val harness = mount(initialRows = threadRows)
+            assertEquals(threadRows.map { it.key }, runOnIdle { harness.laidOutRowKeys() })
+
+            // Unfollow row0: collapses out behind its 8s Undo toast; nothing sent yet.
+            unfollowFirstRow()
+            frames(harness, 60)
+            assertEquals(emptyList(), harness.store.sentUnfollow)
+            frames(harness, 2, neverShown = setOf("row0"))
+
+            // Unfollowing row1 commits row0's Unfollow while FakeStore applies isFollowing = false one
+            // frame later and keep-in-All leaves row0 in snapshot.items (so presentedItems lags a 2nd frame).
+            // row0 must NEVER appear on any frame.
+            unfollowFirstRow()
+            frames(harness, 90, neverShown = setOf("row0"))
+            assertEquals(listOf("row0"), harness.store.sentUnfollow)
+            assertEquals(listOf("row2", "row3"), runOnIdle { harness.laidOutRowKeys() })
+
+            // If row0's HTTP unfollow later fails and Store rolls isFollowing back to true, row0 returns.
+            runOnIdle { harness.store.failUnfollow("row0") }
+            frames(harness, 5)
+            assertEquals(listOf("row0", "row2", "row3"), runOnIdle { harness.laidOutRowKeys() })
         }
 }

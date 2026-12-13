@@ -3655,7 +3655,15 @@ private fun SharedThreadRouteContentContent(
     // menus and rows stay exactly as before. Placed before `renderedTimelineSlice` so optimistic
     // local deletes during the 5s Undo window project directly onto the timeline.
     val messageMutationHost =
-        rememberThreadMessageMutationHost(sharedStores, storeScope, currentServerId, data.bridge, composerDraftViewModel, threadViewModel)
+        rememberThreadMessageMutationHost(
+            sharedStores = sharedStores,
+            storeScope = storeScope,
+            serverId = currentServerId,
+            bridge = data.bridge,
+            composerDraftViewModel = composerDraftViewModel,
+            threadViewModel = threadViewModel,
+            timelineSlice = timelineSlice,
+        )
     val pendingLocalDeletes = rememberPendingLocalDeletes(messageMutationHost)
     val renderedTimelineSlice =
         timelineSlice

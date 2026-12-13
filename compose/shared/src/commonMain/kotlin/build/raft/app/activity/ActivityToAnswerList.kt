@@ -32,6 +32,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -117,6 +118,8 @@ import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.components.rememberRaftInteractionSource
 import kotlin.time.Clock
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -139,6 +142,48 @@ internal const val TO_ANSWER_MENU_ACTION_COPY_LINK = "copy-link"
 internal const val TO_ANSWER_MENU_ACTION_CLOSE_CARD = "close-card"
 internal const val TO_ANSWER_CLOSING_ROW_TAG = "to-answer-closing"
 internal const val TO_ANSWER_CLOSING_UNDO_TAG = "to-answer-closing-undo"
+
+/**
+ * Thread-safe Compose snapshot state for "To answer" cards whose close request is in flight or
+ * waiting for `SharedToAnswerStore` state collection to deliver `ended`.
+ *
+ * Updates [ids] synchronously when the Undo wait commits (eliminating the 1-frame `StateFlow`
+ * collection lag between leaving `waitingIds` and entering `closingMessageIds`), holds the id
+ * across `endRow` until the observed [SharedToAnswerState] reflects `ended` (or removes the row),
+ * and drops the id immediately on failure or cancellation so the open card returns cleanly.
+ */
+@Stable
+internal class ToAnswerClosingState {
+    private val lock = SynchronizedObject()
+    private val active = LinkedHashSet<String>()
+    var ids by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    fun tryStart(messageId: String): Boolean =
+        synchronized(lock) {
+            if (!active.add(messageId)) return@synchronized false
+            ids = active.toSet()
+            true
+        }
+
+    fun remove(messageId: String) {
+        synchronized(lock) {
+            if (active.remove(messageId)) {
+                ids = active.toSet()
+            }
+        }
+    }
+
+    fun reconcile(state: SharedToAnswerState) {
+        synchronized(lock) {
+            if (active.isEmpty()) return@synchronized
+            val listedIds = state.items.mapTo(HashSet(), ToAnswerItem::messageId)
+            if (active.removeAll { id -> id in state.ended || id !in listedIds }) {
+                ids = active.toSet()
+            }
+        }
+    }
+}
 
 /** UI wiring passed into [SharedActivityPanelContent] for Activity's "To answer" filter choice. */
 @Immutable
@@ -959,6 +1004,7 @@ internal fun ActivityToAnswerList(
                             menuOpen = activeMenuMessageId == item.messageId,
                             captureMenuAnchor = !listState.isScrollInProgress,
                             closeWaiting = rowCloseWaiting,
+                            closing = rowClosing,
                             accessibilityActionIds = rowActionIds,
                             onOpenMenu = { anchor -> openRowMenu(item, anchor) },
                             onAccessibilityAction = { actionId -> runRowAction(item, actionId) },
@@ -1013,6 +1059,7 @@ internal fun ActivityToAnswerRow(
     menuOpen: Boolean = false,
     captureMenuAnchor: Boolean = true,
     closeWaiting: Boolean = false,
+    closing: Boolean = false,
     accessibilityActionIds: List<String> = emptyList(),
     onOpenMenu: ((RaftPopoverAnchor) -> Unit)? = null,
     onAccessibilityAction: ((String) -> Unit)? = null,
@@ -1321,7 +1368,7 @@ internal fun ActivityToAnswerRow(
                         }
                     }
                 }
-                if (closeWaiting && ended == null) {
+                if ((closeWaiting || closing) && ended == null) {
                     Row(
                         modifier =
                             Modifier
@@ -1336,12 +1383,14 @@ internal fun ActivityToAnswerRow(
                             style = typography.callout,
                             color = colors.foregroundMuted,
                         )
-                        RaftButton(
-                            size = RaftButtonSize.Compact,
-                            text = stringResource(Res.string.action_card_question_undo),
-                            onClick = { onUndoClose?.invoke() },
-                            modifier = Modifier.testTag(TO_ANSWER_CLOSING_UNDO_TAG),
-                        )
+                        if (closeWaiting) {
+                            RaftButton(
+                                size = RaftButtonSize.Compact,
+                                text = stringResource(Res.string.action_card_question_undo),
+                                onClick = { onUndoClose?.invoke() },
+                                modifier = Modifier.testTag(TO_ANSWER_CLOSING_UNDO_TAG),
+                            )
+                        }
                     }
                 }
             }

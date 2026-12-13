@@ -57,6 +57,8 @@ import build.raft.designsystem.gesture.LocalRaftScrollInProgress
 import build.raft.designsystem.gesture.raftClaimsHorizontalDragFirst
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftUiPalette
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 
 /*
  * Swipe actions on the Activity conversation-list rows (raft-design #785, responsive.md › Touch screens),
@@ -469,6 +471,111 @@ internal fun activityDrawnItems(presentedOrder: List<InboxItem>, storeItems: Lis
 }
 
 /**
+ * Per-visit tracking of threads unfollowed from this Activity list (zero wall-clock timers):
+ * - [dispatchedKeys]: Unfollow intents sent to the Store whose pre-projection gap has not yet been
+ *   observed in `storeItems` (`!storeRow.isFollowedActivityThread` or row dropped) nor rejected.
+ * - [committedKeys]: threads unfollowed during this visit (`web unfollowedKeys`), kept out of this
+ *   list while the Store keeps them unfollowed (so `All` / `Pinned` do not put the unfollowed row
+ *   back), and shown again if the Unfollow fails or the thread is followed again.
+ */
+@Immutable
+internal data class ActivityCommittedUnfollowState(
+    val committedKeys: Set<String> = emptySet(),
+    val dispatchedKeys: Set<String> = emptySet(),
+) {
+    val isEmpty: Boolean get() = committedKeys.isEmpty() && dispatchedKeys.isEmpty()
+
+    /** Records an Unfollow sent to the Store in the same write that clears its Undo toast. */
+    fun dispatch(key: String): ActivityCommittedUnfollowState =
+        copy(
+            committedKeys = committedKeys + key,
+            dispatchedKeys = dispatchedKeys + key,
+        )
+
+    /**
+     * Settles [key] when the Store's mutation request completes, no-ops, or is rejected:
+     * - `keepCommitted == false`: clears both [dispatchedKeys] and [committedKeys] immediately so even
+     *   a same-turn failure restores the row without waiting for any timer.
+     * - `keepCommitted == true`: clears [dispatchedKeys] if not already cleared by [observe];
+     *   [committedKeys] keeps the unfollowed row out while the Store's row remains unfollowed.
+     */
+    fun settle(key: String, keepCommitted: Boolean): ActivityCommittedUnfollowState =
+        if (!keepCommitted) {
+            if (key !in committedKeys && key !in dispatchedKeys) {
+                this
+            } else {
+                copy(committedKeys = committedKeys - key, dispatchedKeys = dispatchedKeys - key)
+            }
+        } else {
+            if (key !in dispatchedKeys) this else copy(dispatchedKeys = dispatchedKeys - key)
+        }
+
+    /**
+     * Advances [dispatchedKeys] once [storeItems] reflects that the Store either dropped the row
+     * or projected `isFollowing = false`, and drops any non-dispatched [committedKeys] entry that
+     * the Store now lists as followed again (re-followed or rolled back).
+     */
+    fun observe(storeItems: List<InboxItem>): ActivityCommittedUnfollowState {
+        if (isEmpty) return this
+        val storeByKey = storeItems.associateBy(InboxItem::key)
+        val nextDispatched =
+            if (dispatchedKeys.isEmpty()) {
+                dispatchedKeys
+            } else {
+                dispatchedKeys.filterTo(LinkedHashSet()) { key ->
+                    storeByKey[key]?.isFollowedActivityThread == true
+                }
+            }
+        val nextCommitted =
+            committedKeys.filterTo(LinkedHashSet()) { key ->
+                key in nextDispatched || storeByKey[key]?.isFollowedActivityThread != true
+            }
+        if (nextDispatched == dispatchedKeys && nextCommitted == committedKeys) return this
+        return copy(committedKeys = nextCommitted, dispatchedKeys = nextDispatched)
+    }
+
+    /**
+     * Whether [itemKey] is hidden from the list given [storeRow] (the Store's live row, not the
+     * 1-frame-lagging `presentedItems` copy): hidden while [itemKey] is in [dispatchedKeys], or
+     * while [itemKey] is in [committedKeys] and the Store's current row is not followed.
+     */
+    fun hides(itemKey: String, storeRow: InboxItem?): Boolean =
+        when {
+            itemKey in dispatchedKeys -> true
+            itemKey in committedKeys -> storeRow == null || !storeRow.isFollowedActivityThread
+            else -> false
+        }
+}
+
+/** Thread-safe Compose snapshot state holder for [ActivityCommittedUnfollowState]. */
+@Stable
+internal class ActivityCommittedUnfollowHolder {
+    private val lock = SynchronizedObject()
+    var state by mutableStateOf(ActivityCommittedUnfollowState())
+        private set
+
+    fun dispatch(key: String) {
+        synchronized(lock) {
+            state = state.dispatch(key)
+        }
+    }
+
+    fun settle(key: String, keepCommitted: Boolean) {
+        synchronized(lock) {
+            val next = state.settle(key, keepCommitted)
+            if (next !== state) state = next
+        }
+    }
+
+    fun observe(storeItems: List<InboxItem>) {
+        synchronized(lock) {
+            val next = state.observe(storeItems)
+            if (next !== state) state = next
+        }
+    }
+}
+
+/**
  * The rows the list shows: the [drawn] rows without those [done] holds out
  * ([ActivitySwipeDoneUndoState.hides]), and without a thread unfollowed here ([committedUnfollowKeys])
  * while it stays unfollowed (a failed or reversed Unfollow shows it again).
@@ -477,10 +584,31 @@ internal fun activitySwipeListedItems(
     drawn: List<InboxItem>,
     done: ActivitySwipeDoneUndoState,
     committedUnfollowKeys: Set<String>,
+    storeItems: List<InboxItem> = drawn,
+): List<InboxItem> =
+    activitySwipeListedItems(
+        drawn = drawn,
+        done = done,
+        unfollows = ActivityCommittedUnfollowState(committedKeys = committedUnfollowKeys),
+        storeItems = storeItems,
+    )
+
+/**
+ * The rows the list shows: the [drawn] rows without those [done] holds out
+ * ([ActivitySwipeDoneUndoState.hides]), and without a thread unfollowed here ([unfollows])
+ * evaluated against [storeItems] so neither the pre-projection Store hop nor the 1-frame
+ * `presentedItems` content lag flashes the unfollowed row back on screen.
+ */
+internal fun activitySwipeListedItems(
+    drawn: List<InboxItem>,
+    done: ActivitySwipeDoneUndoState,
+    unfollows: ActivityCommittedUnfollowState,
+    storeItems: List<InboxItem> = drawn,
 ): List<InboxItem> {
-    if (done.pending == null && done.sentDone.isEmpty() && committedUnfollowKeys.isEmpty()) return drawn
+    if (done.pending == null && done.sentDone.isEmpty() && unfollows.isEmpty) return drawn
+    val storeByKey = if (unfollows.isEmpty) emptyMap() else storeItems.associateBy(InboxItem::key)
     return drawn.filterNot { item ->
-        done.hides(item) || (item.key in committedUnfollowKeys && !item.isFollowedActivityThread)
+        done.hides(item) || unfollows.hides(item.key, storeByKey[item.key])
     }
 }
 
