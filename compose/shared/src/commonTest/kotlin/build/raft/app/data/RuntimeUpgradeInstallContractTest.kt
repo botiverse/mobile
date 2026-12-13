@@ -143,6 +143,33 @@ class RuntimeUpgradeInstallContractTest {
             val read = parse("""{"codex":{"kind":"unavailable","reason":"${reason.wire}","checkedAt":"$checkedAt"}}""").toRuntimeUpdates {}
             assertEquals(reason, (read?.get(RuntimeAuthRuntime.Codex) as? RuntimeUpdateCheck.Unavailable)?.reason, reason.wire)
         }
+        // OAR 0.149 (slock #18941): unavailable checks may carry installed + latest release versions; a path rejects the entry.
+        val managedWithVersions =
+            parse("""{"codex":{"kind":"unavailable","reason":"package_manager","installed":"1.5.10","latest":"1.5.11","checkedAt":"$checkedAt"}}""")
+                .toRuntimeUpdates {}
+        assertEquals(
+            mapOf(
+                RuntimeAuthRuntime.Codex to RuntimeUpdateCheck.Unavailable(
+                    reason = RuntimeUpdateCheckUnavailableReason.PackageManager,
+                    checkedAtMillis = checkedAtMillis,
+                    installed = "1.5.10",
+                    latest = "1.5.11",
+                )
+            ),
+            managedWithVersions,
+        )
+        val pathInUnavailable = mutableListOf<String>()
+        assertEquals(
+            emptyMap(),
+            parse("""{"codex":{"kind":"unavailable","reason":"package_manager","installed":"/usr/bin/codex","latest":"1.5.11","checkedAt":"$checkedAt"}}""")
+                .toRuntimeUpdates { pathInUnavailable += it },
+        )
+        assertEquals(
+            emptyMap(),
+            parse("""{"codex":{"kind":"unavailable","reason":"package_manager","installed":"1.5.10","latest":"/usr/bin/codex","checkedAt":"$checkedAt"}}""")
+                .toRuntimeUpdates { pathInUnavailable += it },
+        )
+        assertEquals(2, pathInUnavailable.count { it.startsWith("projection_value_rejected source=runtime_updates") })
         assertEquals(emptyMap(), parse("""{"codex":{"kind":"unavailable","reason":"lookup_failed","checkedAt":"yesterday"}}""").toRuntimeUpdates {})
         assertNull(parse("""["claude"]""").toRuntimeUpdates {})
     }
@@ -156,6 +183,9 @@ class RuntimeUpgradeInstallContractTest {
             """{"kind":"unchanged","version":"1.0.0-beta.3"}""" to RuntimeUpgradeResult.Unchanged("1.0.0-beta.3"),
             """{"kind":"failed","exitCode":1}""" to RuntimeUpgradeResult.Failed(1),
             """{"kind":"failed","exitCode":null}""" to RuntimeUpgradeResult.Failed(null),
+            """{"kind":"failed","exitCode":null,"reason":"timed_out"}""" to RuntimeUpgradeResult.Failed(null, RuntimeUpgradeFailureReason.TimedOut),
+            """{"kind":"failed","exitCode":1,"reason":"permission_denied"}""" to RuntimeUpgradeResult.Failed(1, RuntimeUpgradeFailureReason.PermissionDenied),
+            """{"kind":"failed","exitCode":1,"reason":"unknown"}""" to RuntimeUpgradeResult.Failed(1, RuntimeUpgradeFailureReason.Unknown),
             """{"kind":"broken","exitCode":1}""" to RuntimeUpgradeResult.Broken(1),
             """{"kind":"broken","exitCode":null}""" to RuntimeUpgradeResult.Broken(null),
             """{"kind":"unsupported","reason":"requires_terminal"}""" to RuntimeUpgradeResult.Unsupported(RuntimeUpgradeUnsupportedReason.RequiresTerminal),
@@ -170,6 +200,18 @@ class RuntimeUpgradeInstallContractTest {
         assertNull(parse("""{"kind":"rolled_back"}""").toRuntimeUpgradeResult { logged += it })
         assertEquals(1, logged.size)
         assertNull(parse("""{"kind":"unsupported","reason":"needs_reboot"}""").toRuntimeUpgradeResult {})
+        // Unknown `failed.reason` from a newer Computer maps to Unknown and logs (slock #18941); null/non-string/oversized becomes null without dropping Failed.
+        val reasonLogs = mutableListOf<String>()
+        assertEquals(
+            RuntimeUpgradeResult.Failed(1, RuntimeUpgradeFailureReason.Unknown),
+            parse("""{"kind":"failed","exitCode":1,"reason":"network_unreachable"}""").toRuntimeUpgradeResult { reasonLogs += it },
+        )
+        assertEquals(1, reasonLogs.size)
+        assertTrue("field=reason" in reasonLogs.single() && "action=fallback_unknown" in reasonLogs.single(), reasonLogs.toString())
+        assertEquals(RuntimeUpgradeResult.Failed(1, null), parse("""{"kind":"failed","exitCode":1,"reason":null}""").toRuntimeUpgradeResult {})
+        assertEquals(RuntimeUpgradeResult.Failed(1, null), parse("""{"kind":"failed","exitCode":1,"reason":42}""").toRuntimeUpgradeResult {})
+        val oversizedReason = "a".repeat(65)
+        assertEquals(RuntimeUpgradeResult.Failed(1, null), parse("""{"kind":"failed","exitCode":1,"reason":"$oversizedReason"}""").toRuntimeUpgradeResult {})
     }
 
     @Test
@@ -330,7 +372,7 @@ class RuntimeUpgradeInstallContractTest {
         assertEquals(13 * 60_000L, RUNTIME_UPGRADE_RELAY_BUDGET_MILLIS)
         assertEquals(
             listOf(
-                """POST servers/s1/machines/m1/runtimes/claude/upgrade {"respondAsync":true,"brokenOutcome":true}""",
+                """POST servers/s1/machines/m1/runtimes/claude/upgrade {"respondAsync":true,"brokenOutcome":true,"failedReason":true}""",
                 "GET servers/s1/machine-operations/$OP",
                 """POST servers/s1/machines/m1/runtimes/codex/install-plan {"respondAsync":true}""",
                 // Kimi Code installs by its sign-in id, opting into OAR failureReason (#17210) and redacted outputTail (#17305).

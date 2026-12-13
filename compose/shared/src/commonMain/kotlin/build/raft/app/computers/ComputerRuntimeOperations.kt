@@ -16,6 +16,7 @@ import build.raft.app.data.RuntimeInstallResult
 import build.raft.app.data.RuntimeInstallUnsupportedReason
 import build.raft.app.data.RuntimeOperationErrorCode
 import build.raft.app.data.RuntimeUpdateCheck
+import build.raft.app.data.RuntimeUpgradeFailureReason
 import build.raft.app.data.RuntimeUpgradeResult
 import build.raft.app.data.RuntimeUpgradeUnsupportedReason
 import build.raft.app.data.ServerRefusalInput
@@ -145,7 +146,16 @@ internal fun computerRuntimeUpgradeCopy(state: ComputerRuntimeUpgradeState): Com
                     }
                 }
                 is RuntimeUpgradeResult.Unchanged -> ComputerRuntimeOperationCopy(Res.string.settings_computers_runtime_upgrade_unchanged, success = false)
-                is RuntimeUpgradeResult.Failed -> ComputerRuntimeOperationCopy(Res.string.settings_computers_runtime_upgrade_failed, success = false)
+                // OAR's reason (0.149, slock #18941) where the Computer and server pass it; unknown or none: as before.
+                is RuntimeUpgradeResult.Failed ->
+                    ComputerRuntimeOperationCopy(
+                        when (result.reason) {
+                            RuntimeUpgradeFailureReason.TimedOut -> Res.string.settings_computers_runtime_upgrade_failed_timed_out
+                            RuntimeUpgradeFailureReason.PermissionDenied -> Res.string.settings_computers_runtime_upgrade_failed_permission_denied
+                            RuntimeUpgradeFailureReason.Unknown, null -> Res.string.settings_computers_runtime_upgrade_failed
+                        },
+                        success = false,
+                    )
                 is RuntimeUpgradeResult.Broken -> ComputerRuntimeOperationCopy(Res.string.settings_computers_runtime_upgrade_broken, success = false)
                 is RuntimeUpgradeResult.Unsupported ->
                     ComputerRuntimeOperationCopy(
@@ -239,14 +249,28 @@ internal fun computerRuntimeUpdateCheckCopy(update: RuntimeUpdateCheck?, version
                 ComputerRuntimeUpdateCheckCopy(Res.string.settings_computers_runtime_upgrade_latest, listOf(update.installed))
             }
         // A deliberate choice (a package manager, updates turned off): not a failure to check.
-        is RuntimeUpdateCheck.Unavailable ->
+        is RuntimeUpdateCheck.Unavailable -> {
+            val installed = update.installed
+            val latest = update.latest
             when {
+                // OAR 0.149 (slock #18941): Upgrade stays hidden; show installed -> latest when newer by SemVer.
+                update.reason.managedElsewhere &&
+                    installed != null &&
+                    latest != null &&
+                    raftIsComputerSemver(installed) &&
+                    raftIsComputerSemver(latest) &&
+                    raftCompareComputerVersions(installed, latest) < 0 ->
+                    ComputerRuntimeUpdateCheckCopy(
+                        Res.string.settings_computers_runtime_upgrade_managed_elsewhere_update_available,
+                        listOf(installed, latest),
+                    )
                 update.reason.managedElsewhere && reported != null ->
                     ComputerRuntimeUpdateCheckCopy(Res.string.settings_computers_runtime_upgrade_managed_elsewhere_version, listOf(reported))
                 update.reason.managedElsewhere -> ComputerRuntimeUpdateCheckCopy(Res.string.settings_computers_runtime_upgrade_managed_elsewhere)
                 reported != null -> ComputerRuntimeUpdateCheckCopy(Res.string.settings_computers_runtime_upgrade_check_unavailable_version, listOf(reported))
                 else -> ComputerRuntimeUpdateCheckCopy(Res.string.settings_computers_runtime_upgrade_check_unavailable)
             }
+        }
     }
 }
 

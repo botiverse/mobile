@@ -3804,6 +3804,7 @@
     <string name="settings_computers_runtime_upgrade_check_unavailable_version">%1$s · アップデートを確認できませんでした</string>
     <string name="settings_computers_runtime_upgrade_managed_elsewhere">アップデートは Raft の外で管理されています</string>
     <string name="settings_computers_runtime_upgrade_managed_elsewhere_version">%1$s · アップデートは Raft の外で管理されています</string>
+    <string name="settings_computers_runtime_upgrade_managed_elsewhere_update_available">%1$s → %2$s が利用可能 · インストールした方法で更新してください</string>
     <string name="settings_computers_runtime_upgrade_too_old">このランタイムのコマンドラインツールは古いため、ここからログインできません。</string>
     <string name="settings_computers_runtime_upgrade_upgraded_from_to">%1$s を %2$s から %3$s にアップグレードしました。</string>
     <string name="settings_computers_runtime_upgrade_upgraded">%1$s をアップグレードしました。</string>
@@ -3811,6 +3812,8 @@
     <string name="settings_computers_runtime_upgrade_current">%1$s はすでに最新バージョンです。</string>
     <string name="settings_computers_runtime_upgrade_unchanged">アップデーターは実行されましたが、%1$s のバージョンは変わりませんでした。コンピューター上で更新してください。</string>
     <string name="settings_computers_runtime_upgrade_failed">%1$s のアップデーターが失敗しました。コンピューター上で更新してください。</string>
+    <string name="settings_computers_runtime_upgrade_failed_timed_out">%1$s のアップデーターは時間がかかりすぎたため停止されました。もう一度試すか、コンピューター上で更新してください。</string>
+    <string name="settings_computers_runtime_upgrade_failed_permission_denied">コンピューターのアカウントには %1$s のインストール先に書き込む権限がありません。コンピューター上で更新してください（管理者権限が必要な場合があります）。</string>
     <string name="settings_computers_runtime_upgrade_broken">%1$s のアップデーターが失敗し、%1$s を実行できなくなりました。このコンピューターに %1$s を再インストールしてください。</string>
     <string name="settings_computers_runtime_upgrade_unsupported_installation">この %1$s はここからはアップグレードできません。コンピューター上で更新してください。</string>
     <string name="settings_computers_runtime_upgrade_requires_terminal">%1$s のアップデーターにはターミナルが必要です。コンピューター上で更新してください。</string>

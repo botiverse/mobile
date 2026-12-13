@@ -19,6 +19,7 @@ import build.raft.app.data.RuntimeInstallUnsupportedReason
 import build.raft.app.data.RuntimeOperationErrorCode
 import build.raft.app.data.RuntimeUpdateCheck
 import build.raft.app.data.RuntimeUpdateCheckUnavailableReason
+import build.raft.app.data.RuntimeUpgradeFailureReason
 import build.raft.app.data.RuntimeUpgradeResult
 import build.raft.app.data.RuntimeUpgradeUnsupportedReason
 import build.raft.app.resources.*
@@ -91,6 +92,18 @@ class ComputerRuntimeOperationsTest {
         assertEquals(Res.string.settings_computers_runtime_upgrade_current, copy(RuntimeUpgradeResult.Current())?.message)
         assertEquals(Res.string.settings_computers_runtime_upgrade_unchanged, copy(RuntimeUpgradeResult.Unchanged("2.0.5"))?.message)
         assertEquals(Res.string.settings_computers_runtime_upgrade_failed, copy(RuntimeUpgradeResult.Failed(1))?.message)
+        assertEquals(
+            Res.string.settings_computers_runtime_upgrade_failed,
+            copy(RuntimeUpgradeResult.Failed(1, RuntimeUpgradeFailureReason.Unknown))?.message,
+        )
+        assertEquals(
+            Res.string.settings_computers_runtime_upgrade_failed_timed_out,
+            copy(RuntimeUpgradeResult.Failed(null, RuntimeUpgradeFailureReason.TimedOut))?.message,
+        )
+        assertEquals(
+            Res.string.settings_computers_runtime_upgrade_failed_permission_denied,
+            copy(RuntimeUpgradeResult.Failed(1, RuntimeUpgradeFailureReason.PermissionDenied))?.message,
+        )
         assertEquals(
             ComputerRuntimeOperationCopy(Res.string.settings_computers_runtime_upgrade_broken, success = false),
             copy(RuntimeUpgradeResult.Broken(null)),
@@ -361,6 +374,48 @@ class ComputerRuntimeOperationsTest {
                 RuntimeUpdateCheck.Unavailable(RuntimeUpdateCheckUnavailableReason.PackageManager, CHECKED_AT_MILLIS),
                 "2.0.5",
                 ComputerRuntimeUpdateCheckCopy(Res.string.settings_computers_runtime_upgrade_managed_elsewhere_version, listOf("2.0.5")),
+                upgrade = false,
+            ),
+            Case(
+                "updates managed outside Raft with newer SemVer available: shows installed -> latest, Upgrade stays hidden",
+                RuntimeUpdateCheck.Unavailable(RuntimeUpdateCheckUnavailableReason.PackageManager, CHECKED_AT_MILLIS, installed = "1.5.10", latest = "1.5.11"),
+                "1.5.10",
+                ComputerRuntimeUpdateCheckCopy(Res.string.settings_computers_runtime_upgrade_managed_elsewhere_update_available, listOf("1.5.10", "1.5.11")),
+                upgrade = false,
+            ),
+            Case(
+                "updates managed outside Raft with equal versions: keeps managed-elsewhere line",
+                RuntimeUpdateCheck.Unavailable(RuntimeUpdateCheckUnavailableReason.PackageManager, CHECKED_AT_MILLIS, installed = "1.5.11", latest = "1.5.11"),
+                "1.5.11",
+                ComputerRuntimeUpdateCheckCopy(Res.string.settings_computers_runtime_upgrade_managed_elsewhere_version, listOf("1.5.11")),
+                upgrade = false,
+            ),
+            Case(
+                "updates managed outside Raft with older latest: keeps managed-elsewhere line",
+                RuntimeUpdateCheck.Unavailable(RuntimeUpdateCheckUnavailableReason.UnmanagedInstallation, CHECKED_AT_MILLIS, installed = "1.5.12", latest = "1.5.11"),
+                "1.5.12",
+                ComputerRuntimeUpdateCheckCopy(Res.string.settings_computers_runtime_upgrade_managed_elsewhere_version, listOf("1.5.12")),
+                upgrade = false,
+            ),
+            Case(
+                "updates managed outside Raft with non-SemVer versions: keeps managed-elsewhere line",
+                RuntimeUpdateCheck.Unavailable(RuntimeUpdateCheckUnavailableReason.UpdatesDisabled, CHECKED_AT_MILLIS, installed = "2026.12", latest = "2026.13"),
+                "2026.12",
+                ComputerRuntimeUpdateCheckCopy(Res.string.settings_computers_runtime_upgrade_managed_elsewhere_version, listOf("2026.12")),
+                upgrade = false,
+            ),
+            Case(
+                "updates managed outside Raft with missing latest: keeps managed-elsewhere line",
+                RuntimeUpdateCheck.Unavailable(RuntimeUpdateCheckUnavailableReason.PackageManager, CHECKED_AT_MILLIS, installed = "1.5.10", latest = null),
+                "1.5.10",
+                ComputerRuntimeUpdateCheckCopy(Res.string.settings_computers_runtime_upgrade_managed_elsewhere_version, listOf("1.5.10")),
+                upgrade = false,
+            ),
+            Case(
+                "lookup_failed ignores installed/latest",
+                RuntimeUpdateCheck.Unavailable(RuntimeUpdateCheckUnavailableReason.LookupFailed, CHECKED_AT_MILLIS, installed = "1.5.10", latest = "1.5.11"),
+                "1.5.10",
+                ComputerRuntimeUpdateCheckCopy(Res.string.settings_computers_runtime_upgrade_check_unavailable_version, listOf("1.5.10")),
                 upgrade = false,
             ),
             Case(
