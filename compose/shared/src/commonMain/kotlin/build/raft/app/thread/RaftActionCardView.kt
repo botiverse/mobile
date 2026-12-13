@@ -261,7 +261,7 @@ internal fun RaftActionCardView(
     footer: (@Composable () -> Unit)? = null,
     /** A question card's slim frame ([RaftActionCardSlim]); null: the generic frame. */
     slim: RaftActionCardSlim? = null,
-    /** Trailing control at the end of the header: a question card's answerer close `×` / "Closed · Undo". */
+    /** Trailing control at the end of the header: the close `×` / "Closed · Undo" of a question card or a plain card (raft-design #1669). */
     headerTrailing: (@Composable () -> Unit)? = null,
     /** Overrides the header description line (`None` clears it; null uses the default frame line). */
     descriptionOverride: RaftActionCardDescriptionOverride? = null,
@@ -558,8 +558,9 @@ internal fun ActionCardCommittedByLine.annotated(): AnnotatedString {
             withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.foreground)) { append(name) }
             append(text.substring(at + name.length))
         }
+        // A narrow line wraps before the name, never between the name and its time (web CommittedByLine, slock #19003).
         if (timeLabel != null) {
-            append(" · ")
+            append(raftKeepTogether(" · "))
             withStyle(
                 SpanStyle(
                     fontFamily = timeStyle.fontFamily,
@@ -567,7 +568,7 @@ internal fun ActionCardCommittedByLine.annotated(): AnnotatedString {
                     fontWeight = FontWeight.Normal,
                     fontFeatureSettings = "tnum",
                 ),
-            ) { append(timeLabel) }
+            ) { append(raftKeepTogether(timeLabel)) }
         }
     }
 }
