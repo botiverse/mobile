@@ -166,7 +166,9 @@ class SharedHomeStoreMutationGenerationsAndRollbackTest {
                 channelSortMode = "manual",
                 hiddenDmIds = emptyList(),
             )
-        var loadCount = 0
+        var sidebarCalls = 0
+        var serverOrder = initial
+        val gatedHomeApi = GatedChannelsHomeApi(gateFromCall = 2)
         val refreshSidebarGate = CompletableDeferred<DataResult<SettingsServerSidebarOrderSnapshot>>()
         val sessionStore = InMemoryRaftAuthSessionStore(authSessionFixture())
         val store =
@@ -175,19 +177,19 @@ class SharedHomeStoreMutationGenerationsAndRollbackTest {
                 dataSource =
                     SharedHomeDataSource(
                         sessionStore = sessionStore,
-                        api = RootEmptyHomeApi,
+                        api = gatedHomeApi,
                         parseHome = { payload, _ ->
-                            loadCount += 1
                             DataResult.Content(sampleHome(payload.serverId, initial))
                         },
                     ),
                 scope = backgroundScope,
                 loadSidebarOrder = {
-                    if (loadCount <= 1) DataResult.Content(initial) else refreshSidebarGate.await()
+                    sidebarCalls += 1
+                    if (sidebarCalls <= 1) DataResult.Content(initial) else refreshSidebarGate.await()
                 },
                 updateSidebarOrder = { request ->
-                    val current = storeOrderSnapshot(initial, request)
-                    DataResult.Content(current)
+                    serverOrder = storeOrderSnapshot(serverOrder, request)
+                    DataResult.Content(serverOrder)
                 },
             )
         store.accept(SharedHomeIntent.Start)
@@ -206,6 +208,7 @@ class SharedHomeStoreMutationGenerationsAndRollbackTest {
 
         // Older Home load finishes returning the pre-mutation sidebarOrder in both payloads.
         refreshSidebarGate.complete(DataResult.Content(initial))
+        gatedHomeApi.release()
         store.awaitRealtimeSettled()
         runCurrent()
 
