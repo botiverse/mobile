@@ -98,6 +98,11 @@
       "midTurnSteering": true,
       "subagents": false,
       "compactionReported": false
+    },
+    "minimax-code": {
+      "midTurnSteering": false,
+      "subagents": false,
+      "compactionReported": false
     }
   }
 }

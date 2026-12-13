@@ -420,7 +420,7 @@ internal enum class ComputerRuntimeSignInCodeState { Idle, Submitting, Sent, Inv
 
 /** Web `SignInState`. */
 internal data class ComputerRuntimeSignInState(
-    /** A runtime whose login needs a region (Kimi) asks for it first, with nothing chosen. */
+    /** A runtime whose login needs a region (Kimi, MiniMax Code) asks for it first; MiniMax Code preselects Global. */
     val choosingRegion: Boolean = false,
     val region: RuntimeAuthLoginRegion? = null,
     /** True once the Computer sent its first event; until then the dialog says it is starting. */
@@ -494,7 +494,12 @@ internal class ComputerRuntimeSignInSession(
     /** The login ended signed in (its result arrived; web `RuntimeSignInDialog.onSignedIn`, slock #15786). */
     private val onSignedIn: () -> Unit = {},
 ) {
-    var state by mutableStateOf(ComputerRuntimeSignInState(choosingRegion = runtime.regionChoices.isNotEmpty()))
+    var state by mutableStateOf(
+        ComputerRuntimeSignInState(
+            choosingRegion = runtime.regionChoices.isNotEmpty(),
+            region = runtime.defaultRegion,
+        )
+    )
         private set
 
     private class Shown(val id: String, var running: Boolean)

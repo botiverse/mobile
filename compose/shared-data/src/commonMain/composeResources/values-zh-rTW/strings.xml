@@ -6761,6 +6761,8 @@
     <string name="settings_computers_runtime_auth_region_prompt">選擇你的 %1$s 帳號。</string>
     <string name="settings_computers_runtime_auth_region_mainland_china">Kimi Code (kimi.com/code)</string>
     <string name="settings_computers_runtime_auth_region_international">Kimi Code (kimi.ai/code)</string>
+    <string name="settings_computers_runtime_auth_region_minimax_global">MiniMax 國際版</string>
+    <string name="settings_computers_runtime_auth_region_minimax_china">MiniMax 中國版</string>
     <string name="settings_computers_runtime_auth_region_search">搜尋地區</string>
     <string name="settings_computers_runtime_auth_continue">繼續</string>
     <string name="settings_computers_runtime_auth_starting">正在 %1$s 上開始登入…</string>

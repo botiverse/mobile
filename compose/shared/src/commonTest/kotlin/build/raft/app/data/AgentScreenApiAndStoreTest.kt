@@ -158,6 +158,20 @@ class AgentScreenApiAndStoreTest {
     }
 
     @Test
+    fun minimaxCodeRuntimeFlagIsRegisteredAndDefaultOffAndExcludedFromBundledCatalog() {
+        assertEquals("agent_runtime_oar_minimax_code", AGENT_RUNTIME_OAR_MINIMAX_CODE_FEATURE_FLAG_KEY)
+        assertTrue(AGENT_RUNTIME_OAR_MINIMAX_CODE_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+        assertFalse(AGENT_RUNTIME_OAR_MINIMAX_CODE_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
+        assertFalse(AGENT_RUNTIME_OAR_MINIMAX_CODE_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
+        assertNull(BundledRuntimeCatalog.entry("minimax-code"))
+        val minimaxBundled = bundledRuntimeEntry("minimax-code")
+        assertEquals("MiniMax Code", minimaxBundled?.displayName)
+        assertEquals("MM", minimaxBundled?.abbreviation)
+        assertTrue(minimaxBundled?.oarOnly == true)
+        assertTrue(minimaxBundled?.experimental == true)
+    }
+
+    @Test
     fun storeDoesNothingWhileDisabledOrClosedPollsEvery10sPausesHiddenAndKeepsLastGoodOnError() = runTest {
         val agentId = MemberId("a1111111-1111-4111-8111-111111111111")
         val known = assertIs<AgentScreenReadResponse.Known>(parseSharedAgentScreenRead(validV2Payload))

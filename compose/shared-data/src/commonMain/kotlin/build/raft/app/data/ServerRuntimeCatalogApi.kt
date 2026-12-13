@@ -263,9 +263,10 @@ private fun ServerRuntimeCatalogFormWire.toDomain(): RuntimeCatalogForm =
 // ── The bundled fallback ──
 
 /**
- * Shared `FLAG_GATED_RUNTIME_IDS` (slock #17417, #18622, #18803 `runtimeAdmissionService.ts` /
+ * Shared `FLAG_GATED_RUNTIME_IDS` (slock #17417, #18622, #18803, #18945 `runtimeAdmissionService.ts` /
  * `RuntimeInfo.flagGated`): runtimes gated behind a default-off server feature flag
- * (`agent_runtime_oar_bottega`, `agent_runtime_oar_muse`, `agent_runtime_oar_devin`). Omitted from
+ * (`agent_runtime_oar_bottega`, `agent_runtime_oar_muse`, `agent_runtime_oar_devin`,
+ * `agent_runtime_oar_minimax_code`). Omitted from
  * [BundledRuntimeCatalog] so offline/cold fallback fails closed until the server catalog or
  * `runtime-options` admits them; [bundledRuntimeEntry] still resolves their metadata for
  * grandfathered agents and server-admitted rows.

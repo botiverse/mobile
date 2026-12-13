@@ -167,6 +167,28 @@ internal fun runtimeCredentialsNote(runtime: RuntimeAuthRuntime): StringResource
         else -> null
     }
 
+/**
+ * Web `RUNTIME_REGION_LABEL` / `REGION_LABEL` (`RuntimeSignInDialog.tsx`, slock #18945, #18952):
+ * MiniMax Code names its regions MiniMax Global / MiniMax China; Kimi keeps its own site names.
+ */
+internal fun runtimeAuthLoginRegionLabel(
+    runtime: RuntimeAuthRuntime?,
+    region: RuntimeAuthLoginRegion,
+): StringResource =
+    if (runtime == RuntimeAuthRuntime.MinimaxCode) {
+        if (region == RuntimeAuthLoginRegion.MainlandCn) {
+            Res.string.settings_computers_runtime_auth_region_minimax_china
+        } else {
+            Res.string.settings_computers_runtime_auth_region_minimax_global
+        }
+    } else {
+        if (region == RuntimeAuthLoginRegion.MainlandCn) {
+            Res.string.settings_computers_runtime_auth_region_mainland_china
+        } else {
+            Res.string.settings_computers_runtime_auth_region_international
+        }
+    }
+
 internal fun ComputerRuntimeAuthCardState.action(): ComputerRuntimeAuthAction? {
     val isBrokenUpgrade = (upgrade?.state as? ComputerRuntimeUpgradeState.Done)?.result is RuntimeUpgradeResult.Broken
     val upgradeOfferedForUnavailable = upgrade?.offered == true && !isBrokenUpgrade
@@ -739,19 +761,12 @@ internal fun ComputerRuntimeSignInBody(
         when {
             state.choosingRegion -> {
                 RaftText(stringResource(Res.string.settings_computers_runtime_auth_region_prompt, runtimeName), style = typography.subhead, color = colors.foreground)
-                // Kimi's own site names, untranslated in every language, with nothing chosen (xxchan).
+                val choices = runtime?.regionChoices?.takeIf { it.isNotEmpty() } ?: RuntimeAuthLoginRegion.entries
                 val items =
-                    RuntimeAuthLoginRegion.entries.map { region ->
+                    choices.map { region ->
                         RaftChoiceListItem(
                             value = region,
-                            label =
-                                stringResource(
-                                    if (region == RuntimeAuthLoginRegion.MainlandCn) {
-                                        Res.string.settings_computers_runtime_auth_region_mainland_china
-                                    } else {
-                                        Res.string.settings_computers_runtime_auth_region_international
-                                    }
-                                ),
+                            label = stringResource(runtimeAuthLoginRegionLabel(runtime, region)),
                         )
                     }
                 RaftChoiceList(

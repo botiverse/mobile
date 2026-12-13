@@ -3763,6 +3763,8 @@
     <string name="settings_computers_runtime_auth_region_prompt">Choose your %1$s account.</string>
     <string name="settings_computers_runtime_auth_region_mainland_china">Kimi Code (kimi.com/code)</string>
     <string name="settings_computers_runtime_auth_region_international">Kimi Code (kimi.ai/code)</string>
+    <string name="settings_computers_runtime_auth_region_minimax_global">MiniMax Global</string>
+    <string name="settings_computers_runtime_auth_region_minimax_china">MiniMax China</string>
     <string name="settings_computers_runtime_auth_region_search">Search regions</string>
     <string name="settings_computers_runtime_auth_continue">Continue</string>
     <string name="settings_computers_runtime_auth_starting">Starting sign-in on %1$s…</string>

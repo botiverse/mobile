@@ -40,7 +40,7 @@ import kotlinx.serialization.json.intOrNull
 
 @RaftCoreInternalApi enum class RuntimeAuthAction { Login, Logout, ConnectProvider }
 
-/** slock `RUNTIME_AUTH_LOGIN_REGIONS`: where a Kimi Code account lives. */
+/** slock `RUNTIME_AUTH_LOGIN_REGIONS`: where a Kimi Code or MiniMax Code account lives. */
 @RaftCoreInternalApi enum class RuntimeAuthLoginRegion(val wire: String) {
     MainlandCn("mainland-cn"),
     Global("global"),
@@ -49,15 +49,18 @@ import kotlinx.serialization.json.intOrNull
 /**
  * slock `RuntimeAuthRuntime`: the runtime whose sign-in Raft drives (OAR's id, not Raft's: Kimi Code
  * `kimi-sdk` signs in as `kimi`), with what it can do (`RUNTIME_AUTH_ACTIONS`), the regions its login
- * asks for (`RUNTIME_AUTH_LOGIN_REGION_CHOICES`), whether it signs in per model provider (Pi) and
+ * asks for (`RUNTIME_AUTH_LOGIN_REGION_CHOICES`), any preselected default region
+ * (`RUNTIME_AUTH_LOGIN_REGION_DEFAULT`), whether it signs in per model provider (Pi) and
  * whether its logout needs a daemon capability beyond its sign-in (`runtimeAuthLogoutNeedsCapability`).
- * A runtime with no action at all (DeepSeek Harness, Bottega) is here only for its card's status and
- * Install ([statusOnly]).
+ * A runtime with no action at all (DeepSeek Harness, Bottega, Devin CLI) is here only for its card's
+ * status and Install ([statusOnly]).
  */
 @RaftCoreInternalApi enum class RuntimeAuthRuntime(
     val wire: String,
     val actions: Set<RuntimeAuthAction>,
     val regionChoices: List<RuntimeAuthLoginRegion> = emptyList(),
+    /** slock `RUNTIME_AUTH_LOGIN_REGION_DEFAULT`: preselected region before login starts, if any (MiniMax Code: Global). */
+    val defaultRegion: RuntimeAuthLoginRegion? = null,
     val perProvider: Boolean = false,
     /** slock `runtimeAuthChoosesOAuthMethod`: a provider may offer several OAuth sign-ins; the login names one (OpenCode). */
     val choosesOAuthMethod: Boolean = false,
@@ -100,7 +103,19 @@ import kotlinx.serialization.json.intOrNull
      * runtime card (`devin auth status`) and Install on macOS/Linux; users sign in natively
      * (`devin auth login` or `WINDSURF_API_KEY`).
      */
-    Devin("devin", emptySet());
+    Devin("devin", emptySet()),
+
+    /**
+     * MiniMax Code (slock #18945, OAR-only, behind `agent_runtime_oar_minimax_code`): device-code
+     * login from the app (MiniMax Global or MiniMax China, preselecting Global), no logout, and no
+     * status query (OAR has none, so its card reads `unknown` once installed).
+     */
+    MinimaxCode(
+        "minimax-code",
+        setOf(RuntimeAuthAction.Login),
+        regionChoices = listOf(RuntimeAuthLoginRegion.Global, RuntimeAuthLoginRegion.MainlandCn),
+        defaultRegion = RuntimeAuthLoginRegion.Global,
+    );
 
     /** slock `runtimeAuthLiteralApiKeyFits`: the key-content rule of a per-provider runtime. */
     fun literalApiKeyFits(apiKey: String): Boolean =
@@ -145,6 +160,7 @@ import kotlinx.serialization.json.intOrNull
                 "bottega" -> Bottega
                 "muse" -> Muse
                 "devin" -> Devin
+                "minimax-code" -> MinimaxCode
                 else -> null
             }
     }
@@ -169,6 +185,7 @@ import kotlinx.serialization.json.intOrNull
         "bottega" to "npm install -g @botiverse/bottega",
         "muse" to "curl -fsSL https://dev.meta.ai/install.sh | bash",
         "devin" to "curl -fsSL https://cli.devin.ai/install.sh | bash",
+        "minimax-code" to "npm install -g @minimax-ai/code",
         "cursor" to "curl https://cursor.com/install -fsS | bash",
     )
 

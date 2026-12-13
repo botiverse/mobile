@@ -241,11 +241,15 @@ val RUNTIMES: List<RuntimeInfo> = listOf(
     RuntimeInfo(id = "muse", displayName = "Muse Code", abbreviation = "MS", binary = "muse", supported = true, experimental = true, flagGated = true),
     // Devin CLI (OAR `devin`, `devin acp`; slock #18803, #oar-raft:#105): admitted only behind
     // default-off server feature flag `agent_runtime_oar_devin`. Signs in natively on the Computer.
-    RuntimeInfo(id = "devin", displayName = "Devin CLI", abbreviation = "DV", binary = "devin", supported = true, experimental = true, flagGated = true)
+    RuntimeInfo(id = "devin", displayName = "Devin CLI", abbreviation = "DV", binary = "devin", supported = true, experimental = true, flagGated = true),
+    // MiniMax Code (OAR community `minimax-code`, `mcode acp`; slock #18945, #oar-raft:#116):
+    // admitted only behind default-off server feature flag `agent_runtime_oar_minimax_code`.
+    // Signs in from the app (device code, Global/China) or with `mcode login` locally.
+    RuntimeInfo(id = "minimax-code", displayName = "MiniMax Code", abbreviation = "MM", binary = "mcode", supported = true, experimental = true, flagGated = true)
 )
 
-/** Shared `OAR_ONLY_RUNTIME_IDS` (slock #17417, #18622, #18803): runtimes that only run through OAR. */
-val OAR_ONLY_RUNTIME_IDS: List<String> = listOf("qwen", "qoder", "dsh", "bottega", "muse", "devin")
+/** Shared `OAR_ONLY_RUNTIME_IDS` (slock #17417, #18622, #18803, #18945): runtimes that only run through OAR. */
+val OAR_ONLY_RUNTIME_IDS: List<String> = listOf("qwen", "qoder", "dsh", "bottega", "muse", "devin", "minimax-code")
 
 /** The bundled table's name for [id], else [id] itself. Shared code goes through the catalog first. */
 fun getRuntimeDisplayName(id: String): String =
@@ -489,6 +493,12 @@ val RUNTIME_MODELS: Map<String, List<RuntimeModelInfo>> = mapOf(
     // models and optional effort levels come from the Computer's `devin acp`. "default" passes no
     // model so Devin starts on its own configured default.
     "devin" to listOf(
+        RuntimeModelInfo("default", "Configured Default / Auto", verified = "suggestion_only")
+    ),
+    // MiniMax Code (OAR-only, flag-gated behind agent_runtime_oar_minimax_code; slock #18945):
+    // OAR 0.150 lists no models for it, so this is the whole list; "default" passes no model
+    // so mcode starts on its own configured model.
+    "minimax-code" to listOf(
         RuntimeModelInfo("default", "Configured Default / Auto", verified = "suggestion_only")
     )
 )

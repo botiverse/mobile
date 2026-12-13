@@ -91,6 +91,9 @@ class RuntimeAuthContractTest {
         assertNull(RuntimeAuthRuntime.forRaftRuntime("builtin"), "nor Built-in Pi")
         assertEquals(RuntimeAuthRuntime.Grok, RuntimeAuthRuntime.forRaftRuntime("grok"))
         assertEquals(RuntimeAuthLoginRegion.entries, RuntimeAuthRuntime.Kimi.regionChoices)
+        assertNull(RuntimeAuthRuntime.Kimi.defaultRegion)
+        assertEquals(listOf(RuntimeAuthLoginRegion.Global, RuntimeAuthLoginRegion.MainlandCn), RuntimeAuthRuntime.MinimaxCode.regionChoices)
+        assertEquals(RuntimeAuthLoginRegion.Global, RuntimeAuthRuntime.MinimaxCode.defaultRegion)
         assertTrue(RuntimeAuthRuntime.Qwen.hasProviderKey)
         assertFalse(RuntimeAuthRuntime.Pi.hasProviderKey, "Pi's keys are per-provider sign-ins")
         assertEquals("npm install -g @openai/codex", RUNTIME_INSTALL_COMMANDS["codex"])
@@ -98,6 +101,7 @@ class RuntimeAuthContractTest {
         assertEquals("npm install -g @botiverse/bottega", RUNTIME_INSTALL_COMMANDS["bottega"])
         assertEquals("curl -fsSL https://dev.meta.ai/install.sh | bash", RUNTIME_INSTALL_COMMANDS["muse"])
         assertEquals("curl -fsSL https://cli.devin.ai/install.sh | bash", RUNTIME_INSTALL_COMMANDS["devin"])
+        assertEquals("npm install -g @minimax-ai/code", RUNTIME_INSTALL_COMMANDS["minimax-code"])
         assertEquals("curl https://cursor.com/install -fsS | bash", RUNTIME_INSTALL_COMMANDS["cursor"])
         assertEquals(RuntimeAuthRuntime.Muse, RuntimeAuthRuntime.forRaftRuntime("muse"))
         assertEquals(RuntimeAuthRuntime.Muse, RuntimeAuthRuntime.fromWire("muse"))
@@ -109,6 +113,11 @@ class RuntimeAuthContractTest {
         assertFalse(RuntimeAuthRuntime.Devin.supports(RuntimeAuthAction.Login))
         assertFalse(RuntimeAuthRuntime.Devin.supports(RuntimeAuthAction.Logout))
         assertTrue(RuntimeAuthRuntime.Devin.statusOnly)
+        assertEquals(RuntimeAuthRuntime.MinimaxCode, RuntimeAuthRuntime.forRaftRuntime("minimax-code"))
+        assertEquals(RuntimeAuthRuntime.MinimaxCode, RuntimeAuthRuntime.fromWire("minimax-code"))
+        assertTrue(RuntimeAuthRuntime.MinimaxCode.supports(RuntimeAuthAction.Login))
+        assertFalse(RuntimeAuthRuntime.MinimaxCode.supports(RuntimeAuthAction.Logout))
+        assertFalse(RuntimeAuthRuntime.MinimaxCode.statusOnly)
 
         val devinView =
             Json.parseToJsonElement(
@@ -125,6 +134,19 @@ class RuntimeAuthContractTest {
         )
         assertFalse(devinView.computerSupports(RuntimeAuthRuntime.Devin))
         assertFalse(devinView.computerSignsOut(RuntimeAuthRuntime.Devin))
+
+        val minimaxView =
+            Json.parseToJsonElement(
+                """
+                {"status":{"collectedAt":"2026-12-12T08:00:00Z","runtimes":{
+                  "minimax-code":{"kind":"unknown"}},"installable":["minimax-code"]},
+                 "availability":"ok","runtimes":["claude","minimax-code"],"logoutRuntimes":["claude"],"runtimeInstall":true,"installableRuntimes":["minimax-code"],"canAct":true}
+                """.trimIndent()
+            ).toRuntimeAuthView()!!
+        assertEquals(RuntimeAuthStatus.Unknown, minimaxView.statusOf(RuntimeAuthRuntime.MinimaxCode))
+        assertTrue(minimaxView.computerSupports(RuntimeAuthRuntime.MinimaxCode))
+        assertFalse(minimaxView.computerSignsOut(RuntimeAuthRuntime.MinimaxCode))
+        assertTrue(minimaxView.installOffered(RuntimeAuthRuntime.MinimaxCode))
     }
 
     @Test
