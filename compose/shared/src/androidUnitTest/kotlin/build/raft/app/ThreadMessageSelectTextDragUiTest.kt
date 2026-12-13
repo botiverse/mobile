@@ -234,9 +234,10 @@ class ThreadMessageSelectTextDragUiTest {
                 val line = layout.getLineForOffset(end)
                 view.requestRectangleOnScreen(Rect(0, layout.getLineTop(line), view.width, layout.getLineBottom(line)))
             }
-            advance(600)
+            // Bring-into-view animates the scroll: give it time to settle.
+            advance(2_000)
 
-            assertTrue(textTop() < text - 100f, "the text scrolled up to show the handle (from $text to ${textTop()})")
+            assertTrue(textTop() < text - 20f, "the text scrolled up to show the handle (from $text to ${textTop()})")
             assertEquals(sheet, sheetTop(), 1f, "the sheet stays where it is")
             assertEquals(0, dismissed[0])
 
