@@ -155,7 +155,7 @@ class SharedActivityStoreInboxInPlaceTest {
      * #raft-architecture:#81 (thread E, `thread_reply` `unread=2/3`, no `reread=position`): a
      * `thread:updated` whose reply count is more than one past the row's carries replies this client
      * never saw. The in-place patch counts the one reply it carries; the list is then read
-     * (throttled), as the position path re-reads the row (`row_reply_gap`). Before, nothing read it
+     * (throttled, trigger `reply_gap`), as the position path re-reads the row (`row_reply_gap`). Before, nothing read it
      * and the row stayed one or more short until a later read. One reply past the row (no gap) still
      * reads nothing.
      */
@@ -178,7 +178,7 @@ class SharedActivityStoreInboxInPlaceTest {
         advanceTimeBy(ActivityRealtimeBackgroundRefreshIntervalMillis + 1L)
         runCurrent()
         assertEquals(2, f.inbox.reads.size, "the gap reads the list")
-        assertEquals(InboxRefreshTriggerCount(InboxRefreshTrigger.ThreadReply), f.inbox.reads.last().trigger)
+        assertEquals(InboxRefreshTriggerCount(InboxRefreshTrigger.ReplyGap), f.inbox.reads.last().trigger)
     }
 
     /**

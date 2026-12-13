@@ -118,7 +118,7 @@ enum class InboxRefreshTrigger(val wireValue: String) {
     RowPartialRead("row_partial_read"),
     /** A row re-read's answer left out a listed row: the list is re-read (`realtime_fallback`). */
     RowMissing("row_missing"),
-    /** `thread:updated` whose `replyCount` is more than one past the listed thread row's (web `reply_gap`; a list read, not sent today). */
+    /** `thread:updated` whose `replyCount` is more than one past the listed thread row's (web `reply_gap`): a list read, sent by the in-place path the position rule does not take (#raft-architecture:#81). */
     ReplyGap("reply_gap"),
     /** `inbox_row_position_v1`: `thread:updated` said the listed thread row missed replies; that row only is re-read. */
     RowReplyGap("row_reply_gap"),

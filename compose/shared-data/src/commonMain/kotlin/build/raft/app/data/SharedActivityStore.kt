@@ -138,6 +138,8 @@ private enum class RealtimeRowPatch {
     NeedsRead,
     /** `inbox_row_position_v1`: the row cannot be judged here; that one row is re-read (`?ids=`), not the list. */
     RowReread,
+    /** #raft-architecture:#81: the row took the frame, but its reply count says replies were missed: the list is re-read (`reply_gap`). */
+    ReplyGapRead,
 }
 
 /**
@@ -2403,6 +2405,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         if (syncInboxRowsOnLocked()) null else scheduleRealtimeBackgroundReconcileLocked(trigger)
                     }
                     RealtimeRowPatch.NeedsRead -> scheduleRealtimeBackgroundReconcileLocked(trigger)
+                    RealtimeRowPatch.ReplyGapRead -> scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.ReplyGap)
                 }
             }
             // Non-All filters (Unread / Mentions): skip full reload on unlisted unfollowed thread replies.
@@ -3147,8 +3150,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // #raft-architecture:#81: a reply count more than one past the listed row's means replies this
         // client never saw (web isThreadReplyGap). The frame counts one of them; the others only the
         // server can count, so the list is read again, as the position path re-reads the row
-        // (`row_reply_gap`). Before, this path took the one reply and kept the rest uncounted until
-        // some later read.
+        // (`row_reply_gap`); the read says `reply_gap`. Before, this path took the one reply and kept
+        // the rest uncounted until some later read.
         val existing = snapshot.items[existingIndex]
         val replyGap = event.replyCount - existing.replyCount > 1
         val replyPatch = patchThreadRowWithMessage(existingIndex, reply, intent, current, snapshot, inPlace)
@@ -3157,7 +3160,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             diagnosticsLogger(
                 "activity_inplace event=reply_gap key=${existing.key} replyCount=${event.replyCount}/${existing.replyCount}"
             )
-            return RealtimeRowPatch.NeedsRead
+            return RealtimeRowPatch.ReplyGapRead
         }
         return if (replyPatch == RealtimeRowPatch.Unchanged && metaPatched) RealtimeRowPatch.Patched else replyPatch
     }
@@ -5462,7 +5465,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 requestSyncPullLocked(if (event is ThreadUpdated) "thread_reply_absent" else "message_absent")
                 true
             }
-            RealtimeRowPatch.NeedsRead -> false
+            RealtimeRowPatch.NeedsRead,
+            RealtimeRowPatch.ReplyGapRead -> false
         }
     }
 
