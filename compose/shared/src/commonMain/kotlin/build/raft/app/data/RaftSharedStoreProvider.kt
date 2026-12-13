@@ -1288,9 +1288,10 @@ internal class RaftSharedStoreProvider private constructor(
     internal val artifactsHomeSnapshotCache = ArtifactsHomeSnapshotCache()
 
     /**
-     * #proj-mobile:#638: pre-seeds the task conversation header ref + [task] snapshot in
-     * [threadPayloadStore] before pushing a task conversation from a surface that already holds
-     * [task] (Tasks tab, pending task hand-off), so the pushed page builds its header on Frame 1.
+     * #proj-mobile:#638: pre-seeds the [task] snapshot in [threadPayloadStore] before pushing a
+     * task conversation from a surface that already holds [task] (Tasks tab, pending task
+     * hand-off), so the pushed page builds its header on Frame 1 while leaving the authoritative
+     * ref cache to the server fetch.
      */
     internal fun seedTaskConversationHeaderHint(
         serverId: String?,
@@ -1314,15 +1315,7 @@ internal class RaftSharedStoreProvider private constructor(
                 serverId = cleanServerId,
                 conversationChannelId = cleanConversationId,
             )
-        val ref =
-            task.channelId?.let { parentChannelId ->
-                TaskConversationChannelRef(
-                    conversationChannelId = cleanConversationChannelId,
-                    parentChannelId = parentChannelId,
-                    taskId = task.id,
-                )
-            }
-        threadPayloadStore.seedTaskConversationHeaderHint(key = key, ref = ref, task = task)
+        threadPayloadStore.seedTaskConversationHeaderHint(key = key, task = task)
     }
 
     /** The account's local data on sign-out and on server-access loss (see the class). */

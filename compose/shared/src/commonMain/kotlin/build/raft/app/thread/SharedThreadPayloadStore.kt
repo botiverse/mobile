@@ -194,29 +194,20 @@ internal class SharedThreadPayloadStore(
         }
 
     /**
-     * #proj-mobile:#638: pre-seeds the known task conversation ref and [task] right before opening
-     * from a surface that already holds the [build.raft.app.model.TaskSummary] (such as the app
-     * shell's Tasks tab), so the pushed page builds its header in Frame 1 instead of mid-slide.
-     * Never overwrites an already-cached ref.
+     * #proj-mobile:#638: pre-seeds the known [task] snapshot right before opening from a surface
+     * that already holds the [build.raft.app.model.TaskSummary] (such as the app shell's Tasks
+     * tab), so the pushed page builds its header in Frame 1 instead of mid-slide. Leaves
+     * [taskConversationRefs] untouched so the authoritative ref still comes from the server fetch.
      */
     fun seedTaskConversationHeaderHint(
         key: SharedTaskConversationRefKey,
-        ref: TaskConversationChannelRef?,
-        task: build.raft.app.model.TaskSummary?,
+        task: build.raft.app.model.TaskSummary,
     ) {
         synchronized(taskConversationRefLock) {
-            if (ref != null && ref.conversationChannelId.value == key.conversationChannelId && !taskConversationRefs.containsKey(key)) {
-                taskConversationRefs[key] = ref
-                while (taskConversationRefs.size > SharedThreadTaskConversationRefCacheLimit) {
-                    taskConversationRefs.remove(taskConversationRefs.keys.first())
-                }
-            }
-            if (task != null) {
-                taskConversationSeedTasks.remove(key)
-                taskConversationSeedTasks[key] = task
-                while (taskConversationSeedTasks.size > SharedThreadTaskConversationRefCacheLimit) {
-                    taskConversationSeedTasks.remove(taskConversationSeedTasks.keys.first())
-                }
+            taskConversationSeedTasks.remove(key)
+            taskConversationSeedTasks[key] = task
+            while (taskConversationSeedTasks.size > SharedThreadTaskConversationRefCacheLimit) {
+                taskConversationSeedTasks.remove(taskConversationSeedTasks.keys.first())
             }
         }
     }
