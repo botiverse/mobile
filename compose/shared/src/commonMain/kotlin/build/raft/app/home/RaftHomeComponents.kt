@@ -402,6 +402,27 @@ internal val HomeServerSwitcherMenuMaxWidth = 480.dp
 // row's end; the link's `pr-1` is the 4dp between the check (or count) and the grip.
 private val HomeServerSwitcherDragHandleWidth = 24.dp
 private val HomeServerSwitcherDragHandleGap = 4.dp
+
+internal data class HomeServerSwitcherDragHandleLayout(
+    val widthPx: Int,
+    val offsetXPx: Int,
+)
+
+/**
+ * Clamps the drag handle's negative-overlap width so narrow or zero-width layout passes never
+ * report a negative size to Compose (Hands iOS crash 9d5eaba0, #wg-mobile-feedback:#384).
+ */
+internal fun homeServerSwitcherDragHandleLayout(
+    measuredWidthPx: Int,
+    desiredOverlapPx: Int,
+): HomeServerSwitcherDragHandleLayout {
+    val safeMeasured = measuredWidthPx.coerceAtLeast(0)
+    val appliedOverlap = desiredOverlapPx.coerceIn(0, safeMeasured)
+    return HomeServerSwitcherDragHandleLayout(
+        widthPx = safeMeasured - appliedOverlap,
+        offsetXPx = -appliedOverlap,
+    )
+}
 // web AvatarSlot `switcher-row`: raft-ui `md` (35) by touch.
 private val HomeServerSwitcherMenuAvatarSize = 35.dp
 internal val HomeServerSwitcherDragHandleIconName = RaftLucideIconName.GripVertical
@@ -8704,8 +8725,14 @@ internal fun ServerSwitcherRow(
                     Modifier
                         .layout { measurable, constraints ->
                             val placeable = measurable.measure(constraints)
-                            val overlap = (10.dp - HomeServerSwitcherDragHandleGap).roundToPx()
-                            layout(placeable.width - overlap, placeable.height) { placeable.placeRelative(-overlap, 0) }
+                            val dragLayout =
+                                homeServerSwitcherDragHandleLayout(
+                                    measuredWidthPx = placeable.width,
+                                    desiredOverlapPx = (10.dp - HomeServerSwitcherDragHandleGap).roundToPx(),
+                                )
+                            layout(dragLayout.widthPx, placeable.height) {
+                                placeable.placeRelative(dragLayout.offsetXPx, 0)
+                            }
                         }
                         .width(HomeServerSwitcherDragHandleWidth),
                 contentAlignment = Alignment.Center,
