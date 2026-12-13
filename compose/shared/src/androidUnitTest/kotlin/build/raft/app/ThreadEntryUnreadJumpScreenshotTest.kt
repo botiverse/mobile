@@ -374,17 +374,17 @@ class ThreadEntryUnreadJumpScreenshotTest {
                 findNodeWithText(composeRoot, "12 unread")
 
                 val clickedJump = initialPill.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
-                assertEquals(true, clickedJump)
+                assertTrue(clickedJump == true)
                 flushComposeLayout(composeRoot)
 
-                assertEquals(listOf(ThreadOutlineJumpAction to "m-3"), jumpEvents)
+                assertEquals(listOf<Pair<String, String?>>(ThreadOutlineJumpAction to "m-3"), jumpEvents)
                 val busyPill = findNodeWithTag(composeRoot, ThreadEntryUnreadJumpPillTestTag)
                 assertNotNull(busyPill.config.getOrNull(SemanticsProperties.Disabled))
                 findNodeWithText(composeRoot, "Loading messages…")
 
                 val dismiss = findNodeWithTag(composeRoot, ThreadEntryUnreadJumpDismissTestTag)
                 val clickedDismiss = dismiss.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
-                assertEquals(true, clickedDismiss)
+                assertTrue(clickedDismiss == true)
                 flushComposeLayout(composeRoot)
 
                 val composeViewRoot = composeRoot as ViewRootForTest
@@ -395,7 +395,7 @@ class ThreadEntryUnreadJumpScreenshotTest {
                             val tag = node.config.getOrNull(SemanticsProperties.TestTag)
                             tag == ThreadEntryUnreadJumpPillTestTag || tag == ThreadEntryUnreadJumpDismissTestTag
                         }
-                assertEquals(false, remaining)
+                assertTrue(!remaining)
             },
             content = {
                 CompositionLocalProvider(
