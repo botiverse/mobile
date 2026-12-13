@@ -359,6 +359,36 @@ class SharedActivityStorePositionAuditTest {
         val followup = f.audits.last()
         assertEquals("match", followup.result)
         assertTrue(followup.outcomeDetail.contains(";position=30/30;followup=behind;"), followup.outcomeDetail)
+        // #raft-architecture:#81: the row's first full judgment after the partial one.
+        assertTrue(followup.outcomeDetail.endsWith(";after_up_to_answer=1"), followup.outcomeDetail)
+    }
+
+    /**
+     * #raft-architecture:#81 (Tenny option A): a re-read that is not an audit, whose answer is behind
+     * the row, judges the merged row too (it used to judge the raw answer: a false drift, App 1.39.1
+     * row_unjudged samples B/C/F), and reads the row no more.
+     */
+    @Test
+    fun aRereadAnswerBehindTheRowJudgesTheMergedRowAndReadsNoFollowup() = runTest {
+        val f = loadedStore(listOf(snapshot(listOf(channelRow))))
+        // At or below the row's position, never applied: the row is re-read.
+        f.store.dispatch(live("m-5", "channel-1", seq = 5L))
+        runCurrent()
+        // Applied before that answer: 1 unread at 11.
+        applyLive(f, 1)
+        untilRowRead()
+        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(channelRow))))
+        runCurrent()
+
+        val check = f.checks.map { it.second }.single()
+        assertEquals(InboxRefreshTrigger.AmbiguousSeq, check.trigger)
+        assertEquals("match_up_to_answer" to 1, check.result to check.sampleRate)
+        assertTrue(check.outcomeDetail.contains(";unread=1/0;mention=0/0;position=11/10;answer_behind=1;merged=1/11"), check.outcomeDetail)
+        assertEquals(1, f.row("channel:channel-1").unreadCount)
+
+        advanceTimeBy(ActivityAuditFollowupDelayMillis + 1L)
+        untilRowRead()
+        assertEquals(1, f.inbox.rowReads.size, "no follow-up read for a re-read that is not an audit")
     }
 
     @Test

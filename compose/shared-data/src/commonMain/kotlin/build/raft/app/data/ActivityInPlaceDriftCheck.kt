@@ -47,6 +47,19 @@ import kotlinx.serialization.json.putJsonObject
  */
 @RaftCoreInternalApi const val ActivityServedAheadFollowupTtlMillis = 300_000L
 
+/**
+ * `#raft-architecture:#81` (Tenny option A): the result suffix of a check that judged the merged row
+ * because the answer was behind the row (verified only up to the answer).
+ */
+@RaftCoreInternalApi const val ActivityInPlaceUpToAnswerSuffix = "_up_to_answer"
+
+/**
+ * Results that judge nothing (an expiry, a not-judged audit, a `served_ahead` and its follow-up or
+ * expiry): they neither carry nor clear a row's `_up_to_answer` mark.
+ */
+private val ActivityInPlaceUnjudgedResults =
+    setOf("expired", "not_judged", "served_ahead", "served_ahead_followup", "served_ahead_expired")
+
 /** Cap on concurrent pending `served_ahead` convergence follow-ups per store. */
 @RaftCoreInternalApi const val ActivityServedAheadFollowupsCap = 200
 
@@ -110,7 +123,10 @@ data class ActivityInPlaceCheck(
     /** The live event that patched the row (or found it absent). */
     val trigger: InboxRefreshTrigger,
     val rowExisted: Boolean,
-    /** `match`, `appeared`, `absent`, or the drifts joined by `+` (`served_ahead`, `unread`, `mention`, `order`). */
+    /**
+     * `match`, `appeared`, `absent`, or the drifts joined by `+` (`served_ahead`, `unread`, `mention`, `order`);
+     * a row re-read's answer behind the row adds `_up_to_answer` (#raft-architecture:#81).
+     */
     val result: String,
     val outcome: ActivityInPlaceCheckOutcome,
     /** 1 for a conflict, [ActivityInPlaceNoopSample] for a sampled noop. */
@@ -539,6 +555,13 @@ private fun InboxItem.isConversationRow(): Boolean =
 
     private val expectations = LinkedHashMap<String, Expectation>()
     private val servedAheadFollowups = LinkedHashMap<String, PendingServedAheadFollowup>()
+
+    /**
+     * `#raft-architecture:#81` (Tenny 8e6dea96): rows (by entity key) whose last check was an
+     * `_up_to_answer` one and that no full judgment has followed yet. In memory only, never persisted
+     * (lost with the process); capped at [ActivityInPlaceExpectationsCap], oldest first.
+     */
+    private val upToAnswerRows = LinkedHashSet<String>()
     private var noopChecks = 0L
     private var expiredAbsentChecks = 0L
 
@@ -557,6 +580,27 @@ private fun InboxItem.isConversationRow(): Boolean =
     fun clear() {
         expectations.clear()
         servedAheadFollowups.clear()
+        upToAnswerRows.clear()
+    }
+
+    /** The row waits for its full judgment after an `_up_to_answer` check: that check is never sampled out. */
+    private fun awaitsFullJudgment(entityId: String): Boolean = entityId in upToAnswerRows
+
+    /**
+     * `#raft-architecture:#81`: an `_up_to_answer` check marks its row (a repeat keeps the one mark and
+     * does not carry it). The row's next full judgment (a result in neither
+     * [ActivityInPlaceUnjudgedResults] nor ending in [ActivityInPlaceUpToAnswerSuffix]) is sent with
+     * sample rate 1 and `;after_up_to_answer=1`, and clears the mark.
+     */
+    private fun withUpToAnswerMark(check: ActivityInPlaceCheck): ActivityInPlaceCheck {
+        if (check.result.endsWith(ActivityInPlaceUpToAnswerSuffix)) {
+            upToAnswerRows.remove(check.entityId)
+            upToAnswerRows.add(check.entityId)
+            while (upToAnswerRows.size > ActivityInPlaceExpectationsCap) upToAnswerRows.remove(upToAnswerRows.first())
+            return check
+        }
+        if (check.result in ActivityInPlaceUnjudgedResults || !upToAnswerRows.remove(check.entityId)) return check
+        return check.copy(sampleRate = 1, outcomeDetail = check.outcomeDetail + ";after_up_to_answer=1")
     }
 
     /** A row patched in place by a live message. */
@@ -1099,17 +1143,20 @@ private fun InboxItem.isConversationRow(): Boolean =
             val agrees =
                 result == "match" ||
                     (result == "appeared" && expected.reread != ActivityInPlaceRereadUnfollowed)
-            // Every conflict; one agreement in ActivityInPlaceNoopSample (counted, so exact over a session).
-            if (agrees && noopChecks++ % ActivityInPlaceNoopSample != 0L) continue
+            val entityId = localRow?.key ?: servedRow?.key ?: scopeId
+            // Every conflict; one agreement in ActivityInPlaceNoopSample (counted, so exact over a session),
+            // unless the row waits for its full judgment after an `_up_to_answer` check.
+            val sampled = agrees && !awaitsFullJudgment(entityId)
+            if (sampled && noopChecks++ % ActivityInPlaceNoopSample != 0L) continue
             val conflictField = if (agrees) null else classifyInPlaceDriftField(driftList)
-            checks +=
+            checks += withUpToAnswerMark(
                 ActivityInPlaceCheck(
-                    entityId = localRow?.key ?: servedRow?.key ?: scopeId,
+                    entityId = entityId,
                     trigger = expected.trigger,
                     rowExisted = expected.existed,
                     result = result,
                     outcome = if (agrees) ActivityInPlaceCheckOutcome.Noop else ActivityInPlaceCheckOutcome.Conflict,
-                    sampleRate = if (agrees) ActivityInPlaceNoopSample else 1,
+                    sampleRate = if (sampled) ActivityInPlaceNoopSample else 1,
                     outcomeDetail =
                         "trigger=${expected.trigger.wireValue};existed=${if (expected.existed) 1 else 0};result=$result$detail" +
                             (conflictField?.let { ";field=${it.wireValue}" } ?: "") +
@@ -1122,6 +1169,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                     resumed = read.resumed,
                     field = conflictField,
                 )
+            )
         }
         return checks
     }
@@ -1226,15 +1274,17 @@ private fun InboxItem.isConversationRow(): Boolean =
         val agrees =
             result == "match" ||
                 (result == "appeared" && expected.reread != ActivityInPlaceRereadUnfollowed)
-        if (agrees && noopChecks++ % ActivityInPlaceNoopSample != 0L) return null
+        val entityId = localRow?.key ?: servedRow.key
+        val sampled = agrees && !awaitsFullJudgment(entityId)
+        if (sampled && noopChecks++ % ActivityInPlaceNoopSample != 0L) return null
         val conflictField = if (agrees) null else classifyInPlaceDriftField(driftList)
-        return ActivityInPlaceCheck(
-            entityId = localRow?.key ?: servedRow.key,
+        return withUpToAnswerMark(ActivityInPlaceCheck(
+            entityId = entityId,
             trigger = expected.trigger,
             rowExisted = expected.existed,
             result = result,
             outcome = if (agrees) ActivityInPlaceCheckOutcome.Noop else ActivityInPlaceCheckOutcome.Conflict,
-            sampleRate = if (agrees) ActivityInPlaceNoopSample else 1,
+            sampleRate = if (sampled) ActivityInPlaceNoopSample else 1,
             outcomeDetail =
                 "trigger=${expected.trigger.wireValue};existed=${if (expected.existed) 1 else 0};result=$result$detail" +
                     (conflictField?.let { ";field=${it.wireValue}" } ?: "") +
@@ -1246,7 +1296,7 @@ private fun InboxItem.isConversationRow(): Boolean =
             fetchReason = read.fetchReason ?: "none",
             resumed = read.resumed,
             field = conflictField,
-        )
+        ))
     }
 
     /**
@@ -1305,11 +1355,14 @@ private fun InboxItem.isConversationRow(): Boolean =
      * again too is `not_judged` / `moved` with `;followup=moved`. The caller that cannot schedule the
      * follow-up records the audit `not_judged` / `moved` itself, with the returned detail.
      *
-     * An audit answer behind the row judges [merged] (the row once the answer is taken) instead:
-     * `match_up_to_answer` or the drift with `_up_to_answer`, and `;answer_behind=1`; it then asks for
-     * a `behind` follow-up, judged in full. A follow-up whose answer is still behind is
-     * `not_judged` / `answer_behind`. Returns the check to send (null: none, or a sampled-out
-     * agreement) and the follow-up asked for, if any.
+     * An answer behind the row, whatever [trigger] (#raft-architecture:#81, Tenny option A; it was
+     * audits only), judges [merged] (the row once the answer is taken: the answer plus the live
+     * messages applied above it) instead: `match_up_to_answer` or the drift with `_up_to_answer`,
+     * `;answer_behind=1;merged=U/P`, always sent. Only an audit then asks for a `behind` follow-up,
+     * judged in full; an audit follow-up whose answer is still behind is `not_judged` /
+     * `answer_behind`. The row's next full judgment (here, by a list answer or by a sync row) is
+     * always sent with `;after_up_to_answer=1` ([withUpToAnswerMark]). Returns the check to send
+     * (null: none, or a sampled-out agreement) and the follow-up asked for, if any.
      */
     fun checkRow(
         local: InboxItem,
@@ -1331,9 +1384,10 @@ private fun InboxItem.isConversationRow(): Boolean =
             if (audit.followup == null) return null to ActivityAuditFollowupAsk(ActivityAuditFollowupOrigin.Moved, detail)
             return notJudged(local, ActivityAuditNotJudgedCause.Moved, backend, detail) to null
         }
-        val behind = audit != null && localSeq != null && servedSeq != null && compareActivitySeq(servedSeq, localSeq) < 0
-        if (behind && audit!!.followup != null) return notJudged(local, ActivityAuditNotJudgedCause.AnswerBehind, backend, detail) to null
-        val judged = if (behind && merged != null) merged else served
+        val behind = localSeq != null && servedSeq != null && compareActivitySeq(servedSeq, localSeq) < 0
+        if (behind && audit?.followup != null) return notJudged(local, ActivityAuditNotJudgedCause.AnswerBehind, backend, detail) to null
+        val upToAnswer = behind && merged != null
+        val judged = if (upToAnswer) merged!! else served
         val judgedSeq = judged.latestActivitySeq
         val now = nowMillis()
         val drift =
@@ -1376,27 +1430,28 @@ private fun InboxItem.isConversationRow(): Boolean =
             ) to null
         }
         val agrees = drift.isEmpty()
-        val sampled = agrees && audit == null
+        val sampled = agrees && audit == null && !upToAnswer && !awaitsFullJudgment(local.key)
         if (sampled && noopChecks++ % ActivityInPlaceNoopSample != 0L) return null to null
-        val upToAnswer = behind && merged != null
         val result = (if (agrees) "match" else drift.joinToString("+")) + if (upToAnswer) "_up_to_answer" else ""
         val conflictField = if (agrees) null else classifyInPlaceDriftField(drift)
         val fullDetail =
             detail +
                 (conflictField?.let { ";field=${it.wireValue}" } ?: "") +
                 if (upToAnswer) ";answer_behind=1;merged=${judged.unreadCount}/${judgedSeq ?: "-"}$mergeNote" else ""
-        return rowCheck(
-            entityId = local.key,
-            trigger = trigger,
-            outcome = if (agrees) ActivityInPlaceCheckOutcome.Noop else ActivityInPlaceCheckOutcome.Conflict,
-            result = result,
-            detail = fullDetail,
-            sampleRate = if (sampled) ActivityInPlaceNoopSample else 1,
-            backend = backend,
-            notJudgedCause = null,
-            now = now,
-            field = conflictField,
-        ) to if (upToAnswer) ActivityAuditFollowupAsk(ActivityAuditFollowupOrigin.Behind, detail) else null
+        val check =
+            rowCheck(
+                entityId = local.key,
+                trigger = trigger,
+                outcome = if (agrees) ActivityInPlaceCheckOutcome.Noop else ActivityInPlaceCheckOutcome.Conflict,
+                result = result,
+                detail = fullDetail,
+                sampleRate = if (sampled) ActivityInPlaceNoopSample else 1,
+                backend = backend,
+                notJudgedCause = null,
+                now = now,
+                field = conflictField,
+            )
+        return withUpToAnswerMark(check) to if (upToAnswer && audit != null) ActivityAuditFollowupAsk(ActivityAuditFollowupOrigin.Behind, detail) else null
     }
 
     /**

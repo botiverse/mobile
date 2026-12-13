@@ -25,7 +25,9 @@ import kotlinx.serialization.json.jsonPrimitive
  * (a `GET /api/sync/changes` `inbox_row` change on the held row: an upsert is an `answer` step, a
  * delete a `syncDelete` step; the row may end `removed`; slock #15312), and `read_state_fold`
  * (how accepted read-state versions fold into the row's read seq and Mark as Unread ceiling;
- * slock #15307 ↔ mobile #4924).
+ * slock #15307 ↔ mobile #4924). Also `inplace_check` (#raft-architecture:#81): the
+ * `activity:inplace_check` a row re-read's answer records, above all one behind the row
+ * (`_up_to_answer`, `answer_behind=1`, then `after_up_to_answer=1` on the row's next full judgment).
  *
  * The decoder is lenient per case, like [decodeUnreadContractCase]: an unknown `act`, `formatVersion`,
  * field or expectation key skips and reports that one case (never fails the suite, never passes it).
@@ -205,7 +207,25 @@ internal data class ActivityRowExpectation(
     val removed: Boolean? = null,
     val verdict: ActivityRowVerdict? = null,
     val flagOn: ActivityRowFlagOnExpectations? = null,
+    /** `inplace_check` only: the checks the last step recorded for the row, in order. */
+    val checks: List<ActivityRowInPlaceCheck>? = null,
 )
+
+/**
+ * `inplace_check`: one `activity:inplace_check` recorded for the row. [merged] with [answerBehind]
+ * only (`;merged=<unreadCount>/<position>`); [reported] `always` (sample rate 1) or `sampled`.
+ */
+@Serializable
+internal data class ActivityRowInPlaceCheck(
+    val result: String,
+    val answerBehind: Boolean,
+    val merged: ActivityRowInPlaceMerged? = null,
+    val afterUpToAnswer: Boolean,
+    val reported: String,
+)
+
+@Serializable
+internal data class ActivityRowInPlaceMerged(val unreadCount: Int, val position: String?)
 
 @Serializable
 internal data class ActivityRowFlagOnExpectations(
@@ -224,6 +244,8 @@ internal data class ActivityRowCheckpoint(
     val removed: Boolean? = null,
     /** `read_state_fold` only: either a JSON array of `"markUnread"` / `"read"`, or `"forget"`. */
     val events: JsonElement? = null,
+    /** `inplace_check` only: the checks this step recorded for the row, in order. */
+    val checks: List<ActivityRowInPlaceCheck>? = null,
 )
 
 @Serializable
@@ -261,7 +283,7 @@ private val ActivityRowActs = setOf("liveMessage", "answer", "read", "markUnread
 /** `joint_live` acts beyond [ActivityRowActs] (`localRead` is also a position act, README "Acts"). */
 private val ActivityRowJointActs = setOf("liveMessage", "answer", "localRead", "wait")
 
-private val ActivityRowRules = setOf("position", "predicate", "sync_inbox_row", "read_state_fold", "left_out", "joint_live")
+private val ActivityRowRules = setOf("position", "predicate", "sync_inbox_row", "read_state_fold", "left_out", "joint_live", "inplace_check")
 
 private val ActivityRowFoldEventNames = setOf("markUnread", "read")
 

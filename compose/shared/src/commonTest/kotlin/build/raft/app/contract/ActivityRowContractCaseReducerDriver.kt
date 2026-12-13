@@ -34,7 +34,8 @@ internal fun runActivityRowCaseOnReducer(case: ActivityRowContractCase): List<St
     val expect = case.expect ?: return listOf("an agreed case has no expect")
     return when (case.rule) {
         "predicate" -> runPredicateOnReducer(case, expect)
-        "position", "sync_inbox_row", "left_out" -> runPositionOnReducer(case, expect)
+        // inplace_check: its rows only; its checks are the store's (ActivityRowContractCasesTest).
+        "position", "sync_inbox_row", "left_out", "inplace_check" -> runPositionOnReducer(case, expect)
         else -> listOf("unknown rule '${case.rule}'")
     }
 }
@@ -123,7 +124,8 @@ private fun ActivityRowState.shown(key: String): JsonElement =
  */
 private fun runPositionOnReducer(case: ActivityRowContractCase, expect: ActivityRowExpectation): List<String> {
     val given = case.given.row ?: return listOf("no given.row")
-    val expectedReread = expect.reread ?: return listOf("no expected reread")
+    // inplace_check states no reread (its checks say what was judged).
+    val expectedReread = if (case.rule == "inplace_check") null else expect.reread ?: return listOf("no expected reread")
     val sync = case.rule == "sync_inbox_row"
     val leftOut = case.rule == "left_out"
     val failures = mutableListOf<String>()

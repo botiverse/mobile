@@ -7,6 +7,7 @@
   "status": "agreed",
   "sources": {
     "web": [
+      "packages/web/src/store/inboxInFlightReadHold.ts (inFlightReadHoldsAnswer: before the read's own ack)",
       "packages/web/src/store/activityReadState.ts (activityReadHoldCovers: the ack's maxReadSeq)",
       "packages/shared/src/activityRowPosition.ts (reduceActivityRow: readSeq)"
     ],
@@ -14,13 +15,6 @@
       "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/SharedActivityLocalMutationOverlay.kt (holds: isPastReadAck)"
     ]
   },
-  "knownGaps": [
-    {
-      "client": "web",
-      "reason": "Web's store driver (contractCases.activityRow.test.ts part 5) drives only a counted live message and no persisted `read`; web's hold is expected to pass (activityReadHoldCovers) once the driver learns them.",
-      "followUp": "#raft-architecture:#67 (Scout)"
-    }
-  ],
   "given": { "row": { "unreadCount": 1, "hasMention": false, "position": "100", "mentionOnly": false } },
   "steps": [
     { "act": "liveMessage", "seq": "105", "counts": false, "mentionsViewer": false, "moves": false },
