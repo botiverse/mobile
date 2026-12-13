@@ -701,9 +701,13 @@ internal fun raftArtifactViewerPagePath(target: ArtifactLinkTarget): String =
  * contract as `#panel=` (no bridge). Proposed to the web (2026-11-10); a web that does not know it
  * ignores it, and the App's own bar keeps Back meanwhile.
  */
-internal fun raftArtifactViewerBaseEmbedQuery(desktopModeOffered: Boolean = true, floatWindowOffered: Boolean = true): String =
+internal fun raftArtifactViewerBaseEmbedQuery(
+    desktopModeOffered: Boolean = true,
+    floatWindowOffered: Boolean = true,
+    rowExpandOffered: Boolean = false,
+): String =
     "embed=$SharedSettingsEmbedContract&shell=$SharedSettingsEmbedHostShell&back=$RAFT_ARTIFACT_VIEWER_HOST_BACK" +
-        "&$RAFT_ARTIFACT_VIEWER_HOST_MENU_PARAM=${raftArtifactViewerHostMenu(desktopModeOffered, floatWindowOffered)}" +
+        "&$RAFT_ARTIFACT_VIEWER_HOST_MENU_PARAM=${raftArtifactViewerHostMenu(desktopModeOffered, floatWindowOffered, rowExpandOffered)}" +
         "&$RAFT_ARTIFACT_VIEWER_HOST_OPEN_PARAM=$RAFT_ARTIFACT_VIEWER_HOST_OPEN_MESSAGE"
 
 /** [raftArtifactViewerBaseEmbedQuery] where Desktop Mode and the float window are offered (every App item in `hostMenu`). */
@@ -789,9 +793,21 @@ internal enum class RaftArtifactViewerHostAction(val wireName: String) {
     CopyLink("copy-link"),
     ShareLink("share-link"),
     FloatWindow("float-window"),
+
+    /**
+     * The row's Expand for the Artifact column (#proj-mobile:#636; web RowExpandAction, region `artifact`): the page
+     * draws it as a window control after its ⋯ where the App says its state (`hostExpanded=on|off`,
+     * [RAFT_ARTIFACT_VIEWER_HOST_EXPANDED_PARAM]; absent: not offered now), and a tap asks the App with
+     * `#host=row-expand` to expand the column to fill the row, or restore it. Named in `hostMenu` only in a column
+     * ([raftArtifactViewerEmbedQuery]: where it sends `hostHead`), never on a page of its own.
+     */
+    RowExpand("row-expand"),
 }
 
-/** Every [RaftArtifactViewerHostAction], comma-separated (a const: [RaftArtifactViewerEmbedQuery] is read before it). */
+/**
+ * Every [RaftArtifactViewerHostAction] a viewer as a page of its own offers, comma-separated (a const:
+ * [RaftArtifactViewerEmbedQuery] is read before it). [RaftArtifactViewerHostAction.RowExpand] is the Artifact column's.
+ */
 internal const val RAFT_ARTIFACT_VIEWER_HOST_MENU = "desktop-mode,copy-link,share-link,float-window"
 
 /** [RAFT_ARTIFACT_VIEWER_HOST_MENU] without Desktop Mode: where it is not offered ([raftArtifactViewerOffersDesktopMode]). */
@@ -806,12 +822,18 @@ internal const val RAFT_ARTIFACT_VIEWER_HOST_MENU_WITHOUT_DESKTOP = "copy-link,s
  * reused ([raftArtifactViewerKeptDocumentHostMenuMatches]) and is reloaded when the offer changes while it is shown (a
  * column resized across [RaftFilePreviewDesktopViewportWidth]).
  */
-internal fun raftArtifactViewerHostMenu(desktopModeOffered: Boolean, floatWindowOffered: Boolean = true): String =
+internal fun raftArtifactViewerHostMenu(
+    desktopModeOffered: Boolean,
+    floatWindowOffered: Boolean = true,
+    /** In the Artifact column ([RaftArtifactViewerHostAction.RowExpand]): its state is `hostExpanded`, kept live. */
+    rowExpandOffered: Boolean = false,
+): String =
     RaftArtifactViewerHostAction.entries
         .filter {
             when (it) {
                 RaftArtifactViewerHostAction.DesktopMode -> desktopModeOffered
                 RaftArtifactViewerHostAction.FloatWindow -> floatWindowOffered
+                RaftArtifactViewerHostAction.RowExpand -> rowExpandOffered
                 else -> true
             }
         }
@@ -1053,6 +1075,55 @@ internal fun raftArtifactViewerHostDesktopScript(webOrigin: String, desktopMode:
     )
 }
 
+/**
+ * The row's Expand state the App keeps in the page's address (#proj-mobile:#636, agreed with the web owner):
+ * `hostExpanded=on|off` in the Artifact column, where the row offers Expand ([RaftArtifactViewerHostAction.RowExpand]);
+ * absent where it does not (a page of its own, a row with no other column). Kept live as `hostDesktop` is
+ * ([raftArtifactViewerHostExpandedScript]): replaced in place, never a reload, never a reason not to reuse a document.
+ */
+internal const val RAFT_ARTIFACT_VIEWER_HOST_EXPANDED_PARAM = "hostExpanded"
+
+/** `hostExpanded` as the App writes it: `on`/`off`, null (absent) where the row offers no Expand. */
+internal fun raftArtifactViewerHostExpandedValue(expanded: Boolean?): String? =
+    expanded?.let { if (it) "on" else "off" }
+
+/** Whether [url] already says [expanded] ([raftArtifactViewerHostExpandedValue]). */
+internal fun raftArtifactViewerAddressSaysExpanded(url: String, expanded: Boolean?): Boolean =
+    raftArtifactViewerQueryParam(url, RAFT_ARTIFACT_VIEWER_HOST_EXPANDED_PARAM) == raftArtifactViewerHostExpandedValue(expanded)
+
+/** [url] with `hostExpanded` set to [expanded] (removed when null); the rest stays as it is. */
+internal fun raftArtifactViewerWithHostExpanded(url: String, expanded: Boolean?): String {
+    val fragment = url.indexOf('#').let { if (it < 0) "" else url.substring(it) }
+    val beforeFragment = url.removeSuffix(fragment)
+    val path = beforeFragment.substringBefore('?')
+    val kept =
+        beforeFragment.substringAfter('?', missingDelimiterValue = "")
+            .split('&')
+            .filter { it.isNotEmpty() && it.substringBefore('=') != RAFT_ARTIFACT_VIEWER_HOST_EXPANDED_PARAM }
+    val params = kept + listOfNotNull(raftArtifactViewerHostExpandedValue(expanded)?.let { "$RAFT_ARTIFACT_VIEWER_HOST_EXPANDED_PARAM=$it" })
+    return if (params.isEmpty()) path + fragment else path + "?" + params.joinToString("&") + fragment
+}
+
+/**
+ * Puts the row's Expand state in the page's address (`hostExpanded`, replaced: no history entry, no load; removed when
+ * null) and tells the page (`raft:host-state`), as [raftArtifactViewerHostDesktopScript] does Desktop Mode's: on
+ * Expand, on Restore (pressed again, Back, another Artifact opened), and where a route dropped it.
+ */
+internal fun raftArtifactViewerHostExpandedScript(webOrigin: String, expanded: Boolean?): String {
+    val param = Json.encodeToString(String.serializer(), RAFT_ARTIFACT_VIEWER_HOST_EXPANDED_PARAM)
+    val value = raftArtifactViewerHostExpandedValue(expanded)?.let { Json.encodeToString(String.serializer(), it) } ?: "null"
+    return raftArtifactViewerGuardedScript(
+        webOrigin,
+        """
+        var url = new URL(window.location.href);
+        var value = $value;
+        if (value === null) url.searchParams.delete($param); else url.searchParams.set($param, value);
+        if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url.href);
+        window.dispatchEvent(new Event('raft:host-state'));
+        """.trimIndent(),
+    )
+}
+
 /** Whether [url] already says [hostHead] ([raftArtifactViewerHostHeadOrNull]; null: that it carries none). */
 internal fun raftArtifactViewerAddressSaysHostHead(url: String, hostHead: Int?): Boolean =
     raftArtifactViewerQueryParam(url, RAFT_ARTIFACT_VIEWER_HOST_HEAD_PARAM) == raftArtifactViewerHostHeadOrNull(hostHead)?.toString()
@@ -1111,7 +1182,9 @@ internal fun raftArtifactViewerEmbedQuery(
     desktopModeOffered: Boolean = true,
     floatWindowOffered: Boolean = true,
 ): String =
-    raftArtifactViewerBaseEmbedQuery(desktopModeOffered, floatWindowOffered) +
+    // The row's Expand goes with `hostHead`: both are the Artifact column's alone, so a kept document that latched one
+    // latched the other ([RaftArtifactViewerCache.keptDocumentUsable] matches `hostHead`), and none is reloaded for it.
+    raftArtifactViewerBaseEmbedQuery(desktopModeOffered, floatWindowOffered, rowExpandOffered = raftArtifactViewerHostHeadOrNull(hostHead) != null) +
         (raftArtifactViewerHostConversationOrNull(conversationId)?.let { "&$RAFT_ARTIFACT_VIEWER_HOST_CONVERSATION_PARAM=$it" } ?: "") +
         (raftArtifactViewerHostHeadOrNull(hostHead)?.let { "&$RAFT_ARTIFACT_VIEWER_HOST_HEAD_PARAM=$it" } ?: "") +
         (raftEmbeddedWebLangOrNull(langTag)?.let { "&$RAFT_EMBEDDED_WEB_LANG_PARAM=$it" } ?: "")

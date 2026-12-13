@@ -24,10 +24,11 @@ class RaftArtifactViewerHostMenuTest {
     fun hostMenuNamesDesktopModeOnlyWhereOffered() {
         assertEquals("desktop-mode,copy-link,share-link,float-window", raftArtifactViewerHostMenu(desktopModeOffered = true))
         assertEquals("copy-link,share-link,float-window", raftArtifactViewerHostMenu(desktopModeOffered = false))
-        // Every other App item stays in both lists.
+        // Every other App item stays in both lists (the row's Expand is the Artifact column's alone).
         for (action in RaftArtifactViewerHostAction.entries) {
-            assertTrue(action.wireName in raftArtifactViewerHostMenu(true).split(','))
-            assertEquals(action != RaftArtifactViewerHostAction.DesktopMode, action.wireName in raftArtifactViewerHostMenu(false).split(','))
+            val page = action != RaftArtifactViewerHostAction.RowExpand
+            assertEquals(page, action.wireName in raftArtifactViewerHostMenu(true).split(','))
+            assertEquals(page && action != RaftArtifactViewerHostAction.DesktopMode, action.wireName in raftArtifactViewerHostMenu(false).split(','))
         }
     }
 
