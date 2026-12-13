@@ -5243,14 +5243,6 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         this == ActivityLedgerFoldOutcome.Forget ||
             (this is ActivityLedgerFoldOutcome.Events && ActivityLedgerFoldEvent.MarkUnread in events)
 
-    private fun acknowledgeReadHoldsLocked(channelId: String, maxReadSeq: Long) {
-        val owner = overlayOwner() ?: return
-        val seq = maxReadSeq.takeIf { it >= 0L }?.toString() ?: return
-        _state.value.snapshot?.items
-            ?.filter { item -> item.readReceiptChannelId()?.value == channelId }
-            ?.forEach { item -> readOverlay.acknowledge(owner, item.key, seq) }
-    }
-
     /**
      * #raft-architecture:#67 (Tenny f9020bd2): a live message that counts as unread on a listed row and is past what
      * the read held here covered ends that read hold (web `releaseActivityReadHoldForMessage`). Served answers
@@ -5631,9 +5623,6 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         intent: SharedActivityIntent,
         markedUnread: Boolean = false,
     ): Job? {
-        // #raft-architecture:#67 (Tenny f9020bd2): the server's cursor, when it reaches a row as read here, is that
-        // read's ack: a held row is then shown unread again only by a served answer past it.
-        if (!markedUnread) acknowledgeReadHoldsLocked(channelId, maxReadSeq)
         projectRemoteReadByPositionLocked(channelId, maxReadSeq, intent)?.let { cleared ->
             // The read is persisted: the hold keeps a lagging answer from bringing the rows back, up to the read's
             // own seq only (an @ applied past it stays lit through the next answers, #raft-architecture:#67).

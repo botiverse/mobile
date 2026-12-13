@@ -401,6 +401,8 @@ private fun TestScope.runPositionCase(case: ActivityRowContractCase): List<Strin
     }
 
     val readOwner = ReadReceiptOwner("production", ViewerId, ServerIdValue)
+    // The revision of a local read whose write has not answered yet (a later `read` is its ack).
+    var pendingLocalRead: Long? = null
     case.steps.forEachIndexed { index, step ->
         when (step) {
             is ActivityRowStep.LiveMessage -> {
@@ -453,6 +455,19 @@ private fun TestScope.runPositionCase(case: ActivityRowContractCase): List<Strin
                 }
             is ActivityRowStep.Read -> {
                 val seq = step.seq.toLongOrNull() ?: return listOf("step ${index + 1}: seq ${step.seq} is not a 64-bit seq")
+                // A read while a local read waits for its write: that write's answer, the read's own ack
+                // (#raft-architecture:#67, Tenny f9020bd2: only this device's ack bounds its hold), then its read state.
+                pendingLocalRead?.let { revision ->
+                    pendingLocalRead = null
+                    h.store.dispatch(
+                        SharedActivityIntent.ApplyReadReceiptResult(
+                            request = ReadReceiptRequest.All(ChannelId(PositionChannel), readOwner, revision = revision),
+                            succeeded = true,
+                            maxReadSeq = seq,
+                        )
+                    )
+                    runCurrent()
+                }
                 h.store.dispatch(
                     SharedActivityIntent.ApplyRealtimeEvent(
                         PerReceiverReadStateChanged(
@@ -470,21 +485,16 @@ private fun TestScope.runPositionCase(case: ActivityRowContractCase): List<Strin
                 )
             }
             is ActivityRowStep.LocalRead -> {
-                // A read made here, not yet persisted: the prediction, then its confirmed write (the store's
-                // readOverlay hold starts there, ActivityHeldRead.Through the applied seqs). #raft-architecture:#67.
+                // A read made here, not yet persisted: the prediction (the store's readOverlay hold starts there,
+                // ActivityHeldRead.Through the applied seqs). Its write stays in flight until a later `read`, its ack.
+                // #raft-architecture:#67.
                 val revision = index + 1L
                 h.store.dispatch(
                     SharedActivityIntent.ApplyReadReceiptPrediction(
                         ReadReceiptPrediction(readOwner, ChannelId(PositionChannel), revision, ReadReceiptTarget.All)
                     )
                 )
-                runCurrent()
-                h.store.dispatch(
-                    SharedActivityIntent.ApplyReadReceiptResult(
-                        request = ReadReceiptRequest.All(ChannelId(PositionChannel), readOwner, revision = revision),
-                        succeeded = true,
-                    )
-                )
+                pendingLocalRead = revision
                 runCurrent()
             }
             // The app does not re-count from loaded messages (slock#19031, Lagoon 6ddbf85a): nothing happens.

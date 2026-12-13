@@ -356,7 +356,8 @@ import kotlin.time.TimeSource
         keepsMention: Boolean = false,
         /**
          * A read hold of a conversation's read cursor (a channel, DM or thread row): a served answer ends it only past
-         * the read ack's `maxReadSeq` ([confirm], [acknowledge]); a joint row keeps its own rule ([jointReadHoldEnds]).
+         * this device's read ack's `maxReadSeq` ([confirm]); a read state from another device is not that ack, even at
+         * or past the row as read here. A joint row keeps its own rule ([jointReadHoldEnds]).
          */
         readCursor: Boolean = false,
         /** A [readCursor] hold of a read already persisted (another device's): its `maxReadSeq`, the ack. */
@@ -418,22 +419,6 @@ import kotlin.time.TimeSource
             scoped[key] = entry.copy(expiresAtMillis = nowMillis() + holdMillis, ackSeq = entry.higherAck(ackSeq))
             true
         }
-
-    /**
-     * #raft-architecture:#67 (Tenny f9020bd2): the server's read cursor for the conversation of [key] is at [maxReadSeq]
-     * (a read state that came after the read here). It stands as the read's ack when it reaches the row as read here
-     * (its marker seq): an older read from elsewhere, below it, says nothing about this read.
-     */
-    fun acknowledge(owner: ActivityOverlayOwner, key: String, maxReadSeq: String) {
-        synchronized(lock) {
-            val scoped = entries[owner] ?: return
-            val entry = scoped[key] ?: return
-            if (!entry.readCursor || !isCanonicalActivitySeq(maxReadSeq)) return
-            val shown = entry.marker.seq ?: return
-            if (compareActivitySeq(maxReadSeq, shown) < 0) return
-            scoped[key] = entry.copy(ackSeq = entry.higherAck(maxReadSeq))
-        }
-    }
 
     /**
      * #raft-architecture:#67 (Tenny f9020bd2): a live message on [key]'s conversation that counts as unread, at [seq].

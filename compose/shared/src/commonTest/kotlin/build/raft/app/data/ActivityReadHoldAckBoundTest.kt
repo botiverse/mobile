@@ -2,6 +2,8 @@ package build.raft.app.data
 
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MessageNew
+import build.raft.app.model.PerReceiverReadStateChanged
+import build.raft.app.model.PerReceiverReadStateScope
 import build.raft.app.model.ServerId
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -162,17 +164,29 @@ class ActivityReadHoldAckBoundTest {
     }
 
     @Test
-    fun aReadStateBelowTheRowAsReadIsNotItsAck() {
-        val overlay = ActivityLocalMutationOverlay(nowMillis = { 0L })
-        val row = rowAt(100, unread = 1)
-        overlay.remember(overlayOwner, row, readCursor = true)
-
-        overlay.acknowledge(overlayOwner, row.key, "90")
-        assertTrue(overlay.holds(overlayOwner, rowAt(101, unread = 1)), "an older read from elsewhere is not the ack")
-
-        overlay.acknowledge(overlayOwner, row.key, "105")
-        assertTrue(overlay.holds(overlayOwner, rowAt(105, unread = 1)))
-        assertFalse(overlay.holds(overlayOwner, rowAt(106, unread = 1)))
+    fun anotherDevicesReadAtTheShownRowIsNotThisReadsAck() = runTest {
+        // Tenny (#67): a read from elsewhere at exactly the shown position (100) lands while this read (to 105) waits
+        // for its ack. It must not stand in for the ack: a stale answer at 105 would then end the hold.
+        for (rowPosition in listOf(false, true)) {
+            val f =
+                loadedStore(
+                    listOf(snapshot(listOf(rowAt(100, unread = 1))), snapshot(listOf(rowAt(105, unread = 1)))),
+                    rowPosition,
+                )
+            f.readHere()
+            runCurrent()
+            f.store.dispatch(
+                SharedActivityIntent.ApplyRealtimeEvent(
+                    PerReceiverReadStateChanged(
+                        serverId = ServerId("server-1"),
+                        scopes = listOf(PerReceiverReadStateScope(ChannelId("channel-1"), maxReadSeq = 100L, readStateVersion = 2L)),
+                    )
+                )
+            )
+            runCurrent()
+            refresh(f)
+            assertEquals(0, f.unread(), "rowPosition=$rowPosition: still held: the read at 100 is not this read's ack")
+        }
     }
 
     @Test
