@@ -826,6 +826,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      */
     @Volatile
     private var freshListOwner: Pair<String, String?>? = null
+
+    /**
+     * #raft-architecture:#81: why [freshListOwner] is unset, for `;list_fresh=0;not_fresh=`: `failed` (the list's
+     * own reset read failed), `remembered` (it answered a remembered `X-Raft-Stale` page), `cache` (no fresh
+     * answer in this session yet: a page restored from the cache, or the list since a server switch).
+     */
+    private var notFreshReason: String = "cache"
     /**
      * Hands 46bd7a6b: per `(serverId, filter)` monotonic timestamp ([nowMillis]) of the last fresh
      * (non-stale) first-window load applied in this session (guarded by [realtimeOwnerLock]).
@@ -3621,6 +3628,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         rowRereadFlushJob?.cancel()
         rowRereadFlushJob = null
         freshListOwner = null
+        notFreshReason = "cache"
         knownFollowedThreads.clear()
         threadFollowOverrides.clear()
     }
@@ -3934,7 +3942,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // remembered page, or it came from the cache) builds on rows that may already be behind.
         val current = _state.value
         val fresh = current.ownerServerId != null && freshListOwner == (current.ownerServerId to current.ownerUserId)
-        val listFresh = if (fresh) "" else ";list_fresh=0"
+        val listFresh = if (fresh) "" else ";list_fresh=0;not_fresh=$notFreshReason"
         return ";own=${if (own) 1 else 0};sender_type=${message.author.kind.activitySenderType()};message_type=$messageType$following$arrival$listFresh"
     }
 
@@ -4280,12 +4288,18 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     /**
      * #raft-architecture:#81: sync `inbox_row` changes a list that is not fresh could not take. Each listed
      * row of the position rule they name is re-read once (`?ids=`, batched, trigger `other`), marked
-     * [ActivityRowRereadPending.notFreshSync] so a hidden list reads it too (in the foreground).
+     * [ActivityRowRereadPending.notFreshSync] so a hidden list reads it too (in the foreground). Bounded
+     * (Tenny): only when they fit one read ([ActivityRowRereadIdsMax]); more (a long time away) are left to
+     * the one list read on the show, as before, so a hidden list never sends a train of row reads.
      */
     private fun requestNotFreshSyncRowRereadsLocked(snapshot: InboxSnapshot, changes: List<RaftSyncInboxRowChange>) {
         val listed = snapshot.items.filter { it.isActivityPositionRow() }.mapNotNullTo(mutableSetOf()) { it.activityRowScopeId() }
         val named = changes.map { it.id }.filter { it in listed }.distinct()
         if (named.isEmpty()) return
+        if (named.size > ActivityRowRereadIdsMax) {
+            diagnosticsLogger("activity_sync_rows event=not_fresh_reread_skipped rows=${named.size} max=$ActivityRowRereadIdsMax")
+            return
+        }
         for (scopeId in named) {
             requestRowRereadLocked(scopeId, InboxRefreshTrigger.Other)
             rowRereadPending[scopeId]?.let { entry -> rowRereadPending[scopeId] = entry.copy(notFreshSync = true) }
@@ -4353,6 +4367,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             val ready =
                 waiting
                     .filter { (it.value.audit != null) == audit }
+                    // #raft-architecture:#81: a sync page's not-fresh asks (at most one read's worth) go in one read.
+                    .sortedByDescending { it.value.notFreshSync }
                     .take(ActivityRowRereadIdsMax)
                     .map { it.key to it.value }
             if (ready.isEmpty()) return
@@ -6407,6 +6423,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             // The list's own reset read failed or answered a remembered page: it no longer owns the
             // badge, and the summary reads it (it was suppressed while the list owned it).
             freshListOwner = null
+            notFreshReason = if (result is DataResult.Error || result is DataResult.NoPermission) "failed" else "remembered"
             current.ownerServerId?.let { serverId ->
                 diagnosticsLogger("activity_badge_owner result=released serverId=$serverId")
                 onBadgeReleased(serverId)

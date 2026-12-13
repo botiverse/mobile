@@ -59,8 +59,8 @@ class SharedActivityStoreNotFreshSyncRowsTest {
         parseSyncChangesPage(syncChangesBody("c1.1.1", changes = changes.toList()))!!.changes.filterIsInstance<RaftSyncInboxRowChange>()
 
     /** A list loaded fresh, then made not fresh by a failed return read, then hidden. */
-    private fun TestScope.notFreshHiddenList(): Fixture {
-        val inbox = Inbox(snapshot(listOf(shown)))
+    private fun TestScope.notFreshHiddenList(rows: List<InboxItem> = listOf(shown)): Fixture {
+        val inbox = Inbox(snapshot(rows))
         val foreground = MutableStateFlow(true)
         val checks = mutableListOf<ActivityInPlaceCheck>()
         val store =
@@ -128,7 +128,31 @@ class SharedActivityStoreNotFreshSyncRowsTest {
 
         val check = f.checks.single { it.entityId == "channel:ch-1" && it.result == "unread" }
         assertTrue(";unread=4/9;" in check.outcomeDetail, check.outcomeDetail)
-        assertTrue(";list_fresh=0" in check.outcomeDetail, check.outcomeDetail)
+        assertTrue(";list_fresh=0;not_fresh=failed" in check.outcomeDetail, check.outcomeDetail)
         assertEquals(9, f.row().unreadCount, "the show's read puts the row right")
+    }
+
+    /**
+     * Tenny (mobile#6821 review): the hidden read is bounded. A sync page naming more listed rows than one
+     * read takes ([ActivityRowRereadIdsMax], a long time away) reads none of them: they wait for the one
+     * list read on the show, as before.
+     */
+    @Test
+    fun moreRowsThanOneReadAreLeftToTheShow() = runTest {
+        val others = (1..ActivityRowRereadIdsMax).map { activityItem("ch-x$it", unreadCount = 1).copy(latestActivitySeq = "5", readStateLatestActivitySeq = "5") }
+        val f = notFreshHiddenList(listOf(shown) + others)
+        val named =
+            (listOf("ch-1") + others.map { it.channelId.value }).mapIndexed { index, id ->
+                syncInboxRowUpsert((index + 1).toLong(), id, syncInboxChannelRow(id, "20", unread = 2))
+            }
+        assertEquals(ActivityRowRereadIdsMax + 1, named.size)
+
+        val outcome = f.store.applySyncInboxRows("server-1", changes(*named.toTypedArray()))
+        assertEquals(RaftSyncInboxRowsOutcome.NotApplied, outcome)
+        advanceTimeBy(ActivityRowRereadDelayMillis * 4)
+        runCurrent()
+
+        assertEquals(emptyList<List<String>>(), f.inbox.rowReads, "past one read: no row read while hidden")
+        assertEquals(3, f.row().unreadCount)
     }
 }
