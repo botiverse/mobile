@@ -94,7 +94,7 @@ private fun nativeNavProtoThreadPayload(): RaftThreadScreenPayload {
         showMembersAction = true,
         showSettingsAction = true,
         membersCount = 5,
-        // Shows the head's refresh spinner (the native title view's activity indicator).
+        // Background reconcile over loaded messages stays silent in the head.
         backgroundRefreshing = true,
         messages = messages,
     )

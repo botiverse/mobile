@@ -975,9 +975,17 @@ private const val HomePullToRefreshEnabled = true
 internal fun homePullToRefreshEnabled(contentRefreshEnabled: Boolean): Boolean =
     contentRefreshEnabled && HomePullToRefreshEnabled
 
-/** artin task #22: during a user pull the pull indicator is the only refresh chrome. */
-internal fun homeHeaderRefreshIndicatorVisible(contentRefreshing: Boolean, pullRefreshing: Boolean): Boolean =
-    raftHeaderRefreshIndicatorVisible(refreshing = contentRefreshing, pullRefreshing = pullRefreshing)
+/**
+ * artin task #22: during a user pull the pull indicator is the only refresh chrome.
+ * Once cached conversations are already displayed on screen, background refresh stays silent in the header.
+ */
+internal fun homeHeaderRefreshIndicatorVisible(
+    contentRefreshing: Boolean,
+    pullRefreshing: Boolean,
+    hasDisplayedContent: Boolean = false,
+): Boolean =
+    !hasDisplayedContent &&
+        raftHeaderRefreshIndicatorVisible(refreshing = contentRefreshing, pullRefreshing = pullRefreshing)
 
 @Composable
 private fun RaftHomePageContent(routeVisibleTick: Int = 0) {
@@ -2936,9 +2944,19 @@ private fun RaftStructuralHomeShellContent(
         }
     }
     val pullRefreshing = contentRefreshing && standardPullToRefreshEnabled && pullRefreshActive
+    val hasDisplayedContent =
+        !showLoadingSkeletons &&
+            (
+                displayedChannels.isNotEmpty() ||
+                    displayedJointChannels.isNotEmpty() ||
+                    directMessageSectionRows.isNotEmpty() ||
+                    displayedPinned.isNotEmpty() ||
+                    displayedCustomSections.any { it.items.isNotEmpty() }
+            )
     val headerRefreshing = homeHeaderRefreshIndicatorVisible(
         contentRefreshing = contentRefreshing,
-        pullRefreshing = pullRefreshing
+        pullRefreshing = pullRefreshing,
+        hasDisplayedContent = hasDisplayedContent,
     )
     // artin 2026-08-06 ruling (task #113): app update does NOT go through the
     // notification center — it keeps its independent top banner. The Bell
@@ -8000,8 +8018,12 @@ internal enum class HomeServerDrawerHeaderAction {
     ToggleSection,
 }
 
-internal fun homeServerDrawerHeaderSpinning(status: HomeServerDrawerLoadStatus): Boolean =
-    status == HomeServerDrawerLoadStatus.Loading || status == HomeServerDrawerLoadStatus.Refreshing
+internal fun homeServerDrawerHeaderSpinning(
+    status: HomeServerDrawerLoadStatus,
+    hasCachedConversations: Boolean = false,
+): Boolean =
+    !hasCachedConversations &&
+        (status == HomeServerDrawerLoadStatus.Loading || status == HomeServerDrawerLoadStatus.Refreshing)
 
 internal fun dispatchHomeServerDrawerHeaderAction(
     action: HomeServerDrawerHeaderAction,
@@ -8022,7 +8044,7 @@ private fun HomeServerDrawerServerHeader(
     onServerClick: (String) -> Unit,
     onSectionToggle: (String) -> Unit,
 ) {
-    val busy = homeServerDrawerHeaderSpinning(section.status)
+    val busy = homeServerDrawerHeaderSpinning(section.status, hasCachedConversations)
     val failed = section.status == HomeServerDrawerLoadStatus.ErrorEmpty || section.status == HomeServerDrawerLoadStatus.ErrorWithCache
     val unavailable = section.status == HomeServerDrawerLoadStatus.Unavailable
     val interactive = !unavailable || hasCachedConversations
