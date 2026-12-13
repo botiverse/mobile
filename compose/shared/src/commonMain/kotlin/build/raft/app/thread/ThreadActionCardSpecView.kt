@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -381,8 +382,16 @@ internal fun ThreadActionCardSpecView(
     onAction: (elementId: String) -> Unit,
 ) {
     val host = LocalThreadActionCardSpecHost.current
-    val sliceFlow = remember(host.state, messageId) { host.state.map { it.slice(messageId) }.distinctUntilChanged() }
-    val slice by sliceFlow.collectAsState(remember(host.state, messageId) { host.state.value.slice(messageId) })
+    val snapshotStateFlow = host.state as? SnapshotThreadActionCardSpecStateFlow
+    val slice =
+        if (snapshotStateFlow != null) {
+            remember(snapshotStateFlow, messageId) {
+                derivedStateOf { snapshotStateFlow.snapshotValue.slice(messageId) }
+            }.value
+        } else {
+            val sliceFlow = remember(host.state, messageId) { host.state.map { it.slice(messageId) }.distinctUntilChanged() }
+            sliceFlow.collectAsState(remember(host.state, messageId) { host.state.value.slice(messageId) }).value
+        }
     val viewerServerId = LocalThreadViewerServerId.current
     val names = LocalThreadActionCardNames.current
     // A card names a computer only by id (botiverse/slock #14234): ask for this server's computers to name it.
@@ -395,9 +404,13 @@ internal fun ThreadActionCardSpecView(
     val nowMillis = currentRaftTimeContextProvider?.current?.nowEpochMillis ?: defaultNowMillis()
     val effectiveCard = card.expiredAsOf(nowMillis)
     val questionPastDeadline = effectiveCard.isQuestionCardPastDeadline(nowMillis)
-    // An ended card's local form drafts go (web `EndedCardFormDrafts`).
+    val currentHost by rememberUpdatedState(host)
+    // An ended card's local form drafts and latched inline submit state go (web `EndedCardFormDrafts`).
     LaunchedEffect(messageId, effectiveCard.isExecuted, effectiveCard.hasEnded) {
-        if (effectiveCard.isExecuted || effectiveCard.hasEnded) clearActionCardFormDrafts(messageId)
+        if (effectiveCard.isExecuted || effectiveCard.hasEnded) {
+            clearActionCardFormDrafts(messageId)
+            currentHost.onIntent(ThreadActionCardSpecIntent.CardUpdated(messageId, effectiveCard))
+        }
     }
     val pastFree = effectiveCard.upgradeCardPastFreeLine(viewerServerId = viewerServerId, currentServerPlan = host.currentServerPlan)
     val effectiveDone = effectiveCard.isExecuted || pastFree != null
@@ -777,7 +790,9 @@ internal fun ThreadActionCardSpecView(
             readOnly = !commitEnabled,
             // Someone else's question (or a close waiting for Undo / in flight): the same card, its controls disabled.
             controlsDisabled = question?.asked == false || closeWaiting || closingInFlight,
-            busyElementKey = accountConnect.busyElementKey ?: slice.busyElement(typedPending),
+            busyElementKey =
+                accountConnect.busyElementKey
+                    ?: slice.busyElement(typedPending)?.takeUnless { effectiveDone || effectiveCard.hasEnded },
             error =
                 (accountConnect.errorText ?: error)
                     .takeUnless { effectiveDone || effectiveCard.hasEnded || accountRequest?.answered == true || accountRequest?.expired == true },

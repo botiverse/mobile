@@ -721,4 +721,139 @@ class AgentWorkersStoreTest {
         assertEquals(agent2, store.state.value.agentId)
         assertEquals(0, store.state.value.omitted)
     }
+
+    @Test
+    fun stoppedWorkerDoesNotReappearOnPreStopInFlightReadOrCachedPreStopSnapshotAndAllowsNewLaunch() = runTest {
+        var now = 1_000_000L
+        var readCount = 0
+        val inFlightPreStopRead = CompletableDeferred<DataResult<AgentWorkersReadSnapshot>>()
+        var nextAnswer: DataResult<AgentWorkersReadSnapshot> =
+            known(
+                ageMs = 1_000L,
+                workers =
+                    listOf(
+                        workerRow(worker = "w1", objectRef = "#eng:#7"),
+                        workerRow(worker = "w2", objectRef = "#eng:#8"),
+                    ),
+                digest = "d1",
+            )
+        val store =
+            AgentWorkersStore(
+                listWorkers = { _, _ ->
+                    readCount += 1
+                    if (readCount == 2) inFlightPreStopRead.await() else nextAnswer
+                },
+                stopWorker = { _, _ -> DataResult.Content(AgentWorkerStopOutcome.Stopped) },
+                scope = backgroundScope,
+                freshness = MutableSharedFlow(),
+                wallNowMillis = { now },
+                monotonicNowMillis = { now },
+            )
+
+        store.dispatch(AgentWorkersIntent.Bind(serverId, agent1, enabled = true))
+        runCurrent()
+        assertEquals(listOf("w1", "w2"), store.state.value.workers.map { it.worker })
+
+        // Start a manual refresh BEFORE issuing Stop so read #2 is already in flight.
+        store.dispatch(AgentWorkersIntent.Refresh)
+        runCurrent()
+        assertTrue(store.state.value.refreshing)
+
+        // Stop w1 at t = 1_005_000.
+        now = 1_005_000L
+        store.dispatch(AgentWorkersIntent.Stop(agent1, "w1", "#eng:#7"))
+        runCurrent()
+        assertEquals(listOf("w2"), store.state.value.workers.map { it.worker })
+
+        // Pre-stop read #2 lands late at t = 1_006_000 still carrying w1: must NOT resurrect w1 or
+        // wipe stoppedLocally, and must clear `refreshing`.
+        now = 1_006_000L
+        inFlightPreStopRead.complete(
+            known(
+                ageMs = 500L,
+                workers =
+                    listOf(
+                        workerRow(worker = "w1", objectRef = "#eng:#7"),
+                        workerRow(worker = "w2", objectRef = "#eng:#8"),
+                    ),
+                digest = "d1-late",
+            )
+        )
+        runCurrent()
+        assertFalse(store.state.value.refreshing)
+        assertEquals(listOf("w2"), store.state.value.workers.map { it.worker })
+
+        // Post-stop 3 s re-read (t = 1_008_000) returns a cached daemon snapshot taken BEFORE Stop
+        // (ageMs = 5_000 -> receivedAt = 1_003_000 < stoppedAt = 1_005_000): w1 stays suppressed.
+        now = 1_008_000L
+        nextAnswer =
+            known(
+                ageMs = 5_000L,
+                stale = false,
+                workers =
+                    listOf(
+                        workerRow(worker = "w1", objectRef = "#eng:#7"),
+                        workerRow(worker = "w2", objectRef = "#eng:#8"),
+                    ),
+                digest = "d1-cached",
+            )
+        advanceTimeBy(AGENT_WORKERS_AFTER_STOP_READ_MS)
+        runCurrent()
+        assertEquals(listOf("w2"), store.state.value.workers.map { it.worker })
+
+        // Next post-stop read returns a server-stale snapshot still listing w1: w1 stays suppressed.
+        now = 1_012_000L
+        nextAnswer =
+            known(
+                ageMs = 35_000L,
+                stale = true,
+                workers =
+                    listOf(
+                        workerRow(worker = "w1", objectRef = "#eng:#7"),
+                        workerRow(worker = "w2", objectRef = "#eng:#8"),
+                    ),
+                digest = "d1-stale",
+            )
+        store.dispatch(AgentWorkersIntent.Refresh)
+        runCurrent()
+        assertEquals(listOf("w2"), store.state.value.workers.map { it.worker })
+
+        // Daemon pushes a fresh snapshot omitting w1: w1 is pruned from stoppedLocally.
+        now = 1_015_000L
+        nextAnswer =
+            known(
+                ageMs = 500L,
+                stale = false,
+                workers = listOf(workerRow(worker = "w2", objectRef = "#eng:#8")),
+                digest = "d2",
+            )
+        store.dispatch(AgentWorkersIntent.Refresh)
+        runCurrent()
+        assertEquals(listOf("w2"), store.state.value.workers.map { it.worker })
+
+        // Stop w2, then before an omitting snapshot arrives, a brand-new launch reuses worker id "w2"
+        // (distinct launchId + newer since) in a fresh post-stop snapshot: new run is NOT suppressed.
+        now = 1_020_000L
+        store.dispatch(AgentWorkersIntent.Stop(agent1, "w2", "#eng:#8"))
+        runCurrent()
+        assertEquals(emptyList(), store.state.value.workers)
+
+        now = 1_023_000L
+        val relaunchedW2 =
+            AgentWorkerRow(
+                agentId = agent1,
+                worker = "w2",
+                objectRef = "#eng:#99",
+                objectKind = AgentWorkerObjectKind.Task,
+                model = "claude-opus-5-5",
+                since = "2026-11-23T10:10:00.000Z",
+                state = AgentWorkerState.Running,
+                launchId = "worker-w2-relaunch",
+            )
+        nextAnswer = known(ageMs = 200L, stale = false, workers = listOf(relaunchedW2), digest = "d3")
+        advanceTimeBy(AGENT_WORKERS_AFTER_STOP_READ_MS)
+        runCurrent()
+        assertEquals(listOf("w2"), store.state.value.workers.map { it.worker })
+        assertEquals("#eng:#99", store.state.value.workers.single().objectRef)
+    }
 }

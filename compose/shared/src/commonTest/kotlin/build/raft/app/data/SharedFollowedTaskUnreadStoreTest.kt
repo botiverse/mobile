@@ -554,6 +554,102 @@ class SharedFollowedTaskUnreadStoreTest {
         assertEquals(TaskId("task-extra"), store.taskIdForConversation("srv-1", ChannelId("local-conv-extra")))
     }
 
+    @Test
+    fun postReadVisibilityFetchesKeepLaggingBackendReadModelSuppressedUntilOmittedOrNewerActivity() = runTest {
+        var currentEntries =
+            setOf(
+                FollowedTaskUnreadEntry(
+                    conversationId = "task-conv-1",
+                    taskId = "task-1",
+                    latestActivitySeq = "105",
+                    latestActivityMessageId = "msg-105",
+                    latestActivityAt = "2026-12-13T18:00:00Z",
+                    replyCount = 4,
+                )
+            )
+        val store =
+            SharedFollowedTaskUnreadStore(
+                dataSource =
+                    object : FollowedTaskUnreadDataSource {
+                        override suspend fun readUnreadTaskConversationIds(
+                            serverId: ServerId,
+                            fetchReason: InboxFetchReason,
+                        ): Set<String> = currentEntries.mapTo(linkedSetOf()) { it.conversationId }
+
+                        override suspend fun readUnreadTaskEntries(
+                            serverId: ServerId,
+                            fetchReason: InboxFetchReason,
+                        ): Set<FollowedTaskUnreadEntry> = currentEntries
+                    },
+                scope = this,
+                appForeground = MutableStateFlow(true),
+                realtimeThrottleMillis = 0L,
+            )
+
+        store.load("srv-1")
+        advanceUntilIdle()
+        assertEquals(setOf("task-conv-1"), store.state.value.unreadConversationIdsFor("srv-1"))
+
+        // User reads the task conversation locally, then navigates back (Visibility refresh).
+        store.markConversationRead("srv-1", ChannelId("task-conv-1"), TaskId("task-1"))
+        assertFalse(store.state.value.hasUnreadFor("srv-1"))
+
+        // Two consecutive post-read fetches whose backend read-model has not caught up (still seq 105)
+        // must NOT relight the unread dot.
+        store.refresh("srv-1", InboxFetchReason.Visibility)
+        advanceUntilIdle()
+        assertFalse(store.state.value.hasUnreadFor("srv-1"))
+        assertTrue(store.state.value.unreadTaskIdsFor("srv-1").isEmpty())
+
+        store.refresh("srv-1", InboxFetchReason.Manual)
+        advanceUntilIdle()
+        assertFalse(store.state.value.hasUnreadFor("srv-1"))
+
+        // A strictly newer reply (seq 106 > 105) arriving before any omitted fetch advances past
+        // the confirmed read watermark and relights the unread dot immediately.
+        currentEntries =
+            setOf(
+                FollowedTaskUnreadEntry(
+                    conversationId = "task-conv-1",
+                    taskId = "task-1",
+                    latestActivitySeq = "106",
+                    latestActivityMessageId = "msg-106",
+                    latestActivityAt = "2026-12-13T18:01:00Z",
+                    replyCount = 5,
+                )
+            )
+        store.refresh("srv-1", InboxFetchReason.RealtimeFallback)
+        advanceUntilIdle()
+        assertEquals(setOf("task-conv-1"), store.state.value.unreadConversationIdsFor("srv-1"))
+        assertEquals(setOf("task-1"), store.state.value.unreadTaskIdsFor("srv-1"))
+
+        // Reading seq 106 and then seeing a caught-up fetch that omits the task clears the watermark
+        // cleanly so future unreads are unaffected.
+        store.markConversationRead("srv-1", ChannelId("task-conv-1"), TaskId("task-1"))
+        assertFalse(store.state.value.hasUnreadFor("srv-1"))
+
+        currentEntries = emptySet()
+        store.refresh("srv-1", InboxFetchReason.Visibility)
+        advanceUntilIdle()
+        assertFalse(store.state.value.hasUnreadFor("srv-1"))
+
+        // A later unread entry lights the dot normally after watermark retirement.
+        currentEntries =
+            setOf(
+                FollowedTaskUnreadEntry(
+                    conversationId = "task-conv-1",
+                    taskId = "task-1",
+                    latestActivitySeq = "107",
+                    latestActivityMessageId = "msg-107",
+                    latestActivityAt = "2026-12-13T18:02:00Z",
+                    replyCount = 6,
+                )
+            )
+        store.refresh("srv-1", InboxFetchReason.RealtimeFallback)
+        advanceUntilIdle()
+        assertTrue(store.state.value.hasUnreadFor("srv-1"))
+    }
+
     private fun sampleMessageNew(
         channelKind: ConversationKind,
         messageType: MessageType,

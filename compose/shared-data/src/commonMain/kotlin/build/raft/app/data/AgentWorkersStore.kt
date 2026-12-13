@@ -244,16 +244,26 @@ import kotlinx.coroutines.launch
     private val _state = MutableStateFlow(AgentWorkersState())
     val state: StateFlow<AgentWorkersState> = _state.asStateFlow()
 
+    private data class LocalStoppedWorker(
+        val worker: String,
+        val stoppedAtMillis: Long,
+        val launchId: String?,
+        val since: String?,
+        val sinceEpochMillis: Long?,
+    )
+
     private var boundServerId: String? = null
     private var boundAgentId: MemberId? = null
     private var boundEnabled: Boolean = false
     private var panelOpen: Boolean = false
     private var pageVisible: Boolean = true
+    private var bindSeq: Long = 0L
     private var readSeq: Long = 0L
+    private var completedStopGeneration: Long = 0L
     private var recentReadSeq: Long = 0L
     private var lastDigest: String? = null
     private var rawWorkers: List<AgentWorkerRow> = emptyList()
-    private var stoppedLocally: Set<String> = emptySet()
+    private var stoppedLocally: Map<String, LocalStoppedWorker> = emptyMap()
     private var lastLiveLaunches: List<String>? = null
 
     private var readJob: Job? = null
@@ -337,11 +347,13 @@ import kotlinx.coroutines.launch
     }
 
     private fun resetForNewBinding(agentId: MemberId, enabled: Boolean) {
+        bindSeq += 1L
         readSeq += 1L
+        completedStopGeneration += 1L
         recentReadSeq += 1L
         lastDigest = null
         rawWorkers = emptyList()
-        stoppedLocally = emptySet()
+        stoppedLocally = emptyMap()
         lastLiveLaunches = null
         freshnessCatchUpInFlight = false
         freshnessGate.reset()
@@ -430,6 +442,7 @@ import kotlinx.coroutines.launch
         val agentId = boundAgentId ?: return
         if (!boundEnabled) return
         val seq = ++readSeq
+        val readStopGeneration = completedStopGeneration
         val startedAtMillis = wallNowMillis()
         readJob?.cancel()
         readJob =
@@ -447,22 +460,44 @@ import kotlinx.coroutines.launch
                         DataResult.Error(ScreenError(AgentControlErrorCodes.NetworkError))
                     }
                 if (seq != readSeq || !boundEnabled || boundAgentId != agentId) return@launch
+                if (readStopGeneration != completedStopGeneration) {
+                    _state.update { if (it.refreshing) it.copy(refreshing = false) else it }
+                    if (freshnessCatchUpInFlight) {
+                        freshnessCatchUpInFlight = false
+                        val nextTrigger =
+                            freshnessGate.onCatchUpCompleted(
+                                succeeded = result is DataResult.Content,
+                                visible = pageVisible,
+                            )
+                        if (nextTrigger != null && boundEnabled && boundAgentId == agentId) {
+                            freshnessCatchUpInFlight = true
+                            triggerRead(DataRequestPriority.Background)
+                        }
+                    }
+                    return@launch
+                }
                 val completedAtMillis = wallNowMillis()
                 val succeeded = result is DataResult.Content
                 when (result) {
                     is DataResult.Content ->
                         when (val snapshot = result.data) {
                             is AgentWorkersReadSnapshot.Known -> {
+                                val receivedAtMillis = startedAtMillis - snapshot.ageMs.coerceAtLeast(0L)
                                 lastDigest = snapshot.digest
                                 rawWorkers = snapshot.workers
-                                stoppedLocally = emptySet()
-                                val receivedAtMillis = startedAtMillis - snapshot.ageMs.coerceAtLeast(0L)
+                                stoppedLocally = retainStillStoppedWorkers(stoppedLocally, snapshot, receivedAtMillis)
+                                val visibleWorkers =
+                                    if (stoppedLocally.isEmpty()) {
+                                        rawWorkers
+                                    } else {
+                                        rawWorkers.filterNot { it.worker in stoppedLocally }
+                                    }
                                 _state.update {
                                     it.copy(
                                         agentId = agentId,
                                         enabled = true,
                                         status = AgentWorkersLoadStatus.Known,
-                                        workers = rawWorkers,
+                                        workers = visibleWorkers,
                                         omitted = snapshot.omitted.coerceAtLeast(0),
                                         computer = snapshot.computer,
                                         refreshing = false,
@@ -476,7 +511,6 @@ import kotlinx.coroutines.launch
                             AgentWorkersReadSnapshot.Unknown -> {
                                 lastDigest = null
                                 rawWorkers = emptyList()
-                                stoppedLocally = emptySet()
                                 _state.update {
                                     it.copy(
                                         agentId = agentId,
@@ -500,7 +534,6 @@ import kotlinx.coroutines.launch
                         // Web `useAgentWorkers`: a read failure shows Unknown (never crashes or hides sub-agents).
                         lastDigest = null
                         rawWorkers = emptyList()
-                        stoppedLocally = emptySet()
                         _state.update {
                             it.copy(
                                 agentId = agentId,
@@ -609,6 +642,7 @@ import kotlinx.coroutines.launch
         if (_state.value.stoppingWorker != null) return
         val cleanWorker = worker.trim()
         if (!AGENT_WORKER_NAME_PATTERN.matches(cleanWorker)) return
+        val stopBindSeq = bindSeq
         _state.update { it.copy(stoppingWorker = cleanWorker, feedback = null, feedbackAgentId = null) }
         scope.launch {
             val result =
@@ -620,10 +654,23 @@ import kotlinx.coroutines.launch
                 } catch (_: Throwable) {
                     DataResult.Error(ScreenError(AgentControlErrorCodes.NetworkError, traceId = null))
                 }
+            if (stopBindSeq != bindSeq || !boundEnabled || boundAgentId != agentId) return@launch
             val feedback = result.toAgentWorkerStopFeedback(worker = cleanWorker, objectRefs = objectRefs)
             val stopped = feedback is AgentWorkerStopFeedback.Stopped || feedback is AgentWorkerStopFeedback.NotRunning
-            if (stopped && boundEnabled && boundAgentId == agentId) {
-                stoppedLocally = stoppedLocally + cleanWorker
+            if (stopped) {
+                completedStopGeneration += 1L
+                val stoppedAtMillis = wallNowMillis()
+                val existingRow = rawWorkers.firstOrNull { it.worker == cleanWorker }
+                val previousRecord = stoppedLocally[cleanWorker]
+                val record =
+                    LocalStoppedWorker(
+                        worker = cleanWorker,
+                        stoppedAtMillis = stoppedAtMillis,
+                        launchId = existingRow?.launchId ?: previousRecord?.launchId,
+                        since = existingRow?.since ?: previousRecord?.since,
+                        sinceEpochMillis = existingRow?.sinceEpochMillis ?: previousRecord?.sinceEpochMillis,
+                    )
+                stoppedLocally = stoppedLocally + (cleanWorker to record)
                 val visibleWorkers = rawWorkers.filterNot { it.worker in stoppedLocally }
                 _state.update {
                     it.copy(
@@ -646,6 +693,52 @@ import kotlinx.coroutines.launch
                 }
             }
         }
+    }
+
+    private fun retainStillStoppedWorkers(
+        current: Map<String, LocalStoppedWorker>,
+        snapshot: AgentWorkersReadSnapshot.Known,
+        receivedAtMillis: Long,
+    ): Map<String, LocalStoppedWorker> {
+        if (current.isEmpty()) return emptyMap()
+        val rowsByName = snapshot.workers.associateBy { it.worker }
+        val retained = LinkedHashMap<String, LocalStoppedWorker>(current.size)
+        for ((workerName, record) in current) {
+            val row = rowsByName[workerName] ?: continue
+            if (shouldKeepStoppedLocally(record, row, snapshot, receivedAtMillis)) {
+                retained[workerName] = record
+            }
+        }
+        return retained
+    }
+
+    private fun shouldKeepStoppedLocally(
+        record: LocalStoppedWorker,
+        row: AgentWorkerRow,
+        snapshot: AgentWorkersReadSnapshot.Known,
+        receivedAtMillis: Long,
+    ): Boolean {
+        if (snapshot.stale || receivedAtMillis < record.stoppedAtMillis) {
+            return true
+        }
+        val recordLaunchId = record.launchId
+        val rowLaunchId = row.launchId
+        if (recordLaunchId != null && rowLaunchId != null) {
+            return rowLaunchId == recordLaunchId
+        }
+        val recordSinceMillis = record.sinceEpochMillis
+        val rowSinceMillis = row.sinceEpochMillis
+        if (recordSinceMillis != null && rowSinceMillis != null) {
+            return rowSinceMillis <= recordSinceMillis
+        }
+        val recordSince = record.since
+        if (recordSince != null) {
+            return row.since == recordSince
+        }
+        if (rowSinceMillis != null) {
+            return rowSinceMillis <= record.stoppedAtMillis
+        }
+        return receivedAtMillis <= record.stoppedAtMillis
     }
 
     private fun scheduleAfterStopRead(agentId: MemberId) {

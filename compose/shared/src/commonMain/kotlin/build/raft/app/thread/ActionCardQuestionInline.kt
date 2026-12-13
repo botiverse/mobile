@@ -16,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -238,7 +239,7 @@ internal class QuestionUndoableSubmit<T : Any>(
         if (pending != null) return
         val timer = scope.launch {
             delay(waitMillis)
-            take(cancelTimer = false)?.let(send)
+            deliver(cancelTimer = false)
         }
         // A scope already cancelled ran nothing: send now rather than lose the answer.
         if (timer.isCancelled) {
@@ -250,19 +251,24 @@ internal class QuestionUndoableSubmit<T : Any>(
     }
 
     fun undo() {
-        take(cancelTimer = true)
+        val current = pending ?: return
+        pending = null
+        waiting = false
+        current.second.cancel()
     }
 
     fun flush() {
-        take(cancelTimer = true)?.let(send)
+        deliver(cancelTimer = true)
     }
 
-    private fun take(cancelTimer: Boolean): T? {
-        val current = pending ?: return null
+    private fun deliver(cancelTimer: Boolean) {
+        val current = pending ?: return
         pending = null
-        waiting = false
         if (cancelTimer) current.second.cancel()
-        return current.first
+        Snapshot.withMutableSnapshot {
+            send(current.first)
+            waiting = false
+        }
     }
 }
 

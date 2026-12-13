@@ -1,6 +1,9 @@
 package build.raft.app
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -35,7 +38,9 @@ import build.raft.designsystem.theme.RaftTheme
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Rule
@@ -303,6 +308,106 @@ class ThreadActionCardQuestionInlineUiTest {
         val answered = onNodeWithText("Maya answered", substring = true, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         assertTrue(description.bottom <= answered.top, "the description is above the answer")
     }
+
+    @Test
+    fun submittingInlineQuestionCardNeverFlashesBlankOrEnabledOptionsAcrossUndoExpiryOrDelayedCardApply() =
+        runRobolectricComposeUiTest {
+            val executeGate = CompletableDeferred<DataResult<ActionCardExecuteOutcome>>()
+            var appliedFromStore: ThreadActionCard? = null
+            val store =
+                ThreadActionCardSpecStore(
+                    scope = CoroutineScope(Dispatchers.Unconfined),
+                    execute = { _, _, _ -> executeGate.await() },
+                    applyCard = { _, updated -> appliedFromStore = updated },
+                    nowMillis = { nowMillis },
+                )
+            val initialCard =
+                mayaCard(
+                    ActionCardSpecFixtures.questionWithDescriptionJson(),
+                    state = "prepared",
+                ).copy(questions = listOf(ThreadActionCardQuestion("single", 2)))
+            val answeredJson =
+                ActionCardSpecFixtures.questionCardAnsweredJson(
+                    answer = "Postgres",
+                    question = "Which database should billing use?",
+                    description = ActionCardSpecFixtures.QUESTION_LONG_DESCRIPTION,
+                )
+            val answeredCard =
+                mayaCard(
+                    answeredJson,
+                    state = "executed",
+                    executedBy = "Maya",
+                ).copy(questions = listOf(ThreadActionCardQuestion("single", 2)))
+            var renderedCard by mutableStateOf(initialCard)
+            val timeContext = RaftTimeContext(localOffsetMinutes = 0, todayEpochDay = raftEpochDayForDate(2026, 11, 9), nowEpochMillis = nowMillis)
+
+            mainClock.autoAdvance = false
+            setContent {
+                val spec = assertNotNull(renderedCard.actionCardSpecToRender(capabilities = RAFT_APP_ACTION_CARD_CAPABILITIES))
+                RaftTheme(appearance = RaftAppearance.Light) {
+                    CompositionLocalProvider(
+                        LocalThreadActionCardSpecHost provides
+                            ThreadActionCardSpecHost(
+                                state = store.state,
+                                onIntent = store::dispatch,
+                                viewerUserId = "u-maya",
+                            ),
+                        LocalThreadActionCardNames provides names,
+                        LocalRaftTimeContextProvider provides RaftTimeContextProvider(timeContext),
+                    ) {
+                        ThreadActionCardSpecView(
+                            messageId = "m-q",
+                            card = renderedCard,
+                            spec = spec,
+                            commitEnabled = true,
+                            typedPending = false,
+                            executedTimeLabel = null,
+                            askerName = "Fixer",
+                            onAction = {},
+                        )
+                    }
+                }
+            }
+            advance(50)
+
+            onNodeWithText("Postgres").performClick()
+            advance(PICK_MS + 20)
+            onNodeWithText("Undo").assertExists()
+            onNodeWithText("SQLite").assertIsNotEnabled()
+
+            // Advance to just before Undo expiry, then step frame-by-frame across expiry into in-flight execute:
+            // unchosen options must NEVER flash enabled on the handoff frame.
+            advance(UNDO_MS - 40)
+            repeat(6) {
+                mainClock.advanceTimeByFrame()
+                Snapshot.sendApplyNotifications()
+                waitForIdle()
+                onNodeWithText("SQLite").assertIsNotEnabled()
+            }
+            onNodeWithText("Undo").assertDoesNotExist()
+            assertEquals("answer", store.state.value.slice("m-q").busy)
+
+            // Complete execute BEFORE updating `renderedCard` (simulating async SharedThreadStore propagation):
+            // across multiple intermediate frames, choices stay selected & locked (no flash to blank initial form).
+            executeGate.complete(DataResult.Content(ActionCardExecuteOutcome.Executed(answeredCard)))
+            assertEquals(answeredCard, appliedFromStore)
+            repeat(3) {
+                mainClock.advanceTimeByFrame()
+                Snapshot.sendApplyNotifications()
+                waitForIdle()
+                onNodeWithText("SQLite").assertIsNotEnabled()
+                onNodeWithText("Postgres").assertIsEnabled()
+            }
+
+            // Deliver the executed card prop from the thread store: switches straight to the answered line
+            // and retires the latched store slice.
+            renderedCard = answeredCard
+            advance(50)
+            onNodeWithText("Maya answered", substring = true, useUnmergedTree = true).assertExists()
+            onNodeWithText("SQLite").assertDoesNotExist()
+            assertNull(store.state.value.slice("m-q").busy)
+            assertNull(store.state.value.slice("m-q").inlineValues)
+        }
 
     private fun answering(outcome: ActionCardExecuteOutcome = ActionCardExecuteOutcome.Executed(null), sent: MutableList<ExecuteActionFormBody?> = mutableListOf()) =
         ThreadActionCardSpecStore(

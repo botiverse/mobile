@@ -216,6 +216,11 @@ class ActionCardQuestionInlineTest {
         assertEquals(listOf<Pair<String, ExecuteActionFormBody?>>("m-q" to ExecuteActionFormBody("answers", postgres)), harness.calls)
         assertEquals(listOf(answered), harness.applied)
         assertEquals(1, harness.approvals, "an answered question card is an approval (rating prompt)")
+        // Busy and selected values stay latched until the rendered card prop observes the executed card.
+        assertEquals("answer", harness.store.state.value.slice("m-q").busy)
+        assertEquals(postgres, harness.store.state.value.slice("m-q").inlineValues)
+        harness.store.dispatch(ThreadActionCardSpecIntent.CardUpdated("m-q", answered))
+        assertNull(harness.store.state.value.slice("m-q").busy)
         assertNull(harness.store.state.value.slice("m-q").inlineValues)
 
         // Frozen while the answer waited: nothing is sent; the card says so and keeps the choices.
@@ -276,6 +281,57 @@ class ActionCardQuestionInlineTest {
         assertEquals(chosen, confirmField().confirmPressed(none))
         assertNull(confirmField().confirmPressed(chosen), "a required one stays chosen")
         assertEquals(none, confirmField(required = false).confirmPressed(chosen))
+    }
+
+    @Test
+    fun undoHandoffAppliesStoreBusyBeforeWaitingClearsAndErrorsReleaseBusyWhileKeepingChoices() = runTest {
+        val events = mutableListOf<String>()
+        val answered = card(state = "executed")
+        lateinit var store: ThreadActionCardSpecStore
+        store =
+            ThreadActionCardSpecStore(
+                scope = backgroundScope,
+                execute = { _, _, _ -> DataResult.Content(ActionCardExecuteOutcome.Executed(answered)) },
+                applyCard = { messageId, _ ->
+                    // applyCard must run BEFORE busy or inlineValues are cleared.
+                    events += "applyCard:busy=${store.state.value.slice(messageId).busy}"
+                },
+            )
+        var waitingObservedInsideSend: Boolean? = null
+        val undoable =
+            QuestionUndoableSubmit<Map<String, ActionCardFormValue>>(backgroundScope) { values ->
+                waitingObservedInsideSend = true
+                store.dispatch(ThreadActionCardSpecIntent.SubmitInlineForm("m-q", card(), "answers", "answer", values))
+                events += "afterDispatch:busy=${store.state.value.slice("m-q").busy}"
+            }
+        undoable.start(postgres)
+        advanceTimeBy(QUESTION_SUBMIT_UNDO_MS + 1L)
+        runCurrent()
+
+        assertEquals(true, waitingObservedInsideSend)
+        assertFalse(undoable.waiting)
+        assertEquals(
+            listOf("afterDispatch:busy=answer", "applyCard:busy=answer"),
+            events,
+        )
+        assertEquals("answer", store.state.value.slice("m-q").busy)
+        assertEquals(postgres, store.state.value.slice("m-q").inlineValues)
+
+        store.dispatch(ThreadActionCardSpecIntent.CardUpdated("m-q", answered))
+        assertNull(store.state.value.slice("m-q").busy)
+        assertNull(store.state.value.slice("m-q").inlineValues)
+
+        // Server error releases busy immediately while keeping selected inlineValues for retry.
+        val failing =
+            Harness(
+                this,
+                DataResult.Error(build.raft.app.data.ScreenError(code = "network_error", retryable = true)),
+            )
+        failing.store.dispatch(ThreadActionCardSpecIntent.SubmitInlineForm("m-err", card(), "answers", "answer", postgres))
+        runCurrent()
+        assertNull(failing.store.state.value.slice("m-err").busy)
+        assertEquals(postgres, failing.store.state.value.slice("m-err").inlineValues)
+        assertNotNull(failing.store.state.value.slice("m-err").error)
     }
 
     private companion object {

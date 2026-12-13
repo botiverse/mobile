@@ -385,11 +385,15 @@ import kotlinx.coroutines.sync.withLock
                 if (fact.authoritative) {
                     entry.latestFactUnread = null
                     entry.latestFactTotal = null
+                    entry.factBaselineServerUnread = null
+                    entry.factBaselineServerTotal = null
                     entry.lastServerUnread = null
                     entry.lastServerTotal = null
                 } else {
                     entry.latestFactUnread = fact.totalUnreadCount.coerceAtLeast(0)
                     entry.latestFactTotal = fact.totalCount.coerceAtLeast(0)
+                    entry.factBaselineServerUnread = entry.lastServerUnread
+                    entry.factBaselineServerTotal = entry.lastServerTotal
                 }
                 entry.projection =
                     entry.projection.copy(
@@ -740,19 +744,22 @@ import kotlinx.coroutines.sync.withLock
                             val rawUnread = result.data.totalUnreadCount.coerceAtLeast(0)
                             val rawTotal = result.data.totalCount.coerceAtLeast(0)
                             // Delta is only meaningful while a non-authoritative
-                            // suppression fact is measured against a prior server
-                            // baseline; without one, raw aggregates pass through.
-                            val lastServerUnread = entry.lastServerUnread
-                            val lastServerTotal = entry.lastServerTotal
+                            // suppression fact is measured against the server
+                            // baseline known when that fact was recorded; without
+                            // one, raw aggregates pass through, and later summary
+                            // fetches do not recompute the offset against their own
+                            // raw totals.
+                            val baselineServerUnread = entry.factBaselineServerUnread
+                            val baselineServerTotal = entry.factBaselineServerTotal
                             val suppressedUnread =
                                 entry.latestFactUnread
-                                    ?.takeIf { lastServerUnread != null }
-                                    ?.let { factUnread -> (lastServerUnread!! - factUnread).coerceAtLeast(0) }
+                                    ?.takeIf { baselineServerUnread != null }
+                                    ?.let { factUnread -> (baselineServerUnread - factUnread).coerceAtLeast(0) }
                                     ?: 0
                             val suppressedTotal =
                                 entry.latestFactTotal
-                                    ?.takeIf { lastServerTotal != null }
-                                    ?.let { factTotal -> (lastServerTotal!! - factTotal).coerceAtLeast(0) }
+                                    ?.takeIf { baselineServerTotal != null }
+                                    ?.let { factTotal -> (baselineServerTotal - factTotal).coerceAtLeast(0) }
                                     ?: 0
                             entry.lastServerUnread = rawUnread
                             entry.lastServerTotal = rawTotal
@@ -930,9 +937,12 @@ import kotlinx.coroutines.sync.withLock
         // Realtime event markers admitted for the next fetch / covered by the running fetch.
         var pendingEventMarkers: Set<Any> = emptySet(),
         var inFlightEventMarkers: Set<Any> = emptySet(),
-        // Latest non-authoritative fact counts (suppression-aware local view).
+        // Latest non-authoritative fact counts (suppression-aware local view) and
+        // the server aggregate baseline locked when that fact was recorded.
         var latestFactUnread: Int? = null,
         var latestFactTotal: Int? = null,
+        var factBaselineServerUnread: Int? = null,
+        var factBaselineServerTotal: Int? = null,
         // Raw aggregate counts from the last Content/Empty fetch (include suppressed rows).
         var lastServerUnread: Int? = null,
         var lastServerTotal: Int? = null,
