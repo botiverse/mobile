@@ -2,7 +2,7 @@
 type: fixed
 area: action-cards
 platforms: [android, ios, desktop]
-pull_request: PR_NUMBER
+pull_request: 6815
 rollout: full
 ---
 
