@@ -36,9 +36,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * One agent's failure chip (`agent_status_chips_v0`, #proj-mobile:#640, as web slock#19011): the fix
- * after the divider runs in place, and the reason opens the list with that one row, whose row opens
- * the detail (sentence, hint, fix, View logs) in one more tap.
+ * One agent's failure chip (`agent_status_chips_v0`, #proj-mobile:#640): the fix after the divider
+ * runs in place, and the reason opens that one list row above the chips, in the overlay (artin,
+ * #proj-mobile:7ebe2479), whose row opens the detail (sentence, hint, fix, View logs) in one more tap.
  */
 @OptIn(ExperimentalTestApi::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -130,7 +130,7 @@ class ThreadAgentStatusChipsUiTest {
 
             onNode(hasTestTag("agent-failed-turn-sentence")).performClick()
             waitForIdle()
-            assertTrue(has("agent-failed-turn-sheet"), "the reason opens the list")
+            assertTrue(has("agent-failed-turn-sheet"), "the reason opens its row above the chips")
             assertTrue(has("failed-turn-sheet-row-agent-niko"), "with this one row")
 
             onNode(hasTestTag("failed-turn-sheet-row-agent-niko")).performClick()

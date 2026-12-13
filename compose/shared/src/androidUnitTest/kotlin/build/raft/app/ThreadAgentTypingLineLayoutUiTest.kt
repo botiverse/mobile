@@ -42,6 +42,7 @@ import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.SharedApiEnvironmentStore
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.resources.StringDesc
+import build.raft.app.thread.LocalThreadAgentStatusChips
 import build.raft.app.thread.LocalThreadAgentTyping
 import build.raft.app.thread.LocalThreadReverseLayout
 import build.raft.app.thread.RaftThreadMessageItem
@@ -141,6 +142,9 @@ class ThreadAgentTypingLineLayoutUiTest {
 
         /** What `rememberThreadAgentTyping` gives the page: null until somebody types or works here. */
         var typing by mutableStateOf<ThreadAgentTypingUi?>(null)
+
+        /** agent_status_chips_v0 for this server. */
+        var chips = false
         val log = java.util.concurrent.CopyOnWriteArrayList<String>()
     }
 
@@ -151,6 +155,7 @@ class ThreadAgentTypingLineLayoutUiTest {
                 // As production: the thread list is always bottom-up (ThreadPage threadReverseLayoutEnabled).
                 LocalThreadReverseLayout provides true,
                 LocalThreadAgentTyping provides harness.typing,
+                LocalThreadAgentStatusChips provides harness.chips,
             ) {
                 RaftDesignSystemTheme {
                     Box(Modifier.fillMaxSize()) {
@@ -325,6 +330,40 @@ class ThreadAgentTypingLineLayoutUiTest {
             assertInPlace("after the line hid")
         }
 
+    /**
+     * agent_status_chips_v0 (artin, #proj-mobile:7ebe2479): the chips float over the list and take
+     * no layout room. The list's end keeps one row's slot from the start, so the chips coming and
+     * going move no message, and the newest message rests clear of them.
+     */
+    private fun ComposeUiTest.assertTheListDoesNotMoveAsChipsComeAndGo(focusNewest: Boolean) {
+        val harness = Harness(threadPayload(focusedMessageId = NewestId.takeIf { focusNewest })).apply { chips = true }
+        host(harness)
+        val opened = newestMessage() ?: error("the page did not open at the newest message: ${state(harness)}")
+        assertTrue(line() == null, "the chips show before anybody works: ${state(harness)}")
+
+        oneFrame { harness.typing = nikoWorking() }
+        val chipRow = line() ?: error("the chips did not show: ${state(harness)}")
+        val withChips = newestMessage() ?: error("the newest message left the screen when the chips showed: ${state(harness)}")
+        assertTrue(withChips.sameAs(opened), "the newest message moved when the chips showed: was $opened ${state(harness)}")
+        assertTrue(chipRow.top >= withChips.bottom - 0.5f, "the chips cover the newest message: ${state(harness)}")
+        settle()
+        assertTrue(newestMessage()?.sameAs(opened) == true, "the newest message moved after the chips showed: was $opened ${state(harness)}")
+
+        oneFrame { harness.typing = null }
+        assertTrue(line() == null, "the chips still show: ${state(harness)}")
+        assertTrue(newestMessage()?.sameAs(opened) == true, "the newest message moved when the chips hid: was $opened ${state(harness)}")
+        settle()
+        assertTrue(newestMessage()?.sameAs(opened) == true, "the newest message moved after the chips hid: was $opened ${state(harness)}")
+    }
+
+    @Test
+    fun followingTheLatestMessageTheListDoesNotMoveWhenChipsAppearOrDisappear() =
+        runRobolectricComposeUiTest { assertTheListDoesNotMoveAsChipsComeAndGo(focusNewest = false) }
+
+    @Test
+    fun openedOnTheNewestMessageTheListDoesNotMoveWhenChipsAppearOrDisappear() =
+        runRobolectricComposeUiTest { assertTheListDoesNotMoveAsChipsComeAndGo(focusNewest = true) }
+
     private companion object {
         const val NewestId = "m70"
         const val NewestBody = "The newest message ends here"
@@ -334,6 +373,22 @@ class ThreadAgentTypingLineLayoutUiTest {
         const val TypingSentence = "Niko is typing…"
 
         fun nikoTyping() = ThreadAgentTypingUi(serverId = "srv-1", agents = listOf(ThreadTypingAgent("agent-niko", "Niko", null)))
+
+        /** Niko types in a channel, where the line says who works here: the chips' working chip. */
+        fun nikoWorking() =
+            ThreadAgentTypingUi(
+                serverId = "srv-1",
+                agents = listOf(ThreadTypingAgent("agent-niko", "Niko", null)),
+                working = emptyList(),
+                workingNow =
+                    RaftWorkingNowSource(
+                        serverId = "srv-1",
+                        items = kotlinx.coroutines.flow.MutableStateFlow(emptyList()),
+                        agentStatusResolver = EmptyRaftAgentStatusResolver,
+                        subscriptions = null,
+                        onOpenAgent = {},
+                    ),
+            )
 
         fun message(seq: Int, body: String) =
             RaftThreadMessageItem(

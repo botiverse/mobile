@@ -1,5 +1,7 @@
 package build.raft.app.thread
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -545,6 +547,8 @@ internal fun ThreadFailedTurnLine(
 ) {
     val density = LocalDensity.current
     var listSheetOpen by remember { mutableStateOf(false) }
+    // agent_status_chips_v0: one failure's row, open in the overlay above its chip.
+    var singleExpanded by remember { mutableStateOf(false) }
     var detailTurnId by remember { mutableStateOf<String?>(null) }
     var resetTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var resetting by remember { mutableStateOf(false) }
@@ -562,9 +566,9 @@ internal fun ThreadFailedTurnLine(
             detailTurnId = null
         }
     }
-    LaunchedEffect(failedTurns.rows.size, chips) {
-        // The chips open the list for one failure too; the text line only for two or more.
-        if (failedTurns.rows.size < (if (chips) 1 else 2) && listSheetOpen) {
+    LaunchedEffect(failedTurns.rows.size) {
+        if (failedTurns.rows.size != 1) singleExpanded = false
+        if (failedTurns.rows.size < 2 && listSheetOpen) {
             listSheetOpen = false
         }
     }
@@ -621,7 +625,7 @@ internal fun ThreadFailedTurnLine(
                     row = row,
                     // Web slock#19011: the reason opens the list with this one row, where the
                     // whole sentence reads and the row opens the detail.
-                    onOpenDetail = { listSheetOpen = true },
+                    onOpenDetail = { singleExpanded = !singleExpanded },
                     onAction = { action ->
                         handleFailedTurnAction(
                             row = row,
@@ -649,25 +653,55 @@ internal fun ThreadFailedTurnLine(
             } else {
                 null
             }
-        Box(
-            modifier =
-                modifier
-                    .fillMaxWidth()
-                    .height(ThreadAgentStatusRowHeight)
-                    .onSizeChanged { size ->
-                        onMeasuredHeightDp(with(density) { size.height.toDp() })
-                    }
-                    .testTag("agent-failed-turn-line"),
-        ) {
-            if (announcement.isNotEmpty()) {
-                Box(
-                    Modifier.matchParentSize().clearAndSetSemantics {
-                        contentDescription = announcement
-                        liveRegion = LiveRegionMode.Polite
+        val expandedRow = failedTurns.rows.singleOrNull()?.takeIf { singleExpanded }
+        // An overlay over the list's end: it never takes layout room, so the card grows upward
+        // over the messages and the list and the composer stay where they are.
+        Column(modifier = modifier.fillMaxWidth().testTag("agent-failed-turn-line")) {
+            if (expandedRow != null) {
+                FailedTurnExpandedCard(
+                    failedTurns = failedTurns,
+                    row = expandedRow,
+                    onSelect = {
+                        singleExpanded = false
+                        if (expandedRow.notice.canManage) failedTurns.onLoadRawDetail(expandedRow.notice)
+                        detailTurnId = expandedRow.notice.turnId
+                    },
+                    onAction = { action ->
+                        handleFailedTurnAction(
+                            row = expandedRow,
+                            action = action,
+                            failedTurns = failedTurns,
+                            onRequestReset = {
+                                singleExpanded = false
+                                resetTarget = expandedRow.agentId to expandedRow.agentName
+                            },
+                        )
+                    },
+                    onViewLogs = {
+                        singleExpanded = false
+                        failedTurns.onOpenAgent(expandedRow.agentId)
                     },
                 )
             }
-            ThreadAgentStatusChipRow(failure = failure, working = working)
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(ThreadAgentStatusRowHeight)
+                        .onSizeChanged { size ->
+                            onMeasuredHeightDp(with(density) { size.height.toDp() })
+                        },
+            ) {
+                if (announcement.isNotEmpty()) {
+                    Box(
+                        Modifier.matchParentSize().clearAndSetSemantics {
+                            contentDescription = announcement
+                            liveRegion = LiveRegionMode.Polite
+                        },
+                    )
+                }
+                ThreadAgentStatusChipRow(failure = failure, working = working)
+            }
         }
     } else {
         Box(
@@ -1093,43 +1127,100 @@ private fun ThreadFailedTurnListSheet(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             failedTurns.rows.forEach { row ->
-                Row(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(RaftRadius.Container))
-                            .raftClickable(
-                                onClick = { onSelectRow(row) },
-                                shape = RoundedCornerShape(RaftRadius.Container),
-                                role = Role.Button,
-                                tier = RaftHoverTier.Subtle,
-                            )
-                            .padding(horizontal = 4.dp, vertical = 8.dp)
-                            .testTag("failed-turn-sheet-row-${row.agentId}"),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    RaftMemberAvatar(
-                        identity = RaftMemberAvatarIdentity(MemberKind.Agent, row.agentId, failedTurns.serverId),
-                        label = row.agentName.toRaftAvatarLabel(),
-                        avatarSize = RaftAvatarSize.Sm.edge,
-                        carriedAvatarWireValue = row.avatarWireValue,
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        FailedTurnSentenceText(formatted = row.formatted)
-                        FailedTurnInlineActionLinks(
-                            row = row,
-                            viewLogsLabel = failedTurns.viewLogsLabel,
-                            onAction = { action -> onAction(row, action) },
-                            onViewLogs = { onViewLogs(row) },
-                        )
-                    }
-                }
+                FailedTurnListRow(
+                    serverId = failedTurns.serverId,
+                    row = row,
+                    viewLogsLabel = failedTurns.viewLogsLabel,
+                    onSelect = { onSelectRow(row) },
+                    onAction = { action -> onAction(row, action) },
+                    onViewLogs = { onViewLogs(row) },
+                )
             }
         }
+    }
+}
+
+/** One agent's failure as the list shows it: face, the whole sentence and hint, the fix and View logs; the row opens the detail. */
+@Composable
+private fun FailedTurnListRow(
+    serverId: String,
+    row: ThreadFailedTurnRow,
+    viewLogsLabel: String,
+    onSelect: () -> Unit,
+    onAction: (FailedTurnActionKind) -> Unit,
+    onViewLogs: () -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(RaftRadius.Container))
+                .raftClickable(
+                    onClick = onSelect,
+                    shape = RoundedCornerShape(RaftRadius.Container),
+                    role = Role.Button,
+                    tier = RaftHoverTier.Subtle,
+                )
+                .padding(horizontal = 4.dp, vertical = 8.dp)
+                .testTag("failed-turn-sheet-row-${row.agentId}"),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        RaftMemberAvatar(
+            identity = RaftMemberAvatarIdentity(MemberKind.Agent, row.agentId, serverId),
+            label = row.agentName.toRaftAvatarLabel(),
+            avatarSize = RaftAvatarSize.Sm.edge,
+            carriedAvatarWireValue = row.avatarWireValue,
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            FailedTurnSentenceText(formatted = row.formatted)
+            FailedTurnInlineActionLinks(
+                row = row,
+                viewLogsLabel = viewLogsLabel,
+                onAction = onAction,
+                onViewLogs = onViewLogs,
+            )
+        }
+    }
+}
+
+/**
+ * agent_status_chips_v0: one agent's failure opened from its chip, in the overlay above the chips
+ * (artin, #proj-mobile:7ebe2479: status hints float and take no layout room), growing upward over
+ * the list. The same row as the list sheet's; it opens the detail.
+ */
+@Composable
+private fun FailedTurnExpandedCard(
+    failedTurns: ThreadFailedTurnsUi,
+    row: ThreadFailedTurnRow,
+    onSelect: () -> Unit,
+    onAction: (FailedTurnActionKind) -> Unit,
+    onViewLogs: () -> Unit,
+) {
+    val colors = RaftTheme.colors
+    val shape = RoundedCornerShape(RaftRadius.Container)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .raftSafeAreaHorizontalPadding()
+                .padding(horizontal = 8.dp)
+                .background(colors.layerPopover, shape)
+                .border(1.dp, colors.lineHairline, shape)
+                .padding(4.dp)
+                .testTag("agent-failed-turn-sheet"),
+    ) {
+        FailedTurnListRow(
+            serverId = failedTurns.serverId,
+            row = row,
+            viewLogsLabel = failedTurns.viewLogsLabel,
+            onSelect = onSelect,
+            onAction = onAction,
+            onViewLogs = onViewLogs,
+        )
     }
 }
 

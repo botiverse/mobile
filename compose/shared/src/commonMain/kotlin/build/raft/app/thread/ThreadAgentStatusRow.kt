@@ -78,8 +78,8 @@ internal val LocalThreadAgentStatusChips = compositionLocalOf { false }
 
 /**
  * The chips' row (web `AgentTypingLine` status row, raft-design working-agents "Status row"): 32, the
- * 28 chips' taps reaching 44 past it. The list's end grows by it and 6dp more while it shows
- * ([threadBottomSpacerAndAnchorTrailingHeight]).
+ * 28 chips' taps reaching 44 past it. The row floats over the list: its end keeps this and 6dp
+ * more at all times ([threadListEndLine]), so nothing above the composer moves the list.
  */
 internal val ThreadAgentStatusRowHeight = 32.dp
 
@@ -118,6 +118,17 @@ internal fun threadBottomLine(
         else -> ThreadBottomLine.None
     }
 
+/** The slot the list's end keeps for the line above the composer: whether it is there, and how tall the line is. */
+internal data class ThreadListEndLine(val shown: Boolean, val height: Dp)
+
+/**
+ * Off, the end grows by the line's slot only while a line shows ([lineShown], [lineHeight]), as
+ * before. With [chipsEnabled] the line floats over the list (artin, #proj-mobile:7ebe2479): the end
+ * always keeps one chip row's slot, so chips coming, going or growing never move the list.
+ */
+internal fun threadListEndLine(chipsEnabled: Boolean, lineShown: Boolean, lineHeight: Dp): ThreadListEndLine =
+    if (chipsEnabled) ThreadListEndLine(shown = true, height = ThreadAgentStatusRowHeight) else ThreadListEndLine(lineShown, lineHeight)
+
 /** How the working chip says it (option C): the full sentence, the short summary, or faces + count. */
 internal enum class ThreadAgentStatusWorkingStep { Full, Short, Count }
 
@@ -144,8 +155,8 @@ internal fun threadAgentStatusWorkingStep(
 internal sealed interface ThreadAgentStatusFailure {
     /**
      * One agent: its face, the reason sentence and, when there is one, the fix after a divider. The
-     * sentence opens [onOpenDetail] (the list sheet with this one row, as on the web, so a cut
-     * sentence reads whole; its row opens the detail).
+     * sentence opens [onOpenDetail]: its one list row, above the chips in the overlay (so a cut
+     * sentence reads whole); that row opens the detail.
      */
     data class Single(
         val serverId: String,

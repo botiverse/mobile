@@ -7,6 +7,8 @@ import build.raft.app.data.SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS
 import build.raft.app.thread.ThreadAgentStatusRowHeight
 import build.raft.app.thread.ThreadAgentStatusWorkingStep
 import build.raft.app.thread.ThreadBottomLine
+import build.raft.app.thread.ThreadListEndLine
+import build.raft.app.thread.threadListEndLine
 import build.raft.app.thread.threadAgentStatusSentenceLabel
 import build.raft.app.thread.threadAgentStatusWorkingStep
 import build.raft.app.thread.threadBottomLine
@@ -48,8 +50,17 @@ class ThreadAgentStatusRowTest {
     }
 
     @Test
-    fun chipRowGrowsTheListEndByItsOwnHeight() {
-        assertEquals(16.dp + ThreadAgentStatusRowHeight + 6.dp, threadBottomSpacerAndAnchorTrailingHeight(true, ThreadAgentStatusRowHeight))
+    fun withChipsTheListEndKeepsOneFixedRowSlotWhateverShows() {
+        // Chips float: the same slot with nothing, a text line or the chips above the composer.
+        val slots =
+            listOf(false to 24.dp, true to 24.dp, true to ThreadAgentStatusRowHeight).map { (shown, height) ->
+                val line = threadListEndLine(chipsEnabled = true, lineShown = shown, lineHeight = height)
+                threadBottomSpacerAndAnchorTrailingHeight(line.shown, line.height)
+            }
+        assertEquals(setOf(16.dp + ThreadAgentStatusRowHeight + 6.dp), slots.toSet())
+        // Off: the end grows only while a line shows, as before.
+        assertEquals(ThreadListEndLine(false, 24.dp), threadListEndLine(chipsEnabled = false, lineShown = false, lineHeight = 24.dp))
+        assertEquals(ThreadListEndLine(true, 24.dp), threadListEndLine(chipsEnabled = false, lineShown = true, lineHeight = 24.dp))
     }
 
     @Test
