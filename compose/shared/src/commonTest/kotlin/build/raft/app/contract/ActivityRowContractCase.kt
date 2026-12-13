@@ -218,6 +218,8 @@ internal data class ActivityRowExpectation(
 @Serializable
 internal data class ActivityRowInPlaceCheck(
     val result: String,
+    /** `noop` or `conflict` (every `_up_to_answer` check is `noop`). */
+    val outcome: String,
     val answerBehind: Boolean,
     val merged: ActivityRowInPlaceMerged? = null,
     val afterUpToAnswer: Boolean,

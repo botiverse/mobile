@@ -86,6 +86,10 @@ internal val AppActivityRowKnownGaps: Map<String, String> =
         // uncounted, as the server does (Tenny ac2d6317: rare, visible in the audit's read_before).
         "live_at_or_below_read_seq_after_mark_unread_counts" to
             "store harness: its read act is a newer read state, not a stale read ack (reducer and ledger tests cover it)",
+        // slock#19035 (#raft-architecture:#67, Tenny f9020bd2), vendored with #raft-architecture:#81's cases: the
+        // store ports it in mobile#6823, which drops this entry; whichever lands second re-syncs.
+        "local_read_hold_answer_past_shown_keeps_read_until_past_ack" to
+            "the read hold still ends past the row as shown, not past the read's own cursor (mobile#6823 ports it)",
     )
 
 /** One way the app can run a case: [decline] says why it cannot (null = it can). */
@@ -975,6 +979,7 @@ private fun ActivityInPlaceCheck.toCaseCheck(): ActivityRowInPlaceCheck {
         }
     return ActivityRowInPlaceCheck(
         result = result,
+        outcome = outcome.wireValue,
         answerBehind = fields["answer_behind"] == "1",
         merged = merged,
         afterUpToAnswer = fields["after_up_to_answer"] == "1",

@@ -54,11 +54,12 @@ import kotlinx.serialization.json.putJsonObject
 @RaftCoreInternalApi const val ActivityInPlaceUpToAnswerSuffix = "_up_to_answer"
 
 /**
- * Results that judge nothing (an expiry, a not-judged audit, a `served_ahead` and its follow-up or
- * expiry): they neither carry nor clear a row's `_up_to_answer` mark.
+ * Results that judge nothing of the row's values (an expiry, a not-judged audit, a `served_ahead` and
+ * its follow-up or expiry, `absent`, `appeared`): they neither carry nor clear a row's
+ * `_up_to_answer` mark (Tenny 56812907; web inboxUpToAnswer.ts).
  */
 private val ActivityInPlaceUnjudgedResults =
-    setOf("expired", "not_judged", "served_ahead", "served_ahead_followup", "served_ahead_expired")
+    setOf("expired", "not_judged", "served_ahead", "served_ahead_followup", "served_ahead_expired", "absent", "appeared")
 
 /** Cap on concurrent pending `served_ahead` convergence follow-ups per store. */
 @RaftCoreInternalApi const val ActivityServedAheadFollowupsCap = 200
@@ -1358,7 +1359,7 @@ private fun InboxItem.isConversationRow(): Boolean =
      * An answer behind the row, whatever [trigger] (#raft-architecture:#81, Tenny option A; it was
      * audits only), judges [merged] (the row once the answer is taken: the answer plus the live
      * messages applied above it) instead: `match_up_to_answer` or the drift with `_up_to_answer`,
-     * `;answer_behind=1;merged=U/P`, always sent. Only an audit then asks for a `behind` follow-up,
+     * `;answer_behind=1;merged=U/P`, always sent, outcome noop even for a drift. Only an audit then asks for a `behind` follow-up,
      * judged in full; an audit follow-up whose answer is still behind is `not_judged` /
      * `answer_behind`. The row's next full judgment (here, by a list answer or by a sync row) is
      * always sent with `;after_up_to_answer=1` ([withUpToAnswerMark]). Returns the check to send
@@ -1442,7 +1443,8 @@ private fun InboxItem.isConversationRow(): Boolean =
             rowCheck(
                 entityId = local.key,
                 trigger = trigger,
-                outcome = if (agrees) ActivityInPlaceCheckOutcome.Noop else ActivityInPlaceCheckOutcome.Conflict,
+                // A check up to an older answer is never a conflict, its drift included: read by its result (Tenny 56812907).
+                outcome = if (agrees || upToAnswer) ActivityInPlaceCheckOutcome.Noop else ActivityInPlaceCheckOutcome.Conflict,
                 result = result,
                 detail = fullDetail,
                 sampleRate = if (sampled) ActivityInPlaceNoopSample else 1,

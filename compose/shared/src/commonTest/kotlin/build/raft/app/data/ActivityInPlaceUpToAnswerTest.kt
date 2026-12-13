@@ -53,7 +53,7 @@ class ActivityInPlaceUpToAnswerTest {
         // The row did miss a counted message: a drift, still only up to the answer.
         val (drift, _) = ActivityInPlaceDriftCheck(nowMillis = { 0L }).rowAnswer(behind(1), merged(1))
         assertEquals("unread_up_to_answer", drift!!.result)
-        assertEquals(ActivityInPlaceCheckOutcome.Conflict, drift.outcome)
+        assertEquals(ActivityInPlaceCheckOutcome.Noop, drift.outcome, "never a conflict: read by its result")
         assertTrue(drift.outcomeDetail.contains(";answer_behind=1;merged=2/101"), drift.outcomeDetail)
     }
 
@@ -123,6 +123,20 @@ class ActivityInPlaceUpToAnswerTest {
 
         check.notePatched(shown, InboxRefreshTrigger.MessageNew)
         assertEquals(emptyList(), check.check(local = listOf(shown), served = listOf(shown)), "cleared: sampled again")
+    }
+
+    /** Tenny 56812907, as web: `absent` / `appeared` say nothing about the row's values. */
+    @Test
+    fun anAbsentRowNeitherCarriesNorClearsTheMark() {
+        val check = ActivityInPlaceDriftCheck(nowMillis = { 0L })
+        check.rowAnswer(behind(0), merged(0))
+        check.notePatched(shown, InboxRefreshTrigger.MessageNew)
+        val absent = check.check(local = listOf(shown), served = emptyList()).single()
+        assertEquals("absent", absent.result)
+        assertFalse(absent.outcomeDetail.contains("after_up_to_answer"), absent.outcomeDetail)
+
+        val full = check.rowAnswer(shown).first!!
+        assertTrue(full.outcomeDetail.endsWith(";after_up_to_answer=1"), full.outcomeDetail)
     }
 
     @Test
