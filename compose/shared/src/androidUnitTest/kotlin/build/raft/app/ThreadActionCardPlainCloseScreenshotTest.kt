@@ -43,12 +43,12 @@ import org.robolectric.annotation.GraphicsMode
  * a prepared create-channel card as slock's builder writes it with `withPlainCardClose` (the `×` at
  * the end of the header, only Create channel in the row), an invite-style card whose own `close`
  * (Not now) stays in the row with no `×`, and the card once closed (grey Closed, "Closed by Maya ·
- * time", folded), the × disabled while Create channel runs, and long names on the closed and done
+ * time", folded), the × disabled while Create channel runs and on a frozen card, and long names on the closed and done
  * lines (wrapping before the name, "name · time" kept together, web slock #19003). Light and dark, on a phone and wide. Goldens in `src/androidUnitTest/screenshots`.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "w390dp-h1500dp-xxhdpi")
+@Config(sdk = [34], qualifiers = "w390dp-h2000dp-xxhdpi")
 class ThreadActionCardPlainCloseScreenshotTest {
     @get:org.junit.Rule
     val activities = RobolectricComposeActivityRule()
@@ -58,11 +58,11 @@ class ThreadActionCardPlainCloseScreenshotTest {
     @Test fun phoneDark() = capture("thread.action-card.plain-close.dark", RaftAppAppearance.Dark)
 
     @Test
-    @Config(qualifiers = "w840dp-h1100dp-xhdpi")
+    @Config(qualifiers = "w840dp-h1400dp-xhdpi")
     fun wideLight() = capture("thread.action-card.plain-close.wide", RaftAppAppearance.Light)
 
     @Test
-    @Config(qualifiers = "w840dp-h1100dp-xhdpi")
+    @Config(qualifiers = "w840dp-h1400dp-xhdpi")
     fun wideDark() = capture("thread.action-card.plain-close.wide.dark", RaftAppAppearance.Dark)
 
     private fun capture(name: String, appearance: RaftAppAppearance) =
@@ -145,6 +145,8 @@ private fun PlainCloseCards() {
                 Show(card(createChannelWith(NOT_NOW_CLOSE)), "m-not-now")
                 // Create channel on its way: the × stays in the header, disabled.
                 Show(card(createChannelWith(PLAIN_CLOSE)), "m-busy", busyElement = "createChannel")
+                // Frozen by a membership change: the × stays, greyed like Create channel.
+                Show(card(createChannelWith(PLAIN_CLOSE), state = "frozen"), "m-frozen")
                 Show(card(createChannelWith(PLAIN_CLOSE), state = "closed"), "m-closed")
                 // A long name on a narrow line: it wraps before the name, "name · time" kept together.
                 Show(card(createChannelWith(PLAIN_CLOSE), state = "closed").copy(closedBy = ThreadActionCardClosedBy("u-long", "max")), "m-closed-long")

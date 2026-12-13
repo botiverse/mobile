@@ -276,7 +276,8 @@ class ThreadActionCardPlainCloseUiTest {
         mountCard(cardState = { plainCard() }, store = store(closeCalls), hostState = hostState)
 
         // Create channel's request is on its way: the × is still in the header, not pressable.
-        onNodeWithTag(ACTION_CARD_QUESTION_CLOSE_BUTTON_TAG).assertExists().assertIsNotEnabled()
+        onNodeWithTag(ACTION_CARD_QUESTION_CLOSE_BUTTON_TAG).assertExists()
+        onNodeWithContentDescription("Close").assertIsNotEnabled()
         onNodeWithTag(ACTION_CARD_QUESTION_CLOSE_BUTTON_TAG).performClick()
         waitForIdle()
         onNodeWithTag(ACTION_CARD_QUESTION_CLOSE_UNDO_ROW_TAG).assertDoesNotExist()
@@ -285,6 +286,27 @@ class ThreadActionCardPlainCloseUiTest {
         // Once it is done, the × can be pressed again.
         hostState.value = ThreadActionCardSpecState()
         waitForIdle()
-        onNodeWithTag(ACTION_CARD_QUESTION_CLOSE_BUTTON_TAG).assertIsEnabled()
+        onNodeWithContentDescription("Close").assertIsEnabled()
+    }
+
+    @Test
+    fun aFrozenCardKeepsItsXDisabledAndSendsNothing() = runRobolectricComposeUiTest {
+        val closeCalls = mutableListOf<String>()
+        var current by mutableStateOf(plainCard(state = "frozen"))
+        mountCard(cardState = { current }, store = store(closeCalls))
+
+        // Frozen by a membership change: the × stays in the header, greyed like the other buttons.
+        onNodeWithTag(ACTION_CARD_QUESTION_CLOSE_BUTTON_TAG).assertExists()
+        onNodeWithContentDescription("Close").assertIsNotEnabled()
+        onNodeWithText("Create channel").assertIsNotEnabled()
+        onNodeWithTag(ACTION_CARD_QUESTION_CLOSE_BUTTON_TAG).performClick()
+        waitForIdle()
+        onNodeWithTag(ACTION_CARD_QUESTION_CLOSE_UNDO_ROW_TAG).assertDoesNotExist()
+        assertEquals(emptyList(), closeCalls)
+
+        // Prepared again: pressable.
+        current = plainCard()
+        waitForIdle()
+        onNodeWithContentDescription("Close").assertIsEnabled()
     }
 }

@@ -671,8 +671,11 @@ internal fun ThreadActionCardSpecView(
     // Who may answer a question card may close it instead (slock #16473); while that close waits
     // for its Undo or is in flight, the card is not answered.
     val canCloseQuestion = effectiveCard.questionAnswererCanClose(canAnswer = mayAnswer, nowMillis = nowMillis)
-    // The plain card's × is there while its Close could run (stripped above when this viewer can't operate the card).
-    val canClosePlain = headerCloseId != null && !effectiveDone && effectiveCard.actionCardSpecStatus() == RaftActionCardStatus.Prepared
+    // The plain card's × is there while its Close could run (stripped above when this viewer can't operate the card),
+    // and stays, disabled, while the card is frozen by a membership change (web slock #19005).
+    val plainCloseStatus = effectiveCard.actionCardSpecStatus()
+    val showsPlainClose = headerCloseId != null && !effectiveDone && (plainCloseStatus == RaftActionCardStatus.Prepared || plainCloseStatus == RaftActionCardStatus.Frozen)
+    val canClosePlain = showsPlainClose && plainCloseStatus == RaftActionCardStatus.Prepared
     val canClose = canCloseQuestion || canClosePlain
     val closeUndoable =
         rememberQuestionUndoableClose(messageId = messageId, canClose = canClose) {
@@ -687,13 +690,13 @@ internal fun ThreadActionCardSpecView(
     val closingInFlight = slice.busy == ACTION_CARD_CLOSE_ELEMENT_ID || (headerCloseId != null && slice.busy == headerCloseId)
     val canAnswer = mayAnswer && !closeWaiting && !closingInFlight
     val closeControl: (@Composable () -> Unit)? =
-        if (canClose) {
+        if (canClose || showsPlainClose) {
             {
                 ActionCardQuestionCloseControl(
                     waiting = closeWaiting,
                     closing = closingInFlight,
                     // Another press on the card on its way (its request, or a typed press): the × stays, disabled (web slock #19003).
-                    enabled = slice.busyElement(typedPending) == null && !answerWaiting,
+                    enabled = canClose && slice.busyElement(typedPending) == null && !answerWaiting,
                     onStartClose = { closeUndoable.start(Unit) },
                     onUndo = { closeUndoable.undo() },
                 )
