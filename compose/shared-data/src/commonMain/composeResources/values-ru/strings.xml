@@ -6673,12 +6673,11 @@
     <string name="external_agent_from_card_run_by_proposer_option">Запускает %1$s</string>
     <string name="external_agent_from_card_run_by_human_option">Я сам выполню вход</string>
     <string name="external_agent_from_card_consent_proposer">%1$s будет запускать этого агента и управлять им и получит его вход.</string>
-    <string name="external_agent_from_card_consent_hosted">Вход будет сохранён на Computer, где работает %1$s.</string>
-    <string name="external_agent_from_card_consent_human">Вы выполняете вход на машине, где он работает. Вводите только код, показанный в вашем собственном терминале.</string>
+    <string name="external_agent_from_card_consent_proposer_hosted">%1$s будет запускать этого агента и управлять им и получит его вход, который сохранится на Computer, где работает %1$s.</string>
+    <string name="external_agent_from_card_consent_human">Вы сами выполняете вход на машине, где он работает.</string>
     <string name="external_agent_from_card_channels">Вступает в</string>
     <string name="external_agent_from_card_channel_unknown">Канал, который вы не видите</string>
     <string name="external_agent_from_card_channel_not_visible">Вы не видите этот канал, поэтому его нельзя добавить здесь.</string>
-    <string name="external_agent_from_card_seat">Занимает 1 место.</string>
     <string name="external_agent_from_card_create">Создать агента</string>
     <string name="external_agent_from_card_created_title">Создан %1$s</string>
     <string name="external_agent_from_card_waiting_for_claim">Ждём, пока %1$s заберёт вход, до %2$s. Его страница покажет, когда он войдёт.</string>

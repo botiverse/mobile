@@ -6673,12 +6673,11 @@
     <string name="external_agent_from_card_run_by_proposer_option">%1$s lo ejecuta</string>
     <string name="external_agent_from_card_run_by_human_option">Lo conectaré yo</string>
     <string name="external_agent_from_card_consent_proposer">%1$s ejecutará y controlará este agente y recibirá su inicio de sesión.</string>
-    <string name="external_agent_from_card_consent_hosted">El inicio de sesión se guardará en el Computer donde se ejecuta %1$s.</string>
-    <string name="external_agent_from_card_consent_human">Inicias sesión con él en la máquina que lo ejecuta. Introduce solo un código que aparezca en tu propia terminal.</string>
+    <string name="external_agent_from_card_consent_proposer_hosted">%1$s ejecutará y controlará este agente y recibirá su inicio de sesión, que se guardará en el Computer donde se ejecuta %1$s.</string>
+    <string name="external_agent_from_card_consent_human">Inicias sesión tú mismo en la máquina donde se ejecuta.</string>
     <string name="external_agent_from_card_channels">Se une a</string>
     <string name="external_agent_from_card_channel_unknown">Un canal que no puedes ver</string>
     <string name="external_agent_from_card_channel_not_visible">No puedes ver este canal, así que no se puede añadir aquí.</string>
-    <string name="external_agent_from_card_seat">Usa 1 puesto.</string>
     <string name="external_agent_from_card_create">Crear agente</string>
     <string name="external_agent_from_card_created_title">Se creó %1$s</string>
     <string name="external_agent_from_card_waiting_for_claim">Esperando a que %1$s reclame su inicio de sesión, hasta el %2$s. Su página indica cuándo inicia sesión.</string>
