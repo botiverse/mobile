@@ -13,8 +13,12 @@ on:
         default: false
       runner:
         description: macOS arm64 runner label
-        type: string
+        type: choice
         default: macos-26
+        options:
+          - macos-26
+          - macos-26-xlarge
+          - instabox-macos-large
       xcode_app_path:
         description: Optional explicit Xcode path (leave empty to use runner default via select_ios_xcode.sh)
         type: string
