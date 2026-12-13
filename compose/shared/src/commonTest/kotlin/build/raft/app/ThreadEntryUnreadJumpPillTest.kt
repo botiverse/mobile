@@ -54,8 +54,13 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
 /**
@@ -457,6 +462,7 @@ class ThreadEntryUnreadJumpPillTest {
                 networkApi = readCapturingApi,
                 sessionStore = InMemoryRaftAuthSessionStore(authSessionFixture(userId = SelfUserId, selectedServerId = ServerIdValue)),
                 conversationRepository = recorder,
+                homeSnapshotLookupProvider = { HomeSnapshotLookup(snapshot = liveHome, authoritative = true) },
                 immediateHomeSnapshotLookupProvider = { HomeSnapshotLookup(snapshot = liveHome, authoritative = true) },
                 cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
             )
@@ -476,103 +482,110 @@ class ThreadEntryUnreadJumpPillTest {
                             body = "m$seq",
                         )
                     },
+                joined = true,
                 canSend = true,
             )
         dataSource.readSession()
         assertTrue(dataSource.cachePayload(initialChannelAPayload, serverId = ServerIdValue))
-        val store =
-            SharedThreadStore(
-                dataSource = dataSource,
-                scope = backgroundScope,
-                initialPayload = initialChannelAPayload,
-                readCoalesceTimeSource = testScheduler.timeSource,
-                readOnSight = ConversationReadOnSight(),
-                freshness = emptyFlow(),
-            )
-
-        store.dispatch(SharedThreadIntent.Start(payload = initialChannelAPayload))
-        advanceUntilIdle()
-
-        val initialLatch = assertNotNull(store.state.value.entryUnreadLatch)
-        assertEquals(14, initialLatch.unreadCount)
-        assertEquals("m17", initialLatch.firstUnreadMessageId)
-        assertEquals(16L, initialLatch.serverMaxReadSeq)
-
-        // Simulate MarkVisibleRead running on the warm cached frame and clearing Home unread count BEFORE network refresh finishes.
-        store.dispatch(SharedThreadIntent.MarkVisibleRead(visibleTailIndex = null))
-        advanceUntilIdle()
-        assertEquals(listOf(ChannelA to 30L), markedReadSeqs)
-        liveHome = liveHome.copy(channels = listOf(channelARow.copy(unreadCount = 0, firstUnreadMessageId = null), channelBRow))
-        releaseNetwork.complete(Unit)
-        advanceUntilIdle()
-
-        val postRefreshLatch = assertNotNull(store.state.value.entryUnreadLatch)
-        assertEquals(initialLatch.visitGeneration, postRefreshLatch.visitGeneration)
-        assertEquals(14, postRefreshLatch.unreadCount)
-        assertEquals("m17", postRefreshLatch.firstUnreadMessageId)
-        assertEquals(16L, postRefreshLatch.serverMaxReadSeq)
-
-        // Switching to a read conversation (ChannelB) resets the latch cleanly; switching back gets a new visitGeneration.
-        recorder.releaseThread = null
-        recorder.threadResult =
-            DataResult.Content(
-                ThreadSnapshot(
-                    conversation =
-                        ConversationSummary(
-                            threadId = ThreadId(ChannelB),
-                            channelId = ChannelId(ChannelB),
-                            kind = ConversationKind.Channel,
-                            name = "random",
-                            joined = true,
-                            permissions = ConversationPermissions(canRead = true, canSend = true),
-                        ),
-                    messages = listOf(serverMessage("b1", seq = 1L)),
-                    preReadMaxReadSeq = PreReadMaxReadSeqWitness(1L),
+        val storeScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        try {
+            val store =
+                SharedThreadStore(
+                    dataSource = dataSource,
+                    scope = storeScope,
+                    initialPayload = initialChannelAPayload,
+                    readCoalesceTimeSource = testScheduler.timeSource,
+                    readOnSight = ConversationReadOnSight(),
+                    freshness = emptyFlow(),
                 )
-            )
-        store.dispatch(
-            SharedThreadIntent.Start(
-                payload =
-                    RaftThreadScreenPayload(
-                        instanceId = "thread-$ChannelB",
-                        sourceThreadId = ChannelB,
-                        streamChannelId = ChannelB,
+
+            store.dispatch(SharedThreadIntent.Start(payload = initialChannelAPayload))
+            recorder.threadStarted.await()
+            runCurrent()
+
+            val initialLatch = assertNotNull(store.state.value.entryUnreadLatch)
+            assertEquals(14, initialLatch.unreadCount)
+            assertEquals("m17", initialLatch.firstUnreadMessageId)
+            assertEquals(16L, initialLatch.serverMaxReadSeq)
+
+            // Simulate MarkVisibleRead running on the warm cached frame and clearing Home unread count BEFORE network refresh finishes.
+            store.dispatch(SharedThreadIntent.MarkVisibleRead(visibleTailIndex = null))
+            runCurrent()
+            assertEquals(listOf(ChannelA to 30L), markedReadSeqs)
+            liveHome = liveHome.copy(channels = listOf(channelARow.copy(unreadCount = 0, firstUnreadMessageId = null), channelBRow))
+            releaseNetwork.complete(Unit)
+            advanceUntilIdle()
+
+            val postRefreshLatch = assertNotNull(store.state.value.entryUnreadLatch)
+            assertEquals(initialLatch.visitGeneration, postRefreshLatch.visitGeneration)
+            assertEquals(14, postRefreshLatch.unreadCount)
+            assertEquals("m17", postRefreshLatch.firstUnreadMessageId)
+            assertEquals(16L, postRefreshLatch.serverMaxReadSeq)
+
+            // Switching to a read conversation (ChannelB) resets the latch cleanly; switching back gets a new visitGeneration.
+            recorder.releaseThread = null
+            recorder.threadResult =
+                DataResult.Content(
+                    ThreadSnapshot(
+                        conversation =
+                            ConversationSummary(
+                                threadId = ThreadId(ChannelB),
+                                channelId = ChannelId(ChannelB),
+                                kind = ConversationKind.Channel,
+                                name = "random",
+                                joined = true,
+                                permissions = ConversationPermissions(canRead = true, canSend = true),
+                            ),
+                        messages = listOf(serverMessage("b1", seq = 1L)),
+                        preReadMaxReadSeq = PreReadMaxReadSeqWitness(1L),
                     )
-            )
-        )
-        advanceUntilIdle()
-        assertNull(store.state.value.entryUnreadLatch)
-
-        // Re-entering ChannelA with 3 new unreads creates a fresh visitGeneration.
-        liveHome =
-            liveHome.copy(
-                channels = listOf(channelARow.copy(unreadCount = 3, firstUnreadMessageId = MessageId("m31")), channelBRow),
-                unreadReadFrontiers = mapOf(ChannelA to ReadReceiptFrontier(maxReadSeq = 30L, readStateVersion = 2L)),
-            )
-        recorder.threadResult =
-            DataResult.Content(
-                ThreadSnapshot(
-                    conversation =
-                        ConversationSummary(
-                            threadId = ThreadId(ChannelA),
-                            channelId = ChannelId(ChannelA),
-                            kind = ConversationKind.Channel,
-                            name = "general",
-                            joined = true,
-                            permissions = ConversationPermissions(canRead = true, canSend = true),
-                        ),
-                    messages = (30..33).map { seq -> serverMessage("m$seq", seq = seq.toLong()) },
-                    preReadMaxReadSeq = PreReadMaxReadSeqWitness(30L),
+                )
+            store.dispatch(
+                SharedThreadIntent.Start(
+                    payload =
+                        RaftThreadScreenPayload(
+                            instanceId = "thread-$ChannelB",
+                            sourceThreadId = ChannelB,
+                            streamChannelId = ChannelB,
+                        )
                 )
             )
-        store.dispatch(SharedThreadIntent.Start(payload = initialChannelAPayload.copy(messages = emptyList())))
-        advanceUntilIdle()
+            advanceUntilIdle()
+            assertNull(store.state.value.entryUnreadLatch)
 
-        val secondVisitLatch = assertNotNull(store.state.value.entryUnreadLatch)
-        assertNotEquals(initialLatch.visitGeneration, secondVisitLatch.visitGeneration)
-        assertEquals(3, secondVisitLatch.unreadCount)
-        assertEquals("m31", secondVisitLatch.firstUnreadMessageId)
-        assertEquals(30L, secondVisitLatch.serverMaxReadSeq)
+            // Re-entering ChannelA with 3 new unreads creates a fresh visitGeneration.
+            liveHome =
+                liveHome.copy(
+                    channels = listOf(channelARow.copy(unreadCount = 3, firstUnreadMessageId = MessageId("m31")), channelBRow),
+                    unreadReadFrontiers = mapOf(ChannelA to ReadReceiptFrontier(maxReadSeq = 30L, readStateVersion = 2L)),
+                )
+            recorder.threadResult =
+                DataResult.Content(
+                    ThreadSnapshot(
+                        conversation =
+                            ConversationSummary(
+                                threadId = ThreadId(ChannelA),
+                                channelId = ChannelId(ChannelA),
+                                kind = ConversationKind.Channel,
+                                name = "general",
+                                joined = true,
+                                permissions = ConversationPermissions(canRead = true, canSend = true),
+                            ),
+                        messages = (30..33).map { seq -> serverMessage("m$seq", seq = seq.toLong()) },
+                        preReadMaxReadSeq = PreReadMaxReadSeqWitness(30L),
+                    )
+                )
+            store.dispatch(SharedThreadIntent.Start(payload = initialChannelAPayload.copy(messages = emptyList())))
+            advanceUntilIdle()
+
+            val secondVisitLatch = assertNotNull(store.state.value.entryUnreadLatch)
+            assertNotEquals(initialLatch.visitGeneration, secondVisitLatch.visitGeneration)
+            assertEquals(3, secondVisitLatch.unreadCount)
+            assertEquals("m31", secondVisitLatch.firstUnreadMessageId)
+            assertEquals(30L, secondVisitLatch.serverMaxReadSeq)
+        } finally {
+            storeScope.cancel()
+        }
     }
 
     private companion object {
