@@ -61,7 +61,13 @@ class SyncCoreMessageShadowTelemetryTest {
 
     private fun JsonObject.num(key: String): Long? = this[key]?.jsonPrimitive?.long
 
-    private fun outcomes(): List<String?> = sent.map { it.attrs.str("outcome") }
+    private val shadowEvents get() = sent.filter { it.name == "slock.web.message_merge_shadow" }
+
+    private val transitions get() = sent.filter { it.name == "slock.state.transition" }
+
+    private fun outcomes(): List<String?> = shadowEvents.map { it.attrs.str("outcome") }
+
+    private fun JsonObject.obj(key: String): JsonObject = this[key] as JsonObject
 
     private val divergent = MessageShadowOutcome.Divergent(ProductionFace.MessageNew, listOf("body", "author"))
 
@@ -75,7 +81,9 @@ class SyncCoreMessageShadowTelemetryTest {
 
         // One `active`, then one event per non-parity result: no per-message parity event.
         assertEquals(listOf("active", "diverged", "error", "error"), outcomes())
-        assertTrue(sent.all { it.name == "slock.web.message_merge_shadow" && it.serverId == "server-a" })
+        assertTrue(sent.all { it.serverId == "server-a" })
+        // Each sent non-parity result also names its message on a state transition.
+        assertEquals(3, transitions.size)
 
         now += 5_000L
         t.flushSummary()
@@ -109,7 +117,7 @@ class SyncCoreMessageShadowTelemetryTest {
         t.record(MessageShadowOutcome.Parity, message)
         now += SyncCoreShadowSummaryIntervalMillis
         t.record(MessageShadowOutcome.Parity, message)
-        val summary = sent.single { it.attrs.str("outcome") == "summary" }.attrs
+        val summary = shadowEvents.single { it.attrs.str("outcome") == "summary" }.attrs
         assertEquals("interval", summary.str("summary_reason"))
         assertEquals(1L, summary.num("match_count"))
     }
@@ -125,7 +133,7 @@ class SyncCoreMessageShadowTelemetryTest {
         assertEquals("message_new", diverged.str("face"))
         assertEquals("author,body", diverged.str("diff_fields"))
         assertEquals(2L, diverged.num("diff_count"))
-        assertEquals("m-1", diverged.str("message_id"))
+        assertNull(diverged["message_id"], "the shadow event carries no ids")
         assertEquals("dm", diverged.str("conversation_kind"))
         assertEquals(1L, diverged.num("signature_seen"))
         assertEquals(1L, diverged.num("compared_count"))
@@ -135,9 +143,26 @@ class SyncCoreMessageShadowTelemetryTest {
         assertEquals("decode_failed", error.str("shadow_result"))
         assertEquals("enriched_updated", error.str("face"))
         assertEquals("id,seq", error.str("missing_fields"))
-        assertEquals("m-1", error.str("message_id"))
+        assertNull(error["message_id"])
         assertEquals("unknown", error.str("conversation_kind"))
         assertNull(error["diff_fields"])
+
+        // The id goes on `slock.state.transition`, in the web's key / meta shape.
+        assertEquals(2, transitions.size)
+        val first = transitions[0].attrs
+        assertEquals("messages", first.obj("key").str("domain"))
+        assertEquals("messages:sync_core_shadow", first.obj("key").str("event"))
+        assertEquals("conflict", first.obj("key").str("outcome"))
+        assertEquals("m-1", first.obj("key").str("entityId"))
+        assertEquals(
+            "result=divergent;face=message_new;fields=author,body;signature_seen=1;compare_kind=realtime_decode",
+            first.obj("meta").str("outcomeDetail"),
+        )
+        assertEquals(1L, first.obj("meta").num("touched"))
+        assertEquals(
+            "result=decode_failed;face=enriched_updated;fields=id,seq;signature_seen=1;compare_kind=realtime_decode",
+            transitions[1].attrs.obj("meta").str("outcomeDetail"),
+        )
     }
 
     @Test
@@ -147,8 +172,9 @@ class SyncCoreMessageShadowTelemetryTest {
         // Another field set is another signature.
         t.record(MessageShadowOutcome.Divergent(ProductionFace.MessageNew, listOf("seq")), message)
 
-        val diverged = sent.filter { it.attrs.str("outcome") == "diverged" }
+        val diverged = shadowEvents.filter { it.attrs.str("outcome") == "diverged" }
         assertEquals(3, diverged.size)
+        assertEquals(3, transitions.size, "the state transition follows the same caps")
         assertEquals(listOf(1L, 2L, 1L), diverged.map { it.attrs.num("signature_seen") })
 
         t.flushSummary()
@@ -157,8 +183,8 @@ class SyncCoreMessageShadowTelemetryTest {
 
         // The caps start again with the next window.
         t.record(divergent, message)
-        assertEquals("diverged", sent.last().attrs.str("outcome"))
-        assertEquals(1L, sent.last().attrs.num("signature_seen"))
+        assertEquals("diverged", shadowEvents.last().attrs.str("outcome"))
+        assertEquals(1L, shadowEvents.last().attrs.num("signature_seen"))
     }
 
     @Test
@@ -166,6 +192,7 @@ class SyncCoreMessageShadowTelemetryTest {
         val t = telemetry(maxEventsPerWindow = 3)
         repeat(10) { i -> t.record(MessageShadowOutcome.Divergent(ProductionFace.MessageNew, listOf("f$i")), message) }
         assertEquals(3, outcomes().count { it == "diverged" })
+        assertEquals(3, transitions.size)
         t.flushSummary()
         assertEquals(10L, sent.last().attrs.num("diverged_count"))
         assertEquals(7L, sent.last().attrs.num("suppressed_count"))
@@ -220,17 +247,25 @@ class SyncCoreMessageShadowTelemetryTest {
         assertTrue(sent.any { it.attrs.str("error_name") == "decode_failed" }, "the observer reports through the telemetry")
         val allowed = setOf(
             "outcome", "shadow_result", "face", "diff_fields", "diff_count", "error_name", "missing_fields",
-            "message_id", "conversation_kind", "signature_seen", "sample_rate", "compare_kind", "compared_count",
+            "conversation_kind", "signature_seen", "sample_rate", "compare_kind", "compared_count",
             "dropped_count", "match_count", "diverged_count", "error_count", "suppressed_count", "window_ms",
             "summary_reason",
         )
-        for (event in sent) {
+        for (event in shadowEvents) {
             assertTrue(allowed.containsAll(event.attrs.keys), "unexpected keys ${event.attrs.keys - allowed}")
-            for ((key, value) in event.attrs) {
+        }
+        for (event in transitions) {
+            assertEquals(setOf("key", "meta"), event.attrs.keys)
+            assertEquals(setOf("domain", "event", "outcome", "entityId"), event.attrs.obj("key").keys)
+            assertEquals(setOf("outcomeDetail", "touched", "timestamp"), event.attrs.obj("meta").keys)
+        }
+        for (event in sent) {
+            val values = event.attrs.values.flatMap { (it as? JsonObject)?.values ?: listOf(it) }
+            for (value in values) {
                 val text = (value as JsonPrimitive).content
-                assertFalse(text.contains(secret), "$key carries the message content")
-                assertFalse(text.contains("Private Person"), "$key carries the sender name")
-                assertFalse(text.contains("u-1"), "$key carries the sender id")
+                assertFalse(text.contains(secret), "${event.name} carries the message content")
+                assertFalse(text.contains("Private Person"), "${event.name} carries the sender name")
+                assertFalse(text.contains("u-1"), "${event.name} carries the sender id")
             }
         }
     }

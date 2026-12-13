@@ -1,11 +1,15 @@
 package build.raft.app.network.sync
 
+import build.raft.app.data.RaftStateTransitionTraceName
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.Message
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 
 /**
  * Fleet report of the App's Sync Core message shadow compare (#raft-architecture:#79), next to the
@@ -26,17 +30,24 @@ import kotlinx.serialization.json.JsonPrimitive
  *   app goes to the background ([flushSummary]) or, at the next compare, once the window is
  *   [SyncCoreShadowSummaryIntervalMillis] old. Windows hold counts of their own (not running totals),
  *   so summing `match_count` over summaries counts every compare once.
- * - Each non-parity result is one event (`diverged` or `error`) with its type, `message_id` and
- *   `conversation_kind`. At most [SyncCoreShadowMaxPerSignature] events per signature (result, face,
+ * - Each non-parity result is one event (`diverged` or `error`) with its type, face, fields and
+ *   `conversation_kind`, and no id: this event family carries none (as the web's). The message id goes on
+ *   a `slock.state.transition` sent with it ([SyncCoreShadowStateTransitionEvent], domain `messages`,
+ *   outcome `conflict`, entity id = the message id, `outcomeDetail` = result, face, fields and
+ *   `signature_seen`), so a divergence can be looked up. At most [SyncCoreShadowMaxPerSignature] events per signature (result, face,
  *   fields) and [SyncCoreShadowMaxEventsPerWindow] in all per window; the rest are counted in the next
  *   summary's `suppressed_count`.
  * - One `active` per process, at its first compare (as the web's per page), outside the caps.
- * - Ids and closed sets only: message id, field names, enum names and counts. Never content, names or
- *   anything else from the payload.
+ * - Ids and closed sets only: the message id (state transition only), field names, enum names and
+ *   counts. Never content, names or anything else from the payload.
+ * - Sent under the selected server, which is not always the message's own server (the realtime payload
+ *   does not name it): fine for counts; neither the server nor the message id says where it lives.
  * - Never throws; a failure here cannot reach the realtime path.
  */
 const val SyncCoreShadowTraceName = "slock.web.message_merge_shadow"
 const val SyncCoreShadowCompareKind = "realtime_decode"
+const val SyncCoreShadowStateTransitionDomain = "messages"
+const val SyncCoreShadowStateTransitionEvent = "messages:sync_core_shadow"
 const val SyncCoreShadowMaxPerSignature = 5
 const val SyncCoreShadowMaxEventsPerWindow = 50
 const val SyncCoreShadowSummaryIntervalMillis = 60 * 60_000L
@@ -50,6 +61,7 @@ enum class SyncCoreShadowSummaryReason(val wireName: String) {
 class SyncCoreMessageShadowTelemetry(
     /** The server the events are sent under; null drops them (counts stay for the next summary). */
     private val currentServerId: () -> String?,
+    /** [name] is [SyncCoreShadowTraceName] or, for the id of a non-parity result, `slock.state.transition`. */
     private val emit: (serverId: String, name: String, attrs: JsonObject) -> Unit,
     private val nowMillis: () -> Long,
     private val summaryIntervalMillis: Long = SyncCoreShadowSummaryIntervalMillis,
@@ -71,11 +83,11 @@ class SyncCoreMessageShadowTelemetry(
         try {
             // Read only when something is to be sent: parity alone never looks the server up.
             val server = lazy(LazyThreadSafetyMode.NONE) { currentServerId()?.trim()?.takeIf { it.isNotEmpty() } }
-            val out = ArrayList<JsonObject>(3)
+            val out = ArrayList<Pair<String, JsonObject>>(4)
             synchronized(lock) {
                 val now = nowMillis()
                 if (windowStartMillis != NoWindow && now - windowStartMillis >= summaryIntervalMillis && server.value != null) {
-                    closeWindowLocked(now, SyncCoreShadowSummaryReason.Interval)?.let(out::add)
+                    closeWindowLocked(now, SyncCoreShadowSummaryReason.Interval)?.let { out += SyncCoreShadowTraceName to it }
                 }
                 if (windowStartMillis == NoWindow) windowStartMillis = now
                 val result = outcome.resultCategory()
@@ -86,7 +98,8 @@ class SyncCoreMessageShadowTelemetry(
                 }
                 if (!activeSent && server.value != null) {
                     activeSent = true
-                    out += withTotalsLocked(mapOf("outcome" to JsonPrimitive("active"), "sample_rate" to JsonPrimitive(1)))
+                    val active = withTotalsLocked(mapOf("outcome" to JsonPrimitive("active"), "sample_rate" to JsonPrimitive(1)))
+                    out += SyncCoreShadowTraceName to active
                 }
                 if (result != ResultCategory.Match) {
                     val signature = outcome.signature()
@@ -96,11 +109,12 @@ class SyncCoreMessageShadowTelemetry(
                         suppressedCount += 1
                     } else {
                         eventsInWindow += 1
-                        out += withTotalsLocked(outcome.eventAttrs(message, seen))
+                        out += SyncCoreShadowTraceName to withTotalsLocked(outcome.eventAttrs(message, seen))
+                        out += RaftStateTransitionTraceName to outcome.stateTransitionAttrs(message, seen, now)
                     }
                 }
             }
-            if (out.isNotEmpty()) server.value?.let { id -> out.forEach { emit(id, SyncCoreShadowTraceName, it) } }
+            if (out.isNotEmpty()) server.value?.let { id -> out.forEach { (name, attrs) -> emit(id, name, attrs) } }
         } catch (_: Throwable) {
             // Telemetry never reaches the realtime path.
         }
@@ -239,8 +253,33 @@ private fun MessageShadowOutcome.eventAttrs(message: Message, seen: Int): Map<St
                 put("missing_fields", JsonPrimitive(fields.joinToString(",")))
             }
         }
-        put("message_id", JsonPrimitive(message.id.value))
         put("conversation_kind", JsonPrimitive(message.shadowConversationKind()))
         put("signature_seen", JsonPrimitive(seen))
         put("sample_rate", JsonPrimitive(1))
+    }
+
+/** Web `buildStateTransitionTraceAttrs` key / meta (packages/shared/src/tracing/stateTransitionTrace.ts). */
+private fun MessageShadowOutcome.stateTransitionAttrs(message: Message, seen: Int, nowMillis: Long): JsonObject =
+    buildJsonObject {
+        putJsonObject("key") {
+            put("domain", SyncCoreShadowStateTransitionDomain)
+            put("event", SyncCoreShadowStateTransitionEvent)
+            put("outcome", "conflict")
+            put("entityId", message.id.value)
+        }
+        putJsonObject("meta") {
+            put(
+                "outcomeDetail",
+                buildString {
+                    append("result=").append(shadowResultName())
+                    faceOrNull()?.let { append(";face=").append(it.wireName()) }
+                    val fields = fieldNames()
+                    if (fields.isNotEmpty()) append(";fields=").append(fields.joinToString(","))
+                    append(";signature_seen=").append(seen)
+                    append(";compare_kind=").append(SyncCoreShadowCompareKind)
+                },
+            )
+            put("touched", 1)
+            put("timestamp", nowMillis)
+        }
     }
