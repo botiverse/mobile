@@ -690,25 +690,12 @@ internal fun ThreadMessageActionSheet(
                             }
                             RaftMenuSeparator(Modifier.padding(horizontal = 12.dp))
                         }
-                        if (confirmDeleteLocal) {
-                            ThreadMessageSheetInlineDeleteConfirm(
-                                onCancel = { confirmDeleteLocal = false },
-                                onConfirmDelete = {
-                                    triggerSheetAction(
-                                        dismissOnSelect = true,
-                                        staysInSheet = false,
-                                        action = onDelete,
-                                    )
-                                },
-                            )
-                            RaftMenuSeparator(Modifier.padding(horizontal = 12.dp))
-                        }
                         val scrollState = rememberScrollState()
                         fit.scroll = scrollState
                         Column(
                             modifier =
                                 Modifier
-                                    .weight(1f)
+                                    .weight(1f, fill = false)
                                     .fillMaxWidth()
                                     .raftDrawerNestedScroll()
                                     .verticalScroll(scrollState)
@@ -718,6 +705,19 @@ internal fun ThreadMessageActionSheet(
                                     }
                                     .padding(horizontal = 8.dp, vertical = SheetListVerticalPadding),
                         ) {
+                            if (confirmDeleteLocal) {
+                                ThreadMessageSheetInlineDeleteConfirm(
+                                    onCancel = { confirmDeleteLocal = false },
+                                    onConfirmDelete = {
+                                        triggerSheetAction(
+                                            dismissOnSelect = true,
+                                            staysInSheet = false,
+                                            action = onDelete,
+                                        )
+                                    },
+                                )
+                                RaftMenuSeparator(Modifier.padding(horizontal = 4.dp))
+                            }
                             if (link != null) {
                                 ThreadMessageLinkMenuUrl(link.url)
                                 link.items.forEachIndexed { index, item ->
@@ -1011,7 +1011,7 @@ private fun ThreadMessageSheetInlineDeleteConfirm(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .padding(horizontal = 4.dp, vertical = 8.dp)
                 .clip(RoundedCornerShape(RaftRadius.Control))
                 .background(colors.dangerSoft)
                 .padding(12.dp),

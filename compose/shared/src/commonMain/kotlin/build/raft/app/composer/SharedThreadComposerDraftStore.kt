@@ -2529,6 +2529,52 @@ internal class SharedThreadComposerDraftPersistSlice(
         }
     }
 
+    fun deleteDraftByKey(key: String): Boolean {
+        val cleanKey = key.trim().takeIf { it.isNotEmpty() } ?: return false
+        return transitionAdmissionLock.withLock {
+            stateLock.withLock {
+                persistenceWriteLock.withLock {
+                    val targetRecord = persistence.recordForKey(cleanKey)
+                    val siblingKeys = persistence.matchingSiblingKeys(cleanKey)
+                    val pendingSiblingKeys =
+                        if (targetRecord != null) {
+                            pendingWritesByDraftKey.keys.filter { pendingKey ->
+                                pendingKey != cleanKey &&
+                                    persistence.recordForKey(pendingKey)?.matchesSharedDraftIdentity(targetRecord) == true
+                            }
+                        } else {
+                            emptyList()
+                        }
+                    val hadDraft =
+                        persistence.read(cleanKey) != null ||
+                            cleanKey in pendingWritesByDraftKey ||
+                            cleanKey in stagedUploadedAttachmentsByDraftKey ||
+                            siblingKeys.isNotEmpty() ||
+                            pendingSiblingKeys.isNotEmpty() ||
+                            SharedActiveDraftRecordsState.value.any { record ->
+                                record.key == cleanKey ||
+                                    (targetRecord != null && record.matchesSharedDraftIdentity(targetRecord))
+                            }
+                    if (!hadDraft) return@withLock false
+                    cancelPendingWrite(cleanKey)
+                    endChangeWriteLogBurst(cleanKey)
+                    val allClearedKeys = (listOf(cleanKey) + siblingKeys + pendingSiblingKeys).distinct()
+                    allClearedKeys.forEach { clearedKey ->
+                        stagedUploadedAttachmentsByDraftKey.remove(clearedKey)
+                        fallbackDraftMigrationByCurrentKey.remove(clearedKey)
+                    }
+                    fallbackDraftMigrationByCurrentKey.entries.removeAll { (_, migration) ->
+                        migration.sourceKeys.any { it in allClearedKeys }
+                    }
+                    clearMatchingSiblingDraftsLocked(cleanKey)
+                    persistence.clear(cleanKey)
+                    refreshActiveDraftRecords(reason = "drafts_page_delete")
+                    true
+                }
+            }
+        }
+    }
+
     fun stageUploadedAttachments(
         draftKey: String?,
         attachments: List<SharedThreadComposerAttachment>

@@ -772,6 +772,13 @@ internal class SharedThreadDataSource(
         localId: String,
     ): ThreadPendingSendJournal.ConsumeResult = provenanceOwner.clearPendingLocalSend(provenance, route, localId)
 
+    internal fun clearPendingLocalSendAcrossGenerations(
+        provenance: ReplyCacheProvenance,
+        route: ThreadRouteIdentity,
+        localId: String,
+    ): ThreadPendingSendJournal.ConsumeResult =
+        provenanceOwner.clearPendingLocalSendAcrossGenerations(provenance, route, localId)
+
     internal fun clearPendingLocalSendForLocalSend(
         expectedProvenance: ReplyCacheProvenance,
         route: ThreadRouteIdentity,
@@ -800,6 +807,11 @@ internal class SharedThreadDataSource(
         errorMessage: String?,
     ): Boolean =
         provenanceOwner.markPendingLocalSendFailedForLocalSend(expectedProvenance, route, localId, errorCode, errorMessage)
+
+    internal fun restoredFailedOrPendingLocalSendIds(
+        provenance: ReplyCacheProvenance,
+        route: ThreadRouteIdentity,
+    ): Set<String>? = provenanceOwner.restoredFailedOrPendingLocalSendIds(provenance, route)
 
     internal fun restorePendingLocalSends(
         provenance: ReplyCacheProvenance,

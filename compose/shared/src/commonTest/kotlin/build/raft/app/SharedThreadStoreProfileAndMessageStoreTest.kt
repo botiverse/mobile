@@ -107,8 +107,6 @@ class SharedThreadStoreProfileAndMessageStoreTest {
                 "reopenTask",
                 "joinChannel",
                 "retryLocalSend",
-                "cancelLocalSend",
-                "deleteLocalFailedSend"
             )
         val composerMutations =
             listOf(
@@ -137,6 +135,10 @@ class SharedThreadStoreProfileAndMessageStoreTest {
         assertTrue(composerMutations.all { action -> threadComposerEventAllowed(writeActionsEnabled = true, action) })
         assertFalse(threadEventRequiresWriteAccess("openMessageThread"))
         assertFalse(threadEventRequiresWriteAccess("copyMessage"))
+        assertFalse(threadEventRequiresWriteAccess("deleteLocalFailedSend"))
+        assertFalse(threadEventRequiresWriteAccess("cancelLocalSend"))
+        assertTrue(threadEventAllowed(writeActionsEnabled = false, action = "deleteLocalFailedSend", limitLocked = true))
+        assertTrue(threadEventAllowed(writeActionsEnabled = false, action = "cancelLocalSend", limitLocked = true))
         assertFalse(threadComposerEventRequiresWriteAccess("change"))
 
         val gatedPayload =

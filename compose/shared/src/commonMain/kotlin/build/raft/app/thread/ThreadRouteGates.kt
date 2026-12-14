@@ -221,8 +221,6 @@ internal fun threadEventRequiresWriteAccess(action: String): Boolean =
             "reopenTask",
             "joinChannel",
             "retryLocalSend",
-            "cancelLocalSend",
-            "deleteLocalFailedSend"
         ) || (action == "settingsAction")
 
 // Task #258: pure selection rules for the inline task chip's combined detail
@@ -510,8 +508,6 @@ private val ThreadLimitLockedBlockedActions =
         "reopenTask",
         "joinChannel",
         "retryLocalSend",
-        "cancelLocalSend",
-        "deleteLocalFailedSend",
     )
 
 internal fun threadEventAllowed(
