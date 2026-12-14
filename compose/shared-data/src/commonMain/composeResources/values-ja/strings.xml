@@ -2777,7 +2777,7 @@
     <string name="agent_create_label_description">説明</string>
     <string name="agent_create_label_computer">コンピューター</string>
     <string name="agent_create_label_runtime">ランタイム</string>
-    <string name="agent_create_runtime_rescan_label">このコンピューターのランタイムを再スキャン</string>
+    <string name="agent_create_runtime_rescan_label">このコンピューターのランタイムを再確認</string>
     <string name="agent_create_runtime_rescan_tooltip">このコンピューターにインストールされているランタイムを今すぐ確認</string>
     <string name="agent_create_label_key">環境変数名</string>
     <string name="agent_create_label_value">%1$s の値</string>
@@ -5374,7 +5374,7 @@
     <string name="agent_migration_error_start_failed">移行を開始できませんでした。両方のコンピューターを確認して、もう一度お試しください。</string>
     <string name="agent_migration_error_status_failed">移行の状態を読み込めませんでした。更新して、もう一度お試しください。</string>
     <string name="agent_migration_error_target_runtime_detection_pending">移行先のコンピューターはまだランタイムを検出中です。しばらくしてから、もう一度お試しください。</string>
-    <string name="agent_migration_error_target_runtime_detection_incomplete">移行先のコンピューターで前回実行したランタイム検出が、%1$s について完了しませんでした。コンピューターのページでランタイムを再スキャンしてから、もう一度お試しください。</string>
+    <string name="agent_migration_error_target_runtime_detection_incomplete">移行先のコンピューターで前回実行したランタイム検出が、%1$s について完了しませんでした。コンピューターのページで「再確認」を選択してから、もう一度お試しください。</string>
     <string name="agent_migration_error_target_runtime_needs_login">%2$s で %1$s にログインしていないため、移行してもエージェントは返信できません。そのコンピューターで先にログインするか、別のコンピューターを選ぶか、このまま移行してください。</string>
     <string name="agent_migration_error_target_runtime_credential_invalid">%2$s の %1$s のログインが拒否されたため、移行してもエージェントは返信できません。そのコンピューターでログインし直すか、別のコンピューターを選ぶか、このまま移行してください。</string>
     <string name="agent_migration_error_target_runtime_usage_limit">%2$s の %1$s アカウントは使用量の上限に達しているため、リセットされるまでエージェントは返信できません。別のコンピューターを選ぶか、このまま移行してください。</string>
@@ -7413,9 +7413,9 @@
     <string name="settings_computers_runtime_detection_pending">ランタイムを検出中…以下は前回確認されたリストです。</string>
     <string name="settings_computers_runtime_detection_incomplete">%1$s の確認を完了できませんでした。前回確認時の状態を表示しています。</string>
     <string name="settings_computers_runtime_detection_incomplete_none">ランタイムの確認を完了できませんでした。以下は前回確認されたリストです。</string>
-    <string name="settings_computers_runtime_detection_rescan">再スキャン</string>
+    <string name="settings_computers_runtime_detection_rescan">再確認</string>
     <string name="settings_computers_runtime_detection_rescan_not_allowed">コンピューターの作成者、またはサーバーのオーナーか管理者に再試行を依頼してください。</string>
-    <string name="settings_computers_runtime_detection_rescan_failed_generic">再チェックできませんでした。もう一度お試しください。</string>
+    <string name="settings_computers_runtime_detection_rescan_failed_generic">再確認できませんでした。もう一度お試しください。</string>
     <string name="settings_computers_runtime_detection_rescan_failed_offline">コンピューターがオフラインのため、検出できません。</string>
     <string name="settings_computers_runtime_usage_updated_computer_offline">コンピューターがオフライン · %1$sに更新</string>
     <string name="settings_computers_runtime_usage_updated_check_timed_out">%1$sに更新 · 今回の確認はタイムアウトしました</string>

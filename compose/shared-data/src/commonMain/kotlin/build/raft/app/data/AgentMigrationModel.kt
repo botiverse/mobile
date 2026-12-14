@@ -426,6 +426,7 @@ private val AGENT_MIGRATION_STATE_INFO: Map<String, AgentMigrationStateInfo> =
     const val ProPlanRequired = "MIGRATION_PRO_PLAN_REQUIRED"
     const val RevisionStale = "MIGRATION_REVISION_STALE"
     const val ConcurrentUpdate = "MIGRATION_CONCURRENT_UPDATE"
+    const val TargetRuntimeDetectionPending = "TARGET_RUNTIME_DETECTION_PENDING"
     const val TargetRuntimeNotReady = "TARGET_RUNTIME_NOT_READY"
     const val TargetDiskFull = "MIGRATION_TARGET_DISK_FULL"
     const val UiDisabled = "agent_migration_ui_disabled"

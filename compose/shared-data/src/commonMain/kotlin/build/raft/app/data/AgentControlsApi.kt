@@ -139,6 +139,10 @@ private data class AgentSubagentInterruptResponseDto(
     }
     val serverFields =
         when (serverCode) {
+            AgentMigrationErrorCodes.TargetRuntimeDetectionPending ->
+                parseMigrationTargetRuntimeDetectionIncomplete(envelope?.details)
+                    ?.let(::migrationTargetRuntimeDetectionIncompleteFields)
+                    .orEmpty()
             AgentMigrationErrorCodes.TargetRuntimeNotReady ->
                 parseMigrationTargetRuntimeNotReady(envelope?.details)?.let(::migrationTargetRuntimeNotReadyFields).orEmpty()
             AgentMigrationErrorCodes.TargetDiskFull ->

@@ -2774,7 +2774,7 @@
     <string name="agent_create_label_description">Descrição</string>
     <string name="agent_create_label_computer">Computador</string>
     <string name="agent_create_label_runtime">Runtime</string>
-    <string name="agent_create_runtime_rescan_label">Verificar novamente os runtimes deste computador</string>
+    <string name="agent_create_runtime_rescan_label">Verificar de novo os runtimes deste computador</string>
     <string name="agent_create_runtime_rescan_tooltip">Perguntar agora a este computador quais runtimes estão instalados</string>
     <string name="agent_create_label_key">Nome da variável de ambiente</string>
     <string name="agent_create_label_value">Valor de %1$s</string>
@@ -5159,7 +5159,7 @@
     <string name="agent_migration_error_start_failed">Não foi possível iniciar a migração. Verifique os dois computadores e tente novamente.</string>
     <string name="agent_migration_error_status_failed">Não foi possível carregar o status da migração. Atualize a página e tente novamente.</string>
     <string name="agent_migration_error_target_runtime_detection_pending">O computador de destino ainda está detectando os runtimes. Tente novamente em instantes.</string>
-    <string name="agent_migration_error_target_runtime_detection_incomplete">A última detecção de runtimes do computador de destino não foi concluída para %1$s. Detecte os runtimes novamente na página do computador e tente outra vez.</string>
+    <string name="agent_migration_error_target_runtime_detection_incomplete">A última detecção de runtimes do computador de destino não foi concluída para %1$s. Escolha “Verificar de novo” na página do computador e tente outra vez.</string>
     <string name="agent_migration_error_target_runtime_needs_login">%1$s não está conectado em %2$s, então o agente não conseguiria responder lá. Entre nesse computador primeiro, escolha outro computador ou migre mesmo assim.</string>
     <string name="agent_migration_error_target_runtime_credential_invalid">O login do %1$s em %2$s foi recusado, então o agente não conseguiria responder lá. Entre de novo nesse computador, escolha outro computador ou migre mesmo assim.</string>
     <string name="agent_migration_error_target_runtime_usage_limit">A conta do %1$s em %2$s atingiu o limite de uso, então o agente não conseguiria responder lá até ele ser redefinido. Escolha outro computador ou migre mesmo assim.</string>
@@ -7412,10 +7412,10 @@
     <string name="settings_computers_runtime_detection_pending">Detectando runtimes… A lista abaixo é a última confirmada.</string>
     <string name="settings_computers_runtime_detection_incomplete">Não foi possível terminar de verificar %1$s. Exibindo o último estado conhecido deles.</string>
     <string name="settings_computers_runtime_detection_incomplete_none">Não foi possível terminar de verificar os runtimes. A lista abaixo é a última confirmada.</string>
-    <string name="settings_computers_runtime_detection_rescan">Verificar novamente</string>
+    <string name="settings_computers_runtime_detection_rescan">Verificar de novo</string>
     <string name="settings_computers_runtime_detection_rescan_not_allowed">Peça a quem criou o computador, ou a um proprietário ou administrador do servidor, para tentar de novo.</string>
     <string name="settings_computers_runtime_detection_rescan_failed_generic">Não foi possível verificar de novo. Tente de novo.</string>
-    <string name="settings_computers_runtime_detection_rescan_failed_offline">O computador está offline, então não é possível detectar.</string>
+    <string name="settings_computers_runtime_detection_rescan_failed_offline">O computador está offline, então não consegue detectar runtimes.</string>
     <string name="settings_computers_runtime_usage_updated_computer_offline">Computador offline · Atualizado %1$s</string>
     <string name="settings_computers_runtime_usage_updated_check_timed_out">Atualizado %1$s · Esta verificação expirou</string>
     <string name="settings_computers_runtime_usage_updated_check_failed">Atualizado %1$s · Esta verificação falhou</string>

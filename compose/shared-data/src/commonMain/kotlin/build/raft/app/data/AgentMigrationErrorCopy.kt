@@ -16,7 +16,7 @@ import kotlinx.serialization.json.longOrNull
  *
  * Pure: it returns [MigrationCopy] keys plus their arguments; the UI resolves them to MR strings.
  * Not ported: computer-capability and resumable-capability per-side details (the app does not read
- * the `details` payload), `TARGET_RUNTIME_DETECTION_*` with a runtime name, and the diagnostic ref.
+ * those `details` payloads), and the diagnostic ref.
  */
 @RaftCoreInternalApi enum class MigrationCopy {
     ErrorUiDisabled,
@@ -248,6 +248,40 @@ private fun JsonObject.safeNonNegativeLong(key: String): Long? {
     )
 }
 
+@RaftCoreInternalApi data class MigrationTargetRuntimeDetectionIncomplete(
+    val runtime: String,
+)
+
+private const val FIELD_DETECTION_INCOMPLETE_STATUS = "migration_target_detection_status"
+private const val FIELD_DETECTION_INCOMPLETE_RUNTIME = "migration_target_detection_runtime"
+
+/** Web `targetRuntimeDetectionMessage` (`slock#18924` / `#19061`): `details.detectionStatus == "incomplete"`. */
+@RaftCoreInternalApi fun parseMigrationTargetRuntimeDetectionIncomplete(
+    details: JsonElement?,
+): MigrationTargetRuntimeDetectionIncomplete? {
+    val obj = details as? JsonObject ?: return null
+    val status = (obj["detectionStatus"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    if (status != "incomplete") return null
+    val runtime = (obj["runtime"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { SAFE_RUNTIME_ID.matches(it) }.orEmpty()
+    return MigrationTargetRuntimeDetectionIncomplete(runtime = runtime)
+}
+
+@RaftCoreInternalApi fun migrationTargetRuntimeDetectionIncompleteFields(
+    details: MigrationTargetRuntimeDetectionIncomplete,
+): Map<String, String> =
+    mapOf(
+        FIELD_DETECTION_INCOMPLETE_STATUS to "incomplete",
+        FIELD_DETECTION_INCOMPLETE_RUNTIME to details.runtime,
+    )
+
+@RaftCoreInternalApi fun parseMigrationTargetRuntimeDetectionIncompleteFromFields(
+    fields: Map<String, String>,
+): MigrationTargetRuntimeDetectionIncomplete? {
+    if (fields[FIELD_DETECTION_INCOMPLETE_STATUS] != "incomplete") return null
+    val runtime = fields[FIELD_DETECTION_INCOMPLETE_RUNTIME]?.takeIf { SAFE_RUNTIME_ID.matches(it) }.orEmpty()
+    return MigrationTargetRuntimeDetectionIncomplete(runtime = runtime)
+}
+
 @RaftCoreInternalApi class MigrationErrorInput(
     val code: String? = null,
     val rawMessage: String? = null,
@@ -260,6 +294,7 @@ private fun JsonObject.safeNonNegativeLong(key: String): Long? {
     val agentWorkspacePath: String? = null,
     val transportLostAt: String? = null,
     val formatTimestamp: ((String) -> String?)? = null,
+    val targetRuntimeDetectionIncomplete: MigrationTargetRuntimeDetectionIncomplete? = null,
     val targetRuntimeNotReady: MigrationTargetRuntimeNotReady? = null,
     val targetDiskFull: MigrationTargetDiskShortfall? = null,
     val runtimeDisplayName: (String) -> String = { it }
@@ -459,7 +494,6 @@ private val MIGRATION_ERROR_COPY: Map<String, MigrationCopy> =
         "COMPUTER_CAPABILITY_INSUFFICIENT" to MigrationCopy.ErrorCapabilityInsufficient,
         "MIGRATION_RESUMABLE_CAPABILITY_REQUIRED" to MigrationCopy.ErrorResumableGeneric,
         "TARGET_COMPUTER_OFFLINE" to MigrationCopy.ErrorTargetOffline,
-        "TARGET_RUNTIME_DETECTION_PENDING" to MigrationCopy.ErrorTargetRuntimeDetectionPending,
         "HOSTED_TARGET_UNAVAILABLE" to MigrationCopy.ErrorHostedUnavailable,
         "HOSTED_TARGET_ALREADY_USED" to MigrationCopy.ErrorHostedAlreadyUsed,
         "HOSTED_TARGET_MODEL_INVALID" to MigrationCopy.ErrorHostedModelInvalid,
@@ -500,6 +534,7 @@ private val MIGRATION_ERROR_COPY: Map<String, MigrationCopy> =
 private fun builtMessage(code: String, input: MigrationErrorInput): List<MigrationText>? =
     when (code) {
         "SOURCE_COMPUTER_OFFLINE" -> listOf(sourceOfflineMessage(input))
+        AgentMigrationErrorCodes.TargetRuntimeDetectionPending -> listOf(targetRuntimeDetectionMessage(input))
         AgentMigrationErrorCodes.TargetDiskFull -> listOf(targetDiskFullMessage(input))
         "TARGET_RUNTIME_NOT_READY" -> listOf(targetRuntimeNotReadyMessage(input))
         "MIGRATION_OBJECT_STORE_BUNDLE_TOO_LARGE" -> listOf(bundleTooLarge(input.rawMessage))
@@ -535,6 +570,13 @@ private fun targetDiskFullMessage(input: MigrationErrorInput): MigrationText {
     } else {
         MigrationText(MigrationCopy.ErrorTargetDiskFullWithSizes, listOf(available, required))
     }
+}
+
+private fun targetRuntimeDetectionMessage(input: MigrationErrorInput): MigrationText {
+    val incomplete = input.targetRuntimeDetectionIncomplete
+        ?: return MigrationText(MigrationCopy.ErrorTargetRuntimeDetectionPending)
+    val runtime = incomplete.runtime.takeIf { it.isNotEmpty() }?.let(input.runtimeDisplayName).orEmpty()
+    return MigrationText(MigrationCopy.ErrorTargetRuntimeDetectionIncomplete, listOf(runtime))
 }
 
 private fun targetRuntimeNotReadyMessage(input: MigrationErrorInput): MigrationText {

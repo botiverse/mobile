@@ -321,4 +321,46 @@ class AgentMigrationErrorCopyTest {
             )
         assertEquals(listOf(MigrationText(MigrationCopy.ErrorTargetDiskFull)), noSizes.messageParts)
     }
+
+    @Test
+    fun targetRuntimeDetectionPendingRendersPendingVsIncompleteCopy() {
+        val pendingDetails = Json.parseToJsonElement("""{"side":"target","runtime":"codex","detectionStatus":"pending","retryable":true}""")
+        assertEquals(null, parseMigrationTargetRuntimeDetectionIncomplete(pendingDetails))
+
+        val incompleteDetails =
+            Json.parseToJsonElement("""{"side":"target","runtime":"codex","detectionStatus":"incomplete","reason":"deadline","retryable":true}""")
+        val parsed = parseMigrationTargetRuntimeDetectionIncomplete(incompleteDetails)
+        assertEquals(MigrationTargetRuntimeDetectionIncomplete("codex"), parsed)
+        assertEquals(parsed, parseMigrationTargetRuntimeDetectionIncompleteFromFields(migrationTargetRuntimeDetectionIncompleteFields(parsed!!)))
+
+        // Unsafe runtime strings are dropped rather than reflected verbatim, while keeping incomplete status.
+        val unsafeRuntime = parseMigrationTargetRuntimeDetectionIncomplete(
+            Json.parseToJsonElement("""{"detectionStatus":"incomplete","runtime":"bad runtime!"}""")
+        )
+        assertEquals(MigrationTargetRuntimeDetectionIncomplete(""), unsafeRuntime)
+        assertEquals(unsafeRuntime, parseMigrationTargetRuntimeDetectionIncompleteFromFields(migrationTargetRuntimeDetectionIncompleteFields(unsafeRuntime!!)))
+
+        val pending =
+            migrationErrorPresentation(
+                MigrationErrorInput(
+                    code = AgentMigrationErrorCodes.TargetRuntimeDetectionPending,
+                    rawMessage = "server wording must not render",
+                    context = MigrationErrorContext.Start,
+                )
+            )
+        assertEquals(listOf(MigrationText(MigrationCopy.ErrorTargetRuntimeDetectionPending)), pending.messageParts)
+        assertEquals(AgentMigrationErrorCodes.TargetRuntimeDetectionPending, pending.technicalCode)
+
+        val incomplete =
+            migrationErrorPresentation(
+                MigrationErrorInput(
+                    code = AgentMigrationErrorCodes.TargetRuntimeDetectionPending,
+                    context = MigrationErrorContext.Start,
+                    targetRuntimeDetectionIncomplete = parsed,
+                    runtimeDisplayName = { id -> if (id == "codex") "Codex CLI" else id },
+                )
+            )
+        assertEquals(listOf(MigrationText(MigrationCopy.ErrorTargetRuntimeDetectionIncomplete, listOf("Codex CLI"))), incomplete.messageParts)
+        assertEquals(AgentMigrationErrorCodes.TargetRuntimeDetectionPending, incomplete.technicalCode)
+    }
 }

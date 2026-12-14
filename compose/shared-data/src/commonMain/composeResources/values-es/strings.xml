@@ -2774,7 +2774,7 @@
     <string name="agent_create_label_description">Descripción</string>
     <string name="agent_create_label_computer">Computadora</string>
     <string name="agent_create_label_runtime">Runtime</string>
-    <string name="agent_create_runtime_rescan_label">Volver a buscar runtimes en esta computadora</string>
+    <string name="agent_create_runtime_rescan_label">Volver a comprobar los runtimes de esta computadora</string>
     <string name="agent_create_runtime_rescan_tooltip">Preguntar ahora a esta computadora qué runtimes tiene instalados</string>
     <string name="agent_create_label_key">Nombre de la variable de entorno</string>
     <string name="agent_create_label_value">Valor de %1$s</string>
@@ -5159,7 +5159,7 @@
     <string name="agent_migration_error_start_failed">No se pudo iniciar la migración. Revisa ambas computadoras e inténtalo de nuevo.</string>
     <string name="agent_migration_error_status_failed">No se pudo cargar el estado de la migración. Actualiza la página e inténtalo de nuevo.</string>
     <string name="agent_migration_error_target_runtime_detection_pending">La computadora de destino todavía está detectando sus runtimes. Inténtalo de nuevo en un momento.</string>
-    <string name="agent_migration_error_target_runtime_detection_incomplete">La última detección de runtimes de la computadora de destino no terminó para %1$s. Vuelve a escanear sus runtimes en la página de la computadora e inténtalo de nuevo.</string>
+    <string name="agent_migration_error_target_runtime_detection_incomplete">La última detección de runtimes de la computadora de destino no terminó para %1$s. Elige “Volver a comprobar” en la página de la computadora e inténtalo de nuevo.</string>
     <string name="agent_migration_error_target_runtime_needs_login">%1$s no tiene sesión iniciada en %2$s, así que el agente no podría responder allí. Inicia sesión en esa computadora primero, elige otra computadora o migra de todos modos.</string>
     <string name="agent_migration_error_target_runtime_credential_invalid">Se rechazó el inicio de sesión de %1$s en %2$s, así que el agente no podría responder allí. Vuelve a iniciar sesión en esa computadora, elige otra computadora o migra de todos modos.</string>
     <string name="agent_migration_error_target_runtime_usage_limit">La cuenta de %1$s en %2$s alcanzó su límite de uso, así que el agente no podría responder allí hasta que se restablezca. Elige otra computadora o migra de todos modos.</string>
@@ -7412,10 +7412,10 @@
     <string name="settings_computers_runtime_detection_pending">Detectando runtimes… La lista de abajo es la última confirmada.</string>
     <string name="settings_computers_runtime_detection_incomplete">No se pudo terminar de comprobar %1$s. Se muestra su último estado conocido.</string>
     <string name="settings_computers_runtime_detection_incomplete_none">No se pudo terminar de comprobar los runtimes. La lista de abajo es la última confirmada.</string>
-    <string name="settings_computers_runtime_detection_rescan">Volver a buscar</string>
+    <string name="settings_computers_runtime_detection_rescan">Volver a comprobar</string>
     <string name="settings_computers_runtime_detection_rescan_not_allowed">Pide al creador de la computadora, o a un propietario o administrador del servidor, que lo vuelva a intentar.</string>
     <string name="settings_computers_runtime_detection_rescan_failed_generic">No se pudo volver a comprobar. Vuelve a intentarlo.</string>
-    <string name="settings_computers_runtime_detection_rescan_failed_offline">La computadora está sin conexión, así que no puede detectar.</string>
+    <string name="settings_computers_runtime_detection_rescan_failed_offline">La computadora está sin conexión, así que no puede detectar runtimes.</string>
     <string name="settings_computers_runtime_usage_updated_computer_offline">Computadora sin conexión · Actualizado %1$s</string>
     <string name="settings_computers_runtime_usage_updated_check_timed_out">Actualizado %1$s · Esta comprobación agotó el tiempo</string>
     <string name="settings_computers_runtime_usage_updated_check_failed">Actualizado %1$s · Esta comprobación falló</string>

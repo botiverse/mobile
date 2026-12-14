@@ -2778,7 +2778,7 @@
     <string name="agent_create_label_description">Description</string>
     <string name="agent_create_label_computer">Computer</string>
     <string name="agent_create_label_runtime">Runtime</string>
-    <string name="agent_create_runtime_rescan_label">Rescan runtimes on this computer</string>
+    <string name="agent_create_runtime_rescan_label">Check this computer's runtimes again</string>
     <string name="agent_create_runtime_rescan_tooltip">Ask this computer which runtimes are installed, right now</string>
     <string name="agent_create_label_key">Environment variable name</string>
     <string name="agent_create_label_value">Value for %1$s</string>
@@ -5375,7 +5375,7 @@
     <string name="agent_migration_error_start_failed">The migration could not be started. Check both computers and try again.</string>
     <string name="agent_migration_error_status_failed">Migration status could not be loaded. Refresh and try again.</string>
     <string name="agent_migration_error_target_runtime_detection_pending">The target computer is still detecting its runtimes. Try again in a moment.</string>
-    <string name="agent_migration_error_target_runtime_detection_incomplete">The target computer's last runtime detection did not finish for %1$s. Rescan its runtimes on the Computer page, then try again.</string>
+    <string name="agent_migration_error_target_runtime_detection_incomplete">The target computer's last runtime detection did not finish for %1$s. Choose Check again on its Computer page, then try again.</string>
     <string name="agent_migration_error_target_runtime_needs_login">%1$s isn't signed in on %2$s, so the agent couldn't reply there. Sign in on that computer first, choose another computer, or move anyway.</string>
     <string name="agent_migration_error_target_runtime_credential_invalid">The %1$s sign-in on %2$s was rejected, so the agent couldn't reply there. Sign in again on that computer, choose another computer, or move anyway.</string>
     <string name="agent_migration_error_target_runtime_usage_limit">The %1$s account on %2$s has reached its usage limit, so the agent couldn't reply there until it resets. Choose another computer, or move anyway.</string>
@@ -7414,7 +7414,7 @@
     <string name="settings_computers_runtime_detection_pending">Detecting runtimes… the list below is the last confirmed one.</string>
     <string name="settings_computers_runtime_detection_incomplete">Couldn't finish checking %1$s. Their last known state is shown.</string>
     <string name="settings_computers_runtime_detection_incomplete_none">Couldn't finish checking runtimes. The list below is the last confirmed one.</string>
-    <string name="settings_computers_runtime_detection_rescan">Rescan</string>
+    <string name="settings_computers_runtime_detection_rescan">Check again</string>
     <string name="settings_computers_runtime_detection_rescan_not_allowed">Ask the Computer's creator, or a server owner or admin, to retry.</string>
     <string name="settings_computers_runtime_detection_rescan_failed_generic">Checking again didn't work. Try again.</string>
     <string name="settings_computers_runtime_detection_rescan_failed_offline">The Computer is offline, so it can't detect runtimes.</string>

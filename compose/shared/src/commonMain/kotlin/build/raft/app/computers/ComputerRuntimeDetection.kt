@@ -152,7 +152,7 @@ internal const val COMPUTER_RUNTIME_DETECTION_TAG = "machine-runtime-detection"
 internal const val COMPUTER_RUNTIME_DETECTION_RETRY_TAG = "machine-runtime-detection-rescan"
 internal const val COMPUTER_RUNTIME_DETECTION_ERROR_TAG = "machine-runtime-detection-rescan-error"
 internal const val COMPUTER_RUNTIME_DETECTION_HINT_TAG = "machine-runtime-detection-rescan-hint"
-/** Web `machine-runtime-rescan`: Rescan beside "Detected runtimes" (slock #18922). */
+/** Web `machine-runtime-rescan`: Check again beside "Detected runtimes" (slock #18922 / #18924). */
 internal const val COMPUTER_RUNTIME_RESCAN_TAG = "machine-runtime-rescan"
 
 /**
@@ -213,9 +213,9 @@ internal fun computerRuntimeDetectionLineShown(
 }
 
 /**
- * Web MachineInfoSection `rescanShown` (slock #18922): Rescan beside "Detected runtimes" whenever
- * the Computer is online, the viewer may rescan, and the detection line is not showing its own
- * control (Retry, or whom to ask).
+ * Web MachineInfoSection `rescanShown` (slock #18922 / #18924): Check again beside "Detected
+ * runtimes" whenever the Computer is online, the viewer may rescan, and the detection line is not
+ * showing its own control (Retry, or whom to ask).
  */
 internal fun computerRuntimeRescanShown(
     online: Boolean,
@@ -229,10 +229,10 @@ internal fun computerRuntimeRescanShown(
         !computerRuntimeDetectionLineShown(online, detection, rescanState)
 
 /**
- * Rescan in the "Detected runtimes" label (web MachineInfoSection, slock #18922): asks an online
- * Computer to detect its runtimes again, such as after a CLI was upgraded outside Raft. Once
- * pressed, the detection line takes over ("Detecting runtimes…", then its Retry), and Rescan comes
- * back when the Computer has answered. Outlined compact, 8dp after the label.
+ * Check again in the "Detected runtimes" label (web MachineInfoSection, slock #18922 / #18924):
+ * asks an online Computer to detect its runtimes again, such as after a CLI was upgraded outside
+ * Raft. Once pressed, the detection line takes over ("Detecting runtimes…", then its Retry), and
+ * Check again comes back when the Computer has answered. Outlined compact, 8dp after the label.
  */
 @Composable
 internal fun ComputerRuntimeRescanButton(controller: ComputerRuntimeRescanController) {

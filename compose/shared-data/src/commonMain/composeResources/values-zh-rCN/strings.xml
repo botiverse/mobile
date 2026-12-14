@@ -2775,7 +2775,7 @@
     <string name="agent_create_label_description">描述</string>
     <string name="agent_create_label_computer">计算机</string>
     <string name="agent_create_label_runtime">运行时</string>
-    <string name="agent_create_runtime_rescan_label">重新扫描此 Computer 上的运行时</string>
+    <string name="agent_create_runtime_rescan_label">重新检查此 Computer 上的运行时</string>
     <string name="agent_create_runtime_rescan_tooltip">立即询问此 Computer 已安装哪些运行时</string>
     <string name="agent_create_label_key">环境变量名</string>
     <string name="agent_create_label_value">%1$s 的值</string>
@@ -5374,7 +5374,7 @@
     <string name="agent_migration_error_start_failed">迁移未能开始。请检查两台计算机后重试。</string>
     <string name="agent_migration_error_status_failed">无法加载迁移状态。请刷新后重试。</string>
     <string name="agent_migration_error_target_runtime_detection_pending">目标计算机正在检测运行时，请稍后重试。</string>
-    <string name="agent_migration_error_target_runtime_detection_incomplete">目标计算机上一次运行时检测没有完成 %1$s 的检测。请在该计算机页面重新检测运行时后重试。</string>
+    <string name="agent_migration_error_target_runtime_detection_incomplete">目标计算机上一次运行时检测没有完成 %1$s 的检测。请在该计算机页面选择「重新检查」，然后再试一次。</string>
     <string name="agent_migration_error_target_runtime_needs_login">%2$s 上没有登录 %1$s，agent 迁过去也无法回复。请先在那台计算机上登录，或者换一台计算机，也可以仍然迁移。</string>
     <string name="agent_migration_error_target_runtime_credential_invalid">%2$s 上的 %1$s 登录被拒绝，agent 迁过去也无法回复。请在那台计算机上重新登录，或者换一台计算机，也可以仍然迁移。</string>
     <string name="agent_migration_error_target_runtime_usage_limit">%2$s 上的 %1$s 账号已达到用量上限，重置前 agent 迁过去也无法回复。请换一台计算机，也可以仍然迁移。</string>
@@ -7413,9 +7413,9 @@
     <string name="settings_computers_runtime_detection_pending">正在检测运行时…下方是上一次确认的列表。</string>
     <string name="settings_computers_runtime_detection_incomplete">没能检测完 %1$s，显示的是它们上次的状态。</string>
     <string name="settings_computers_runtime_detection_incomplete_none">没能检测完运行时，下方是上一次确认的列表。</string>
-    <string name="settings_computers_runtime_detection_rescan">重新扫描</string>
+    <string name="settings_computers_runtime_detection_rescan">重新检查</string>
     <string name="settings_computers_runtime_detection_rescan_not_allowed">请让该计算机的创建者，或服务器所有者、管理员重试。</string>
-    <string name="settings_computers_runtime_detection_rescan_failed_generic">重新检测没成功，请重试。</string>
+    <string name="settings_computers_runtime_detection_rescan_failed_generic">重新检查没成功，请重试。</string>
     <string name="settings_computers_runtime_detection_rescan_failed_offline">Computer 离线，无法检测。</string>
     <string name="settings_computers_runtime_usage_updated_computer_offline">Computer 离线 · %1$s更新</string>
     <string name="settings_computers_runtime_usage_updated_check_timed_out">%1$s更新 · 这次检查超时</string>

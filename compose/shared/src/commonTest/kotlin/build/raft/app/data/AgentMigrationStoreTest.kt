@@ -238,6 +238,30 @@ class AgentMigrationStoreTest {
     }
 
     @Test
+    fun targetRuntimeDetectionIncompleteRefusalPopulatesIncompleteRuntime() = runTest {
+        val network = ScriptedAgentControlsNetworkClient()
+        network.respond("GET", statusPath, 200, """{"migration":null}""")
+        network.respond("GET", "billing/subscription", 200, """{"plan":"pro","subscription":null,"stripeConfigured":true,"permissions":{"canReadBillingSummary":true,"canManageBilling":true}}""")
+        network.respond(
+            "POST",
+            "agents/${agentId.value}/migrate",
+            409,
+            """{"error":"The target computer's last runtime detection did not finish for codex","code":"TARGET_RUNTIME_DETECTION_PENDING","details":{"side":"target","runtime":"codex","detectionStatus":"incomplete","reason":"deadline","retryable":true}}"""
+        )
+        val store = AgentMigrationStore(RaftAgentControlsApi(network), backgroundScope)
+        store.dispatch(AgentMigrationIntent.Watch(agentId))
+        runCurrent()
+
+        store.dispatch(AgentMigrationIntent.Start(AgentMigrationTarget.Computer("m-target")))
+        runCurrent()
+
+        val error = store.state.value.startError
+        assertEquals(AgentMigrationErrorCodes.TargetRuntimeDetectionPending, error?.code)
+        assertEquals(MigrationTargetRuntimeDetectionIncomplete("codex"), error?.targetRuntimeDetectionIncomplete)
+        assertEquals("m-target", error?.targetMachineId)
+    }
+
+    @Test
     fun unverifiedPreflightIsPreservedOnStartResultAndPrepareStartSkipsPolling() = runTest {
         val network = ScriptedAgentControlsNetworkClient()
         network.respond("GET", "billing/subscription", 200, """{"plan":"pro","subscription":null,"stripeConfigured":true,"permissions":{"canReadBillingSummary":true,"canManageBilling":true}}""")
