@@ -308,6 +308,7 @@ private suspend fun loadSendPromptDmPreview(
                         timestampLabel = message.timestampLabel,
                         isSystem = message.messageType == MessageType.System,
                         systemSubtype = message.systemSubtype,
+                        metadata = message.metadata,
                     )
                 }
             )
@@ -855,8 +856,8 @@ private fun SendPromptPreviewMessageRow(
         }
 
     if (message.isSystem) {
-        // A migration starter notice (stored in English and Chinese) in the reader's language (#proj-mobile:#644).
-        val starterNotice = remember(message.systemSubtype, message.content) { readAgentMigrationStarterNotice(message.systemSubtype, message.content) }
+        // A legacy migration starter notice (stored in English and Chinese, no metadata) in the reader's language (#proj-mobile:#644).
+        val starterNotice = remember(message.systemSubtype, message.content, message.metadata) { readAgentMigrationStarterNotice(message.systemSubtype, message.content, message.metadata) }
         val systemText = starterNotice?.let { build.raft.app.thread.agentMigrationStarterNoticeText(it) } ?: message.content
         RaftText(
             text = systemText,

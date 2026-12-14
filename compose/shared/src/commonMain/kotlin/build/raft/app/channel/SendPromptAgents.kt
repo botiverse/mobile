@@ -40,8 +40,10 @@ internal data class SendPromptPreviewMessage(
     val createdAtEpochMillis: Long? = null,
     val timestampLabel: String = "",
     val isSystem: Boolean = false,
-    /** A system line's producer (`systemSubtype`): a migration starter notice shows in the reader's language. */
+    /** A system line's producer (`systemSubtype`): a legacy migration starter notice shows in the reader's language. */
     val systemSubtype: String? = null,
+    /** Projected message metadata: legacy migration splitting only applies when metadata is empty. */
+    val metadata: Map<String, String> = emptyMap(),
 )
 
 /** State of the Send-to-agent DM look-back (null/Loading, Loaded, or Failed; slock #16396). */

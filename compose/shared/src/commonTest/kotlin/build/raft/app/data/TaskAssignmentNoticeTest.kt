@@ -201,46 +201,67 @@ class TaskAssignmentNoticeTest {
     }
 
     @Test
-    fun claimsAndUnassignsReadAsOneLineKindsAndHandOffsDoNot() {
-        // "📌 Otter took #51": nobody held it, or the line predates previousAssignee.
-        assertEquals(TaskAssignmentLine(TaskAssignmentLineKind.Took, 51, otter), read(json(otter, otter))?.claimOrUnassignLine())
+    fun claimsReleasesAndUnassignsReadAsOneLineKindsAndLegacyOrHandOffLinesDoNot() {
+        // Older lines written before previousAssignee was recorded keep their stored English text.
+        assertNull(read(json(otter, otter))?.claimOrUnassignLine(), "claim without previousAssignee")
+        assertNull(read(json(otter, null))?.claimOrUnassignLine(), "clear without previousAssignee")
+        assertNull(projected(json(otter, otter))?.claimOrUnassignLine(), "projected claim without previousAssignee")
+        assertNull(projected(json(otter, null))?.claimOrUnassignLine(), "projected clear without previousAssignee")
+        // Malformed previousAssignee is unrecorded and also falls back to stored text.
+        assertNull(
+            read(json(otter, otter, rawPreviousAssignee = """{"type":"bot","id":"x"}"""))?.claimOrUnassignLine(),
+            "malformed previousAssignee",
+        )
+
+        // "📌 Otter took #51 \"…\"": nobody held it (explicit null), or actor already held it.
         assertEquals(
             TaskAssignmentLine(TaskAssignmentLineKind.Took, 51, otter),
             read(json(otter, otter, includePreviousAssignee = true, previousAssignee = null))?.claimOrUnassignLine(),
         )
-        // "📌 Otter took #51 from @bob".
+        assertEquals(
+            TaskAssignmentLine(TaskAssignmentLineKind.Took, 51, otter),
+            read(json(otter, otter, includePreviousAssignee = true, previousAssignee = otter))?.claimOrUnassignLine(),
+        )
+        // "📌 Otter took #51 \"…\" from Bob".
         assertEquals(
             TaskAssignmentLine(TaskAssignmentLineKind.TookFrom, 51, otter, bob),
             read(json(otter, otter, includePreviousAssignee = true, previousAssignee = bob))?.claimOrUnassignLine(),
         )
-        // "🔓 Otter unassigned #51" / "🔓 Otter released #51": their own task, or nobody recorded.
-        assertEquals(TaskAssignmentLine(TaskAssignmentLineKind.Unassigned, 51, otter), read(json(otter, null))?.claimOrUnassignLine())
+        // "🔓 Otter released #51 \"…\"": actor cleared their own task.
         assertEquals(
-            TaskAssignmentLine(TaskAssignmentLineKind.Unassigned, 51, otter),
+            TaskAssignmentLine(TaskAssignmentLineKind.Released, 51, otter),
             read(json(otter, null, includePreviousAssignee = true, previousAssignee = otter))?.claimOrUnassignLine(),
         )
-        // Otter cleared xxchan's task.
+        // "🔓 Otter unassigned #51 \"…\"": actor cleared someone else's task (or nobody held it).
         assertEquals(
-            TaskAssignmentLine(TaskAssignmentLineKind.UnassignedFrom, 51, otter, xx),
+            TaskAssignmentLine(TaskAssignmentLineKind.Unassigned, 51, otter),
             read(json(otter, null, includePreviousAssignee = true, previousAssignee = xx))?.claimOrUnassignLine(),
         )
+        assertEquals(
+            TaskAssignmentLine(TaskAssignmentLineKind.Unassigned, 51, otter),
+            read(json(otter, null, includePreviousAssignee = true, previousAssignee = null))?.claimOrUnassignLine(),
+        )
+
         // Hand-offs are cards, not one-line notices.
         assertNull(read(json(otter, xx))?.claimOrUnassignLine())
         assertNull(read(json(otter, xx, "Your call", includePreviousAssignee = true, previousAssignee = bob))?.claimOrUnassignLine())
-        // The projected metadata reads the same.
-        val projectedLine = projected(json(otter, null, includePreviousAssignee = true, previousAssignee = xx))?.claimOrUnassignLine()
-        assertEquals(TaskAssignmentLine(TaskAssignmentLineKind.UnassignedFrom, 51, otter, xx), projectedLine)
-    }
 
-    @Test
-    fun theStoredLineQuotesTheTaskTitle() {
-        assertEquals("Ship it", taskTitleInAssignmentLineText("📌 Otter took #51 \"Ship it\"", 51))
-        assertEquals("Ship it", taskTitleInAssignmentLineText("📌 Otter took #51 \"Ship it\" from @bob", 51))
-        assertEquals("Ship it", taskTitleInAssignmentLineText("🔓 Otter unassigned #51 \"Ship it\"", 51))
-        assertEquals("Say \"hi\" twice", taskTitleInAssignmentLineText("📌 Otter took #51 \"Say \"hi\" twice\"", 51))
-        assertNull(taskTitleInAssignmentLineText("📌 Otter took #51", 51))
-        assertNull(taskTitleInAssignmentLineText("📌 Otter took #52 \"Other\"", 51))
-        assertNull(taskTitleInAssignmentLineText("📌 Otter took #51 \"", 51))
-        assertNull(taskTitleInAssignmentLineText("", 51))
+        // The projected metadata reads the same for all four branches.
+        assertEquals(
+            TaskAssignmentLine(TaskAssignmentLineKind.Took, 51, otter),
+            projected(json(otter, otter, includePreviousAssignee = true, previousAssignee = null))?.claimOrUnassignLine(),
+        )
+        assertEquals(
+            TaskAssignmentLine(TaskAssignmentLineKind.TookFrom, 51, otter, bob),
+            projected(json(otter, otter, includePreviousAssignee = true, previousAssignee = bob))?.claimOrUnassignLine(),
+        )
+        assertEquals(
+            TaskAssignmentLine(TaskAssignmentLineKind.Released, 51, otter),
+            projected(json(otter, null, includePreviousAssignee = true, previousAssignee = otter))?.claimOrUnassignLine(),
+        )
+        assertEquals(
+            TaskAssignmentLine(TaskAssignmentLineKind.Unassigned, 51, otter),
+            projected(json(otter, null, includePreviousAssignee = true, previousAssignee = xx))?.claimOrUnassignLine(),
+        )
     }
 }

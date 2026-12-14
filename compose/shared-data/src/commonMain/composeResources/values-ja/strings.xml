@@ -7031,9 +7031,9 @@
     <string name="task_amend_notice_description">✏️ %1$s が #%2$d「%3$s」の説明を編集しました</string>
     <string name="task_assignment_notice_task_titled">#%1$d「%2$s」</string>
     <string name="task_assignment_notice_took">📌 %1$s が %2$sを担当しました</string>
-    <string name="task_assignment_notice_took_from">📌 %1$s が %2$sを %3$s から引き継いで担当しました</string>
+    <string name="task_assignment_notice_took_from">📌 %1$s が %3$s から %2$sを引き継ぎました</string>
+    <string name="task_assignment_notice_released">🔓 %1$s が %2$sの担当をやめました</string>
     <string name="task_assignment_notice_unassigned">🔓 %1$s が %2$sの割り当てを解除しました</string>
-    <string name="task_assignment_notice_unassigned_from">🔓 %1$s が %2$sから %3$s の割り当てを解除しました</string>
     <string name="task_status_notice_moved">%1$s が #%2$s「%3$s」を%4$sに移動しました</string>
     <string name="task_status_notice_backlog">%1$s が #%2$s を%3$sに移動しました</string>
     <string name="task_status_notice_backlog_reason">%1$s が #%2$s を%3$sに移動しました：%4$s</string>
