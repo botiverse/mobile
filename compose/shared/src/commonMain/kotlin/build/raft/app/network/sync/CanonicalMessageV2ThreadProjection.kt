@@ -150,9 +150,11 @@ private fun CanonicalAttachmentV2.toAttachmentItem(index: Int): RaftThreadAttach
 /**
  * `ThreadActionCard` metadata keys for `question:ask` that [CanonicalActionCardActionV2] does not
  * persist or project at all (`questions`, `pages`, `addressee`, `expiresInMinutes`). Only a merge
- * whose incoming side is proven to come from [CanonicalMessageEnvelopeV2.toThreadMessageItem] at
- * the same `confirmationVersion` may fill these from the held screen item (Hands 4c92a239); full
- * wire paths (REST / realtime WS) project every present field and never backfill omitted keys.
+ * whose incoming side is proven to come from [CanonicalMessageEnvelopeV2.toThreadMessageItem] for
+ * the same card identity and matching `confirmationVersion` (including both `null` for
+ * un-reconfirmed served cards, slock #18809) may fill these from the held screen item
+ * (Hands 4c92a239); full wire paths (REST / realtime WS) project every present field and never
+ * backfill omitted keys.
  */
 internal val CANONICAL_V2_UNPROJECTED_QUESTION_CARD_METADATA_KEYS: Set<String> =
     setOf(

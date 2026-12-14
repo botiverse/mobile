@@ -324,6 +324,14 @@ private fun canSkipReactiveActionCardProjection(
     val incomingState = incoming.state.trim().ifEmpty { "prepared" }
     if (!existingState.equals(incomingState, ignoreCase = true)) return false
     if (existingMetadata["actionCard.confirmationVersion"] != incoming.confirmationVersion?.toString()) return false
+    if (
+        actionCardIdentityValueConflicts(existingMetadata["actionCard.sourceServerId"], incoming.sourceServerId) ||
+        actionCardIdentityValueConflicts(existingMetadata["actionCard.requestId"], incoming.action.requestId) ||
+        actionCardIdentityValueConflicts(existingMetadata["actionCard.requesterAgentId"], incoming.requesterAgentId) ||
+        actionCardIdentityValueConflicts(existingMetadata["actionCard.requesterUserId"], incoming.requesterUserId)
+    ) {
+        return false
+    }
     if (existingMetadata["actionCard.executedAt"] != incoming.executedAt?.takeIf { it.isNotBlank() }) return false
     if (existingMetadata["actionCard.executedByUserId"] != incoming.executedByUserId?.takeIf { it.isNotBlank() }) return false
     if (existingMetadata["actionCard.closedAt"] != incoming.closedAt?.takeIf { it.isNotBlank() }) return false
@@ -477,17 +485,27 @@ private fun mergeReactiveV2ActionCardMetadata(
     ) {
         return incoming.metadata
     }
-    // A re-prepared / reopened card with a different confirmationVersion, or a legacy versionless card
-    // (`confirmationVersion == null`), cannot prove the server's definition stayed identical; only
-    // backfill V2-unprojected question keys when both sides carry the exact same non-null version.
+    // Same card identity guard: `message.id` is the primary key of `action_cards` on the server,
+    // and fixed identity metadata keys must not conflict when both sides carry them.
+    val sameCardIdentity =
+        existing.id.isNotBlank() &&
+            existing.id == incoming.id &&
+            !actionCardIdentityKeyConflicts(existing.metadata, incoming.metadata, "actionCard.sourceServerId") &&
+            !actionCardIdentityKeyConflicts(existing.metadata, incoming.metadata, "actionCard.requestId") &&
+            !actionCardIdentityKeyConflicts(existing.metadata, incoming.metadata, "actionCard.requesterAgentId") &&
+            !actionCardIdentityKeyConflicts(existing.metadata, incoming.metadata, "actionCard.requesterUserId")
+    // Served `question:ask` cards omit `confirmationVersion` (`null`) until re-confirmation /
+    // channel conversion bumps it (slock #18809; Hands 4c92a239). Matching `confirmationVersion`
+    // (both `null` or both the same non-null version) keeps V2-unprojected question keys intact,
+    // while any version change (`null -> 2`, `1 -> 2`, `1 -> null`), identity conflict, or
+    // terminal -> non-terminal reopen still refuses backfilling.
     val heldConfirmationVersion = existing.metadata["actionCard.confirmationVersion"]?.takeIf { it.isNotBlank() }
     val incomingConfirmationVersion = incoming.metadata["actionCard.confirmationVersion"]?.takeIf { it.isNotBlank() }
-    val sameNonNullConfirmationVersion =
-        heldConfirmationVersion != null && heldConfirmationVersion == incomingConfirmationVersion
+    val sameConfirmationVersion = heldConfirmationVersion == incomingConfirmationVersion
     val reopened =
         existing.threadActionCard()?.isTerminalState == true &&
             incoming.threadActionCard()?.isTerminalState != true
-    if (!sameNonNullConfirmationVersion || reopened) {
+    if (!sameCardIdentity || !sameConfirmationVersion || reopened) {
         return incoming.metadata
     }
     var backfilled: LinkedHashMap<String, String>? = null
@@ -511,4 +529,19 @@ private fun mergeReactiveV2ActionCardMetadata(
     val additions = backfilled ?: return incoming.metadata
     val merged = incoming.metadata + additions
     return if (merged == existing.metadata) existing.metadata else merged
+}
+
+private fun actionCardIdentityKeyConflicts(
+    held: Map<String, String>,
+    incoming: Map<String, String>,
+    key: String,
+): Boolean = actionCardIdentityValueConflicts(held[key], incoming[key])
+
+private fun actionCardIdentityValueConflicts(
+    held: String?,
+    incoming: String?,
+): Boolean {
+    val heldValue = held?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val incomingValue = incoming?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    return heldValue != incomingValue
 }
