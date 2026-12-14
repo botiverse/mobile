@@ -460,8 +460,6 @@ class SharedThreadStoreDurableLastKnownTest {
     fun durableFirstFrameEmitsImmediatelyBeforeAsyncCardAndInlineReplyEnrichmentAndPreservesRealtimeMutations() = runTest {
         val scopeJob = SupervisorJob()
         val scope = CoroutineScope(scopeJob + UnconfinedTestDispatcher(testScheduler))
-        val childThreadId = "thread-v2-1"
-        val parentScope = SyncScopeKey(partition(ownerA), "channel-1", "channel")
         val offscreenChildThreadId = "thread-v2-1"
         val visibleChildThreadId = "thread-v2-20"
         val parentScope = SyncScopeKey(partition(ownerA), "channel-1", "channel")

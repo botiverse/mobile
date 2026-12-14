@@ -6,12 +6,11 @@ import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.ServerId
 import build.raft.app.thread.RaftThreadScreenPayload
-import build.raft.app.thread.ThreadChannelFallbackTitle
-import build.raft.app.thread.ThreadDirectMessageFallbackTitle
 import build.raft.app.thread.ThreadHeaderProjectionAcceptance
 import build.raft.app.thread.ThreadHeaderProjectionStateOwner
 import build.raft.app.thread.ThreadReplyPageTitle
 import build.raft.app.thread.displayModelWithKnownCandidate
+import build.raft.app.thread.threadHeaderFallbackTitle
 import build.raft.app.thread.threadHeaderProjectionInput
 import build.raft.app.thread.threadHeaderProjectionRoutePayload
 import kotlin.test.Test
@@ -168,7 +167,7 @@ class SharedConversationHeaderProjectionTest {
                 contentPayload = mismatchedChannelPayload,
                 knownCandidate = null,
             )
-        assertEquals(ThreadChannelFallbackTitle, mismatchedChannelDisplay.title)
+        assertEquals(threadHeaderFallbackTitle(RaftThreadSurfaceKind.Channel), mismatchedChannelDisplay.title)
         assertNull(mismatchedChannelDisplay.subtitle)
 
         // Mismatched channelKind (joint vs private) must not bleed across loading frames.
@@ -186,7 +185,7 @@ class SharedConversationHeaderProjectionTest {
                 contentPayload = jointPayload,
                 knownCandidate = null,
             )
-        assertEquals(ThreadChannelFallbackTitle, crossKindDisplay.title)
+        assertEquals(threadHeaderFallbackTitle(RaftThreadSurfaceKind.Channel), crossKindDisplay.title)
         assertNull(crossKindDisplay.subtitle)
 
         // UUID, short-hex, joint-storage-*, and raw route IDs must still be scrubbed to fallback.
@@ -194,7 +193,7 @@ class SharedConversationHeaderProjectionTest {
         for (unsafeTitle in listOf(uuid, "joint-storage-$uuid", "ab561942", "channel-1")) {
             val unsafePayload = targetChannel.copy(title = unsafeTitle)
             val display = channelInput.displayModelWithKnownCandidate(null, unsafePayload, null)
-            assertEquals(ThreadChannelFallbackTitle, display.title, "unsafeTitle=$unsafeTitle")
+            assertEquals(threadHeaderFallbackTitle(RaftThreadSurfaceKind.Channel), display.title, "unsafeTitle=$unsafeTitle")
         }
 
         // Cross-server or different-peer DM payload must never leak peer name or avatar during switch.
@@ -224,7 +223,7 @@ class SharedConversationHeaderProjectionTest {
                 dmPeerIdentity = targetPeer.copy(sourceServerId = ServerId("server-2")),
             )
         val crossServerDmDisplay = dmInput.displayModelWithKnownCandidate(null, crossServerDmPayload, null)
-        assertEquals(ThreadDirectMessageFallbackTitle, crossServerDmDisplay.title)
+        assertEquals(threadHeaderFallbackTitle(RaftThreadSurfaceKind.DirectMessage), crossServerDmDisplay.title)
         assertNull(crossServerDmDisplay.dmPeerAvatarWireValue)
 
         // ReplyThread loading payload without verified parent projection must keep subtitle suppressed.

@@ -53,6 +53,7 @@ import build.raft.app.thread.resolveThreadRouteIdentity
 import build.raft.app.thread.threadComposerDraftKey
 import build.raft.app.thread.threadComposerEditorReadyToMount
 import build.raft.app.thread.threadShowsOptimisticComposer
+import build.raft.app.thread.toRenderSlice
 import build.raft.app.threadComposerDraftKey
 import kotlin.test.Test
 import kotlin.test.assertEquals

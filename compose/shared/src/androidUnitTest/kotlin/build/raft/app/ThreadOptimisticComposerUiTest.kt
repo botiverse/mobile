@@ -33,6 +33,7 @@ import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.PagerManager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.data.AppLocale
+import build.raft.app.data.InMemoryRaftAuthSessionStore
 import build.raft.app.data.InMemoryRaftKeyValueStore
 import build.raft.app.data.RAFT_ACTIVITY_UNREAD_MMKV_NAMESPACE
 import build.raft.app.data.RAFT_APP_LOGIN_MMKV_NAMESPACE
@@ -61,6 +62,9 @@ import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.RaftThreadTab
 import build.raft.app.thread.ReplyParentAuthorityStatus
+import build.raft.app.thread.SharedThreadDataSource
+import build.raft.app.thread.SharedThreadState
+import build.raft.app.thread.SharedThreadViewModel
 import build.raft.app.thread.ThreadAccessResolution
 import build.raft.app.thread.ThreadComposerRestingHeight
 import build.raft.app.thread.ThreadComposerRestingHeightPlaceholderTestTag
@@ -82,6 +86,7 @@ import build.raft.app.thread.rememberThreadPageContentScaffoldSlots
 import build.raft.app.thread.resolvedAuxiliaryThreadId
 import build.raft.app.thread.threadComposerDraftKey
 import build.raft.app.thread.threadRouteMountPlan
+import build.raft.app.thread.toRenderSlice
 import build.raft.app.thread.toThreadTimelineSlice
 import build.raft.app.threadComposerDraftKey
 import build.raft.designsystem.theme.RaftAppearance
@@ -1696,19 +1701,16 @@ class ThreadOptimisticComposerUiTest {
         runRobolectricComposeUiTest {
             RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
             val toasts = mutableListOf<String>()
-            val recordingBridge =
-                object : BridgeModule() {
-                    override fun toast(content: String) {
-                        toasts += content
-                    }
-                }
+            val bridge = BridgeModule()
+            val testVmScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Unconfined)
             val dataSource =
                 SharedThreadDataSource(
-                    networkApi = SharedThreadStoreTest.FakeThreadApi(),
+                    api = SharedThreadStoreTest.FakeThreadApi(),
                     sessionStore = InMemoryRaftAuthSessionStore(SharedThreadStoreTest.sampleSession()),
                     cacheEnvironmentIdProvider = { "https://api.raft.test" },
+                    replyCacheIdentityAuthority = { null },
                 )
-            val threadViewModel = SharedThreadViewModel(dataSource = dataSource)
+            val threadViewModel = SharedThreadViewModel(dataSource = dataSource, scopeOverride = testVmScope)
             val draftViewModel = SharedThreadComposerDraftViewModel()
             val replyPayload =
                 RaftThreadScreenPayload(
@@ -1728,15 +1730,19 @@ class ThreadOptimisticComposerUiTest {
                 )
             draftViewModel.dispatch(
                 SharedThreadComposerDraftIntent.Start(
-                    instanceId = ReplyThreadId,
+                    composer =
+                        RaftThreadComposerPayload(
+                            instanceId = ReplyThreadId,
+                            seedText = "queued reply draft",
+                            seedAsTask = false,
+                        ),
                     draftKey = "reply:$ReplyThreadId",
-                    seedText = "queued reply draft",
-                    seedAsTask = false,
                 )
             )
             val pendingSendState =
                 mutableStateOf<ThreadComposerSendRequest?>(
                     ThreadComposerSendRequest(
+                        editorSessionId = 1L,
                         value = androidx.compose.ui.text.input.TextFieldValue("queued reply draft"),
                         asTask = false,
                     )
@@ -1762,23 +1768,26 @@ class ThreadOptimisticComposerUiTest {
                         { ThreadComposerSendAdmission.Rejected }
                     )
                 CompositionLocalProvider(LocalActivity provides RaftPageActivity(livePager)) {
-                    build.raft.app.thread.ThreadComposerDeferredSendEffects(
-                        bridge = recordingBridge,
-                        dataSource = dataSource,
-                        threadViewModel = threadViewModel,
-                        composerDraftViewModel = draftViewModel,
-                        threadInstanceKey = ReplyThreadId,
-                        pendingOptimisticSendState = pendingSendState,
-                        renderSliceState = renderSliceState,
-                        threadLimitLocked = false,
-                        renderedThread = replyPayload,
-                        composerSurface = ThreadComposerSurface(channelId = ReplyThreadId, parentChannelId = ParentChannelId),
-                        externalShareSendRequestedState = externalShareRequested,
-                        externalShareExpectedAuthorityState = externalShareAuthority,
-                        latestPerformComposerSendState = performSendState,
-                        latestHandleComposerSendRequestState = handleSendState,
-                        deferredSendTimeoutMillis = timeoutMillis,
-                    )
+                    build.raft.app.components.RaftDesignSystemTheme {
+                        build.raft.app.thread.ThreadComposerDeferredSendEffects(
+                            bridge = bridge,
+                            dataSource = dataSource,
+                            threadViewModel = threadViewModel,
+                            composerDraftViewModel = draftViewModel,
+                            threadInstanceKey = ReplyThreadId,
+                            pendingOptimisticSendState = pendingSendState,
+                            renderSliceState = renderSliceState,
+                            threadLimitLocked = false,
+                            renderedThread = replyPayload,
+                            composerSurface = ThreadComposerSurface(channelId = ReplyThreadId, parentChannelId = ParentChannelId),
+                            externalShareSendRequestedState = externalShareRequested,
+                            externalShareExpectedAuthorityState = externalShareAuthority,
+                            latestPerformComposerSendState = performSendState,
+                            latestHandleComposerSendRequestState = handleSendState,
+                            deferredSendTimeoutMillis = timeoutMillis,
+                            onToast = { toasts += it },
+                        )
+                    }
                 }
             }
             waitForIdle()
@@ -1786,7 +1795,7 @@ class ThreadOptimisticComposerUiTest {
             assertTrue(pendingSendState.value != null)
             assertEquals(emptyList(), toasts)
 
-            // Case 1: Resolving settles to Unknown -> deferred send aborts with user toast and preserves draft.
+            // Case 1: Resolving settles to Unknown -> deferred send aborts with permissions toast and preserves draft.
             runOnIdle {
                 renderSliceState.value =
                     renderSliceState.value.copy(replyParentAuthority = ReplyParentAuthorityStatus.Unknown)
@@ -1796,7 +1805,24 @@ class ThreadOptimisticComposerUiTest {
             assertEquals(listOf("Checking permissions - sending is temporarily unavailable"), toasts)
             assertEquals("queued reply draft", draftViewModel.state.value.seedText)
 
-            // Case 2: Resolving stays stuck past deferredSendTimeoutMillis -> aborts with user toast and preserves draft.
+            // Case 2: Resolving settles to Denied -> deferred send aborts with general send-failed toast and preserves draft.
+            runOnIdle {
+                toasts.clear()
+                renderSliceState.value =
+                    renderSliceState.value.copy(replyParentAuthority = ReplyParentAuthorityStatus.Denied)
+                pendingSendState.value =
+                    ThreadComposerSendRequest(
+                        editorSessionId = 2L,
+                        value = androidx.compose.ui.text.input.TextFieldValue("queued reply draft"),
+                        asTask = false,
+                    )
+            }
+            waitForIdle()
+            assertEquals(null, pendingSendState.value)
+            assertEquals(listOf("Couldn't send the message"), toasts)
+            assertEquals("queued reply draft", draftViewModel.state.value.seedText)
+
+            // Case 3: Resolving stays stuck past deferredSendTimeoutMillis -> aborts with permissions toast and preserves draft.
             runOnIdle {
                 toasts.clear()
                 timeoutMillis = 20L
@@ -1804,6 +1830,7 @@ class ThreadOptimisticComposerUiTest {
                     renderSliceState.value.copy(replyParentAuthority = ReplyParentAuthorityStatus.Resolving)
                 pendingSendState.value =
                     ThreadComposerSendRequest(
+                        editorSessionId = 3L,
                         value = androidx.compose.ui.text.input.TextFieldValue("queued reply draft"),
                         asTask = false,
                     )
@@ -1813,6 +1840,7 @@ class ThreadOptimisticComposerUiTest {
             assertEquals(null, pendingSendState.value)
             assertEquals(listOf("Checking permissions - sending is temporarily unavailable"), toasts)
             assertEquals("queued reply draft", draftViewModel.state.value.seedText)
+            testVmScope.cancel()
         }
 
     private fun countingPlatformTextInputInterceptor(

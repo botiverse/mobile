@@ -148,7 +148,7 @@ class RaftKnownEntityResolverTest {
                     )
             )
         val activity = activityStore(scope = storeScope, inboxRepository = inboxRepo, authStore = authStore)
-        activity.accept(SharedActivityIntent.Start)
+        activity.dispatch(SharedActivityIntent.LoadInitial)
         val resolver =
             raftKnownEntityResolver(
                 identityHub = { null },

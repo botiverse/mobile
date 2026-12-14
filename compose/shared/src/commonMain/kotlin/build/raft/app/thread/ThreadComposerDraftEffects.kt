@@ -26,6 +26,7 @@ import build.raft.app.normalizeThreadAttachmentUploadDraftKey
 import build.raft.app.recoverOrphanedThreadComposerUploads
 import build.raft.app.resources.Res
 import build.raft.app.resources.stringResource
+import build.raft.app.resources.task_conversation_send_failed
 import build.raft.app.resources.thread_parent_authority_resolving
 import build.raft.app.resources.thread_parent_channel_deleted_composer
 import build.raft.app.threadAttachmentUploadAttemptIdentity
@@ -312,6 +313,7 @@ internal fun ThreadComposerDeferredSendEffects(
     latestPerformComposerSendState: State<() -> Boolean>,
     latestHandleComposerSendRequestState: State<(ThreadComposerSendRequest) -> ThreadComposerSendAdmission>,
     deferredSendTimeoutMillis: Long = ThreadDeferredComposerSendTimeoutMillis,
+    onToast: ((String) -> Unit)? = null,
 ) {
     val renderSlice by renderSliceState
     var externalShareSendRequested by externalShareSendRequestedState
@@ -320,12 +322,24 @@ internal fun ThreadComposerDeferredSendEffects(
     val latestHandleComposerSendRequest by latestHandleComposerSendRequestState
     val pendingOptimisticSend = pendingOptimisticSendState.value
     val sendTargetChannelId = renderedThread.composerSendTargetChannelId()
-    val deferredSendUnavailableToast =
+    val emitToast = onToast ?: bridge::toast
+    val permissionsResolvingToast = stringResource(Res.string.thread_parent_authority_resolving)
+    val deferredSendAbortToast =
         stringResource(
-            if (renderSlice.replyParentAuthority == ReplyParentAuthorityStatus.ParentDeleted) {
-                Res.string.thread_parent_channel_deleted_composer
-            } else {
-                Res.string.thread_parent_authority_resolving
+            when {
+                renderSlice.replyParentAuthority == ReplyParentAuthorityStatus.ParentDeleted ->
+                    Res.string.thread_parent_channel_deleted_composer
+                renderedThread.surfaceKind == RaftThreadSurfaceKind.ReplyThread &&
+                    (
+                        renderSlice.replyParentAuthority == ReplyParentAuthorityStatus.Unknown ||
+                            renderSlice.replyParentAuthority == ReplyParentAuthorityStatus.Resolving
+                    ) &&
+                    !threadLimitLocked &&
+                    !renderedThread.channelArchived &&
+                    renderSlice.accessResolution != ThreadAccessResolution.NoPermission ->
+                    Res.string.thread_parent_authority_resolving
+                else ->
+                    Res.string.task_conversation_send_failed
             }
         )
     LaunchedEffect(
@@ -366,13 +380,13 @@ internal fun ThreadComposerDeferredSendEffects(
                 delay(deferredSendTimeoutMillis)
                 if (pendingOptimisticSendState.value === pending) {
                     pendingOptimisticSendState.value = null
-                    bridge.toast(deferredSendUnavailableToast)
+                    emitToast(permissionsResolvingToast)
                     bridge.log("thread_composer_deferred_send_aborted reason=access_timeout")
                 }
             }
             DeferredComposerSendDecision.Abort -> {
                 pendingOptimisticSendState.value = null
-                bridge.toast(deferredSendUnavailableToast)
+                emitToast(deferredSendAbortToast)
                 bridge.log(
                     "thread_composer_deferred_send_aborted " +
                         "accessResolution=${renderSlice.accessResolution.name} " +
