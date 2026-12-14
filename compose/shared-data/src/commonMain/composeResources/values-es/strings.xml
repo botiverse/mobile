@@ -6009,6 +6009,11 @@
     <string name="settings_computers_owner_transfer">Transferir propietario</string>
     <string name="settings_computers_owner_make_mine">Hacerla mía</string>
     <string name="settings_computers_owner_make_mine_failed">No se pudo hacer tuya esta computadora. Inténtalo de nuevo.</string>
+    <string name="settings_computers_private_network_title">Acceso a red privada</string>
+    <string name="settings_computers_private_network_description">Los agentes en las Computer autohospedadas de este servidor, incluida esta, pueden acceder a estas Apps en direcciones privadas.</string>
+    <string name="settings_computers_private_network_ranges">Rangos de direcciones: %1$s</string>
+    <string name="settings_computers_private_network_allowed_by">Permitido por %1$s el %2$s.</string>
+    <string name="settings_computers_private_network_allowed_on">Permitido el %1$s.</string>
     <string name="settings_computers_owner_dialog_title">Transferir propietario</string>
     <string name="settings_computers_owner_dialog_description">Raft registra a una persona como propietaria de %1$s. Elige quién, o hazla pública, sin propietario.</string>
     <string name="settings_computers_owner_dialog_choice_person">Una persona de este servidor</string>

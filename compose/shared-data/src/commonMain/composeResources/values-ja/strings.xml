@@ -6229,6 +6229,11 @@
     <string name="settings_computers_owner_transfer">オーナーを移す</string>
     <string name="settings_computers_owner_make_mine">自分のものにする</string>
     <string name="settings_computers_owner_make_mine_failed">このコンピューターを自分のものにできませんでした。もう一度お試しください。</string>
+    <string name="settings_computers_private_network_title">プライベートネットワークアクセス</string>
+    <string name="settings_computers_private_network_description">このサーバーのセルフホスト Computer（この1台を含む）上の Agent は、プライベートアドレス経由でこれらのアプリにアクセスできます。</string>
+    <string name="settings_computers_private_network_ranges">アドレス範囲：%1$s</string>
+    <string name="settings_computers_private_network_allowed_by">%2$s に %1$s が許可しました。</string>
+    <string name="settings_computers_private_network_allowed_on">%1$s に許可されました。</string>
     <string name="settings_computers_owner_dialog_title">オーナーを移す</string>
     <string name="settings_computers_owner_dialog_description">Raft は %1$s のオーナーとして 1 人を記録します。誰にするかを選ぶか、オーナーなしの公開にしてください。</string>
     <string name="settings_computers_owner_dialog_choice_person">このサーバーのメンバー</string>

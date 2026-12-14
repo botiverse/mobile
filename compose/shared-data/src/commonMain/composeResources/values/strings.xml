@@ -6230,6 +6230,11 @@
     <string name="settings_computers_owner_transfer">Transfer owner</string>
     <string name="settings_computers_owner_make_mine">Make it mine</string>
     <string name="settings_computers_owner_make_mine_failed">Couldn’t make this computer yours. Try again.</string>
+    <string name="settings_computers_private_network_title">Private network access</string>
+    <string name="settings_computers_private_network_description">Agents on this server's self-hosted Computers, this one included, can reach these Apps at private addresses.</string>
+    <string name="settings_computers_private_network_ranges">Address ranges: %1$s</string>
+    <string name="settings_computers_private_network_allowed_by">Allowed by %1$s on %2$s.</string>
+    <string name="settings_computers_private_network_allowed_on">Allowed on %1$s.</string>
     <string name="settings_computers_owner_dialog_title">Transfer owner</string>
     <string name="settings_computers_owner_dialog_description">Raft records one person as the owner of %1$s. Choose who, or make it Public with no owner.</string>
     <string name="settings_computers_owner_dialog_choice_person">A person in this server</string>

@@ -6009,6 +6009,11 @@
     <string name="settings_computers_owner_transfer">轉移擁有者</string>
     <string name="settings_computers_owner_make_mine">設為我的</string>
     <string name="settings_computers_owner_make_mine_failed">無法將這台電腦設為你的，請再試一次。</string>
+    <string name="settings_computers_private_network_title">私有網路存取</string>
+    <string name="settings_computers_private_network_description">此伺服器自託管 Computer（包括這一台）上的 Agent 可以透過私有位址存取這些應用程式。</string>
+    <string name="settings_computers_private_network_ranges">位址範圍：%1$s</string>
+    <string name="settings_computers_private_network_allowed_by">由 %1$s 於 %2$s 允許。</string>
+    <string name="settings_computers_private_network_allowed_on">於 %1$s 允許。</string>
     <string name="settings_computers_owner_dialog_title">轉移擁有者</string>
     <string name="settings_computers_owner_dialog_description">Raft 會將一個人記錄為 %1$s 的擁有者。請選擇是誰，或將它設為公用、不設擁有者。</string>
     <string name="settings_computers_owner_dialog_choice_person">此伺服器中的一位成員</string>

@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.rememberTextMeasurer
 import build.raft.app.data.ComputerHandoverState
 import build.raft.app.data.ComputerLoginStepAction
+import build.raft.app.data.ComputerPrivateNetworkGrant
 import build.raft.app.data.ComputerProcJobSnapshot
 import build.raft.app.data.ComputerProcJobStopResult
 import build.raft.app.data.ComputerReadinessEntry
@@ -39,6 +40,7 @@ import build.raft.app.data.ComputerRuntimeRescanResult
 import build.raft.app.data.DataResult
 import build.raft.app.data.isRuntimeDeprecatedOnServer
 import build.raft.app.data.NetworkComputerHandoverRepository
+import build.raft.app.data.NetworkComputerPrivateNetworkGrantsRepository
 import build.raft.app.data.RaftAgentCreateEntry
 import build.raft.app.data.RaftRackUsageLinesMemory
 import build.raft.app.data.raftSharedPreferenceStore
@@ -3324,6 +3326,23 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
         enabled = computerIsManaged,
         refreshTick = procJobsRefreshTick,
     )
+    // Private network access (slock #19057, #proj-apps:#169): read-only grants in force on this
+    // server, shown for managed Computers only (hidden when empty or for raw daemons).
+    val privateNetworkGrantsRepository =
+        remember(sharedStores, environment.storeScope) {
+            NetworkComputerPrivateNetworkGrantsRepository(sharedStores.networkClient(environment.storeScope))
+        }
+    val privateNetworkGrantsController =
+        remember(privateNetworkGrantsRepository, procJobsServerId, target.machineId) {
+            RaftComputerPrivateNetworkGrantsController(repository = privateNetworkGrantsRepository)
+        }
+    rememberComputerPrivateNetworkGrantsEffect(
+        controller = privateNetworkGrantsController,
+        serverId = procJobsServerId?.let(::ServerId),
+        machineId = target.machineId,
+        enabled = computerIsManaged,
+        refreshTick = procJobsRefreshTick,
+    )
     val routeOwner by
         remember(sharedStores, environment.storeScope) {
             sharedStores.authenticatedRouteOwnerFlow(environment.storeScope)
@@ -3571,6 +3590,7 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
                 },
                 othersAgentsRepository = othersAgentsRepository,
                 workerV1Enabled = workerV1Enabled,
+                privateNetworkGrants = privateNetworkGrantsController.grants,
                 onCopyCommand = environment.settingsCapabilities::tryBridgeCopyToClipboard,
             )
         }
@@ -3655,6 +3675,8 @@ internal fun RaftSettingsComputerDetailContent(
     othersAgentsRepository: ComputerOthersAgentsRepository? = null,
     /** Whether `worker_v1` is enabled for this server (`#wg-mobile-sync:#284`); gates Runtimes for Workers. */
     workerV1Enabled: Boolean = false,
+    /** Private-network grants in force on this server (`GET /api/integrations/private-network-grants`, slock #19057). */
+    privateNetworkGrants: List<ComputerPrivateNetworkGrant> = emptyList(),
     /** Copies a Computer command directly and reports whether the clipboard write succeeded. */
     onCopyCommand: ((String) -> Boolean)? = null,
 ) {
@@ -3710,6 +3732,7 @@ internal fun RaftSettingsComputerDetailContent(
                     onRescanRuntimes = onRescanRuntimes,
                     othersAgentsRepository = othersAgentsRepository,
                     workerV1Enabled = workerV1Enabled,
+                    privateNetworkGrants = privateNetworkGrants,
                     onCopyCommand = onCopyCommand,
                 )
         }
@@ -3743,6 +3766,7 @@ private fun RaftComputerDetailBody(
     onRescanRuntimes: (suspend () -> ComputerRuntimeRescanResult)? = null,
     othersAgentsRepository: ComputerOthersAgentsRepository? = null,
     workerV1Enabled: Boolean = false,
+    privateNetworkGrants: List<ComputerPrivateNetworkGrant> = emptyList(),
     onCopyCommand: ((String) -> Boolean)? = null,
 ) {
     val computer = model.computer
@@ -4116,6 +4140,11 @@ private fun RaftComputerDetailBody(
                         }
                     },
                 )
+            }
+        }
+        if (shouldShowComputerPrivateNetworkSection(snapshot.computer.isComputer, privateNetworkGrants)) {
+            item(key = "private-network") {
+                RaftComputerPrivateNetworkSection(grants = privateNetworkGrants)
             }
         }
         item(key = "connection") { RaftComputerConnectionSection(controls) }
