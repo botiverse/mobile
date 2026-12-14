@@ -976,10 +976,11 @@ internal fun resolveKnownReplyParentAccess(
  * Admits only when there is NO known blocker: no access/load error, not permission-denied, not
  * limit-locked/frozen, not archived, not in an Agent Lounge footer state, on the Chat tab, with
  * composer enabled on the route surface, and not already known to be unjoined or read-only (reply
- * threads whose parent authority is still [ReplyParentAuthorityStatus.Resolving] or
- * [ReplyParentAuthorityStatus.Unknown] are admitted optimistically unless [knownParentWritable] is
- * `false` or parent authority has settled to [ReplyParentAuthorityStatus.Denied] /
- * [ReplyParentAuthorityStatus.ParentDeleted]).
+ * threads whose parent authority is still [ReplyParentAuthorityStatus.Resolving] are admitted
+ * optimistically unless [knownParentWritable] is `false`; once parent authority settles to
+ * [ReplyParentAuthorityStatus.Unknown], [ReplyParentAuthorityStatus.Denied], or
+ * [ReplyParentAuthorityStatus.ParentDeleted], the optimistic composer yields to the explicit
+ * footer notice or read-only state).
  */
 internal fun threadShowsOptimisticComposer(
     accessResolution: ThreadAccessResolution,
@@ -1005,7 +1006,8 @@ internal fun threadShowsOptimisticComposer(
     if (surfaceKind == RaftThreadSurfaceKind.ReplyThread) {
         if (
             replyParentAuthority == ReplyParentAuthorityStatus.Denied ||
-                replyParentAuthority == ReplyParentAuthorityStatus.ParentDeleted
+                replyParentAuthority == ReplyParentAuthorityStatus.ParentDeleted ||
+                replyParentAuthority == ReplyParentAuthorityStatus.Unknown
         ) {
             return false
         }
@@ -1013,7 +1015,7 @@ internal fun threadShowsOptimisticComposer(
         return joined ||
             knownParentWritable == true ||
             replyParentAuthority == ReplyParentAuthorityStatus.Writable ||
-            replyParentAuthority.isUndeterminedReplyParentAuthority()
+            replyParentAuthority == ReplyParentAuthorityStatus.Resolving
     }
     return joined
 }

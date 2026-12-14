@@ -389,7 +389,7 @@ internal class ThreadRouteComposerActions(
                                         payload.surfaceKind == RaftThreadSurfaceKind.ReplyThread &&
                                         renderSlice.accessResolution != ThreadAccessResolution.Error &&
                                         renderSlice.accessResolution != ThreadAccessResolution.NoPermission &&
-                                        renderSlice.replyParentAuthority.isUndeterminedReplyParentAuthority()
+                                        renderSlice.replyParentAuthority == ReplyParentAuthorityStatus.Resolving
                                 )
                         )
                 )

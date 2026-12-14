@@ -1131,7 +1131,7 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
         accessResolution == ThreadAccessResolution.Resolved &&
             !writeActionsEnabled &&
             payload.surfaceKind == RaftThreadSurfaceKind.ReplyThread &&
-            replyParentAuthority.isUndeterminedReplyParentAuthority()
+            replyParentAuthority == ReplyParentAuthorityStatus.Resolving
     val optimisticComposerActive =
         (!primaryFooterReady || unresolvedNonReplyWriteAuthority || unresolvedReplyParentWriteAuthority) &&
             !taskConversationReadOnly &&
@@ -1605,12 +1605,16 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
             } else if (
                 !writeActionsEnabled &&
                 payload.surfaceKind == RaftThreadSurfaceKind.ReplyThread &&
-                replyParentAuthority == ReplyParentAuthorityStatus.ParentDeleted &&
+                (
+                    replyParentAuthority == ReplyParentAuthorityStatus.ParentDeleted ||
+                        (replyParentAuthority == ReplyParentAuthorityStatus.Unknown && data.knownReplyParentWritable != false)
+                ) &&
                 loungeFooterKind == null &&
                 !archivedFooterActive
             ) {
-                // Task #339: an authoritative directory miss says the channel
-                // was deleted instead of leaving a composer or blank footer.
+                // Task #228 / #339: once initial lookup finishes with parent authority still Unknown,
+                // show the explicit permissions notice instead of leaving an optimistic composer mounted
+                // indefinitely; an authoritative directory miss shows "Channel deleted".
                 ThreadFooterNoticeDock(
                     bottomSafeArea = composerBottomSafeArea,
                     horizontalPadding = 0.dp,
@@ -1624,7 +1628,14 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                                 .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Text(
-                            text = stringResource(Res.string.thread_parent_channel_deleted_composer),
+                            text =
+                                stringResource(
+                                    when (replyParentAuthority) {
+                                        ReplyParentAuthorityStatus.ParentDeleted ->
+                                            Res.string.thread_parent_channel_deleted_composer
+                                        else -> Res.string.thread_parent_authority_resolving
+                                    }
+                                ),
                             style = RaftType.Body.copy(
                                 fontSize = 13.sp,
                                 lineHeight = 18.sp,

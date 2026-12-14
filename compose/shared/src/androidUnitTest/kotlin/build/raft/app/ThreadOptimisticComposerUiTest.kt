@@ -1660,34 +1660,159 @@ class ThreadOptimisticComposerUiTest {
             waitForIdle()
             assertEquals("thread reply draft", draftViewModel.state.value.seedText)
 
-            // Stage 2: Initial Home lookup misses (`replyParentAuthority == Unknown`) while parent fallback runs ->
-            // composer stays mounted without flashing "Checking permissions".
+            // Stage 2: Initial Home lookup misses (`replyParentAuthority == Unknown`) ->
+            // swaps to the explicit permissions notice instead of keeping a dead composer mounted, while preserving the draft.
             uiParentAuthority = ReplyParentAuthorityStatus.Unknown
             waitForIdle()
-            onNodeWithTag(ThreadComposerRestingHeightPlaceholderTestTag).assertDoesNotExist()
-            onNode(hasSetTextAction(), useUnmergedTree = true).assertTextContains("thread reply draft")
+            onNode(hasSetTextAction(), useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithText("Checking permissions - sending is temporarily unavailable", useUnmergedTree = true).assertIsDisplayed()
+            assertEquals("thread reply draft", draftViewModel.state.value.seedText)
 
-            // Stage 3: Parent resolves Writable -> composer remains mounted and preserves typed draft.
+            // Stage 3: Parent resolves Writable -> composer remounts and restores the typed draft.
             uiPayload = replyPayload.copy(joined = true, canSend = true)
             uiParentAuthority = ReplyParentAuthorityStatus.Writable
             uiWriteEnabled = true
             waitForIdle()
             onNode(hasSetTextAction(), useUnmergedTree = true).assertTextContains("thread reply draft")
 
-            // Stage 4: Known read-only parent channel while undetermined -> composer collapses immediately.
+            // Stage 4: Known read-only parent channel while Resolving -> composer collapses immediately without notice flash.
             uiPayload = replyPayload
             uiWriteEnabled = false
-            uiParentAuthority = ReplyParentAuthorityStatus.Unknown
+            uiParentAuthority = ReplyParentAuthorityStatus.Resolving
             uiKnownParentWritable = false
             waitForIdle()
             onNode(hasSetTextAction(), useUnmergedTree = true).assertDoesNotExist()
             assertEquals("thread reply draft", draftViewModel.state.value.seedText)
 
-            // Stage 5: Known archived parent channel while undetermined -> composer stays hidden and Archived notice shows.
+            // Stage 5: Known archived parent channel while Resolving -> composer stays hidden and Archived notice shows.
             uiKnownParentArchived = true
             waitForIdle()
             onNode(hasSetTextAction(), useUnmergedTree = true).assertDoesNotExist()
             assertEquals("thread reply draft", draftViewModel.state.value.seedText)
+        }
+
+    @Test
+    fun deferredReplySendToastsAndPreservesDraftWhenParentAuthorityBecomesUnknownOrTimesOut() =
+        runRobolectricComposeUiTest {
+            RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
+            val toasts = mutableListOf<String>()
+            val recordingBridge =
+                object : BridgeModule() {
+                    override fun toast(content: String) {
+                        toasts += content
+                    }
+                }
+            val dataSource =
+                SharedThreadDataSource(
+                    networkApi = SharedThreadStoreTest.FakeThreadApi(),
+                    sessionStore = InMemoryRaftAuthSessionStore(SharedThreadStoreTest.sampleSession()),
+                    cacheEnvironmentIdProvider = { "https://api.raft.test" },
+                )
+            val threadViewModel = SharedThreadViewModel(dataSource = dataSource)
+            val draftViewModel = SharedThreadComposerDraftViewModel()
+            val replyPayload =
+                RaftThreadScreenPayload(
+                    instanceId = ReplyThreadId,
+                    surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                    parentSurfaceKind = RaftThreadSurfaceKind.Channel,
+                    parentChannelId = ParentChannelId,
+                    parentMessageId = ParentMessageId,
+                    originParentMessageId = ParentMessageId,
+                    sourceThreadId = ReplyThreadId,
+                    streamChannelId = ReplyThreadId,
+                    status = "content",
+                    title = "wg-mobile-feedback",
+                    joined = false,
+                    canSend = false,
+                    showComposer = true,
+                )
+            draftViewModel.dispatch(
+                SharedThreadComposerDraftIntent.Start(
+                    instanceId = ReplyThreadId,
+                    draftKey = "reply:$ReplyThreadId",
+                    seedText = "queued reply draft",
+                    seedAsTask = false,
+                )
+            )
+            val pendingSendState =
+                mutableStateOf<ThreadComposerSendRequest?>(
+                    ThreadComposerSendRequest(
+                        value = androidx.compose.ui.text.input.TextFieldValue("queued reply draft"),
+                        asTask = false,
+                    )
+                )
+            val renderSliceState =
+                mutableStateOf(
+                    SharedThreadState(payload = replyPayload)
+                        .toRenderSlice()
+                        .copy(
+                            accessResolution = ThreadAccessResolution.Resolved,
+                            writeActionsEnabled = false,
+                            replyParentAuthority = ReplyParentAuthorityStatus.Resolving,
+                        )
+                )
+            val externalShareRequested = mutableStateOf(false)
+            val externalShareAuthority = mutableStateOf<build.raft.app.data.RaftExpectedAuthBinding?>(null)
+            var timeoutMillis by mutableStateOf(10_000L)
+
+            setContent {
+                val performSendState = androidx.compose.runtime.rememberUpdatedState({ false })
+                val handleSendState =
+                    androidx.compose.runtime.rememberUpdatedState<(ThreadComposerSendRequest) -> ThreadComposerSendAdmission>(
+                        { ThreadComposerSendAdmission.Rejected }
+                    )
+                CompositionLocalProvider(LocalActivity provides RaftPageActivity(livePager)) {
+                    build.raft.app.thread.ThreadComposerDeferredSendEffects(
+                        bridge = recordingBridge,
+                        dataSource = dataSource,
+                        threadViewModel = threadViewModel,
+                        composerDraftViewModel = draftViewModel,
+                        threadInstanceKey = ReplyThreadId,
+                        pendingOptimisticSendState = pendingSendState,
+                        renderSliceState = renderSliceState,
+                        threadLimitLocked = false,
+                        renderedThread = replyPayload,
+                        composerSurface = ThreadComposerSurface(channelId = ReplyThreadId, parentChannelId = ParentChannelId),
+                        externalShareSendRequestedState = externalShareRequested,
+                        externalShareExpectedAuthorityState = externalShareAuthority,
+                        latestPerformComposerSendState = performSendState,
+                        latestHandleComposerSendRequestState = handleSendState,
+                        deferredSendTimeoutMillis = timeoutMillis,
+                    )
+                }
+            }
+            waitForIdle()
+            // Still waiting while Resolving.
+            assertTrue(pendingSendState.value != null)
+            assertEquals(emptyList(), toasts)
+
+            // Case 1: Resolving settles to Unknown -> deferred send aborts with user toast and preserves draft.
+            runOnIdle {
+                renderSliceState.value =
+                    renderSliceState.value.copy(replyParentAuthority = ReplyParentAuthorityStatus.Unknown)
+            }
+            waitForIdle()
+            assertEquals(null, pendingSendState.value)
+            assertEquals(listOf("Checking permissions - sending is temporarily unavailable"), toasts)
+            assertEquals("queued reply draft", draftViewModel.state.value.seedText)
+
+            // Case 2: Resolving stays stuck past deferredSendTimeoutMillis -> aborts with user toast and preserves draft.
+            runOnIdle {
+                toasts.clear()
+                timeoutMillis = 20L
+                renderSliceState.value =
+                    renderSliceState.value.copy(replyParentAuthority = ReplyParentAuthorityStatus.Resolving)
+                pendingSendState.value =
+                    ThreadComposerSendRequest(
+                        value = androidx.compose.ui.text.input.TextFieldValue("queued reply draft"),
+                        asTask = false,
+                    )
+            }
+            Thread.sleep(60L)
+            waitForIdle()
+            assertEquals(null, pendingSendState.value)
+            assertEquals(listOf("Checking permissions - sending is temporarily unavailable"), toasts)
+            assertEquals("queued reply draft", draftViewModel.state.value.seedText)
         }
 
     private fun countingPlatformTextInputInterceptor(

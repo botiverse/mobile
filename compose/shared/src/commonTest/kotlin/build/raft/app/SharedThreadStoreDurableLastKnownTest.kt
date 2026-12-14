@@ -462,35 +462,47 @@ class SharedThreadStoreDurableLastKnownTest {
         val scope = CoroutineScope(scopeJob + UnconfinedTestDispatcher(testScheduler))
         val childThreadId = "thread-v2-1"
         val parentScope = SyncScopeKey(partition(ownerA), "channel-1", "channel")
-        val childScope = SyncScopeKey(partition(ownerA), childThreadId, "thread")
+        val offscreenChildThreadId = "thread-v2-1"
+        val visibleChildThreadId = "thread-v2-20"
+        val parentScope = SyncScopeKey(partition(ownerA), "channel-1", "channel")
+        val offscreenChildScope = SyncScopeKey(partition(ownerA), offscreenChildThreadId, "thread")
+        val visibleChildScope = SyncScopeKey(partition(ownerA), visibleChildThreadId, "thread")
+        val durableEnvelopes =
+            (20 downTo 1).map { index ->
+                val childScopeRef =
+                    when (index) {
+                        1 -> ReplyScopeRefV2(serverId = "server-1", scopeId = offscreenChildThreadId)
+                        20 -> ReplyScopeRefV2(serverId = "server-1", scopeId = visibleChildThreadId)
+                        else -> null
+                    }
+                CanonicalMessageEnvelopeV2(
+                    fact =
+                        CanonicalMessageNodeV2(
+                            id = "v2-$index",
+                            seq = index.toLong(),
+                            senderType = "user",
+                            senderId = "u-a",
+                            content = "durable body $index",
+                            messageType = "chat",
+                            createdAt = "2026-05-19T16:00:${index.toString().padStart(2, '0')}Z",
+                            senderName = "Owner A",
+                            replyCount = if (childScopeRef != null) 1 else 0,
+                        ),
+                    context = CanonicalConversationContextV2.TopLevel(TopLevelScopeRefV2.Channel("server-1", "channel-1")),
+                    childReplyScope = childScopeRef,
+                )
+            }
         val durableFrame =
             ThreadDurableLastKnownFrame(
                 scope = parentScope,
-                envelopes =
-                    listOf(
-                        CanonicalMessageEnvelopeV2(
-                            fact =
-                                CanonicalMessageNodeV2(
-                                    id = "v2-1",
-                                    seq = 5,
-                                    senderType = "user",
-                                    senderId = "u-a",
-                                    content = "durable parent body",
-                                    messageType = "chat",
-                                    createdAt = "2026-05-19T16:00:00Z",
-                                    senderName = "Owner A",
-                                    replyCount = 1,
-                                ),
-                            context = CanonicalConversationContextV2.TopLevel(TopLevelScopeRefV2.Channel("server-1", "channel-1")),
-                            childReplyScope = ReplyScopeRefV2(serverId = "server-1", scopeId = childThreadId),
-                        )
-                    ),
-                cursor = PersistedCursor(5, 5, 5, hasLoadedOldest = true, epoch = "epoch-v2"),
+                envelopes = durableEnvelopes,
+                cursor = PersistedCursor(20, 1, 20, hasLoadedOldest = true, epoch = "epoch-v2"),
             )
-        val replyEnrichStarted = CompletableDeferred<Unit>()
-        val releaseReplyEnrich = CompletableDeferred<Unit>()
-        val cardPrewarmStarted = CompletableDeferred<Unit>()
-        val releaseCardPrewarm = CompletableDeferred<Unit>()
+        val offscreenReplyEnrichStarted = CompletableDeferred<Unit>()
+        val releaseOffscreenReplyEnrich = CompletableDeferred<Unit>()
+        val offscreenCardPrewarmStarted = CompletableDeferred<Unit>()
+        val releaseOffscreenCardPrewarm = CompletableDeferred<Unit>()
+        var visibleCardPrewarmCount = 0
         val firstFrameCommitted = CompletableDeferred<RaftThreadScreenPayload>()
         val releaseNetworkFetch = CompletableDeferred<Unit>()
         val reader =
@@ -498,11 +510,11 @@ class SharedThreadStoreDurableLastKnownTest {
                 frames = mapOf(partition(ownerA) to durableFrame),
                 previewsByScope =
                     mapOf(
-                        childScope to
+                        offscreenChildScope to
                             listOf(
                                 MessagePreviewRecord(
                                     id = "reply-preview-1",
-                                    content = "durable child reply",
+                                    content = "durable offscreen child reply",
                                     senderId = "u-b",
                                     senderName = "Owner B",
                                     senderType = "user",
@@ -510,11 +522,26 @@ class SharedThreadStoreDurableLastKnownTest {
                                     source = MessagePreviewSource.ChannelReplySummary,
                                     writtenAtMs = 10_000L,
                                 )
-                            )
+                            ),
+                        visibleChildScope to
+                            listOf(
+                                MessagePreviewRecord(
+                                    id = "reply-preview-20",
+                                    content = "durable visible child reply",
+                                    senderId = "u-b",
+                                    senderName = "Owner B",
+                                    senderType = "user",
+                                    createdAt = "2026-05-19T16:01:20Z",
+                                    source = MessagePreviewSource.ChannelReplySummary,
+                                    writtenAtMs = 10_020L,
+                                )
+                            ),
                     ),
-                onReadPreviews = {
-                    replyEnrichStarted.complete(Unit)
-                    releaseReplyEnrich.await()
+                onReadPreviewsForScope = { previewScope ->
+                    if (previewScope == offscreenChildScope) {
+                        offscreenReplyEnrichStarted.complete(Unit)
+                        releaseOffscreenReplyEnrich.await()
+                    }
                 },
             )
         val dataSource =
@@ -523,9 +550,14 @@ class SharedThreadStoreDurableLastKnownTest {
                 reader = reader,
                 identity = { ownerA },
                 unifiedMessageStoreEnabled = true,
-                prewarmDurableMessageCards = { _, _ ->
-                    cardPrewarmStarted.complete(Unit)
-                    releaseCardPrewarm.await()
+                prewarmDurableMessageCards = { _, slice ->
+                    if (slice.messages.any { it.id == "v2-20" }) {
+                        visibleCardPrewarmCount += 1
+                    }
+                    if (slice.messages.any { it.id == "v2-1" }) {
+                        offscreenCardPrewarmStarted.complete(Unit)
+                        releaseOffscreenCardPrewarm.await()
+                    }
                 },
             )
         val store =
@@ -542,17 +574,25 @@ class SharedThreadStoreDurableLastKnownTest {
             store.dispatch(SharedThreadIntent.Start(basePayload()))
             val firstFrame = firstFrameCommitted.await()
 
-            // Frame 0 emits immediately while both card prewarm and child-thread reply enrichment are parked.
+            // Visible bottom-viewport rows (v2-5..v2-20) ALREADY carry prewarmed cards and inline replies on frame 0
+            // (zero post-paint height jump), while older offscreen rows above the fold (v2-1..v2-4) enrich in the background.
             assertEquals("content", firstFrame.status)
             assertTrue(firstFrame.durableLastKnown)
-            assertEquals(listOf("durable parent body"), firstFrame.messages.map { it.body })
-            assertNull(firstFrame.messages.single().inlineReplies)
-            assertTrue(cardPrewarmStarted.isCompleted)
-            assertTrue(replyEnrichStarted.isCompleted)
-            assertFalse(releaseCardPrewarm.isCompleted)
-            assertFalse(releaseReplyEnrich.isCompleted)
+            assertEquals(20, firstFrame.messages.size)
+            assertEquals(1, visibleCardPrewarmCount)
+            val visibleTailRow = firstFrame.messages.last()
+            assertEquals("v2-20", visibleTailRow.id)
+            assertEquals(
+                listOf("durable visible child reply"),
+                assertNotNull(visibleTailRow.inlineReplies).replies.map { it.content },
+            )
+            assertNull(firstFrame.messages.first { it.id == "v2-1" }.inlineReplies)
+            assertTrue(offscreenCardPrewarmStarted.isCompleted)
+            assertTrue(offscreenReplyEnrichStarted.isCompleted)
+            assertFalse(releaseOffscreenCardPrewarm.isCompleted)
+            assertFalse(releaseOffscreenReplyEnrich.isCompleted)
 
-            // An intervening realtime edit and new message arrive before durable enrichment completes.
+            // An intervening realtime edit on v2-1 and a new tail message arrive before offscreen enrichment completes.
             val author =
                 MemberProfile(
                     id = MemberId("u-a"),
@@ -568,10 +608,10 @@ class SharedThreadStoreDurableLastKnownTest {
                                 id = MessageId("v2-1"),
                                 threadId = ThreadId("channel-1"),
                                 channelId = ChannelId("channel-1"),
-                                threadChannelId = ChannelId(childThreadId),
-                                seq = 5L,
+                                threadChannelId = ChannelId(offscreenChildThreadId),
+                                seq = 1L,
                                 author = author,
-                                timestampLabel = "2026-05-19T16:00:00Z",
+                                timestampLabel = "2026-05-19T16:00:01Z",
                                 body = "realtime edited parent body",
                                 replyCount = 1,
                                 updatedAtLabel = "2026-05-19T16:02:00Z",
@@ -584,10 +624,10 @@ class SharedThreadStoreDurableLastKnownTest {
                     MessageNew(
                         message =
                             Message(
-                                id = MessageId("rt-new-2"),
+                                id = MessageId("rt-new-21"),
                                 threadId = ThreadId("channel-1"),
                                 channelId = ChannelId("channel-1"),
-                                seq = 6L,
+                                seq = 21L,
                                 author = author,
                                 timestampLabel = "2026-05-19T16:02:30Z",
                                 body = "realtime tail message",
@@ -597,21 +637,21 @@ class SharedThreadStoreDurableLastKnownTest {
             )
             runCurrent()
 
-            // Release async card prewarm + reply enrichment: inline replies patch in place without
+            // Release async offscreen card prewarm + reply enrichment: inline replies patch in place without
             // clobbering the newer realtime body edit or appended message.
-            releaseCardPrewarm.complete(Unit)
-            releaseReplyEnrich.complete(Unit)
+            releaseOffscreenCardPrewarm.complete(Unit)
+            releaseOffscreenReplyEnrich.complete(Unit)
             runCurrent()
 
             val enrichedPayload = store.state.value.payload
-            assertEquals(listOf("v2-1", "rt-new-2"), enrichedPayload.messages.map { it.id })
+            assertEquals("rt-new-21", enrichedPayload.messages.last().id)
             val parentRow = enrichedPayload.messages.first { it.id == "v2-1" }
             assertEquals("realtime edited parent body", parentRow.body)
             val inlineReplies = assertNotNull(parentRow.inlineReplies)
-            assertEquals(listOf("durable child reply"), inlineReplies.replies.map { it.content })
+            assertEquals(listOf("durable offscreen child reply"), inlineReplies.replies.map { it.content })
         } finally {
-            releaseCardPrewarm.complete(Unit)
-            releaseReplyEnrich.complete(Unit)
+            releaseOffscreenCardPrewarm.complete(Unit)
+            releaseOffscreenReplyEnrich.complete(Unit)
             releaseNetworkFetch.complete(Unit)
             scopeJob.cancelAndJoin()
         }
@@ -627,25 +667,25 @@ class SharedThreadStoreDurableLastKnownTest {
             ThreadDurableLastKnownFrame(
                 scope = SyncScopeKey(partition(ownerA), "channel-1", "channel"),
                 envelopes =
-                    listOf(
+                    (20 downTo 1).map { index ->
                         CanonicalMessageEnvelopeV2(
                             fact =
                                 CanonicalMessageNodeV2(
-                                    id = "shared-msg-id",
-                                    seq = 1,
+                                    id = if (index == 1) "shared-msg-id" else "ch1-$index",
+                                    seq = index.toLong(),
                                     senderType = "user",
                                     senderId = "u-a",
-                                    content = "channel-1 parent",
+                                    content = "channel-1 row $index",
                                     messageType = "chat",
-                                    createdAt = "2026-05-19T16:00:00Z",
+                                    createdAt = "2026-05-19T16:00:${index.toString().padStart(2, '0')}Z",
                                     senderName = "Owner A",
-                                    replyCount = 1,
+                                    replyCount = if (index == 1) 1 else 0,
                                 ),
                             context = CanonicalConversationContextV2.TopLevel(TopLevelScopeRefV2.Channel("server-1", "channel-1")),
-                            childReplyScope = ReplyScopeRefV2(serverId = "server-1", scopeId = childThreadId),
+                            childReplyScope = if (index == 1) ReplyScopeRefV2(serverId = "server-1", scopeId = childThreadId) else null,
                         )
-                    ),
-                cursor = PersistedCursor(1, 1, 1, hasLoadedOldest = true, epoch = "epoch-v2"),
+                    },
+                cursor = PersistedCursor(20, 1, 20, hasLoadedOldest = true, epoch = "epoch-v2"),
             )
         val channel2Frame =
             ThreadDurableLastKnownFrame(
@@ -747,6 +787,7 @@ class SharedThreadStoreDurableLastKnownTest {
         private val framesByChannel: Map<Pair<DurablePartitionKey, SyncScopeId>, ThreadDurableLastKnownFrame> = emptyMap(),
         private val previewsByScope: Map<SyncScopeKey, List<MessagePreviewRecord>> = emptyMap(),
         private val onReadPreviews: (suspend () -> Unit)? = null,
+        private val onReadPreviewsForScope: (suspend (SyncScopeKey) -> Unit)? = null,
     ) : ThreadDurableLastKnownReader {
         val reads = mutableListOf<Pair<DurablePartitionKey, SyncScopeId>>()
         private var parkRead = false
@@ -773,6 +814,7 @@ class SharedThreadStoreDurableLastKnownTest {
         ): List<MessagePreviewRecord> {
             if (!unifiedMessageStoreEnabled) return emptyList()
             onReadPreviews?.invoke()
+            onReadPreviewsForScope?.invoke(scope)
             return previewsByScope[scope].orEmpty()
         }
     }

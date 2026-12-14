@@ -410,7 +410,13 @@ internal fun RaftThreadScreenPayload.withSeededReplyWindows(
 internal fun RaftThreadScreenPayload.withMonotonicInlineRepliesFrom(
     donor: RaftThreadScreenPayload,
 ): RaftThreadScreenPayload {
-    if (!durableLastKnown && replySummariesAuthority != ThreadReplySummariesAuthority.None) {
+    if (
+        !durableLastKnown &&
+            (
+                replySummariesAuthority == ThreadReplySummariesAuthority.Embedded ||
+                    replySummariesAuthority == ThreadReplySummariesAuthority.Targeted
+            )
+    ) {
         return this
     }
     val donorById = LinkedHashMap<String, RaftThreadMessageItem>(donor.messages.size + 1)

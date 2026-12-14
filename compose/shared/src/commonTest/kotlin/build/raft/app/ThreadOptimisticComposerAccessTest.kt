@@ -1062,10 +1062,10 @@ class ThreadOptimisticComposerAccessTest {
                 canSend = false,
             )
 
-        // Both Resolving and Unknown parent authority mount the optimistic composer when parent is not known-blocked.
+        // Resolving and Writable mount the optimistic composer; Unknown yields to the explicit permissions notice
+        // so an unjoined channel whose directory row never arrives never leaves a dead composer mounted.
         for (authority in listOf(
             ReplyParentAuthorityStatus.Resolving,
-            ReplyParentAuthorityStatus.Unknown,
             ReplyParentAuthorityStatus.Writable,
         )) {
             assertTrue(
@@ -1082,6 +1082,63 @@ class ThreadOptimisticComposerAccessTest {
                 "authority=$authority should mount optimistic composer",
             )
         }
+        assertFalse(
+            threadShowsOptimisticComposer(
+                accessResolution = ThreadAccessResolution.Resolved,
+                payloadStatus = "content",
+                surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                joined = false,
+                showComposer = true,
+                selectedTab = "chat",
+                composerLocked = false,
+                replyParentAuthority = ReplyParentAuthorityStatus.Unknown,
+            ),
+            "Unknown parent authority must show explicit permissions notice rather than optimistic composer",
+        )
+
+        // Deferred composer send decisions across Resolving -> Writable vs Resolving -> Unknown / Denied.
+        val baseState = SharedThreadState(payload = replyPayload.copy(streamChannelId = "thread-m1"))
+        val resolvingSlice =
+            baseState.toRenderSlice().copy(
+                accessResolution = ThreadAccessResolution.Resolved,
+                writeActionsEnabled = false,
+                replyParentAuthority = ReplyParentAuthorityStatus.Resolving,
+            )
+        assertEquals(
+            build.raft.app.thread.DeferredComposerSendDecision.KeepWaiting,
+            build.raft.app.thread.resolveDeferredComposerSendDecision(
+                currentThreadState = baseState,
+                renderSlice = resolvingSlice,
+                renderedThread = baseState.payload,
+                sendTargetChannelId = "thread-m1",
+                threadLimitLocked = false,
+            ),
+        )
+        assertEquals(
+            build.raft.app.thread.DeferredComposerSendDecision.Abort,
+            build.raft.app.thread.resolveDeferredComposerSendDecision(
+                currentThreadState = baseState,
+                renderSlice = resolvingSlice.copy(replyParentAuthority = ReplyParentAuthorityStatus.Unknown),
+                renderedThread = baseState.payload,
+                sendTargetChannelId = "thread-m1",
+                threadLimitLocked = false,
+            ),
+        )
+        val writablePayload = baseState.payload.copy(joined = true, canSend = true)
+        assertEquals(
+            build.raft.app.thread.DeferredComposerSendDecision.FlushNow,
+            build.raft.app.thread.resolveDeferredComposerSendDecision(
+                currentThreadState = baseState.copy(payload = writablePayload, writeActionsEnabled = true),
+                renderSlice = resolvingSlice.copy(
+                    payload = writablePayload,
+                    writeActionsEnabled = true,
+                    replyParentAuthority = ReplyParentAuthorityStatus.Writable,
+                ),
+                renderedThread = writablePayload,
+                sendTargetChannelId = "thread-m1",
+                threadLimitLocked = false,
+            ),
+        )
 
         // Denied, ParentDeleted, or knownParentWritable == false must collapse immediately.
         for (blockedAuthority in listOf(
