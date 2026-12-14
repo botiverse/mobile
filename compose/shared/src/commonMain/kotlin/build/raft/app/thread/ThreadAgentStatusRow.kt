@@ -101,16 +101,38 @@ private const val ThreadAgentStatusFaceStep = 14 // 19dp faces, 5dp overlap (Raf
 private const val ThreadAgentStatusFaceSize = 19
 
 /**
- * Tells the page's [build.raft.app.ThreadComposerFloatStack] how far above the composer's top edge
- * the chips overlay reaches (its laid-out height: the row and, when open, the one-failure card), so
- * the mention prompt card floats above it instead of over it; back to 0 when the overlay goes.
+ * Tells the page's [build.raft.app.ThreadComposerFloatStack] how far above the composer frame's top
+ * edge the bottom status overlay reaches (its laid-out height plus any dock top padding between the
+ * list and composer), so the mention prompt card floats cleanly above it instead of over it; back
+ * to 0 when this overlay leaves without clobbering a replacement line.
  */
 @Composable
 internal fun Modifier.threadAgentStatusOccupiesAboveComposer(): Modifier {
     val stack = LocalThreadComposerFloatStack.current ?: return this
     val density = LocalDensity.current
-    DisposableEffect(stack) { onDispose { stack.occupiedAboveComposer = 0.dp } }
-    return this.onSizeChanged { size -> stack.occupiedAboveComposer = with(density) { size.height.toDp() } }
+    val owner = remember { Any() }
+    var measuredHeight by remember { mutableStateOf(0.dp) }
+    val dockTopPadding = stack.dockTopPadding
+    if (measuredHeight > 0.dp) {
+        androidx.compose.runtime.SideEffect {
+            stack.bottomLineOwner = owner
+            stack.occupiedAboveComposer = measuredHeight + dockTopPadding
+        }
+    }
+    DisposableEffect(stack, owner) {
+        onDispose {
+            if (stack.bottomLineOwner === owner) {
+                stack.bottomLineOwner = null
+                stack.occupiedAboveComposer = 0.dp
+            }
+        }
+    }
+    return this.onSizeChanged { size ->
+        val nextHeight = with(density) { size.height.toDp() }
+        measuredHeight = nextHeight
+        stack.bottomLineOwner = owner
+        stack.occupiedAboveComposer = if (nextHeight > 0.dp) nextHeight + stack.dockTopPadding else 0.dp
+    }
 }
 
 /** What sits above the composer. */

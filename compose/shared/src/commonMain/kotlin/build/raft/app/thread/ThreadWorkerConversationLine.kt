@@ -633,7 +633,12 @@ internal fun ThreadWorkerConversationLine(
         open = !open
     }
     Box(
-        modifier = modifier.fillMaxWidth().height(ThreadAgentTypingLineHeight).testTag("worker-conversation-line"),
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .height(ThreadAgentTypingLineHeight)
+                .threadAgentStatusOccupiesAboveComposer()
+                .testTag("worker-conversation-line"),
         contentAlignment = Alignment.BottomStart,
     ) {
         Row(

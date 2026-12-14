@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import build.raft.app.LocalThreadComposerFloatStack
 import build.raft.app.currentRaftDateTimeContext
 
 /** Over the messages, under the typing line, the find bar (at the list's top) and the jump pills. */
@@ -350,15 +351,21 @@ private fun BoxScope.ThreadBottomJumpControlsOverlay(
                 interactionGuardActive = backToBottomInteractionGuardActive
             )
     if (backToBottomMounted || nextUnreadThread != null || selectToHerePillDirection != null) {
+        val floatStack = LocalThreadComposerFloatStack.current
+        val bottomClearance =
+            maxOf(
+                if (agentTypingLineShown) bottomLineHeight else 0.dp,
+                floatStack?.jumpControlsBottomInset ?: 0.dp,
+            )
         // Kuikly-era rule kept: the native dispatch capture sits on the pills' ancestor path so
         // a tap on a pill never also starts a gesture on the message row underneath.
         RaftMessageListJumpControls(
-            // While the typing / failed-turn line shows, the pills sit above its row (web
-            // `--message-list-bottom-inset`, ABOVE_AGENT_TYPING_LINE_CLASS), so the two never
-            // overlap; otherwise on the list's edge, as the list's end keeps no slot then either.
+            // Sit above the entire float stack above the composer (bottom status line + floating
+            // mention prompt card, slock#19076 / raft-design#1671 / #proj-mobile:#659) so jump
+            // pills never get covered; when neither is shown, rest on the list's edge.
             modifier = Modifier.align(Alignment.BottomCenter)
                 .raftSafeAreaHorizontalPadding()
-                .padding(bottom = if (agentTypingLineShown) bottomLineHeight else 0.dp)
+                .padding(bottom = bottomClearance)
                 .zIndex(ThreadJumpControlsZIndex).raftNativeDispatchCapture(),
         ) {
             // Web BottomJumpControls: first on the controls' line (nearest the edge when stacked).

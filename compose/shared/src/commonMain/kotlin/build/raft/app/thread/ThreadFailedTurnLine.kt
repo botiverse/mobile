@@ -709,6 +709,7 @@ internal fun ThreadFailedTurnLine(
                 modifier
                     .fillMaxWidth()
                     .heightIn(min = ThreadAgentTypingLineHeight)
+                    .threadAgentStatusOccupiesAboveComposer()
                     .onSizeChanged { size ->
                         val measured = with(density) { size.height.toDp() }
                         onMeasuredHeightDp(measured.coerceAtLeast(ThreadAgentTypingLineHeight))
