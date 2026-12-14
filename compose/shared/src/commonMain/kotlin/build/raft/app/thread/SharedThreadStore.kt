@@ -35,6 +35,7 @@ import build.raft.app.data.realtime.RealtimeVisibleStreamGapRequest
 import build.raft.app.get
 import build.raft.app.isConversationAccessLost
 import build.raft.app.isPendingSendEquivalentTo
+import build.raft.app.isValidPendingSendRoute
 import build.raft.app.messages
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MessageId
@@ -332,6 +333,9 @@ internal class SharedThreadStore(
     private var threadJoinCatchUpJob: Job? = null
     /** Unified Message Sync Engine Phase 2a: reactive scope observer job (strictly behind mobile_unified_message_store_v0). */
     private var unifiedScopeObserverJob: Job? = null
+    private var pendingSendJournalObserverJob: Job? = null
+    private val dismissedLocalSendIdsLock = SynchronizedObject()
+    private val dismissedLocalSendIds = mutableSetOf<String>()
     private var secondaryTimelineRefreshJob: Job? = null
     private var focusedOriginHydrationJob: Job? = null
     private var initialAccessResolutionJob: Job? = null
@@ -631,6 +635,8 @@ internal class SharedThreadStore(
                     cappedRefreshFollowUpJob = null
                     unifiedScopeObserverJob?.cancel()
                     unifiedScopeObserverJob = null
+                    pendingSendJournalObserverJob?.cancel()
+                    pendingSendJournalObserverJob = null
                 }
                 secondaryTimelineRefreshJob?.cancel()
                 secondaryTimelineRefreshJob = null
@@ -1026,6 +1032,8 @@ internal class SharedThreadStore(
         threadJoinCatchUpJob = null
         unifiedScopeObserverJob?.cancel()
         unifiedScopeObserverJob = null
+        pendingSendJournalObserverJob?.cancel()
+        pendingSendJournalObserverJob = null
         threadRealtimeGapRecovery.resetNewerHint()
         secondaryTimelineRefreshJob?.cancel()
         secondaryTimelineRefreshJob = null
@@ -1045,6 +1053,7 @@ internal class SharedThreadStore(
         backgroundMembersHydrationJob?.cancel()
         backgroundMembersHydrationJob = null
         lastRoutePayload = null
+        synchronized(dismissedLocalSendIdsLock) { dismissedLocalSendIds.clear() }
         firstContentReadyRouteKey = null
         pendingAuxiliaryHydration = null
         releaseForegroundLoadLease(expected = null, reason = "cleared")
@@ -1300,13 +1309,27 @@ internal class SharedThreadStore(
                 ?: routeCandidatePayload)
                 .withoutTransientLocalSendingMessages()
         val baseRouteIdentity = baseRouteContextPayload.resolveThreadRouteIdentity()
+        val previousRoutePayload = lastRoutePayload
+        if (previousRoutePayload == null || !previousRoutePayload.resolveThreadRouteIdentity().canRetainThreadPageFor(baseRouteIdentity)) {
+            synchronized(dismissedLocalSendIdsLock) { dismissedLocalSendIds.clear() }
+        }
+        val sanitizedBaseRouteContextPayload =
+            if (
+                baseRouteContextPayload.focusedMessageId?.let { focusId ->
+                    synchronized(dismissedLocalSendIdsLock) { focusId in dismissedLocalSendIds }
+                } == true
+            ) {
+                baseRouteContextPayload.copy(focusedMessageId = null)
+            } else {
+                baseRouteContextPayload
+            }
         // Hands 60eace4a: seed task conversation header title from Activity before the first
         // network/task-list fetch completes so Frame 1 shows `#channel:#N title` instead of "Channel" ("频道").
         val seededTaskTitle =
             if (
                 producerContext != null &&
-                baseRouteContextPayload.isTaskConversationSurface() &&
-                (baseRouteContextPayload.title.isBlank() || baseRouteContextPayload.title.isGenericThreadHeaderFallbackLabel())
+                sanitizedBaseRouteContextPayload.isTaskConversationSurface() &&
+                (sanitizedBaseRouteContextPayload.title.isBlank() || sanitizedBaseRouteContextPayload.title.isGenericThreadHeaderFallbackLabel())
             ) {
                 dataSource.activityOpenSeedTaskTitleIfCurrent(baseRouteIdentity, producerContext)
             } else {
@@ -1314,9 +1337,9 @@ internal class SharedThreadStore(
             }
         val routeContextPayload =
             if (seededTaskTitle != null) {
-                baseRouteContextPayload.copy(title = seededTaskTitle)
+                sanitizedBaseRouteContextPayload.copy(title = seededTaskTitle)
             } else {
-                baseRouteContextPayload
+                sanitizedBaseRouteContextPayload
             }
         val rememberedAccessFailure =
             producerContext?.let { context ->
@@ -1467,9 +1490,12 @@ internal class SharedThreadStore(
         if (producerContext != null) {
             watchThreadJoinConfirmations(routeIdentity, producerContext, routeContextPayload.durableReplyParentOrNull())
             watchUnifiedScopeProjection(routeContextPayload, routeIdentity, producerContext)
+            watchPendingSendJournal()
         } else {
             unifiedScopeObserverJob?.cancel()
             unifiedScopeObserverJob = null
+            pendingSendJournalObserverJob?.cancel()
+            pendingSendJournalObserverJob = null
         }
         threadRealtimeGapRecovery.resetNewerHint()
         // #proj-mobile:#265: publish a verified in-memory frame synchronously on Frame 1 before
@@ -2293,10 +2319,10 @@ internal class SharedThreadStore(
     }
 
     private fun applyRouteIntent(routePayload: RaftThreadScreenPayload) {
-        val routeCandidatePayload = routePayload.withoutRouteCandidateContent()
+        val rawRouteCandidatePayload = routePayload.withoutRouteCandidateContent()
         val currentPayload = _state.value.payload
         val currentIdentity = currentPayload.resolveThreadRouteIdentity()
-        val incomingIdentity = routeCandidatePayload.resolveThreadRouteIdentity()
+        val incomingIdentity = rawRouteCandidatePayload.resolveThreadRouteIdentity()
         if (!currentIdentity.canRetainThreadPageFor(incomingIdentity)) {
             diagnosticsLogger?.invoke(
                 "thread_route_intent_drop reason=route_changed " +
@@ -2304,6 +2330,16 @@ internal class SharedThreadStore(
             )
             return
         }
+        val routeCandidatePayload =
+            if (
+                rawRouteCandidatePayload.focusedMessageId?.let { focusId ->
+                    synchronized(dismissedLocalSendIdsLock) { focusId in dismissedLocalSendIds }
+                } == true
+            ) {
+                rawRouteCandidatePayload.copy(focusedMessageId = null)
+            } else {
+                rawRouteCandidatePayload
+            }
         // Same-identity intent updates (tab/focus/nonce) do not invalidate the
         // in-flight canonical content/access generation. Content projection
         // deliberately does not own those intent fields, so the latest intent
@@ -4153,6 +4189,7 @@ internal class SharedThreadStore(
                     )
                     return@withCurrentReplyCacheProvenance false
                 }
+                synchronized(dismissedLocalSendIdsLock) { dismissedLocalSendIds.remove(message.id) }
                 val reduction =
                     reduceStateTransition { latest ->
                         if (
@@ -4339,6 +4376,53 @@ internal class SharedThreadStore(
         return emitted
     }
 
+    private fun watchPendingSendJournal() {
+        pendingSendJournalObserverJob?.cancel()
+        pendingSendJournalObserverJob = null
+        val journal = dataSource.pendingSendJournalOrNull() ?: return
+        val initialVersion = journal.changeVersion.value
+        pendingSendJournalObserverJob =
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                journal.changeVersion.collect { version ->
+                    if (version == initialVersion) return@collect
+                    reconcileRemovedFailedLocalSendsFromJournal()
+                }
+            }
+    }
+
+    private suspend fun reconcileRemovedFailedLocalSendsFromJournal() {
+        val currentPayload = _state.value.payload
+        if (currentPayload.messages.none { it.isFailedLocalSend() }) return
+        val provenance = dataSource.currentReplyCacheProvenance() ?: return
+        val route = currentPayload.resolveThreadRouteIdentity()
+        if (!route.hasCompleteReplyIdentity || !route.isValidPendingSendRoute()) return
+        val survivingIds = dataSource.restoredFailedOrPendingLocalSendIds(provenance, route) ?: return
+        val removedIds =
+            currentPayload.messages
+                .asSequence()
+                .filter { it.isFailedLocalSend() && it.id !in survivingIds }
+                .map { it.id }
+                .toSet()
+        if (removedIds.isEmpty()) return
+        synchronized(dismissedLocalSendIdsLock) { dismissedLocalSendIds.addAll(removedIds) }
+        lastRoutePayload =
+            lastRoutePayload?.let { payload ->
+                if (payload.focusedMessageId in removedIds) payload.copy(focusedMessageId = null) else payload
+            }
+        reducePayloadPatchAndCache(cachePayload = true) { payload ->
+            val filtered =
+                payload.messages.filterNot { message ->
+                    message.isFailedLocalSend() && message.id !in survivingIds
+                }
+            val clearedFocus = payload.focusedMessageId?.takeUnless { it in removedIds }
+            if (filtered.size == payload.messages.size && clearedFocus == payload.focusedMessageId) {
+                payload
+            } else {
+                payload.copy(messages = filtered, focusedMessageId = clearedFocus)
+            }
+        }
+    }
+
     private suspend fun dismissLocalFailedSend(messageId: String) {
         val provenance = dataSource.currentReplyCacheProvenance() ?: return
         val currentPayload = _state.value.payload
@@ -4353,6 +4437,11 @@ internal class SharedThreadStore(
             )
             return
         }
+        synchronized(dismissedLocalSendIdsLock) { dismissedLocalSendIds.add(messageId) }
+        lastRoutePayload =
+            lastRoutePayload?.let { payload ->
+                if (payload.focusedMessageId == messageId) payload.copy(focusedMessageId = null) else payload
+            }
         publishOptimisticSendRevertedToSyncCore(provenance, currentPayload, messageId)
         reducePayloadPatchAndCache(cachePayload = true) { payload ->
             payload.withoutLocalFailedSendMessage(messageId)
@@ -4373,6 +4462,11 @@ internal class SharedThreadStore(
             )
             return
         }
+        synchronized(dismissedLocalSendIdsLock) { dismissedLocalSendIds.add(messageId) }
+        lastRoutePayload =
+            lastRoutePayload?.let { payload ->
+                if (payload.focusedMessageId == messageId) payload.copy(focusedMessageId = null) else payload
+            }
         publishOptimisticSendRevertedToSyncCore(provenance, currentPayload, messageId)
         reducePayloadPatchAndCache(cachePayload = true) { payload ->
             payload.withoutLocalSendMessage(messageId)

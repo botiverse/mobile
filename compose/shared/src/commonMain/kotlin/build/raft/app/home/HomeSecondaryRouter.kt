@@ -1743,6 +1743,16 @@ private fun HomeDraftsRouterContent(
             listState = listState,
             onTitleClick = { scrollScope.launch { listState.animateScrollToTopExpressive() } },
             inlineListSelection = inlineListSelection,
+            onDelete = { key ->
+                val entry = listing.entries.firstOrNull { it.key == key } ?: return@RaftDraftsPanel
+                if (entry.isFailedSend) {
+                    val localId = entry.failedSendLocalId ?: entry.key.removePrefix("failed-send:")
+                    val sid = directory?.serverId ?: serverId.orEmpty()
+                    environment.failedSendsSource.dismiss(sid, localId)
+                } else if (entry.place !is RaftDraftPlace.Artifact) {
+                    environment.composerDraftPersistSlice.deleteDraftByKey(entry.key)
+                }
+            },
         )
     }
 }

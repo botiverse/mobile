@@ -620,8 +620,8 @@ internal fun threadMessageMenuCapabilities(
                 !external &&
                 !cutBody &&
                 message.canCreateTaskFromMessage(),
-        cancelLocalSend = writeActionsEnabled && message.isSendingLocalSend(),
-        deleteLocalSend = writeActionsEnabled && message.isFailedLocalSend(),
+        cancelLocalSend = message.isSendingLocalSend(),
+        deleteLocalSend = message.isFailedLocalSend(),
         createTaskFromMessage = true,
         markThreadUnreadChannelId =
             if (localSend) null else threadMessageMarkThreadUnreadChannelId(slice, replyMetadata, originReplyMetadata),

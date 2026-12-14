@@ -87,9 +87,11 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
@@ -130,6 +132,10 @@ import build.raft.app.SharedThreadComposerDraftRecord
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.redactThreadFailureReason
+import build.raft.designsystem.components.RaftButton
+import build.raft.designsystem.components.RaftButtonSize
+import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftTextLink
 import build.raft.designsystem.components.RaftTextLinkVariant
 import build.raft.designsystem.components.raftClickable
@@ -179,111 +185,161 @@ internal fun ThreadMessageLocalSendStatus(
     alignEnd: Boolean,
     retryEnabled: Boolean = true,
     onRetry: () -> Unit,
-    onCopyDetails: () -> Unit
+    onDelete: () -> Unit = {},
+    onCopyDetails: () -> Unit = {},
 ) {
     val isFailed = message.deliveryState.equals(ThreadMessageDeliveryFailed, ignoreCase = true)
-    val userFacingLabels = threadUserFacingErrorLabels()
-    val summary = threadSendFailureSummary(message.pendingSendErrorCode, userFacingLabels)
-    val label = if (isFailed) {
-        stringResource(Res.string.thread_send_failure_summary, summary)
-    } else if (message.pendingSendContext?.asTask == true) {
-        "Sending as task..."
-    } else {
-        "Sending..."
-    }
-    val detail = remember(message.id, message.pendingSendErrorCode, message.pendingSendErrorMessage) {
-        threadFailureDiagnosticDetail(message.pendingSendErrorCode, message.pendingSendErrorMessage)
-    }
-    var detailsExpanded by remember(message.id, detail) { mutableStateOf(false) }
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
+    if (!isFailed) {
+        val label =
+            if (message.pendingSendContext?.asTask == true) {
+                "Sending as task..."
+            } else {
+                "Sending..."
+            }
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (isFailed) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RaftIconSpinner(size = 13.dp, color = RaftColor.TextMutedGray)
+                Text(
+                    text = label,
+                    style = RaftType.Caption.copy(color = RaftColor.TextMutedGray),
+                    color = RaftColor.TextMutedGray,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+        }
+        return
+    }
+
+    // Web `FailedSendStatus`: `mt-1 flex flex-wrap items-center gap-x-2 gap-y-1`, `12dp`
+    // AlertTriangle + "Not sent" + server/known reason in `font-mono text-mono-meta text-danger-strong`,
+    // and one shrink-0 action group (`gap-1`) of compact outline Retry + compact ghost Delete.
+    val colors = RaftTheme.colors
+    val typography = RaftTheme.typography
+    val userFacingLabels = threadUserFacingErrorLabels()
+    val reason =
+        remember(message.pendingSendErrorMessage, message.pendingSendErrorCode, userFacingLabels) {
+            message.pendingSendErrorMessage
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?.let(::redactThreadFailureReason)
+                ?: userFacingLabels.forErrorCode(message.pendingSendErrorCode)
+        }
+    val showRetry = retryEnabled && !threadSendFailureNeedsAttachmentReupload(message.pendingSendErrorCode)
+    val retryTint = LocalThreadMessageGeometryTints.current?.retryTint
+
+    ThreadFailedSendFlexWrapRow(
+        alignEnd = alignEnd,
+        status = {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 RaftLucideIcon(
                     RaftLucideIconName.TriangleAlert,
-                    modifier = Modifier.size(13.dp),
-                    color = raftArgbHex(RaftColor.DangerStrong)
+                    modifier = Modifier.size(12.dp),
+                    color = raftArgbHex(colors.dangerStrong),
                 )
-            } else {
-                RaftIconSpinner(size = 13.dp, color = RaftColor.TextMutedGray)
+                RaftText(
+                    text = stringResource(Res.string.thread_send_failure_not_sent),
+                    style = typography.monoMeta,
+                    color = colors.dangerStrong,
+                    maxLines = 1,
+                )
+                if (reason != null) {
+                    RaftText(
+                        text = reason,
+                        style = typography.monoMeta,
+                        color = colors.dangerStrong,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
             }
-            Text(
-                text = label,
-                style =
-                    RaftType.Caption.copy(
-                        color = if (isFailed) RaftColor.DangerStrong else RaftColor.TextMutedGray
-                    ),
-                color = if (isFailed) RaftColor.DangerStrong else RaftColor.TextMutedGray,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
-            )
-        }
-        if (isFailed && detail != null) {
+        },
+        actions = {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = stringResource(
-                        if (detailsExpanded) Res.string.thread_send_failure_hide_details
-                        else Res.string.thread_send_failure_details
-                    ),
-                    style = RaftType.Caption.withRaftFontWeight(FontWeight.Bold),
-                    color = RaftColor.TextMutedGray,
-                    modifier = Modifier.raftClickable(onClick = { detailsExpanded = !detailsExpanded }).padding(vertical = 2.dp)
-                )
-                if (detailsExpanded) {
-                    Text(
-                        text = stringResource(Res.string.thread_send_failure_copy_details),
-                        style = RaftType.Caption.withRaftFontWeight(FontWeight.Bold),
-                        color = RaftColor.TextMutedGray,
-                        modifier = Modifier.raftClickable(onClick = onCopyDetails).padding(vertical = 2.dp)
-                    )
-                }
-            }
-        }
-        if (detailsExpanded && detail != null) {
-            Text(
-                text = detail,
-                style = RaftType.Caption.copy(fontFamily = RaftMonoFamily, fontSize = 10.sp, lineHeight = 14.sp),
-                color = RaftColor.TextMutedGray,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .raftCardSurface(fill = RaftColor.FillMuted, radius = RaftAppRadius.Control)
-                    .padding(8.dp)
-            )
-        }
-        // A dead attachment id fails every resend: no Retry, the line says to upload it again.
-        if (isFailed && retryEnabled && !threadSendFailureNeedsAttachmentReupload(message.pendingSendErrorCode)) {
-            RaftPanelAction(
-                onClick = { if (message.canRetryLocalSend()) onRetry() },
-                enabled = message.canRetryLocalSend(),
-                modifier =
-                    Modifier.heightIn(min = 28.dp)
-                        .background(LocalThreadMessageGeometryTints.current?.retryTint ?: Color.Transparent)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    RaftLucideIcon(
-                        RaftLucideIconName.RefreshCw,
-                        modifier = Modifier.size(12.dp),
-                        color = raftArgbHex(RaftColor.DangerStrong)
-                    )
-                    Text(
+                if (showRetry) {
+                    RaftButton(
                         text = stringResource(Res.string.thread_send_failure_retry),
-                        style = RaftType.Caption.withRaftFontWeight(FontWeight.Bold),
-                        color = RaftColor.DangerStrong
+                        onClick = { if (message.canRetryLocalSend()) onRetry() },
+                        enabled = message.canRetryLocalSend(),
+                        variant = RaftButtonVariant.Default,
+                        size = RaftButtonSize.Compact,
+                        modifier =
+                            if (retryTint != null) {
+                                Modifier.drawWithContent {
+                                    drawContent()
+                                    drawRect(retryTint)
+                                }
+                            } else {
+                                Modifier
+                            },
                     )
                 }
+                RaftButton(
+                    text = stringResource(Res.string.thread_send_failure_delete),
+                    onClick = onDelete,
+                    variant = RaftButtonVariant.Ghost,
+                    size = RaftButtonSize.Compact,
+                )
+            }
+        },
+    )
+}
+
+@Composable
+private fun ThreadFailedSendFlexWrapRow(
+    alignEnd: Boolean,
+    status: @Composable () -> Unit,
+    actions: @Composable () -> Unit,
+) {
+    Layout(
+        content = {
+            status()
+            actions()
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { measurables, constraints ->
+        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val statusPlaceable = measurables[0].measure(childConstraints)
+        val actionsPlaceable = measurables[1].measure(childConstraints)
+        val gapX = 8.dp.roundToPx()
+        val gapY = 4.dp.roundToPx()
+        val inlineFits = statusPlaceable.width + gapX + actionsPlaceable.width <= constraints.maxWidth
+        if (inlineFits) {
+            val lineWidth = statusPlaceable.width + gapX + actionsPlaceable.width
+            val width = if (constraints.hasBoundedWidth) constraints.maxWidth else lineWidth
+            val height = maxOf(statusPlaceable.height, actionsPlaceable.height)
+            val startX = if (alignEnd) width - lineWidth else 0
+            layout(width, height) {
+                statusPlaceable.placeRelative(startX, (height - statusPlaceable.height) / 2)
+                actionsPlaceable.placeRelative(startX + statusPlaceable.width + gapX, (height - actionsPlaceable.height) / 2)
+            }
+        } else {
+            val width =
+                if (constraints.hasBoundedWidth) {
+                    constraints.maxWidth
+                } else {
+                    maxOf(statusPlaceable.width, actionsPlaceable.width)
+                }
+            val height = statusPlaceable.height + gapY + actionsPlaceable.height
+            layout(width, height) {
+                statusPlaceable.placeRelative(if (alignEnd) width - statusPlaceable.width else 0, 0)
+                actionsPlaceable.placeRelative(
+                    if (alignEnd) width - actionsPlaceable.width else 0,
+                    statusPlaceable.height + gapY,
+                )
             }
         }
     }

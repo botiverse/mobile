@@ -122,9 +122,11 @@ class ThreadMessageMenuParityTest {
         assertFalse(capabilities.selectMessage)
         assertFalse(capabilities.copyLink)
         assertFalse(capabilities.reply)
-        assertTrue(
-            capabilities(message(deliveryState = ThreadMessageDeliverySending).copy(pendingSendContext = pendingSend())).cancelLocalSend
-        )
+        val sending = message(deliveryState = ThreadMessageDeliverySending).copy(pendingSendContext = pendingSend())
+        assertTrue(capabilities(sending).cancelLocalSend)
+        // Local cleanup (Delete failed send / Cancel sending) stays available even while write actions are disabled.
+        assertTrue(capabilities(failed, writeActionsEnabled = false).deleteLocalSend)
+        assertTrue(capabilities(sending, writeActionsEnabled = false).cancelLocalSend)
     }
 
     @Test

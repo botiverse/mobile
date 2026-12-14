@@ -40,6 +40,7 @@ import build.raft.app.thread.toInitialPayloadOrNull
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -1295,5 +1296,150 @@ class RaftDraftsTest {
         // Switching servers synchronously reads the target server's tasks without leaking s1's tasks.
         assertEquals(emptyList(), initialRaftDraftDirectoryTasks(tasksDataStore, "s2"))
         assertEquals(emptyList(), initialRaftDraftDirectoryTasks(null, "s1"))
+    }
+
+    @Test
+    fun draftRowModelsExposeCanDeleteForFailedSendsAndLocalComposerDraftsButNotArtifacts() {
+        val labels =
+            RaftDraftRowLabels(
+                threadIn = { "Thread in $it" },
+                taskUntitled = "Task",
+                unknownConversation = "A conversation",
+                prefix = { "$it ·" },
+            )
+        val listing =
+            raftDraftListing(
+                drafts =
+                    listOf(
+                        draft(root("general"), "channel draft", 100L),
+                        draft(reply("thread-1", "msg-1", "general"), "thread draft", 200L),
+                        draft(root("conv-7"), "task draft", 300L),
+                    ),
+                directory = directory,
+                lookups = emptyMap(),
+                failedSends =
+                    listOf(
+                        ThreadPendingSendFailedListing(
+                            localId = "${ThreadTransientLocalSendIdPrefix}dm-del-1",
+                            serverId = "s1",
+                            sendChannelId = "dm-alice",
+                            parentMessageId = null,
+                            mentionChannelId = "dm-alice",
+                            text = "failed dm",
+                            attachmentCount = 0,
+                            createdAtEpochMillis = 400L,
+                            errorCode = "network_error",
+                            errorMessage = null,
+                        ),
+                    ),
+                artifactDrafts =
+                    ArtifactReviewDraftsState(
+                        entries =
+                            listOf(
+                                ArtifactReviewDraftSummary(
+                                    artifactId = "pt_33333333-3333-4333-8333-333333333333",
+                                    title = "Spec",
+                                    draftCount = 1,
+                                    previewText = "looks good",
+                                    latestHasImages = false,
+                                    updatedAtIso = "2026-12-14T07:00:00Z",
+                                    updatedAtEpochMillis = 500L,
+                                ),
+                            ),
+                        hasMore = false,
+                        settled = true,
+                    ),
+            )
+        val rowsByKey = listing.entries.associate { it.key to it.toRaftDraftRowModel(directory, labels) }
+
+        val artifactRow = assertNotNull(rowsByKey["artifact:pt_33333333-3333-4333-8333-333333333333"])
+        assertFalse(artifactRow.isFailedSend)
+        assertFalse(artifactRow.canDelete)
+
+        val failedRow = assertNotNull(rowsByKey["failed-send:${ThreadTransientLocalSendIdPrefix}dm-del-1"])
+        assertTrue(failedRow.isFailedSend)
+        assertTrue(failedRow.canDelete)
+
+        assertTrue(assertNotNull(rowsByKey["send=general|parent=_|mention=general"]).canDelete)
+        assertTrue(assertNotNull(rowsByKey["send=thread-1|parent=msg-1|mention=general"]).canDelete)
+        assertTrue(assertNotNull(rowsByKey["send=conv-7|parent=_|mention=conv-7"]).canDelete)
+    }
+
+    @Test
+    fun mmkvOutboxJournalDeletesAndRetriesFailedSendsAcrossGenerationsAndDismissesFromDrafts() {
+        val journal = ThreadPendingSendJournal(outboxStore = RaftPendingOutboxStore(InMemoryRaftKeyValueStore()), nowMillis = { 700L })
+        val gen1 =
+            ReplyCacheProvenance(
+                environmentId = "env-test",
+                principalId = "u1",
+                serverId = "s1",
+                generation = 1L,
+                authGeneration = 1L,
+                selectionGeneration = 1L,
+                bindingGeneration = 1L,
+            )
+        val gen2 = gen1.copy(selectionGeneration = 2L)
+        val gen3 = gen1.copy(authGeneration = 2L, selectionGeneration = 3L)
+        val channelRoute =
+            resolveThreadRouteIdentity(
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                channelKind = "channel",
+                instanceId = "general",
+                sourceThreadId = "general",
+                streamChannelId = "general",
+                parentChannelId = null,
+                parentMessageId = null,
+            )
+
+        fun pending(localId: String, randomId: String) =
+            RaftThreadMessageItem(
+                id = localId,
+                authorId = "u1",
+                authorName = "Artin",
+                isOwn = true,
+                body = "body-$localId",
+                threadChannelId = "general",
+                createdAtEpochMillis = 700L,
+                deliveryState = ThreadMessageDeliverySending,
+                randomId = randomId,
+                pendingSendContext =
+                    RaftThreadPendingSendContext(
+                        channelId = "general",
+                        body = "body-$localId",
+                        streamChannelId = "general",
+                        randomId = randomId,
+                    ),
+            )
+
+        // 1. Cross-generation consume after server switch + restart.
+        val firstId = "${ThreadTransientLocalSendIdPrefix}mmkv-1"
+        assertTrue(journal.persistSending(gen1, channelRoute, pending(firstId, "rand-mmkv-1")))
+        assertTrue(journal.markFailed(gen1, channelRoute, firstId, "network_error", "offline"))
+        assertEquals(listOf(firstId), journal.listFailedSendsForServer("env-test", "u1", "s1").map { it.localId })
+        assertEquals(
+            ThreadPendingSendJournal.ConsumeResult.Deleted,
+            journal.consume(gen3, channelRoute, firstId),
+        )
+        assertEquals(emptyList(), journal.listFailedSendsForServer("env-test", "u1", "s1"))
+
+        // 2. Cross-generation retry replaces prior-generation row without creating a second row, then dismisses from Drafts.
+        val secondId = "${ThreadTransientLocalSendIdPrefix}mmkv-2"
+        assertTrue(journal.persistSending(gen1, channelRoute, pending(secondId, "rand-mmkv-2")))
+        assertTrue(journal.markFailed(gen1, channelRoute, secondId, "network_error", "offline"))
+        val restoredFailed = journal.restore(gen2, channelRoute).single()
+        assertTrue(journal.persistSending(gen2, channelRoute, restoredFailed))
+        assertEquals(1, journal.restore(gen3, channelRoute).size)
+        assertTrue(journal.markFailed(gen2, channelRoute, secondId, "network_error", "offline"))
+        assertEquals(1, journal.listFailedSendsForServer("env-test", "u1", "s1").size)
+
+        val vBeforeDismiss = journal.changeVersion.value
+        val dismissed = journal.dismissFailedSendForServer("env-test", "u1", "s1", secondId)
+        assertEquals(1, dismissed.size)
+        assertEquals(secondId, dismissed.single().localId)
+        assertEquals("general", dismissed.single().streamChannelId)
+        assertEquals("rand-mmkv-2", dismissed.single().randomId)
+        assertTrue(journal.changeVersion.value > vBeforeDismiss)
+        assertEquals(emptyList(), journal.listFailedSendsForServer("env-test", "u1", "s1"))
+        assertTrue(journal.restore(gen3, channelRoute).isEmpty())
     }
 }

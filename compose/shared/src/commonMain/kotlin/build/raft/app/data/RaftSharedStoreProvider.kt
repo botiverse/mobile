@@ -694,6 +694,41 @@ internal class RaftSharedStoreProvider private constructor(
                 combine(accountBinding, threadPendingSendJournal.changeVersion) { binding, _ ->
                     readForBinding(binding, serverId)
                 }
+
+            override fun dismiss(serverId: String, localId: String): Boolean {
+                val account = (accountBinding.value as? RaftAccountBinding.SignedIn)?.account ?: return false
+                val cleanServerId = serverId.trim().takeIf { it.isNotBlank() } ?: return false
+                val dismissed =
+                    threadPendingSendJournal.dismissFailedSendForServer(
+                        environmentId = account.environmentId,
+                        principalId = account.accountId,
+                        serverId = cleanServerId,
+                        localId = localId,
+                    )
+                if (dismissed.isEmpty()) return false
+                val owner =
+                    build.raft.app.network.sync.SyncCoreLocalWriteOwner.orNull(
+                        environmentId = account.environmentId,
+                        serverId = cleanServerId,
+                        principalId = account.accountId,
+                    )
+                if (owner != null) {
+                    dismissed
+                        .distinctBy { Triple(it.localId, it.streamChannelId, it.randomId) }
+                        .forEach { item ->
+                            val streamId = item.streamChannelId?.trim()?.takeIf { it.isNotBlank() } ?: return@forEach
+                            localMessageWriteCoordinator.publish(
+                                build.raft.app.network.sync.SyncCoreLocalMessageWrite.OptimisticSendReverted(
+                                    owner = owner,
+                                    streamChannelId = ChannelId(streamId),
+                                    localMessageId = item.localId,
+                                    randomId = item.randomId,
+                                ),
+                            )
+                        }
+                }
+                return true
+            }
         }
     /** `slock #16493`: `channel:joined` acks for open Agent Lounge tail catch-up. */
     internal val channelJoinedSignals = RaftChannelJoinedSignals()
