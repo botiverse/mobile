@@ -162,10 +162,11 @@ internal fun rememberThreadRouteHeaderProjection(
                 input = headerProjectionInput
             )
         }
-    // Offline-first header: the stored channel detail (offline resource) stands in on a cold start or an
-    // offline open until the network's detail arrives; it never replaces a detail already there.
+    // Offline-first header: restore stored conversation detail immediately on frame 0 without waiting
+    // for the push transition animation; network detail replaces it when it arrives, and a detail
+    // already in the hub is never overwritten.
     if (headerProjectionServerId != null && conversationDirectoryLookupIds.isNotEmpty()) {
-        ThreadAfterMotionEffect(sharedStores, storeScope, headerProjectionServerId, conversationDirectoryLookupIds) {
+        LaunchedEffect(sharedStores, storeScope, headerProjectionServerId, conversationDirectoryLookupIds) {
             try {
                 sharedStores.restoreStoredConversationIdentities(
                     storeScope,

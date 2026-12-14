@@ -334,6 +334,7 @@ internal class SharedThreadStore(
     private var unifiedScopeObserverJob: Job? = null
     private var secondaryTimelineRefreshJob: Job? = null
     private var focusedOriginHydrationJob: Job? = null
+    private var durableFirstFrameEnrichmentJob: Job? = null
     private var initialAccessResolutionJob: Job? = null
     // The bounded parent-authority fallback of the current route (see [ThreadAccessResolver.launchReplyParentAuthorityFallback]).
     private var replyParentAuthorityFallbackJob: Job? = null
@@ -636,6 +637,8 @@ internal class SharedThreadStore(
                 secondaryTimelineRefreshJob = null
                 focusedOriginHydrationJob?.cancel()
                 focusedOriginHydrationJob = null
+                durableFirstFrameEnrichmentJob?.cancel()
+                durableFirstFrameEnrichmentJob = null
                 homeContextHydrationJob?.cancel()
                 homeContextHydrationJob = null
                 backgroundMembersHydrationJob?.cancel()
@@ -1031,6 +1034,8 @@ internal class SharedThreadStore(
         secondaryTimelineRefreshJob = null
         focusedOriginHydrationJob?.cancel()
         focusedOriginHydrationJob = null
+        durableFirstFrameEnrichmentJob?.cancel()
+        durableFirstFrameEnrichmentJob = null
         initialAccessResolutionJob?.cancel()
         initialAccessResolutionJob = null
         cappedRefreshFollowUpJob?.cancel()
@@ -1289,6 +1294,8 @@ internal class SharedThreadStore(
     ) {
         focusedOriginHydrationJob?.cancel()
         focusedOriginHydrationJob = null
+        durableFirstFrameEnrichmentJob?.cancel()
+        durableFirstFrameEnrichmentJob = null
         val session = producerContext?.session
         val payloadOwnerScopeId = producerContext?.provenance?.threadPayloadOwnerScopeId
         val routeCandidatePayload = initialPayload.withoutRouteCandidateContent()
@@ -1748,52 +1755,20 @@ internal class SharedThreadStore(
                 source = "superseded_cache"
             )
         }
-        // Hands dd79da45: with no in-memory candidate (cold start), seed the reply-preview windows
-        // persisted by the last session. The durable frame shows them on its first frame, and the
-        // first network commit re-reads them from the sync host until the summaries confirm them.
-        // Only await the (small) disk read when a durable frame actually wins the first frame; when
-        // superseded memory won or there is no durable frame, seed beside the network fetch.
-        val seededReplyWindows =
-            if ((cached == null || durableAnchoredOverCached) && current == null && producerContext != null) {
-                if (shouldAdoptDurableFrame) {
-                    seedCachedReplyWindows(
-                        routeContextPayload,
-                        producerContext,
-                        parentMessageIds = durableLastKnown?.messages?.replyParentIdsForStoredSummaries().orEmpty(),
-                    )
-                } else {
-                    scope.launch { seedCachedReplyWindows(routeContextPayload, producerContext) }
-                    emptyMap()
-                }
-            } else {
-                emptyMap()
-            }
-        if (!staleTokenStillCurrent(staleToken, "thread_start", "after_reply_windows_seed", routeContextPayload)) {
-            return
-        }
-        val durableLastKnownWithReplies =
-            durableLastKnown
-                ?.withSeededReplyWindows(seededReplyWindows)
-                ?.let { payload ->
-                    if (unifiedMessageStoreEnabled && producerContext != null && shouldAdoptDurableFrame) {
-                        dataSource.enrichUnifiedInlineRepliesIfCurrent(payload, producerContext)
-                    } else {
-                        payload
-                    }
-                }
-        if (durableLastKnownWithReplies != null && shouldAdoptDurableFrame) {
-            if (producerContext != null) {
-                dataSource.prewarmDurableMessageCardsIfCurrent(durableLastKnownWithReplies, producerContext)
-                if (!staleTokenStillCurrent(staleToken, "thread_start", "after_card_prewarm", routeContextPayload)) {
-                    return
-                }
-            }
+        // First-principles frame-0 emit (#proj-mobile:#647): once the durable SQLite message slice
+        // is read, seed author profiles in memory and publish the first content frame immediately
+        // instead of blocking behind reply-window disk prefill, unified child-thread SQLite inline
+        // reply queries, and App-link / Artifact disk card prewarming. Those enrichments run right
+        // after as a generation-fenced, non-destructive in-place update.
+        if (durableLastKnown != null && shouldAdoptDurableFrame) {
             dataSource.seedThreadAuthorProfiles(
                 serverId = session?.currentServerId,
-                payload = durableLastKnownWithReplies,
+                payload = durableLastKnown,
                 source = "durable_last_known"
             )
         }
+        val shouldSeedReplyWindowsForColdOpen =
+            (cached == null || durableAnchoredOverCached) && current == null && producerContext != null
         diagnosticsLogger?.invoke(
             "thread_start threadId=${threadId.orEmpty()} cachedMemory=${cached != null || current != null} " +
                 "durableLastKnown=${durableLastKnown != null} " +
@@ -1804,8 +1779,9 @@ internal class SharedThreadStore(
         // route-matched local frame already holds that message.
         val activitySeedBodies =
             activitySeed.withLocalFullMessages(
-                listOfNotNull(cached, supersededMemory, durableLastKnownWithReplies).flatMap { it.messages }
+                listOfNotNull(cached, supersededMemory, durableLastKnown).flatMap { it.messages }
             )
+        var durableFramePublished = false
         if (publishedImmediateFrame != null) {
             var staleDropped = false
             var adoptedDurableScope: SyncScopeKey? = null
@@ -1820,13 +1796,13 @@ internal class SharedThreadStore(
                         dataSource.withCurrentReplyCacheProvenance(context.provenance) {
                             immediateMemoryAdmitted = true
                             val livePayload = _state.value.payload
-                            if (!shouldUpgradeImmediateFromDisk || durableLastKnownWithReplies == null) {
+                            if (!shouldUpgradeImmediateFromDisk || durableLastKnown == null) {
                                 // Disk is equal or older than the already-rendered Frame-1 memory copy:
                                 // keep the richer memory state intact (metadata, originMessage, older pages,
                                 // and any live realtime/access updates) and only enrich truncated seeds.
-                                if (durableLastKnownWithReplies != null) {
+                                if (durableLastKnown != null) {
                                     reduceState { current ->
-                                        val upgraded = current.payload.withActivitySeedBodiesFrom(durableLastKnownWithReplies)
+                                        val upgraded = current.payload.withActivitySeedBodiesFrom(durableLastKnown)
                                         if (upgraded === current.payload) current else current.copy(payload = upgraded)
                                     }
                                 }
@@ -1839,7 +1815,7 @@ internal class SharedThreadStore(
                                     // Merge disk timeline fields onto livePayload so ReplyThread originMessage,
                                     // header metadata (members/tasks/settingsActions), canonical access, and
                                     // live channelArchived updates are never wiped by a bare routePayload disk copy.
-                                    val mergedFromDisk = livePayload.withDurableTimelineOverlay(durableLastKnownWithReplies)
+                                    val mergedFromDisk = livePayload.withDurableTimelineOverlay(durableLastKnown)
                                     val upgradedCandidate = mergedFromDisk.withActivityOpenSeed(activitySeedBodies)
                                     val upgradedVisible =
                                         dataSource.restorePendingLocalSends(
@@ -1850,6 +1826,7 @@ internal class SharedThreadStore(
                                     if (!upgradedVisible.lacksFocusedAnchor()) {
                                         visiblePayloadOwnerScopeId = payloadOwnerScopeId
                                         adoptedDurableScope = durableLastKnownScope
+                                        durableFramePublished = true
                                         reduceState { current ->
                                             val nextPayload =
                                                 if (current.payload === livePayload) {
@@ -1869,7 +1846,7 @@ internal class SharedThreadStore(
                                     }
                                 } else {
                                     reduceState { current ->
-                                        val upgraded = current.payload.withActivitySeedBodiesFrom(durableLastKnownWithReplies)
+                                        val upgraded = current.payload.withActivitySeedBodiesFrom(durableLastKnown)
                                         if (upgraded === current.payload) current else current.copy(payload = upgraded)
                                     }
                                 }
@@ -1920,7 +1897,7 @@ internal class SharedThreadStore(
             }
         } else {
             val durableWithMemoryMetadata =
-                durableLastKnownWithReplies?.let { durable ->
+                durableLastKnown?.let { durable ->
                     supersededMemory?.withDurableTimelineOverlay(durable) ?: durable
                 }
             val standInFirstFrame =
@@ -1946,8 +1923,8 @@ internal class SharedThreadStore(
             // Such an open shows a loading state at the anchor instead (the Activity seed when it holds the
             // message); the candidate is kept only to stand in if the load fails.
             val durableAnchoredWinner =
-                if (cached != null && durableAnchoredOverCached && durableLastKnownWithReplies != null) {
-                    cached.withDurableTimelineOverlay(durableLastKnownWithReplies)
+                if (cached != null && durableAnchoredOverCached && durableLastKnown != null) {
+                    cached.withDurableTimelineOverlay(durableLastKnown)
                 } else {
                     null
                 }
@@ -1962,8 +1939,40 @@ internal class SharedThreadStore(
                 if (anchorPending) {
                     anchorPendingStandIn = firstFrameCandidate
                     val anchorId = routeContextPayload.focusedMessageId.orEmpty()
+                    val candidateMatchesRoute =
+                        routeIdentity.canRetainThreadPageFor(firstFrameCandidate.resolveThreadRouteIdentity())
                     val loading =
                         routeContextPayload.copy(
+                            title =
+                                if (candidateMatchesRoute && routeContextPayload.title.isBlank()) {
+                                    firstFrameCandidate.title
+                                } else {
+                                    routeContextPayload.title
+                                },
+                            subtitle =
+                                if (candidateMatchesRoute && routeContextPayload.subtitle.isNullOrBlank()) {
+                                    firstFrameCandidate.subtitle
+                                } else {
+                                    routeContextPayload.subtitle
+                                },
+                            dmPeerName =
+                                if (candidateMatchesRoute && routeContextPayload.dmPeerName.isNullOrBlank()) {
+                                    firstFrameCandidate.dmPeerName
+                                } else {
+                                    routeContextPayload.dmPeerName
+                                },
+                            dmPeerAvatarUrl =
+                                if (candidateMatchesRoute && routeContextPayload.dmPeerAvatarUrl.isNullOrBlank()) {
+                                    firstFrameCandidate.dmPeerAvatarUrl
+                                } else {
+                                    routeContextPayload.dmPeerAvatarUrl
+                                },
+                            dmPeerAvatarLabel =
+                                if (candidateMatchesRoute && routeContextPayload.dmPeerAvatarLabel.isNullOrBlank()) {
+                                    firstFrameCandidate.dmPeerAvatarLabel
+                                } else {
+                                    routeContextPayload.dmPeerAvatarLabel
+                                },
                             status = if (threadId == null) routeContextPayload.status else "loading",
                             errorCode = null,
                             errorServerMessage = null,
@@ -1974,7 +1983,7 @@ internal class SharedThreadStore(
                         when {
                             cached != null -> "memory"
                             supersededFirstFrame != null -> "superseded_memory"
-                            durableLastKnownWithReplies != null -> "durable"
+                            durableLastKnown != null -> "durable"
                             else -> "activity_seed"
                         }
                     diagnosticsLogger?.invoke(
@@ -2080,7 +2089,7 @@ internal class SharedThreadStore(
                 !anchorPending &&
                     rememberedAccessFailure == null &&
                     (durableAnchoredWinner != null ||
-                        (cached == null && current == null && supersededFirstFrame == null && durableLastKnownWithReplies != null))
+                        (cached == null && current == null && supersededFirstFrame == null && durableLastKnown != null))
             val memoryCandidateSelected =
                 !anchorPending &&
                     rememberedAccessFailure == null &&
@@ -2099,6 +2108,7 @@ internal class SharedThreadStore(
                             visiblePayloadOwnerScopeId = payloadOwnerScopeId
                             if (durableCandidateSelected) {
                                 adoptedDurableScope = durableLastKnownScope
+                                durableFramePublished = true
                             } else if (memoryCandidateSelected) {
                                 memoryCacheAdmitted = true
                             }
@@ -2181,6 +2191,21 @@ internal class SharedThreadStore(
                     )
                 }
             }
+        }
+        if (durableFramePublished && durableLastKnown != null && producerContext != null) {
+            durableFirstFrameEnrichmentJob =
+                launchDurableFirstFrameEnrichment(
+                    durableSnapshot = durableLastKnown,
+                    routeContextPayload = routeContextPayload,
+                    producerContext = producerContext,
+                    payloadOwnerScopeId = payloadOwnerScopeId,
+                    serverId = session?.currentServerId,
+                    staleToken = staleToken,
+                    seedReplyWindowsFromDisk = shouldSeedReplyWindowsForColdOpen,
+                    unifiedMessageStoreEnabled = unifiedMessageStoreEnabled,
+                )
+        } else if (shouldSeedReplyWindowsForColdOpen && producerContext != null) {
+            scope.launch { seedCachedReplyWindows(routeContextPayload, producerContext) }
         }
         if (!staleTokenStillCurrent(staleToken, "thread_start", "before_refresh", routeContextPayload)) {
             return
@@ -2327,6 +2352,92 @@ internal class SharedThreadStore(
             }
         }
     }
+
+    private fun launchDurableFirstFrameEnrichment(
+        durableSnapshot: RaftThreadScreenPayload,
+        routeContextPayload: RaftThreadScreenPayload,
+        producerContext: ReplyCacheProducerContext,
+        payloadOwnerScopeId: String?,
+        serverId: String?,
+        staleToken: MviStaleToken,
+        seedReplyWindowsFromDisk: Boolean,
+        unifiedMessageStoreEnabled: Boolean,
+    ): Job =
+        scope.launch {
+            // Card prewarm populates SharedAppLinkPreviewStore and SharedArtifactSummaryStore in
+            // memory from disk without mutating SharedThreadStore state; run it concurrently so
+            // neither card disk I/O nor reply-window disk I/O delays the other.
+            val cardPrewarmJob =
+                launch {
+                    if (staleTokenStillCurrent(staleToken, "thread_durable_enrich", "card_prewarm_start", routeContextPayload)) {
+                        dataSource.prewarmDurableMessageCardsIfCurrent(durableSnapshot, producerContext)
+                    }
+                }
+            val seededReplyWindows =
+                if (seedReplyWindowsFromDisk) {
+                    seedCachedReplyWindows(
+                        routeContextPayload,
+                        producerContext,
+                        parentMessageIds = durableSnapshot.messages.replyParentIdsForStoredSummaries(),
+                    )
+                } else {
+                    emptyMap()
+                }
+            if (
+                !staleTokenStillCurrent(staleToken, "thread_durable_enrich", "after_reply_windows_seed", routeContextPayload) ||
+                !dataSource.isCurrentReplyCacheProvenance(producerContext.provenance)
+            ) {
+                cardPrewarmJob.cancel()
+                return@launch
+            }
+            val enrichedDurable =
+                durableSnapshot
+                    .withSeededReplyWindows(seededReplyWindows)
+                    .let { payload ->
+                        if (unifiedMessageStoreEnabled) {
+                            dataSource.enrichUnifiedInlineRepliesIfCurrent(payload, producerContext)
+                        } else {
+                            payload
+                        }
+                    }
+            if (
+                !staleTokenStillCurrent(staleToken, "thread_durable_enrich", "after_inline_replies", routeContextPayload) ||
+                !dataSource.isCurrentReplyCacheProvenance(producerContext.provenance)
+            ) {
+                cardPrewarmJob.cancel()
+                return@launch
+            }
+            if (enrichedDurable !== durableSnapshot) {
+                dataSource.seedThreadAuthorProfiles(
+                    serverId = serverId,
+                    payload = enrichedDurable,
+                    source = "durable_last_known_replies",
+                )
+                initialAccessStateMutex.withLock {
+                    if (!staleTokenStillCurrent(staleToken, "thread_durable_enrich", "apply", routeContextPayload)) {
+                        return@withLock
+                    }
+                    dataSource.withCurrentReplyCacheProvenance(producerContext.provenance) {
+                        if (visiblePayloadOwnerScopeId != payloadOwnerScopeId) {
+                            return@withCurrentReplyCacheProvenance
+                        }
+                        reduceState { currentState ->
+                            if (!routeStillCurrent(routeContextPayload, "thread_durable_enrich", "apply", currentState.payload)) {
+                                currentState
+                            } else {
+                                val patched = currentState.payload.withMonotonicInlineRepliesFrom(enrichedDurable)
+                                if (patched === currentState.payload) {
+                                    currentState
+                                } else {
+                                    currentState.copy(payload = patched)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            cardPrewarmJob.join()
+        }
 
     private suspend fun seedCachedReplyWindows(
         routePayload: RaftThreadScreenPayload,

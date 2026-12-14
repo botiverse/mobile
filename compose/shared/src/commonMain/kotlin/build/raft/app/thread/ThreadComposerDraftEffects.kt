@@ -308,6 +308,13 @@ internal fun ThreadComposerDeferredSendEffects(
                                         !renderSlice.writeActionsEnabled &&
                                         renderedThread.surfaceKind != RaftThreadSurfaceKind.ReplyThread &&
                                         renderedThread.joined
+                                ) ||
+                                (
+                                    !renderSlice.writeActionsEnabled &&
+                                        renderedThread.surfaceKind == RaftThreadSurfaceKind.ReplyThread &&
+                                        renderSlice.accessResolution != ThreadAccessResolution.Error &&
+                                        renderSlice.accessResolution != ThreadAccessResolution.NoPermission &&
+                                        renderSlice.replyParentAuthority.isUndeterminedReplyParentAuthority()
                                 )
                         )
                 )

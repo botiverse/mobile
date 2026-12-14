@@ -2,7 +2,12 @@ package build.raft.app
 
 import build.raft.app.data.SharedConversationDirectoryProjection
 import build.raft.app.model.ConversationKind
+import build.raft.app.model.MemberId
+import build.raft.app.model.MemberKind
+import build.raft.app.model.ServerId
 import build.raft.app.thread.RaftThreadScreenPayload
+import build.raft.app.thread.ThreadChannelFallbackTitle
+import build.raft.app.thread.ThreadDirectMessageFallbackTitle
 import build.raft.app.thread.ThreadHeaderProjectionAcceptance
 import build.raft.app.thread.ThreadHeaderProjectionStateOwner
 import build.raft.app.thread.ThreadReplyPageTitle
@@ -89,6 +94,145 @@ class SharedConversationHeaderProjectionTest {
         assertEquals("general", fromLoadedPayload.title)
         assertEquals("Fresh topic", fromLoadedPayload.subtitle)
         assertEquals("general (canonical)", fromCanonicalProjection.title)
+    }
+
+    @Test
+    fun loadingHeaderPreservesIdentityMatchedPayloadTitleSubtitleAndDmPeerOnFrameZero() {
+        val loadingChannel =
+            channelLaunchPayload().copy(
+                title = "mobile-release",
+                subtitle = "1.41.0 release coordination",
+            )
+        val channelInput = loadingChannel.threadHeaderProjectionRoutePayload().threadHeaderProjectionInput()
+        val channelDisplay =
+            channelInput.displayModelWithKnownCandidate(
+                projection = null,
+                contentPayload = loadingChannel,
+                knownCandidate = null,
+            )
+
+        assertEquals("mobile-release", channelDisplay.title)
+        assertEquals("1.41.0 release coordination", channelDisplay.subtitle)
+
+        val peerIdentity =
+            MemberDetailIdentity(
+                memberId = MemberId("agent-lagoon"),
+                kind = MemberKind.Agent,
+                sourceServerId = ServerId("server-1"),
+            )
+        val loadingDm =
+            RaftThreadScreenPayload(
+                instanceId = "dm-lagoon",
+                title = "Lagoon",
+                status = "loading",
+                surfaceKind = RaftThreadSurfaceKind.DirectMessage,
+                channelKind = "dm",
+                sourceThreadId = "dm-lagoon",
+                streamChannelId = "dm-lagoon",
+                dmPeerName = "Lagoon",
+                dmPeerAvatarUrl = "https://cdn.example.test/lagoon.png",
+                dmPeerAvatarLabel = "LA",
+                dmPeerIdentity = peerIdentity,
+            )
+        val dmInput = loadingDm.threadHeaderProjectionRoutePayload().threadHeaderProjectionInput()
+        val dmDisplay =
+            dmInput.displayModelWithKnownCandidate(
+                projection = null,
+                contentPayload = loadingDm,
+                knownCandidate = null,
+            )
+
+        assertEquals("Lagoon", dmDisplay.title)
+        assertEquals("https://cdn.example.test/lagoon.png", dmDisplay.dmPeerAvatarWireValue)
+        assertEquals("LA", dmDisplay.dmPeerAvatarLabel)
+        assertEquals(peerIdentity, dmDisplay.dmPeerIdentity)
+    }
+
+    @Test
+    fun loadingHeaderBlocksMismatchedCrossServerAndIdentityLikePayloadBleed() {
+        val targetChannel = channelLaunchPayload()
+        val channelInput = targetChannel.threadHeaderProjectionRoutePayload().threadHeaderProjectionInput()
+
+        // Previous channel's loading/stale payload must never bleed onto a new channel route.
+        val mismatchedChannelPayload =
+            channelLaunchPayload().copy(
+                instanceId = "channel-previous",
+                sourceThreadId = "channel-previous",
+                streamChannelId = "channel-previous",
+                title = "secret-ops",
+                subtitle = "Previous channel description",
+            )
+        val mismatchedChannelDisplay =
+            channelInput.displayModelWithKnownCandidate(
+                projection = null,
+                contentPayload = mismatchedChannelPayload,
+                knownCandidate = null,
+            )
+        assertEquals(ThreadChannelFallbackTitle, mismatchedChannelDisplay.title)
+        assertNull(mismatchedChannelDisplay.subtitle)
+
+        // Mismatched channelKind (joint vs private) must not bleed across loading frames.
+        val targetPrivate = targetChannel.copy(channelKind = "private")
+        val privateInput = targetPrivate.threadHeaderProjectionRoutePayload().threadHeaderProjectionInput()
+        val jointPayload =
+            targetChannel.copy(
+                channelKind = "joint",
+                title = "joint-partner-room",
+                subtitle = "External joint room",
+            )
+        val crossKindDisplay =
+            privateInput.displayModelWithKnownCandidate(
+                projection = null,
+                contentPayload = jointPayload,
+                knownCandidate = null,
+            )
+        assertEquals(ThreadChannelFallbackTitle, crossKindDisplay.title)
+        assertNull(crossKindDisplay.subtitle)
+
+        // UUID, short-hex, joint-storage-*, and raw route IDs must still be scrubbed to fallback.
+        val uuid = "123e4567-e89b-12d3-a456-426614174000"
+        for (unsafeTitle in listOf(uuid, "joint-storage-$uuid", "ab561942", "channel-1")) {
+            val unsafePayload = targetChannel.copy(title = unsafeTitle)
+            val display = channelInput.displayModelWithKnownCandidate(null, unsafePayload, null)
+            assertEquals(ThreadChannelFallbackTitle, display.title, "unsafeTitle=$unsafeTitle")
+        }
+
+        // Cross-server or different-peer DM payload must never leak peer name or avatar during switch.
+        val targetPeer =
+            MemberDetailIdentity(
+                memberId = MemberId("user-alice"),
+                kind = MemberKind.Human,
+                sourceServerId = ServerId("server-1"),
+            )
+        val targetDm =
+            RaftThreadScreenPayload(
+                instanceId = "dm-alice",
+                title = "",
+                status = "loading",
+                surfaceKind = RaftThreadSurfaceKind.DirectMessage,
+                channelKind = "dm",
+                sourceThreadId = "dm-alice",
+                streamChannelId = "dm-alice",
+                dmPeerIdentity = targetPeer,
+            )
+        val dmInput = targetDm.threadHeaderProjectionRoutePayload().threadHeaderProjectionInput()
+        val crossServerDmPayload =
+            targetDm.copy(
+                title = "Bob (Server 2)",
+                dmPeerName = "Bob (Server 2)",
+                dmPeerAvatarUrl = "https://cdn.example.test/bob.png",
+                dmPeerIdentity = targetPeer.copy(sourceServerId = ServerId("server-2")),
+            )
+        val crossServerDmDisplay = dmInput.displayModelWithKnownCandidate(null, crossServerDmPayload, null)
+        assertEquals(ThreadDirectMessageFallbackTitle, crossServerDmDisplay.title)
+        assertNull(crossServerDmDisplay.dmPeerAvatarWireValue)
+
+        // ReplyThread loading payload without verified parent projection must keep subtitle suppressed.
+        val loadingReply = activityReplyThreadPayload(subtitle = "#unverified-parent").copy(status = "loading")
+        val replyInput = loadingReply.threadHeaderProjectionRoutePayload().threadHeaderProjectionInput()
+        val replyDisplay = replyInput.displayModelWithKnownCandidate(null, loadingReply, null)
+        assertEquals(ThreadReplyPageTitle, replyDisplay.title)
+        assertNull(replyDisplay.subtitle)
     }
 
     private fun channelLaunchPayload(): RaftThreadScreenPayload =

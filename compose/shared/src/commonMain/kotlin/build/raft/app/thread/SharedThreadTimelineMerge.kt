@@ -4,6 +4,7 @@ import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.data.DataResult
 import build.raft.app.data.InboxItem
 import build.raft.app.data.ChannelFilesSnapshot
+import build.raft.app.data.ThreadReplySummariesAuthority
 import build.raft.app.data.ThreadReplySummariesSnapshot
 import build.raft.app.data.map
 import build.raft.app.fill
@@ -397,6 +398,73 @@ internal fun RaftThreadScreenPayload.withSeededReplyWindows(
     } else {
         copy(messages = filledMessages, originMessage = filledOrigin)
     }
+}
+
+/**
+ * Applies deferred durable reply-window / unified child-thread inline-reply enrichment onto an
+ * already-published frame in place without touching message bodies, RFC 082 message cards, action
+ * cards, reactions, attachments, deleted state, or newer realtime/local-send rows. If canonical
+ * network reply summaries ([ThreadReplySummariesAuthority.Embedded] /
+ * [ThreadReplySummariesAuthority.Targeted]) have already arrived, this is a no-op.
+ */
+internal fun RaftThreadScreenPayload.withMonotonicInlineRepliesFrom(
+    donor: RaftThreadScreenPayload,
+): RaftThreadScreenPayload {
+    if (!durableLastKnown && replySummariesAuthority != ThreadReplySummariesAuthority.None) {
+        return this
+    }
+    val donorById = LinkedHashMap<String, RaftThreadMessageItem>(donor.messages.size + 1)
+    for (msg in donor.messages) {
+        if (msg.id.isNotBlank() && (msg.inlineReplies != null || !msg.threadChannelId.isNullOrBlank())) {
+            donorById[msg.id] = msg
+        }
+    }
+    donor.originMessage?.let { origin ->
+        if (origin.id.isNotBlank() && (origin.inlineReplies != null || !origin.threadChannelId.isNullOrBlank())) {
+            donorById[origin.id] = origin
+        }
+    }
+    if (donorById.isEmpty()) return this
+
+    val isDurableStandIn = durableLastKnown
+    fun RaftThreadMessageItem.enrichInlineReplies(): RaftThreadMessageItem {
+        if (hasLocalSendState() || isRetracted) return this
+        if (!isDurableStandIn && replyCount <= 0) return this
+        val donorItem = donorById[id] ?: return this
+        val donorReplies = donorItem.inlineReplies
+        val ownThreadChannelId = threadChannelId?.trim()?.takeIf { it.isNotBlank() }
+        val donorThreadChannelId = donorItem.threadChannelId?.trim()?.takeIf { it.isNotBlank() }
+        if (ownThreadChannelId != null && donorThreadChannelId != null && ownThreadChannelId != donorThreadChannelId) {
+            return this
+        }
+        val mergedModel = mergeMonotonicInlineReplies(inlineReplies, donorReplies)
+        val nextCount = maxOf(replyCount, mergedModel?.replyCount ?: 0)
+        val nextThreadId = ownThreadChannelId ?: donorThreadChannelId
+        if (nextThreadId == threadChannelId && nextCount == replyCount && mergedModel == inlineReplies) {
+            return this
+        }
+        return copy(
+            threadChannelId = nextThreadId,
+            replyCount = nextCount,
+            inlineReplies = mergedModel,
+        )
+    }
+
+    var messagesChanged = false
+    val enrichedMessages =
+        messages.map { message ->
+            val updated = message.enrichInlineReplies()
+            if (updated !== message) messagesChanged = true
+            updated
+        }
+    val enrichedOrigin = originMessage?.enrichInlineReplies()
+    if (!messagesChanged && enrichedOrigin === originMessage) {
+        return this
+    }
+    return copy(
+        messages = if (messagesChanged) enrichedMessages else messages,
+        originMessage = enrichedOrigin,
+    ).withOriginReplyCountAtLeastLoadedReplies()
 }
 
 internal fun RaftThreadScreenPayload.withMergedCachedReplyWindows(

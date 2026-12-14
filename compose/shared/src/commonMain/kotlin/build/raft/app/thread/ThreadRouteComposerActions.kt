@@ -383,6 +383,13 @@ internal class ThreadRouteComposerActions(
                                         !renderSlice.writeActionsEnabled &&
                                         payload.surfaceKind != RaftThreadSurfaceKind.ReplyThread &&
                                         payload.joined
+                                ) ||
+                                (
+                                    !renderSlice.writeActionsEnabled &&
+                                        payload.surfaceKind == RaftThreadSurfaceKind.ReplyThread &&
+                                        renderSlice.accessResolution != ThreadAccessResolution.Error &&
+                                        renderSlice.accessResolution != ThreadAccessResolution.NoPermission &&
+                                        renderSlice.replyParentAuthority.isUndeterminedReplyParentAuthority()
                                 )
                         )
                 )

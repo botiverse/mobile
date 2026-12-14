@@ -19,13 +19,25 @@ import build.raft.app.network.sync.CanonicalConversationContextV2
 import build.raft.app.network.sync.CanonicalMessageEnvelopeV2
 import build.raft.app.network.sync.CanonicalMessageNodeV2
 import build.raft.app.network.sync.DurablePartitionKey
+import build.raft.app.network.sync.MessagePreviewRecord
+import build.raft.app.network.sync.MessagePreviewSource
 import build.raft.app.network.sync.PersistedCursor
+import build.raft.app.network.sync.ReplyScopeRefV2
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
 import build.raft.app.network.sync.SyncScopeId
 import build.raft.app.network.sync.SyncScopeKey
 import build.raft.app.network.sync.ThreadDurableLastKnownFrame
 import build.raft.app.network.sync.ThreadDurableLastKnownReader
 import build.raft.app.network.sync.TopLevelScopeRefV2
+import build.raft.app.model.ChannelId
+import build.raft.app.model.MemberId
+import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
+import build.raft.app.model.Message
+import build.raft.app.model.MessageId
+import build.raft.app.model.MessageNew
+import build.raft.app.model.MessageUpdated
+import build.raft.app.model.ThreadId
 import build.raft.app.thread.OfflineStandInRecoveryAction
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.SharedThreadDataSource
@@ -443,8 +455,298 @@ class SharedThreadStoreDurableLastKnownTest {
         forbiddenScope.cancel()
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun durableFirstFrameEmitsImmediatelyBeforeAsyncCardAndInlineReplyEnrichmentAndPreservesRealtimeMutations() = runTest {
+        val scopeJob = SupervisorJob()
+        val scope = CoroutineScope(scopeJob + UnconfinedTestDispatcher(testScheduler))
+        val childThreadId = "thread-v2-1"
+        val parentScope = SyncScopeKey(partition(ownerA), "channel-1", "channel")
+        val childScope = SyncScopeKey(partition(ownerA), childThreadId, "thread")
+        val durableFrame =
+            ThreadDurableLastKnownFrame(
+                scope = parentScope,
+                envelopes =
+                    listOf(
+                        CanonicalMessageEnvelopeV2(
+                            fact =
+                                CanonicalMessageNodeV2(
+                                    id = "v2-1",
+                                    seq = 5,
+                                    senderType = "user",
+                                    senderId = "u-a",
+                                    content = "durable parent body",
+                                    messageType = "chat",
+                                    createdAt = "2026-05-19T16:00:00Z",
+                                    senderName = "Owner A",
+                                    replyCount = 1,
+                                ),
+                            context = CanonicalConversationContextV2.TopLevel(TopLevelScopeRefV2.Channel("server-1", "channel-1")),
+                            childReplyScope = ReplyScopeRefV2(serverId = "server-1", scopeId = childThreadId),
+                        )
+                    ),
+                cursor = PersistedCursor(5, 5, 5, hasLoadedOldest = true, epoch = "epoch-v2"),
+            )
+        val replyEnrichStarted = CompletableDeferred<Unit>()
+        val releaseReplyEnrich = CompletableDeferred<Unit>()
+        val cardPrewarmStarted = CompletableDeferred<Unit>()
+        val releaseCardPrewarm = CompletableDeferred<Unit>()
+        val firstFrameCommitted = CompletableDeferred<RaftThreadScreenPayload>()
+        val releaseNetworkFetch = CompletableDeferred<Unit>()
+        val reader =
+            FakeReader(
+                frames = mapOf(partition(ownerA) to durableFrame),
+                previewsByScope =
+                    mapOf(
+                        childScope to
+                            listOf(
+                                MessagePreviewRecord(
+                                    id = "reply-preview-1",
+                                    content = "durable child reply",
+                                    senderId = "u-b",
+                                    senderName = "Owner B",
+                                    senderType = "user",
+                                    createdAt = "2026-05-19T16:01:00Z",
+                                    source = MessagePreviewSource.ChannelReplySummary,
+                                    writtenAtMs = 10_000L,
+                                )
+                            )
+                    ),
+                onReadPreviews = {
+                    replyEnrichStarted.complete(Unit)
+                    releaseReplyEnrich.await()
+                },
+            )
+        val dataSource =
+            dataSource(
+                storeScope = backgroundScope,
+                reader = reader,
+                identity = { ownerA },
+                unifiedMessageStoreEnabled = true,
+                prewarmDurableMessageCards = { _, _ ->
+                    cardPrewarmStarted.complete(Unit)
+                    releaseCardPrewarm.await()
+                },
+            )
+        val store =
+            SharedThreadStore(
+                dataSource = dataSource,
+                scope = scope,
+                afterRefreshLoadingStateApplied = { payload ->
+                    firstFrameCommitted.complete(payload)
+                    releaseNetworkFetch.await()
+                },
+            )
+
+        try {
+            store.dispatch(SharedThreadIntent.Start(basePayload()))
+            val firstFrame = firstFrameCommitted.await()
+
+            // Frame 0 emits immediately while both card prewarm and child-thread reply enrichment are parked.
+            assertEquals("content", firstFrame.status)
+            assertTrue(firstFrame.durableLastKnown)
+            assertEquals(listOf("durable parent body"), firstFrame.messages.map { it.body })
+            assertNull(firstFrame.messages.single().inlineReplies)
+            assertTrue(cardPrewarmStarted.isCompleted)
+            assertTrue(replyEnrichStarted.isCompleted)
+            assertFalse(releaseCardPrewarm.isCompleted)
+            assertFalse(releaseReplyEnrich.isCompleted)
+
+            // An intervening realtime edit and new message arrive before durable enrichment completes.
+            val author =
+                MemberProfile(
+                    id = MemberId("u-a"),
+                    displayName = "Owner A",
+                    handle = "owner-a",
+                    kind = MemberKind.Human,
+                )
+            store.dispatch(
+                SharedThreadIntent.ApplyRealtimeEvent(
+                    MessageUpdated(
+                        message =
+                            Message(
+                                id = MessageId("v2-1"),
+                                threadId = ThreadId("channel-1"),
+                                channelId = ChannelId("channel-1"),
+                                threadChannelId = ChannelId(childThreadId),
+                                seq = 5L,
+                                author = author,
+                                timestampLabel = "2026-05-19T16:00:00Z",
+                                body = "realtime edited parent body",
+                                replyCount = 1,
+                                updatedAtLabel = "2026-05-19T16:02:00Z",
+                            )
+                    )
+                )
+            )
+            store.dispatch(
+                SharedThreadIntent.ApplyRealtimeEvent(
+                    MessageNew(
+                        message =
+                            Message(
+                                id = MessageId("rt-new-2"),
+                                threadId = ThreadId("channel-1"),
+                                channelId = ChannelId("channel-1"),
+                                seq = 6L,
+                                author = author,
+                                timestampLabel = "2026-05-19T16:02:30Z",
+                                body = "realtime tail message",
+                            )
+                    )
+                )
+            )
+            runCurrent()
+
+            // Release async card prewarm + reply enrichment: inline replies patch in place without
+            // clobbering the newer realtime body edit or appended message.
+            releaseCardPrewarm.complete(Unit)
+            releaseReplyEnrich.complete(Unit)
+            runCurrent()
+
+            val enrichedPayload = store.state.value.payload
+            assertEquals(listOf("v2-1", "rt-new-2"), enrichedPayload.messages.map { it.id })
+            val parentRow = enrichedPayload.messages.first { it.id == "v2-1" }
+            assertEquals("realtime edited parent body", parentRow.body)
+            val inlineReplies = assertNotNull(parentRow.inlineReplies)
+            assertEquals(listOf("durable child reply"), inlineReplies.replies.map { it.content })
+        } finally {
+            releaseCardPrewarm.complete(Unit)
+            releaseReplyEnrich.complete(Unit)
+            releaseNetworkFetch.complete(Unit)
+            scopeJob.cancelAndJoin()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun routeSwitchCancelsAndFencesInFlightDurableFirstFrameEnrichment() = runTest {
+        val scopeJob = SupervisorJob()
+        val scope = CoroutineScope(scopeJob + UnconfinedTestDispatcher(testScheduler))
+        val childThreadId = "thread-v2-1"
+        val channel1Frame =
+            ThreadDurableLastKnownFrame(
+                scope = SyncScopeKey(partition(ownerA), "channel-1", "channel"),
+                envelopes =
+                    listOf(
+                        CanonicalMessageEnvelopeV2(
+                            fact =
+                                CanonicalMessageNodeV2(
+                                    id = "shared-msg-id",
+                                    seq = 1,
+                                    senderType = "user",
+                                    senderId = "u-a",
+                                    content = "channel-1 parent",
+                                    messageType = "chat",
+                                    createdAt = "2026-05-19T16:00:00Z",
+                                    senderName = "Owner A",
+                                    replyCount = 1,
+                                ),
+                            context = CanonicalConversationContextV2.TopLevel(TopLevelScopeRefV2.Channel("server-1", "channel-1")),
+                            childReplyScope = ReplyScopeRefV2(serverId = "server-1", scopeId = childThreadId),
+                        )
+                    ),
+                cursor = PersistedCursor(1, 1, 1, hasLoadedOldest = true, epoch = "epoch-v2"),
+            )
+        val channel2Frame =
+            ThreadDurableLastKnownFrame(
+                scope = SyncScopeKey(partition(ownerA), "channel-2", "channel"),
+                envelopes =
+                    listOf(
+                        CanonicalMessageEnvelopeV2(
+                            fact =
+                                CanonicalMessageNodeV2(
+                                    id = "shared-msg-id",
+                                    seq = 1,
+                                    senderType = "user",
+                                    senderId = "u-a",
+                                    content = "channel-2 clean row",
+                                    messageType = "chat",
+                                    createdAt = "2026-05-19T16:05:00Z",
+                                    senderName = "Owner A",
+                                ),
+                            context = CanonicalConversationContextV2.TopLevel(TopLevelScopeRefV2.Channel("server-1", "channel-2")),
+                        )
+                    ),
+                cursor = PersistedCursor(1, 1, 1, hasLoadedOldest = true, epoch = "epoch-v2"),
+            )
+        val replyEnrichStarted = CompletableDeferred<Unit>()
+        val releaseReplyEnrich = CompletableDeferred<Unit>()
+        val releaseNetworkFetch = CompletableDeferred<Unit>()
+        val reader =
+            FakeReader(
+                framesByChannel =
+                    mapOf(
+                        (partition(ownerA) to "channel-1") to channel1Frame,
+                        (partition(ownerA) to "channel-2") to channel2Frame,
+                    ),
+                previewsByScope =
+                    mapOf(
+                        SyncScopeKey(partition(ownerA), childThreadId, "thread") to
+                            listOf(
+                                MessagePreviewRecord(
+                                    id = "stale-reply-1",
+                                    content = "channel-1 stale reply",
+                                    senderId = "u-b",
+                                    senderName = "Owner B",
+                                    senderType = "user",
+                                    createdAt = "2026-05-19T16:01:00Z",
+                                    source = MessagePreviewSource.ChannelReplySummary,
+                                    writtenAtMs = 10_000L,
+                                )
+                            )
+                    ),
+                onReadPreviews = {
+                    replyEnrichStarted.complete(Unit)
+                    releaseReplyEnrich.await()
+                },
+            )
+        val store =
+            SharedThreadStore(
+                dataSource =
+                    dataSource(
+                        storeScope = backgroundScope,
+                        reader = reader,
+                        identity = { ownerA },
+                        unifiedMessageStoreEnabled = true,
+                    ),
+                scope = scope,
+                afterRefreshLoadingStateApplied = { releaseNetworkFetch.await() },
+            )
+
+        try {
+            store.dispatch(SharedThreadIntent.Start(basePayload()))
+            replyEnrichStarted.await()
+
+            // Switch to channel-2 while channel-1's durable enrichment is still suspended.
+            val channel2Route =
+                basePayload().copy(
+                    instanceId = "shared-shell-thread-channel-2",
+                    title = "random",
+                    sourceThreadId = "channel-2",
+                )
+            store.dispatch(SharedThreadIntent.Start(channel2Route))
+            releaseReplyEnrich.complete(Unit)
+            runCurrent()
+
+            val currentPayload = store.state.value.payload
+            assertEquals("channel-2", currentPayload.sourceThreadId)
+            assertEquals(listOf("channel-2 clean row"), currentPayload.messages.map { it.body })
+            assertNull(
+                currentPayload.messages.single().inlineReplies,
+                "stale channel-1 enrichment must never patch channel-2 messages",
+            )
+        } finally {
+            releaseReplyEnrich.complete(Unit)
+            releaseNetworkFetch.complete(Unit)
+            scopeJob.cancelAndJoin()
+        }
+    }
+
     private class FakeReader(
-        private val frames: Map<DurablePartitionKey, ThreadDurableLastKnownFrame>,
+        private val frames: Map<DurablePartitionKey, ThreadDurableLastKnownFrame> = emptyMap(),
+        private val framesByChannel: Map<Pair<DurablePartitionKey, SyncScopeId>, ThreadDurableLastKnownFrame> = emptyMap(),
+        private val previewsByScope: Map<SyncScopeKey, List<MessagePreviewRecord>> = emptyMap(),
+        private val onReadPreviews: (suspend () -> Unit)? = null,
     ) : ThreadDurableLastKnownReader {
         val reads = mutableListOf<Pair<DurablePartitionKey, SyncScopeId>>()
         private var parkRead = false
@@ -460,8 +762,18 @@ class SharedThreadStoreDurableLastKnownTest {
                 readStarted.complete(Unit)
                 releaseRead.await()
             }
+            framesByChannel[partition to channelId]?.let { return it }
             val frame = frames[partition] ?: return null
             return frame.takeIf { it.scope.scopeId == channelId }
+        }
+
+        override suspend fun readPreviews(
+            scope: SyncScopeKey,
+            unifiedMessageStoreEnabled: Boolean,
+        ): List<MessagePreviewRecord> {
+            if (!unifiedMessageStoreEnabled) return emptyList()
+            onReadPreviews?.invoke()
+            return previewsByScope[scope].orEmpty()
         }
     }
 
@@ -473,9 +785,12 @@ class SharedThreadStoreDurableLastKnownTest {
         diagnosticsLogger: (String) -> Unit = {},
         serverMembersStore: SharedServerMembersStore? = null,
         conversationRepository: ConversationRepository? = null,
+        unifiedMessageStoreEnabled: Boolean = false,
+        prewarmDurableMessageCards: (suspend (ReplyCacheProvenance, RaftThreadScreenPayload) -> Unit)? = null,
     ): SharedThreadDataSource =
         SharedThreadDataSource(
             threadParseDispatcher = storeScope.testDispatcher(),
+            durableDbDispatcher = storeScope.testDispatcher(),
             messageStore = SharedThreadMessageStore(scope = storeScope),
             payloadStore = SharedThreadPayloadStore(scope = storeScope),
             networkApi = api,
@@ -486,6 +801,8 @@ class SharedThreadStoreDurableLastKnownTest {
             diagnosticsLogger = diagnosticsLogger,
             serverMembersStore = serverMembersStore,
             conversationRepository = conversationRepository,
+            isUnifiedMessageStoreEnabled = { unifiedMessageStoreEnabled },
+            prewarmDurableMessageCards = prewarmDurableMessageCards,
         )
 
     private fun partition(identity: ThreadReplyCacheIdentitySnapshot): DurablePartitionKey =

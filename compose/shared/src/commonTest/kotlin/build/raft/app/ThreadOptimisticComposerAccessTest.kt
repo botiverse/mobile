@@ -17,10 +17,16 @@ import build.raft.app.data.HomeSnapshotLookup
 import build.raft.app.data.InMemoryRaftAuthSessionStore
 import build.raft.app.data.InMemoryRaftKeyValueStore
 import build.raft.app.data.PermissionBlocker
+import build.raft.app.data.SharedConversationDirectoryProjection
+import build.raft.app.data.SharedHomeContentState
+import build.raft.app.data.SharedHomeState
 import build.raft.app.data.TaskConversationChannelRef
 import build.raft.app.data.authSessionFixture
+import build.raft.app.model.ChannelActivityNotificationPreference
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
+import build.raft.app.model.ConversationPermissions
+import build.raft.app.model.ServerId
 import build.raft.app.model.TaskId
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadPendingSendContext
@@ -42,6 +48,7 @@ import build.raft.app.thread.dispatch
 import build.raft.app.thread.ensureThreadComposerDraftStarted
 import build.raft.app.thread.optimisticComposerChannelId
 import build.raft.app.thread.resolveInitialReplyParentAccessSeed
+import build.raft.app.thread.resolveKnownReplyParentAccess
 import build.raft.app.thread.resolveThreadRouteIdentity
 import build.raft.app.thread.threadComposerDraftKey
 import build.raft.app.thread.threadComposerEditorReadyToMount
@@ -1044,5 +1051,178 @@ class ThreadOptimisticComposerAccessTest {
         )
         val seeded = resolveInitialReplyParentAccessSeed(content, identity, positiveHint, "srv-1", "srv-1")
         assertTrue(seeded != null && seeded.writeActionsEnabled && seeded.payload.joined && seeded.payload.canSend)
+    }
+
+    @Test
+    fun replyThreadOptimisticComposerAdmitsUndeterminedParentAuthorityAndCollapsesForKnownArchivedOrReadOnlyParent() {
+        val replyPayload =
+            replyThreadInitialAccessPayload().copy(
+                status = "content",
+                joined = false,
+                canSend = false,
+            )
+
+        // Both Resolving and Unknown parent authority mount the optimistic composer when parent is not known-blocked.
+        for (authority in listOf(
+            ReplyParentAuthorityStatus.Resolving,
+            ReplyParentAuthorityStatus.Unknown,
+            ReplyParentAuthorityStatus.Writable,
+        )) {
+            assertTrue(
+                threadShowsOptimisticComposer(
+                    accessResolution = ThreadAccessResolution.Resolved,
+                    payloadStatus = "content",
+                    surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                    joined = false,
+                    showComposer = true,
+                    selectedTab = "chat",
+                    composerLocked = false,
+                    replyParentAuthority = authority,
+                ),
+                "authority=$authority should mount optimistic composer",
+            )
+        }
+
+        // Denied, ParentDeleted, or knownParentWritable == false must collapse immediately.
+        for (blockedAuthority in listOf(
+            ReplyParentAuthorityStatus.Denied,
+            ReplyParentAuthorityStatus.ParentDeleted,
+        )) {
+            assertFalse(
+                threadShowsOptimisticComposer(
+                    accessResolution = ThreadAccessResolution.Resolved,
+                    payloadStatus = "content",
+                    surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                    joined = false,
+                    showComposer = true,
+                    selectedTab = "chat",
+                    composerLocked = false,
+                    replyParentAuthority = blockedAuthority,
+                    knownParentWritable = true,
+                ),
+                "settled blockedAuthority=$blockedAuthority must override optimistic hint",
+            )
+        }
+        assertFalse(
+            threadShowsOptimisticComposer(
+                accessResolution = ThreadAccessResolution.Loading,
+                payloadStatus = "content",
+                surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                joined = false,
+                showComposer = true,
+                selectedTab = "chat",
+                composerLocked = false,
+                replyParentAuthority = ReplyParentAuthorityStatus.Resolving,
+                knownParentWritable = false,
+            ),
+            "known read-only/unjoined parent must suppress optimistic composer on frame 0",
+        )
+
+        // resolveKnownReplyParentAccess from SharedHomeState (including durable identity cache).
+        val session = sampleSession()
+        val writableHome =
+            SharedHomeState(
+                content =
+                    SharedHomeContentState.Content(
+                        snapshot = replyThreadAccessHomeSnapshot(joined = true, canSend = true),
+                        session = session,
+                        isDurableIdentityCache = true,
+                    )
+            )
+        val writableAccess =
+            resolveKnownReplyParentAccess(
+                payload = replyPayload,
+                homeState = writableHome,
+                expectedServerId = "server-1",
+            )
+        assertEquals(true, writableAccess.writable)
+        assertFalse(writableAccess.archived)
+
+        val readOnlyHome =
+            SharedHomeState(
+                content =
+                    SharedHomeContentState.Content(
+                        snapshot = replyThreadAccessHomeSnapshot(joined = true, canSend = false),
+                        session = session,
+                    )
+            )
+        val readOnlyAccess =
+            resolveKnownReplyParentAccess(
+                payload = replyPayload,
+                homeState = readOnlyHome,
+                expectedServerId = "server-1",
+            )
+        assertEquals(false, readOnlyAccess.writable)
+        assertFalse(readOnlyAccess.archived)
+
+        val archivedSnapshot =
+            replyThreadAccessHomeSnapshot(joined = true, canSend = false).let { snap ->
+                snap.copy(channels = snap.channels.map { it.copy(archived = true) })
+            }
+        val archivedHome =
+            SharedHomeState(
+                content = SharedHomeContentState.Content(snapshot = archivedSnapshot, session = session)
+            )
+        val archivedAccess =
+            resolveKnownReplyParentAccess(
+                payload = replyPayload,
+                homeState = archivedHome,
+                expectedServerId = "server-1",
+            )
+        assertEquals(false, archivedAccess.writable)
+        assertTrue(archivedAccess.archived)
+
+        // Cross-server Home snapshot must be ignored (returns unknown, never bleeds negative/positive facts).
+        val crossServerAccess =
+            resolveKnownReplyParentAccess(
+                payload = replyPayload,
+                homeState = archivedHome,
+                expectedServerId = "server-other",
+            )
+        assertNull(crossServerAccess.writable)
+        assertFalse(crossServerAccess.archived)
+
+        // SharedConversationDirectory projection fallback: archived/read-only directory projection blocks,
+        // while an unattested Activity title-only stub leaves writable = null (unknown).
+        val archivedProjection =
+            SharedConversationDirectoryProjection(
+                serverId = "server-1",
+                canonicalChannelId = "channel-1",
+                aliases = setOf("channel-1"),
+                conversationKind = ConversationKind.Channel,
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                channelKind = "channel",
+                title = "general",
+                archived = true,
+                permissions = ConversationPermissions(canRead = true, canSend = false),
+            )
+        val fromArchivedDirectory =
+            resolveKnownReplyParentAccess(
+                payload = replyPayload,
+                expectedServerId = "server-1",
+                parentProjections = mapOf("channel-1" to archivedProjection),
+            )
+        assertEquals(false, fromArchivedDirectory.writable)
+        assertTrue(fromArchivedDirectory.archived)
+
+        val activityStubProjection =
+            SharedConversationDirectoryProjection(
+                serverId = "server-1",
+                canonicalChannelId = "channel-1",
+                aliases = setOf("channel-1"),
+                conversationKind = ConversationKind.Channel,
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                channelKind = "channel",
+                title = "general",
+                activityNotificationPreference = ChannelActivityNotificationPreference.Unsupported,
+            )
+        val fromActivityStub =
+            resolveKnownReplyParentAccess(
+                payload = replyPayload,
+                expectedServerId = "server-1",
+                parentProjections = mapOf("channel-1" to activityStubProjection),
+            )
+        assertNull(fromActivityStub.writable)
+        assertFalse(fromActivityStub.archived)
     }
 }

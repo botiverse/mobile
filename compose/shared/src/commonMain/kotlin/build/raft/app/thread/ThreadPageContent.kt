@@ -184,6 +184,8 @@ internal data class ThreadPageContentData(
     val initialHomeAccessLookupComplete: Boolean,
     val lastRefreshResultReason: String?,
     val replyParentAuthority: ReplyParentAuthorityStatus,
+    val knownReplyParentWritable: Boolean? = null,
+    val knownReplyParentArchived: Boolean = false,
     val writeActionsEnabled: Boolean,
     val jointBillingNotice: JointBillingNotice = JointBillingNotice.None,
     val jointGraceDeadlineLabel: String? = null,
@@ -316,6 +318,8 @@ fun rememberThreadPageContentScaffoldSlots(
     initialHomeAccessLookupComplete: Boolean = false,
     lastRefreshResultReason: String? = null,
     replyParentAuthority: ReplyParentAuthorityStatus = ReplyParentAuthorityStatus.Resolving,
+    knownReplyParentWritable: Boolean? = null,
+    knownReplyParentArchived: Boolean = false,
     writeActionsEnabled: Boolean,
     jointBillingNotice: JointBillingNotice = JointBillingNotice.None,
     jointGraceDeadlineLabel: String? = null,
@@ -442,6 +446,8 @@ fun rememberThreadPageContentScaffoldSlots(
                 initialHomeAccessLookupComplete = initialHomeAccessLookupComplete,
                 lastRefreshResultReason = lastRefreshResultReason,
                 replyParentAuthority = replyParentAuthority,
+                knownReplyParentWritable = knownReplyParentWritable,
+                knownReplyParentArchived = knownReplyParentArchived,
                 writeActionsEnabled = writeActionsEnabled,
                 jointBillingNotice = jointBillingNotice,
                 jointGraceDeadlineLabel = jointGraceDeadlineLabel,
@@ -1103,20 +1109,33 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
         if (threadOutlineActive) threadOutline?.loadNewest()
     }
     val loungeFooterKind = agentLoungeFooterKind(conversationLounge, pageLounge)
-    val archivedFooterActive = pageLounge == null && threadFooterShowsArchived(payload)
+    val archivedFooterActive =
+        pageLounge == null &&
+            (
+                threadFooterShowsArchived(payload) ||
+                    (payload.surfaceKind == RaftThreadSurfaceKind.ReplyThread && data.knownReplyParentArchived)
+            )
     // Non-reply surfaces whose timeline landed without attested membership (for example a task
     // conversation waiting for its parent channel detail or initial Home lookup) transition
     // `accessResolution` to `Resolved` while keeping `canonicalAccessResolved = false` and
-    // `writeActionsEnabled = false`. Keep the optimistic composer mounted across that pending
-    // authority window so an already-focused editor is not unmounted and its IME is not dismissed.
+    // `writeActionsEnabled = false`. Likewise, reply threads whose timeline is already readable
+    // while parent-channel permission is still `Resolving` or `Unknown` keep the optimistic
+    // composer mounted unless the parent channel is already known or resolved to be archived,
+    // read-only, unjoined, or deleted.
     val unresolvedNonReplyWriteAuthority =
         accessResolution == ThreadAccessResolution.Resolved &&
             !canonicalAccessResolved &&
             !writeActionsEnabled &&
             payload.surfaceKind != RaftThreadSurfaceKind.ReplyThread
+    val unresolvedReplyParentWriteAuthority =
+        accessResolution == ThreadAccessResolution.Resolved &&
+            !writeActionsEnabled &&
+            payload.surfaceKind == RaftThreadSurfaceKind.ReplyThread &&
+            replyParentAuthority.isUndeterminedReplyParentAuthority()
     val optimisticComposerActive =
-        (!primaryFooterReady || unresolvedNonReplyWriteAuthority) &&
+        (!primaryFooterReady || unresolvedNonReplyWriteAuthority || unresolvedReplyParentWriteAuthority) &&
             !taskConversationReadOnly &&
+            !shareSelectionActive &&
             threadShowsOptimisticComposer(
                 accessResolution = accessResolution,
                 payloadStatus = payload.status,
@@ -1129,6 +1148,7 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                 externalFrozen = externalFreezeState == ExternalFreezeState.Active,
                 loungeFooterActive = loungeFooterKind != null,
                 replyParentAuthority = replyParentAuthority,
+                knownParentWritable = data.knownReplyParentWritable,
             )
     val renderComposerDock =
         optimisticComposerActive ||
@@ -1585,15 +1605,12 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
             } else if (
                 !writeActionsEnabled &&
                 payload.surfaceKind == RaftThreadSurfaceKind.ReplyThread &&
-                (replyParentAuthority == ReplyParentAuthorityStatus.Unknown ||
-                    replyParentAuthority == ReplyParentAuthorityStatus.ParentDeleted)
+                replyParentAuthority == ReplyParentAuthorityStatus.ParentDeleted &&
+                loungeFooterKind == null &&
+                !archivedFooterActive
             ) {
-                // Task #228 successor direction B: "authority undetermined" is
-                // never rendered as a silently vanished composer - the user
-                // gets an explicit explanation and the state upgrades itself
-                // event-driven when the parent directory row arrives.
                 // Task #339: an authoritative directory miss says the channel
-                // was deleted instead of implying permissions are resolving.
+                // was deleted instead of leaving a composer or blank footer.
                 ThreadFooterNoticeDock(
                     bottomSafeArea = composerBottomSafeArea,
                     horizontalPadding = 0.dp,
@@ -1607,14 +1624,7 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                                 .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Text(
-                            text =
-                                stringResource(
-                                    when (replyParentAuthority) {
-                                        ReplyParentAuthorityStatus.ParentDeleted ->
-                                            Res.string.thread_parent_channel_deleted_composer
-                                        else -> Res.string.thread_parent_authority_resolving
-                                    }
-                                ),
+                            text = stringResource(Res.string.thread_parent_channel_deleted_composer),
                             style = RaftType.Body.copy(
                                 fontSize = 13.sp,
                                 lineHeight = 18.sp,

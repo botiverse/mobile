@@ -999,6 +999,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         job?.start()
     }
 
+    @RaftCoreInternalApi fun knownConversationCandidate(
+        accountId: String,
+        serverId: ServerId,
+        id: String,
+    ): SharedConversationDirectoryProjection? =
+        _state.value.resolveKnownActivityConversationCandidate(accountId, serverId, id)
+
     @RaftCoreInternalApi fun updateRuntimeIntegrations(
         authStore: RaftAuthSessionStore = this.authStore,
         inboxRepository: InboxRepository = this.inboxRepository,
