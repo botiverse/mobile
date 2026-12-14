@@ -2,6 +2,7 @@
 type: fixed
 area: apps
 platforms: [android]
+pull_request: 6739
 rollout: full
 ---
 
