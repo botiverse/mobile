@@ -349,7 +349,8 @@ private fun mergedMetadata(
             incomingMetadata
         }
     return when (result.actionCardOutcome) {
-        ActionCardMergeOutcome.NoCard, ActionCardMergeOutcome.TakeIncoming -> withMessageCard
+        ActionCardMergeOutcome.NoCard -> withMessageCard
+        ActionCardMergeOutcome.TakeIncoming -> withMessageCard.withPreservedActionCardDefinitionKeys(held.metadata)
         ActionCardMergeOutcome.KeepHeld ->
             if (withMessageCard === held.metadata) withMessageCard else withMessageCard.withHeldActionCardKeys(held.metadata)
         ActionCardMergeOutcome.TakeIncomingWithHeldOptionalKeys -> {
@@ -357,7 +358,8 @@ private fun mergedMetadata(
                 result.heldActionCardOptionalKeys
                     .mapNotNull { name -> held.metadata["$ActionCardKeyPrefix$name"]?.let { "$ActionCardKeyPrefix$name" to it } }
                     .toMap()
-            if (kept.isEmpty()) withMessageCard else withMessageCard + kept
+            val mergedOptional = if (kept.isEmpty()) withMessageCard else withMessageCard + kept
+            mergedOptional.withPreservedActionCardDefinitionKeys(held.metadata)
         }
     }.let { metadata -> if (metadata == incoming.metadata) incoming.metadata else metadata }
 }

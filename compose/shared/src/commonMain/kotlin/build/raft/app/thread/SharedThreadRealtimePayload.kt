@@ -864,7 +864,8 @@ private fun RaftThreadMessageItem.withActionCard(card: ThreadActionCard): RaftTh
     if (current != null && current.isNewerThan(card)) {
         return this
     }
-    return copy(metadata = metadata.filterKeys { !it.startsWith("actionCard.") } + card.toMessageMetadata())
+    val nextCardMetadata = card.toMessageMetadata().withPreservedActionCardDefinitionKeys(metadata)
+    return copy(metadata = metadata.filterKeys { !it.startsWith("actionCard.") } + nextCardMetadata)
 }
 
 internal fun List<String>.cleanActionCardIds(): List<String> =
