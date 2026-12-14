@@ -445,20 +445,22 @@ internal fun ActionCardQuestionInlineForm(
             if (traceSpot == ActionCardTraceIdSpot.UnderField(field.name)) RaftTraceIdNote(serverIssuesTraceId)
         }
         when {
-            showSubmit && waiting && canSubmit ->
+            showSubmit && (waiting || (submitting && tapSubmits && !loneConfirm)) && canSubmit ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     RaftText(
                         stringResource(Res.string.action_card_question_submitted),
                         style = RaftTheme.typography.callout,
                         color = RaftTheme.colors.foregroundMuted,
                     )
-                    RaftButton(
-                        size = RaftButtonSize.Compact,
-                        text = stringResource(Res.string.action_card_question_undo),
-                        onClick = { undoable.undo() },
-                    )
+                    if (waiting) {
+                        RaftButton(
+                            size = RaftButtonSize.Compact,
+                            text = stringResource(Res.string.action_card_question_undo),
+                            onClick = { undoable.undo() },
+                        )
+                    }
                 }
-            showSubmit && !waiting && !loneConfirm && (!tapSubmits || submitting) ->
+            showSubmit && !waiting && !loneConfirm && !tapSubmits ->
                 RaftMessageActionCardActions {
                     RaftButton(
                         text = renderActionCardMsgText(inline.buttonLabel, displayLocale),

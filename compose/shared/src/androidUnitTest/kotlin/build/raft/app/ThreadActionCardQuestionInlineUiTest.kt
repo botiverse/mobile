@@ -376,7 +376,8 @@ class ThreadActionCardQuestionInlineUiTest {
             onNodeWithText("SQLite").assertIsNotEnabled()
 
             // Advance to just before Undo expiry, then step frame-by-frame across expiry into in-flight execute:
-            // unchosen options must NEVER flash enabled on the handoff frame.
+            // unchosen options must NEVER flash enabled on the handoff frame, and "waiting for your answer"
+            // must NEVER flash back once Undo expires while execute is in flight (Hands 4c92a239).
             advance(UNDO_MS - 40)
             repeat(6) {
                 mainClock.advanceTimeByFrame()
@@ -385,6 +386,8 @@ class ThreadActionCardQuestionInlineUiTest {
                 onNodeWithText("SQLite").assertIsNotEnabled()
             }
             onNodeWithText("Undo").assertDoesNotExist()
+            onNodeWithText("Submitted").assertExists()
+            onNodeWithText("Fixer is waiting for your answer", substring = true).assertDoesNotExist()
             assertEquals("answer", store.state.value.slice("m-q").busy)
 
             // Complete execute BEFORE updating `renderedCard` (simulating async SharedThreadStore propagation):
@@ -409,6 +412,68 @@ class ThreadActionCardQuestionInlineUiTest {
             onNodeWithText("SQLite").assertDoesNotExist()
             assertNull(store.state.value.slice("m-q").busy)
             assertNull(store.state.value.slice("m-q").inlineValues)
+        }
+
+    @Test
+    fun singleChoiceSlimCardKeepsSubmittedLineWithoutPoppingSubmitButtonWhileInFlight() =
+        runRobolectricComposeUiTest {
+            val executeGate = CompletableDeferred<DataResult<ActionCardExecuteOutcome>>()
+            val store =
+                ThreadActionCardSpecStore(
+                    scope = CoroutineScope(Dispatchers.Unconfined),
+                    execute = { _, _, _ -> executeGate.await() },
+                    applyCard = { _, _ -> },
+                    nowMillis = { nowMillis },
+                )
+            val fiveOptions = listOf("Postgres", "SQLite", "MySQL", "DynamoDB", "Spanner")
+            val slimSingleChoiceCard =
+                mayaCard(ActionCardSpecFixtures.questionWithDescriptionJson(options = fiveOptions))
+                    .copy(questions = listOf(ThreadActionCardQuestion("single", 5)))
+            val timeContext = RaftTimeContext(localOffsetMinutes = 0, todayEpochDay = raftEpochDayForDate(2026, 11, 9), nowEpochMillis = nowMillis)
+
+            mainClock.autoAdvance = false
+            setContent {
+                val spec = assertNotNull(slimSingleChoiceCard.actionCardSpecToRender(capabilities = RAFT_APP_ACTION_CARD_CAPABILITIES))
+                RaftTheme(appearance = RaftAppearance.Light) {
+                    CompositionLocalProvider(
+                        LocalThreadActionCardSpecHost provides
+                            ThreadActionCardSpecHost(
+                                state = store.state,
+                                onIntent = store::dispatch,
+                                viewerUserId = "u-maya",
+                            ),
+                        LocalThreadActionCardNames provides names,
+                        LocalRaftTimeContextProvider provides RaftTimeContextProvider(timeContext),
+                    ) {
+                        ThreadActionCardSpecView(
+                            messageId = "m-slim-q",
+                            card = slimSingleChoiceCard,
+                            spec = spec,
+                            commitEnabled = true,
+                            typedPending = false,
+                            executedTimeLabel = null,
+                            askerName = "Fixer",
+                            onAction = {},
+                        )
+                    }
+                }
+            }
+            advance(50)
+            onNodeWithText("Answer").assertDoesNotExist()
+
+            onNodeWithText("Postgres").performClick()
+            advance(PICK_MS + 20)
+            onNodeWithText("Submitted").assertExists()
+            onNodeWithText("Undo").assertExists()
+
+            // Cross Undo expiry while execute is still suspended in flight:
+            // keep "Submitted", drop "Undo", and never pop a brand-new "Answer" button onto a tapSubmits card.
+            advance(UNDO_MS + 40)
+            onNodeWithText("Undo").assertDoesNotExist()
+            onNodeWithText("Submitted").assertExists()
+            onNodeWithText("Answer").assertDoesNotExist()
+
+            executeGate.complete(DataResult.Content(ActionCardExecuteOutcome.Executed(null)))
         }
 
     private fun answering(outcome: ActionCardExecuteOutcome = ActionCardExecuteOutcome.Executed(null), sent: MutableList<ExecuteActionFormBody?> = mutableListOf()) =
