@@ -70,10 +70,13 @@ import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.markdown.lucideIcon
 import build.raft.app.resources.*
 import build.raft.app.settings.ProcessSettingsWebViewTokenClock
+import build.raft.app.settings.RaftWebPageLoadLine
+import build.raft.app.settings.RaftWebPageLoadLineHost
 import build.raft.app.settings.RaftWebPageLoadingBar
 import build.raft.app.settings.SettingsBillingOpenTarget
 import build.raft.app.settings.SettingsWebViewAccessTokenRefresher
 import build.raft.app.settings.SettingsWebViewAccessTokenSyncEffect
+import build.raft.app.settings.SettingsWebViewLoadingPlaceholder
 import build.raft.app.settings.SettingsWebViewSurface
 import build.raft.app.settings.openRaftOwnWebPage
 import build.raft.app.settings.openSettingsBillingPage
@@ -108,8 +111,6 @@ import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
-import build.raft.designsystem.components.RaftSpinner
-import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.gesture.raftKeepsEdgeTouches
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
@@ -1516,52 +1517,49 @@ private fun RaftMiniWindowArtifactWebBody(
         }
     }
 
-    if (recoveringPageToken != null) {
-        Box(
-            modifier = Modifier.fillMaxSize().background(RaftColor.Canvas),
-            contentAlignment = Alignment.Center,
-        ) {
-            RaftSpinner(size = RaftSpinnerSize.Md, color = RaftTheme.colors.foregroundMuted)
+    RaftWebPageLoadLineHost(Modifier.fillMaxSize()) {
+        if (recoveringPageToken != null) {
+            SettingsWebViewLoadingPlaceholder()
+            return@RaftWebPageLoadLineHost
         }
-        return
-    }
 
-    key(entry.windowKey, entry.keepAliveKey, retryGeneration) {
-        RaftFloatingArtifactWebBody(
-            entry = entry,
-            pager = pager,
-            bridge = bridge,
-            sharedStores = sharedStores,
-            storeScope = storeScope,
-            authStore = authStore,
-            authEvents = authEvents,
-            initialSession = raftArtifactViewerInitialSessionForRetry(initialSession, retryGeneration),
-            accessTokenRefresher = accessTokenRefresher,
-            retry = retryGeneration,
-            onSessionTokenObserved = { latestSessionToken = it },
-            onClose = { latestOnClose() },
-            onRetry = {
-                RaftArtifactViewerMemory.cache.forgetKeptDocument(entry.scope, entry.keepAliveKey)
-                raftWebViewKeepAliveDrop(entry.keepAliveKey)
-                retryGeneration += 1
-            },
-            sessionRecoveryAvailable = { sessionRecovery.available(sessionRecoveryClock.elapsedNow().inWholeMilliseconds) },
-            onRecoverSession = { reason, pageToken ->
-                if (recoveringPageToken != null) {
-                    true
-                } else {
-                    val elapsedMs = sessionRecoveryClock.elapsedNow().inWholeMilliseconds
-                    if (sessionRecovery.admit(elapsedMs)) {
-                        bridge.logWarn("artifact_mini_window_session_lost reason=${reason.take(48)} action=recover")
-                        recoveringPageToken = pageToken
+        key(entry.windowKey, entry.keepAliveKey, retryGeneration) {
+            RaftFloatingArtifactWebBody(
+                entry = entry,
+                pager = pager,
+                bridge = bridge,
+                sharedStores = sharedStores,
+                storeScope = storeScope,
+                authStore = authStore,
+                authEvents = authEvents,
+                initialSession = raftArtifactViewerInitialSessionForRetry(initialSession, retryGeneration),
+                accessTokenRefresher = accessTokenRefresher,
+                retry = retryGeneration,
+                onSessionTokenObserved = { latestSessionToken = it },
+                onClose = { latestOnClose() },
+                onRetry = {
+                    RaftArtifactViewerMemory.cache.forgetKeptDocument(entry.scope, entry.keepAliveKey)
+                    raftWebViewKeepAliveDrop(entry.keepAliveKey)
+                    retryGeneration += 1
+                },
+                sessionRecoveryAvailable = { sessionRecovery.available(sessionRecoveryClock.elapsedNow().inWholeMilliseconds) },
+                onRecoverSession = { reason, pageToken ->
+                    if (recoveringPageToken != null) {
                         true
                     } else {
-                        bridge.logWarn("artifact_mini_window_session_recover outcome=gave_up reason=${reason.take(48)}")
-                        false
+                        val elapsedMs = sessionRecoveryClock.elapsedNow().inWholeMilliseconds
+                        if (sessionRecovery.admit(elapsedMs)) {
+                            bridge.logWarn("artifact_mini_window_session_lost reason=${reason.take(48)} action=recover")
+                            recoveringPageToken = pageToken
+                            true
+                        } else {
+                            bridge.logWarn("artifact_mini_window_session_recover outcome=gave_up reason=${reason.take(48)}")
+                            false
+                        }
                     }
-                }
-            },
-        )
+                },
+            )
+        }
     }
 }
 
@@ -1596,11 +1594,20 @@ private fun RaftFloatingArtifactWebBody(
     val currentToken by rememberUpdatedState(session?.accessToken)
     LaunchedEffect(session?.accessToken) { onSessionTokenObserved(session?.accessToken) }
 
+    val initiallyWarm = remember(entry.keepAliveKey, retry) { retry == 0 && raftWebViewKeptDocument(entry.keepAliveKey)?.loaded == true }
     var webViewAttachReady by remember { mutableStateOf(false) }
     var keptForAttach by remember { mutableStateOf<RaftWebViewKeptDocument?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var documentReady by remember { mutableStateOf(false) }
     var currentUrl by remember { mutableStateOf(entry.embeddedPageUrl) }
+    var navigationState by remember {
+        mutableStateOf(
+            RaftWebViewNavigationState(
+                url = entry.embeddedPageUrl,
+                isLoading = !initiallyWarm,
+            )
+        )
+    }
     var pendingHostAction by remember { mutableStateOf<Pair<RaftArtifactViewerHostAction, String>?>(null) }
     var pendingOpenMessage by remember { mutableStateOf<Pair<String?, String>?>(null) }
     var hashBeforeHostRequest by remember { mutableStateOf("") }
@@ -1646,12 +1653,7 @@ private fun RaftFloatingArtifactWebBody(
     }
 
     if (session == null) {
-        Box(
-            modifier = Modifier.fillMaxSize().background(RaftColor.Canvas),
-            contentAlignment = Alignment.Center,
-        ) {
-            RaftSpinner(size = RaftSpinnerSize.Md, color = RaftTheme.colors.foregroundMuted)
-        }
+        SettingsWebViewLoadingPlaceholder()
         return
     }
 
@@ -1675,6 +1677,9 @@ private fun RaftFloatingArtifactWebBody(
             keptForAttach = validKept
             documentReady = validKept?.loaded == true
             currentUrl = validKept?.currentUrl?.takeIf { it.isNotBlank() } ?: entry.embeddedPageUrl
+            if (validKept?.loaded == true && navigationState.isLoading) {
+                navigationState = navigationState.copy(isLoading = false, progress = 100)
+            }
         } else {
             keptForAttach = null
             documentReady = false
@@ -1795,6 +1800,7 @@ private fun RaftFloatingArtifactWebBody(
                 },
                 onUrlChange = ::handleAddress,
                 onNavigationStateChange = { state ->
+                    navigationState = state
                     if (state.url.isNotBlank()) handleAddress(state.url)
                 },
                 onNavigationBlocked = { blocked ->
@@ -1875,5 +1881,13 @@ private fun RaftFloatingArtifactWebBody(
                 },
             )
         }
+        RaftWebPageLoadLine(
+            raftWebPageLoadState(
+                isLoading = navigationState.isLoading,
+                progress = navigationState.progress,
+                failed = hasError,
+                loadGeneration = navigationState.loadGeneration,
+            )
+        )
     }
 }

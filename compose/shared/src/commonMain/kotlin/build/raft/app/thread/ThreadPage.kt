@@ -1481,11 +1481,11 @@ private fun ThreadPageScreen(
                 )
             }
         },
-        onOpenMembersPager = { currentPayload, serverId, channelId, currentStoreScope, openAddMember ->
+        onOpenMembersPager = { currentPayload, serverId, channelId, currentStoreScope, openAddMember, linkKey ->
             pager.openRaftPage(
                 pageName = THREAD_MEMBERS_PAGE,
                 pageData =
-                    currentPayload.toThreadMembersPageData(serverId, channelId).apply {
+                    currentPayload.toThreadMembersPageData(serverId, channelId, linkKey).apply {
                         // The settings drawer's add tile opens Add Member directly (web members strip).
                         if (openAddMember) put(THREAD_MEMBERS_INITIAL_VIEW_KEY, "add")
                     },
@@ -1679,7 +1679,7 @@ private data class SharedThreadRouteContentCallbacks(
     val onAuthRequired: (String) -> Unit,
     val onResolvedAuxiliaryThreadIdChanged: (String?) -> Unit,
     val onOpenMemberProfile: (RaftThreadScreenPayload, ThreadTimelineSlice, MemberDetailIdentity) -> Unit,
-    val onOpenMembersPager: (RaftThreadScreenPayload, ServerId, ChannelId, RaftShellStoreScope, Boolean) -> Unit,
+    val onOpenMembersPager: (RaftThreadScreenPayload, ServerId, ChannelId, RaftShellStoreScope, Boolean, String?) -> Unit,
     /** The last argument is the opening conversation's [ThreadSettingsPageLinks] key. */
     val onOpenChannelSettings: (ServerId, ChannelId, RaftShellStoreScope, String) -> Unit,
     /**
@@ -1790,7 +1790,7 @@ internal fun SharedThreadRouteContent(
     adaptiveCloseRequest: RaftAdaptiveDetailCloseRequest? = null,
     onResolvedAuxiliaryThreadIdChanged: (String?) -> Unit = {},
     onOpenMemberProfile: (RaftThreadScreenPayload, ThreadTimelineSlice, MemberDetailIdentity) -> Unit = { _, _, _ -> },
-    onOpenMembersPager: (RaftThreadScreenPayload, ServerId, ChannelId, RaftShellStoreScope, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onOpenMembersPager: (RaftThreadScreenPayload, ServerId, ChannelId, RaftShellStoreScope, Boolean, String?) -> Unit = { _, _, _, _, _, _ -> },
     onOpenChannelSettings: (ServerId, ChannelId, RaftShellStoreScope, String) -> Unit = { _, _, _, _ -> },
     onOpenPendingTask: ((TaskSummary, String?, Boolean?, Boolean?) -> Boolean)? = null,
 ) {

@@ -441,15 +441,20 @@ internal fun MembersListContent(
         // Under the wide top bar the Members list has no head (web Sidebar `hideTitle`, artin
         // task #8); a pushed Members page (with Back) keeps its own.
         val underTopBar = raftUnderAppShellTopBar() && onBack == null
+        // Web Members: no counts while the members load (the counts come with the members).
+        val membersLoaded = payload.members.isNotEmpty()
         if (!underTopBar) {
             MembersPageHeader(
                 title = displayTitle,
-                refreshing = raftHeaderRefreshIndicatorVisible(refreshing, pullRefreshing),
+                refreshing =
+                    membersHeaderRefreshIndicatorVisible(
+                        refreshing = refreshing,
+                        pullRefreshing = pullRefreshing,
+                        hasDisplayedMembers = membersLoaded,
+                    ),
                 onBack = onBack
             )
         }
-        // Web Members: no counts while the members load (the counts come with the members).
-        val membersLoaded = payload.members.isNotEmpty()
         val allCount = (if (payload.showHumanDirectory) allHumans.size else 0) + allAgents.size
         if (underTopBar) {
             // Wide: the page's head, "Members" and its counts in the machine type (web PanelHeader + MembersCounts).
@@ -1805,3 +1810,15 @@ internal fun createdAgentMemberProfile(
         )
     )
 }
+
+/**
+ * Whether the Members top-bar refresh spinner shows: once cached or loaded members are displayed on
+ * screen, background refreshes reconcile silently in the header.
+ */
+internal fun membersHeaderRefreshIndicatorVisible(
+    refreshing: Boolean,
+    pullRefreshing: Boolean = false,
+    hasDisplayedMembers: Boolean = false,
+): Boolean =
+    !hasDisplayedMembers &&
+        raftHeaderRefreshIndicatorVisible(refreshing = refreshing, pullRefreshing = pullRefreshing)

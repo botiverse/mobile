@@ -7878,7 +7878,9 @@ internal fun HomeServerDrawerHostedPanel(
                         items(1, key = { "server:$serverId" }) {
                             HomeServerDrawerServerHeader(
                                 section = section,
-                                hasCachedConversations = hostedSection.hasCachedConversations,
+                                hasCachedConversations =
+                                    hostedSection.hasCachedConversations ||
+                                        hostedSection.normalizedContent.rows.isNotEmpty(),
                                 onServerClick = onServerClick,
                                 onSectionToggle = onSectionToggle,
                             )
@@ -7886,7 +7888,7 @@ internal fun HomeServerDrawerHostedPanel(
                         if (!section.expanded) return@forEach
 
                         val normalized = hostedSection.normalizedContent
-                        val hasCache = hostedSection.hasCachedConversations
+                        val hasCache = hostedSection.hasCachedConversations || normalized.rows.isNotEmpty()
                         if (hostedSection.showsHomeServerDrawerSkeleton()) {
                             if (skeletonRowsShown) {
                                 items(3, key = { index -> "skeleton:$serverId:$index" }) {

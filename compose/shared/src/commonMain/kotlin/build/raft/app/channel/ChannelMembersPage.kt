@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import build.raft.app.compat.ui.raftImeAwareBottomPadding
+import build.raft.app.components.raftHeaderRefreshIndicatorVisible
 import build.raft.app.components.rememberRaftDesignSystemEditor
 import build.raft.app.data.RaftAvatarCacheSubject
 import build.raft.app.members.RaftAvatarWithOriginCorner
@@ -69,6 +70,21 @@ import build.raft.designsystem.theme.RaftTheme
  * badge (hidden while the roster loads), on the plain page surface like the other
  * design-system detail pages (`SettingsDetailShell`), not on the yellow frame.
  */
+/**
+ * Whether the channel members page header shows a refresh spinner: silent once cached or loaded
+ * members are already rendered on screen, and suppressed while the body renders [ChannelMembersLoading]
+ * so two spinners never show simultaneously.
+ */
+internal fun channelMembersHeaderRefreshIndicatorVisible(
+    refreshing: Boolean,
+    pullRefreshing: Boolean = false,
+    hasDisplayedMembers: Boolean = false,
+    bodyShowsLoadingState: Boolean = false,
+): Boolean =
+    !hasDisplayedMembers &&
+        !bodyShowsLoadingState &&
+        raftHeaderRefreshIndicatorVisible(refreshing = refreshing, pullRefreshing = pullRefreshing)
+
 @Composable
 internal fun ChannelMembersPageHeader(
     title: String,

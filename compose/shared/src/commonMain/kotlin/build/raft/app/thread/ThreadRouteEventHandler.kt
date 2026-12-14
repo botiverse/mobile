@@ -84,7 +84,7 @@ internal class ThreadRouteEventHandler(
     val onOpenThreadPayload: (RaftThreadScreenPayload) -> Unit,
     val onOpenParentThread: (RaftThreadScreenPayload, String?) -> Boolean,
     val onOpenMemberProfile: (RaftThreadScreenPayload, ThreadTimelineSlice, MemberDetailIdentity) -> Unit,
-    val onOpenMembersPager: (RaftThreadScreenPayload, ServerId, ChannelId, RaftShellStoreScope, Boolean) -> Unit,
+    val onOpenMembersPager: (RaftThreadScreenPayload, ServerId, ChannelId, RaftShellStoreScope, Boolean, String?) -> Unit,
     val onOpenChannelSettings: (ServerId, ChannelId, RaftShellStoreScope, String) -> Unit,
     val pager: Pager,
     val sharedStores: RaftSharedStoreProvider,

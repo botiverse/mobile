@@ -47,8 +47,6 @@ import build.raft.app.shell.raftOwnLinkIsWebPage
 import build.raft.app.shell.raftOwnLinkShellOpener
 import build.raft.app.shell.rememberRaftLinkNavigator
 import build.raft.app.thread.icon
-import build.raft.designsystem.components.RaftSpinner
-import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.gesture.RaftBlockBackSwipe
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.webcontainer.WebContainerSafeAreaColorMode
@@ -806,8 +804,9 @@ internal fun RaftMobileWebPanelBrowserBody(
 }
 
 /**
- * Lightweight centered spinner shown over the blank canvas on frame 0 until the initial document
- * visually commits (never covers warm keep-alive tabs, error screens, or sign-in overlays).
+ * Clean canvas backdrop shown on frame 0 until the initial document visually commits (never covers
+ * warm keep-alive tabs, error screens, or sign-in overlays). Progress feedback is owned solely by
+ * the top 2dp [RaftWebPageLoadingBar] so Web surfaces never show duplicate loading indicators.
  */
 @Composable
 internal fun RaftMobileWebPanelLoadingPlaceholder(
@@ -819,11 +818,5 @@ internal fun RaftMobileWebPanelLoadingPlaceholder(
                 .fillMaxSize()
                 .background(RaftTheme.colors.layerCanvas)
                 .testTag(RAFT_MOBILE_WEB_PANEL_LOADING_PLACEHOLDER_TAG),
-        contentAlignment = Alignment.Center,
-    ) {
-        RaftSpinner(
-            size = RaftSpinnerSize.Md,
-            color = RaftTheme.colors.foregroundMuted,
-        )
-    }
+    )
 }

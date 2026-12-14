@@ -1141,7 +1141,7 @@ internal fun ThreadRouteEventHandler.handleOpenMembersPager(itemId: String?): Un
                         )
                         return@ThreadPageContent
                     }
-                    onOpenMembersPager(renderedThread, serverId, channelId, storeScope, itemId == "add")
+                    onOpenMembersPager(renderedThread, serverId, channelId, storeScope, itemId == "add", settingsPageLinkKey)
 }
 
 internal fun ThreadRouteEventHandler.handleOpenChannelSettings(): Unit = run ThreadPageContent@{

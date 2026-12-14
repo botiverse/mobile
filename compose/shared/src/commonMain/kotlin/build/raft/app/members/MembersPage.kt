@@ -371,8 +371,9 @@ internal fun MembersPageContent(
     // Derive the active serverId from the auth session. Replaces the prior
     // `readCurrentServerId()` stub (fixed QA-3): machines load + plan limit
     // checks now use the real selected server.
-    var activeServerId by remember { mutableStateOf<String?>(null) }
-    var membersCurrentUserId by remember { mutableStateOf<String?>(null) }
+    val initialOwner = remember(sharedStores, storeScope) { sharedStores.currentAuthenticatedRouteOwner(storeScope) }
+    var activeServerId by remember { mutableStateOf(initialOwner?.serverId) }
+    var membersCurrentUserId by remember { mutableStateOf(initialOwner?.accountId) }
     LaunchedEffect(authStore) {
         val session = authStore.readSession()
         activeServerId = session?.currentServerId

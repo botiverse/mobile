@@ -17,6 +17,7 @@ import build.raft.app.shell.raftTopSafeAreaPadding
 import build.raft.app.thread.ArchivedNameCollisionBanner
 import build.raft.app.thread.ChannelProfileUpdateStatus
 import build.raft.app.thread.RaftLongMessageCollapseConversationSetting
+import build.raft.app.thread.RaftThreadMemberItem
 import build.raft.app.thread.RaftThreadSettingsAction
 import build.raft.app.thread.THREAD_MEMBERS_INITIAL_VIEW_KEY
 import build.raft.app.thread.THREAD_MEMBERS_PAGE
@@ -29,6 +30,7 @@ import build.raft.app.thread.icon
 import build.raft.app.thread.key
 import build.raft.app.thread.rememberRaftLongMessageCollapseConversationSetting
 import build.raft.app.thread.threadLaunchPageData
+import build.raft.app.thread.toMemberProfile
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -774,7 +776,28 @@ private fun ChannelSettingsPageScreen() {
         }
     }
     val channel = settingsState.channel.takeIf { authorityAccepted }
-    val memberSlice = settingsState.memberSlice
+    val linkedSources =
+        remember(threadLinkKey, route) {
+            threadLinkKey
+                ?.let(ThreadSettingsPageLinks::get)
+                ?.sources
+                ?.takeIf { it.serverId == route.serverId && it.channelId == route.channelId }
+        }
+    val linkedRenderSlice by
+        remember(linkedSources) {
+            linkedSources?.renderSlices ?: kotlinx.coroutines.flow.MutableStateFlow(null)
+        }.collectAsState(linkedSources?.initialRenderSlice)
+    val memberSlice =
+        remember(settingsState.memberSlice, linkedRenderSlice?.payload?.members, authorityAccepted) {
+            if (authorityAccepted) {
+                effectiveChannelSettingsMemberSlice(
+                    memberSlice = settingsState.memberSlice,
+                    fallbackConversationMembers = linkedRenderSlice?.payload?.members.orEmpty(),
+                )
+            } else {
+                settingsState.memberSlice
+            }
+        }
     // Optimistic: a tapped switch shows its new value while the request runs.
     val pinned = settingsState.displayPinned(route.channelId.value)
     val muted = settingsState.displayMuted
@@ -979,7 +1002,14 @@ private fun ChannelSettingsPageScreen() {
     }
     val imBridgeState by settingsStore.imBridge.state.collectAsState()
     Box(modifier = Modifier.fillMaxSize()) {
-        ChannelSettingsScaffold(refreshing = settingsState.refreshing, onBack = router::closePage) {
+        ChannelSettingsScaffold(
+            refreshing =
+                channelSettingsHeaderRefreshIndicatorVisible(
+                    refreshing = settingsState.refreshing,
+                    hasDisplayedContent = channel != null,
+                ),
+            onBack = router::closePage,
+        ) {
             when {
                 channel != null -> {
                     val homeServer =
@@ -1066,7 +1096,7 @@ private fun ChannelSettingsPageScreen() {
                                 onOpenMembers = {
                                     pager.openRaftPage(
                                         pageName = THREAD_MEMBERS_PAGE,
-                                        pageData = channelSettingsMembersPageData(route),
+                                        pageData = channelSettingsMembersPageData(route, threadLinkKey = threadLinkKey),
                                         storeScopeOverride = storeScope,
                                         authenticatedRouteAuthorityRequired = true,
                                     )
@@ -1074,7 +1104,7 @@ private fun ChannelSettingsPageScreen() {
                                 onAddMember = {
                                     pager.openRaftPage(
                                         pageName = THREAD_MEMBERS_PAGE,
-                                        pageData = channelSettingsMembersPageData(route, openAddMember = true),
+                                        pageData = channelSettingsMembersPageData(route, openAddMember = true, threadLinkKey = threadLinkKey),
                                         storeScopeOverride = storeScope,
                                         authenticatedRouteAuthorityRequired = true,
                                     )
@@ -1271,14 +1301,43 @@ private fun rememberChannelSettingsConnectWiring(
     )
 }
 
-internal fun channelSettingsMembersPageData(route: ChannelSettingsRoute, openAddMember: Boolean = false): JSONObject =
+internal fun channelSettingsMembersPageData(
+    route: ChannelSettingsRoute,
+    openAddMember: Boolean = false,
+    threadLinkKey: String? = null,
+): JSONObject =
     JSONObject().apply {
         put("pageName", THREAD_MEMBERS_PAGE)
         put("instanceId", "channel-settings-members-${route.channelId.value}")
         put("serverId", route.serverId.value)
         put("channelId", route.channelId.value)
         if (openAddMember) put(THREAD_MEMBERS_INITIAL_VIEW_KEY, "add")
+        threadLinkKey?.takeIf(String::isNotBlank)?.let { put(THREAD_SETTINGS_LINK_KEY, it) }
     }
+
+internal fun channelSettingsHeaderRefreshIndicatorVisible(
+    refreshing: Boolean,
+    hasDisplayedContent: Boolean,
+): Boolean = refreshing && !hasDisplayedContent
+
+internal fun effectiveChannelSettingsMemberSlice(
+    memberSlice: SharedServerChannelMembersSlice,
+    fallbackConversationMembers: List<RaftThreadMemberItem> = emptyList(),
+): SharedServerChannelMembersSlice {
+    if (memberSlice.members.isNotEmpty() || memberSlice.externalMembers.isNotEmpty()) return memberSlice
+    if (
+        memberSlice.status != SharedServerMembersLoadStatus.Idle &&
+        memberSlice.status != SharedServerMembersLoadStatus.InFlight
+    ) {
+        return memberSlice
+    }
+    val fallbackProfiles =
+        fallbackConversationMembers
+            .mapNotNull { it.toMemberProfile() }
+            .distinctBy { it.id }
+    if (fallbackProfiles.isEmpty()) return memberSlice
+    return memberSlice.copy(members = fallbackProfiles)
+}
 
 /** The confirmations web EditChannelDialog shows before a lifecycle action (`confirmDialogs`). */
 internal enum class ChannelSettingsConfirm(
@@ -1861,10 +1920,20 @@ internal fun ChannelMembersSection(
     onAdd: () -> Unit,
     guestConnect: Boolean = false,
     onGuestConnect: () -> Unit = {},
+    fallbackMembers: List<build.raft.app.model.MemberProfile> = emptyList(),
 ) {
-    val members = slice.members.distinctBy { it.id }
-    val loading = slice.status == SharedServerMembersLoadStatus.InFlight && members.isEmpty()
-    val summary = channelSettingsMemberSummary(slice = slice, fallbackCount = fallbackCount)
+    val effectiveSlice =
+        if (slice.members.isEmpty() && fallbackMembers.isNotEmpty()) {
+            slice.copy(members = fallbackMembers)
+        } else {
+            slice
+        }
+    val members = effectiveSlice.members.distinctBy { it.id }
+    val loading =
+        effectiveSlice.status == SharedServerMembersLoadStatus.InFlight &&
+            members.isEmpty() &&
+            effectiveSlice.externalMembers.isEmpty()
+    val summary = channelSettingsMemberSummary(slice = effectiveSlice, fallbackCount = fallbackCount)
     val showAddTile = canAdd || guestConnect
     RaftListRowGroup(Modifier.fillMaxWidth()) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {

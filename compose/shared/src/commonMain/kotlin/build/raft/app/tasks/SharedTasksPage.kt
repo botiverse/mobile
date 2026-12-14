@@ -183,6 +183,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftStorePullToRefreshBox
+import build.raft.app.components.raftHeaderRefreshIndicatorVisible
 import build.raft.app.components.rememberRaftStorePullRefreshState
 import androidx.compose.ui.unit.sp
 import build.raft.app.compat.pager.Pager
@@ -423,7 +424,13 @@ internal fun SharedTasksPanel(
         } else when (val loadState = displayState) {
             ScreenLoadState.Loading -> {
                 if (showHeader) {
-                    SharedTasksHeader(refreshing = state.refreshing)
+                    SharedTasksHeader(
+                        refreshing =
+                            sharedTasksHeaderRefreshIndicatorVisible(
+                                refreshing = state.refreshing,
+                                coldLoading = true,
+                            )
+                    )
                 }
                 SharedTasksStateBody(
                     title = stringResource(Res.string.common_loading),
@@ -496,7 +503,13 @@ internal fun SharedTasksPanel(
                     )
                 } else {
                     if (showHeader) {
-                        SharedTasksHeader(refreshing = state.refreshing)
+                        SharedTasksHeader(
+                            refreshing =
+                                sharedTasksHeaderRefreshIndicatorVisible(
+                                    refreshing = state.refreshing,
+                                    hasDisplayedContent = true,
+                                )
+                        )
                     }
                     val emptyCopy =
                         localizedSharedTasksEmptyStateCopy(
@@ -512,7 +525,9 @@ internal fun SharedTasksPanel(
             }
             is ScreenLoadState.Error -> {
                 if (showHeader) {
-                    SharedTasksHeader(refreshing = state.refreshing)
+                    SharedTasksHeader(
+                        refreshing = sharedTasksHeaderRefreshIndicatorVisible(refreshing = state.refreshing)
+                    )
                 }
                 SharedTasksStateBody(
                     title = stringResource(Res.string.tasks_error_load),
@@ -524,7 +539,13 @@ internal fun SharedTasksPanel(
             }
             is ScreenLoadState.NoPermission -> {
                 if (showHeader) {
-                    SharedTasksHeader(refreshing = state.refreshing)
+                    SharedTasksHeader(
+                        refreshing =
+                            sharedTasksHeaderRefreshIndicatorVisible(
+                                refreshing = state.refreshing,
+                                hasDisplayedContent = true,
+                            )
+                    )
                 }
                 SharedTasksStateBody(
                     title = stringResource(Res.string.tasks_unavailable),
@@ -535,6 +556,21 @@ internal fun SharedTasksPanel(
         }
     }
 }
+
+/**
+ * Whether the Tasks top-bar refresh spinner shows: silent once cached or settled tasks are already
+ * rendered on screen, and suppressed during a cold load so it never duplicates the centered loading
+ * state. During a user pull the pull indicator owns the chrome alone (artin task #22).
+ */
+internal fun sharedTasksHeaderRefreshIndicatorVisible(
+    refreshing: Boolean,
+    pullRefreshing: Boolean = false,
+    hasDisplayedContent: Boolean = false,
+    coldLoading: Boolean = false,
+): Boolean =
+    !hasDisplayedContent &&
+        !coldLoading &&
+        raftHeaderRefreshIndicatorVisible(refreshing = refreshing, pullRefreshing = pullRefreshing)
 
 @Composable
 private fun SharedTasksHeader(
@@ -1352,6 +1388,18 @@ private fun SharedTasksLoadedBodyContent(
 
     // artin task #22: a pulled refresh shows the pull indicator only, not the header spinner too.
     val tasksPullState = rememberRaftStorePullRefreshState()
+    val queryInitialLoading =
+        query != null &&
+            queryState != null &&
+            querySections.none { it.rows.isNotEmpty() } &&
+            querySections.any { !it.loaded } &&
+            queryState.error == null
+    val hasDisplayedTasksContent =
+        if (query != null && queryState != null) {
+            querySections.any { it.rows.isNotEmpty() } || querySections.all { it.loaded }
+        } else {
+            true
+        }
     // The head's meta sits beside the title on a wide window (RaftTopPageHeader `subtitleInline`).
     val wideCountHead = RaftTheme.scale == RaftScale.Wide
     Column(modifier = Modifier.fillMaxSize().background(RaftColor.SurfaceWhite)) {
@@ -1372,7 +1420,13 @@ private fun SharedTasksLoadedBodyContent(
                             visibleTasks = visibleContent.filteredTasks.size
                         )
                     },
-                refreshing = tasksPullState.headerRefreshing(state.refreshing),
+                refreshing =
+                    sharedTasksHeaderRefreshIndicatorVisible(
+                        refreshing = state.refreshing,
+                        pullRefreshing = tasksPullState.pullRefreshing(state.refreshing),
+                        hasDisplayedContent = hasDisplayedTasksContent,
+                        coldLoading = queryInitialLoading,
+                    ),
                 countSubtitle = queryState != null && wideCountHead,
                 // Web TasksPage: head and toolbar in `px-4 @min-md/tasks:px-(--surface-inset)`.
                 startPadding = if (showChannelFilter && !narrowContainer) surfaceInset else RaftMainTabHeaderStartPadding
@@ -1507,12 +1561,6 @@ private fun SharedTasksLoadedBodyContent(
                 }
                 // Pull-to-refresh over both views (board columns scroll vertically inside the
                 // horizontal board, so their overscroll reaches this box through the LazyRow).
-                val queryInitialLoading =
-                    query != null &&
-                        queryState != null &&
-                        querySections.none { it.rows.isNotEmpty() } &&
-                        querySections.any { !it.loaded } &&
-                        queryState.error == null
                 val pullMode = rememberRaftRealtimePagePullToRefreshMode(pageEnabled = !queryInitialLoading)
                 RaftStorePullToRefreshBox(
                     refreshing = state.refreshing,
