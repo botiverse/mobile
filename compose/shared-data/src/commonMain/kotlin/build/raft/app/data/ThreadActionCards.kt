@@ -720,7 +720,27 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     val model: JsonElement? = null,
     val untilMs: JsonElement? = null,
     val noticeAtMs: JsonElement? = null,
+    /*
+     * A generic system notice's lines (`kind: "system-notice"`, SystemNotice.kt, botiverse/slock
+     * #19029; it also reads [version]): kept as JSON so a line this client can't read fails only
+     * the notice ([readSystemNotice]: the row shows its content), never the message.
+     */
+    val lines: JsonElement? = null,
 )
+
+/** The generic system notice this `actionMetadata` carries, read as the shared reader reads it; null for anything else. */
+@RaftCoreInternalApi fun WireActionCardMetadata.systemNotice(): SystemNotice? {
+    if (kind != SYSTEM_NOTICE_KIND) return null
+    return readSystemNotice(
+        JsonObject(
+            buildMap {
+                put("kind", JsonPrimitive(SYSTEM_NOTICE_KIND))
+                version?.let { put("version", JsonPrimitive(it)) }
+                lines?.let { put("lines", it) }
+            }
+        )
+    )
+}
 
 /** The delegated-send receipt's metadata string this `actionMetadata` projects to; empty for anything else. */
 @RaftCoreInternalApi fun WireActionCardMetadata.delegatedReceiptMetadata(): Map<String, String> {
@@ -838,7 +858,7 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
                         "card", "actions", "for", "answererCanClose", "closedBy", "handledBy", "seatOutcome",
                         "change", "actor", "artifactId", "title", "taskNumber", "assignee", "previousAssignee",
                         "reason", "changed", "foldKey", "delegatedReceipt", "delegatedReceipts", "joinedChannels", "joinedNotForwarded",
-                        "notice", "computerName", "agents", "detail", "window", "model", "untilMs", "noticeAtMs",
+                        "notice", "computerName", "agents", "detail", "window", "model", "untilMs", "noticeAtMs", "lines",
                         -> put(key, value)
                         // Unknown future keys are dropped here so strict Json decoders never drop the message row.
                     }

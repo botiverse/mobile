@@ -6866,6 +6866,13 @@
     <string name="task_assignment_notice_unassigned">🔓 %1$s님이 %2$s의 담당을 해제했어요</string>
     <string name="task_assignment_notice_unassigned_from">🔓 %1$s님이 %2$s에서 %3$s님의 담당을 해제했어요</string>
     <string name="agent_migration_notice_support_ref">마이그레이션 지원 번호: %1$s</string>
+    <string name="system_notice_duration_seconds_one">%1$d초</string>
+    <string name="system_notice_duration_seconds_other">%1$d초</string>
+    <string name="system_notice_duration_minutes_one">%1$d분</string>
+    <string name="system_notice_duration_minutes_other">%1$d분</string>
+    <string name="system_notice_duration_hours_one">%1$d시간</string>
+    <string name="system_notice_duration_hours_other">%1$d시간</string>
+    <string name="system_notice_duration_hours_fraction">%1$d.%2$d시간</string>
     <string name="thread_system_group_task_renamed_one">✏️ %1$s님이 #%2$d의 제목을 %3$d번 바꿨어요. 현재: "%4$s"</string>
     <string name="thread_system_group_task_renamed_other">✏️ %1$s님이 #%2$d의 제목을 %3$d번 바꿨어요. 현재: "%4$s"</string>
     <string name="thread_system_group_task_edited_one">✏️ %1$s님이 #%2$d을(를) %3$d번 수정했어요. 현재 제목: "%4$s"</string>

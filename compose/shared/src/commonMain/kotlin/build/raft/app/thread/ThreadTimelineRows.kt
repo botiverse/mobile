@@ -173,17 +173,24 @@ internal fun ThreadSystemMessageRow(
     // English record; hand-offs are cards above). #proj-mobile:#644.
     val taskAssignmentLine = remember(message.metadata, message.messageType) { message.taskClaimOrUnassignLine() }
     val taskAssignmentText = taskAssignmentLine?.let { taskAssignmentLineText(it, message.body) }
-    // A migration starter notice stored in English and Chinese: only the reader's language, then
-    // its support ref. Anything not in the expected shape stays as stored. #proj-mobile:#644.
+    // A generic system notice (botiverse/slock #19029), in the reader's language from its lines;
+    // its stored text is the English record, shown when the notice doesn't read (SystemNotice.kt).
+    val systemNotice = remember(message.metadata, message.messageType) { message.systemNotice() }
+    val systemNoticeLines = systemNotice?.let { systemNoticeText(it) }
+    // A migration starter notice stored in English and Chinese (rows written before #19029): only
+    // the reader's language, then its support ref. Anything not in that shape stays as stored.
     val starterNotice = remember(message.body, message.systemSubtype, message.messageType) { message.agentMigrationStarterNotice() }
     val starterNoticeText = starterNotice?.let { agentMigrationStarterNoticeText(it) }
     val systemBody =
-        remember(message.body, message.metadata, message.systemEventType, expanded, announcementLine, taskAmendLine, deliveryHoldLine, taskAssignmentText, starterNoticeText) {
+        remember(message.body, message.metadata, message.systemEventType, expanded, announcementLine, taskAmendLine, deliveryHoldLine, taskAssignmentText, systemNoticeLines, starterNoticeText) {
             when {
                 announcementLine != null -> announcementLine
                 taskAmendLine != null -> taskAmendLine
                 deliveryHoldLine != null -> deliveryHoldLine
                 taskAssignmentText != null -> taskAssignmentText
+                systemNoticeLines != null && expanded ->
+                    listOf(systemNoticeLines, message.expandedSystemDetails()).filter { it.isNotBlank() }.joinToString("\n")
+                systemNoticeLines != null -> systemNoticeLines
                 starterNoticeText != null && expanded ->
                     listOf(starterNoticeText, message.expandedSystemDetails()).filter { it.isNotBlank() }.joinToString("\n")
                 starterNoticeText != null -> starterNoticeText

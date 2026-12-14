@@ -46,6 +46,8 @@ import build.raft.app.data.isTaskAmendNoticeMetadataKey
 import build.raft.app.data.isTaskAssignmentNoticeMetadataKey
 import build.raft.app.data.isDeliveryHoldNoticeMetadataKey
 import build.raft.app.data.isDelegatedReceiptMetadataKey
+import build.raft.app.data.isSystemNoticeMetadataKey
+import build.raft.app.data.SYSTEM_NOTICE_KIND
 import build.raft.app.model.TaskStatus
 import build.raft.app.network.sync.ThreadRepliesReadModel
 import build.raft.app.origin
@@ -1573,8 +1575,6 @@ internal fun RaftThreadMessageItem.expandedSystemContent(): String =
         .filter { it.isNotBlank() }
         .joinToString("\n")
 
-/** `kind` of the generic system notice (botiverse/slock #19029: `{kind:"system-notice", version:1, lines:[…]}`). */
-internal const val SYSTEM_NOTICE_KIND: String = "system-notice"
 private const val SystemNoticeMetadataKind = "kind"
 
 /** A system notice's shape keys: not details a person reads, so the expanded line leaves them out. */
@@ -1586,7 +1586,7 @@ internal fun RaftThreadMessageItem.expandedSystemDetails(): String =
         val systemNotice = metadata[SystemNoticeMetadataKind] == SYSTEM_NOTICE_KIND
         metadata.entries.sortedBy { it.key }.forEach { (key, value) ->
             if (systemNotice && key in SystemNoticeShapeKeys) return@forEach
-            if (key.isNotBlank() && value.isNotBlank() && !isChannelAnnouncementNoticeMetadataKey(key) && !isTaskAssignmentNoticeMetadataKey(key) && !isTaskAmendNoticeMetadataKey(key) && !isDeliveryHoldNoticeMetadataKey(key) && !isDelegatedReceiptMetadataKey(key)) {
+            if (key.isNotBlank() && value.isNotBlank() && !isChannelAnnouncementNoticeMetadataKey(key) && !isTaskAssignmentNoticeMetadataKey(key) && !isTaskAmendNoticeMetadataKey(key) && !isDeliveryHoldNoticeMetadataKey(key) && !isDelegatedReceiptMetadataKey(key) && !isSystemNoticeMetadataKey(key)) {
                 add("${key.sanitizeThreadSystemText()}: ${value.sanitizeThreadSystemText()}")
             }
         }
