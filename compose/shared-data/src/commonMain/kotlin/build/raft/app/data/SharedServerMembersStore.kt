@@ -1697,7 +1697,11 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
             }
         val resolved =
             (rosterProfile ?: sliceProfile ?: cachedProfile)
-                ?.takeUnless { it.isDeletedAgentProfile(cleanServerId) }
+                ?.takeUnless {
+                    !it.agentDeletedAt.isNullOrBlank() ||
+                        it.membershipStatus.equals("deleted", ignoreCase = true) ||
+                        it.isDeletedAgentProfile(cleanServerId)
+                }
                 ?.takeIf { profile ->
                     val profileServerId = profile.serverId?.value?.normalizedServerMembersId()
                     profileServerId == null || profileServerId == cleanServerId
