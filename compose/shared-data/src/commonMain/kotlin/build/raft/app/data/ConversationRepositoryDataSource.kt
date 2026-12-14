@@ -142,9 +142,13 @@ private suspend fun RaftNetworkClient.channelThreads(
     parentMessageIds: List<MessageId>? = null,
     serverIdOverride: ServerId? = null,
 ): HomeNetworkResponse =
-    request(
+    // Server `GET /api/channels/:id/threads` records `X-Raft-Fetch-Trigger` / `X-Raft-Fetch-Coalesced`
+    // trace attributes when asked by `followed_not_listed_ask` (`slock#19099`); unlabelled callers
+    // send empty headers identically to plain `request(...)`.
+    requestWithHeaders(
         priority = priority,
         path = "channels/${channelId.value}/threads",
+        headers = currentInboxFetchReasonHeaders(),
         serverIdOverride = serverIdOverride,
         query =
             listOfNotNull(

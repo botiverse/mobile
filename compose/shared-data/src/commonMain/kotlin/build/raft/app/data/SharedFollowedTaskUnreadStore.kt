@@ -16,6 +16,7 @@ import build.raft.app.model.TaskDeleted
 import build.raft.app.model.TaskId
 import build.raft.app.model.TaskSummary
 import build.raft.app.model.ThreadFollowersUpdated
+import build.raft.app.model.mentionsUser
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.model.showsConversationUnread
 import kotlinx.coroutines.CancellationException
@@ -159,7 +160,9 @@ import kotlinx.coroutines.launch
             networkClient.requestWithHeaders(
                 priority = DataRequestPriority.Background,
                 path = "channels/threads/followed",
-                headers = mapOf(RaftFetchReasonHeader to fetchReason.wireValue) + RaftStaleMaxAgeRequestHeaders,
+                headers =
+                    currentInboxFetchReasonHeaders().ifEmpty { mapOf(RaftFetchReasonHeader to fetchReason.wireValue) } +
+                        RaftStaleMaxAgeRequestHeaders,
                 query = listOf("unreadOnly" to "1"),
                 serverIdOverride = serverId,
             )
@@ -257,6 +260,8 @@ import kotlinx.coroutines.launch
     private val scope: CoroutineScope,
     private val appForeground: StateFlow<Boolean> = RaftStaleReadRecoverySignals.foreground,
     private val realtimeThrottleMillis: Long = HOME_FOLLOWED_THREAD_REFRESH_DELAY_MS,
+    /** Whether a task conversation is currently open and seen on screen (`slock#19098` `liveReplyUnread`). */
+    private val isConversationSeenOpen: (serverId: String, conversationId: String) -> Boolean = { _, _ -> false },
 ) {
     private data class ConfirmedReadWatermark(
         val taskId: String?,
@@ -297,6 +302,7 @@ import kotlinx.coroutines.launch
         var mutationGeneration: Long = 0L
         var loadJob: Job? = null
         var realtimeThrottleJob: Job? = null
+        var realtimeCoalescedAsks: Int = 0
         var rereadPendingReason: InboxFetchReason? = null
         var loaded: Boolean = false
         val unreadEntries = linkedMapOf<String, FollowedTaskUnreadEntry>()
@@ -352,6 +358,7 @@ import kotlinx.coroutines.launch
         val slot = slots.getOrPut(cleanServerId) { ServerSlot() }
         slot.realtimeThrottleJob?.cancel()
         slot.realtimeThrottleJob = null
+        slot.realtimeCoalescedAsks = 0
         if (slot.loadJob?.isActive == true) {
             slot.rereadPendingReason = InboxFetchReason.Initial
             return
@@ -433,6 +440,7 @@ import kotlinx.coroutines.launch
         val slot = slots.getOrPut(target) { ServerSlot() }
         slot.realtimeThrottleJob?.cancel()
         slot.realtimeThrottleJob = null
+        slot.realtimeCoalescedAsks = 0
         if (slot.loadJob?.isActive == true) {
             slot.rereadPendingReason = reason
             return
@@ -445,6 +453,7 @@ import kotlinx.coroutines.launch
         val target = serverId.trim().takeIf(String::isNotEmpty) ?: return
         if (!appForeground.value) return
         val slot = slots.getOrPut(target) { ServerSlot() }
+        slot.realtimeCoalescedAsks = (slot.realtimeCoalescedAsks + 1).coerceAtMost(RaftFetchCoalescedCap)
         if (slot.loadJob?.isActive == true) {
             slot.rereadPendingReason = slot.rereadPendingReason ?: InboxFetchReason.RealtimeFallback
             return
@@ -461,7 +470,9 @@ import kotlinx.coroutines.launch
                 if (slot.loadJob?.isActive == true) {
                     slot.rereadPendingReason = slot.rereadPendingReason ?: InboxFetchReason.RealtimeFallback
                 } else {
-                    startRead(target, slot, InboxFetchReason.RealtimeFallback)
+                    val coalesced = slot.realtimeCoalescedAsks.coerceAtLeast(1)
+                    slot.realtimeCoalescedAsks = 0
+                    startRead(target, slot, InboxFetchReason.RealtimeFallback, coalesced = coalesced)
                 }
             }
     }
@@ -497,7 +508,7 @@ import kotlinx.coroutines.launch
                 if (needsRefresh) requestRealtimeRefresh(target)
             }
             is MessageNew -> {
-                if (isIncomingTaskConversationReply(event, currentUserId)) {
+                if (isIncomingTaskConversationReply(event, currentUserId) && !isTaskConversationSeenOpen(target, event)) {
                     noteIncomingTaskReply(target, event)
                     requestRealtimeRefresh(target)
                 }
@@ -546,6 +557,7 @@ import kotlinx.coroutines.launch
             slot.loadJob = null
             slot.realtimeThrottleJob?.cancel()
             slot.realtimeThrottleJob = null
+            slot.realtimeCoalescedAsks = 0
             slot.rereadPendingReason = null
             slot.loaded = false
             slot.unreadEntries.clear()
@@ -741,7 +753,23 @@ import kotlinx.coroutines.launch
             )
     }
 
-    private fun startRead(serverId: String, slot: ServerSlot, reason: InboxFetchReason) {
+    private fun isTaskConversationSeenOpen(serverId: String, event: MessageNew): Boolean {
+        val message = event.message
+        val candidateIds =
+            listOfNotNull(
+                message.threadChannelId?.value,
+                message.channelId?.value,
+                message.threadId.value,
+            ).map(String::trim).filter(String::isNotEmpty).distinct()
+        return candidateIds.any { convId -> isConversationSeenOpen(serverId, convId) }
+    }
+
+    private fun startRead(
+        serverId: String,
+        slot: ServerSlot,
+        reason: InboxFetchReason,
+        coalesced: Int = 1,
+    ) {
         val requestGeneration = slot.generation
         val fetchMutationGeneration = slot.mutationGeneration
         slot.rereadPendingReason = null
@@ -749,9 +777,20 @@ import kotlinx.coroutines.launch
         slot.clearedWithoutWatermarkTaskIdsDuringFlight.clear()
         slot.loadJob =
             scope.launch {
+                val trigger =
+                    if (reason == InboxFetchReason.RealtimeFallback) {
+                        InboxRefreshTriggerCount(
+                            trigger = InboxRefreshTrigger.FollowedNotListed,
+                            coalesced = coalesced.coerceIn(1, RaftFetchCoalescedCap),
+                        )
+                    } else {
+                        null
+                    }
                 val fetched =
                     try {
-                        dataSource.readUnreadTaskFetchResult(ServerId(serverId), reason)
+                        withInboxFetchReason(reason, trigger) {
+                            dataSource.readUnreadTaskFetchResult(ServerId(serverId), reason)
+                        }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Throwable) {
@@ -852,7 +891,16 @@ import kotlinx.coroutines.launch
                 val nextReason = slot.rereadPendingReason
                 slot.rereadPendingReason = null
                 if (nextReason != null && slots[serverId] === slot && appForeground.value) {
-                    startRead(serverId, slot, nextReason)
+                    val nextCoalesced =
+                        if (nextReason == InboxFetchReason.RealtimeFallback) {
+                            val count = slot.realtimeCoalescedAsks.coerceAtLeast(1)
+                            slot.realtimeCoalescedAsks = 0
+                            count
+                        } else {
+                            slot.realtimeCoalescedAsks = 0
+                            1
+                        }
+                    startRead(serverId, slot, nextReason, coalesced = nextCoalesced)
                 }
             }
     }
@@ -925,6 +973,9 @@ private fun maxCanonicalActivitySeq(a: String?, b: String?): String? {
     if (message.messageType == MessageType.System) return false
     val cleanUserId = currentUserId?.trim()?.takeIf(String::isNotEmpty)
     if (cleanUserId != null && message.author.kind == MemberKind.Human && message.author.id.value == cleanUserId) {
+        return false
+    }
+    if (!message.countsUnread && (cleanUserId == null || !message.mentions.mentionsUser(cleanUserId))) {
         return false
     }
     return true

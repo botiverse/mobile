@@ -10,10 +10,13 @@ import build.raft.app.model.ThreadUpdated
 import build.raft.app.model.mentionsUser
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Home's followed-thread unread, mirroring the web sidebar (botiverse/slock
@@ -578,51 +581,181 @@ enum class HomeThreadUnfollowPhase {
 @RaftCoreInternalApi const val HOME_FOLLOWED_THREAD_REFRESH_DELAY_MS: Long = 1_500L
 
 /**
- * Web `createCoalescedRefresh`, single-flight: the first [request] opens a [delayMillis] window that
- * every later request joins; one [run] follows the window. A request that arrives while [run] is in
- * flight schedules exactly one more window after it, so a reply that raced the response is not lost.
- * Hidden-page deferral is not needed here: a hidden Home marks itself dirty and reloads everything.
+ * Web `createCoalescedRefresh` (`slock#19108`), single-flight:
+ * - [request] opens a [delayMillis] window that every later request joins; one [runWithCoalesced]
+ *   follows the window with the folded request count (capped at [RaftFetchCoalescedCap]).
+ * - [requestNow] runs immediately when visible (cancelling any pending delay wait and folding queued
+ *   requests, e.g. after a `followed_not_listed_ask` summary read already waited out its window), or
+ *   defers while hidden (`!isVisible()`).
+ * - A request that arrives while [runWithCoalesced] is in flight schedules one more run right after
+ *   it (immediately if [requestNow] arrived, otherwise after [delayMillis]).
+ * - [flushIfPending] schedules a deferred run once [isVisible] returns true.
  */
-@RaftCoreInternalApi class HomeCoalescedRefresh(
+@RaftCoreInternalApi class HomeCoalescedRefresh private constructor(
     private val scope: CoroutineScope,
-    private val delayMillis: Long = HOME_FOLLOWED_THREAD_REFRESH_DELAY_MS,
-    private val run: suspend () -> Unit
+    private val delayMillis: Long,
+    private val isVisible: () -> Boolean,
+    private val runWithCoalesced: suspend (coalesced: Int) -> Unit,
 ) {
+    constructor(
+        scope: CoroutineScope,
+        delayMillis: Long = HOME_FOLLOWED_THREAD_REFRESH_DELAY_MS,
+        run: suspend () -> Unit,
+    ) : this(
+        scope = scope,
+        delayMillis = delayMillis,
+        isVisible = { true },
+        runWithCoalesced = { _ -> run() },
+    )
+
+    companion object {
+        @RaftCoreInternalApi fun withCoalescedCount(
+            scope: CoroutineScope,
+            delayMillis: Long = HOME_FOLLOWED_THREAD_REFRESH_DELAY_MS,
+            isVisible: () -> Boolean = { true },
+            run: suspend (coalesced: Int) -> Unit,
+        ): HomeCoalescedRefresh =
+            HomeCoalescedRefresh(
+                scope = scope,
+                delayMillis = delayMillis,
+                isVisible = isVisible,
+                runWithCoalesced = run,
+            )
+    }
+
     private val lock = SynchronizedObject()
     private var job: Job? = null
-    private var requested = false
+    private var delayWake: CompletableDeferred<Unit>? = null
+    private var asks: Int = 0
+    private var immediate: Boolean = false
+    private var deferred: Boolean = false
+
+    private fun Job?.isLive(): Boolean = this != null && !isCompleted && !isCancelled
 
     fun request() {
-        synchronized(lock) {
-            requested = true
-            if (job?.isActive == true) return
-            job = scope.launch { drain() }
-        }
+        val toStart =
+            synchronized(lock) {
+                asks = (asks + 1).coerceAtMost(RaftFetchCoalescedCap)
+                if (!isVisible()) {
+                    deferred = true
+                    return@synchronized null
+                }
+                deferred = false
+                if (job.isLive()) return@synchronized null
+                scope.launch(start = CoroutineStart.LAZY) { drain() }.also { job = it }
+            }
+        toStart?.start()
+    }
+
+    /**
+     * Ask for a reload now (the caller has waited out its own window already): folds in any
+     * scheduled or deferred requests and cancels a pending delay wait, or defers while hidden.
+     */
+    fun requestNow() {
+        var wake: CompletableDeferred<Unit>? = null
+        val toStart =
+            synchronized(lock) {
+                asks = (asks + 1).coerceAtMost(RaftFetchCoalescedCap)
+                immediate = true
+                if (!isVisible()) {
+                    deferred = true
+                    wake = delayWake
+                    return@synchronized null
+                }
+                deferred = false
+                wake = delayWake
+                if (job.isLive()) {
+                    null
+                } else {
+                    scope.launch(start = CoroutineStart.LAZY) { drain() }.also { job = it }
+                }
+            }
+        toStart?.start()
+        wake?.complete(Unit)
+    }
+
+    /** Run a reload that was deferred while hidden once [isVisible] is true again. */
+    fun flushIfPending() {
+        val toStart =
+            synchronized(lock) {
+                if (!deferred || !isVisible()) return@synchronized null
+                deferred = false
+                immediate = false
+                if (asks <= 0 || job.isLive()) return@synchronized null
+                scope.launch(start = CoroutineStart.LAZY) { drain() }.also { job = it }
+            }
+        toStart?.start()
     }
 
     fun cancel() {
-        synchronized(lock) {
-            requested = false
-            job?.cancel()
-            job = null
-        }
+        val (jobToCancel, wakeToCancel) =
+            synchronized(lock) {
+                asks = 0
+                immediate = false
+                deferred = false
+                val currentJob = job
+                job = null
+                val currentWake = delayWake
+                delayWake = null
+                currentJob to currentWake
+            }
+        jobToCancel?.cancel()
+        wakeToCancel?.cancel()
     }
 
     private suspend fun drain() {
-        while (true) {
-            delay(delayMillis)
-            val proceed =
-                synchronized(lock) {
-                    if (!requested) {
-                        job = null
-                        false
-                    } else {
-                        requested = false
-                        true
+        val selfJob = currentCoroutineContext()[Job]
+        try {
+            while (true) {
+                val waitSignal =
+                    synchronized(lock) {
+                        if (asks <= 0) {
+                            if (job === selfJob) job = null
+                            return
+                        }
+                        if (!isVisible()) {
+                            deferred = true
+                            if (job === selfJob) job = null
+                            return
+                        }
+                        if (immediate || delayMillis <= 0L) {
+                            null
+                        } else {
+                            CompletableDeferred<Unit>().also { delayWake = it }
+                        }
                     }
+                if (waitSignal != null) {
+                    withTimeoutOrNull(delayMillis) { waitSignal.await() }
                 }
-            if (!proceed) return
-            run()
+                val folded =
+                    synchronized(lock) {
+                        if (waitSignal != null && delayWake === waitSignal) {
+                            delayWake = null
+                        }
+                        if (asks <= 0) {
+                            if (job === selfJob) job = null
+                            return
+                        }
+                        if (!isVisible()) {
+                            deferred = true
+                            if (job === selfJob) job = null
+                            return
+                        }
+                        val count = asks.coerceIn(1, RaftFetchCoalescedCap)
+                        asks = 0
+                        immediate = false
+                        deferred = false
+                        count
+                    }
+                runWithCoalesced(folded)
+            }
+        } finally {
+            synchronized(lock) {
+                if (job === selfJob) {
+                    delayWake = null
+                    job = null
+                }
+            }
         }
     }
 }

@@ -55,7 +55,7 @@ private suspend fun RaftNetworkClient.channelUnreadCounts(priority: DataRequestP
     requestWithHeaders(
         priority = priority,
         path = "channels/unread",
-        headers = RaftStaleMaxAgeRequestHeaders,
+        headers = currentInboxFetchReasonHeaders() + RaftStaleMaxAgeRequestHeaders,
         query = CHANNEL_UNREAD_SUMMARY_QUERY,
     )
 
@@ -539,7 +539,7 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
         networkClient.requestWithHeaders(
             priority = priority,
             path = "channels/unread",
-            headers = RaftStaleMaxAgeRequestHeaders,
+            headers = currentInboxFetchReasonHeaders() + RaftStaleMaxAgeRequestHeaders,
             query = CHANNEL_UNREAD_SUMMARY_QUERY,
             serverIdOverride = serverId
         )

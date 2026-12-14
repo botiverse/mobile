@@ -121,6 +121,8 @@ private data class WireInboxItem(
     val waiting: JsonElement? = null,
     // thread follow state; only an explicit false means Unfollowed
     val isFollowing: Boolean? = null,
+    // `GET /api/channels/:id/threads` returns `followed` (boolean) on each ThreadSummary (`slock#19098`).
+    val followed: Boolean? = null,
     val unfollowedAt: String? = null,
     // common
     val unreadCount: Int = 0,
@@ -607,7 +609,7 @@ private fun WireInboxItem.toThreadDomain(diagnostics: (String) -> Unit): InboxIt
             taskStatus?.takeIf { it.isNotBlank() }
                 ?.strictTaskStatusOrNull("inbox_task", diagnostics),
         taskClaimedByName = taskClaimedByName,
-        isFollowing = isFollowing,
+        isFollowing = isFollowing ?: followed,
         readStateLatestActivitySeq = readState?.latestActivitySeqOrNull(),
         readStateVersion = readState?.presentReadStateVersionOrNull(),
         readStateMaxReadSeq = readState?.presentMaxReadSeqOrNull(),
