@@ -1065,8 +1065,12 @@ internal class ThreadRealtimeGapRecovery(
                                 .withRouteContext(initial)
                                 .preserveStableTimelineFrom(currentPayload)
                         var applied = false
+                        var rebased = false
+                        var appliedPayload: RaftThreadScreenPayload? = null
                         reducePayloadPatch { latestPayload ->
                             applied = false
+                            rebased = false
+                            appliedPayload = null
                             if (
                                 !staleTokenStillCurrent(
                                     staleToken,
@@ -1087,15 +1091,22 @@ internal class ThreadRealtimeGapRecovery(
                             applied = true
                             // Rows that landed during the suspension above are on [latestPayload],
                             // not on [currentPayload]: apply the catch-up to the timeline on screen now.
-                            val rebased =
+                            val nextApplied =
                                 if (latestPayload === currentPayload) {
                                     selected
                                 } else {
+                                    rebased = true
                                     nextOnto(latestPayload)
                                         .withRouteContext(initial)
                                         .preserveStableTimelineFrom(latestPayload)
                                 }
-                            latestPayload.withThreadContentProjectionFrom(rebased)
+                            latestPayload.withThreadContentProjectionFrom(nextApplied).also { appliedPayload = it }
+                        }
+                        // #wg-mobile-feedback:#378 step 1 (#6755 review): cache the rebased result actually
+                        // applied so the memory cache reflects rows that landed during the suspension.
+                        val rebasedPayload = appliedPayload
+                        if (applied && rebased && rebasedPayload != null && !rebasedPayload.durableLastKnown) {
+                            dataSource.cacheCanonicalPayload(rebasedPayload, visiblePayloadOwnerScopeId)
                         }
                         val added = pageMessages.count { message -> message.id !in currentIds }
                         diagnosticsLogger?.invoke(

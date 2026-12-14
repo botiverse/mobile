@@ -3013,11 +3013,13 @@ internal class SharedThreadStore(
             dropForOwnerChange("after_rebaseline", result)
             return RefreshOutcome()
         }
+        val refreshHeldFactsMerge = dataSource.refreshHeldFactsMergeFor(refreshProvenance.serverId)
         val visiblePayload =
             repliesProjectedResult
                 ?.preserveStableTimelineFrom(
                     previous = latest,
                     preserveAuxiliaryProjectionFromPrevious = true,
+                    heldFacts = refreshHeldFactsMerge,
                 )
                 ?.asLoadedEmptyReplyThreadPayload()
         val contentHasUncoveredTruncatedPreview =
@@ -3208,6 +3210,7 @@ internal class SharedThreadStore(
                                                     preserveAuxiliaryProjectionFromPrevious = true,
                                                     refreshObservedMessageIds = refreshObservedMessageIds,
                                                     sendEchoMatchPolicy = ThreadSendEchoMatchPolicy.ExactRandomId,
+                                                    heldFacts = refreshHeldFactsMerge,
                                                 )
                                                 .let { merged ->
                                                     if (merged.hasTruncatedActivityPreview() && !willSilentRetryOnUncoveredContent) {
@@ -3953,6 +3956,7 @@ internal class SharedThreadStore(
                             preserveAuxiliaryProjectionFromPrevious = true,
                             refreshObservedMessageIds = refreshObservedMessageIds,
                             sendEchoMatchPolicy = ThreadSendEchoMatchPolicy.ExactRandomId,
+                            heldFacts = dataSource.refreshHeldFactsMergeFor(refreshProvenance.serverId),
                         )
                         .copy(backgroundRefreshing = true, durableLastKnown = false, mainLoadFailed = false)
                 diagnosticsLogger?.invoke(
@@ -4301,7 +4305,10 @@ internal class SharedThreadStore(
                 appended
                     .copy(messages = appended.messages.absorbingCanonicalSendEchoes(appendedCanonicalMessages))
                     .withRouteContext(payload)
-                    .preserveStableTimelineFrom(payload)
+                    .preserveStableTimelineFrom(
+                        payload,
+                        heldFacts = dataSource.refreshHeldFactsMergeFor(dataSource.currentReplyCacheProvenance()?.serverId),
+                    )
             payload.withThreadContentProjectionFrom(selected)
         }
         dataSource.currentReplyCacheProvenance()?.let { provenance ->
@@ -4880,7 +4887,10 @@ internal class SharedThreadStore(
                     appended
                         .withoutLocalSendMessage(messageId)
                         .withRouteContext(payload)
-                        .preserveStableTimelineFrom(payload.withoutLocalSendMessage(messageId))
+                        .preserveStableTimelineFrom(
+                            payload.withoutLocalSendMessage(messageId),
+                            heldFacts = dataSource.refreshHeldFactsMergeFor(expectedProvenance.serverId),
+                        )
                 payload.withThreadContentProjectionFrom(selected)
             }
         val terminalProjection =
@@ -4991,37 +5001,58 @@ internal class SharedThreadStore(
         val currentUserName = session?.user?.bestDisplayName
         val inFlightOtherGuards = confirmReactionRealtimeGuards(summary, currentUserId, mutatedEmoji)
         val currentPayload = _state.value.payload
+        val mutationHeldFactsMerge =
+            dataSource.refreshHeldFactsMergeFor(dataSource.currentReplyCacheProvenance()?.serverId)
         val canonicalPayload = currentPayload.withMessageMutationSummary(summary, currentUserId, currentUserName)
         val cachedAndSelected =
             dataSource
                 .cacheCanonicalPayload(canonicalPayload, visiblePayloadOwnerScopeId)
                 .withRouteContext(currentPayload)
-                .preserveStableTimelineFrom(currentPayload, preserveSelectedReactions = false)
+                .preserveStableTimelineFrom(
+                    currentPayload,
+                    preserveSelectedReactions = false,
+                    heldFacts = mutationHeldFactsMerge,
+                )
         val selected =
             inFlightOtherGuards.fold(cachedAndSelected) { acc, guard ->
                 acc.withMessageReaction(guard.messageId, guard.emoji, guard.selected)
             }
+        var appliedPayload: RaftThreadScreenPayload? = null
+        var rebased = false
         reducePayloadPatch { payload ->
+            appliedPayload = null
+            rebased = false
             if (!routeStillCurrent(currentPayload, "thread_reaction", "mutation_apply", payload)) {
                 return@reducePayloadPatch payload
             }
             // A send or a live message that landed while the cache write was suspended is on
             // [payload], not on the snapshot: apply the mutation to the timeline on screen now
             // (#wg-mobile-feedback:#379).
-            val rebased =
+            val nextApplied =
                 if (payload === currentPayload) {
                     selected
                 } else {
+                    rebased = true
                     val baseRebased =
                         payload
                             .withMessageMutationSummary(summary, currentUserId, currentUserName)
                             .withRouteContext(payload)
-                            .preserveStableTimelineFrom(payload, preserveSelectedReactions = false)
+                            .preserveStableTimelineFrom(
+                                payload,
+                                preserveSelectedReactions = false,
+                                heldFacts = mutationHeldFactsMerge,
+                            )
                     inFlightOtherGuards.fold(baseRebased) { acc, guard ->
                         acc.withMessageReaction(guard.messageId, guard.emoji, guard.selected)
                     }
                 }
-            payload.withThreadContentProjectionFrom(rebased)
+            payload.withThreadContentProjectionFrom(nextApplied).also { appliedPayload = it }
+        }
+        // #wg-mobile-feedback:#378 step 1 (#6755 review): cache the result actually applied when
+        // rebased or refined after the pre-apply cache write.
+        val committedToCache = appliedPayload
+        if (committedToCache != null && !committedToCache.durableLastKnown && (rebased || committedToCache != canonicalPayload)) {
+            dataSource.cacheCanonicalPayload(committedToCache, visiblePayloadOwnerScopeId)
         }
     }
 

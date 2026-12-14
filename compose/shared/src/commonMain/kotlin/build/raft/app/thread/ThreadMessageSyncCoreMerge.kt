@@ -20,6 +20,17 @@ import build.raft.messagesync.core.mergeMessageLattice
 // and the incoming copy; the list (membership, order, local sends, keys, viewer overlays) stays here.
 
 /**
+ * Which rule set merges held message facts onto an incoming thread timeline copy (#378):
+ * - [Legacy]: the screen's original `withKnown*From` helpers (default until Step 6 removes them,
+ *   and active whenever `mobile_thread_merge_sync_core_v0` is OFF).
+ * - [SyncCore]: `:message-sync-core`'s [mergeMessageLattice] via [withHeldFactsThroughSyncCore].
+ */
+internal enum class ThreadHeldFactsMerge {
+    Legacy,
+    SyncCore,
+}
+
+/**
  * What an incoming copy of a message is, which tells core "omitted" from "empty" (the screen item has
  * no unknown-field set):
  * - [FullRead]: a refresh, catch-up or hydration row. Every aggregate is present and empty means none;
@@ -60,33 +71,49 @@ internal fun RaftThreadMessageItem.mergedThroughSyncCore(
 }
 
 /**
- * [mergedThroughSyncCore] over a list of incoming copies (this list) against the [held] copies, by
- * id: only ids present in both go through core, and local-send rows are skipped. Returns this list
- * itself when no row changes.
+ * [mergedThroughSyncCore] over a list of incoming copies (this list) against the [held] copies (and
+ * optional [heldOrigin]), by id: only ids present in both go through core, and local-send rows are
+ * skipped. Returns [held] when every merged row resolves to the exact held instance in order, or
+ * returns this list itself when no row changes.
  */
 internal fun List<RaftThreadMessageItem>.withHeldFactsThroughSyncCore(
     held: List<RaftThreadMessageItem>,
     kind: ThreadIncomingCopy,
+    heldOrigin: RaftThreadMessageItem? = null,
 ): List<RaftThreadMessageItem> {
-    if (isEmpty() || held.isEmpty()) return this
-    val heldById = HashMap<String, RaftThreadMessageItem>(held.size)
+    if (isEmpty() || (held.isEmpty() && heldOrigin == null)) return this
+    val expectedEntries = held.size + if (heldOrigin != null) 1 else 0
+    val heldById = HashMap<String, RaftThreadMessageItem>(expectedEntries * 4 / 3 + 1)
     for (message in held) {
         if (message.id.isNotBlank() && !message.isOutsideSyncCore()) heldById.getOrPut(message.id) { message }
     }
+    if (heldOrigin != null && heldOrigin.id.isNotBlank() && !heldOrigin.isOutsideSyncCore()) {
+        heldById.getOrPut(heldOrigin.id) { heldOrigin }
+    }
     if (heldById.isEmpty()) return this
     var changed = false
+    var matchesHeldList = size == held.size
     val merged =
-        map { incoming ->
-            val known = heldById[incoming.id]
-            if (known == null) {
-                incoming
-            } else {
-                val next = known.mergedThroughSyncCore(incoming, kind)
+        ArrayList<RaftThreadMessageItem>(size).apply {
+            for (index in this@withHeldFactsThroughSyncCore.indices) {
+                val incoming = this@withHeldFactsThroughSyncCore[index]
+                val known = heldById[incoming.id]
+                val next =
+                    if (known == null) {
+                        incoming
+                    } else {
+                        known.mergedThroughSyncCore(incoming, kind)
+                    }
                 if (next !== incoming) changed = true
-                next
+                if (matchesHeldList && next !== held[index]) matchesHeldList = false
+                add(next)
             }
         }
-    return if (changed) merged else this
+    return when {
+        matchesHeldList -> held
+        changed -> merged
+        else -> this
+    }
 }
 
 /** Local sends (§2.1 of the plan): the same guard `withNewerServerCopiesFrom` uses. */
@@ -129,6 +156,7 @@ private val ThreadMergeOneWayActionCardKeys =
     )
 
 private fun Map<String, String>.actionCardFactsOrNull(): ActionCardFacts? {
+    if (isEmpty() || this["${ActionCardKeyPrefix}kind"] != "action-card") return null
     val card = actionCardFromMessageMetadata(this) ?: return null
     return ActionCardFacts(
         state = card.state,
@@ -174,8 +202,8 @@ private fun RaftThreadMessageItem.toHeldLatticeSnapshot(): MessageLatticeSnapsho
         deletedBy = deletedBy,
         systemSubtype = systemSubtype,
         actionCard = metadata.actionCardFactsOrNull(),
-        externalMentionSpans = externalMentionSpans.map { it.toFact() },
-        attachmentCommentCounts = attachments.associate { it.id to it.commentCount },
+        externalMentionSpans = if (externalMentionSpans.isEmpty()) emptyList() else externalMentionSpans.map { it.toFact() },
+        attachmentCommentCounts = if (attachments.isEmpty()) emptyMap() else attachments.associate { it.id to it.commentCount },
     )
 
 /**
@@ -208,9 +236,13 @@ private fun RaftThreadMessageItem.toIncomingLatticeSnapshot(kind: ThreadIncoming
         deletedBy = deletedBy,
         systemSubtype = systemSubtype,
         actionCard = metadata.actionCardFactsOrNull(),
-        externalMentionSpans = externalMentionSpans.takeIf { it.isNotEmpty() }?.map { it.toFact() },
+        externalMentionSpans = if (externalMentionSpans.isEmpty()) null else externalMentionSpans.map { it.toFact() },
         attachmentCommentCounts =
-            if (full || attachments.isNotEmpty()) attachments.associate { it.id to it.commentCount } else null,
+            when {
+                attachments.isNotEmpty() -> attachments.associate { it.id to it.commentCount }
+                full -> emptyMap()
+                else -> null
+            },
     )
 }
 
@@ -259,7 +291,10 @@ private fun RaftThreadMessageItem.withFactsFrom(
             mentions = if (keepsHeldBody) held.mentions else base.mentions,
             resolvedQuotes = if (result.preserveStoredResolvedQuotes) held.resolvedQuotes else incoming.resolvedQuotes,
             quoteStatuses = if (result.preserveStoredResolvedQuotes) held.quoteStatuses else incoming.quoteStatuses,
-            externalMentionSpans = result.externalMentionSpans?.map { it.toSpan() } ?: base.externalMentionSpans,
+            externalMentionSpans =
+                result.externalMentionSpans?.let { facts ->
+                    if (facts.isEmpty()) emptyList() else facts.map { it.toSpan() }
+                } ?: base.externalMentionSpans,
             deletedAt = result.deletedAt,
             deletedBy = result.deletedBy,
             hiddenForMe = hidden,
@@ -359,7 +394,13 @@ private fun mergedMetadata(
                     .toMap()
             if (kept.isEmpty()) withMessageCard else withMessageCard + kept
         }
-    }.let { metadata -> if (metadata == incoming.metadata) incoming.metadata else metadata }
+    }.let { metadata ->
+        when {
+            metadata === incoming.metadata -> incoming.metadata
+            metadata == incoming.metadata -> incoming.metadata
+            else -> metadata
+        }
+    }
 }
 
 private fun List<RaftThreadAttachmentItem>.withCommentCounts(counts: Map<String, Int>?): List<RaftThreadAttachmentItem> {

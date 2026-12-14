@@ -1429,6 +1429,10 @@ internal class RaftSharedStoreProvider private constructor(
     internal fun isThreadOpenGapHoldEnabled(serverId: String? = null): Boolean =
         serverFeatureFlags.isThreadOpenGapHoldEnabled(serverId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId))
 
+    /** #wg-mobile-feedback:#378: per-server `mobile_thread_merge_sync_core_v0` (default OFF). */
+    internal fun isThreadMergeSyncCoreEnabled(serverId: String? = null): Boolean =
+        serverFeatureFlags.isThreadMergeSyncCoreEnabled(serverId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId))
+
     /**
      * RFC v9 §6.3 Guardrail 3: returns true while `(environmentId, serverId, principalId)` is
      * awaiting post-re-login authoritative channel-list reconciliation before showing cached rows.

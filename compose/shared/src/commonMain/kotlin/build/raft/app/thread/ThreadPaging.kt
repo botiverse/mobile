@@ -264,8 +264,10 @@ internal class ThreadPaging(
                         merged
                     },
                 )
+            var rebased = false
             reducePayloadPatch { currentPayload ->
                 settled = false
+                rebased = false
                 if (
                     !staleTokenStillCurrent(staleToken, "thread_page", "older_apply", existing, currentPayload) ||
                     !routeStillCurrent(existing, "thread_page", "older_apply", currentPayload)
@@ -276,10 +278,20 @@ internal class ThreadPaging(
                 // Rows that landed during the suspension above (a local send, a live message) are
                 // on [currentPayload], not on [latest]: apply the page to the timeline on screen now.
                 val selected =
-                    if (currentPayload === latest) nextPayload else selectOnto(currentPayload, projectOnto(currentPayload))
+                    if (currentPayload === latest) {
+                        nextPayload
+                    } else {
+                        rebased = true
+                        selectOnto(currentPayload, projectOnto(currentPayload))
+                    }
                 currentPayload.withThreadContentProjectionFrom(selected)
             }
             val applied = currentState().payload
+            // #wg-mobile-feedback:#378 step 1 (#6755 review): cache the rebased result actually applied
+            // so the memory cache does not retain the pre-rebase list without landed sends/live rows.
+            if (settled && rebased && result is DataResult.Content && !applied.durableLastKnown) {
+                dataSource.cacheCanonicalPayload(applied, visiblePayloadOwnerScopeId)
+            }
             if (
                 settled &&
                 result is DataResult.Content &&
