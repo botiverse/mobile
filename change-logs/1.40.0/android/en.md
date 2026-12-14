@@ -14,7 +14,7 @@
 - **Back clears Activity filters**: Pressing Back in Activity with a filter active clears the filter and scrolls to the top first.
 
 🐛 **Fixed**
-- **No more list and Undo flickers**: Activity Done/Unfollow, message delete, To-answer close, and question card submit transition without flashing old rows, deleted text, or blank forms; rapid sidebar edits and task updates no longer snap back; new messages stay visible while history loads; and read dots, badges, drafts, and stopped workers no longer bounce.
+- **No more list and Undo flickers**: Activity Done/Unfollow, message delete, To-answer close, and question card submit transition without flashing old rows, deleted text, or blank forms; rapid sidebar edits and task updates no longer snap back; new messages stay visible while history loads; and read dots, badges, drafts, and stopped Workers no longer bounce.
 - **Accurate Activity unread counts**: Fixed unread mismatches on mentions in open chats, reads racing new arrivals, quiet system/own messages, and missed thread replies; rapid Done taps queue per server and never fire after switching accounts or servers.
 - **Cold-start auth and pull-to-refresh**: Slow cold starts no longer time out token renewal early and stall Activity; pulling to refresh cancels loads stuck over 10s.
 - **Card Undo on leave**: Leaving a chat or backgrounding during a card Undo countdown (such as Stamp Approve) sends the action right away; changed cards refresh and ask to press again; reopened approval cards work again.
