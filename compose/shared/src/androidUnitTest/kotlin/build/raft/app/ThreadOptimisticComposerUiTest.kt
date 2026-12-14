@@ -96,6 +96,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.serialization.json.JsonObject
 import org.junit.Rule
@@ -1704,14 +1705,12 @@ class ThreadOptimisticComposerUiTest {
             val bridge = BridgeModule()
             val testVmScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Unconfined)
             val dataSource =
-                SharedThreadDataSource(
-                    api = SharedThreadStoreTest.FakeThreadApi(),
+                testSharedThreadDataSource(
+                    networkApi = SharedThreadStoreTest.FakeThreadApi(),
                     sessionStore = InMemoryRaftAuthSessionStore(SharedThreadStoreTest.sampleSession()),
                     cacheEnvironmentIdProvider = { "https://api.raft.test" },
-                    replyCacheIdentityAuthority = { null },
+                    storeScope = testVmScope,
                 )
-            val threadViewModel = SharedThreadViewModel(dataSource = dataSource, scopeOverride = testVmScope)
-            val draftViewModel = SharedThreadComposerDraftViewModel()
             val replyPayload =
                 RaftThreadScreenPayload(
                     instanceId = ReplyThreadId,
@@ -1728,6 +1727,13 @@ class ThreadOptimisticComposerUiTest {
                     canSend = false,
                     showComposer = true,
                 )
+            val threadViewModel =
+                SharedThreadViewModel(
+                    dataSource = dataSource,
+                    initialPayload = replyPayload,
+                    scopeOverride = testVmScope,
+                )
+            val draftViewModel = SharedThreadComposerDraftViewModel()
             draftViewModel.dispatch(
                 SharedThreadComposerDraftIntent.Start(
                     composer =
@@ -1835,7 +1841,9 @@ class ThreadOptimisticComposerUiTest {
                         asTask = false,
                     )
             }
-            Thread.sleep(60L)
+            waitForIdle()
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            mainClock.advanceTimeBy(100L)
             waitForIdle()
             assertEquals(null, pendingSendState.value)
             assertEquals(listOf("Checking permissions - sending is temporarily unavailable"), toasts)

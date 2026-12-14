@@ -252,14 +252,20 @@ internal fun resolveDeferredComposerSendDecision(
                         renderedThread.joined &&
                         renderedThread.canSend
                 ) ||
-                    currentThreadState.allowsOptimisticSendWhileAccessLoading(
-                        sendChannelId = sendTargetChannelId,
-                        limitLocked = threadLimitLocked,
+                    (
+                        renderSlice.accessResolution == ThreadAccessResolution.Loading &&
+                            currentThreadState.allowsOptimisticSendWhileAccessLoading(
+                                sendChannelId = sendTargetChannelId,
+                                limitLocked = threadLimitLocked,
+                            )
                     )
             )
     if (canFlushNow) return DeferredComposerSendDecision.FlushNow
     val keepWaitingForTargetOrAccess =
-        currentThreadState.canDeferOptimisticSendWhileAccessLoading(limitLocked = threadLimitLocked) ||
+        (
+            renderSlice.accessResolution == ThreadAccessResolution.Loading &&
+                currentThreadState.canDeferOptimisticSendWhileAccessLoading(limitLocked = threadLimitLocked)
+        ) ||
             (
                 !threadLimitLocked &&
                     !renderedThread.channelArchived &&

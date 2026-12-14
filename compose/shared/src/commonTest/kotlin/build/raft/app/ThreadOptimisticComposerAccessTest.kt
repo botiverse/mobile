@@ -1098,7 +1098,11 @@ class ThreadOptimisticComposerAccessTest {
         )
 
         // Deferred composer send decisions across Resolving -> Writable vs Resolving -> Unknown / Denied.
-        val baseState = SharedThreadState(payload = replyPayload.copy(streamChannelId = "thread-m1"))
+        val baseState =
+            SharedThreadState(
+                payload = replyPayload.copy(streamChannelId = "thread-m1"),
+                accessResolution = ThreadAccessResolution.Resolved,
+            )
         val resolvingSlice =
             baseState.toRenderSlice().copy(
                 accessResolution = ThreadAccessResolution.Resolved,
