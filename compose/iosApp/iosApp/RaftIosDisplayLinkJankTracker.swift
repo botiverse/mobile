@@ -707,6 +707,11 @@ final class SystemRaftIosDisplayLinkDriver: RaftIosDisplayLinkDriver {
         shared.notePerformanceMarker(route: route, phase: phase)
     }
 
+    @objc(isPerformanceTraceEnabled)
+    static func isPerformanceTraceEnabled() -> Bool {
+        RaftIosPerformanceTraceSwitch.isEnabled()
+    }
+
     @objc(noteScrollChangedWithList:scrolling:)
     static func noteScrollChanged(list: String, scrolling: Bool) {
         shared.noteScrollChanged(list: list, scrolling: scrolling)

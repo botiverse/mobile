@@ -3,8 +3,14 @@ package build.raft.app
 import kotlin.math.ceil
 
 /**
- * One measured first-character composer keystroke latency sample (`#wg-mobile-sync:#532`,
+ * One measured first-character composer latency sample (`#wg-mobile-sync:#532`,
  * `composer_first_char` / `first_char_latency` contract in `scripts/mobile_perf/scenarios.py`).
+ *
+ * Measurement boundary: starts when Compose `snapshotFlow` observes the empty -> non-empty text
+ * state transition and finishes on the next rendered frame (`withFrameNanos`). Because the timer
+ * starts at Compose state observation rather than OS hardware/IME key-down dispatch,
+ * `key_to_state_ms` is ~0 and excludes OS IME -> Compose state delivery; treat this metric as
+ * **state-change -> next frame** rather than a 1:1 equivalent of OS key-event latency.
  *
  * Strictly zero-PII: carries only monotonic millisecond timings and bounded sample count,
  * never typed characters, draft text, or conversation identifiers.
