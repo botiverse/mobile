@@ -451,13 +451,79 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
     private val _state = raftStoreState(initialState, "SharedAppLinkPreviewStore")
     val state: StateFlow<SharedAppLinkPreviewState> = _state.asStateFlow()
 
+    private data class GenerationFence(val generation: Int, val serverGeneration: Long)
+
     private val inFlight = mutableSetOf<String>()
     private val stateGuardLock = SynchronizedObject()
+    private var activeGeneration: Int = initialState.generation
     private val diskHydrationAttempted = mutableSetOf<String>()
     private val serverGenerations = HashMap<String, Long>()
+    private val pendingDropServers = LinkedHashSet<String>()
     private var activeInitialReads = 0
     private val pendingReadCommits = LinkedHashMap<String, PendingReadCommit>()
     private var pendingReadCommitFlushJob: Job? = null
+
+    private fun captureFence(serverId: String): GenerationFence {
+        val cleanServer = serverId.trim()
+        return synchronized(stateGuardLock) {
+            GenerationFence(activeGeneration, serverGenerations[cleanServer] ?: 0L)
+        }
+    }
+
+    private fun isFenceCurrentLocked(serverId: String, fence: GenerationFence): Boolean {
+        val cleanServer = serverId.trim()
+        return activeGeneration == fence.generation && (serverGenerations[cleanServer] ?: 0L) == fence.serverGeneration
+    }
+
+    /**
+     * Applies any pending [clearAll] / [dropServer] mutations to [_state]. Must only run on the
+     * store dispatcher while holding [stateGuardLock]. Because resets are idempotent and monotonic,
+     * applying them eagerly before store-dispatcher reads/writes prevents a post-reset operation
+     * from observing pre-reset [_state] or being wiped by a later queued reset lambda.
+     */
+    private fun applyPendingResetsOnStoreLocked() {
+        val targetGeneration = activeGeneration
+        if (_state.value.generation < targetGeneration) {
+            pendingDropServers.clear()
+            _state.update { state ->
+                if (state.generation >= targetGeneration) state
+                else SharedAppLinkPreviewState(generation = targetGeneration)
+            }
+            return
+        }
+        if (pendingDropServers.isEmpty()) return
+        val serversToDrop = pendingDropServers.toSet()
+        pendingDropServers.clear()
+        _state.update { state ->
+            val nextEntries = state.entries.filterNot { (key, loaded) ->
+                loaded.serverId.trim() in serversToDrop || serversToDrop.any { keyBelongsToServer(key, it) }
+            }
+            val nextStatus = state.status.filterKeys { key -> serversToDrop.none { keyBelongsToServer(key, it) } }
+            val nextEpoch = state.epoch.filterKeys { key -> serversToDrop.none { keyBelongsToServer(key, it) } }
+            val nextClaims = state.claims.filterKeys { key -> serversToDrop.none { keyBelongsToServer(key, it) } }
+            val nextMessageCards = state.messageCards.filterKeys { key -> serversToDrop.none { keyBelongsToServer(key, it) } }
+            val nextSignatures = state.messageCardSignatures.filterKeys { key -> serversToDrop.none { keyBelongsToServer(key, it) } }
+            if (
+                nextEntries.size == state.entries.size &&
+                nextStatus.size == state.status.size &&
+                nextEpoch.size == state.epoch.size &&
+                nextClaims.size == state.claims.size &&
+                nextMessageCards.size == state.messageCards.size &&
+                nextSignatures.size == state.messageCardSignatures.size
+            ) {
+                state
+            } else {
+                state.copy(
+                    entries = nextEntries,
+                    status = nextStatus,
+                    epoch = nextEpoch,
+                    claims = nextClaims,
+                    messageCards = nextMessageCards,
+                    messageCardSignatures = nextSignatures,
+                )
+            }
+        }
+    }
 
     /** A server answered the batched read 404 and then the GET: this session reads with the GET (web `batchedReadMissing`). */
     private var batchedReadMissing = false
@@ -486,14 +552,20 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
     fun clearAll() {
         val jobToCancel =
             synchronized(stateGuardLock) {
+                activeGeneration += 1
+                pendingDropServers.clear()
                 diskHydrationAttempted.clear()
                 pendingReadCommits.clear()
                 val existing = pendingReadCommitFlushJob
                 pendingReadCommitFlushJob = null
-                _state.update { SharedAppLinkPreviewState(generation = it.generation + 1) }
                 existing
             }
         jobToCancel?.cancel()
+        scope.raftRunOnStoreScope {
+            synchronized(stateGuardLock) {
+                applyPendingResetsOnStoreLocked()
+            }
+        }
     }
 
     /** Drops one server's cached answers and fences any in-flight reads for it (server access lost). */
@@ -501,47 +573,23 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
         val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return
         val jobToCancel =
             synchronized(stateGuardLock) {
-                serverGenerations[cleanServer] = (serverGenerations[cleanServer] ?: 0L) + 1L
+                val nextServerGen = (serverGenerations[cleanServer] ?: 0L) + 1L
+                serverGenerations[cleanServer] = nextServerGen
+                pendingDropServers.add(cleanServer)
                 diskHydrationAttempted.removeAll { keyBelongsToServer(it, cleanServer) }
-                pendingReadCommits.entries.removeAll { it.value.serverId == cleanServer }
-                val cancelJob =
-                    if (pendingReadCommits.isEmpty()) {
-                        pendingReadCommitFlushJob.also { pendingReadCommitFlushJob = null }
-                    } else {
-                        null
-                    }
-                _state.update { state ->
-                    val nextEntries = state.entries.filterNot { (key, loaded) ->
-                        loaded.serverId == cleanServer || keyBelongsToServer(key, cleanServer)
-                    }
-                    val nextStatus = state.status.filterKeys { !keyBelongsToServer(it, cleanServer) }
-                    val nextEpoch = state.epoch.filterKeys { !keyBelongsToServer(it, cleanServer) }
-                    val nextClaims = state.claims.filterKeys { !keyBelongsToServer(it, cleanServer) }
-                    val nextMessageCards = state.messageCards.filterKeys { !keyBelongsToServer(it, cleanServer) }
-                    val nextSignatures = state.messageCardSignatures.filterKeys { !keyBelongsToServer(it, cleanServer) }
-                    if (
-                        nextEntries.size == state.entries.size &&
-                        nextStatus.size == state.status.size &&
-                        nextEpoch.size == state.epoch.size &&
-                        nextClaims.size == state.claims.size &&
-                        nextMessageCards.size == state.messageCards.size &&
-                        nextSignatures.size == state.messageCardSignatures.size
-                    ) {
-                        state
-                    } else {
-                        state.copy(
-                            entries = nextEntries,
-                            status = nextStatus,
-                            epoch = nextEpoch,
-                            claims = nextClaims,
-                            messageCards = nextMessageCards,
-                            messageCardSignatures = nextSignatures,
-                        )
-                    }
+                pendingReadCommits.entries.removeAll { it.value.serverId.trim() == cleanServer }
+                if (pendingReadCommits.isEmpty()) {
+                    pendingReadCommitFlushJob.also { pendingReadCommitFlushJob = null }
+                } else {
+                    null
                 }
-                cancelJob
             }
         jobToCancel?.cancel()
+        scope.raftRunOnStoreScope {
+            synchronized(stateGuardLock) {
+                applyPendingResetsOnStoreLocked()
+            }
+        }
     }
 
     private fun keyBelongsToServer(key: String, serverId: String): Boolean {
@@ -574,7 +622,8 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
         presence: AppLinkRowPresence? = null,
     ) {
         if (!appLinkPreviewsApply(content)) return
-        scope.launch { readOnStore(viewerKey, serverId, messageId, content, conversationId, batch, presence) }
+        val fence = captureFence(serverId)
+        scope.launch { readOnStore(viewerKey, serverId, messageId, content, conversationId, batch, presence, fence) }
     }
 
     /**
@@ -592,22 +641,24 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
         val resource = offlineResource ?: return
         if (viewerKey.isBlank() || serverId.isBlank() || messages.isEmpty()) return
         val accountId = resolveDiskAccountId(viewerKey) ?: return
+        val cleanServer = serverId.trim()
         val pending = ArrayList<Triple<String, String, String>>(messages.size)
         val seenScopes = HashSet<String>(messages.size)
-        val (generation, serverGeneration) =
+        val fence =
             synchronized(stateGuardLock) {
                 val snapshot = _state.value
-                val gen = snapshot.generation
-                val serverGen = serverGenerations[serverId] ?: 0L
+                val gen = activeGeneration
+                val serverGen = serverGenerations[cleanServer] ?: 0L
+                val snapshotCurrent = snapshot.generation == gen && cleanServer !in pendingDropServers
                 for ((messageId, content) in messages) {
                     if (messageId.isBlank() || !appLinkPreviewsApply(content)) continue
                     val readScope = appLinkReadScope(viewerKey, messageId, content, mode)
-                    if (readScope in snapshot.entries || readScope in diskHydrationAttempted || !seenScopes.add(readScope)) {
+                    if ((snapshotCurrent && readScope in snapshot.entries) || readScope in diskHydrationAttempted || !seenScopes.add(readScope)) {
                         continue
                     }
                     pending += Triple(messageId, content, readScope)
                 }
-                gen to serverGen
+                GenerationFence(gen, serverGen)
             }
         if (pending.isEmpty()) return
         val attempted = ArrayList<String>(pending.size)
@@ -633,30 +684,38 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
                 hydrated[readScope] = cardsOnly
             }
         }
-        synchronized(stateGuardLock) {
-            if ((serverGenerations[serverId] ?: 0L) != serverGeneration) return
-            if (_state.value.generation != generation) return
-            diskHydrationAttempted.addAll(attempted)
-            if (hydrated.isEmpty()) return
-            _state.update { state ->
-                if (state.generation != generation) return@update state
-                var changed = false
-                val entries = LinkedHashMap(state.entries)
-                hydrated.forEach { (readScope, cardsOnly) ->
-                    if (readScope !in entries) {
-                        entries[readScope] =
-                            AppLinkLoaded(
-                                results = cardsOnly,
-                                epochs = state.epoch,
-                                serverId = serverId,
-                                staleFromDisk = true,
-                            )
-                        changed = true
+        if (hydrated.isEmpty()) {
+            synchronized(stateGuardLock) {
+                if (!isFenceCurrentLocked(serverId, fence)) return
+                diskHydrationAttempted.addAll(attempted)
+            }
+            return
+        }
+        scope.raftWithStoreScope {
+            synchronized(stateGuardLock) {
+                applyPendingResetsOnStoreLocked()
+                if (!isFenceCurrentLocked(serverId, fence)) return@synchronized
+                diskHydrationAttempted.addAll(attempted)
+                _state.update { state ->
+                    if (state.generation != fence.generation) return@update state
+                    var changed = false
+                    val entries = LinkedHashMap(state.entries)
+                    hydrated.forEach { (readScope, cardsOnly) ->
+                        if (readScope !in entries) {
+                            entries[readScope] =
+                                AppLinkLoaded(
+                                    results = cardsOnly,
+                                    epochs = state.epoch,
+                                    serverId = serverId,
+                                    staleFromDisk = true,
+                                )
+                            changed = true
+                        }
                     }
+                    if (!changed) return@update state
+                    while (entries.size > APP_LINK_RESULT_CACHE_MAX) entries.remove(entries.keys.first())
+                    state.copy(entries = entries)
                 }
-                if (!changed) return@update state
-                while (entries.size > APP_LINK_RESULT_CACHE_MAX) entries.remove(entries.keys.first())
-                state.copy(entries = entries)
             }
         }
     }
@@ -675,8 +734,7 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
         content: String,
         mode: String,
         readScope: String,
-        generation: Int,
-        serverGeneration: Long,
+        fence: GenerationFence,
     ) {
         val resource = offlineResource ?: return
         val diskKey = resource.key(accountId, serverId, diskScopeParam(messageId, content, mode)) ?: return
@@ -696,9 +754,10 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
         }
         if (cardsOnly.isEmpty()) return
         synchronized(stateGuardLock) {
-            if ((serverGenerations[serverId] ?: 0L) != serverGeneration) return
+            applyPendingResetsOnStoreLocked()
+            if (!isFenceCurrentLocked(serverId, fence)) return
             _state.update { state ->
-                if (state.generation != generation || readScope in state.entries) return@update state
+                if (state.generation != fence.generation || readScope in state.entries) return@update state
                 val entries = LinkedHashMap(state.entries)
                 entries[readScope] =
                     AppLinkLoaded(
@@ -721,27 +780,22 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
         conversationId: String,
         batch: AppLinkBatchRead?,
         presence: AppLinkRowPresence?,
+        fence: GenerationFence,
     ) {
         val mode = batch?.mode ?: APP_LINK_READ_MODE_V1
         val readScope = appLinkReadScope(viewerKey, messageId, content, mode)
         fun wanted(state: SharedAppLinkPreviewState): Boolean =
             state.messageView(viewerKey, messageId, content, conversationId, artifactHosts(), mode, batch?.view?.id).wantsRead
-        if (!wanted(_state.value)) return
         val hydrateAccountId = if (offlineResource != null) resolveDiskAccountId(viewerKey) else null
-        val hydrateTokens =
-            if (offlineResource != null && hydrateAccountId != null) {
-                synchronized(stateGuardLock) {
-                    val snapshot = _state.value
-                    if (snapshot.entries[readScope] == null && diskHydrationAttempted.add(readScope)) {
-                        snapshot.generation to (serverGenerations[serverId] ?: 0L)
-                    } else {
-                        null
-                    }
-                }
-            } else {
-                null
+        val shouldHydrate =
+            synchronized(stateGuardLock) {
+                applyPendingResetsOnStoreLocked()
+                if (!isFenceCurrentLocked(serverId, fence)) return
+                val snapshot = _state.value
+                if (!wanted(snapshot)) return
+                offlineResource != null && hydrateAccountId != null && snapshot.entries[readScope] == null && diskHydrationAttempted.add(readScope)
             }
-        if (hydrateTokens != null && hydrateAccountId != null) {
+        if (shouldHydrate && hydrateAccountId != null) {
             hydrateFromDisk(
                 accountId = hydrateAccountId,
                 serverId = serverId,
@@ -749,23 +803,30 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
                 content = content,
                 mode = mode,
                 readScope = readScope,
-                generation = hydrateTokens.first,
-                serverGeneration = hydrateTokens.second,
+                fence = fence,
             )
         }
         // Only a message with nothing live to show yet waits: a read again after Allow is the person's own and goes at once.
-        val currentEntry = _state.value.entries[readScope]
-        if (presence != null && (currentEntry == null || currentEntry.staleFromDisk) && !reentryCooldownPassed(readScope, presence)) return
-        val (before, askedServerGeneration) =
+        val currentEntry =
             synchronized(stateGuardLock) {
+                applyPendingResetsOnStoreLocked()
+                if (!isFenceCurrentLocked(serverId, fence)) return
+                _state.value.entries[readScope]
+            }
+        if (presence != null && (currentEntry == null || currentEntry.staleFromDisk) && !reentryCooldownPassed(readScope, presence)) return
+        val before =
+            synchronized(stateGuardLock) {
+                applyPendingResetsOnStoreLocked()
+                if (!isFenceCurrentLocked(serverId, fence)) return
                 val snapshot = _state.value
                 if (!wanted(snapshot)) return
                 if (!inFlight.add(readScope)) return
                 activeInitialReads += 1
-                snapshot to (serverGenerations[serverId] ?: 0L)
+                snapshot
             }
+        val askedGeneration = fence.generation
+        val askedServerGeneration = fence.serverGeneration
         val askedAt = before.epoch
-        val askedGeneration = before.generation
         val resource = offlineResource
         val fetchStartedAt = resource?.fetchStarted()
         val accountIdAtStart = resolveDiskAccountId(viewerKey)
@@ -803,7 +864,8 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
         }
         if (answer == null) {
             synchronized(stateGuardLock) {
-                if ((serverGenerations[serverId] ?: 0L) == askedServerGeneration) {
+                applyPendingResetsOnStoreLocked()
+                if (isFenceCurrentLocked(serverId, fence)) {
                     _state.update { state ->
                         if (state.generation != askedGeneration) return@update state
                         val previous = state.entries[readScope] ?: return@update state
@@ -851,7 +913,9 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
         var timerToCancel: Job? = null
         var acceptedForDisk: List<PendingReadCommit> = emptyList()
         synchronized(stateGuardLock) {
-            if ((serverGenerations[commit.serverId] ?: 0L) != commit.askedServerGeneration) {
+            applyPendingResetsOnStoreLocked()
+            val commitFence = GenerationFence(commit.askedGeneration, commit.askedServerGeneration)
+            if (!isFenceCurrentLocked(commit.serverId, commitFence)) {
                 if (activeInitialReads == 0 && pendingReadCommits.isNotEmpty()) {
                     timerToCancel = pendingReadCommitFlushJob
                     pendingReadCommitFlushJob = null
@@ -914,6 +978,7 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
     }
 
     private fun flushPendingReadCommitsLocked(): List<PendingReadCommit> {
+        applyPendingResetsOnStoreLocked()
         if (pendingReadCommits.isEmpty()) return emptyList()
         val batch = pendingReadCommits.values.toList()
         pendingReadCommits.clear()
@@ -923,8 +988,8 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
             var claims: MutableMap<String, String>? = null
             var entries: LinkedHashMap<String, AppLinkLoaded>? = null
             for (commit in batch) {
-                if (state.generation != commit.askedGeneration) continue
-                if ((serverGenerations[commit.serverId] ?: 0L) != commit.askedServerGeneration) continue
+                val commitFence = GenerationFence(commit.askedGeneration, commit.askedServerGeneration)
+                if (state.generation != commit.askedGeneration || !isFenceCurrentLocked(commit.serverId, commitFence)) continue
                 accepted += commit
                 val nextEntries = entries ?: LinkedHashMap(state.entries).also { entries = it }
                 val prompts = commit.results.values.filterIsInstance<AppLinkResult.Consent>()
@@ -955,6 +1020,8 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
     private suspend fun persistAcceptedCommits(commits: List<PendingReadCommit>) {
         val resource = offlineResource ?: return
         for (commit in commits) {
+            val commitFence = GenerationFence(commit.askedGeneration, commit.askedServerGeneration)
+            if (!synchronized(stateGuardLock) { isFenceCurrentLocked(commit.serverId, commitFence) }) continue
             val accountIdAtStart = commit.accountIdAtStart ?: continue
             val fetchStartedAt = commit.fetchStartedAt ?: continue
             if (commit.limited.isNotEmpty()) continue
@@ -974,6 +1041,7 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
                 } else {
                     null
                 }
+            if (!synchronized(stateGuardLock) { isFenceCurrentLocked(commit.serverId, commitFence) }) continue
             if (sanitized != null && rawKind != null) {
                 runCatchingPreservingCancellation {
                     resource.write(diskKey, PersistedAppLinkPreviewRecord(rawKind, sanitized), startedAt = fetchStartedAt)
@@ -1003,14 +1071,20 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
         messageId: String,
         content: String,
         batch: AppLinkBatchRead,
-    ): Job =
-        scope.launch {
+    ): Job {
+        val fence = captureFence(serverId)
+        return scope.launch {
             val view = batch.view
             val readScope = appLinkReadScope(viewerKey, messageId, content, batch.mode)
-            val askedGeneration = _state.value.generation
             fun limitedOfView(): Map<String, Int>? =
-                _state.value.entries[readScope]?.takeIf { it.viewId == view.id && _state.value.generation == askedGeneration }
-                    ?.limited?.takeIf { it.isNotEmpty() }
+                synchronized(stateGuardLock) {
+                    applyPendingResetsOnStoreLocked()
+                    if (!isFenceCurrentLocked(serverId, fence)) {
+                        return@synchronized null
+                    }
+                    _state.value.entries[readScope]?.takeIf { it.viewId == view.id && _state.value.generation == fence.generation }
+                        ?.limited?.takeIf { it.isNotEmpty() }
+                }
             var asked: Int? = limitedOfView()?.values?.maxOrNull() ?: return@launch
             var lastBackoffMs = 0L
             while (view.rereads < APP_LINK_CARD_READ_RETRIES) {
@@ -1031,16 +1105,23 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
                     continue
                 }
                 val readKeys = urls.mapNotNull(::appLinkPreviewHref).toSet()
-                _state.update { state ->
-                    if (state.generation != askedGeneration) return@update state
-                    val entry = state.entries[readScope]?.takeIf { it.viewId == view.id } ?: return@update state
-                    val read = fetched.results.filter { (key, result) -> key in readKeys && key !in entry.results && result !is AppLinkResult.Consent }
-                    val limited = entry.limited.filterKeys { it !in urls } + fetched.limited
-                    state.copy(entries = state.entries + (readScope to entry.copy(results = entry.results + read, limited = limited)))
+                synchronized(stateGuardLock) {
+                    applyPendingResetsOnStoreLocked()
+                    if (!isFenceCurrentLocked(serverId, fence)) {
+                        return@launch
+                    }
+                    _state.update { state ->
+                        if (state.generation != fence.generation) return@update state
+                        val entry = state.entries[readScope]?.takeIf { it.viewId == view.id } ?: return@update state
+                        val read = fetched.results.filter { (key, result) -> key in readKeys && key !in entry.results && result !is AppLinkResult.Consent }
+                        val limited = entry.limited.filterKeys { it !in urls } + fetched.limited
+                        state.copy(entries = state.entries + (readScope to entry.copy(results = entry.results + read, limited = limited)))
+                    }
                 }
                 asked = fetched.limited.values.maxOrNull()
             }
         }
+    }
 
     /**
      * One read of a message's App links: the batched read of [batch]'s view (with its
@@ -1177,17 +1258,28 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
      * Runs on the store's dispatcher whoever calls it: the press calls from the UI thread, and the
      * view's request count and tickets are the store's.
      */
-    suspend fun rereadLink(viewerKey: String, serverId: String, messageId: String, content: String, batch: AppLinkBatchRead, url: String): Boolean =
-        withContext(storeContext) { rereadLinkOnStore(appLinkReadScope(viewerKey, messageId, content, batch.mode), serverId, messageId, batch, url) }
+    suspend fun rereadLink(viewerKey: String, serverId: String, messageId: String, content: String, batch: AppLinkBatchRead, url: String): Boolean {
+        val fence = captureFence(serverId)
+        return withContext(storeContext) {
+            rereadLinkOnStore(appLinkReadScope(viewerKey, messageId, content, batch.mode), serverId, messageId, batch, url, fence)
+        }
+    }
 
     /** The dispatcher of [scope]: what a caller on another thread hops to before it touches a view. */
     private val storeContext: CoroutineContext = scope.coroutineContext[ContinuationInterceptor] ?: EmptyCoroutineContext
 
-    private suspend fun rereadLinkOnStore(readScope: String, serverId: String, messageId: String, batch: AppLinkBatchRead, url: String): Boolean {
+    private suspend fun rereadLinkOnStore(
+        readScope: String,
+        serverId: String,
+        messageId: String,
+        batch: AppLinkBatchRead,
+        url: String,
+        fence: GenerationFence,
+    ): Boolean {
         var sends = 0
         while (sends < APP_LINK_PARTIAL_READ_TRIES) {
             sends += 1
-            when (val read = rereadLinks(readScope, serverId, messageId, batch, listOf(url), why = "press")) {
+            when (val read = rereadLinks(readScope, serverId, messageId, batch, listOf(url), why = "press", fence = fence)) {
                 AppLinkReread.Failed -> return false
                 is AppLinkReread.Read -> return url in read.cards
                 // A later request of the view took this one's place (two quick presses, a read of the whole
@@ -1221,9 +1313,19 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
         urls: List<String>,
         /** For the diagnostics: `press` (the person's own Refresh, or a button's re-read) or `changed`. */
         why: String,
+        fence: GenerationFence? = null,
     ): AppLinkReread {
-        val askedGeneration = _state.value.generation
         val line = "app_link_card_reread message=${messageId.take(8)} why=$why links=${urls.size}"
+        val effectiveFence =
+            synchronized(stateGuardLock) {
+                applyPendingResetsOnStoreLocked()
+                val current = fence ?: GenerationFence(activeGeneration, serverGenerations[serverId.trim()] ?: 0L)
+                if (!isFenceCurrentLocked(serverId, current)) {
+                    diagnosticsLogger("$line result=dropped reason=signed_out")
+                    return AppLinkReread.Failed
+                }
+                current
+            }
         val fetched =
             when (val read = fetch(messageId, serverId, batch, urls)) {
                 is AppLinkFetch.Answer -> read
@@ -1244,18 +1346,25 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
         var outcome = if (limited.isNotEmpty()) "kept reason=rate_limited" else "kept reason=no_card"
         if (fresh.isNotEmpty()) {
             flushPendingReadCommitsSync()
-            _state.update { state ->
-                if (state.generation != askedGeneration) {
+            synchronized(stateGuardLock) {
+                applyPendingResetsOnStoreLocked()
+                if (!isFenceCurrentLocked(serverId, effectiveFence)) {
                     outcome = "dropped reason=signed_out"
-                    return@update state
+                } else {
+                    _state.update { state ->
+                        if (state.generation != effectiveFence.generation) {
+                            outcome = "dropped reason=signed_out"
+                            return@update state
+                        }
+                        val entry = state.entries[readScope]
+                        if (entry == null) {
+                            outcome = "dropped reason=no_answer_held"
+                            return@update state
+                        }
+                        outcome = "applied"
+                        state.copy(entries = state.entries + (readScope to entry.copy(results = entry.results + fresh)))
+                    }
                 }
-                val entry = state.entries[readScope]
-                if (entry == null) {
-                    outcome = "dropped reason=no_answer_held"
-                    return@update state
-                }
-                outcome = "applied"
-                state.copy(entries = state.entries + (readScope to entry.copy(results = entry.results + fresh)))
             }
         }
         diagnosticsLogger("$line result=$outcome cards=${fresh.size} limited=${limited.size}")
@@ -1271,7 +1380,11 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
      * digests, and the cards it answers for [urls] replace those shown. Anything else stays as it is.
      */
     private suspend fun rereadWithGet(readScope: String, serverId: String, messageId: String, urls: List<String>): AppLinkReread {
-        val askedGeneration = _state.value.generation
+        val fence =
+            synchronized(stateGuardLock) {
+                applyPendingResetsOnStoreLocked()
+                GenerationFence(activeGeneration, serverGenerations[serverId.trim()] ?: 0L)
+            }
         val line = "app_link_card_reread message=${messageId.take(8)} why=changed get=true links=${urls.size}"
         if (!synchronized(stateGuardLock) { inFlight.add(readScope) }) return AppLinkReread.Superseded
         val fetched =
@@ -1288,10 +1401,15 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
         var applied = fresh.isEmpty()
         if (fresh.isNotEmpty()) {
             flushPendingReadCommitsSync()
-            _state.update { state ->
-                val entry = state.entries[readScope]?.takeIf { state.generation == askedGeneration } ?: return@update state
-                applied = true
-                state.copy(entries = state.entries + (readScope to entry.copy(results = entry.results + fresh)))
+            synchronized(stateGuardLock) {
+                applyPendingResetsOnStoreLocked()
+                if (isFenceCurrentLocked(serverId, fence)) {
+                    _state.update { state ->
+                        val entry = state.entries[readScope]?.takeIf { state.generation == fence.generation } ?: return@update state
+                        applied = true
+                        state.copy(entries = state.entries + (readScope to entry.copy(results = entry.results + fresh)))
+                    }
+                }
             }
         }
         diagnosticsLogger("$line result=${if (applied) "applied" else "dropped"} cards=${fresh.size}")
@@ -1583,29 +1701,45 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
         /** Read even when the answer is current (after a press, which changes what the App answers). */
         force: Boolean = false,
     ): Boolean {
-        val key = appLinkMessageCardKey(viewerKey, messageId)
-        if (!force) {
-            val state = _state.value
-            val held = state.messageCards[key]
-            if (held != null && held.cardRevision == cardRevision && state.messageCardSignatures[key] == state.messageCardSignature(viewerKey, held)) return true
-            // A row composed again while its read is on its way waits for that read (Raft's read budget is per person).
-            if (key in messageCardInFlight) return true
-        }
-        messageCardInFlight += key
-        try {
-            return readMessageCardNow(viewerKey, serverId, messageId, view, locale, key)
-        } finally {
-            messageCardInFlight -= key
+        val fence = captureFence(serverId)
+        return scope.raftWithStoreScope {
+            val key = appLinkMessageCardKey(viewerKey, messageId)
+            val skip =
+                synchronized(stateGuardLock) {
+                    applyPendingResetsOnStoreLocked()
+                    if (!isFenceCurrentLocked(serverId, fence)) return@synchronized true
+                    if (!force) {
+                        val state = _state.value
+                        val held = state.messageCards[key]
+                        if (held != null && held.cardRevision == cardRevision && state.messageCardSignatures[key] == state.messageCardSignature(viewerKey, held)) {
+                            return@synchronized true
+                        }
+                        // A row composed again while its read is on its way waits for that read (Raft's read budget is per person).
+                        if (key in messageCardInFlight) return@synchronized true
+                    }
+                    false
+                }
+            if (skip) return@raftWithStoreScope true
+            messageCardInFlight += key
+            try {
+                readMessageCardNow(viewerKey, serverId, messageId, view, locale, key, fence)
+            } finally {
+                messageCardInFlight -= key
+            }
         }
     }
 
     private val messageCardInFlight = mutableSetOf<String>()
 
-    private suspend fun readMessageCardNow(viewerKey: String, serverId: String, messageId: String, view: AppLinkCardView, locale: String, key: String): Boolean {
-        val (askedGeneration, askedServerGeneration) =
-            synchronized(stateGuardLock) {
-                _state.value.generation to (serverGenerations[serverId] ?: 0L)
-            }
+    private suspend fun readMessageCardNow(
+        viewerKey: String,
+        serverId: String,
+        messageId: String,
+        view: AppLinkCardView,
+        locale: String,
+        key: String,
+        fence: GenerationFence,
+    ): Boolean {
         view.seq += 1
         val seq = view.seq
         val response = callOrNull("message_card_read_error") { api.readLinkCards(messageId, serverId, messageCardReadRequestBody(view, locale)) }
@@ -1615,12 +1749,13 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
             diagnosticsLogger("message_card_read_failed code=${response?.code ?: -1}")
             return false
         }
-        live.handles.forEach { view.tickets[it.url] = it.ticket }
         val stamped = live.copy(readAtMillis = nowMillis())
         synchronized(stateGuardLock) {
-            if ((serverGenerations[serverId] ?: 0L) != askedServerGeneration) return true
+            applyPendingResetsOnStoreLocked()
+            if (!isFenceCurrentLocked(serverId, fence)) return true
+            live.handles.forEach { view.tickets[it.url] = it.ticket }
             _state.update { state ->
-                if (state.generation != askedGeneration) return@update state
+                if (state.generation != fence.generation) return@update state
                 val cards = LinkedHashMap(state.messageCards)
                 cards.remove(key)
                 cards[key] = stamped
@@ -1633,52 +1768,98 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
     }
 
     /** Allows the App's previews here; the messages that asked read again. */
-    fun allow(viewerKey: String, serverId: String, app: AppLinkPromptApp): Deferred<AppLinkConsentAnswer> =
-        scope.async {
+    fun allow(viewerKey: String, serverId: String, app: AppLinkPromptApp): Deferred<AppLinkConsentAnswer> {
+        val fence = captureFence(serverId)
+        return scope.async {
             flushPendingReadCommitsSync()
             val key = appLinkAppKey(viewerKey, app.id)
-            setStatus(key, AppLinkConsentStatus.Allowing)
-            val answer = appLinkConsentAnswerFor(callOrNull { api.allow(app.id, serverId) }, AppLinkConsentAnswer.Allowed)
-            when (answer) {
-                AppLinkConsentAnswer.Allowed -> {
-                    epochSeq += 1
-                    val epoch = epochSeq
-                    _state.update { it.copy(status = it.status + (key to AppLinkConsentStatus.Allowed), epoch = it.epoch + (key to epoch)) }
+            val proceed =
+                synchronized(stateGuardLock) {
+                    applyPendingResetsOnStoreLocked()
+                    if (!isFenceCurrentLocked(serverId, fence)) {
+                        false
+                    } else {
+                        setStatusLocked(key, AppLinkConsentStatus.Allowing, fence.generation)
+                        true
+                    }
                 }
-                AppLinkConsentAnswer.Unavailable -> setStatus(key, AppLinkConsentStatus.Unavailable)
-                else -> setStatus(key, AppLinkConsentStatus.Failed)
+            if (!proceed) return@async AppLinkConsentAnswer.Failed
+            val answer = appLinkConsentAnswerFor(callOrNull { api.allow(app.id, serverId) }, AppLinkConsentAnswer.Allowed)
+            synchronized(stateGuardLock) {
+                applyPendingResetsOnStoreLocked()
+                if (!isFenceCurrentLocked(serverId, fence)) {
+                    return@async answer
+                }
+                when (answer) {
+                    AppLinkConsentAnswer.Allowed -> {
+                        epochSeq += 1
+                        val epoch = epochSeq
+                        _state.update { state ->
+                            if (state.generation != fence.generation) return@update state
+                            state.copy(status = state.status + (key to AppLinkConsentStatus.Allowed), epoch = state.epoch + (key to epoch))
+                        }
+                    }
+                    AppLinkConsentAnswer.Unavailable -> setStatusLocked(key, AppLinkConsentStatus.Unavailable, fence.generation)
+                    else -> setStatusLocked(key, AppLinkConsentStatus.Failed, fence.generation)
+                }
             }
             answer
         }
+    }
 
     /** Declines the App's previews here: no prompt anywhere, the links stay plain. */
-    fun decline(viewerKey: String, serverId: String, app: AppLinkPromptApp): Deferred<AppLinkConsentAnswer> =
-        scope.async {
+    fun decline(viewerKey: String, serverId: String, app: AppLinkPromptApp): Deferred<AppLinkConsentAnswer> {
+        val fence = captureFence(serverId)
+        return scope.async {
             flushPendingReadCommitsSync()
             val key = appLinkAppKey(viewerKey, app.id)
-            val previous = _state.value.status[key]
-            setStatus(key, AppLinkConsentStatus.Declining)
-            val answer = appLinkConsentAnswerFor(callOrNull { api.decline(app.id, serverId) }, AppLinkConsentAnswer.Declined)
-            when (answer) {
-                AppLinkConsentAnswer.Declined -> setStatus(key, AppLinkConsentStatus.Declined)
-                AppLinkConsentAnswer.Unavailable -> setStatus(key, AppLinkConsentStatus.Unavailable)
-                else ->
-                    // Nothing changed on the server: put the prompt back as it was.
-                    _state.update { state ->
-                        val status =
-                            if (previous != null && previous != AppLinkConsentStatus.Declining) {
-                                state.status + (key to previous)
-                            } else {
-                                state.status - key
-                            }
-                        state.copy(status = status)
+            var previous: AppLinkConsentStatus? = null
+            val proceed =
+                synchronized(stateGuardLock) {
+                    applyPendingResetsOnStoreLocked()
+                    if (!isFenceCurrentLocked(serverId, fence)) {
+                        false
+                    } else {
+                        previous = _state.value.status[key]
+                        setStatusLocked(key, AppLinkConsentStatus.Declining, fence.generation)
+                        true
                     }
+                }
+            if (!proceed) return@async AppLinkConsentAnswer.Failed
+            val answer = appLinkConsentAnswerFor(callOrNull { api.decline(app.id, serverId) }, AppLinkConsentAnswer.Declined)
+            synchronized(stateGuardLock) {
+                applyPendingResetsOnStoreLocked()
+                if (!isFenceCurrentLocked(serverId, fence)) {
+                    return@async answer
+                }
+                when (answer) {
+                    AppLinkConsentAnswer.Declined -> setStatusLocked(key, AppLinkConsentStatus.Declined, fence.generation)
+                    AppLinkConsentAnswer.Unavailable -> setStatusLocked(key, AppLinkConsentStatus.Unavailable, fence.generation)
+                    else -> {
+                        // Nothing changed on the server: put the prompt back as it was.
+                        val previousStatus = previous
+                        _state.update { state ->
+                            if (state.generation != fence.generation) return@update state
+                            val status =
+                                if (previousStatus != null && previousStatus != AppLinkConsentStatus.Declining) {
+                                    state.status + (key to previousStatus)
+                                } else {
+                                    state.status - key
+                                }
+                            state.copy(status = status)
+                        }
+                    }
+                }
             }
             answer
         }
+    }
 
-    private fun setStatus(key: String, status: AppLinkConsentStatus) {
-        _state.update { it.copy(status = it.status + (key to status)) }
+    private fun setStatusLocked(key: String, status: AppLinkConsentStatus, expectedGeneration: Int) {
+        _state.update { state ->
+            if (state.generation != expectedGeneration) return@update state
+            state.copy(status = state.status + (key to status))
+        }
     }
 
     private suspend fun callOrNull(
