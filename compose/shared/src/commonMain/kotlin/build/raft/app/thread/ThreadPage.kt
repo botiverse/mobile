@@ -2997,6 +2997,13 @@ private fun SharedThreadRouteContentContent(
                 nowEpochMillis = loadingNowEpochMillis,
             )
         loadingSlotsBuilder = {
+            val loadingKnownReplyParentAccess =
+                resolveKnownReplyParentAccess(
+                    payload = payload,
+                    homeState = sharedHomeState,
+                    expectedServerId = loadingServerId,
+                    parentProjections = billingDirectoryProjections,
+                )
             rememberThreadDeferredLoadingScaffoldSlots(
                 payload = payload,
                 displayModel = headerDisplayModel,
@@ -3009,6 +3016,8 @@ private fun SharedThreadRouteContentContent(
                         accessResolution = renderSlice.accessResolution,
                         replyParentAuthority = renderSlice.replyParentAuthority,
                         composerDraftViewModel = composerDraftViewModel,
+                        knownReplyParentWritable = loadingKnownReplyParentAccess.writable,
+                        knownReplyParentArchived = loadingKnownReplyParentAccess.archived,
                         composerInstanceId = stableComposerInstanceId,
                         serverId = loadingServerId,
                         jointChannelId = composerJointChannelId,
@@ -5100,6 +5109,13 @@ private fun SharedThreadRouteContentContent(
             )
         val threadLounge = threadLoungeSelectionQuote.threadLounge
         val selectionQuoteTarget = threadLoungeSelectionQuote.selectionQuoteTarget
+        val knownReplyParentAccess =
+            resolveKnownReplyParentAccess(
+                payload = renderedThread,
+                homeState = sharedHomeState,
+                expectedServerId = headerProjectionServerId?.value ?: currentServerId,
+                parentProjections = billingDirectoryProjections,
+            )
         rememberThreadPageContentScaffoldSlots(
             providedValues = threadProvidedValues,
             foregroundBanner = foregroundBannerSlot,
@@ -5230,6 +5246,8 @@ private fun SharedThreadRouteContentContent(
             initialHomeAccessLookupComplete = renderSlice.initialHomeAccessLookupComplete,
             lastRefreshResultReason = renderSlice.lastRefreshResultReason,
             replyParentAuthority = renderSlice.replyParentAuthority,
+            knownReplyParentWritable = knownReplyParentAccess.writable,
+            knownReplyParentArchived = knownReplyParentAccess.archived,
             writeActionsEnabled = renderSlice.writeActionsEnabled,
             jointBillingNotice = jointBillingNotice,
             jointGraceDeadlineLabel = jointGraceDeadlineLabel,

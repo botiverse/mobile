@@ -4,11 +4,16 @@ import build.raft.app.nav.LocalRaftStackPageInMotion
 import build.raft.app.nonBlank
 import build.raft.app.normalizedThreadChannelKind
 import build.raft.app.parseConversationKindOrNull
+import build.raft.app.parsedThreadParentSurfaceKindOrNull
 import build.raft.app.resolveThreadRouteIdentity
 import build.raft.app.thread.resolveThreadRouteIdentity
 import build.raft.app.threadPayloadOwnerScopeId
 import build.raft.app.typedReplyParentConversationKindOrNull
+import build.raft.app.data.RaftAgentLounge
+import build.raft.app.data.RaftAgentLounges
 import build.raft.app.data.ScreenError
+import build.raft.app.data.SharedHomeContentState
+import build.raft.app.data.SharedHomeState
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.DataResult
 import build.raft.app.data.map
@@ -18,6 +23,7 @@ import build.raft.app.data.TasksUnassignedAssigneeFilterId
 import build.raft.app.data.tasksIdentityFilterId
 import build.raft.app.get
 import build.raft.app.messages
+import build.raft.app.model.ChannelActivityNotificationPreference
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
@@ -874,16 +880,107 @@ internal fun RaftThreadScreenPayload.isThreadPrimaryFooterReady(
         timelineSlice.status in ThreadResolvedContentStatuses &&
         !shouldRenderThreadEarlyLoadingShell(timelineSlice)
 
+internal data class KnownReplyParentAccess(
+    val writable: Boolean?,
+    val archived: Boolean,
+)
+
+/**
+ * Synchronous parent-channel writability and archive facts already held locally in [homeState]
+ * (live or durable identity cache for [expectedServerId]), [RaftAgentLounges], or
+ * [parentProjections] (`SharedConversationDirectory`).
+ *
+ * Used by [threadShowsOptimisticComposer] so a [RaftThreadSurfaceKind.ReplyThread] mounts and
+ * retains its optimistic composer while parent-channel permission is still
+ * [ReplyParentAuthorityStatus.Resolving] or [ReplyParentAuthorityStatus.Unknown], while immediately
+ * collapsing (without flashing the composer) whenever the parent channel is already known to be
+ * archived, read-only, or unjoined.
+ */
+internal fun resolveKnownReplyParentAccess(
+    payload: RaftThreadScreenPayload,
+    homeState: SharedHomeState? = null,
+    expectedServerId: String? = null,
+    parentProjections: Map<String, SharedConversationDirectoryProjection> = emptyMap(),
+    loungeLookup: (serverId: String?, parentChannelId: String) -> RaftAgentLounge? = { serverId, parentId ->
+        serverId?.let { RaftAgentLounges.lounge(it, parentId) } ?: RaftAgentLounges.loungeAnyServer(parentId)
+    },
+): KnownReplyParentAccess {
+    if (payload.surfaceKind != RaftThreadSurfaceKind.ReplyThread) {
+        return KnownReplyParentAccess(writable = null, archived = false)
+    }
+    if (payload.channelArchived) {
+        return KnownReplyParentAccess(writable = false, archived = true)
+    }
+    val parentChannelId =
+        payload.parentChannelId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return KnownReplyParentAccess(writable = null, archived = false)
+    val normalizedServerId = expectedServerId?.trim()?.takeIf { it.isNotEmpty() }
+    val homeContent =
+        (homeState?.content as? SharedHomeContentState.Content)?.takeIf { content ->
+            normalizedServerId == null || content.baseSnapshot.server.id.value == normalizedServerId
+        }
+    val snapshot = homeContent?.baseSnapshot
+    val parentRow =
+        snapshot?.channels?.firstOrNull { it.channelId?.value == parentChannelId }
+            ?: snapshot?.directMessages?.firstOrNull { it.channelId?.value == parentChannelId }
+    if (parentRow != null) {
+        if (parentRow.archived) {
+            return KnownReplyParentAccess(writable = false, archived = true)
+        }
+        if (!parentRow.loungeAgentId.isNullOrBlank()) {
+            val lounge = loungeLookup(normalizedServerId, parentChannelId)
+            val archived = lounge?.archived == true
+            val writable = if (archived) false else (lounge?.postable ?: parentRow.permissions.canSend)
+            return KnownReplyParentAccess(writable = writable, archived = archived)
+        }
+        val writable = parentRow.joined && parentRow.permissions.canSend
+        return KnownReplyParentAccess(writable = writable, archived = false)
+    }
+    val parentLounge = loungeLookup(normalizedServerId, parentChannelId)
+    if (parentLounge != null) {
+        return KnownReplyParentAccess(
+            writable = parentLounge.postable,
+            archived = parentLounge.archived,
+        )
+    }
+    val resolvedParentSurfaceKind = payload.parentSurfaceKind.parsedThreadParentSurfaceKindOrNull()
+    val projection =
+        parentProjections[parentChannelId]?.takeIf { candidate ->
+            candidate.canonicalChannelId.trim() == parentChannelId &&
+                candidate.surfaceKind != RaftThreadSurfaceKind.ReplyThread &&
+                (resolvedParentSurfaceKind == null || candidate.surfaceKind == resolvedParentSurfaceKind) &&
+                (normalizedServerId == null || candidate.serverId.isBlank() || candidate.serverId.trim() == normalizedServerId)
+        } ?: return KnownReplyParentAccess(writable = null, archived = false)
+    if (projection.archived) {
+        return KnownReplyParentAccess(writable = false, archived = true)
+    }
+    if (!projection.permissions.canSend || (!projection.joined && projection.loungeAgentId.isNullOrBlank())) {
+        return KnownReplyParentAccess(writable = false, archived = false)
+    }
+    val hasAuthoritativeCapabilities =
+        projection.channelCapabilities != null ||
+            projection.activityNotificationPreference != ChannelActivityNotificationPreference.Unsupported ||
+            !projection.loungeAgentId.isNullOrBlank()
+    return KnownReplyParentAccess(
+        writable = if (hasAuthoritativeCapabilities) true else null,
+        archived = false,
+    )
+}
+
 /**
  * Whether a conversation whose primary footer is not yet resolved ([isThreadPrimaryFooterReady] is
- * false — e.g. warm/durable frame while access refreshes, or cold loading shell) should show the
- * optimistic first-frame composer instead of an empty blank placeholder.
+ * false — e.g. warm/durable frame while access refreshes, or cold loading shell), or whose write
+ * authority is still settling after messages arrived, should show the optimistic first-frame
+ * composer instead of an empty blank placeholder.
  *
  * Admits only when there is NO known blocker: no access/load error, not permission-denied, not
  * limit-locked/frozen, not archived, not in an Agent Lounge footer state, on the Chat tab, with
- * composer enabled on the route surface, and not already known to be unjoined (reply threads whose
- * parent authority is still [ReplyParentAuthorityStatus.Resolving] are admitted optimistically
- * because cached/route reply payloads start with `joined = false` until parent authority resolves).
+ * composer enabled on the route surface, and not already known to be unjoined or read-only (reply
+ * threads whose parent authority is still [ReplyParentAuthorityStatus.Resolving] are admitted
+ * optimistically unless [knownParentWritable] is `false`; once parent authority settles to
+ * [ReplyParentAuthorityStatus.Unknown], [ReplyParentAuthorityStatus.Denied], or
+ * [ReplyParentAuthorityStatus.ParentDeleted], the optimistic composer yields to the explicit
+ * footer notice or read-only state).
  */
 internal fun threadShowsOptimisticComposer(
     accessResolution: ThreadAccessResolution,
@@ -897,6 +994,7 @@ internal fun threadShowsOptimisticComposer(
     externalFrozen: Boolean = false,
     loungeFooterActive: Boolean = false,
     replyParentAuthority: ReplyParentAuthorityStatus = ReplyParentAuthorityStatus.Resolving,
+    knownParentWritable: Boolean? = null,
 ): Boolean {
     if (accessResolution == ThreadAccessResolution.Error || accessResolution == ThreadAccessResolution.NoPermission) {
         return false
@@ -905,9 +1003,21 @@ internal fun threadShowsOptimisticComposer(
     if (composerLocked || channelArchived || externalFrozen || loungeFooterActive) return false
     if (!showComposer) return false
     if (RaftThreadTab.fromWireValue(selectedTab) != RaftThreadTab.Chat) return false
-    return joined ||
-        (surfaceKind == RaftThreadSurfaceKind.ReplyThread &&
-            replyParentAuthority == ReplyParentAuthorityStatus.Resolving)
+    if (surfaceKind == RaftThreadSurfaceKind.ReplyThread) {
+        if (
+            replyParentAuthority == ReplyParentAuthorityStatus.Denied ||
+                replyParentAuthority == ReplyParentAuthorityStatus.ParentDeleted ||
+                replyParentAuthority == ReplyParentAuthorityStatus.Unknown
+        ) {
+            return false
+        }
+        if (knownParentWritable == false) return false
+        return joined ||
+            knownParentWritable == true ||
+            replyParentAuthority == ReplyParentAuthorityStatus.Writable ||
+            replyParentAuthority == ReplyParentAuthorityStatus.Resolving
+    }
+    return joined
 }
 
 /**

@@ -1651,6 +1651,70 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         return currentScopedMemberProfile(serverId, cleanMemberId)
     }
 
+    /**
+     * Account- and server-fenced candidate lookup for [RaftKnownEntityResolver]: returns [memberId]'s
+     * active profile on [serverId] only when this store's live auth binding for [serverId] belongs to
+     * [accountId] (never leaking across accounts or servers, and ignoring non-authoritative message-author
+     * seeds or deleted agents).
+     */
+    @RaftCoreInternalApi fun knownMemberCandidate(
+        accountId: String,
+        serverId: ServerId,
+        memberId: String,
+    ): MemberProfile? {
+        val cleanAccountId = accountId.normalizedServerMembersId() ?: return null
+        val cleanServerId = serverId.value.normalizedServerMembersId() ?: return null
+        val cleanMemberId = memberId.normalizedServerMembersId() ?: return null
+        val scopedServerId = ServerId(cleanServerId)
+        val binding = currentDirectoryOwnerBinding(scopedServerId) ?: return null
+        if (binding.accountId != cleanAccountId || binding.serverId != cleanServerId) return null
+        val currentState = _state.value
+        val rosterProfile =
+            currentState.entryFor(scopedServerId)
+                ?.takeIf { entry ->
+                    entry.ownerAccountId == null ||
+                        entry.ownerAccountId.normalizedServerMembersId() == cleanAccountId
+                }
+                ?.membersById
+                ?.get(cleanMemberId)
+        val sliceProfile =
+            if (rosterProfile == null) {
+                currentOwnerChannelMemberSlices(scopedServerId)
+                    .asSequence()
+                    .filterNot { it.storedStandIn }
+                    .flatMap { it.members.asSequence() }
+                    .firstOrNull { it.id.value.trim() == cleanMemberId }
+            } else {
+                null
+            }
+        val cachedProfile =
+            if (rosterProfile == null && sliceProfile == null) {
+                currentState.profileCacheByServerId[cleanServerId]
+                    ?.get(cleanMemberId)
+                    ?.takeIf { cleanMemberId in currentState.authoritativeProfileCacheIdsByServerId[cleanServerId].orEmpty() }
+            } else {
+                null
+            }
+        val resolved =
+            (rosterProfile ?: sliceProfile ?: cachedProfile)
+                ?.takeUnless {
+                    !it.agentDeletedAt.isNullOrBlank() ||
+                        it.membershipStatus.equals("deleted", ignoreCase = true) ||
+                        it.isDeletedAgentProfile(cleanServerId)
+                }
+                ?.takeIf { profile ->
+                    val profileServerId = profile.serverId?.value?.normalizedServerMembersId()
+                    profileServerId == null || profileServerId == cleanServerId
+                }
+                ?: return null
+        if (resolved.avatar != null) return resolved
+        val durableAvatar =
+            durableMemberAvatarWireValue(scopedServerId, cleanMemberId)
+                ?.let(AvatarReference.Companion::fromWireValue)
+                ?: return resolved
+        return resolved.copy(avatar = durableAvatar)
+    }
+
     private fun currentChannelMembersOwner(serverId: ServerId): SharedServerChannelMembersOwnerBinding? {
         val serverKey = serverId.value.normalizedServerMembersId() ?: return null
         return channelMembersOwner(ServerId(serverKey))

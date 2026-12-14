@@ -4,6 +4,7 @@ import build.raft.app.MemberDetailIdentity
 import build.raft.app.RaftChannelKindGlyph
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.accepts
+import build.raft.app.canRetainThreadPageFor
 import build.raft.app.data.SharedConversationDirectoryProjection
 import build.raft.app.get
 import build.raft.app.messages
@@ -86,10 +87,14 @@ internal sealed interface ThreadHeaderProjectionInput {
     // the exact parent Channel/DM, never the child stream projection.
     val lookupIds: List<String>
     val surfaceKind: String
+    val dmPeerIdentity: MemberDetailIdentity?
+        get() = null
 
     fun accepts(projection: SharedConversationDirectoryProjection): Boolean
 
     fun acceptsForDisplay(projection: SharedConversationDirectoryProjection): Boolean
+
+    fun acceptsContentPayload(contentPayload: RaftThreadScreenPayload): Boolean
 
     fun displayModel(
         projection: SharedConversationDirectoryProjection?,
@@ -232,21 +237,35 @@ private data class DirectMessageThreadHeaderProjectionInput(
     override val lookupIds: List<String>
 ) : ThreadHeaderProjectionInput {
     override val surfaceKind: String = RaftThreadSurfaceKind.DirectMessage
+    override val dmPeerIdentity: MemberDetailIdentity?
+        get() = routePayload.dmPeerIdentity
 
     override fun accepts(projection: SharedConversationDirectoryProjection): Boolean =
         routePayload.acceptsConversationHeaderProjection(projection)
 
     override fun acceptsForDisplay(projection: SharedConversationDirectoryProjection): Boolean =
         accepts(projection) &&
-            threadHeaderSafeTitleOrNull(projection.title, lookupIds.toSet()) != null
+            threadHeaderSafeTitleOrNull(projection.title, routePayload.conversationHeaderIdentityIds()) != null
+
+    override fun acceptsContentPayload(contentPayload: RaftThreadScreenPayload): Boolean =
+        routePayload.acceptsDirectMessageHeaderContentPayload(contentPayload)
 
     override fun displayModel(
         projection: SharedConversationDirectoryProjection?,
         contentPayload: RaftThreadScreenPayload
-    ): ThreadHeaderDisplayModel =
-        projection?.takeIf(::acceptsForDisplay)
-            ?.let(routePayload::threadHeaderDisplayModelFromDirectory)
-            ?: contentPayload.threadHeaderFallbackDisplayModel()
+    ): ThreadHeaderDisplayModel {
+        val matchingContent = contentPayload.takeIf(::acceptsContentPayload)
+        return projection?.takeIf(::acceptsForDisplay)
+            ?.let { accepted ->
+                routePayload.threadHeaderDisplayModelFromDirectory(
+                    projection = accepted,
+                    matchingContentPayload = matchingContent,
+                )
+            }
+            ?: (matchingContent ?: routePayload).threadHeaderFallbackDisplayModel(
+                fallbackDmPeerIdentity = routePayload.dmPeerIdentity,
+            )
+    }
 }
 
 private data class ChannelThreadHeaderProjectionInput(
@@ -262,13 +281,23 @@ private data class ChannelThreadHeaderProjectionInput(
         accepts(projection) &&
             threadHeaderSafeTitleOrNull(projection.title, lookupIds.toSet()) != null
 
+    override fun acceptsContentPayload(contentPayload: RaftThreadScreenPayload): Boolean =
+        routePayload.acceptsChannelHeaderContentPayload(contentPayload)
+
     override fun displayModel(
         projection: SharedConversationDirectoryProjection?,
         contentPayload: RaftThreadScreenPayload
-    ): ThreadHeaderDisplayModel =
-        projection?.takeIf(::acceptsForDisplay)
-            ?.let(routePayload::threadHeaderDisplayModelFromDirectory)
-            ?: contentPayload.threadHeaderFallbackDisplayModel()
+    ): ThreadHeaderDisplayModel {
+        val matchingContent = contentPayload.takeIf(::acceptsContentPayload)
+        return projection?.takeIf(::acceptsForDisplay)
+            ?.let { accepted ->
+                routePayload.threadHeaderDisplayModelFromDirectory(
+                    projection = accepted,
+                    matchingContentPayload = matchingContent,
+                )
+            }
+            ?: (matchingContent ?: routePayload).threadHeaderFallbackDisplayModel()
+    }
 }
 
 private data class ReplyThreadHeaderProjectionInput(
@@ -283,21 +312,33 @@ private data class ReplyThreadHeaderProjectionInput(
     override fun acceptsForDisplay(projection: SharedConversationDirectoryProjection): Boolean =
         accepts(projection) && projection.replyThreadParentSubtitle() != null
 
+    override fun acceptsContentPayload(contentPayload: RaftThreadScreenPayload): Boolean =
+        routePayload.acceptsReplyHeaderContentPayload(contentPayload)
+
     override fun displayModel(
         projection: SharedConversationDirectoryProjection?,
         contentPayload: RaftThreadScreenPayload
-    ): ThreadHeaderDisplayModel =
-        projection?.takeIf(::acceptsForDisplay)
-            ?.let(routePayload::threadHeaderDisplayModelFromDirectory)
-            ?: contentPayload.threadHeaderFallbackDisplayModel()
+    ): ThreadHeaderDisplayModel {
+        val matchingContent = contentPayload.takeIf(::acceptsContentPayload)
+        return projection?.takeIf(::acceptsForDisplay)
+            ?.let { accepted ->
+                routePayload.threadHeaderDisplayModelFromDirectory(
+                    projection = accepted,
+                    matchingContentPayload = matchingContent,
+                )
+            }
+            ?: (matchingContent ?: routePayload).threadHeaderFallbackDisplayModel()
+    }
 }
 
 /**
  * Header display with the known-entity candidate tier. Precedence: the accepted directory
  * projection (hub, includes destination canonical detail) > the page's own loaded title >
- * [knownCandidate] (in-memory Home/hub row matched to this route's account+server+id) > the
- * generic fallback. A candidate therefore only fills the first frames before canonical state
- * exists and can never override it.
+ * [knownCandidate] (in-memory hub/Home/Activity/Members row matched to this route's
+ * account+server+id) > identity-matched loading payload fields > the generic fallback.
+ * A candidate therefore only fills the first frames before canonical state exists and can
+ * never override it, and a mismatched [contentPayload] from a previous conversation is
+ * never read.
  */
 internal fun ThreadHeaderProjectionInput.displayModelWithKnownCandidate(
     projection: SharedConversationDirectoryProjection?,
@@ -306,14 +347,39 @@ internal fun ThreadHeaderProjectionInput.displayModelWithKnownCandidate(
 ): ThreadHeaderDisplayModel {
     val accepted = projection?.takeIf(::acceptsForDisplay)
     if (accepted != null) return displayModel(accepted, contentPayload)
-    if (contentPayload.loadedConversationHeaderTitleOrNull() != null) return displayModel(null, contentPayload)
-    return displayModel(knownCandidate?.takeIf(::acceptsForDisplay), contentPayload)
+    val contentMatchesRoute = acceptsContentPayload(contentPayload)
+    if (contentMatchesRoute && contentPayload.loadedConversationHeaderTitleOrNull() != null) {
+        return displayModel(null, contentPayload)
+    }
+    val acceptedKnown = knownCandidate?.takeIf(::acceptsForDisplay)
+    if (acceptedKnown != null) {
+        val fromKnown = displayModel(acceptedKnown, contentPayload)
+        if (
+            contentMatchesRoute &&
+            surfaceKind == RaftThreadSurfaceKind.Channel &&
+            fromKnown.subtitle == null
+        ) {
+            val fallbackSubtitle = contentPayload.candidateConversationHeaderSubtitleOrNull()
+            if (fallbackSubtitle != null) {
+                return fromKnown.copy(subtitle = fallbackSubtitle)
+            }
+        }
+        return fromKnown
+    }
+    return displayModel(null, contentPayload)
 }
 
-internal fun RaftThreadScreenPayload.threadHeaderFallbackDisplayModel(): ThreadHeaderDisplayModel {
+internal fun RaftThreadScreenPayload.threadHeaderFallbackDisplayModel(): ThreadHeaderDisplayModel =
+    threadHeaderFallbackDisplayModel(fallbackDmPeerIdentity = null)
+
+private fun RaftThreadScreenPayload.threadHeaderFallbackDisplayModel(
+    fallbackDmPeerIdentity: MemberDetailIdentity?,
+): ThreadHeaderDisplayModel {
     return when (surfaceKind) {
         RaftThreadSurfaceKind.DirectMessage -> {
-            val titleCandidate = loadedConversationHeaderTitleOrNull()
+            val titleCandidate =
+                candidateConversationHeaderTitleOrNull()
+                    ?: candidateDirectMessageHeaderPeerNameOrNull()
             val displayTitle = threadHeaderDisplayTitle(titleCandidate, surfaceKind)
             ThreadHeaderDisplayModel(
                 title = displayTitle,
@@ -322,16 +388,18 @@ internal fun RaftThreadScreenPayload.threadHeaderFallbackDisplayModel(): ThreadH
                 channelKind = channelKind,
                 dmPeerAvatarWireValue = dmPeerAvatarUrl?.takeIf { it.isNotBlank() },
                 dmPeerAvatarLabel =
-                    dmPeerAvatarLabel?.takeIf { it.isNotBlank() }
+                    dmPeerAvatarLabel
+                        ?.takeIf { it.isNotBlank() }
+                        ?.takeUnless { titleCandidate == null && dmPeerName?.isGenericThreadHeaderFallbackLabel() == true }
                         ?: displayTitle.take(2).uppercase(),
-                dmPeerIdentity = dmPeerIdentity
+                dmPeerIdentity = dmPeerIdentity ?: fallbackDmPeerIdentity
             )
         }
         RaftThreadSurfaceKind.Channel -> {
-            val titleCandidate = loadedConversationHeaderTitleOrNull()
+            val titleCandidate = candidateConversationHeaderTitleOrNull()
             ThreadHeaderDisplayModel(
                 title = threadHeaderDisplayTitle(titleCandidate, surfaceKind),
-                subtitle = loadedConversationHeaderSubtitleOrNull(),
+                subtitle = candidateConversationHeaderSubtitleOrNull(),
                 surfaceKind = surfaceKind,
                 channelKind = channelKind
             )
@@ -350,23 +418,37 @@ internal fun RaftThreadScreenPayload.threadHeaderFallbackDisplayModel(): ThreadH
 }
 
 internal fun RaftThreadScreenPayload.threadHeaderDisplayModelFromDirectory(
-    projection: SharedConversationDirectoryProjection?
+    projection: SharedConversationDirectoryProjection?,
+): ThreadHeaderDisplayModel =
+    threadHeaderDisplayModelFromDirectory(projection = projection, matchingContentPayload = null)
+
+private fun RaftThreadScreenPayload.threadHeaderDisplayModelFromDirectory(
+    projection: SharedConversationDirectoryProjection?,
+    matchingContentPayload: RaftThreadScreenPayload?,
 ): ThreadHeaderDisplayModel {
     val directory = projection?.takeIf(::acceptsThreadHeaderDirectoryProjection)
-    if (directory == null) return threadHeaderFallbackDisplayModel()
+    if (directory == null) return (matchingContentPayload ?: this).threadHeaderFallbackDisplayModel(dmPeerIdentity)
     return when (surfaceKind) {
         RaftThreadSurfaceKind.DirectMessage -> {
             val displayTitle = threadHeaderDisplayTitle(directory.title, surfaceKind)
+            val resolvedPeerIdentity =
+                directory.peerIdentity
+                    ?: matchingContentPayload?.dmPeerIdentity
+                    ?: dmPeerIdentity
+            val resolvedAvatarWireValue =
+                directory.avatarWireValue
+                    ?: matchingContentPayload?.dmPeerAvatarUrl?.takeIf { it.isNotBlank() }
+                    ?: dmPeerAvatarUrl?.takeIf { it.isNotBlank() }
             ThreadHeaderDisplayModel(
                 title = displayTitle,
                 subtitle = null,
                 surfaceKind = surfaceKind,
                 channelKind = directory.channelKind,
-                dmPeerAvatarWireValue = directory.avatarWireValue,
+                dmPeerAvatarWireValue = resolvedAvatarWireValue,
                 dmPeerAvatarLabel =
                     directory.avatarLabel.takeIf { it.isNotBlank() }
                         ?: displayTitle.take(2).uppercase(),
-                dmPeerIdentity = directory.peerIdentity
+                dmPeerIdentity = resolvedPeerIdentity
             )
         }
         RaftThreadSurfaceKind.Channel ->
@@ -394,23 +476,125 @@ internal fun RaftThreadScreenPayload.threadHeaderDisplayModelFromDirectory(
                     ?: channelKind
             )
         else ->
-            threadHeaderFallbackDisplayModel()
+            (matchingContentPayload ?: this).threadHeaderFallbackDisplayModel(dmPeerIdentity)
     }
 }
 
 private fun RaftThreadScreenPayload.loadedConversationHeaderTitleOrNull(): String? {
     if (!hasLoadedConversationHeaderContent() && !isTaskConversationSurface()) return null
-    return threadHeaderSafeTitleOrNull(title, conversationHeaderLookupIds().toSet())
+    return threadHeaderSafeTitleOrNull(title, conversationHeaderIdentityIds())
         ?.takeUnless { it.isGenericThreadHeaderFallbackLabel() }
 }
 
-private fun RaftThreadScreenPayload.loadedConversationHeaderSubtitleOrNull(): String? {
-    if (!hasLoadedConversationHeaderContent()) return null
-    return subtitle?.takeIf { it.isNotBlank() }
+private fun RaftThreadScreenPayload.candidateConversationHeaderTitleOrNull(): String? {
+    if (!allowsCandidateConversationHeaderFields() && !isTaskConversationSurface()) return null
+    return threadHeaderSafeTitleOrNull(title, conversationHeaderIdentityIds())
+        ?.takeUnless { it.isGenericThreadHeaderFallbackLabel() }
+}
+
+private fun RaftThreadScreenPayload.candidateDirectMessageHeaderPeerNameOrNull(): String? {
+    if (surfaceKind != RaftThreadSurfaceKind.DirectMessage || !allowsCandidateConversationHeaderFields()) return null
+    return threadHeaderSafeTitleOrNull(dmPeerName, conversationHeaderIdentityIds())
+        ?.takeUnless { it.isGenericThreadHeaderFallbackLabel() }
+}
+
+private fun RaftThreadScreenPayload.candidateConversationHeaderSubtitleOrNull(): String? {
+    if (!allowsCandidateConversationHeaderFields()) return null
+    val candidate = subtitle?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    if (threadHeaderIdentityLikeTitle(candidate, conversationHeaderIdentityIds())) return null
+    return subtitle.takeIf { it.isNotBlank() }
 }
 
 private fun RaftThreadScreenPayload.hasLoadedConversationHeaderContent(): Boolean =
     status == "content" || status == "empty"
+
+private fun RaftThreadScreenPayload.allowsCandidateConversationHeaderFields(): Boolean =
+    hasLoadedConversationHeaderContent() || status == "loading"
+
+private fun RaftThreadScreenPayload.conversationHeaderIdentityIds(): Set<String> {
+    val peerId = dmPeerIdentity?.memberId?.value?.trim()?.takeIf { it.isNotBlank() }
+    return if (peerId == null) {
+        conversationHeaderLookupIds().toSet()
+    } else {
+        conversationHeaderLookupIds().toSet() + peerId
+    }
+}
+
+private fun RaftThreadScreenPayload.acceptsChannelHeaderContentPayload(
+    contentPayload: RaftThreadScreenPayload,
+): Boolean {
+    if (contentPayload.surfaceKind != RaftThreadSurfaceKind.Channel) return false
+    if (isTaskConversationSurface() != contentPayload.isTaskConversationSurface()) return false
+    val targetChannelId = resolveThreadRouteIdentity().timelineChannelId
+    val contentChannelId = contentPayload.resolveThreadRouteIdentity().timelineChannelId
+    if (targetChannelId != null) {
+        if (contentChannelId != targetChannelId) return false
+    } else {
+        if (contentChannelId != null) return false
+        if (instanceId.isNotBlank() && contentPayload.instanceId.isNotBlank() && instanceId != contentPayload.instanceId) {
+            return false
+        }
+    }
+    val targetKind =
+        resolveThreadRouteIdentity().channelKind.normalizedHeaderChannelKind()
+            ?: channelKind.normalizedHeaderChannelKind()
+    val candidateKind =
+        contentPayload.resolveThreadRouteIdentity().channelKind.normalizedHeaderChannelKind()
+            ?: contentPayload.channelKind.normalizedHeaderChannelKind()
+    if (
+        targetKind != null &&
+        targetKind != RaftThreadSurfaceKind.Channel &&
+        candidateKind != null &&
+        candidateKind != RaftThreadSurfaceKind.Channel &&
+        targetKind != candidateKind
+    ) {
+        return false
+    }
+    return true
+}
+
+private fun RaftThreadScreenPayload.acceptsDirectMessageHeaderContentPayload(
+    contentPayload: RaftThreadScreenPayload,
+): Boolean {
+    if (contentPayload.surfaceKind != RaftThreadSurfaceKind.DirectMessage) return false
+    val targetChannelId = resolveThreadRouteIdentity().timelineChannelId
+    val contentChannelId = contentPayload.resolveThreadRouteIdentity().timelineChannelId
+    if (targetChannelId != null) {
+        if (contentChannelId != targetChannelId) return false
+    } else {
+        if (contentChannelId != null) return false
+        if (instanceId.isNotBlank() && contentPayload.instanceId.isNotBlank() && instanceId != contentPayload.instanceId) {
+            return false
+        }
+    }
+    val targetPeer = dmPeerIdentity
+    val contentPeer = contentPayload.dmPeerIdentity
+    if (targetPeer != null && contentPeer != null) {
+        if (targetPeer.kind != contentPeer.kind) return false
+        if (targetPeer.memberId.value.trim() != contentPeer.memberId.value.trim()) return false
+        val targetPeerServer = targetPeer.sourceServerId?.value?.trim()?.takeIf(String::isNotBlank)
+        val contentPeerServer = contentPeer.sourceServerId?.value?.trim()?.takeIf(String::isNotBlank)
+        if (targetPeerServer != null && contentPeerServer != null && targetPeerServer != contentPeerServer) {
+            return false
+        }
+    }
+    return true
+}
+
+private fun RaftThreadScreenPayload.acceptsReplyHeaderContentPayload(
+    contentPayload: RaftThreadScreenPayload,
+): Boolean {
+    if (contentPayload.surfaceKind != RaftThreadSurfaceKind.ReplyThread) return false
+    val targetParentId = parentChannelId?.trim()?.takeIf(String::isNotBlank)
+    val contentParentId = contentPayload.parentChannelId?.trim()?.takeIf(String::isNotBlank)
+    if (targetParentId != null && contentParentId != null && targetParentId != contentParentId) return false
+    val targetParentSurface = parentSurfaceKind.parsedThreadParentSurfaceKindOrNull()
+    val contentParentSurface = contentPayload.parentSurfaceKind.parsedThreadParentSurfaceKindOrNull()
+    if (targetParentSurface != null && contentParentSurface != null && targetParentSurface != contentParentSurface) {
+        return false
+    }
+    return resolveThreadRouteIdentity().canRetainThreadPageFor(contentPayload.resolveThreadRouteIdentity())
+}
 
 internal fun RaftThreadScreenPayload.acceptsThreadHeaderDirectoryProjection(
     projection: SharedConversationDirectoryProjection

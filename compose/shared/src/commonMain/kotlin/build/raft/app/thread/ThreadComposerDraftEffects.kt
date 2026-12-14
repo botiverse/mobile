@@ -24,6 +24,11 @@ import build.raft.app.data.PlatformFile
 import build.raft.app.data.runCatchingPreservingCancellation
 import build.raft.app.normalizeThreadAttachmentUploadDraftKey
 import build.raft.app.recoverOrphanedThreadComposerUploads
+import build.raft.app.resources.Res
+import build.raft.app.resources.stringResource
+import build.raft.app.resources.task_conversation_send_failed
+import build.raft.app.resources.thread_parent_authority_resolving
+import build.raft.app.resources.thread_parent_channel_deleted_composer
 import build.raft.app.threadAttachmentUploadAttemptIdentity
 import build.raft.app.threadAttachmentUploadFile
 import kotlin.coroutines.resume
@@ -221,6 +226,76 @@ internal fun ThreadComposerDraftUploadEffects(
     }
 }
 
+internal const val ThreadDeferredComposerSendTimeoutMillis = 10_000L
+
+internal enum class DeferredComposerSendDecision {
+    FlushNow,
+    KeepWaiting,
+    Abort,
+}
+
+internal fun resolveDeferredComposerSendDecision(
+    currentThreadState: SharedThreadState,
+    renderSlice: SharedThreadRenderSlice,
+    renderedThread: RaftThreadScreenPayload,
+    sendTargetChannelId: String?,
+    threadLimitLocked: Boolean,
+): DeferredComposerSendDecision {
+    val canFlushNow =
+        !threadLimitLocked &&
+            sendTargetChannelId != null &&
+            (
+                (
+                    renderSlice.accessResolution == ThreadAccessResolution.Resolved &&
+                        renderSlice.writeActionsEnabled &&
+                        !renderedThread.channelArchived &&
+                        renderedThread.joined &&
+                        renderedThread.canSend
+                ) ||
+                    (
+                        renderSlice.accessResolution == ThreadAccessResolution.Loading &&
+                            currentThreadState.allowsOptimisticSendWhileAccessLoading(
+                                sendChannelId = sendTargetChannelId,
+                                limitLocked = threadLimitLocked,
+                            )
+                    )
+            )
+    if (canFlushNow) return DeferredComposerSendDecision.FlushNow
+    val keepWaitingForTargetOrAccess =
+        (
+            renderSlice.accessResolution == ThreadAccessResolution.Loading &&
+                currentThreadState.canDeferOptimisticSendWhileAccessLoading(limitLocked = threadLimitLocked)
+        ) ||
+            (
+                !threadLimitLocked &&
+                    !renderedThread.channelArchived &&
+                    renderedThread.status != "error" &&
+                    renderedThread.status != "no_permission" &&
+                    (
+                        (sendTargetChannelId == null && renderedThread.status == "loading") ||
+                            (
+                                renderSlice.accessResolution == ThreadAccessResolution.Resolved &&
+                                    !renderSlice.canonicalAccessResolved &&
+                                    !renderSlice.writeActionsEnabled &&
+                                    renderedThread.surfaceKind != RaftThreadSurfaceKind.ReplyThread &&
+                                    renderedThread.joined
+                            ) ||
+                            (
+                                !renderSlice.writeActionsEnabled &&
+                                    renderedThread.surfaceKind == RaftThreadSurfaceKind.ReplyThread &&
+                                    renderSlice.accessResolution != ThreadAccessResolution.Error &&
+                                    renderSlice.accessResolution != ThreadAccessResolution.NoPermission &&
+                                    renderSlice.replyParentAuthority == ReplyParentAuthorityStatus.Resolving
+                            )
+                    )
+            )
+    return if (keepWaitingForTargetOrAccess) {
+        DeferredComposerSendDecision.KeepWaiting
+    } else {
+        DeferredComposerSendDecision.Abort
+    }
+}
+
 /**
  * The composer's deferred sends: the optimistic send held until the conversation's access
  * resolves, and the external-share auto-send once its uploads finish. Takes the page's states,
@@ -243,6 +318,8 @@ internal fun ThreadComposerDeferredSendEffects(
     externalShareExpectedAuthorityState: MutableState<build.raft.app.data.RaftExpectedAuthBinding?>,
     latestPerformComposerSendState: State<() -> Boolean>,
     latestHandleComposerSendRequestState: State<(ThreadComposerSendRequest) -> ThreadComposerSendAdmission>,
+    deferredSendTimeoutMillis: Long = ThreadDeferredComposerSendTimeoutMillis,
+    onToast: ((String) -> Unit)? = null,
 ) {
     val renderSlice by renderSliceState
     var externalShareSendRequested by externalShareSendRequestedState
@@ -251,6 +328,26 @@ internal fun ThreadComposerDeferredSendEffects(
     val latestHandleComposerSendRequest by latestHandleComposerSendRequestState
     val pendingOptimisticSend = pendingOptimisticSendState.value
     val sendTargetChannelId = renderedThread.composerSendTargetChannelId()
+    val emitToast = onToast ?: bridge::toast
+    val permissionsResolvingToast = stringResource(Res.string.thread_parent_authority_resolving)
+    val deferredSendAbortToast =
+        stringResource(
+            when {
+                renderSlice.replyParentAuthority == ReplyParentAuthorityStatus.ParentDeleted ->
+                    Res.string.thread_parent_channel_deleted_composer
+                renderedThread.surfaceKind == RaftThreadSurfaceKind.ReplyThread &&
+                    (
+                        renderSlice.replyParentAuthority == ReplyParentAuthorityStatus.Unknown ||
+                            renderSlice.replyParentAuthority == ReplyParentAuthorityStatus.Resolving
+                    ) &&
+                    !threadLimitLocked &&
+                    !renderedThread.channelArchived &&
+                    renderSlice.accessResolution != ThreadAccessResolution.NoPermission ->
+                    Res.string.thread_parent_authority_resolving
+                else ->
+                    Res.string.task_conversation_send_failed
+            }
+        )
     LaunchedEffect(
         pendingOptimisticSend,
         renderSlice.accessResolution,
@@ -266,67 +363,46 @@ internal fun ThreadComposerDeferredSendEffects(
     ) {
         val pending = pendingOptimisticSend ?: return@LaunchedEffect
         val currentThreadState = threadViewModel.state.value
-        val canFlushNow =
-            !threadLimitLocked &&
-                sendTargetChannelId != null &&
-                (
-                    (
-                        renderSlice.accessResolution == ThreadAccessResolution.Resolved &&
-                            renderSlice.writeActionsEnabled &&
-                            !renderedThread.channelArchived &&
-                            renderedThread.joined &&
-                            renderedThread.canSend
-                    ) ||
-                        currentThreadState.allowsOptimisticSendWhileAccessLoading(
-                            sendChannelId = sendTargetChannelId,
-                            limitLocked = threadLimitLocked,
-                        )
-                )
-        if (canFlushNow) {
-            pendingOptimisticSendState.value = null
-            val latestDraft = composerDraftViewModel.state.value
-            val resolvedRequest =
-                pending.copy(
-                    value = TextFieldValue(latestDraft.seedText),
-                    asTask = latestDraft.seedAsTask,
-                )
-            latestHandleComposerSendRequest(resolvedRequest)
-            return@LaunchedEffect
-        }
-        val keepWaitingForTargetOrAccess =
-            currentThreadState.canDeferOptimisticSendWhileAccessLoading(limitLocked = threadLimitLocked) ||
-                (
-                    !threadLimitLocked &&
-                        !renderedThread.channelArchived &&
-                        renderedThread.status != "error" &&
-                        renderedThread.status != "no_permission" &&
-                        (
-                            (sendTargetChannelId == null && renderedThread.status == "loading") ||
-                                (
-                                    renderSlice.accessResolution == ThreadAccessResolution.Resolved &&
-                                        !renderSlice.canonicalAccessResolved &&
-                                        !renderSlice.writeActionsEnabled &&
-                                        renderedThread.surfaceKind != RaftThreadSurfaceKind.ReplyThread &&
-                                        renderedThread.joined
-                                )
-                        )
-                )
-        if (keepWaitingForTargetOrAccess) {
-            delay(10_000L)
-            if (pendingOptimisticSendState.value === pending) {
+        when (
+            resolveDeferredComposerSendDecision(
+                currentThreadState = currentThreadState,
+                renderSlice = renderSlice,
+                renderedThread = renderedThread,
+                sendTargetChannelId = sendTargetChannelId,
+                threadLimitLocked = threadLimitLocked,
+            )
+        ) {
+            DeferredComposerSendDecision.FlushNow -> {
                 pendingOptimisticSendState.value = null
-                bridge.log("thread_composer_deferred_send_aborted reason=access_timeout")
+                val latestDraft = composerDraftViewModel.state.value
+                val resolvedRequest =
+                    pending.copy(
+                        value = TextFieldValue(latestDraft.seedText),
+                        asTask = latestDraft.seedAsTask,
+                    )
+                latestHandleComposerSendRequest(resolvedRequest)
             }
-            return@LaunchedEffect
+            DeferredComposerSendDecision.KeepWaiting -> {
+                delay(deferredSendTimeoutMillis)
+                if (pendingOptimisticSendState.value === pending) {
+                    pendingOptimisticSendState.value = null
+                    emitToast(permissionsResolvingToast)
+                    bridge.log("thread_composer_deferred_send_aborted reason=access_timeout")
+                }
+            }
+            DeferredComposerSendDecision.Abort -> {
+                pendingOptimisticSendState.value = null
+                emitToast(deferredSendAbortToast)
+                bridge.log(
+                    "thread_composer_deferred_send_aborted " +
+                        "accessResolution=${renderSlice.accessResolution.name} " +
+                        "replyParentAuthority=${renderSlice.replyParentAuthority.name} " +
+                        "writeActions=${renderSlice.writeActionsEnabled} " +
+                        "limitLocked=$threadLimitLocked archived=${renderedThread.channelArchived} " +
+                        "joined=${renderedThread.joined} canSend=${renderedThread.canSend}"
+                )
+            }
         }
-        pendingOptimisticSendState.value = null
-        bridge.log(
-            "thread_composer_deferred_send_aborted " +
-                "accessResolution=${renderSlice.accessResolution.name} " +
-                "writeActions=${renderSlice.writeActionsEnabled} " +
-                "limitLocked=$threadLimitLocked archived=${renderedThread.channelArchived} " +
-                "joined=${renderedThread.joined} canSend=${renderedThread.canSend}"
-        )
     }
     LaunchedEffect(composerDraftViewModel, threadInstanceKey) {
         composerDraftViewModel.state.collect { draftState ->

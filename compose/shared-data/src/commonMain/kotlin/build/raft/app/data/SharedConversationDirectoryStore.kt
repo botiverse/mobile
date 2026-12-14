@@ -562,6 +562,110 @@ private fun HomeConversationRow.mayClaimDirectoryAlias(id: String): Boolean =
 ): SharedConversationDirectoryState =
     items.toSharedConversationDirectoryState(server.id, dmPeerNames, logger)
 
+/**
+ * Account- and server-fenced candidate lookup for [RaftKnownEntityResolver]: resolves a channel,
+ * direct message, or reply-thread parent conversation from in-memory Activity rows when the Home
+ * sidebar does not carry it (e.g. an unjoined channel or thread opened from Activity, or a cold
+ * Activity-first entry). Activity rows carry message previews rather than channel descriptions, so
+ * [SharedConversationDirectoryProjection.subtitle] is always null here.
+ */
+@RaftCoreInternalApi internal fun SharedActivityState.resolveKnownActivityConversationCandidate(
+    accountId: String,
+    serverId: ServerId,
+    id: String,
+): SharedConversationDirectoryProjection? {
+    val cleanAccount = accountId.trim().takeIf { it.isNotBlank() } ?: return null
+    val cleanServer = serverId.value.trim().takeIf { it.isNotBlank() } ?: return null
+    val cleanId = id.trim().takeIf { it.isNotBlank() } ?: return null
+    if (ownerUserId?.trim() != cleanAccount || ownerServerId?.trim() != cleanServer) return null
+    val candidateSnapshots =
+        buildList {
+            snapshot?.takeIf { it.server.id.value.trim() == cleanServer }?.let(::add)
+            filterSnapshots.values.forEach { filterSnapshot ->
+                if (filterSnapshot.server.id.value.trim() == cleanServer && filterSnapshot !== snapshot) {
+                    add(filterSnapshot)
+                }
+            }
+        }
+    if (candidateSnapshots.isEmpty()) return null
+    val rows = candidateSnapshots.asSequence().flatMap { it.items.asSequence() }
+
+    for (item in rows) {
+        if (
+            item.kind == InboxItemKind.Thread ||
+            item.kind == InboxItemKind.Object ||
+            item.kind == InboxItemKind.System ||
+            item.isTaskConversation
+        ) {
+            continue
+        }
+        if (item.channelId.value.trim() != cleanId) continue
+        val rawChannelType = item.channelType?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        val conversationKind =
+            if (rawChannelType == "joint") {
+                ConversationKind.Joint
+            } else {
+                item.directoryConversationKind()
+            }
+        val rawTitle =
+            if (conversationKind == ConversationKind.DirectMessage) {
+                dmPeerNames[cleanId]?.takeIf { it.isNotBlank() } ?: item.channelName
+            } else {
+                item.channelName
+            }
+        val safeTitle = rawTitle.safeInboxDisplayNameOrNull(additionalIdentityIds = setOf(cleanId)) ?: continue
+        return SharedConversationDirectoryProjection(
+            serverId = cleanServer,
+            canonicalChannelId = cleanId,
+            aliases = setOf(cleanId),
+            conversationKind = conversationKind,
+            surfaceKind = conversationKind.toRaftSurfaceKind(),
+            channelKind = rawChannelType ?: conversationKind.toDirectoryChannelType(),
+            title = safeTitle,
+            subtitle = null,
+            avatarWireValue = null,
+            avatarLabel = safeTitle.take(2).uppercase(),
+        )
+    }
+
+    for (item in rows) {
+        if (item.kind != InboxItemKind.Thread) continue
+        if (item.parentChannelId?.value?.trim() != cleanId) continue
+        val parentKind = item.parentChannelKind ?: continue
+        val rawParentChannelType = item.parentChannelType?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        val effectiveParentKind =
+            if (rawParentChannelType == "joint" && parentKind == ConversationKind.Channel) {
+                ConversationKind.Joint
+            } else {
+                parentKind
+            }
+        val identityIds =
+            setOfNotNull(
+                cleanId,
+                item.channelId.value.trim().takeIf { it.isNotBlank() },
+                item.threadChannelId?.value?.trim()?.takeIf { it.isNotBlank() },
+            )
+        val safeTitle =
+            item.parentChannelTitle(dmPeerNames)
+                .safeInboxDisplayNameOrNull(additionalIdentityIds = identityIds)
+                ?: continue
+        return SharedConversationDirectoryProjection(
+            serverId = cleanServer,
+            canonicalChannelId = cleanId,
+            aliases = setOf(cleanId),
+            conversationKind = effectiveParentKind,
+            surfaceKind = effectiveParentKind.toRaftSurfaceKind(),
+            channelKind = rawParentChannelType ?: effectiveParentKind.toDirectoryChannelType(),
+            title = safeTitle,
+            subtitle = null,
+            avatarWireValue = null,
+            avatarLabel = safeTitle.take(2).uppercase(),
+        )
+    }
+
+    return null
+}
+
 @RaftCoreInternalApi fun Iterable<InboxItem>.toSharedConversationDirectoryState(
     serverId: ServerId,
     dmPeerNames: Map<String, String> = emptyMap(),

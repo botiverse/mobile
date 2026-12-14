@@ -1417,6 +1417,8 @@ internal class ThreadLoadingOptimisticComposerHost(
     val accessResolution: ThreadAccessResolution,
     val replyParentAuthority: ReplyParentAuthorityStatus,
     val composerDraftViewModel: SharedThreadComposerDraftViewModel,
+    val knownReplyParentWritable: Boolean? = null,
+    val knownReplyParentArchived: Boolean = false,
     val composerInstanceId: String? = null,
     val serverId: String? = null,
     val jointChannelId: String? = null,
@@ -1470,10 +1472,19 @@ internal fun rememberThreadDeferredLoadingScaffoldSlots(
                 showComposer = payload.showComposer,
                 selectedTab = payload.selectedTab,
                 composerLocked = optimisticComposerHost.composerLocked,
-                channelArchived = lounge?.lounge == null && threadFooterShowsArchived(payload),
+                channelArchived =
+                    lounge?.lounge == null &&
+                        (
+                            threadFooterShowsArchived(payload) ||
+                                (
+                                    payload.surfaceKind == RaftThreadSurfaceKind.ReplyThread &&
+                                        optimisticComposerHost.knownReplyParentArchived
+                                )
+                        ),
                 externalFrozen = optimisticComposerHost.externalFrozen,
                 loungeFooterActive = loadingLoungeFooterKind != null,
                 replyParentAuthority = optimisticComposerHost.replyParentAuthority,
+                knownParentWritable = optimisticComposerHost.knownReplyParentWritable,
             )
     val composerBottomSafeArea = raftBottomSafeAreaPadding()
     val composerKeyboardInsetExcludesBottomSafeArea = raftKeyboardInsetExcludesBottomSafeArea()

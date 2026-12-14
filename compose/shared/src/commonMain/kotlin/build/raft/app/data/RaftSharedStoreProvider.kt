@@ -4162,6 +4162,8 @@ internal class RaftSharedStoreProvider private constructor(
         raftKnownEntityResolver(
             identityHub = { conversationIdentityHub(scope) },
             homeStore = { sharedHomeStore(scope) },
+            activityStore = { homeActivityStoreOrNull(scope) },
+            serverMembersStore = { serverMembersStore(scope) },
         )
 
     /**

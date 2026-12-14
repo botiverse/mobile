@@ -780,7 +780,11 @@ internal fun threadHeaderKnownCandidate(
     val account = accountId?.takeIf { it.isNotBlank() } ?: return null
     val server = serverId ?: return null
     return resolver
-        .conversation(KnownEntityScope(accountId = account, serverId = server), input.lookupIds)
+        .conversation(
+            scope = KnownEntityScope(accountId = account, serverId = server),
+            ids = input.lookupIds,
+            dmPeerIdentity = input.dmPeerIdentity,
+        )
         ?.takeIf(input::acceptsForDisplay)
 }
 
