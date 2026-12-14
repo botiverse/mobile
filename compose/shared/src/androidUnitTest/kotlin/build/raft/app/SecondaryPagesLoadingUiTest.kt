@@ -159,7 +159,7 @@ class SecondaryPagesLoadingUiTest {
 
         waitForIdle()
         onNodeWithText("general", useUnmergedTree = true).assertIsDisplayed()
-        onNodeWithContentDescription("Loading").assertDoesNotExist()
+        onNodeWithContentDescription("Loading…", useUnmergedTree = true).assertDoesNotExist()
 
         // Cold-loading an uncached server still displays the 14dp header spinner.
         runOnIdle {
@@ -178,7 +178,7 @@ class SecondaryPagesLoadingUiTest {
                 )
         }
         waitForIdle()
-        onNodeWithContentDescription("Loading").assertIsDisplayed()
+        onNodeWithContentDescription("Loading…", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
