@@ -490,10 +490,16 @@ internal fun RaftThreadScreenPayload.withLocalSendFailure(
     )
 
 internal fun RaftThreadScreenPayload.withoutLocalSendMessage(messageId: String): RaftThreadScreenPayload =
-    copy(messages = messages.filterNot { it.id == messageId && it.pendingSendContext != null })
+    copy(
+        messages = messages.filterNot { it.id == messageId && it.pendingSendContext != null },
+        focusedMessageId = focusedMessageId?.takeUnless { it == messageId },
+    )
 
 internal fun RaftThreadScreenPayload.withoutLocalFailedSendMessage(messageId: String): RaftThreadScreenPayload =
-    copy(messages = messages.filterNot { it.id == messageId && it.isPersistentLocalFailedMessage() })
+    copy(
+        messages = messages.filterNot { it.id == messageId && (it.isPersistentLocalFailedMessage() || it.isFailedLocalSend()) },
+        focusedMessageId = focusedMessageId?.takeUnless { it == messageId },
+    )
 
 internal fun RaftThreadScreenPayload.withoutTransientLocalSendingMessages(): RaftThreadScreenPayload {
     val retainedMessages = messages.filterNot { it.isTransientLocalSendingMessage() }

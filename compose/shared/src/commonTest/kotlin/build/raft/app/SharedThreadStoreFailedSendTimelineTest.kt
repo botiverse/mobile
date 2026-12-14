@@ -17,6 +17,7 @@ import build.raft.app.data.RaftPendingOutboxStore
 import build.raft.app.data.ScreenError
 import build.raft.app.data.ThreadMessagesPage
 import build.raft.app.data.ThreadPendingSendJournal
+import build.raft.app.data.ThreadReplyCacheIdentitySnapshot
 import build.raft.app.data.WireMessage
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
@@ -28,6 +29,8 @@ import build.raft.app.thread.RaftThreadPendingSendContext
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.SharedThreadDataSource
 import build.raft.app.thread.SharedThreadIntent
+import build.raft.app.thread.SharedThreadMessageStore
+import build.raft.app.thread.SharedThreadPayloadStore
 import build.raft.app.thread.SharedThreadStore
 import build.raft.app.thread.ThreadJumpArrival
 import build.raft.app.thread.ThreadMessageDeliveryFailed
@@ -568,5 +571,203 @@ class SharedThreadStoreFailedSendTimelineTest {
                 focusedMessageRequestNonce = 9,
             )
         assertNotNull(warmedLatest.takeUnlessWarmedConversationMisses(routeTargetingLocal))
+    }
+
+    @Test
+    fun dismissCrossGenerationFailedSendClearsFocusAndIgnoresStaleLaunchRouteIntentAndRefresh() = runTest {
+        val dmChannelId = "dm-lagoon"
+        val crossGenFailedId = "${ThreadTransientLocalSendIdPrefix}dm-lagoon-cross-gen"
+        val journal = ThreadPendingSendJournal(outboxStore = RaftPendingOutboxStore(InMemoryRaftKeyValueStore()), nowMillis = { 1_000L })
+        val launchRoutePayload =
+            basePayload().copy(
+                instanceId = "shared-shell-thread-$dmChannelId",
+                surfaceKind = RaftThreadSurfaceKind.DirectMessage,
+                channelKind = RaftThreadSurfaceKind.DirectMessage,
+                sourceThreadId = dmChannelId,
+                streamChannelId = dmChannelId,
+                focusedMessageId = crossGenFailedId,
+                focusedMessageRequestNonce = 77,
+            )
+        val dmRoute = launchRoutePayload.resolveThreadRouteIdentity()
+        val olderProvenance =
+            ReplyCacheProvenance(
+                environmentId = TestThreadEnvironmentId,
+                principalId = "u1",
+                serverId = "server-1",
+                generation = 1L,
+                authGeneration = 1L,
+                selectionGeneration = 1L,
+                bindingGeneration = 1L,
+            )
+        val localFailed =
+            failedLocal(id = crossGenFailedId).copy(
+                body = "stale failed send",
+                threadChannelId = dmChannelId,
+                createdAtEpochMillis = 1_000L,
+                deliveryState = ThreadMessageDeliverySending,
+                pendingSendErrorCode = null,
+                randomId = "rand-cross-gen-dismiss",
+                pendingSendContext =
+                    RaftThreadPendingSendContext(
+                        channelId = dmChannelId,
+                        body = "stale failed send",
+                        asTask = false,
+                        attachmentIds = emptyList(),
+                        attachments = emptyList(),
+                        mentionChannelId = dmChannelId,
+                        streamChannelId = dmChannelId,
+                        memberScopedMentions = true,
+                        randomId = "rand-cross-gen-dismiss",
+                    ),
+            )
+        assertTrue(journal.persistSending(olderProvenance, dmRoute, localFailed))
+        assertTrue(journal.markFailed(olderProvenance, dmRoute, crossGenFailedId, errorCode = "thread_send_network", errorMessage = "offline"))
+
+        val dmConversation =
+            conversationSummary(dmChannelId).copy(
+                kind = ConversationKind.DirectMessage,
+                channelId = ChannelId(dmChannelId),
+                name = "Lagoon",
+            )
+        val repository =
+            FakeConversationRepository(
+                threadResult =
+                    DataResult.Content(
+                        threadSnapshot(
+                            threadId = dmChannelId,
+                            messages = listOf(message(threadId = dmChannelId, channelId = dmChannelId, id = "m1", seq = 1, body = "server message")),
+                            conversation = dmConversation,
+                        ),
+                    ),
+            )
+        val session = sampleSession()
+        val dataSource =
+            SharedThreadDataSource(
+                networkApi = api(),
+                sessionStore = InMemoryRaftAuthSessionStore(session),
+                cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
+                pendingSendJournal = journal,
+                conversationRepository = repository,
+                messageStore = SharedThreadMessageStore(scope = backgroundScope),
+                payloadStore = SharedThreadPayloadStore(scope = backgroundScope),
+                replyCacheIdentityAuthority = {
+                    ThreadReplyCacheIdentitySnapshot(
+                        session = session,
+                        environmentId = TestThreadEnvironmentId,
+                        principalId = "u1",
+                        serverId = "server-1",
+                        authGeneration = 2L,
+                        selectionGeneration = 3L,
+                    )
+                },
+                threadParseDispatcher = backgroundScope.testDispatcher(),
+            )
+        val store = SharedThreadStore(dataSource = dataSource, scope = backgroundScope)
+
+        store.accept(SharedThreadIntent.Start(launchRoutePayload))
+        assertTrue(store.state.value.payload.messages.any { it.id == crossGenFailedId })
+        assertEquals(crossGenFailedId, store.state.value.payload.focusedMessageId)
+
+        // User long-presses the failed bubble and taps Delete inside the conversation.
+        store.accept(SharedThreadIntent.DismissLocalFailedSend(crossGenFailedId))
+
+        assertEquals(emptyList(), journal.listFailedSendsForServer(TestThreadEnvironmentId, "u1", "server-1"))
+        assertEquals(listOf("m1"), store.state.value.payload.messages.map { it.id })
+        assertNull(store.state.value.payload.focusedMessageId)
+
+        // Subsequent recomposition passing the original launch routePayload + Refresh never re-focuses or resurrects it.
+        store.accept(SharedThreadIntent.ApplyRouteIntent(launchRoutePayload))
+        assertNull(store.state.value.payload.focusedMessageId)
+        assertEquals(listOf("m1"), store.state.value.payload.messages.map { it.id })
+
+        store.accept(SharedThreadIntent.Refresh)
+        assertNull(store.state.value.payload.focusedMessageId)
+        assertEquals(listOf("m1"), store.state.value.payload.messages.map { it.id })
+    }
+
+    @Test
+    fun dismissingFailedSendFromDraftsPageStripsMountedConversationStoreViaChangeVersion() = runTest {
+        val dmChannelId = "dm-lagoon"
+        val failedId = "${ThreadTransientLocalSendIdPrefix}dm-lagoon-split-pane"
+        val journal = ThreadPendingSendJournal(outboxStore = RaftPendingOutboxStore(InMemoryRaftKeyValueStore()), nowMillis = { 1_000L })
+        val dmRoutePayload =
+            basePayload().copy(
+                instanceId = "shared-shell-thread-$dmChannelId",
+                surfaceKind = RaftThreadSurfaceKind.DirectMessage,
+                channelKind = RaftThreadSurfaceKind.DirectMessage,
+                sourceThreadId = dmChannelId,
+                streamChannelId = dmChannelId,
+                focusedMessageId = failedId,
+                focusedMessageRequestNonce = 12,
+            )
+        val dmRoute = dmRoutePayload.resolveThreadRouteIdentity()
+        val olderProvenance =
+            ReplyCacheProvenance(
+                environmentId = TestThreadEnvironmentId,
+                principalId = "u1",
+                serverId = "server-1",
+                generation = 1L,
+                authGeneration = 1L,
+                selectionGeneration = 1L,
+                bindingGeneration = 1L,
+            )
+        val item =
+            failedLocal(id = failedId).copy(
+                body = "split pane failed",
+                threadChannelId = dmChannelId,
+                createdAtEpochMillis = 1_000L,
+                deliveryState = ThreadMessageDeliverySending,
+                pendingSendErrorCode = null,
+                randomId = "rand-split-pane",
+                pendingSendContext =
+                    RaftThreadPendingSendContext(
+                        channelId = dmChannelId,
+                        body = "split pane failed",
+                        streamChannelId = dmChannelId,
+                        mentionChannelId = dmChannelId,
+                        randomId = "rand-split-pane",
+                    ),
+            )
+        assertTrue(journal.persistSending(olderProvenance, dmRoute, item))
+        assertTrue(journal.markFailed(olderProvenance, dmRoute, failedId, errorCode = "thread_send_network", errorMessage = null))
+
+        val dmConversation =
+            conversationSummary(dmChannelId).copy(
+                kind = ConversationKind.DirectMessage,
+                channelId = ChannelId(dmChannelId),
+                name = "Lagoon",
+            )
+        val repository =
+            FakeConversationRepository(
+                threadResult =
+                    DataResult.Content(
+                        threadSnapshot(
+                            threadId = dmChannelId,
+                            messages = listOf(message(threadId = dmChannelId, channelId = dmChannelId, id = "m1", seq = 1, body = "latest")),
+                            conversation = dmConversation,
+                        ),
+                    ),
+            )
+        val dataSource =
+            testSharedThreadDataSource(
+                networkApi = api(),
+                storeScope = backgroundScope,
+                sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                pendingSendJournal = journal,
+                conversationRepository = repository,
+                cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
+            )
+        val store = SharedThreadStore(dataSource = dataSource, scope = backgroundScope)
+        store.accept(SharedThreadIntent.Start(dmRoutePayload))
+        assertEquals(listOf(failedId, "m1"), store.state.value.payload.messages.map { it.id })
+        assertEquals(failedId, store.state.value.payload.focusedMessageId)
+
+        // Dismiss directly from Drafts while the conversation store is mounted beside it.
+        val dismissed = journal.dismissFailedSendForServer(TestThreadEnvironmentId, "u1", "server-1", failedId)
+        assertEquals(1, dismissed.size)
+        testScheduler.runCurrent()
+
+        assertEquals(listOf("m1"), store.state.value.payload.messages.map { it.id })
+        assertNull(store.state.value.payload.focusedMessageId)
     }
 }

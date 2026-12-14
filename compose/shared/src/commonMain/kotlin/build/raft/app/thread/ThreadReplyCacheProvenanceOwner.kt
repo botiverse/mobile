@@ -124,6 +124,12 @@ internal class ThreadReplyCacheProvenanceOwner(
             ) ?: true
         }
 
+    internal fun restoredFailedOrPendingLocalSendIds(
+        provenance: ReplyCacheProvenance,
+        route: ThreadRouteIdentity,
+    ): Set<String>? =
+        pendingSendJournal?.restore(provenance, route)?.mapTo(mutableSetOf()) { it.id }
+
     internal fun restorePendingLocalSends(
         provenance: ReplyCacheProvenance,
         route: ThreadRouteIdentity,

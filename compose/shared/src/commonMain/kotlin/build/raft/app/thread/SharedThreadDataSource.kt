@@ -801,6 +801,11 @@ internal class SharedThreadDataSource(
     ): Boolean =
         provenanceOwner.markPendingLocalSendFailedForLocalSend(expectedProvenance, route, localId, errorCode, errorMessage)
 
+    internal fun restoredFailedOrPendingLocalSendIds(
+        provenance: ReplyCacheProvenance,
+        route: ThreadRouteIdentity,
+    ): Set<String>? = provenanceOwner.restoredFailedOrPendingLocalSendIds(provenance, route)
+
     internal fun restorePendingLocalSends(
         provenance: ReplyCacheProvenance,
         route: ThreadRouteIdentity,
