@@ -496,7 +496,7 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
         pendingDropServers.clear()
         _state.update { state ->
             val nextEntries = state.entries.filterNot { (key, loaded) ->
-                loaded.serverId.trim() in serversToDrop || serversToDrop.any { keyBelongsToServer(key, it) }
+                loaded.serverId?.trim() in serversToDrop || serversToDrop.any { keyBelongsToServer(key, it) }
             }
             val nextStatus = state.status.filterKeys { key -> serversToDrop.none { keyBelongsToServer(key, it) } }
             val nextEpoch = state.epoch.filterKeys { key -> serversToDrop.none { keyBelongsToServer(key, it) } }
