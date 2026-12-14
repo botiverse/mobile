@@ -315,7 +315,7 @@ class WebParityPolish132UiTest {
             waitForIdle()
 
             onNodeWithText("Pi (Legacy SDK)\u00A0(deprecated)").assertIsDisplayed()
-            onNodeWithText("This agent uses the old Pi (Legacy SDK).", substring = true).assertDoesNotExist()
+            onNodeWithText("Legacy runtime. It still works.", substring = true).assertDoesNotExist()
             onNodeWithTag(MEMBERS_RUNTIME_CONFIG_DEPRECATED_INFO_TAG).assertIsDisplayed()
             onNodeWithTag(MEMBERS_RUNTIME_DEPRECATED_INFO_DIALOG_TAG).assertDoesNotExist()
             onNodeWithText("Reasoning").assertIsDisplayed()

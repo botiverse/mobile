@@ -8,7 +8,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
@@ -19,6 +21,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
@@ -57,6 +60,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
@@ -242,6 +246,109 @@ class SharedTasksCompactListUiTest {
         onAllNodes(hasTestTag(SharedTasksCompactRowTags.Replies) and hasContentDescription("4 messages in this task, new ones you follow"), useUnmergedTree = true)
             .fetchSemanticsNodes()
             .let { assertEquals(1, it.size, "the reply count says there is something new") }
+    }
+
+    @Test
+    fun tasksPageRowTitleWrapsUpToThreeLinesAndClampsLongOverflow() = runRobolectricComposeUiTest {
+        // slock#19094: Tasks page row titles wrap up to 3 lines (matching COMPACT_ROW_TITLE_WRAP line-clamp-3)
+        // and clamp beyond 3 lines instead of expanding unboundedly or truncating at 2 lines.
+        val shortTitle = "Short title"
+        val twoLineTitle = "Verify compact row title wrapping across two clear lines"
+        val threeLineTitle =
+            "Verify compact row title wrapping across three clear lines of text before the row clamps"
+        val veryLongTitle =
+            "$threeLineTitle plus a long trailing overflow paragraph that spans well beyond five or six wrapped lines on narrow phones"
+        val rows =
+            listOf(
+                compactTask(201, shortTitle, "todo", "triage", null, null, null, "2026-11-20T12:00:00Z"),
+                compactTask(202, twoLineTitle, "todo", "triage", null, null, null, "2026-11-20T11:59:00Z"),
+                compactTask(203, threeLineTitle, "todo", "triage", null, null, null, "2026-11-20T11:58:00Z"),
+                compactTask(204, veryLongTitle, "todo", "triage", null, null, null, "2026-11-20T11:57:00Z"),
+            )
+        setContent {
+            Host {
+                Box(Modifier.width(360.dp).fillMaxSize()) {
+                    SharedTasksPanel(
+                        state = TasksUiState(loadState = ScreenLoadState.Content(TasksContent(emptyMap(), rows))),
+                        onIntent = {},
+                        timeContext = FixedTimeContext,
+                        query = SharedTasksQueryBinding(allScopeQueryState(rows)) {},
+                        initialPresentationOverride = TasksPresentationState.Default.copy(selectedMode = TasksViewMode.List),
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        val titleNodes = onAllNodesWithTag(SharedTasksCompactRowTags.Title, useUnmergedTree = true)
+        assertEquals(4, titleNodes.fetchSemanticsNodes().size, "expected 4 rendered compact row titles")
+
+        val oneLineLayout = titleNodes[0].textLayoutResult()
+        val twoLineLayout = titleNodes[1].textLayoutResult()
+        val threeLineLayout = titleNodes[2].textLayoutResult()
+        val clampedLayout = titleNodes[3].textLayoutResult()
+
+        assertEquals(1, oneLineLayout.lineCount, "short title stays on 1 line")
+        assertFalse(oneLineLayout.isLineEllipsized(0), "short title should not ellipsize")
+        assertEquals(2, twoLineLayout.lineCount, "medium title wraps cleanly onto 2 lines")
+        assertFalse(twoLineLayout.isLineEllipsized(1), "2-line title should not ellipsize")
+        assertEquals(3, threeLineLayout.lineCount, "long title wraps cleanly onto 3 lines")
+        assertFalse(threeLineLayout.isLineEllipsized(2), "3-line title should not ellipsize")
+        assertEquals(3, clampedLayout.lineCount, "overflow title clamps at 3 lines")
+        assertTrue(clampedLayout.isLineEllipsized(2), "overflow title ellipsizes on the 3rd line")
+
+        val oneLineHeight = titleNodes[0].getUnclippedBoundsInRoot().let { it.bottom - it.top }
+        val twoLineHeight = titleNodes[1].getUnclippedBoundsInRoot().let { it.bottom - it.top }
+        val threeLineHeight = titleNodes[2].getUnclippedBoundsInRoot().let { it.bottom - it.top }
+        val clampedHeight = titleNodes[3].getUnclippedBoundsInRoot().let { it.bottom - it.top }
+
+        assertTrue(
+            twoLineHeight > oneLineHeight,
+            "expected 2-line title ($twoLineHeight) taller than 1-line title ($oneLineHeight)",
+        )
+        assertTrue(
+            threeLineHeight > twoLineHeight,
+            "expected 3-line title ($threeLineHeight) taller than 2-line title ($twoLineHeight)",
+        )
+        assertEquals(
+            threeLineHeight,
+            clampedHeight,
+            "expected very long title ($clampedHeight) to clamp at 3 lines ($threeLineHeight)",
+        )
+    }
+
+    @Test
+    fun plainCompactRowTitleStaysSingleLine() = runRobolectricComposeUiTest {
+        val longTitle =
+            "Verify compact row title wrapping across three clear lines of text before the row clamps"
+        val task = compactTask(205, longTitle, "todo", "triage", null, null, null, "2026-11-20T12:00:00Z")
+        setContent {
+            Host {
+                Box(Modifier.width(360.dp)) {
+                    SharedTasksCompactRow(
+                        task = task,
+                        variant = SharedTasksCompactRowVariant.Plain,
+                        narrow = true,
+                        firstInGroup = true,
+                        lastInGroup = true,
+                        onClick = {},
+                        timeContext = FixedTimeContext,
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        val titleLayout = onNodeWithTag(SharedTasksCompactRowTags.Title, useUnmergedTree = true).textLayoutResult()
+        assertEquals(1, titleLayout.lineCount, "Plain compact row stays single-line")
+        assertTrue(titleLayout.isLineEllipsized(0), "Plain compact row ellipsizes long titles on line 1")
+    }
+
+    private fun SemanticsNodeInteraction.textLayoutResult(): TextLayoutResult {
+        val results = mutableListOf<TextLayoutResult>()
+        val action = fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action
+        assertTrue(action?.invoke(results) == true && results.isNotEmpty(), "expected TextLayoutResult on title node")
+        return results.first()
     }
 
     @Composable
