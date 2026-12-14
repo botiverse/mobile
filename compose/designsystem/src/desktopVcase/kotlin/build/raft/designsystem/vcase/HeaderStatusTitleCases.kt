@@ -32,7 +32,8 @@ import dev.vcase.VCase
 
 // [RaftHeaderStatusTitle] (#proj-mobile:#651): a header's title giving way to a connection /
 // sync status, the xs spinner and the muted text on the title's line. The statuses show at once
-// here (no delay) with the spinner still on its first step.
+// here (no delay) with the spinner still on its first step. No Chinese case: the desktop skiko
+// render has no CJK font (glyphs come out as boxes), as for every other vcase case.
 
 @Composable
 private fun HeaderTitle(text: String) {
@@ -66,10 +67,6 @@ fun HeaderStatusTitleGallery() {
             CanvasSurface(padded = true) { StatusTitle("Raft HQ", null) }
             Caption("Connecting…")
             CanvasSurface(padded = true) { StatusTitle("Raft HQ", "Connecting…") }
-            Caption("zh: 连接中…")
-            CanvasSurface(padded = true) { StatusTitle("Raft 总部", "连接中…") }
-            Caption("zh: 正在等待网络…")
-            CanvasSurface(padded = true) { StatusTitle("Raft 总部", "正在等待网络…") }
             Caption("Long status in a 160dp slot: one line, ellipsis")
             CanvasSurface(padded = true) { StatusTitle("Raft HQ", "Waiting for network connection…", width = 160.dp) }
         }
@@ -83,17 +80,18 @@ private fun MockHomeHeader(status: String?) {
         Modifier.width(300.dp).background(RaftTheme.colors.layerCanvas).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(28.dp).background(RaftTheme.colors.brand400, RoundedCornerShape(RaftRadius.Sticker)))
-        Spacer(Modifier.width(10.dp))
-        RaftHeaderStatusTitle(
-            title = { HeaderTitle("Raft HQ") },
-            status = status,
-            modifier = SlotOutline().weight(1f, fill = false),
-            showDelayMillis = 0,
-        )
-        Spacer(Modifier.width(4.dp))
-        RaftGlyphIcon(RaftGlyph.ChevronDown, size = 16.dp, color = RaftTheme.colors.foregroundMuted)
-        Spacer(Modifier.weight(1f))
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(28.dp).background(RaftTheme.colors.brand400, RoundedCornerShape(RaftRadius.Sticker)))
+            Spacer(Modifier.width(10.dp))
+            RaftHeaderStatusTitle(
+                title = { HeaderTitle("Raft HQ") },
+                status = status,
+                modifier = SlotOutline().weight(1f, fill = false),
+                showDelayMillis = 0,
+            )
+            Spacer(Modifier.width(4.dp))
+            RaftGlyphIcon(RaftGlyph.ChevronDown, size = 16.dp, color = RaftTheme.colors.foregroundMuted)
+        }
         RaftIconButton(onClick = {}, tooltip = "Search", variant = RaftButtonVariant.Ghost) { RaftGlyphIcon(RaftGlyph.Search, size = 20.dp) }
     }
 }
