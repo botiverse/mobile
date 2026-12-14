@@ -11,6 +11,7 @@ import build.raft.app.model.ServerId
 import build.raft.app.network.sync.MessageShadowOutcome
 import build.raft.app.network.sync.ProductionFace
 import build.raft.app.network.sync.compareCanonicalShadow
+import build.raft.app.network.sync.toAppMessage
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
