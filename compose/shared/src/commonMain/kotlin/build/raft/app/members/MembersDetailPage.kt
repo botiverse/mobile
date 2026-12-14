@@ -733,14 +733,33 @@ internal fun MemberDetailPageContent(
             logger = { message -> bridge.log(message) }
         )
     }
-    // Task #22: the user's tab order (synced from the server's sidebar order) must be on screen
-    // from the first frame. knownOrderFor reads the store, or the order persisted on device when
-    // the store is not bound to this server yet, synchronously during composition.
+    // Task #22 / #649: the user's tab order (synced from the server's sidebar order) must be on screen
+    // from frame 0. knownOrderFor reads the store or on-device preference cache synchronously during
+    // composition; when that preference has not been written yet, also read the already-hydrated Home
+    // snapshot's sidebarOrder synchronously so opening an agent profile never flashes a 0ms spinner.
+    val collectedHomeState = provider.sharedHomeStore?.state?.collectAsState()?.value
+    val effectiveHomeState = provider.sharedHomeStore?.state?.value ?: collectedHomeState
+    val homeKnownTabOrder =
+        remember(effectiveHomeState, agentPanelTabOrderServerId) {
+            val cleanServerId = agentPanelTabOrderServerId?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanServerId == null) {
+                null
+            } else {
+                (effectiveHomeState?.content as? build.raft.app.data.SharedHomeContentState.Content)
+                    ?.snapshot
+                    ?.takeIf { it.server.id.value.trim() == cleanServerId }
+                    ?.sidebarOrder
+                    ?.agentPanelTabOrder
+            }
+        }
     val agentTabOrderRender =
-        remember(agentPanelTabOrderState, agentPanelTabOrderServerId, payload.agentPanelTabOrder) {
+        remember(agentPanelTabOrderState, homeKnownTabOrder, agentPanelTabOrderServerId, payload.agentPanelTabOrder) {
+            val knownOrder =
+                provider.agentPanelTabOrderStore.knownOrderFor(agentPanelTabOrderServerId)
+                    ?: homeKnownTabOrder
             membersAgentTabOrderForRender(
                 orderServerId = agentPanelTabOrderServerId,
-                knownOrder = provider.agentPanelTabOrderStore.knownOrderFor(agentPanelTabOrderServerId),
+                knownOrder = knownOrder,
                 payloadOrder = payload.agentPanelTabOrder
             )
         }

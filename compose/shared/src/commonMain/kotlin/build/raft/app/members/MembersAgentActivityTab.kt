@@ -119,6 +119,10 @@ internal fun MembersAgentActivityTab(
     screen: MembersAgentScreenBinding? = null,
     /** Bottom system/tab-bar safe area so jump pills and scroll lists clear Android 3-button nav & iOS home indicator. */
     bottomSafeArea: androidx.compose.ui.unit.Dp = 0.dp,
+    /** True while this tab is the active pager page; keeps Back handlers and live panels off while inactive. */
+    active: Boolean = true,
+    /** True once this tab is active or visited; defers overview open/freshness effects on unvisited neighbor pages. */
+    fetchEnabled: Boolean = true,
 ) {
     val copySucceeded =
         diagnosticActionState?.actionKey == "copy" && diagnosticActionState.successLabel != null
@@ -180,11 +184,14 @@ internal fun MembersAgentActivityTab(
         }
     }
     // A sub-agent's or Worker's detail page is transient: Back returns to the list first.
-    RaftBackHandler(enabled = activityView == MembersAgentActivityView.Subagents && openSubagent != null, label = "agent_subagent_detail") {
+    RaftBackHandler(
+        enabled = active && activityView == MembersAgentActivityView.Subagents && openSubagent != null,
+        label = "agent_subagent_detail",
+    ) {
         openSubagentKey = null
     }
     RaftBackHandler(
-        enabled = activityView == MembersAgentActivityView.Subagents && openSubagent == null && openWorkerTimeline != null,
+        enabled = active && activityView == MembersAgentActivityView.Subagents && openSubagent == null && openWorkerTimeline != null,
         label = "agent_worker_timeline",
     ) {
         workers?.onTimelineIntent?.invoke(AgentWorkerTimelineIntent.Close)
@@ -196,7 +203,7 @@ internal fun MembersAgentActivityTab(
             viewing = activityView == MembersAgentActivityView.Subagents,
             workersEnabled = workersEnabled,
         )
-    val workersPanelOpen = workersEnabled && activityView == MembersAgentActivityView.Subagents && openSubagent == null
+    val workersPanelOpen = active && workersEnabled && activityView == MembersAgentActivityView.Subagents && openSubagent == null
     LaunchedEffect(workers, workersPanelOpen) {
         workers?.onIntent(AgentWorkersIntent.SetPanelOpen(workersPanelOpen))
     }
@@ -205,7 +212,7 @@ internal fun MembersAgentActivityTab(
             workers?.onIntent(AgentWorkersIntent.SetPanelOpen(false))
         }
     }
-    val screenViewOpen = screen != null && activityView == MembersAgentActivityView.Screen
+    val screenViewOpen = active && screen != null && activityView == MembersAgentActivityView.Screen
     LaunchedEffect(screen, screenViewOpen) {
         screen?.onIntent(AgentScreenIntent.SetViewOpen(screenViewOpen))
     }
@@ -219,7 +226,7 @@ internal fun MembersAgentActivityTab(
         openSubagentKey = null
         workers?.onTimelineIntent?.invoke(AgentWorkerTimelineIntent.Close)
     }
-    if (overview != null && detail != null) {
+    if (fetchEnabled && overview != null && detail != null) {
         MembersAgentActivityOverviewEffects(overview, detail.agentId, detail.summary?.activity, serverId)
     }
     // Web AgentActivityLog: without the Overview flag the tab is the raw log alone, no toolbar

@@ -1245,6 +1245,7 @@ internal fun MembersAgentAppsTab(
     /** Revoke access and per-grant Revoke (web AgentAppAccessTab); null offers neither. */
     appAccess: MembersAgentAppAccessBinding? = null,
     appEventsState: MembersAgentAppEventsState = remember(agentId) { MembersAgentAppEventsState() },
+    fetchEnabled: Boolean = true,
 ) {
     // Web AgentAppAccessTab (`stack-y-6`): pending requests (when any), the Apps section (Grant
     // Access form, MCP Apps + ordinary App grants), then App events (hidden until at least one
@@ -1255,7 +1256,8 @@ internal fun MembersAgentAppsTab(
             detail = detail,
             timeContext = timeContext,
             onOpenUrl = onOpenUrl,
-            appAccess = appAccess
+            appAccess = appAccess,
+            fetchEnabled = fetchEnabled,
         )
         MembersAgentAppEventsSection(
             agentId = agentId,
@@ -1263,6 +1265,7 @@ internal fun MembersAgentAppsTab(
             detailLoader = appEventLoader,
             timeContext = timeContext,
             state = appEventsState,
+            fetchEnabled = fetchEnabled,
         )
     }
 }
@@ -1282,7 +1285,8 @@ private fun MembersAgentAppsSection(
     detail: AgentDetailSnapshot?,
     timeContext: RaftTimeContext,
     onOpenUrl: (String) -> Unit,
-    appAccess: MembersAgentAppAccessBinding?
+    appAccess: MembersAgentAppAccessBinding?,
+    fetchEnabled: Boolean = true,
 ) {
     val errorStrings = localizedErrorPresentationStrings()
     val scope = rememberCoroutineScope()
@@ -1337,8 +1341,8 @@ private fun MembersAgentAppsSection(
         }
     }
 
-    LaunchedEffect(agentId, mcpHost, modelFlagOn, mcpModelReloadNonce) {
-        if (!modelFlagOn || mcpHost == null) return@LaunchedEffect
+    LaunchedEffect(agentId, mcpHost, modelFlagOn, mcpModelReloadNonce, fetchEnabled) {
+        if (!fetchEnabled || !modelFlagOn || mcpHost == null) return@LaunchedEffect
         reloadMcpModelApps()
     }
 
@@ -1356,8 +1360,8 @@ private fun MembersAgentAppsSection(
     val mcpLoadFailedText = stringResource(Res.string.member_mcp_load_failed)
     val mcpRevokeFailedText = stringResource(Res.string.member_mcp_revoke_failed)
 
-    LaunchedEffect(agentId, mcpHost, mcpReloadNonce, mcpModelActive) {
-        if (mcpModelActive) return@LaunchedEffect
+    LaunchedEffect(agentId, mcpHost, mcpReloadNonce, mcpModelActive, fetchEnabled) {
+        if (!fetchEnabled || mcpModelActive) return@LaunchedEffect
         val activeHost = mcpHost ?: return@LaunchedEffect
         when (val res = activeHost.loadAgentMcpApps(agentId)) {
             is DataResult.Content -> {

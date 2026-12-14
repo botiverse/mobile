@@ -68,6 +68,8 @@ import build.raft.app.data.AgentWorkspaceTreeSnapshot
 import build.raft.app.data.AgentProfileUpdateRequest
 import build.raft.app.data.DataResult
 import build.raft.app.data.EmptyReason
+import build.raft.app.data.KeyValueAgentPanelTabOrderPreferenceRepository
+import build.raft.app.data.raftSharedPreferenceStore
 import build.raft.app.data.SharedAgentDetailActions
 import build.raft.app.data.SharedAgentDetailIntent
 import build.raft.app.data.SharedAgentDetailStore
@@ -381,6 +383,9 @@ internal class MembersDetailActions(
     val loungeOpening: Boolean = false
 )
 
+internal fun readStoredMembersAgentPanelTabOrder(serverId: String): List<String>? =
+    KeyValueAgentPanelTabOrderPreferenceRepository(raftSharedPreferenceStore()).readOrder(serverId)
+
 internal class MembersAgentDetailPresentation(
     val pageVisibleTick: Int = 0,
     /** Bottom system/tab-bar safe area so floating pills and scroll lists clear Android 3-button nav & iOS home indicator. */
@@ -406,7 +411,9 @@ internal class MembersAgentDetailPresentation(
      * issue is offered, and its bundle sent, only while it is [RaftPrivacyMode.Off]. Visual
      * fixtures pin it off.
      */
-    val privacyMode: StateFlow<RaftPrivacyMode> = RaftTelemetryPrivacy.state
+    val privacyMode: StateFlow<RaftPrivacyMode> = RaftTelemetryPrivacy.state,
+    /** Synchronous frame-0 reader for on-device persisted tab order preferences (#649). */
+    val localTabOrderReader: ((String) -> List<String>?)? = ::readStoredMembersAgentPanelTabOrder,
 )
 
 @Composable
@@ -480,8 +487,35 @@ internal fun MembersDetailContent(
     val pageVisibleTick = presentation.pageVisibleTick
     val initialVisualMode = presentation.initialVisualMode
     val initialAgentTab = presentation.initialAgentTab
-    val agentPanelTabOrder = presentation.agentPanelTabOrder
-    val agentPanelTabOrderReady = presentation.agentPanelTabOrderReady
+    val syncLocalAgentPanelTabOrder =
+        remember(
+            member.kind,
+            currentServerId,
+            presentation.agentPanelTabOrderReady,
+            presentation.agentPanelTabOrder,
+            presentation.localTabOrderReader,
+        ) {
+            if (
+                member.kind == MemberKind.Agent &&
+                !presentation.agentPanelTabOrderReady &&
+                presentation.agentPanelTabOrder.isEmpty() &&
+                !currentServerId.isNullOrBlank()
+            ) {
+                presentation.localTabOrderReader?.invoke(currentServerId)
+            } else {
+                null
+            }
+        }
+    val agentPanelTabOrder =
+        if (presentation.agentPanelTabOrder.isNotEmpty()) {
+            presentation.agentPanelTabOrder
+        } else {
+            syncLocalAgentPanelTabOrder.orEmpty()
+        }
+    val agentPanelTabOrderReady =
+        presentation.agentPanelTabOrderReady ||
+            presentation.agentPanelTabOrder.isNotEmpty() ||
+            syncLocalAgentPanelTabOrder != null
     val onAgentPanelTabOrderChange = presentation.onAgentPanelTabOrderChange
     val initialAgentScopeSet = presentation.initialAgentScopeSet
     val stableVisualCapture = presentation.stableVisualCapture
@@ -1468,8 +1502,9 @@ internal fun MembersDetailContent(
                 // Keyed by the order: a reorder rebuilds the pager on the selected tab's new index
                 // instead of animating across pages that now hold other tabs.
                 key(visibleTabs) {
+                val selectedPagerIndex = membersAgentDetailPagerIndex(visibleTabs, selectedTab)
                 TabPager(
-                    selectedIndex = membersAgentDetailPagerIndex(visibleTabs, selectedTab),
+                    selectedIndex = selectedPagerIndex,
                     onSelectedIndexChange = { index ->
                         membersAgentDetailPageTab(visibleTabs, index)?.let { selectedTabOverride = it }
                     },
@@ -1492,10 +1527,24 @@ internal fun MembersDetailContent(
                         .weight(1f)
                 ) { page, active ->
                     val pageTab = membersAgentDetailPageTab(visibleTabs, page)
-                    if (pageTab == null || !active || !membersAgentDetailShouldComposeTab(pageTab, selectedTab, visitedAgentTabs)) {
-                        // RaftCenteredLoading renders common_loading when message
-                        // is null — only shown for tabs that have not been visited yet.
-                        RaftCenteredLoading(modifier = Modifier.fillMaxSize())
+                    val shouldComposeTab =
+                        membersAgentDetailShouldComposeTab(
+                            pageTab = pageTab,
+                            selectedTab = selectedTab,
+                            visitedTabs = visitedAgentTabs,
+                            pageIndex = page,
+                            selectedIndex = selectedPagerIndex,
+                            active = active,
+                        )
+                    val tabFetchEnabled =
+                        membersAgentDetailShouldFetchTab(
+                            pageTab = pageTab,
+                            selectedTab = selectedTab,
+                            visitedTabs = visitedAgentTabs,
+                            active = active,
+                        )
+                    if (pageTab == null || !shouldComposeTab) {
+                        Box(modifier = Modifier.fillMaxSize())
                     } else if (pageTab == MembersAgentDetailTab.Activity) {
                         MembersAgentActivityTab(
                             detail = detail,
@@ -1524,6 +1573,8 @@ internal fun MembersDetailContent(
                             workers = activityWorkers,
                             screen = activityScreen,
                             bottomSafeArea = presentation.bottomSafeArea,
+                            active = active,
+                            fetchEnabled = tabFetchEnabled,
                         )
                     } else if (pageTab == MembersAgentDetailTab.Usage) {
                         MembersAgentUsageTab(
@@ -1534,6 +1585,7 @@ internal fun MembersDetailContent(
                             onOpenComputer = onOpenComputer,
                             state = usageTabState,
                             bottomSafeArea = presentation.bottomSafeArea,
+                            fetchEnabled = tabFetchEnabled,
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
@@ -1740,6 +1792,7 @@ internal fun MembersDetailContent(
                                             appEventLoader = agentAppEventLoader,
                                             appAccess = remoteControls?.appAccess,
                                             appEventsState = appEventsState,
+                                            fetchEnabled = tabFetchEnabled,
                                             // Web AgentAppAccessTab: `px-5`.
                                             modifier = Modifier.padding(horizontal = MembersAgentProfileInset)
                                         )

@@ -20,15 +20,34 @@ import build.raft.designsystem.components.RaftReadOnlyComposer
 import build.raft.app.base.putIfAbsent
 import build.raft.app.buildPendingMentionTargetMap
 import build.raft.app.data.PlatformFile
+import build.raft.app.data.RaftSharedStoreProvider
+import build.raft.app.data.RaftSharedStoreRegistry
+import build.raft.app.data.RaftShellStoreScope
+import build.raft.app.data.SharedConversationDirectoryState
+import build.raft.app.data.SharedHomeContentState
+import build.raft.app.data.SharedHomeState
 import build.raft.app.data.map
 import build.raft.app.format.RaftFormat
 import build.raft.app.get
+import build.raft.app.listedForMembersReaderRole
 import build.raft.app.messages
 import build.raft.app.data.SharedMembersChannelSuggestionSlice
 import build.raft.app.data.SharedMembersLoadStatus
 import build.raft.app.data.SharedMembersMemberSuggestion
 import build.raft.app.data.SharedMembersMemberSuggestionSlice
+import build.raft.app.data.SharedServerMembersState
+import build.raft.app.data.canonicalServerMembersMentionHandle
+import build.raft.app.data.memberOrigin
+import build.raft.app.data.memberRowServerLabel
+import build.raft.app.data.toExternalMemberMentionSuggestions
+import build.raft.app.model.ConversationKind
+import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
 import build.raft.app.model.MemberServerRef
+import build.raft.app.model.ServerId
+import build.raft.app.model.avatarSlotResolution
+import build.raft.app.model.hidesHumanDirectoryForViewer
+import build.raft.app.toRaftAvatarLabel
 import build.raft.app.nonBlank
 import build.raft.app.normalizeThreadAttachmentUploadDraftKey
 import build.raft.app.onSizeChangedDp
@@ -100,7 +119,9 @@ import build.raft.app.ThreadDmAgentRuntimeRetiredNotice
 import build.raft.app.compat.json.JSONArray
 import build.raft.app.compat.json.JSONObject
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -804,6 +825,9 @@ internal fun ThreadComposerRoute(
             payloadMembers = renderedPayload.members,
             payloadMemberCandidates = renderedPayload.memberCandidates,
             prioritizeThreadParticipants = renderedPayload.shouldPrioritizeThreadMentionParticipants(),
+            memberScopedMentions = renderedPayload.threadComposerMemberScopedMentions(),
+            serverId = composerDraftState.serverId ?: storeScope.initialServerId,
+            storeScope = storeScope,
             memberSuggestionsFlow = memberSuggestionsFlow,
             channelSuggestionsFlow = channelSuggestionsFlow,
             agentStatusResolver = agentStatusResolver,
@@ -949,7 +973,7 @@ internal fun threadComposerEditorReadyToMount(
         draftState.draftKey == expectedDraftKey
 
 @Composable
-private fun ThreadComposerContentWithSuggestions(
+internal fun ThreadComposerContentWithSuggestions(
     surface: ThreadComposerSurface,
     state: ThreadComposerUiState,
     threadMessages: List<RaftThreadMessageItem>,
@@ -973,9 +997,67 @@ private fun ThreadComposerContentWithSuggestions(
     adaptiveNativeEditingStateReader: RaftTextFieldNativeEditingStateReader? = null,
     frameEdge: (@Composable (composing: Boolean, focused: Boolean, stackedAbove: Dp) -> Unit)? = null,
     autofocusOnOpen: ComposerFocusOnOpen? = null,
+    memberScopedMentions: Boolean = false,
+    serverId: String? = null,
+    storeScope: RaftShellStoreScope = RaftShellStoreScope.Legacy,
+    sharedStoresOverride: RaftSharedStoreProvider? = null,
+    localHomeStateOverride: SharedHomeState? = null,
+    localConversationDirectoryOverride: SharedConversationDirectoryState? = null,
+    localServerMembersStateOverride: SharedServerMembersState? = null,
 ) {
-    val memberSuggestionSlice by memberSuggestionsFlow.collectAsState(SharedMembersMemberSuggestionSlice())
-    val channelSuggestionSlice by channelSuggestionsFlow.collectAsState(SharedMembersChannelSuggestionSlice())
+    val sharedStores = sharedStoresOverride ?: RaftSharedStoreRegistry.currentOrNull()
+    val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+    val homeStore = remember(sharedStores, storeScope) { sharedStores?.sharedHomeStore(storeScope) }
+    val collectedHomeState = homeStore?.state?.collectAsState()?.value
+    val effectiveHomeState = localHomeStateOverride ?: homeStore?.state?.value ?: collectedHomeState
+    val directoryFlow =
+        remember(sharedStores, storeScope, cleanServerId) {
+            cleanServerId
+                ?.let { id -> sharedStores?.conversationIdentityProvider(storeScope)?.observeServer(ServerId(id)) }
+                ?: flowOf(SharedConversationDirectoryState())
+        }
+    val collectedDirectoryState by directoryFlow.collectAsState(SharedConversationDirectoryState())
+    val effectiveDirectoryState = localConversationDirectoryOverride ?: collectedDirectoryState
+    val serverMembersStore =
+        remember(sharedStores, storeScope, cleanServerId) {
+            cleanServerId?.let { id -> sharedStores?.existingServerMembersStoreOrNull(storeScope, ServerId(id)) }
+        }
+    val collectedServerMembersState = serverMembersStore?.state?.collectAsState()?.value
+    val effectiveServerMembersState =
+        localServerMembersStateOverride ?: serverMembersStore?.state?.value ?: collectedServerMembersState
+
+    val initialMemberSlice =
+        (memberSuggestionsFlow as? StateFlow<SharedMembersMemberSuggestionSlice>)?.value
+            ?: SharedMembersMemberSuggestionSlice()
+    val rawMemberSuggestionSlice by memberSuggestionsFlow.collectAsState(initialMemberSlice)
+    val mentionScopeChannelId = surface.mentionScopeChannelId
+    val memberSuggestionSlice =
+        remember(rawMemberSuggestionSlice, effectiveServerMembersState, cleanServerId, mentionScopeChannelId, memberScopedMentions) {
+            if (
+                rawMemberSuggestionSlice.status == SharedMembersLoadStatus.Idle &&
+                rawMemberSuggestionSlice.suggestions.isEmpty() &&
+                cleanServerId != null &&
+                effectiveServerMembersState != null
+            ) {
+                val cachedSlice =
+                    effectiveServerMembersState.memberSuggestionSlice(
+                        serverId = ServerId(cleanServerId),
+                        mentionChannelId = mentionScopeChannelId,
+                        memberScopedMentions = memberScopedMentions,
+                    )
+                if (cachedSlice.status == SharedMembersLoadStatus.Loaded || cachedSlice.suggestions.isNotEmpty()) {
+                    cachedSlice
+                } else {
+                    rawMemberSuggestionSlice
+                }
+            } else {
+                rawMemberSuggestionSlice
+            }
+        }
+    val initialChannelSlice =
+        (channelSuggestionsFlow as? StateFlow<SharedMembersChannelSuggestionSlice>)?.value
+            ?: SharedMembersChannelSuggestionSlice()
+    val channelSuggestionSlice by channelSuggestionsFlow.collectAsState(initialChannelSlice)
     val channelJointServers = LocalRaftChannelJointServers.current
     val loadedMemberSuggestions =
         remember(memberSuggestionSlice.suggestions, threadMessages, originMessage, prioritizeThreadParticipants, channelJointServers) {
@@ -1006,6 +1088,47 @@ private fun ThreadComposerContentWithSuggestions(
                 )
             }
         }
+    val localMemberSuggestions =
+        remember(
+            memberSuggestionSlice.status,
+            cleanServerId,
+            mentionScopeChannelId,
+            memberScopedMentions,
+            payloadMembers,
+            threadMessages,
+            originMessage,
+            prioritizeThreadParticipants,
+            effectiveServerMembersState,
+            channelJointServers,
+        ) {
+            if (memberSuggestionSlice.status == SharedMembersLoadStatus.Loaded) {
+                emptyList()
+            } else {
+                buildThreadComposerLocalMemberSuggestions(
+                    serverId = cleanServerId,
+                    mentionChannelId = mentionScopeChannelId,
+                    memberScopedMentions = memberScopedMentions,
+                    payloadMembers = payloadMembers,
+                    threadMessages = threadMessages,
+                    originMessage = originMessage,
+                    prioritizeThreadParticipants = prioritizeThreadParticipants,
+                    serverMembersState = effectiveServerMembersState,
+                    knownServers = channelJointServers,
+                )
+            }
+        }
+    val localChannelSuggestions =
+        remember(channelSuggestionSlice.status, cleanServerId, effectiveHomeState, effectiveDirectoryState) {
+            if (channelSuggestionSlice.status == SharedMembersLoadStatus.Loaded) {
+                emptyList()
+            } else {
+                buildThreadComposerLocalChannelSuggestions(
+                    serverId = cleanServerId,
+                    homeState = effectiveHomeState,
+                    directoryState = effectiveDirectoryState,
+                )
+            }
+        }
     var retainedMemberSuggestions by remember(surface) { mutableStateOf(emptyList<RaftComposerMemberItem>()) }
     var retainedChannelSuggestions by remember(surface) { mutableStateOf(emptyList<RaftComposerChannelItem>()) }
     LaunchedEffect(loadedMemberSuggestions, memberSuggestionSlice.status) {
@@ -1018,20 +1141,41 @@ private fun ThreadComposerContentWithSuggestions(
             retainedChannelSuggestions = loadedChannelSuggestions
         }
     }
+    val fallbackMemberSuggestions =
+        remember(localMemberSuggestions, state.memberSuggestions) {
+            mergeThreadComposerFallbackMemberSuggestions(localMemberSuggestions, state.memberSuggestions)
+        }
+    val fallbackChannelSuggestions =
+        remember(localChannelSuggestions, state.channelSuggestions) {
+            mergeThreadComposerFallbackChannelSuggestions(localChannelSuggestions, state.channelSuggestions)
+        }
     val renderedMemberSuggestions =
         threadComposerRenderedSuggestions(
             loadedSuggestions = loadedMemberSuggestions,
             retainedSuggestions = retainedMemberSuggestions,
-            fallbackSuggestions = state.memberSuggestions,
+            fallbackSuggestions = fallbackMemberSuggestions,
             status = memberSuggestionSlice.status
         )
     val renderedChannelSuggestions =
         threadComposerRenderedSuggestions(
             loadedSuggestions = loadedChannelSuggestions,
             retainedSuggestions = retainedChannelSuggestions,
-            fallbackSuggestions = state.channelSuggestions,
+            fallbackSuggestions = fallbackChannelSuggestions,
             status = channelSuggestionSlice.status
         )
+    val remoteBackingPresent = sharedStores != null && cleanServerId != null
+    val effectiveMemberSliceStatus =
+        if (memberSuggestionSlice.status == SharedMembersLoadStatus.Idle && remoteBackingPresent) {
+            SharedMembersLoadStatus.InFlight
+        } else {
+            memberSuggestionSlice.status
+        }
+    val effectiveChannelSliceStatus =
+        if (channelSuggestionSlice.status == SharedMembersLoadStatus.Idle && remoteBackingPresent) {
+            SharedMembersLoadStatus.InFlight
+        } else {
+            channelSuggestionSlice.status
+        }
     val pendingMentionTargets =
         remember(state.pendingMentionActions.isNotEmpty(), payloadMembers, payloadMemberCandidates) {
             if (state.pendingMentionActions.isNotEmpty()) {
@@ -1048,17 +1192,19 @@ private fun ThreadComposerContentWithSuggestions(
             state,
             pendingMentionTargets,
             memberSuggestionSlice,
+            effectiveMemberSliceStatus,
             renderedMemberSuggestions,
             channelSuggestionSlice,
+            effectiveChannelSliceStatus,
             renderedChannelSuggestions,
         ) {
             state.copy(
                 pendingMentionTargets = pendingMentionTargets,
                 memberSuggestions = renderedMemberSuggestions,
-                memberSuggestionsStatus = memberSuggestionSlice.status,
+                memberSuggestionsStatus = effectiveMemberSliceStatus,
                 memberSuggestionsErrorCode = memberSuggestionSlice.errorCode,
                 channelSuggestions = renderedChannelSuggestions,
-                channelSuggestionsStatus = channelSuggestionSlice.status,
+                channelSuggestionsStatus = effectiveChannelSliceStatus,
                 channelSuggestionsErrorCode = channelSuggestionSlice.errorCode
             )
         }
@@ -1445,4 +1591,346 @@ private fun resolveExternalMentionOriginServers(
     val known = knownById[cleanId] ?: return emptyList()
     if (known.originLabel().isEmpty()) return emptyList()
     return listOf(known)
+}
+
+internal fun buildThreadComposerLocalChannelSuggestions(
+    serverId: String?,
+    homeState: SharedHomeState? = null,
+    directoryState: SharedConversationDirectoryState? = null,
+): List<RaftComposerChannelItem> {
+    val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyList()
+    val deduped = LinkedHashMap<String, RaftComposerChannelItem>()
+    fun putChannel(candidate: RaftComposerChannelItem) {
+        val cleanName = candidate.name.trim().removePrefix("#").takeIf { it.isNotBlank() } ?: return
+        val key = cleanName.lowercase()
+        val normalized = candidate.copy(name = cleanName)
+        val existing = deduped[key]
+        if (existing == null || (existing.archived && !normalized.archived)) {
+            deduped[key] = normalized
+        } else if (existing.subtitle.isNullOrBlank() && !normalized.subtitle.isNullOrBlank()) {
+            deduped[key] = existing.copy(subtitle = normalized.subtitle)
+        }
+    }
+    val homeSnapshot =
+        (homeState?.content as? SharedHomeContentState.Content)
+            ?.snapshot
+            ?.takeIf { it.server.id.value.trim() == cleanServerId }
+    homeSnapshot?.channels.orEmpty().forEach { row ->
+        if (
+            row.kind == ConversationKind.DirectMessage ||
+            row.channelType.equals("dm", ignoreCase = true) ||
+            row.channelType.equals("thread", ignoreCase = true)
+        ) {
+            return@forEach
+        }
+        putChannel(
+            RaftComposerChannelItem(
+                name = row.name,
+                subtitle = row.subtitle?.trim()?.takeIf { it.isNotBlank() },
+                channelId = row.channelId.value.takeIf { it.isNotBlank() },
+                channelType = if (row.kind == ConversationKind.Joint) "joint" else row.channelType,
+                archived = row.archived,
+            )
+        )
+    }
+    directoryState?.projectionsByCanonicalId?.values.orEmpty().forEach { projection ->
+        if (projection.serverId.trim() != cleanServerId) return@forEach
+        if (
+            projection.conversationKind != ConversationKind.Channel &&
+            projection.conversationKind != ConversationKind.Joint
+        ) {
+            return@forEach
+        }
+        if (!projection.parentChannelId.isNullOrBlank()) return@forEach
+        if (projection.surfaceKind != RaftThreadSurfaceKind.Channel) return@forEach
+        if (
+            projection.channelKind.equals("dm", ignoreCase = true) ||
+            projection.channelKind.equals("thread", ignoreCase = true)
+        ) {
+            return@forEach
+        }
+        val safeTitle = threadHeaderSafeTitleOrNull(projection.title) ?: return@forEach
+        putChannel(
+            RaftComposerChannelItem(
+                name = safeTitle,
+                subtitle = projection.subtitle?.trim()?.takeIf { it.isNotBlank() },
+                channelId = projection.canonicalChannelId.takeIf { it.isNotBlank() },
+                channelType =
+                    if (projection.conversationKind == ConversationKind.Joint) {
+                        "joint"
+                    } else {
+                        projection.channelKind.takeIf { it.isNotBlank() }
+                    },
+                archived = projection.archived,
+            )
+        )
+    }
+    return deduped.values.toList()
+}
+
+internal fun buildThreadComposerLocalMemberSuggestions(
+    serverId: String?,
+    mentionChannelId: String?,
+    memberScopedMentions: Boolean,
+    payloadMembers: List<RaftThreadMemberItem> = emptyList(),
+    threadMessages: List<RaftThreadMessageItem> = emptyList(),
+    originMessage: RaftThreadMessageItem? = null,
+    prioritizeThreadParticipants: Boolean = false,
+    serverMembersState: SharedServerMembersState? = null,
+    knownServers: List<MemberServerRef> = emptyList(),
+): List<RaftComposerMemberItem> {
+    val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanMentionChannelId = mentionChannelId?.trim()?.takeIf { it.isNotEmpty() }
+    val deduped = LinkedHashMap<String, SharedMembersMemberSuggestion>()
+    fun putSuggestion(candidate: SharedMembersMemberSuggestion) {
+        val key =
+            candidate.memberId?.trim()?.takeIf { it.isNotEmpty() }?.let { "${candidate.kind.name}:$it" }
+                ?: "${candidate.kind.name}:${candidate.handle.trim().lowercase()}"
+        val existing = deduped[key]
+        if (existing == null) {
+            deduped[key] = candidate
+        } else {
+            deduped[key] =
+                existing.copy(
+                    displayName = existing.displayName.ifBlank { candidate.displayName },
+                    inMentionChannel = existing.inMentionChannel || candidate.inMentionChannel,
+                    description = existing.description ?: candidate.description,
+                    avatarWireValue = existing.avatarWireValue ?: candidate.avatarWireValue,
+                    memberId = existing.memberId ?: candidate.memberId,
+                    sourceServerId = existing.sourceServerId ?: candidate.sourceServerId,
+                    sourceServerLabel = existing.sourceServerLabel ?: candidate.sourceServerLabel,
+                    originServers = existing.originServers.ifEmpty { candidate.originServers },
+                    externalProvider = existing.externalProvider ?: candidate.externalProvider,
+                )
+        }
+    }
+
+    val inChannelIds = mutableSetOf<String>()
+
+    // 1. Current conversation payload.members (already in the conversation/channel).
+    payloadMembers.forEach { item ->
+        if (item.kind.equals("system", ignoreCase = true) || item.id.trim().equals("system", ignoreCase = true)) {
+            return@forEach
+        }
+        val cleanId = item.id.trim().takeIf { it.isNotEmpty() }
+        if (cleanId != null) inChannelIds += cleanId
+        val handle = item.handle.canonicalServerMembersMentionHandle(cleanId) ?: return@forEach
+        val kind = item.kind.toLocalComposerMemberKind()
+        val isLocal =
+            item.inViewerServer
+                ?: (item.originServers.isEmpty() && (cleanServerId == null || item.sourceServerId == null || item.sourceServerId.trim() == cleanServerId))
+        putSuggestion(
+            SharedMembersMemberSuggestion(
+                displayName = item.displayName.trim().ifBlank { handle },
+                handle = handle,
+                inMentionChannel = true,
+                sourceServerId = item.sourceServerId?.trim()?.takeIf { it.isNotEmpty() } ?: cleanServerId,
+                isLocalServer = isLocal,
+                sourceServerLabel = item.sourceServerLabel?.trim()?.takeIf { it.isNotEmpty() },
+                kind = kind,
+                description = item.description.trim().takeIf { it.isNotEmpty() },
+                avatarWireValue = item.avatarUrl?.trim()?.takeIf { it.isNotEmpty() },
+                avatarLabel = item.avatarLabel.trim().ifBlank { item.displayName.toRaftAvatarLabel().ifBlank { handle.toRaftAvatarLabel() } },
+                memberId = cleanId,
+                originServers = item.originServers,
+            )
+        )
+    }
+
+    // 2. SharedServerMembersStore channel slice for mentionChannelId (when cached in memory).
+    if (cleanServerId != null && cleanMentionChannelId != null && serverMembersState != null) {
+        serverMembersState.channelMemberSlices.forEach { (scope, slice) ->
+            if (scope.serverId.trim() == cleanServerId && scope.channelId.trim() == cleanMentionChannelId) {
+                slice.members.forEach { profile ->
+                    if (profile.isDeletedComposerAgent()) return@forEach
+                    val cleanId = profile.id.value.trim().takeIf { it.isNotEmpty() }
+                    if (cleanId != null) inChannelIds += cleanId
+                    profile.toLocalMemberSuggestionOrNull(localServerId = cleanServerId, inMentionChannel = true)
+                        ?.let(::putSuggestion)
+                }
+                slice.externalMembers
+                    .toExternalMemberMentionSuggestions(localServerId = cleanServerId)
+                    .forEach(::putSuggestion)
+            }
+        }
+    }
+
+    // 3. Visible message authors (originMessage + threadMessages).
+    val localMembersById =
+        if (cleanServerId != null && serverMembersState != null) {
+            serverMembersState
+                .entryFor(ServerId(cleanServerId))
+                ?.members
+                .orEmpty()
+                .filterNot { it.isDeletedComposerAgent() }
+                .associateBy { it.id.value.trim() }
+        } else {
+            emptyMap()
+        }
+    val isJointChannel =
+        knownServers.any { serverRef ->
+            val refId = serverRef.id.trim()
+            refId.isNotEmpty() && (cleanServerId == null || refId != cleanServerId)
+        }
+    val visibleMessages =
+        buildList {
+            if (originMessage != null) add(originMessage)
+            addAll(threadMessages)
+        }
+    for (message in visibleMessages.asReversed()) {
+        if (
+            message.hiddenForMe ||
+            message.messageType.equals("System", ignoreCase = true) ||
+            message.authorKind.equals("system", ignoreCase = true) ||
+            message.authorId.trim().equals("system", ignoreCase = true) ||
+            !message.authorDeletedAt.isNullOrBlank()
+        ) {
+            continue
+        }
+        val cleanId = message.authorId.trim().takeIf { it.isNotEmpty() }
+        if (cleanId != null) inChannelIds += cleanId
+        val localDirectoryProfile = cleanId?.let { localMembersById[it] }
+        if (localDirectoryProfile != null) {
+            localDirectoryProfile
+                .toLocalMemberSuggestionOrNull(localServerId = cleanServerId, inMentionChannel = true)
+                ?.let(::putSuggestion)
+            continue
+        }
+        val handle = message.authorHandle.canonicalServerMembersMentionHandle(cleanId) ?: continue
+        val kind =
+            if (message.externalAuthor != null) {
+                MemberKind.External
+            } else {
+                message.authorKind.toLocalComposerMemberKind()
+            }
+        val candidateKey =
+            cleanId?.let { "${kind.name}:$it" } ?: "${kind.name}:${handle.trim().lowercase()}"
+        // In a joint channel, an author absent from payloadMembers, the channel slice, and the local
+        // server directory may belong to the other server: skip guessing isLocalServer = true.
+        if (isJointChannel && message.externalAuthor == null && candidateKey !in deduped) {
+            continue
+        }
+        val displayName = message.authorName.trim().removePrefix("@").ifBlank { handle }
+        putSuggestion(
+            SharedMembersMemberSuggestion(
+                displayName = displayName,
+                handle = handle,
+                inMentionChannel = true,
+                sourceServerId = cleanServerId,
+                isLocalServer = true,
+                kind = kind,
+                description = message.authorDescription?.trim()?.takeIf { it.isNotEmpty() },
+                avatarWireValue = message.avatarWireValue?.trim()?.takeIf { it.isNotEmpty() },
+                avatarLabel = message.avatarLabel.trim().ifBlank { displayName.toRaftAvatarLabel() },
+                memberId = cleanId,
+                externalProvider = message.externalAuthor?.provider?.trim()?.takeIf { it.isNotEmpty() },
+            )
+        )
+    }
+
+    // 4. SharedServerMembersStore server directory (when mentions are server-wide).
+    if (!memberScopedMentions && cleanServerId != null && serverMembersState != null) {
+        val entry = serverMembersState.entryFor(ServerId(cleanServerId))
+        if (entry != null) {
+            val hidesHumans = entry.server?.hidesHumanDirectoryForViewer() == true
+            val directoryMembers = entry.members.listedForMembersReaderRole(entry.server?.role)
+            directoryMembers.forEach { profile ->
+                if (profile.isDeletedComposerAgent()) return@forEach
+                val cleanId = profile.id.value.trim()
+                if (hidesHumans && profile.kind == MemberKind.Human && cleanId !in inChannelIds) {
+                    return@forEach
+                }
+                val inChannel = if (cleanMentionChannelId == null) true else (cleanId in inChannelIds)
+                profile.toLocalMemberSuggestionOrNull(localServerId = cleanServerId, inMentionChannel = inChannel)
+                    ?.let(::putSuggestion)
+            }
+        }
+    }
+
+    if (deduped.isEmpty()) return emptyList()
+    val threadParticipantRanks =
+        threadMentionParticipantRanks(
+            threadMessages = threadMessages,
+            originMessage = originMessage,
+            prioritizeThreadParticipants = prioritizeThreadParticipants,
+        )
+    return deduped.values.toList()
+        .sortForThreadMentionParticipants(threadParticipantRanks)
+        .map { suggestion ->
+            suggestion.toRaftComposerMemberItem(
+                inThread = suggestion.isThreadMentionParticipant(threadParticipantRanks),
+                knownServers = knownServers,
+            )
+        }
+}
+
+private fun MemberProfile.isDeletedComposerAgent(): Boolean =
+    kind == MemberKind.System ||
+        (kind == MemberKind.Agent && (!agentDeletedAt.isNullOrBlank() || inMemberLists == false))
+
+private fun MemberProfile.toLocalMemberSuggestionOrNull(
+    localServerId: String?,
+    inMentionChannel: Boolean,
+): SharedMembersMemberSuggestion? {
+    val cleanId = id.value.trim().takeIf { it.isNotEmpty() } ?: return null
+    val cleanHandle = handle.canonicalServerMembersMentionHandle(cleanId) ?: return null
+    val avatar = avatarSlotResolution()
+    val origin = memberOrigin(this, localServerId)
+    val rosterServerId = serverId?.value?.trim()?.takeIf { it.isNotBlank() }
+    val resolvedSourceServerId =
+        if (origin.external) rosterServerId ?: localServerId else localServerId ?: rosterServerId
+    return SharedMembersMemberSuggestion(
+        displayName = displayName.trim().ifBlank { cleanHandle },
+        handle = cleanHandle,
+        inMentionChannel = inMentionChannel,
+        sourceServerId = resolvedSourceServerId,
+        isLocalServer = !origin.external,
+        sourceServerLabel = memberRowServerLabel(this, localServerId),
+        kind = kind,
+        description = description?.trim()?.takeIf { it.isNotBlank() },
+        avatarWireValue = avatar.effectiveAvatarWireValue,
+        avatarLabel =
+            avatarLabel.trim().takeIf { it.isNotBlank() }
+                ?: displayName.toRaftAvatarLabel().ifBlank { cleanHandle.toRaftAvatarLabel() },
+        memberId = cleanId,
+        originServers = if (origin.external) origin.servers else emptyList(),
+    )
+}
+
+private fun String.toLocalComposerMemberKind(): MemberKind =
+    when (trim().lowercase()) {
+        "agent" -> MemberKind.Agent
+        "external", "external_projection" -> MemberKind.External
+        "system" -> MemberKind.System
+        else -> MemberKind.Human
+    }
+
+private fun mergeThreadComposerFallbackMemberSuggestions(
+    localSuggestions: List<RaftComposerMemberItem>,
+    stateSuggestions: List<RaftComposerMemberItem>,
+): List<RaftComposerMemberItem> {
+    if (localSuggestions.isEmpty()) return stateSuggestions
+    if (stateSuggestions.isEmpty()) return localSuggestions
+    val deduped = LinkedHashMap<String, RaftComposerMemberItem>()
+    for (item in localSuggestions + stateSuggestions) {
+        val key =
+            item.memberId?.trim()?.takeIf { it.isNotEmpty() }?.let { "${item.kind.name}:$it" }
+                ?: "${item.kind.name}:${item.handle.trim().lowercase()}"
+        if (!deduped.containsKey(key)) deduped[key] = item
+    }
+    return deduped.values.toList()
+}
+
+private fun mergeThreadComposerFallbackChannelSuggestions(
+    localSuggestions: List<RaftComposerChannelItem>,
+    stateSuggestions: List<RaftComposerChannelItem>,
+): List<RaftComposerChannelItem> {
+    if (localSuggestions.isEmpty()) return stateSuggestions
+    if (stateSuggestions.isEmpty()) return localSuggestions
+    val deduped = LinkedHashMap<String, RaftComposerChannelItem>()
+    for (item in localSuggestions + stateSuggestions) {
+        val key = item.name.trim().removePrefix("#").lowercase()
+        if (key.isNotEmpty() && !deduped.containsKey(key)) deduped[key] = item
+    }
+    return deduped.values.toList()
 }

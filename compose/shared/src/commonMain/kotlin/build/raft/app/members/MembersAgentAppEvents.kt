@@ -100,6 +100,7 @@ internal fun MembersAgentAppEventsSection(
     timeContext: RaftTimeContext,
     modifier: Modifier = Modifier,
     state: MembersAgentAppEventsState = remember(agentId) { MembersAgentAppEventsState() },
+    fetchEnabled: Boolean = true,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -161,7 +162,8 @@ internal fun MembersAgentAppEventsSection(
         }
     }
 
-    LaunchedEffect(agentId, state.appFilter, loader) {
+    LaunchedEffect(agentId, state.appFilter, loader, fetchEnabled) {
+        if (!fetchEnabled) return@LaunchedEffect
         val alreadyLoadedForFilter =
             state.hasLoaded &&
                 state.loadedAgentId == agentId &&

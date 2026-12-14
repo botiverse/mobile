@@ -178,6 +178,7 @@ internal fun MembersAgentUsageTab(
     bottomSafeArea: Dp = 0.dp,
     nowMillisProvider: () -> Long = ::defaultNowMillis,
     state: MembersAgentUsageTabState = remember(agentId.value, serverId?.value) { MembersAgentUsageTabState() },
+    fetchEnabled: Boolean = true,
 ) {
     // The UTC day moves at midnight and is read again on resume, so the window and "Today" follow it.
     val fallbackToday = rememberAgentUsageUtcToday(timeContext, nowMillisProvider)
@@ -187,7 +188,8 @@ internal fun MembersAgentUsageTab(
     val cacheKey = "${serverId?.value.orEmpty()}\u0000${agentId.value}\u0000${requestWindow.from}\u0000${requestWindow.to}"
     val requestKey = "$cacheKey\u0000${state.attempt}"
 
-    LaunchedEffect(requestKey, agentsApiClient) {
+    LaunchedEffect(requestKey, agentsApiClient, fetchEnabled) {
+        if (!fetchEnabled) return@LaunchedEffect
         val currentServerId = serverId?.value?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId)
         if (currentServerId == null || agentsApiClient == null) {
             state.settled = requestKey to AgentUsageLoadState.Error
