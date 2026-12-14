@@ -55,7 +55,6 @@ import build.raft.app.shared.data.local.RaftDatabase
 import build.raft.app.shell.MobilePhoneTabCountStore
 import build.raft.app.shell.RaftBesideMemoryRepository
 import build.raft.app.thread.QuestionCardLayout
-import build.raft.app.thread.RAFT_APP_ACTION_CARD_CAPABILITIES
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadPendingSendContext
 import build.raft.app.thread.RaftThreadScreenPayload
@@ -67,6 +66,7 @@ import build.raft.app.thread.ThreadOpenFrameRows
 import build.raft.app.thread.ThreadOpenTraceSession
 import build.raft.app.thread.ThreadUnifiedLoadingSlot
 import build.raft.app.thread.UnifiedLocalMemberProfile
+import build.raft.app.thread.actionCardSpecToRender
 import build.raft.app.thread.applyUnifiedLocalThreadOpen
 import build.raft.app.thread.applyUnifiedScopeProjectionToPayload
 import build.raft.app.thread.foldProcessWideThreadUpdatedIntoReplyCaches
@@ -1558,7 +1558,7 @@ class MessageSyncEnginePhase1bTest {
                     CanonicalConversationContextV2.Thread(
                         replyScope = ReplyScopeRefV2(serverA, "th-card-4c92a239"),
                         parentTopLevelScope = TopLevelScopeRefV2.Channel(serverA, "ch-testbed"),
-                        rootMessageRef = MessageRefV2(serverA, "ch-testbed", "m-root"),
+                        rootMessageRef = MessageRefV2(serverA, "m-root"),
                     ),
             )
         }
@@ -1703,7 +1703,7 @@ class MessageSyncEnginePhase1bTest {
                     CanonicalConversationContextV2.Thread(
                         replyScope = ReplyScopeRefV2(serverA, "th-card-4c92a239"),
                         parentTopLevelScope = TopLevelScopeRefV2.Channel(serverA, "ch-testbed"),
-                        rootMessageRef = MessageRefV2(serverA, "ch-testbed", "m-root"),
+                        rootMessageRef = MessageRefV2(serverA, "m-root"),
                     ),
             )
         val repreparedProjected =
@@ -1793,7 +1793,7 @@ class MessageSyncEnginePhase1bTest {
                     CanonicalConversationContextV2.Thread(
                         replyScope = ReplyScopeRefV2(serverA, "th-card-4c92a239"),
                         parentTopLevelScope = TopLevelScopeRefV2.Channel(serverA, "ch-testbed"),
-                        rootMessageRef = MessageRefV2(serverA, "ch-testbed", "m-root"),
+                        rootMessageRef = MessageRefV2(serverA, "m-root"),
                     ),
             )
         val clearedProjected =
