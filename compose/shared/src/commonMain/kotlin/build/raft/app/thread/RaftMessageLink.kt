@@ -2,6 +2,8 @@ package build.raft.app.thread
 
 import build.raft.app.settings.RaftDataExportLinkInbox
 import build.raft.app.RaftSendPromptLinkInbox
+import build.raft.app.agents.RaftAgentDmLinkInbox
+import build.raft.app.agents.parseRaftAgentDmLink
 import build.raft.app.data.ArtifactLinkTarget
 import build.raft.app.data.RaftAppLogin
 import build.raft.app.data.RaftClientConfigAppHosts
@@ -615,6 +617,17 @@ object RaftMessageLinkIngress {
             raftLogInfo(
                 RaftMessageLinkLogTag,
                 "data_export_link_ingress result=pending id=${pending.id} source=${pending.source} hasServer=${dataExport.serverId != null}"
+            )
+            return true
+        }
+        val agentDm =
+            parseRaftAgentDmLink(url, webUrl)
+                ?: raftSchemeLinkToWebLink(url, webUrl)?.let { parseRaftAgentDmLink(it, webUrl) }
+        if (agentDm != null) {
+            val pending = RaftAgentDmLinkInbox.Process.submit(agentDm, source.raftLinkLogToken())
+            raftLogInfo(
+                RaftMessageLinkLogTag,
+                "agent_dm_link_ingress result=pending id=${pending.id} source=${pending.source}"
             )
             return true
         }

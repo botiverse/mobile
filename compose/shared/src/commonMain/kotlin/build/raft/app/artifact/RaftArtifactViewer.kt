@@ -1451,7 +1451,8 @@ internal fun raftArtifactViewerBlockedNavigationTarget(
             is RaftOwnLinkRoute.ServerJoin,
             is RaftOwnLinkRoute.ExternalInvite,
             is RaftOwnLinkRoute.SendPrompt,
-            is RaftOwnLinkRoute.DataExport -> RaftArtifactViewerBlockedTarget.OpenMessage(url)
+            is RaftOwnLinkRoute.DataExport,
+            is RaftOwnLinkRoute.AgentDm -> RaftArtifactViewerBlockedTarget.OpenMessage(url)
             is RaftOwnLinkRoute.Artifact ->
                 if (artifactCanonicalId(route.target.id) == artifactCanonicalId(artifactId)) {
                     RaftArtifactViewerBlockedTarget.Ignore
@@ -1614,7 +1615,9 @@ internal fun raftArtifactViewerNavigation(
     when (raftOwnLinkRoute(url, webOrigin, appHosts)) {
         is RaftOwnLinkRoute.ServerJoin,
         is RaftOwnLinkRoute.ExternalInvite,
-        is RaftOwnLinkRoute.DataExport -> return RaftArtifactViewerNavigation.OpenMessage(url)
+        is RaftOwnLinkRoute.SendPrompt,
+        is RaftOwnLinkRoute.DataExport,
+        is RaftOwnLinkRoute.AgentDm -> return RaftArtifactViewerNavigation.OpenMessage(url)
         else -> Unit
     }
     return RaftArtifactViewerNavigation.Close

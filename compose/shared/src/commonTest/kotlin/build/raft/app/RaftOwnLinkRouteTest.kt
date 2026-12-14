@@ -1,5 +1,6 @@
 package build.raft.app
 
+import build.raft.app.agents.RaftAgentDmLink
 import build.raft.app.data.ArtifactLinkTarget
 import build.raft.app.links.raftMessageBareLinks
 import build.raft.app.model.ConversationKind
@@ -73,6 +74,8 @@ class RaftOwnLinkRouteTest {
                 "$prod/artifacts/pt_abc123/v/2" to RaftOwnLinkRoute.Artifact(ArtifactLinkTarget("pt_abc123", 2)),
                 "$prod/join/tok-1" to RaftOwnLinkRoute.ServerJoin("tok-1"),
                 "$prod/external-invite/inv-1" to RaftOwnLinkRoute.ExternalInvite("inv-1"),
+                "$prod/s/$slug/agent/a1?intent=dm" to RaftOwnLinkRoute.AgentDm(RaftAgentDmLink(slug, "a1")),
+                "$prod/s/$slug/members?profile=agent%3Aa1&intent=dm" to RaftOwnLinkRoute.AgentDm(RaftAgentDmLink(slug, "a1")),
                 // Non-task-conversation / malformed `?task=` URLs keep falling back to the web task panel.
                 "$prod/s/$slug/channel/$cid?task=1" to RaftOwnLinkRoute.WebPage(RaftOwnLinkWebPageReason.TaskPanel),
                 "$prod/s/$slug/channel/$cid?task=1&thread=$cid%3A$pid" to RaftOwnLinkRoute.WebPage(RaftOwnLinkWebPageReason.TaskPanel),
@@ -84,7 +87,8 @@ class RaftOwnLinkRouteTest {
         for ((url, expected) in cases) assertEquals(expected, route(url), url)
         val webPages =
             listOf(
-                "/s/$slug/tasks", "/s/$slug/settings/theme", "/s/$slug/agent/a1", "/s/$slug/human/u1",
+                "/s/$slug/tasks", "/s/$slug/settings/theme", "/s/$slug/agent/a1", "/s/$slug/agent/a1/activity?intent=dm",
+                "/s/$slug/human/u1", "/s/$slug/human/u1?intent=dm", "/s/$slug/members?profile=human%3Au1&intent=dm",
                 "/s/$slug/computer/m1", "/s/$slug/saved", "/s/$slug/activity", "/s/$slug/search", "/s/$slug/artifacts",
                 "/s/$slug", "/servers", "/", "",
             )

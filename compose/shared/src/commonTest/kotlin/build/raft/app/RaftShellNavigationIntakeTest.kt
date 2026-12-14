@@ -11,6 +11,7 @@ import build.raft.app.nav.RaftPageStack
 import build.raft.app.resolveThreadRouteIdentity
 import build.raft.app.settings.MessageLinkNavigationSource
 import build.raft.app.settings.RAFT_APP_SHELL_PAGE
+import build.raft.app.agents.RaftPendingAgentDmLink
 import build.raft.app.settings.RaftPendingDataExportLink
 import build.raft.app.settings.appShellLiveNavigationHomeStartAllowed
 import build.raft.app.settings.appShellShouldClearToShellRoot
@@ -1189,6 +1190,7 @@ internal class FakeShellNavigationIntakeHost : RaftShellNavigationIntakeHost {
     val openedArtifacts = mutableListOf<RaftPendingArtifactLink>()
     val openedInvites = mutableListOf<RaftPendingExternalInviteLink>()
     val openedDataExports = mutableListOf<RaftPendingDataExportLink>()
+    val openedAgentDmLinks = mutableListOf<RaftPendingAgentDmLink>()
     val openedDownloadCenters = mutableListOf<RaftPendingDownloadCenterLaunch>()
     val openedActivityServers = mutableListOf<String>()
     val openedAppTargets = mutableListOf<Pair<String, String>>()
@@ -1230,6 +1232,10 @@ internal class FakeShellNavigationIntakeHost : RaftShellNavigationIntakeHost {
 
     override suspend fun openDataExportLink(taken: RaftPendingDataExportLink) {
         openedDataExports += taken
+    }
+
+    override suspend fun openAgentDmLink(taken: RaftPendingAgentDmLink) {
+        openedAgentDmLinks += taken
     }
 
     override fun openDownloadCenter(taken: RaftPendingDownloadCenterLaunch) {

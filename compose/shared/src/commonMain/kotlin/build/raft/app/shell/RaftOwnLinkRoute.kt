@@ -2,6 +2,9 @@ package build.raft.app.shell
 
 import build.raft.app.RaftSendPromptLink
 import build.raft.app.RaftSendPromptLinkInbox
+import build.raft.app.agents.RaftAgentDmLink
+import build.raft.app.agents.RaftAgentDmLinkInbox
+import build.raft.app.agents.parseRaftAgentDmLink
 import build.raft.app.data.ArtifactLinkTarget
 import build.raft.app.data.RaftClientConfigAppHosts
 import build.raft.app.parseRaftSendPromptLink
@@ -52,6 +55,9 @@ internal sealed interface RaftOwnLinkRoute {
     /** A data-export deep link (`/?data_export=<id>`, [parseRaftDataExportLink]): Data & privacy surface. */
     data class DataExport(val link: RaftDataExportLink) : RaftOwnLinkRoute
 
+    /** An agent-DM link (`/s/<slug>/agent/<id>?intent=dm` or `/s/<slug>/members?profile=agent:<id>&intent=dm`, [parseRaftAgentDmLink]). */
+    data class AgentDm(val link: RaftAgentDmLink) : RaftOwnLinkRoute
+
     /** A Raft page the app has no screen to open from a link: its web page ([RaftLinkOpenIntent.RaftWebPage]). */
     data class WebPage(val reason: RaftOwnLinkWebPageReason) : RaftOwnLinkRoute
 }
@@ -90,6 +96,9 @@ internal fun raftOwnLinkRoute(
     }
     parseRaftDataExportLink(url, configuredWebUrl, appHosts)?.let {
         return RaftOwnLinkRoute.DataExport(it)
+    }
+    parseRaftAgentDmLink(url, configuredWebUrl, appHosts)?.let {
+        return RaftOwnLinkRoute.AgentDm(it)
     }
     parseRaftArtifactDeepLink(url, configuredWebUrl, appHosts)?.let { return RaftOwnLinkRoute.Artifact(it) }
     parseRaftServerJoinLink(url, configuredWebUrl, appHosts)?.let { return RaftOwnLinkRoute.ServerJoin(it) }
@@ -137,6 +146,7 @@ internal fun raftOwnLinkShellOpener(
     inviteInbox: RaftExternalInviteLinkInbox = RaftExternalInviteLinkInbox.Process,
     sendPromptInbox: RaftSendPromptLinkInbox = RaftSendPromptLinkInbox.Process,
     dataExportInbox: RaftDataExportLinkInbox = RaftDataExportLinkInbox.Process,
+    agentDmInbox: RaftAgentDmLinkInbox = RaftAgentDmLinkInbox.Process,
     log: (String) -> Unit = {},
 ): (String) -> Boolean = { url ->
     when (val route = raftOwnLinkRoute(url, webUrl(), appHosts())) {
@@ -161,6 +171,11 @@ internal fun raftOwnLinkShellOpener(
         is RaftOwnLinkRoute.DataExport -> {
             val pending = dataExportInbox.submit(route.link, "message_link_tap")
             log("raft_link_tap route=data_export id=${pending.id} hasServer=${route.link.serverId != null}")
+            true
+        }
+        is RaftOwnLinkRoute.AgentDm -> {
+            val pending = agentDmInbox.submit(route.link, "message_link_tap")
+            log("raft_link_tap route=agent_dm id=${pending.id}")
             true
         }
         else -> false
