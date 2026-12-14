@@ -431,6 +431,7 @@ class HeaderBackgroundRefreshUiTest {
             runOnIdle {
                 state = state.copy(catchUpRefreshing = false)
             }
+            settleFrames()
             mainClock.advanceTimeBy(700L)
             settleFrames()
             mainClock.advanceTimeBy(250L)
@@ -441,7 +442,8 @@ class HeaderBackgroundRefreshUiTest {
             runOnIdle {
                 state = state.copy(silentPullRefreshing = true)
             }
-            mainClock.advanceTimeBy(550L)
+            settleFrames()
+            mainClock.advanceTimeBy(700L)
             settleFrames()
             onNodeWithContentDescription("Updating…", useUnmergedTree = true).assertIsDisplayed()
         }

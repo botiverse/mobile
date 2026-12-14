@@ -2006,7 +2006,6 @@ internal fun TaskConversationBarTitle(
                         RaftText(label, style = labelStyle, color = colors.foreground, maxLines = 1)
                     },
                     status = headerStatus,
-                    modifier = Modifier.weight(1f, fill = false),
                     showDelayMillis = headerStatusShowDelayMillis,
                     textStyle = labelStyle,
                 )

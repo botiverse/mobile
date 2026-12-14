@@ -93,14 +93,14 @@ class HeaderSyncStatusScreenshotTest {
         }
 
     @Test
-    @Config(sdk = [34], qualifiers = "w390dp-h120dp-xxhdpi")
+    @Config(sdk = [34], qualifiers = "w390dp-h160dp-xxhdpi")
     fun homePhoneConnectingEnLight() {
         ProcessRaftSocketDowntime.noteNotConnected("srv-1")
         captureHomePhone("header.sync-status.home-phone", RaftAppAppearance.Light)
     }
 
     @Test
-    @Config(sdk = [34], qualifiers = "zh-rCN-w390dp-h120dp-xxhdpi")
+    @Config(sdk = [34], qualifiers = "zh-rCN-w390dp-h160dp-xxhdpi")
     fun homePhoneConnectingZhDark() {
         StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
         ProcessRaftSocketDowntime.noteNotConnected("srv-1")
@@ -108,7 +108,7 @@ class HeaderSyncStatusScreenshotTest {
     }
 
     @Test
-    @Config(sdk = [34], qualifiers = "w390dp-h120dp-xxhdpi")
+    @Config(sdk = [34], qualifiers = "w390dp-h160dp-xxhdpi")
     fun activityUpdatingEnLight() {
         val snapshot =
             InboxSnapshot(
@@ -350,7 +350,7 @@ class HeaderSyncStatusScreenshotTest {
                 LocalRaftHeaderStatusShowDelayOverride provides 0L,
             ) {
                 RaftDesignSystemTheme(forceDark = appearance == RaftAppAppearance.Dark, shortHead = false) {
-                    Box(Modifier.fillMaxSize().background(RaftColor.SurfaceWhite)) {
+                    Box(Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas)) {
                         RaftStructuralHomeShell(
                             currentServerId = "srv-1",
                             currentServerName = "Botiverse",
@@ -368,6 +368,7 @@ class HeaderSyncStatusScreenshotTest {
                             showBottomBar = false,
                             searchAndActivityOnShellNav = true,
                             applyTopSafeArea = false,
+                            outerPadding = 0.dp,
                         )
                     }
                 }
