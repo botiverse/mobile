@@ -1775,7 +1775,7 @@ internal fun buildThreadComposerLocalMemberSuggestions(
         }
     val isJointChannel =
         knownServers.any { serverRef ->
-            val refId = serverRef.id.value.trim()
+            val refId = serverRef.id.trim()
             refId.isNotEmpty() && (cleanServerId == null || refId != cleanServerId)
         }
     val visibleMessages =

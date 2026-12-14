@@ -413,8 +413,8 @@ class LocalCacheFrameZeroTest {
                 serverMembersState = serverMembersState,
                 knownServers =
                     listOf(
-                        MemberServerRef(id = ServerId("server-1"), name = "Raft"),
-                        MemberServerRef(id = ServerId("server-2"), name = "Partner"),
+                        MemberServerRef(id = "server-1", name = "Raft"),
+                        MemberServerRef(id = "server-2", name = "Partner"),
                     ),
             )
         assertTrue(jointSuggestions.none { it.handle == "carol" })
