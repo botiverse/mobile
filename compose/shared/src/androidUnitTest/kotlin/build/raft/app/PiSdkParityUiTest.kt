@@ -162,8 +162,9 @@ class PiSdkParityUiTest {
             onNodeWithText("High").assertIsDisplayed()
             onNodeWithText("Provider").assertIsDisplayed()
             onNodeWithText("deepseek").assertIsDisplayed()
-            // slock#18833: explanation is hidden until the ⓘ beside the deprecated chip is tapped.
-            onNodeWithText("This agent uses the old Pi (Legacy SDK).", substring = true).assertDoesNotExist()
+            // slock#18833 / #19073: explanation is hidden until the ⓘ beside the deprecated chip is tapped.
+            val expectedWarning = "Legacy runtime. It still works. To move off it, switch to Built-in Pi or Pi."
+            onNodeWithText(expectedWarning).assertDoesNotExist()
             onNodeWithTag(MEMBERS_RUNTIME_DEPRECATED_INFO_DIALOG_TAG).assertDoesNotExist()
             // Verify tag, contentDescription, and stateDescription all live on the single clickable button node.
             onNode(hasTestTag(MEMBERS_RUNTIME_CONFIG_DEPRECATED_INFO_TAG) and hasContentDescription("About this deprecated runtime"))
@@ -171,16 +172,13 @@ class PiSdkParityUiTest {
                 .assert(
                     SemanticsMatcher("stateDescription contains Pi migration guidance") { node ->
                         val desc = node.config.getOrElseNullable(SemanticsProperties.StateDescription) { null }
-                        desc != null &&
-                            desc.contains("This agent uses the old Pi (Legacy SDK).") &&
-                            desc.contains("switch to Built-in Pi")
+                        desc == expectedWarning
                     }
                 )
                 .performClick()
             waitForIdle()
             onNodeWithTag(MEMBERS_RUNTIME_DEPRECATED_INFO_DIALOG_TAG).assertIsDisplayed()
-            onNodeWithText("This agent uses the old Pi (Legacy SDK).", substring = true).assertIsDisplayed()
-            onNodeWithText("switch to Built-in Pi", substring = true).assertIsDisplayed()
+            onNodeWithText(expectedWarning).assertIsDisplayed()
         }
 
     @Test
@@ -366,22 +364,21 @@ class PiSdkParityUiTest {
             waitForIdle()
 
             // Exactly one ⓘ button is rendered across the three headers (only for non-retired deprecated pi-sdk).
+            val expectedWarning = "Legacy runtime. It still works. To move off it, switch to Built-in Pi or Pi."
             onNodeWithText("Pi (Legacy SDK)\u00A0(deprecated)").assertIsDisplayed()
-            onNodeWithText("This agent uses the old Pi (Legacy SDK).", substring = true).assertDoesNotExist()
+            onNodeWithText(expectedWarning).assertDoesNotExist()
             onNode(hasTestTag(MEMBERS_PROFILE_RUNTIME_DEPRECATED_INFO_TAG) and hasContentDescription("About this deprecated runtime"))
                 .assertIsDisplayed()
                 .assert(
                     SemanticsMatcher("header stateDescription contains Pi migration guidance") { node ->
                         val desc = node.config.getOrElseNullable(SemanticsProperties.StateDescription) { null }
-                        desc != null &&
-                            desc.contains("This agent uses the old Pi (Legacy SDK).") &&
-                            desc.contains("switch to Built-in Pi")
+                        desc == expectedWarning
                     }
                 )
                 .performClick()
             waitForIdle()
             onNodeWithTag(MEMBERS_RUNTIME_DEPRECATED_INFO_DIALOG_TAG).assertIsDisplayed()
-            onNodeWithText("This agent uses the old Pi (Legacy SDK).", substring = true).assertIsDisplayed()
+            onNodeWithText(expectedWarning).assertIsDisplayed()
         }
 
     @Test

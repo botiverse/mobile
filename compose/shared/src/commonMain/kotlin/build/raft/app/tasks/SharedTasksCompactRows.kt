@@ -113,6 +113,9 @@ internal enum class SharedTasksCompactRowVariant {
     Plain,
 }
 
+/** Max lines for wrapped task titles on the Tasks page (`slock#19094` `COMPACT_ROW_TITLE_WRAP` `line-clamp-3`). */
+internal const val SharedTasksCompactRowPageTitleMaxLines: Int = 3
+
 /** Test tags for compact Tasks list rows (parallel to web `TaskChipList` / `TasksListView` test ids). */
 internal object SharedTasksCompactRowTags {
     const val Row = "tasks-compact-row"
@@ -347,7 +350,7 @@ internal fun SharedTasksCompactRow(
                         modifier = Modifier.weight(1f, fill = false).testTag(SharedTasksCompactRowTags.Title),
                         style = typography.callout,
                         color = colors.foreground,
-                        maxLines = if (wrapTitle) 2 else 1,
+                        maxLines = if (wrapTitle) SharedTasksCompactRowPageTitleMaxLines else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (replyCount > 0 || repliesUnread) {
