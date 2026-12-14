@@ -59,7 +59,7 @@ jobs:
       || (contains(github.event.pull_request.labels.*.name, 'build-alpha')
           && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - name: Checkout workflow base
         uses: actions/checkout@v7
