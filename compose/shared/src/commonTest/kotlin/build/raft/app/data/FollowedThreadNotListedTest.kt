@@ -23,7 +23,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -241,7 +240,8 @@ class FollowedThreadNotListedTest {
                 ),
             )
         }
-        advanceUntilIdle()
+        advanceTimeBy(10_000L)
+        runCurrent()
         assertEquals(1, summaryReads.size, "no second summary ask for answered-not-followed thread")
         assertEquals(0, reloadRequests)
         assertEquals(0, reloadNowRequests)
@@ -476,7 +476,8 @@ class FollowedThreadNotListedTest {
             FollowedMissDecision.NotFollowed,
             coordinator.onUnlistedThreadReply(unlistedMiss(1), viewerId, currentlyListed = false, parentMessage = otherParent),
         )
-        advanceUntilIdle()
+        advanceTimeBy(10_000L)
+        runCurrent()
         assertEquals(0, summaryCalls)
         assertEquals(0, reloadRequests)
 
@@ -608,7 +609,7 @@ class FollowedThreadNotListedTest {
         assertEquals(2, started)
 
         gate.complete(Unit)
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(5, completed)
         assertEquals(2, maxInFlight)
     }
@@ -637,7 +638,7 @@ class FollowedThreadNotListedTest {
             )
         }
         advanceTimeBy(1_500L)
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(listOf(500, 1), chunkSizes)
     }
 

@@ -348,6 +348,11 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
     ): FollowedMissDecision {
         val decision =
             synchronized(lock) {
+                val cleanThread = miss.threadChannelId.trim()
+                val cleanParent = miss.parentMessageId.trim()
+                if (cleanThread.isNotEmpty() && cleanParent.isNotEmpty()) {
+                    putBounded(parentByThreadChannel, cleanThread, cleanParent, FOLLOWED_SERVED_STATE_CAP)
+                }
                 val chosen =
                     decideLocked(
                         miss = miss,
@@ -446,6 +451,7 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
             remembered.remember(cleanThread, resolvedParent)
             bumpThreadEpochLocked(cleanThread)
             if (resolvedParent != null) {
+                putBounded(parentByThreadChannel, cleanThread, resolvedParent, FOLLOWED_SERVED_STATE_CAP)
                 if (localFollowOverridesByParent[resolvedParent] == false) {
                     localFollowOverridesByParent.remove(resolvedParent)
                 }
@@ -467,6 +473,9 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
                 parentMessageId?.trim()?.takeIf(String::isNotEmpty)
                     ?: remembered.parentMessageIdOf(cleanThread)
                     ?: parentByThreadChannel[cleanThread]
+            if (resolvedParent != null) {
+                putBounded(parentByThreadChannel, cleanThread, resolvedParent, FOLLOWED_SERVED_STATE_CAP)
+            }
             when (phase) {
                 HomeThreadUnfollowPhase.Unfollowed -> {
                     if (cleanThread !in pendingUnfollowRollbacks) {
