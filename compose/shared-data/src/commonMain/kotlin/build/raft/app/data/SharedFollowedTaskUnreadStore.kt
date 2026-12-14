@@ -16,6 +16,7 @@ import build.raft.app.model.TaskDeleted
 import build.raft.app.model.TaskId
 import build.raft.app.model.TaskSummary
 import build.raft.app.model.ThreadFollowersUpdated
+import build.raft.app.model.mentionsUser
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.model.showsConversationUnread
 import kotlinx.coroutines.CancellationException
@@ -972,6 +973,9 @@ private fun maxCanonicalActivitySeq(a: String?, b: String?): String? {
     if (message.messageType == MessageType.System) return false
     val cleanUserId = currentUserId?.trim()?.takeIf(String::isNotEmpty)
     if (cleanUserId != null && message.author.kind == MemberKind.Human && message.author.id.value == cleanUserId) {
+        return false
+    }
+    if (!message.countsUnread && (cleanUserId == null || !message.mentions.mentionsUser(cleanUserId))) {
         return false
     }
     return true

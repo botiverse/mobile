@@ -272,6 +272,7 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
         val wasRemembered: Boolean,
         val rememberedParentId: String?,
         val previousServedFollowed: Boolean?,
+        val previousServedThreadFollowed: Boolean?,
         val previousThreadOverride: Boolean?,
         val previousParentOverride: Boolean?,
     )
@@ -282,6 +283,8 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
     private val localFollowOverridesByParent = linkedMapOf<String, Boolean>()
     private val pendingUnfollowRollbacks = mutableMapOf<String, PendingUnfollowRollback>()
     private val servedFollowedByParent = linkedMapOf<String, Boolean>()
+    private val servedFollowedByThread = linkedMapOf<String, Boolean>()
+    private val stateParentByThread = linkedMapOf<String, String>()
     private val parentByThreadChannel = linkedMapOf<String, String>()
     private val answeredNotFollowed = linkedSetOf<String>()
     private val followEpochByParent = linkedMapOf<String, Long>()
@@ -346,6 +349,9 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
         parentMessage: ActivityKnownParentMessage?,
         externalFollowed: Boolean? = null,
     ): FollowedMissDecision {
+        val visibleNow = isVisible()
+        var shouldReload = false
+        var batchToStart: Job? = null
         val decision =
             synchronized(lock) {
                 val cleanThread = miss.threadChannelId.trim()
@@ -362,21 +368,29 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
                         externalFollowed = externalFollowed,
                     )
                 noteReplyFollowsLocked(miss, viewerId)
+                when (chosen) {
+                    FollowedMissDecision.Reload -> shouldReload = true
+                    FollowedMissDecision.Ask -> {
+                        val parentChannelId = miss.parentChannelId?.trim()?.takeIf(String::isNotEmpty)
+                        if (
+                            parentChannelId == null ||
+                            !visibleNow ||
+                            summaryFetcher == null ||
+                            cleanParent.isEmpty() ||
+                            cleanThread.isEmpty()
+                        ) {
+                            shouldReload = true
+                        } else {
+                            batchToStart = enqueueSummaryAskLocked(parentChannelId, cleanParent, cleanThread)
+                        }
+                    }
+                    FollowedMissDecision.NotUnread,
+                    FollowedMissDecision.NotFollowed -> Unit
+                }
                 chosen
             }
-        when (decision) {
-            FollowedMissDecision.Reload -> reloadRequest()
-            FollowedMissDecision.Ask -> {
-                val parentChannelId = miss.parentChannelId?.trim()?.takeIf(String::isNotEmpty)
-                if (parentChannelId != null) {
-                    askSummary(parentChannelId, miss)
-                } else {
-                    reloadRequest()
-                }
-            }
-            FollowedMissDecision.NotUnread,
-            FollowedMissDecision.NotFollowed -> Unit
-        }
+        batchToStart?.start()
+        if (shouldReload) reloadRequest()
         return decision
     }
 
@@ -397,20 +411,30 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
         stale: Boolean,
         locallyUnfollowedThreadIds: Set<String> = emptySet(),
     ) {
-        val unfollowed =
-            synchronized(lock) {
+        if (stale || followedThreadUnread.isEmpty()) return
+        synchronized(lock) {
+            val unfollowed =
                 buildSet {
                     addAll(locallyUnfollowedThreadIds)
                     localFollowOverridesByThread.forEach { (threadId, followed) ->
                         if (!followed) add(threadId)
                     }
                 }
+            for (rawThreadId in followedThreadUnread.keys) {
+                val cleanThread = rawThreadId.trim()
+                if (cleanThread.isEmpty() || cleanThread in unfollowed) continue
+                val mappedParent = resolveParentLocked(cleanThread)
+                if (mappedParent != null && localFollowOverridesByParent[mappedParent] == false) continue
+                answeredNotFollowed.remove(cleanThread)
+                putBounded(servedFollowedByThread, cleanThread, true, FOLLOWED_SERVED_STATE_CAP)
+                bumpThreadEpochLocked(cleanThread)
+                if (mappedParent != null) {
+                    recordServedFollowedLocked(mappedParent, cleanThread, true)
+                    bumpParentEpochLocked(mappedParent)
+                }
+                remembered.remember(cleanThread, mappedParent)
             }
-        remembered.syncFromFollowedUnread(
-            followedThreadUnread = followedThreadUnread,
-            unconfirmedOrStale = stale,
-            locallyUnfollowedThreadIds = unfollowed,
-        )
+        }
     }
 
     /** Records an authoritative served `followed` value from a thread summary response. */
@@ -424,7 +448,9 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
         synchronized(lock) {
             recordServedFollowedLocked(cleanParent, cleanThread, followed)
             bumpParentEpochLocked(cleanParent)
+            bumpThreadEpochLocked(cleanThread)
             if (followed) {
+                answeredNotFollowed.remove(cleanThread)
                 remembered.remember(cleanThread, cleanParent)
             } else {
                 remembered.forget(cleanThread, cleanParent)
@@ -439,22 +465,15 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
     ) {
         val cleanThread = threadChannelId.trim().takeIf(String::isNotEmpty) ?: return
         synchronized(lock) {
-            val resolvedParent =
-                parentMessageId?.trim()?.takeIf(String::isNotEmpty)
-                    ?: remembered.parentMessageIdOf(cleanThread)
-                    ?: parentByThreadChannel[cleanThread]
+            val resolvedParent = resolveParentLocked(cleanThread, parentMessageId)
             answeredNotFollowed.remove(cleanThread)
             pendingUnfollowRollbacks.remove(cleanThread)
-            if (localFollowOverridesByThread[cleanThread] == false) {
-                localFollowOverridesByThread.remove(cleanThread)
-            }
+            putBounded(localFollowOverridesByThread, cleanThread, true, FOLLOWED_SERVED_STATE_CAP)
+            putBounded(servedFollowedByThread, cleanThread, true, FOLLOWED_SERVED_STATE_CAP)
             remembered.remember(cleanThread, resolvedParent)
             bumpThreadEpochLocked(cleanThread)
             if (resolvedParent != null) {
-                putBounded(parentByThreadChannel, cleanThread, resolvedParent, FOLLOWED_SERVED_STATE_CAP)
-                if (localFollowOverridesByParent[resolvedParent] == false) {
-                    localFollowOverridesByParent.remove(resolvedParent)
-                }
+                putBounded(localFollowOverridesByParent, resolvedParent, true, FOLLOWED_SERVED_STATE_CAP)
                 recordServedFollowedLocked(resolvedParent, cleanThread, true)
                 bumpParentEpochLocked(resolvedParent)
             }
@@ -469,10 +488,7 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
     ) {
         val cleanThread = threadChannelId.trim().takeIf(String::isNotEmpty) ?: return
         synchronized(lock) {
-            val resolvedParent =
-                parentMessageId?.trim()?.takeIf(String::isNotEmpty)
-                    ?: remembered.parentMessageIdOf(cleanThread)
-                    ?: parentByThreadChannel[cleanThread]
+            val resolvedParent = resolveParentLocked(cleanThread, parentMessageId)
             if (resolvedParent != null) {
                 putBounded(parentByThreadChannel, cleanThread, resolvedParent, FOLLOWED_SERVED_STATE_CAP)
             }
@@ -484,6 +500,7 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
                                 wasRemembered = remembered.isRemembered(resolvedParent, cleanThread),
                                 rememberedParentId = resolvedParent,
                                 previousServedFollowed = resolvedParent?.let(servedFollowedByParent::get),
+                                previousServedThreadFollowed = servedFollowedByThread[cleanThread],
                                 previousThreadOverride = localFollowOverridesByThread[cleanThread],
                                 previousParentOverride = resolvedParent?.let(localFollowOverridesByParent::get),
                             )
@@ -492,6 +509,7 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
                     putBounded(localFollowOverridesByThread, cleanThread, false, FOLLOWED_SERVED_STATE_CAP)
                     bumpThreadEpochLocked(cleanThread)
                     if (resolvedParent != null) {
+                        putBounded(stateParentByThread, cleanThread, resolvedParent, FOLLOWED_SERVED_STATE_CAP)
                         putBounded(localFollowOverridesByParent, resolvedParent, false, FOLLOWED_SERVED_STATE_CAP)
                         bumpParentEpochLocked(resolvedParent)
                     }
@@ -502,6 +520,7 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
                     putBounded(localFollowOverridesByThread, cleanThread, false, FOLLOWED_SERVED_STATE_CAP)
                     bumpThreadEpochLocked(cleanThread)
                     if (resolvedParent != null) {
+                        putBounded(stateParentByThread, cleanThread, resolvedParent, FOLLOWED_SERVED_STATE_CAP)
                         putBounded(localFollowOverridesByParent, resolvedParent, false, FOLLOWED_SERVED_STATE_CAP)
                         bumpParentEpochLocked(resolvedParent)
                     }
@@ -516,11 +535,17 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
                         } else {
                             putBounded(localFollowOverridesByThread, cleanThread, rollback.previousThreadOverride, FOLLOWED_SERVED_STATE_CAP)
                         }
+                        if (rollback.previousServedThreadFollowed == null) {
+                            servedFollowedByThread.remove(cleanThread)
+                        } else {
+                            putBounded(servedFollowedByThread, cleanThread, rollback.previousServedThreadFollowed, FOLLOWED_SERVED_STATE_CAP)
+                        }
                         if (targetParent != null) {
                             if (rollback.previousParentOverride == null) {
                                 localFollowOverridesByParent.remove(targetParent)
                             } else {
                                 putBounded(localFollowOverridesByParent, targetParent, rollback.previousParentOverride, FOLLOWED_SERVED_STATE_CAP)
+                                putBounded(stateParentByThread, cleanThread, targetParent, FOLLOWED_SERVED_STATE_CAP)
                             }
                             if (rollback.previousServedFollowed != null) {
                                 recordServedFollowedLocked(targetParent, cleanThread, rollback.previousServedFollowed)
@@ -554,6 +579,8 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
         val cleanThread = threadChannelId?.trim()?.takeIf(String::isNotEmpty)
         val cleanServer = serverId?.trim()?.takeIf(String::isNotEmpty)
         synchronized(lock) {
+            val activeServer = currentServerId()?.trim()?.takeIf(String::isNotEmpty)
+            if (cleanServer != null && activeServer != null && cleanServer != activeServer) return
             if (cleanThread == null) {
                 answeredNotFollowed.clear()
                 remembered.forget()
@@ -561,16 +588,18 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
                 localFollowOverridesByParent.clear()
                 pendingUnfollowRollbacks.clear()
                 servedFollowedByParent.clear()
+                servedFollowedByThread.clear()
+                stateParentByThread.clear()
                 parentByThreadChannel.clear()
                 globalFollowEpoch += 1L
                 return
             }
-            val activeServer = currentServerId()?.trim()?.takeIf(String::isNotEmpty)
-            if (cleanServer != null && activeServer != null && cleanServer != activeServer) return
             answeredNotFollowed.remove(cleanThread)
-            val mappedParent = remembered.parentMessageIdOf(cleanThread) ?: parentByThreadChannel[cleanThread]
+            val mappedParent = resolveParentLocked(cleanThread)
             remembered.forget(cleanThread, mappedParent)
             localFollowOverridesByThread.remove(cleanThread)
+            servedFollowedByThread.remove(cleanThread)
+            stateParentByThread.remove(cleanThread)
             pendingUnfollowRollbacks.remove(cleanThread)
             bumpThreadEpochLocked(cleanThread)
             if (mappedParent != null) {
@@ -602,6 +631,8 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
             localFollowOverridesByParent.clear()
             pendingUnfollowRollbacks.clear()
             servedFollowedByParent.clear()
+            servedFollowedByThread.clear()
+            stateParentByThread.clear()
             parentByThreadChannel.clear()
             followEpochByParent.clear()
             threadEpochByThreadChannel.clear()
@@ -626,7 +657,10 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
             return if (override) ActivityKnownThreadFollow.Followed else ActivityKnownThreadFollow.UnfollowedHere
         }
         if (currentlyListed) return ActivityKnownThreadFollow.Followed
-        val served = servedFollowedByParent[parentMessageId] ?: externalFollowed
+        val served =
+            servedFollowedByThread[threadChannelId]
+                ?: servedFollowedByParent[parentMessageId]
+                ?: externalFollowed
         if (served != null) {
             return if (served) ActivityKnownThreadFollow.Followed else ActivityKnownThreadFollow.NotFollowed
         }
@@ -731,51 +765,43 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
             recordServedFollowedLocked(miss.parentMessageId, miss.threadChannelId, true)
             remembered.remember(miss.threadChannelId, miss.parentMessageId)
             bumpParentEpochLocked(miss.parentMessageId)
+            bumpThreadEpochLocked(miss.threadChannelId)
             return
         }
         // A served `true` stays: a mention or a system line unfollows no one.
-        if (servedFollowedByParent[miss.parentMessageId] == true) return
-        if (servedFollowedByParent.remove(miss.parentMessageId) != null || miss.parentMessageId in asking) {
+        if (servedFollowedByThread[miss.threadChannelId] == true || servedFollowedByParent[miss.parentMessageId] == true) return
+        val removedParent = servedFollowedByParent.remove(miss.parentMessageId) != null
+        val removedThread = servedFollowedByThread.remove(miss.threadChannelId) != null
+        if (removedParent || removedThread || miss.parentMessageId in asking) {
             bumpParentEpochLocked(miss.parentMessageId)
+            bumpThreadEpochLocked(miss.threadChannelId)
         }
     }
 
-    private fun askSummary(parentChannelId: String, miss: FollowedThreadMiss) {
-        if (!isVisible() || summaryFetcher == null) {
-            reloadRequest()
-            return
-        }
-        val cleanParentId = miss.parentMessageId.trim().takeIf(String::isNotEmpty) ?: run {
-            reloadRequest()
-            return
-        }
-        val cleanThreadId = miss.threadChannelId.trim().takeIf(String::isNotEmpty) ?: run {
-            reloadRequest()
-            return
-        }
-        val batchToStart =
-            synchronized(lock) {
-                if (cleanParentId in asking) return@synchronized null
-                asking += cleanParentId
-                followedWhenQueued[cleanParentId] =
-                    QueuedFollowSnapshot(
-                        servedFollowed = servedFollowedByParent[cleanParentId],
-                        localOverride = resolveLocalOverrideLocked(cleanParentId, cleanThreadId),
-                        parentEpoch = followEpochByParent[cleanParentId] ?: 0L,
-                        threadEpoch = threadEpochByThreadChannel[cleanThreadId] ?: 0L,
-                        globalEpoch = globalFollowEpoch,
-                    )
-                val parents = pending.getOrPut(parentChannelId) { linkedMapOf() }
-                parents[cleanParentId] = cleanThreadId
-                if (batchJob.isLive()) return@synchronized null
-                val expectedGen = generation
-                val delayMs = nextAskDelayMillis().coerceAtLeast(0L)
-                scope.launch(start = CoroutineStart.LAZY) {
-                    if (delayMs > 0L) delay(delayMs)
-                    flushPending(expectedGen)
-                }.also { batchJob = it }
-            }
-        batchToStart?.start()
+    private fun enqueueSummaryAskLocked(
+        parentChannelId: String,
+        cleanParentId: String,
+        cleanThreadId: String,
+    ): Job? {
+        if (cleanParentId in asking) return null
+        asking += cleanParentId
+        followedWhenQueued[cleanParentId] =
+            QueuedFollowSnapshot(
+                servedFollowed = servedFollowedByThread[cleanThreadId] ?: servedFollowedByParent[cleanParentId],
+                localOverride = resolveLocalOverrideLocked(cleanParentId, cleanThreadId),
+                parentEpoch = followEpochByParent[cleanParentId] ?: 0L,
+                threadEpoch = threadEpochByThreadChannel[cleanThreadId] ?: 0L,
+                globalEpoch = globalFollowEpoch,
+            )
+        val parents = pending.getOrPut(parentChannelId) { linkedMapOf() }
+        parents[cleanParentId] = cleanThreadId
+        if (batchJob.isLive()) return null
+        val expectedGen = generation
+        val delayMs = nextAskDelayMillis().coerceAtLeast(0L)
+        return scope.launch(start = CoroutineStart.LAZY) {
+            if (delayMs > 0L) delay(delayMs)
+            flushPending(expectedGen)
+        }.also { batchJob = it }
     }
 
     private fun flushPending(expectedGeneration: Long) {
@@ -848,7 +874,10 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
                                 if (selfJob != null) inFlightJobs.remove(selfJob)
                                 if (at == generation) {
                                     running = (running - 1).coerceAtLeast(0)
-                                    read.threads.keys.forEach(asking::remove)
+                                    read.threads.keys.forEach { parentId ->
+                                        asking.remove(parentId)
+                                        followedWhenQueued.remove(parentId)
+                                    }
                                     drainPumpQueueLocked()
                                 } else {
                                     emptyList()
@@ -909,18 +938,18 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
                 var reloadList = false
                 for ((parentMessageId, threadChannelId) in read.threads) {
                     val queued = queuedSnapshots[parentMessageId]
-                    val currentServed = servedFollowedByParent[parentMessageId]
+                    val currentServed = servedFollowedByThread[threadChannelId] ?: servedFollowedByParent[parentMessageId]
                     val currentOverride = resolveLocalOverrideLocked(parentMessageId, threadChannelId)
                     val currentParentEpoch = followEpochByParent[parentMessageId] ?: 0L
                     val currentThreadEpoch = threadEpochByThreadChannel[threadChannelId] ?: 0L
-                    // Changed since queued (own reply followed, local unfollow, prefs frame cleared it): drop late answer.
+                    // Changed since queued (own reply followed, local unfollow, prefs frame cleared it, or authoritative reload): drop late answer.
                     if (
-                        queued != null &&
-                        (currentServed != queued.servedFollowed ||
-                            currentOverride != queued.localOverride ||
-                            currentParentEpoch != queued.parentEpoch ||
-                            currentThreadEpoch != queued.threadEpoch ||
-                            globalFollowEpoch != queued.globalEpoch)
+                        queued == null ||
+                        currentServed != queued.servedFollowed ||
+                        currentOverride != queued.localOverride ||
+                        currentParentEpoch != queued.parentEpoch ||
+                        currentThreadEpoch != queued.threadEpoch ||
+                        globalFollowEpoch != queued.globalEpoch
                     ) {
                         continue
                     }
@@ -942,11 +971,19 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
         if (shouldReload) read.reloadOnce()
     }
 
+    private fun resolveParentLocked(cleanThread: String, explicitParentMessageId: String? = null): String? =
+        explicitParentMessageId?.trim()?.takeIf(String::isNotEmpty)
+            ?: remembered.parentMessageIdOf(cleanThread)
+            ?: stateParentByThread[cleanThread]
+            ?: parentByThreadChannel[cleanThread]
+
     private fun resolveLocalOverrideLocked(parentMessageId: String, threadChannelId: String): Boolean? =
         localFollowOverridesByThread[threadChannelId] ?: localFollowOverridesByParent[parentMessageId]
 
     private fun recordServedFollowedLocked(parentMessageId: String, threadChannelId: String, followed: Boolean) {
         putBounded(servedFollowedByParent, parentMessageId, followed, FOLLOWED_SERVED_STATE_CAP)
+        putBounded(servedFollowedByThread, threadChannelId, followed, FOLLOWED_SERVED_STATE_CAP)
+        putBounded(stateParentByThread, threadChannelId, parentMessageId, FOLLOWED_SERVED_STATE_CAP)
         putBounded(parentByThreadChannel, threadChannelId, parentMessageId, FOLLOWED_SERVED_STATE_CAP)
     }
 

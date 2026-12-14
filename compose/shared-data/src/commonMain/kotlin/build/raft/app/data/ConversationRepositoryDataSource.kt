@@ -1372,39 +1372,6 @@ class RealConversationRepository private constructor(
         )
     }
 
-    override suspend fun getChannelThreadSummaries(
-        serverId: ServerId,
-        channelId: ChannelId,
-        parentMessageIds: List<MessageId>,
-    ): DataResult<ThreadListSnapshot> {
-        val context = sessionStore.readSession()?.toNetworkServerContext(serverId) ?: return authRequired()
-        if (parentMessageIds.isEmpty()) {
-            return DataResult.Content(
-                ThreadListSnapshot(
-                    server = context.server,
-                    threads = emptyList(),
-                    totalCount = 0,
-                    hasMore = false,
-                    nextOffset = null,
-                )
-            )
-        }
-        return executeConversation(
-            emptyReason = EmptyReason.NoInboxItems,
-            block = {
-                networkClient.channelThreads(
-                    priority = DataRequestPriority.Background,
-                    channelId = channelId,
-                    parentMessageIds = parentMessageIds,
-                    serverIdOverride = context.server.id,
-                )
-            },
-            emptyWhen = { false },
-            source = "channel_thread_summaries",
-            mapper = { bodyText -> parseChannelThreadListSnapshotFromBody(bodyText, context) }
-        )
-    }
-
     override suspend fun getFollowedThreads(
         serverId: ServerId,
         limit: Int

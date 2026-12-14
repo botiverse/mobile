@@ -595,6 +595,7 @@ private data class HomeNotificationAuthority(
     // Own both read/transform/publish sequences here so neither can publish from a stale state.
     private val readProjectionOwnerLock = SynchronizedObject()
     // A reply into a thread Home does not know reloads the summary once per window (web followedThreadsRefresh).
+    private val followedRefreshTriggeredByNotListed = atomic(false)
     private val followedThreadUnreadRefresh =
         HomeCoalescedRefresh.withCoalescedCount(
             scope = scope,
@@ -602,6 +603,10 @@ private data class HomeNotificationAuthority(
         ) { coalesced ->
             refreshFollowedThreadUnread(coalesced)
         }
+    private fun cancelFollowedThreadUnreadRefresh() {
+        followedRefreshTriggeredByNotListed.value = false
+        followedThreadUnreadRefresh.cancel()
+    }
     // `slock#19098/#19099/#19108`: gates followed-thread reloads, batches `followed_not_listed_ask`
     // summary reads with `followedWhenQueued` protection, and remembers read followed threads.
     private val followedNotListedCoordinator =
@@ -612,8 +617,14 @@ private data class HomeNotificationAuthority(
                 (_state.value.content as? SharedHomeContentState.Content)?.baseSnapshot?.server?.id?.value
             },
             summaryFetcher = fetchChannelThreadSummaries,
-            reloadRequest = { followedThreadUnreadRefresh.request() },
-            reloadRequestNow = { followedThreadUnreadRefresh.requestNow() },
+            reloadRequest = {
+                followedRefreshTriggeredByNotListed.value = true
+                followedThreadUnreadRefresh.request()
+            },
+            reloadRequestNow = {
+                followedRefreshTriggeredByNotListed.value = true
+                followedThreadUnreadRefresh.requestNow()
+            },
             nextAskDelayMillis = followedSummaryAskDelayMillis,
             diagnosticsLogger = { diagnosticsLogger(it) },
         )
@@ -971,7 +982,7 @@ private data class HomeNotificationAuthority(
         conversationIdentityStates.value = emptyMap()
         conversationIdentityOwners.value = emptyMap()
         hiddenHomeSnapshotDirty = false
-        followedThreadUnreadRefresh.cancel()
+        cancelFollowedThreadUnreadRefresh()
         followedNotListedCoordinator.reset()
         backgroundServerActivityUnreadRefresh.cancel()
         resetLoungeListingState()
@@ -1196,7 +1207,7 @@ private data class HomeNotificationAuthority(
         // A pending followed-thread reload belongs to the server being left; its result
         // would be dropped anyway, so don't spend the request.
         if (serverId != currentServerId) {
-            followedThreadUnreadRefresh.cancel()
+            cancelFollowedThreadUnreadRefresh()
             followedNotListedCoordinator.reset()
             backgroundServerActivityUnreadRefresh.cancel()
             resetLoungeListingState()
@@ -2343,7 +2354,10 @@ private data class HomeNotificationAuthority(
         when (event) {
             is NotificationLevelChanged -> {
                 if (event.scope.equals("thread", ignoreCase = true) && event.serverId == serverId) {
-                    followedNotListedCoordinator.noteThreadFollowChanged(event.serverId.value, event.scopeId)
+                    val scopeId = event.scopeId.trim().takeIf { it.isNotEmpty() }
+                    if (scopeId == null || acceptThreadNotificationPrefsVersion(scopeId, event.prefsVersion)) {
+                        followedNotListedCoordinator.noteThreadFollowChanged(event.serverId.value, scopeId)
+                    }
                 }
             }
             is ThreadUpdated -> {
@@ -2425,6 +2439,7 @@ private data class HomeNotificationAuthority(
                     agentDirectMessageStatusJob?.cancel()
                     agentDirectMessageStatusJob = null
                 } else if (coalesceIntoInFlightHomeLoad("visible_dirty_reconcile")) {
+                    cancelFollowedThreadUnreadRefresh()
                     reduceState(
                         current.copy(
                             homeRealtimeDirty = false
@@ -2433,7 +2448,7 @@ private data class HomeNotificationAuthority(
                     return
                 }
                 val nextSwitch = current.serverSwitchState.refresh()
-                followedThreadUnreadRefresh.cancel()
+                cancelFollowedThreadUnreadRefresh()
                 reduceState(
                     current.copy(
                         homeRealtimeDirty = false,
@@ -2559,6 +2574,7 @@ private data class HomeNotificationAuthority(
             HomeThreadReplyDecision.Refresh -> {
                 val threadId = (message.channelId ?: ChannelId(message.threadId.value)).value
                 diagnosticsLogger("home_lounge_thread_refresh_request threadId=$threadId")
+                followedRefreshTriggeredByNotListed.value = true
                 followedThreadUnreadRefresh.request()
                 false
             }
@@ -2621,6 +2637,7 @@ private data class HomeNotificationAuthority(
             HomeThreadReplyDecision.Ignore -> false
             HomeThreadReplyDecision.Refresh -> {
                 diagnosticsLogger("home_followed_thread_refresh_request threadId=$threadId")
+                followedRefreshTriggeredByNotListed.value = true
                 followedThreadUnreadRefresh.request()
                 false
             }
@@ -2688,15 +2705,20 @@ private data class HomeNotificationAuthority(
         val pendingReadOwner = readReceiptOwnerFactory?.invoke(serverId.value, accountId.value)
         val pendingReadsAtRequest =
             pendingReadOwner?.let { owner -> readReceiptCoordinator?.pendingReadSeqs(owner) }.orEmpty()
+        val triggeredByNotListed = followedRefreshTriggeredByNotListed.getAndSet(false)
         val result =
             try {
                 withInboxFetchReason(
-                    reason = InboxFetchReason.RealtimeFallback,
+                    reason = if (triggeredByNotListed) InboxFetchReason.RealtimeFallback else InboxFetchReason.Manual,
                     trigger =
-                        InboxRefreshTriggerCount(
-                            trigger = InboxRefreshTrigger.FollowedNotListed,
-                            coalesced = coalesced,
-                        ),
+                        if (triggeredByNotListed) {
+                            InboxRefreshTriggerCount(
+                                trigger = InboxRefreshTrigger.FollowedNotListed,
+                                coalesced = coalesced,
+                            )
+                        } else {
+                            null
+                        },
                 ) {
                     dataSource.channelUnreadSummary(serverId, DataRequestPriority.Background)
                 }
@@ -3134,6 +3156,19 @@ private data class HomeNotificationAuthority(
         }
     }
 
+    private fun acceptThreadNotificationPrefsVersion(scopeId: String, incomingVersion: Long): Boolean {
+        if (incomingVersion <= 0L) return true
+        return synchronized(loungeDmListLock) {
+            val previous = threadNotificationPrefsVersions[scopeId]
+            if (previous != null && incomingVersion <= previous) {
+                false
+            } else {
+                threadNotificationPrefsVersions[scopeId] = incomingVersion
+                true
+            }
+        }
+    }
+
     /**
      * `slock #16474` `noteThreadFollowFrame`: handles realtime `notification_prefs:updated`
      * with `type: "thread"` (cross-device or local follow/unfollow echo).
@@ -3152,20 +3187,7 @@ private data class HomeNotificationAuthority(
             followedNotListedCoordinator.noteThreadFollowChanged(effectiveServerId.value, null)
             return
         }
-        val incomingVersion = event.prefsVersion
-        if (incomingVersion > 0L) {
-            val stale =
-                synchronized(loungeDmListLock) {
-                    val previous = threadNotificationPrefsVersions[scopeId]
-                    if (previous != null && incomingVersion <= previous) {
-                        true
-                    } else {
-                        threadNotificationPrefsVersions[scopeId] = incomingVersion
-                        false
-                    }
-                }
-            if (stale) return
-        }
+        if (!acceptThreadNotificationPrefsVersion(scopeId, event.prefsVersion)) return
         followedNotListedCoordinator.noteThreadFollowChanged(effectiveServerId.value, scopeId)
         val unfollowed =
             event.level.equals("muted", ignoreCase = true) ||
@@ -3884,7 +3906,7 @@ private data class HomeNotificationAuthority(
 
         serverSwitchWatchdog?.cancel()
         serverSwitchWatchdog = null
-        followedThreadUnreadRefresh.cancel()
+        cancelFollowedThreadUnreadRefresh()
         followedNotListedCoordinator.reset()
         backgroundServerActivityUnreadRefresh.cancel()
         resetLoungeListingState()
@@ -4531,16 +4553,32 @@ private data class HomeNotificationAuthority(
                             _state.value.unreadUnavailable
                         }
                 )
+            val authoritativeFollowedUnread =
+                rawSnapshot
+                    ?.takeIf { it.unreadEnrichmentAvailable && !it.unreadStale && !nextState.unreadStale }
+                    ?.followedThreadUnread
             val published =
                 if (preparedHydrates?.selectedAdjudication == true) {
                     val publication = preparedHydrates.publication
                     publication != null && readStateV1Canary?.completePreparedPublication(
                         publication = publication,
                         projectionFact = preparedHydrates.projectionFact,
-                        publishContent = { publishLoadedHomeState(nextState, freshSnapshot, dmListRequestSeq) },
+                        publishContent = {
+                            publishLoadedHomeState(
+                                nextState = nextState,
+                                freshSnapshot = freshSnapshot,
+                                dmListRequestSeq = dmListRequestSeq,
+                                authoritativeFollowedUnread = authoritativeFollowedUnread,
+                            )
+                        },
                     ) == true
                 } else {
-                    publishLoadedHomeState(nextState, freshSnapshot, dmListRequestSeq)
+                    publishLoadedHomeState(
+                        nextState = nextState,
+                        freshSnapshot = freshSnapshot,
+                        dmListRequestSeq = dmListRequestSeq,
+                        authoritativeFollowedUnread = authoritativeFollowedUnread,
+                    )
                     true
                 }
             if (!published) {
@@ -4634,6 +4672,7 @@ private data class HomeNotificationAuthority(
         nextState: SharedHomeState,
         freshSnapshot: HomeSnapshot?,
         dmListRequestSeq: Long = Long.MAX_VALUE,
+        authoritativeFollowedUnread: Map<String, HomeFollowedThreadUnread>? = null,
     ) {
         if (freshSnapshot != null) {
             // The server unread-summary is the canonical aggregate after
@@ -4658,11 +4697,11 @@ private data class HomeNotificationAuthority(
                 requestSeq = dmListRequestSeq,
             )
             rememberThreadParentsFromSummary(freshSnapshot.followedThreadUnread)
-            if (freshSnapshot.unreadEnrichmentAvailable && !freshSnapshot.unreadStale && !nextState.unreadStale) {
+            if (authoritativeFollowedUnread != null) {
                 val unfollowedSnapshot =
                     synchronized(readProjectionOwnerLock) { pendingThreadUnfollows.keys.toSet() }
                 followedNotListedCoordinator.noteFollowedUnreadLoaded(
-                    followedThreadUnread = freshSnapshot.followedThreadUnread,
+                    followedThreadUnread = authoritativeFollowedUnread,
                     stale = false,
                     locallyUnfollowedThreadIds = unfollowedSnapshot,
                 )
@@ -6482,14 +6521,21 @@ private data class HomeNotificationAuthority(
 
     private fun applyLocalViewerStateWriteOnStore(write: SyncCoreViewerStateWrite) {
         if (write is SyncCoreViewerStateWrite.ThreadFollowChanged) {
-            if (write.following && write.parentChannelId != null) {
-                dispatch(
-                    SharedHomeIntent.NoteLoungeThreadFollowed(
-                        serverId = write.owner.serverId,
-                        parentChannelId = write.parentChannelId.value,
-                        threadChannelId = write.channelId.value,
+            if (write.following) {
+                if (write.parentChannelId != null) {
+                    dispatch(
+                        SharedHomeIntent.NoteLoungeThreadFollowed(
+                            serverId = write.owner.serverId,
+                            parentChannelId = write.parentChannelId.value,
+                            threadChannelId = write.channelId.value,
+                        )
                     )
-                )
+                } else if (write.taskId == null) {
+                    val content = _state.value.content as? SharedHomeContentState.Content
+                    if (content != null && content.baseSnapshot.server.id.value == write.owner.serverId) {
+                        followedNotListedCoordinator.noteLocalThreadFollow(write.channelId.value)
+                    }
+                }
             }
             return
         }
@@ -6725,6 +6771,7 @@ private data class HomeNotificationAuthority(
     ) {
         val threadId = threadChannelId.trim().takeIf { it.isNotEmpty() } ?: return
         var requestDmListForLoungeUnfollow = false
+        var applyCoordinator = true
         synchronized(readProjectionOwnerLock) {
             val content = _state.value.content as? SharedHomeContentState.Content
             when (phase) {
@@ -6772,13 +6819,18 @@ private data class HomeNotificationAuthority(
                 }
                 HomeThreadUnfollowPhase.Restored -> {
                     synchronized(loungeDmListLock) { pendingThreadUnfollowParents.remove(threadId) }
-                    if (threadId !in pendingThreadUnfollows) return@synchronized
+                    if (threadId !in pendingThreadUnfollows) {
+                        applyCoordinator = false
+                        return@synchronized
+                    }
                     val cleared = pendingThreadUnfollows.remove(threadId)
                     applyHomeSnapshotLocally { it.withThreadUnfollowRestored(threadId, cleared) }
                 }
             }
         }
-        followedNotListedCoordinator.noteLocalThreadUnfollow(threadId, phase)
+        if (applyCoordinator) {
+            followedNotListedCoordinator.noteLocalThreadUnfollow(threadId, phase)
+        }
         if (requestDmListForLoungeUnfollow) {
             requestDmListForLoungeListing(forIds = null)
         }

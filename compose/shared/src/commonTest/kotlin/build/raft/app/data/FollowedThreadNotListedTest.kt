@@ -18,6 +18,8 @@ import build.raft.app.model.ServerSummary
 import build.raft.app.model.ThreadId
 import build.raft.app.model.ThreadUpdated
 import build.raft.app.network.sync.ReplyPreview
+import build.raft.app.network.sync.SyncCoreLocalWriteOwner
+import build.raft.app.network.sync.SyncCoreViewerStateWrite
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -933,7 +935,12 @@ class FollowedThreadNotListedTest {
                 isConversationSeenOpen = { _, convId -> convId == openConvId },
             )
 
-        fun taskReply(sender: MemberProfile, id: String): MessageNew =
+        fun taskReply(
+            sender: MemberProfile,
+            id: String,
+            countsUnread: Boolean = true,
+            mentions: List<MessageMention> = emptyList(),
+        ): MessageNew =
             MessageNew(
                 Message(
                     id = MessageId(id),
@@ -943,20 +950,32 @@ class FollowedThreadNotListedTest {
                     author = sender,
                     timestampLabel = "2026-12-14T15:00:00Z",
                     body = "update",
+                    mentions = mentions,
+                    countsUnread = countsUnread,
                     conversationContext = MessageConversationContext(channelKind = ConversationKind.Task),
                 )
             )
 
-        // Own reply or reply in currently seen open task conversation reloads nothing.
+        // Own reply, non-counting reply without mention, or reply in currently seen open task conversation reloads nothing.
         store.applyRealtimeEvent(serverId.value, taskReply(me, "m-own"), viewerId)
         store.applyRealtimeEvent(serverId.value, taskReply(other, "m-open"), viewerId)
+        openConvId = null
+        store.applyRealtimeEvent(serverId.value, taskReply(other, "m-history-only", countsUnread = false), viewerId)
         advanceTimeBy(2_000L)
         runCurrent()
         assertEquals(emptyList(), recordedHeaders)
 
-        // Once closed, two replies coalesce into one `followed_not_listed` read with coalesced=2.
-        openConvId = null
-        store.applyRealtimeEvent(serverId.value, taskReply(other, "m-1"), viewerId)
+        // Non-counting reply that explicitly mentions the viewer still reloads; coalesces with normal reply.
+        store.applyRealtimeEvent(
+            serverId.value,
+            taskReply(
+                other,
+                "m-mention-non-counting",
+                countsUnread = false,
+                mentions = listOf(MessageMention(type = "user", id = viewerId, name = "me")),
+            ),
+            viewerId,
+        )
         store.applyRealtimeEvent(serverId.value, taskReply(other, "m-2"), viewerId)
         advanceTimeBy(1_500L)
         runCurrent()
@@ -964,6 +983,319 @@ class FollowedThreadNotListedTest {
         assertEquals("realtime_fallback", recordedHeaders.single()[RaftFetchReasonHeader])
         assertEquals("followed_not_listed", recordedHeaders.single()[RaftFetchTriggerHeader])
         assertEquals("2", recordedHeaders.single()[RaftFetchCoalescedHeader])
+    }
+
+    @Test
+    fun homeCoalescedRefreshRequestNowWhileInFlightRunsTrailingPassWithoutSecondDelay() = runTest {
+        val firstRunGate = CompletableDeferred<Unit>()
+        val runs = mutableListOf<Int>()
+        val refresh =
+            HomeCoalescedRefresh.withCoalescedCount(
+                scope = backgroundScope,
+                delayMillis = 1_500L,
+            ) { coalesced ->
+                runs += coalesced
+                if (runs.size == 1) firstRunGate.await()
+            }
+
+        refresh.request()
+        advanceTimeBy(1_500L)
+        runCurrent()
+        assertEquals(listOf(1), runs, "first pass is now in flight")
+
+        // requestNow arrives while pass #1 is still suspended; once pass #1 returns, pass #2 must
+        // execute immediately with zero second 1.5s delay.
+        refresh.requestNow()
+        runCurrent()
+        assertEquals(listOf(1), runs)
+
+        firstRunGate.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(1, 1), runs, "trailing pass ran immediately without waiting another 1.5s")
+    }
+
+    @Test
+    fun lateSummaryFalseCannotOverwriteAuthoritativeFollowedUnreadLoadAndReconnectRecoversPriorFalse() = runTest {
+        val gate = CompletableDeferred<Map<String, Boolean?>?>()
+        var askMode = 0
+        var reloadNowCalls = 0
+        var reloadCalls = 0
+        val coordinator =
+            FollowedNotListedCoordinator(
+                scope = backgroundScope,
+                currentServerId = { serverId.value },
+                summaryFetcher = { _, _, _ ->
+                    askMode += 1
+                    if (askMode == 1) gate.await() else mapOf("parent-2" to false)
+                },
+                reloadRequest = { reloadCalls += 1 },
+                reloadRequestNow = { reloadNowCalls += 1 },
+                nextAskDelayMillis = { 2_000L },
+            )
+
+        // Part A: Ask is in flight for thread-1; before it completes, an authoritative Home load serves thread-1.
+        assertEquals(
+            FollowedMissDecision.Ask,
+            coordinator.onUnlistedThreadReply(unlistedMiss(1), viewerId, currentlyListed = false, parentMessage = null),
+        )
+        advanceTimeBy(2_000L)
+        runCurrent()
+        coordinator.noteFollowedUnreadLoaded(
+            followedThreadUnread = mapOf("thread-1" to HomeFollowedThreadUnread(ChannelId("ch-1"), unreadCount = 1)),
+            stale = false,
+        )
+        // Late `followed: false` lands afterwards and must be dropped without forgetting thread-1.
+        gate.complete(mapOf("parent-1" to false))
+        runCurrent()
+        assertEquals(
+            ActivityKnownThreadFollow.Followed,
+            coordinator.knownThreadFollow("parent-1", "thread-1", currentlyListed = false),
+        )
+        assertTrue(coordinator.isRememberedForTest("parent-1", "thread-1"))
+        assertEquals(
+            FollowedMissDecision.Reload,
+            coordinator.onUnlistedThreadReply(unlistedMiss(1), viewerId, currentlyListed = false, parentMessage = null),
+        )
+        assertEquals(1, reloadCalls)
+        assertEquals(0, reloadNowCalls)
+
+        // Part B: Thread-2 is answered `followed: false`, suppressing later replies; after reconnect serves
+        // thread-2 on the authoritative followed list and the user reads it, the next reply recovers to Reload.
+        assertEquals(
+            FollowedMissDecision.Ask,
+            coordinator.onUnlistedThreadReply(unlistedMiss(2), viewerId, currentlyListed = false, parentMessage = null),
+        )
+        advanceTimeBy(2_000L)
+        runCurrent()
+        assertEquals(
+            ActivityKnownThreadFollow.NotFollowed,
+            coordinator.knownThreadFollow("parent-2", "thread-2", currentlyListed = false),
+        )
+        assertEquals(
+            FollowedMissDecision.NotFollowed,
+            coordinator.onUnlistedThreadReply(unlistedMiss(2), viewerId, currentlyListed = false, parentMessage = null),
+        )
+
+        coordinator.noteFollowedUnreadLoaded(
+            followedThreadUnread = mapOf("thread-2" to HomeFollowedThreadUnread(ChannelId("ch-1"), unreadCount = 1)),
+            stale = false,
+        )
+        assertEquals(
+            ActivityKnownThreadFollow.Followed,
+            coordinator.knownThreadFollow("parent-2", "thread-2", currentlyListed = false),
+        )
+        assertEquals(
+            FollowedMissDecision.Reload,
+            coordinator.onUnlistedThreadReply(unlistedMiss(2), viewerId, currentlyListed = false, parentMessage = null),
+        )
+        assertEquals(2, reloadCalls)
+    }
+
+    @Test
+    fun localThreadFollowAndUnfollowWithoutParentOverrideStaleStateAndGuardInFlightAsks() = runTest {
+        val gate = CompletableDeferred<Map<String, Boolean?>?>()
+        var reloads = 0
+        val coordinator =
+            FollowedNotListedCoordinator(
+                scope = backgroundScope,
+                currentServerId = { serverId.value },
+                summaryFetcher = { _, _, _ -> gate.await() },
+                reloadRequest = { reloads += 1 },
+                reloadRequestNow = { reloads += 1 },
+                nextAskDelayMillis = { 2_000L },
+            )
+
+        // Queue in-flight ask for thread-1; local follow without explicit parentMessageId arrives mid-flight.
+        assertEquals(
+            FollowedMissDecision.Ask,
+            coordinator.onUnlistedThreadReply(unlistedMiss(1), viewerId, currentlyListed = false, parentMessage = null),
+        )
+        advanceTimeBy(2_000L)
+        runCurrent()
+        coordinator.noteLocalThreadFollow("thread-1")
+        gate.complete(mapOf("parent-1" to false))
+        runCurrent()
+
+        // Local follow wins even over externalFollowed = false and late summary `false`.
+        assertEquals(
+            ActivityKnownThreadFollow.Followed,
+            coordinator.knownThreadFollow("parent-1", "thread-1", currentlyListed = false, externalFollowed = false),
+        )
+        assertEquals(
+            FollowedMissDecision.Reload,
+            coordinator.onUnlistedThreadReply(
+                unlistedMiss(1),
+                viewerId,
+                currentlyListed = false,
+                parentMessage = null,
+                externalFollowed = false,
+            ),
+        )
+        assertEquals(1, reloads)
+
+        // Unfollow without explicit parentMessageId -> Restored restores local follow; remote prefs frame clears it.
+        coordinator.noteLocalThreadUnfollow("thread-1", HomeThreadUnfollowPhase.Unfollowed)
+        assertEquals(
+            ActivityKnownThreadFollow.UnfollowedHere,
+            coordinator.knownThreadFollow("parent-1", "thread-1", currentlyListed = false),
+        )
+        coordinator.noteLocalThreadUnfollow("thread-1", HomeThreadUnfollowPhase.Restored)
+        assertEquals(
+            ActivityKnownThreadFollow.Followed,
+            coordinator.knownThreadFollow("parent-1", "thread-1", currentlyListed = false),
+        )
+        coordinator.noteThreadFollowChanged(serverId.value, "thread-1")
+        assertEquals(
+            ActivityKnownThreadFollow.Unknown,
+            coordinator.knownThreadFollow("parent-1", "thread-1", currentlyListed = false),
+        )
+    }
+
+    @Test
+    fun sharedHomeStoreGuardsUnmatchedRestoredHiddenStalePrefsVersionAndActivityFollowWithoutParent() = runTest {
+        var dmListCalls = 0
+        var unreadCalls = 0
+        val api =
+            object : RaftHomeApi {
+                override suspend fun channels(priority: DataRequestPriority) = HomeNetworkResponse(200, "[]")
+                override suspend fun directMessages(priority: DataRequestPriority): HomeNetworkResponse {
+                    dmListCalls += 1
+                    return HomeNetworkResponse(200, "[]")
+                }
+                override suspend fun channelUnreadCounts(priority: DataRequestPriority): HomeNetworkResponse {
+                    unreadCalls += 1
+                    return HomeNetworkResponse(200, """{"channels":{},"threadUnread":{}}""")
+                }
+                override suspend fun serverUnreadSummary(priority: DataRequestPriority) = HomeNetworkResponse(200, "[]")
+            }
+        val session =
+            StoredAuthSession(
+                user = StoredAuthUser(id = viewerId, email = "me@slock.ai"),
+                accessToken = "token-a",
+                refreshToken = "token-r",
+                selectedServerId = serverId.value,
+                servers = listOf(StoredAuthServer(id = serverId.value, name = "Raft", slug = "raft")),
+            )
+        val initialHome =
+            HomeSnapshot(
+                server = ServerSummary(serverId, "Raft", unreadCount = 0),
+                currentMember = me,
+                channels =
+                    listOf(
+                        HomeChannelRow(
+                            threadId = ThreadId("ch-1"),
+                            channelId = ChannelId("ch-1"),
+                            name = "general",
+                            unreadCount = 0,
+                            unreadCountKnown = true,
+                        )
+                    ),
+                directMessages = emptyList(),
+                unreadTotal = 0,
+                followedThreadUnread =
+                    mapOf("thread-followed" to HomeFollowedThreadUnread(ChannelId("ch-1"), unreadCount = 1)),
+            )
+        val store =
+            SharedHomeStore(
+                authStore = InMemoryRaftAuthSessionStore(session),
+                dataSource =
+                    SharedHomeDataSource(
+                        sessionStore = InMemoryRaftAuthSessionStore(session),
+                        api = api,
+                        parseHome = { payload, _ ->
+                            DataResult.Content(initialHome.copy(server = initialHome.server.copy(id = payload.serverId)))
+                        },
+                        parseDispatcher = Dispatchers.Unconfined,
+                    ),
+                scope = backgroundScope,
+                fetchChannelThreadSummaries = { _, _, _ -> mapOf("parent-followed" to true) },
+                followedSummaryAskDelayMillis = { 2_000L },
+            )
+
+        store.accept(SharedHomeIntent.Start)
+        dmListCalls = 0
+        unreadCalls = 0
+
+        // 1. Confirmed local unfollow followed by a spurious/unmatched Restored must NOT erase UnfollowedHere.
+        store.accept(SharedHomeIntent.ProjectThreadUnfollow("thread-followed", HomeThreadUnfollowPhase.Unfollowed))
+        store.accept(SharedHomeIntent.ProjectThreadUnfollow("thread-followed", HomeThreadUnfollowPhase.Confirmed))
+        store.accept(SharedHomeIntent.ProjectThreadUnfollow("thread-followed", HomeThreadUnfollowPhase.Restored))
+        assertEquals(
+            ActivityKnownThreadFollow.UnfollowedHere,
+            store.knownThreadFollow(serverId, "parent-followed", "thread-followed"),
+        )
+        store.accept(
+            SharedHomeIntent.ApplyRealtimeEvent(
+                serverId = serverId.value,
+                event = threadUpdatedEvent("thread-followed", "parent-followed", "ch-1"),
+            )
+        )
+        advanceTimeBy(3_000L)
+        runCurrent()
+        assertEquals(0, unreadCalls, "spurious Restored after Confirmed must not re-enable reloads")
+
+        // 2. Activity local follow without parentChannelId records local follow in coordinator without a DM list fetch.
+        store.applyLocalViewerStateWrite(
+            SyncCoreViewerStateWrite.ThreadFollowChanged(
+                owner =
+                    SyncCoreLocalWriteOwner(
+                        environmentId = "https://api.raft.build",
+                        serverId = serverId.value,
+                        principalId = viewerId,
+                    ),
+                channelId = ChannelId("thread-activity-no-parent"),
+                following = true,
+                parentChannelId = null,
+                taskId = null,
+            )
+        )
+        runCurrent()
+        assertEquals(
+            ActivityKnownThreadFollow.Followed,
+            store.knownThreadFollow(serverId, "parent-activity", "thread-activity-no-parent"),
+        )
+        assertEquals(0, dmListCalls)
+
+        // 3. Stale prefsVersion while Home is hidden must NOT clear a newer local follow.
+        store.accept(
+            SharedHomeIntent.ApplyRealtimeEvent(
+                serverId = serverId.value,
+                event =
+                    NotificationLevelChanged(
+                        serverId = serverId,
+                        scope = "thread",
+                        scopeId = "thread-activity-no-parent",
+                        level = "all",
+                        prefsVersion = 5L,
+                    ),
+            )
+        )
+        store.accept(
+            SharedHomeIntent.NoteLoungeThreadFollowed(
+                serverId = serverId.value,
+                parentChannelId = "ch-1",
+                threadChannelId = "thread-activity-no-parent",
+            )
+        )
+        store.accept(SharedHomeIntent.SetSurfaceVisible(false))
+        store.accept(
+            SharedHomeIntent.ApplyRealtimeEvent(
+                serverId = serverId.value,
+                event =
+                    NotificationLevelChanged(
+                        serverId = serverId,
+                        scope = "thread",
+                        scopeId = "thread-activity-no-parent",
+                        level = "none",
+                        prefsVersion = 3L,
+                    ),
+            )
+        )
+        assertEquals(
+            ActivityKnownThreadFollow.Followed,
+            store.knownThreadFollow(serverId, "parent-activity", "thread-activity-no-parent"),
+            "hidden stale prefsVersion must be ignored",
+        )
     }
 
     private fun unlistedMiss(

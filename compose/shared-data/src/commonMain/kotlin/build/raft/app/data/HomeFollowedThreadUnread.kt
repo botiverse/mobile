@@ -688,18 +688,19 @@ enum class HomeThreadUnfollowPhase {
     }
 
     fun cancel() {
-        val wake =
+        val (jobToCancel, wakeToCancel) =
             synchronized(lock) {
                 asks = 0
                 immediate = false
                 deferred = false
+                val currentJob = job
+                job = null
                 val currentWake = delayWake
                 delayWake = null
-                job?.cancel()
-                job = null
-                currentWake
+                currentJob to currentWake
             }
-        wake?.cancel()
+        jobToCancel?.cancel()
+        wakeToCancel?.cancel()
     }
 
     private suspend fun drain() {

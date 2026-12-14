@@ -3044,13 +3044,12 @@ internal class RaftSharedStoreProvider private constructor(
             dataSource = NetworkFollowedTaskUnreadDataSource(networkClient),
             scope = threadSendScope,
             isConversationSeenOpen = { serverId, conversationId ->
-                homeStores.entries().any { (scope, store) ->
-                    val content = store.state.value.content as? SharedHomeContentState.Content
-                    content?.snapshot?.server?.id?.value == serverId &&
-                        raftHostShowsContent(scope.shellInstanceId) &&
-                        (store.state.value.selectedConversationId == conversationId ||
-                            adaptiveWorkspaceStore(scope).snapshot().openSideThreadMatch()?.conversationIds?.contains(conversationId) == true)
-                }
+                raftConversationReadOnSight.isReading(conversationId) &&
+                    homeStores.entries().any { (scope, store) ->
+                        val content = store.state.value.content as? SharedHomeContentState.Content
+                        content?.snapshot?.server?.id?.value == serverId &&
+                            raftHostShowsContent(scope.shellInstanceId)
+                    }
             },
         )
     }
@@ -3237,7 +3236,7 @@ internal class RaftSharedStoreProvider private constructor(
                     threadSendScope.launch {
                         tasksDataStore.markTaskConversationRead(write.owner.serverId, write.channelId, resolvedTaskId)
                     }
-                } else if (write.parentChannelId != null) {
+                } else if (write.parentChannelId != null || write.taskId == null) {
                     homeStores.entries().forEach { (shellScope, store) ->
                         runOnStoreScope(homeStoreScopes.get(shellScope)) {
                             store.applyLocalViewerStateWrite(write)
