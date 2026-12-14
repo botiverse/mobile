@@ -859,16 +859,16 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
             if (synchronized(lock) { at == generation }) read.reloadOnce()
             return
         }
-        val serverId: String?
         val queuedSnapshots = linkedMapOf<String, QueuedFollowSnapshot?>()
-        synchronized(lock) {
-            if (at != generation) return
-            serverId = currentServerId()?.trim()?.takeIf(String::isNotEmpty)
-            for (parentMessageId in read.threads.keys) {
-                queuedSnapshots[parentMessageId] = followedWhenQueued.remove(parentMessageId)
-            }
-        }
-        if (serverId == null) return
+        val serverId =
+            synchronized(lock) {
+                if (at != generation) return@synchronized null
+                val activeServerId = currentServerId()?.trim()?.takeIf(String::isNotEmpty) ?: return@synchronized null
+                for (parentMessageId in read.threads.keys) {
+                    queuedSnapshots[parentMessageId] = followedWhenQueued.remove(parentMessageId)
+                }
+                activeServerId
+            } ?: return
         val answer =
             try {
                 withInboxFetchReason(
@@ -997,7 +997,8 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
             serverIdOverride = serverId,
         )
     if (response.code !in 200..299) return null
-    val parsed = parseChannelThreadSummaryRecord(response.bodyText) ?: return null
+    val bodyText = response.bodyText ?: return null
+    val parsed = parseChannelThreadSummaryRecord(bodyText) ?: return null
     val byParent = linkedMapOf<String, Boolean?>()
     for (item in parsed.items) {
         val parentId = item.parentMessageId?.value?.trim()?.takeIf(String::isNotEmpty) ?: continue

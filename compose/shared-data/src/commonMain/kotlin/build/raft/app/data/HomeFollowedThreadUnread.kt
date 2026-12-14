@@ -688,16 +688,17 @@ enum class HomeThreadUnfollowPhase {
     }
 
     fun cancel() {
-        val wake: CompletableDeferred<Unit>?
-        synchronized(lock) {
-            asks = 0
-            immediate = false
-            deferred = false
-            wake = delayWake
-            delayWake = null
-            job?.cancel()
-            job = null
-        }
+        val wake =
+            synchronized(lock) {
+                asks = 0
+                immediate = false
+                deferred = false
+                val currentWake = delayWake
+                delayWake = null
+                job?.cancel()
+                job = null
+                currentWake
+            }
         wake?.cancel()
     }
 
