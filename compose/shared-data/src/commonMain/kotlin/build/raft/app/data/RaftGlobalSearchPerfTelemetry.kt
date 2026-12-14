@@ -25,8 +25,9 @@ data class GlobalSearchPerfMeasurement(
 @RaftCoreInternalApi fun normalizeGlobalSearchPerfResult(raw: String): String {
     val clean = raw.trim().lowercase()
     return when {
-        clean.startsWith("ok") -> "ok"
-        clean == "empty" -> "empty"
+        clean.startsWith("ok") || clean.startsWith("content") -> "ok"
+        clean.startsWith("empty") -> "empty"
+        clean.startsWith("no_permission") -> "no_permission"
         clean.startsWith("error") -> "error"
         clean == "exception" -> "exception"
         clean == "stale_server" -> "stale_server"

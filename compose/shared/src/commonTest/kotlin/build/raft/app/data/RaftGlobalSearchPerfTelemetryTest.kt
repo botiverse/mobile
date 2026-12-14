@@ -8,7 +8,10 @@ class RaftGlobalSearchPerfTelemetryTest {
     @Test
     fun normalizesSearchResultToClosedLowCardinalitySet() {
         assertEquals("ok", normalizeGlobalSearchPerfResult("ok items=12"))
+        assertEquals("ok", normalizeGlobalSearchPerfResult("content items=1 total=1"))
         assertEquals("empty", normalizeGlobalSearchPerfResult("empty"))
+        assertEquals("empty", normalizeGlobalSearchPerfResult("empty code=NO_MATCHES"))
+        assertEquals("no_permission", normalizeGlobalSearchPerfResult("no_permission code=forbidden"))
         assertEquals("error", normalizeGlobalSearchPerfResult("error code=network"))
         assertEquals("exception", normalizeGlobalSearchPerfResult("exception"))
         assertEquals("stale_server", normalizeGlobalSearchPerfResult("stale_server"))
