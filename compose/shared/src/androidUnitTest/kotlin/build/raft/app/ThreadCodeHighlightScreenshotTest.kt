@@ -15,6 +15,7 @@ import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.PagerManager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.data.RaftDisplayPreferenceRuntime
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.ThreadMessageCard
 import build.raft.app.thread.raftMessageBodyTextStyle
@@ -48,9 +49,17 @@ class ThreadCodeHighlightScreenshotTest {
             registerModule(BridgeModule.MODULE_NAME, IModuleCreator { BridgeModule() })
         }
 
-    @BeforeTest fun registerPager() = PagerManager.register(livePager)
+    @BeforeTest
+    fun registerPager() {
+        RaftDisplayPreferenceRuntime.resetForTest(null)
+        PagerManager.register(livePager)
+    }
 
-    @AfterTest fun unregisterPager() = PagerManager.unregister(livePager)
+    @AfterTest
+    fun unregisterPager() {
+        PagerManager.unregister(livePager)
+        RaftDisplayPreferenceRuntime.resetForTest(null)
+    }
 
     @Test fun codeBlocksLight() = capture("thread.code-highlight", RaftAppAppearance.Light)
 

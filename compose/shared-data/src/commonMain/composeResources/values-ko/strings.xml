@@ -93,6 +93,7 @@
     <string name="common_loading">불러오는 중…</string>
     <string name="common_refreshing">새로고침 중</string>
     <string name="common_copied">복사됨</string>
+    <string name="markdown_code_block_wrap_lines">줄 바꿈</string>
     <string name="common_copy">복사</string>
     <string name="common_more_actions">더 보기</string>
     <string name="common_remove_value">‘%1$s’ 제거</string>

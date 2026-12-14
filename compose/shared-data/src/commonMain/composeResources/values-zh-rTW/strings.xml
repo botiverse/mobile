@@ -93,6 +93,7 @@
     <string name="common_loading">載入中…</string>
     <string name="common_refreshing">正在重新整理</string>
     <string name="common_copied">已複製</string>
+    <string name="markdown_code_block_wrap_lines">自動換行</string>
     <string name="common_copy">複製</string>
     <string name="common_more_actions">更多操作</string>
     <string name="common_remove_value">移除 %1$s</string>

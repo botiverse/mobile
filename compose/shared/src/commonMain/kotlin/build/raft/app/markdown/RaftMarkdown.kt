@@ -7,8 +7,9 @@ import build.raft.designsystem.text.withRaftAutospace
 import build.raft.app.links.ParsedRaftPermalink
 import build.raft.app.links.planRaftBlockCards
 import build.raft.app.links.toParsedRaftPermalink
-import org.jetbrains.compose.resources.stringResource
+import com.tencent.kuiklybase.markdown.compose.LocalRaftMarkdownFitWidth
 import build.raft.designsystem.gesture.raftKeepsHorizontalDrags
+import build.raft.designsystem.gesture.rememberRaftBackSwipeScroll
 import build.raft.app.resources.*
 import build.raft.app.components.RaftIconSpinner
 import build.raft.app.RaftTextSize
@@ -53,6 +54,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import build.raft.app.base.Utils
 import build.raft.designsystem.tokens.RaftOpacity
+import build.raft.designsystem.tokens.RaftUiComponentTokens
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.compositionLocalOf
@@ -61,6 +63,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -68,9 +71,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -90,6 +98,12 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.text
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.layout.onSizeChanged
+import build.raft.app.data.RaftDisplayPreferenceRuntime
+import build.raft.designsystem.theme.RaftTheme
 import build.raft.app.compat.pager.Pager
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -3634,8 +3648,12 @@ private val RaftMarkdownCodeBlockBackground: Color get() = RaftAppThemeState.col
 private val RaftMarkdownCodeBlockForeground: Color get() = RaftAppThemeState.colors.codeForeground
 /** web MarkdownContent th/td `px-2 py-1`. */
 internal val RaftMarkdownTableCellPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-// The end column holds the 28dp copy action 6dp from the edge, plus 6dp before the code.
-private val RaftMarkdownCodeBlockPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 40.dp, bottom = 8.dp)
+private val RaftMarkdownCodeBlockHorizontalPadding = 12.dp
+private val RaftMarkdownCodeBlockVerticalPadding = 8.dp
+// raft-ui 0.119 CodeBlock (`slock#18858`): actions float at the top right over the code surface,
+// so the code uses the full width (both scrolling and wrapped) with symmetrical horizontal padding.
+private val RaftMarkdownCodeBlockPadding =
+    PaddingValues(horizontal = RaftMarkdownCodeBlockHorizontalPadding, vertical = RaftMarkdownCodeBlockVerticalPadding)
 internal val RaftMarkdownMinimumInlineLineHeight = 22.sp
 // web hr: raft-ui Separator (1px `line-hairline`) with `my-2`.
 private val RaftMarkdownDividerColor: Color get() = RaftColor.BorderHairline
@@ -3681,6 +3699,63 @@ private fun RaftMarkdownCodeBlockWithCopy(
     }
 }
 
+internal const val RAFT_MARKDOWN_CODE_BLOCK_SURFACE_TAG = "markdown-code-block-surface"
+internal const val RAFT_MARKDOWN_CODE_BLOCK_WRAP_TAG = "markdown-code-block-wrap"
+internal const val RAFT_MARKDOWN_CODE_BLOCK_COPY_TAG = "markdown-code-block-copy"
+
+/**
+ * Counts the logical lines in [text] (matching Compose MultiParagraph line breaking on LF, CRLF,
+ * and CR), so wrapped layout can detect whether any line wrapped onto extra visual lines.
+ */
+internal fun raftMarkdownCodeLogicalLineCount(text: String): Int {
+    var lines = 1
+    var index = 0
+    while (index < text.length) {
+        val ch = text[index]
+        if (ch == '\r') {
+            lines += 1
+            if (index + 1 < text.length && text[index + 1] == '\n') {
+                index += 1
+            }
+        } else if (ch == '\n') {
+            lines += 1
+        }
+        index += 1
+    }
+    return lines
+}
+
+/**
+ * Pure overflow predicate for a message code block (`slock#18820` / `#18829`):
+ * - When laid out wrapped (`laidOutWrapped == true`): true if any logical line wrapped onto extra
+ *   visual lines (`visualLineCount > logicalLineCount`), the layout flagged width overflow, or any
+ *   unbroken line extended past [innerWidthPx].
+ * - When laid out unwrapped (`laidOutWrapped == false`): true once [innerWidthPx] is known (> 0)
+ *   and the widest line exceeds [innerWidthPx] by more than half a pixel.
+ */
+internal fun raftMarkdownCodeBlockHasOverflow(
+    laidOutWrapped: Boolean,
+    visualLineCount: Int,
+    logicalLineCount: Int,
+    didOverflowWidth: Boolean,
+    maxLineRightPx: Float,
+    innerWidthPx: Float,
+): Boolean {
+    if (laidOutWrapped) {
+        if (visualLineCount > logicalLineCount || didOverflowWidth) return true
+        return innerWidthPx > 0f && maxLineRightPx > innerWidthPx + 0.5f
+    }
+    return innerWidthPx > 0f && maxLineRightPx > innerWidthPx + 0.5f
+}
+
+private data class RaftMarkdownCodeLayoutSnapshot(
+    val laidOutWrapped: Boolean,
+    val visualLineCount: Int,
+    val logicalLineCount: Int,
+    val didOverflowWidth: Boolean,
+    val maxLineRightPx: Float,
+)
+
 @Composable
 private fun RaftMarkdownCodeBlockContent(
     code: String,
@@ -3696,40 +3771,143 @@ private fun RaftMarkdownCodeBlockContent(
             copied = false
         }
     }
+    val fitWidth = LocalRaftMarkdownFitWidth.current
+    val wrap = fitWidth || RaftDisplayPreferenceRuntime.observeCodeBlockWrap()
+    val density = LocalDensity.current
+    val horizontalPaddingPx = with(density) { (RaftMarkdownCodeBlockHorizontalPadding.roundToPx() * 2).toFloat() }
+    var containerWidthPx by remember { mutableIntStateOf(0) }
+    var lastLayout by remember { mutableStateOf<RaftMarkdownCodeLayoutSnapshot?>(null) }
+    val logicalLineCount = remember(code) { raftMarkdownCodeLogicalLineCount(code) }
+    val currentLogicalLineCount by rememberUpdatedState(logicalLineCount)
+    val innerWidthPx = (containerWidthPx - horizontalPaddingPx).coerceAtLeast(0f)
+    val hasOverflow =
+        lastLayout?.let { snapshot ->
+            raftMarkdownCodeBlockHasOverflow(
+                laidOutWrapped = snapshot.laidOutWrapped,
+                visualLineCount = snapshot.visualLineCount,
+                logicalLineCount = snapshot.logicalLineCount,
+                didOverflowWidth = snapshot.didOverflowWidth,
+                maxLineRightPx = snapshot.maxLineRightPx,
+                innerWidthPx = innerWidthPx,
+            )
+        } == true
+
     // Code blocks stay left-to-right even inside RTL blockquotes or lists (botiverse/slock #15039).
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            RaftMarkdownCodeSurface(code = code, language = language, style = style.withRaftTextDirection(RaftTextDirection.Ltr))
-            // raft-ui 0.20 CodeBlock: the copy action is a 28dp ghost button 6dp from the block's
-            // corner at radius-chip, in a column of its own (the code keeps its end padding), and
-            // presses with the medium tier. No tooltip: a long press belongs to the message row.
-            RaftIconButton(
-                onClick = {
-                    bridge.copyToPasteboard(code)
-                    copied = true
-                },
-                tooltip = null,
-                contentDescription = stringResource(if (copied) Res.string.common_copied else Res.string.common_copy),
-                modifier =
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = RaftMarkdownCodeSurfaceVerticalInset + RaftMarkdownCodeActionInset, end = RaftMarkdownCodeActionInset),
-                variant = RaftButtonVariant.Ghost,
-                size = RaftIconButtonSize.Sm,
-            ) {
-                RaftLucideIcon(
-                    name = if (copied) RaftLucideIconName.Check else RaftLucideIconName.Copy,
-                    // web CopyIconButton surface="code": follows the code palette.
-                    color = raftArgbHex(RaftMarkdownCodeBlockForeground.copy(alpha = 0.7f)),
-                    modifier = Modifier.size(14.dp)
-                )
-            }
-        }
+        RaftMarkdownCodeSurface(
+            code = code,
+            language = language,
+            style = style.withRaftTextDirection(RaftTextDirection.Ltr),
+            wrap = wrap,
+            onContainerWidthChanged = { widthPx ->
+                if (containerWidthPx != widthPx) containerWidthPx = widthPx
+            },
+            onCodeTextLayout = { laidOutWrapped, layoutResult ->
+                var maxRight = 0f
+                for (line in 0 until layoutResult.lineCount) {
+                    val right = layoutResult.getLineRight(line)
+                    if (right > maxRight) maxRight = right
+                }
+                val snapshot =
+                    RaftMarkdownCodeLayoutSnapshot(
+                        laidOutWrapped = laidOutWrapped,
+                        visualLineCount = layoutResult.lineCount,
+                        logicalLineCount = currentLogicalLineCount,
+                        didOverflowWidth = layoutResult.didOverflowWidth,
+                        maxLineRightPx = maxRight,
+                    )
+                if (lastLayout != snapshot) {
+                    lastLayout = snapshot
+                }
+            },
+            floatingActions = {
+                // raft-ui 0.119 CodeBlock (`slock#18820` / `#18829` / `#18858`): actions float at the
+                // top right over the code surface on the opaque code surface (`layer-code`, 8dp
+                // lead before the first button, 6dp from the frame corner, 4dp apart) so scrolling
+                // or wrapped text never shows through behind or past the buttons. The wrap toggle
+                // appears before Copy only while a line overflows the block; pressed, it stays at
+                // full strength to signal wrapping is active. No tooltip: long press belongs to row.
+                val actionPlateShape = RoundedCornerShape(bottomStart = RaftAppRadius.Control)
+                Row(
+                    modifier =
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(
+                                top = RaftMarkdownCodeBlockBorderWidth,
+                                end = RaftMarkdownCodeBlockBorderWidth,
+                            )
+                            .background(RaftMarkdownCodeBlockBackground, actionPlateShape)
+                            .padding(
+                                start = RaftMarkdownCodeActionStartLead,
+                                top = RaftMarkdownCodeActionInset - RaftMarkdownCodeBlockBorderWidth,
+                                end = RaftMarkdownCodeActionInset - RaftMarkdownCodeBlockBorderWidth,
+                            ),
+                    horizontalArrangement = Arrangement.spacedBy(RaftMarkdownCodeActionGap),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (hasOverflow && !fitWidth) {
+                        val wrapChipShape = RoundedCornerShape(RaftAppRadius.Chip)
+                        RaftIconButton(
+                            onClick = { RaftDisplayPreferenceRuntime.setCodeBlockWrap(!wrap) },
+                            tooltip = null,
+                            contentDescription = stringResource(Res.string.markdown_code_block_wrap_lines),
+                            modifier =
+                                Modifier
+                                    .testTag(RAFT_MARKDOWN_CODE_BLOCK_WRAP_TAG)
+                                    .then(
+                                        if (wrap) {
+                                            Modifier.background(RaftTheme.colors.fillSubtle, wrapChipShape)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .semantics { toggleableState = ToggleableState(wrap) },
+                            variant = RaftButtonVariant.Ghost,
+                            size = RaftIconButtonSize.Sm,
+                        ) {
+                            RaftLucideIcon(
+                                name = RaftLucideIconName.TextWrap,
+                                color =
+                                    raftArgbHex(
+                                        RaftMarkdownCodeBlockForeground.copy(alpha = if (wrap) 1f else 0.55f)
+                                    ),
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                    RaftIconButton(
+                        onClick = {
+                            bridge.copyToPasteboard(code)
+                            copied = true
+                        },
+                        tooltip = null,
+                        contentDescription = stringResource(if (copied) Res.string.common_copied else Res.string.common_copy),
+                        modifier = Modifier.testTag(RAFT_MARKDOWN_CODE_BLOCK_COPY_TAG),
+                        variant = RaftButtonVariant.Ghost,
+                        size = RaftIconButtonSize.Sm,
+                    ) {
+                        RaftLucideIcon(
+                            name = if (copied) RaftLucideIconName.Check else RaftLucideIconName.Copy,
+                            // web CopyIconButton surface="code": quiet at 0.55 until copied.
+                            color =
+                                raftArgbHex(
+                                    RaftMarkdownCodeBlockForeground.copy(alpha = if (copied) 1f else 0.55f)
+                                ),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            },
+        )
     }
 }
 
 private val RaftMarkdownCodeSurfaceVerticalInset = 8.dp
 private val RaftMarkdownCodeActionInset = 6.dp
+private val RaftMarkdownCodeBlockBorderWidth = 1.dp
+private val RaftMarkdownCodeActionGap = RaftAppSpacing.Xs
+private val RaftMarkdownCodeActionStartLead = RaftAppSpacing.Sm
+private val RaftMarkdownCodeBlockMinHeight = RaftUiComponentTokens.Touch.rowActionSize + RaftMarkdownCodeActionInset * 2
 
 /**
  * Told when a tap lands on a code block, so a message row's own tap can leave it alone: the web's
@@ -3759,37 +3937,74 @@ private fun Modifier.raftMarkdownObserveCodeTap(): Modifier {
  * drawn before the clip (square corners) and which has no border.
  */
 @Composable
-private fun RaftMarkdownCodeSurface(code: String, language: String?, style: TextStyle) {
+private fun RaftMarkdownCodeSurface(
+    code: String,
+    language: String?,
+    style: TextStyle,
+    wrap: Boolean,
+    onContainerWidthChanged: (Int) -> Unit,
+    onCodeTextLayout: (laidOutWrapped: Boolean, TextLayoutResult) -> Unit,
+    floatingActions: @Composable BoxScope.() -> Unit,
+) {
     val shape = RoundedCornerShape(RaftAppRadius.Container)
     // Syntax colours for a known fence language (RaftMarkdownCodeHighlight.kt); plain otherwise.
     val highlighted = rememberRaftHighlightedCode(code, language)
+    val scrollState = rememberScrollState()
+    val backSwipe = rememberRaftBackSwipeScroll(scrollState, enabled = !wrap)
+    val currentWrap by rememberUpdatedState(wrap)
+    val currentOnCodeTextLayout by rememberUpdatedState(onCodeTextLayout)
     Box(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .padding(vertical = RaftMarkdownCodeSurfaceVerticalInset)
+                .testTag(RAFT_MARKDOWN_CODE_BLOCK_SURFACE_TAG)
+                .defaultMinSize(minHeight = RaftMarkdownCodeBlockMinHeight)
+                .onSizeChanged { onContainerWidthChanged(it.width) }
                 // Horizontal drags that start on code are never the thread list's time reveal.
                 .raftKeepsHorizontalDrags()
                 .clip(shape)
                 .raftMarkdownObserveCodeTap()
                 .background(RaftMarkdownCodeBlockBackground)
-                .border(1.dp, RaftColor.BorderHairline, shape)
+                .border(RaftMarkdownCodeBlockBorderWidth, RaftColor.BorderHairline, shape)
     ) {
-        if (highlighted != null) {
-            MarkdownBasicText(
-                text = highlighted,
-                color = RaftMarkdownCodeBlockForeground,
-                style = style,
-                modifier = Modifier.fillMaxWidth().padding(RaftMarkdownCodeBlockPadding),
-            )
-        } else {
-            MarkdownBasicText(
-                text = code,
-                color = RaftMarkdownCodeBlockForeground,
-                style = style,
-                modifier = Modifier.fillMaxWidth().padding(RaftMarkdownCodeBlockPadding),
-            )
+        val textModifier =
+            if (wrap) {
+                Modifier.fillMaxWidth().padding(RaftMarkdownCodeBlockPadding)
+            } else {
+                Modifier.padding(RaftMarkdownCodeBlockPadding)
+            }
+        val contentModifier =
+            if (wrap) {
+                Modifier.fillMaxWidth()
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .then(backSwipe.modifier)
+                    .horizontalScroll(scrollState, enabled = backSwipe.userScrollEnabled)
+            }
+        Box(modifier = contentModifier.align(Alignment.CenterStart)) {
+            if (highlighted != null) {
+                MarkdownBasicText(
+                    text = highlighted,
+                    color = RaftMarkdownCodeBlockForeground,
+                    style = style,
+                    softWrap = wrap,
+                    modifier = textModifier,
+                    onTextLayout = { result -> currentOnCodeTextLayout(currentWrap, result) },
+                )
+            } else {
+                MarkdownBasicText(
+                    text = code,
+                    color = RaftMarkdownCodeBlockForeground,
+                    style = style,
+                    softWrap = wrap,
+                    modifier = textModifier,
+                    onTextLayout = { result -> currentOnCodeTextLayout(currentWrap, result) },
+                )
+            }
         }
+        floatingActions()
     }
 }
 
