@@ -92,6 +92,9 @@
     <string name="common_stop">Stop</string>
     <string name="common_loading">Loading…</string>
     <string name="common_refreshing">Refreshing</string>
+    <string name="header_status_waiting_for_network">Waiting for network…</string>
+    <string name="header_status_connecting">Connecting…</string>
+    <string name="header_status_updating">Updating…</string>
     <string name="common_copied">Copied</string>
     <string name="markdown_code_block_wrap_lines">Wrap lines</string>
     <string name="common_copy">Copy</string>
@@ -132,7 +135,6 @@
     <string name="common_optional_suffix">(optional)</string>
     <string name="common_required">Required</string>
     <string name="common_no_actions_available">No actions available</string>
-    <string name="app_shell_offline_banner">No internet connection</string>
     <string name="settings_title">Settings</string>
     <string name="settings_navigation_section_personal">Personal</string>
     <string name="settings_navigation_section_workspace">Workspace</string>

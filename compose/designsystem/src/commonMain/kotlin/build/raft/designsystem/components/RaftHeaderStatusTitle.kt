@@ -19,6 +19,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.AlignmentLine
+import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -246,9 +248,18 @@ fun RaftHeaderStatusTitle(
                 else -> maxOf(titleWidth, statusWidth)
             }
         // The title's height, whether or not it shows: the line never changes height.
-        val height = constraints.constrainHeight(titlePlaceables.maxOfOrNull { it.height } ?: 0)
+        val titleHeight = titlePlaceables.maxOfOrNull { it.height } ?: 0
+        val height = constraints.constrainHeight(titleHeight)
         val width = constraints.constrainWidth(contentWidth)
-        layout(width, height) {
+        val titlePlaceable = titlePlaceables.firstOrNull()
+        val titleBaseline = titlePlaceable?.get(FirstBaseline)?.takeIf { it != AlignmentLine.Unspecified }
+        val alignmentLines =
+            if (titlePlaceable != null && titleBaseline != null) {
+                mapOf(FirstBaseline to (height - titlePlaceable.height) / 2 + titleBaseline)
+            } else {
+                emptyMap()
+            }
+        layout(width, height, alignmentLines = alignmentLines) {
             titlePlaceables.forEach { it.placeRelative(0, (height - it.height) / 2) }
             statusPlaceables.forEach { it.placeRelative(0, (height - it.height) / 2) }
         }

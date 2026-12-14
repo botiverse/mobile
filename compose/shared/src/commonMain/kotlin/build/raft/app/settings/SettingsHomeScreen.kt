@@ -347,6 +347,8 @@ internal fun SharedHomeScreen(
     homeServerAvatarEnabled: Boolean = false,
     /** Wide layout: the top bar holds the server switcher and the bell, so the list has no head. */
     serverSwitcherInTopBar: Boolean = false,
+    /** True while a Home freshness catch-up or silent pull is in flight (#proj-mobile:#653). */
+    homeCatchUpInFlight: Boolean = false,
     /** The phone bottom bar is on screen: the list drops its Search / Activity rows. */
     searchAndActivityOnShellNav: Boolean = false,
     /** Server flag `agent_lounge_v0` and not a Guest: agent sidebar rows merge with Lounges. */
@@ -999,7 +1001,7 @@ internal fun SharedHomeScreen(
                 savedSelected = state.selectedTopAction == SharedHomeTopAction.Saved,
                 draftsSelected = state.selectedTopAction == SharedHomeTopAction.Drafts,
                 notifications = notificationItems,
-                contentRefreshing = sharedHomeHeaderRefreshing(state),
+                contentRefreshing = sharedHomeHeaderRefreshing(state) || homeCatchUpInFlight,
                 unreadStale = state.unreadStale,
                 unreadUnavailable = state.unreadUnavailable,
                 channelOrder = snapshot.sidebarOrder?.channelOrder.orEmpty(),

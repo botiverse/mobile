@@ -386,6 +386,7 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
     /// turn, so a tab switch (old head leaves, new head publishes in the same frame) never blinks.
     func onNativeNavBarCleared() {
         clearGeneration += 1
+        lastAnnouncedStatus = nil
         let generation = clearGeneration
         DispatchQueue.main.async { [weak self] in
             guard let self, self.clearGeneration == generation else { return }
@@ -417,6 +418,7 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
     private var hasLeadingTitleView = false
     private var lastHasBack = false
     private var lastNested = false
+    private var lastAnnouncedStatus: String? = nil
     private var clearGeneration = 0
 
     private func applyHead() {
@@ -439,21 +441,32 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
         item.backButtonDisplayMode = .default
         item.largeTitleDisplayMode = largeTitle ? .always : .never
         let refreshing = (lastExtras["refreshing"] as? Bool) ?? false
+        let status = (lastExtras["status"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let badge = lastExtras["badge"] as? String
         let leading = lastExtras["leading"] as? [String: Any]
         let titleTap = (lastExtras["titleTap"] as? Bool) ?? false
         // A reply thread's conversation name (web ThreadPanelHeader): the subtitle opens the parent
         // message in its channel or DM, so it needs the title view's own subtitle label.
         let subtitleTap = (lastExtras["subtitleTap"] as? Bool) ?? false
+        let statusTap = (lastExtras["statusTap"] as? Bool) ?? false
         // A title that opens a menu drawn by the page (Home's server switcher): its chevron,
         // "down" while closed, "up" while open.
         let chevron = lastExtras["chevron"] as? String
         let titleMenu = RaftNativeNavBarHost.parseActions(lastTitleMenuJson)
         var subtitle = lastSubtitle
+        let isTopController = owner.navigationController == nil || owner.navigationController?.topViewController === owner
+        if isTopController && status != lastAnnouncedStatus {
+            lastAnnouncedStatus = status
+            if let status {
+                UIAccessibility.post(notification: .announcement, argument: status)
+            }
+        } else if !isTopController {
+            lastAnnouncedStatus = status
+        }
         // Left-aligned titles (artin, phase 2 review: the centred title reads wrong for Raft).
         // iOS 16+: the editor style puts the title (and its title menu chevron) right after Back,
         // with the system's own truncation. A head with extras (channel tile / avatar, count,
-        // spinner, a title tap) draws them in a leading title view instead (a custom-view bar
+        // spinner, status, a title tap) draws them in a leading title view instead (a custom-view bar
         // item without the iOS 26 glass capsule), and the centred title is suppressed.
         var editorStyle = false
         if #available(iOS 16.0, *) {
@@ -468,19 +481,26 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
             if let badge, subtitle == nil { subtitle = badge }
         } else if !titleMenu.isEmpty && !hasAvatarMenu && editorStyle {
             item.titleView = nil
-        } else if (titleMenu.isEmpty || hasAvatarMenu) && (leading != nil || refreshing || badge != nil || titleTap || subtitleTap || chevron != nil || !editorStyle) {
+        } else if (titleMenu.isEmpty || hasAvatarMenu) && (leading != nil || refreshing || status != nil || badge != nil || titleTap || subtitleTap || chevron != nil || !editorStyle) {
             // A compact-height bar (landscape iPhone) has room for one line only.
             let compact = (owner.navigationController ?? owner).traitCollection.verticalSizeClass == .compact
             let avatarMenu = hasAvatarMenu ? UIMenu(children: menuElements(titleMenu)) : nil
             let view = RaftNativeNavTitleView(
                 title: lastTitle, subtitle: compact ? nil : lastSubtitle, leading: leading, leadingImage: lastTitleImage,
-                badge: badge, refreshing: refreshing, compact: compact, chevron: chevron,
+                badge: badge, refreshing: refreshing, status: status, compact: compact, chevron: chevron,
                 avatarMenu: avatarMenu, avatarAccessibilityLabel: leading?["accessibilityLabel"] as? String
             )
             if subtitleTap, let subtitleLabel = view.subtitleLabel {
                 subtitleLabel.isUserInteractionEnabled = true
                 subtitleLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(subtitleTapped)))
                 subtitleLabel.accessibilityTraits.insert(.button)
+            }
+            if statusTap, let statusRow = view.statusRow {
+                statusRow.isUserInteractionEnabled = true
+                statusRow.isAccessibilityElement = true
+                statusRow.accessibilityLabel = status
+                statusRow.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(statusTapped)))
+                statusRow.accessibilityTraits.insert(.button)
             }
             if titleTap {
                 view.isUserInteractionEnabled = true
@@ -634,6 +654,10 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
 
     @objc private func subtitleTapped() {
         _ = bridge.actionTapped(id: "subtitle")
+    }
+
+    @objc private func statusTapped() {
+        _ = bridge.actionTapped(id: "status")
     }
 
     private struct Action {
@@ -1116,6 +1140,9 @@ final class RaftNativeNavTitleView: UIStackView {
     /// The subtitle line, when there is one (the host makes it tappable).
     private(set) var subtitleLabel: UILabel?
 
+    /// The in-place status row (`[spinner + status]`), when connection/sync status replaces the title.
+    private(set) var statusRow: UIStackView?
+
     /// The app-drawn tile / avatar's size in points (shared RaftNativeNavBarTitleImageSize).
     static let leadingImagePoints: CGFloat = 28
 
@@ -1131,7 +1158,7 @@ final class RaftNativeNavTitleView: UIStackView {
 
     init(
         title: String, subtitle: String?, leading: [String: Any]?, leadingImage: UIImage? = nil, badge: String?,
-        refreshing: Bool, compact: Bool = false, chevron: String? = nil,
+        refreshing: Bool, status: String? = nil, compact: Bool = false, chevron: String? = nil,
         avatarMenu: UIMenu? = nil, avatarAccessibilityLabel: String? = nil
     ) {
         self.compact = compact
@@ -1158,16 +1185,44 @@ final class RaftNativeNavTitleView: UIStackView {
         text.axis = .vertical
         text.alignment = .leading
         text.spacing = 0
-        let titleLabel = UILabel()
         let titleSpec = RaftNativeNavBarType.title
-        titleLabel.attributedText = NSAttributedString(
-            string: title,
-            attributes: [.font: RaftNativeNavBarType.font(titleSpec, fallbackWeight: .bold), .kern: CGFloat(titleSpec.kern)]
-        )
-        titleLabel.textColor = .label
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        text.addArrangedSubview(titleLabel)
+        if let status, !status.isEmpty {
+            let row = UIStackView()
+            row.axis = .horizontal
+            row.alignment = .center
+            row.spacing = 6
+            let spinner = UIActivityIndicatorView(style: .medium)
+            spinner.color = .secondaryLabel
+            spinner.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
+            spinner.setContentCompressionResistancePriority(.required, for: .horizontal)
+            spinner.setContentHuggingPriority(.required, for: .horizontal)
+            spinner.hidesWhenStopped = false
+            if !UIAccessibility.isReduceMotionEnabled {
+                spinner.startAnimating()
+            }
+            let statusLabel = UILabel()
+            statusLabel.attributedText = NSAttributedString(
+                string: status,
+                attributes: [.font: RaftNativeNavBarType.font(titleSpec, fallbackWeight: .bold), .kern: CGFloat(titleSpec.kern)]
+            )
+            statusLabel.textColor = .secondaryLabel
+            statusLabel.lineBreakMode = .byTruncatingTail
+            statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            row.addArrangedSubview(spinner)
+            row.addArrangedSubview(statusLabel)
+            text.addArrangedSubview(row)
+            statusRow = row
+        } else {
+            let titleLabel = UILabel()
+            titleLabel.attributedText = NSAttributedString(
+                string: title,
+                attributes: [.font: RaftNativeNavBarType.font(titleSpec, fallbackWeight: .bold), .kern: CGFloat(titleSpec.kern)]
+            )
+            titleLabel.textColor = .label
+            titleLabel.lineBreakMode = .byTruncatingTail
+            titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            text.addArrangedSubview(titleLabel)
+        }
         if let subtitle, !subtitle.isEmpty {
             let sub = UILabel()
             sub.text = subtitle
@@ -1206,13 +1261,13 @@ final class RaftNativeNavTitleView: UIStackView {
             label.widthAnchor.constraint(greaterThanOrEqualToConstant: 22).isActive = true
             addArrangedSubview(label)
         }
-        if refreshing {
+        if refreshing && status == nil {
             let spinner = UIActivityIndicatorView(style: .medium)
             spinner.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
             spinner.startAnimating()
             addArrangedSubview(spinner)
         }
-        accessibilityLabel = [title, subtitle].compactMap { $0 }.joined(separator: ", ")
+        accessibilityLabel = [status ?? title, subtitle].compactMap { $0 }.joined(separator: ", ")
         if chevron != nil {
             accessibilityValue = chevron == "up" ? "expanded" : "collapsed"
         }

@@ -262,8 +262,10 @@ data class RaftNativeNavBarTitleExtras(
     val leading: RaftNativeNavBarTitleLeading? = null,
     /** A count next to the title (the members page's roster count). */
     val badge: String? = null,
-    /** The head's refresh spinner. */
+    /** The head's refresh spinner (legacy secondary pages without a header status title). */
     val refreshing: Boolean = false,
+    /** In-place connection / sync status replacing the title text (#proj-mobile:#653). */
+    val status: String? = null,
     /** The chevron of a title whose tap ([RaftNativeNavBarHead.onTitleClick]) opens a page-drawn menu. */
     val chevron: RaftNativeNavBarTitleChevron? = null,
 )
@@ -290,6 +292,8 @@ internal data class RaftNativeNavBarHead(
     val titleImage: RaftNativeTabBarAvatar? = null,
     /** A tap on the subtitle line (a reply thread's conversation name opens the parent message). */
     val onSubtitleClick: (() -> Unit)? = null,
+    /** A tap on the in-place header status text while shown (retry sync). */
+    val onStatusClick: (() -> Unit)? = null,
     /**
      * When true and [actions] is empty (e.g. a cold conversation's temporary LoadingShell before
      * FeatureSurfaces mounts), keeps any prefilled bar actions on screen so the buttons do not
@@ -453,6 +457,7 @@ class RaftNativeNavBarBridge {
                 head.onBack?.let { put(RaftNativeNavBarBackId, it) }
                 head.onTitleClick?.let { put(RaftNativeNavBarTitleId, it) }
                 head.onSubtitleClick?.takeUnless { head.subtitle.isNullOrBlank() }?.let { put(RaftNativeNavBarSubtitleId, it) }
+                head.onStatusClick?.takeUnless { head.extras.status.isNullOrBlank() }?.let { put(RaftNativeNavBarStatusId, it) }
             }
         val actionsJson = actions.toJsonArray().toString()
         val titleMenuJson = head.titleMenu.toJsonArray().toString()
@@ -582,6 +587,7 @@ private fun RaftNativeNavBarTitleExtras.toJson(): JsonObject =
         }
         badge?.let { put("badge", it) }
         if (refreshing) put("refreshing", true)
+        status?.takeIf { it.isNotBlank() }?.let { put("status", it) }
         chevron?.let { put("chevron", it.wire) }
     }
 
@@ -594,12 +600,16 @@ internal const val RaftNativeNavBarTitleId = "title"
 /** The handler id of a subtitle tap ([RaftNativeNavBarHead.onSubtitleClick]); extras carry `"subtitleTap":true`. */
 internal const val RaftNativeNavBarSubtitleId = "subtitle"
 
-/** The title view extras the host reads, with the title / subtitle taps it should wire. */
+/** The handler id of a status tap ([RaftNativeNavBarHead.onStatusClick]); extras carry `"statusTap":true`. */
+internal const val RaftNativeNavBarStatusId = "status"
+
+/** The title view extras the host reads, with the title / subtitle / status taps it should wire. */
 internal fun RaftNativeNavBarHead.extrasJson(): JsonObject {
     val taps =
         buildMap {
             if (onTitleClick != null) put("titleTap", kotlinx.serialization.json.JsonPrimitive(true))
             if (onSubtitleClick != null && !subtitle.isNullOrBlank()) put("subtitleTap", kotlinx.serialization.json.JsonPrimitive(true))
+            if (onStatusClick != null && !extras.status.isNullOrBlank()) put("statusTap", kotlinx.serialization.json.JsonPrimitive(true))
         }
     val base = extras.toJson()
     return if (taps.isEmpty()) base else JsonObject(base + taps)
@@ -691,6 +701,7 @@ internal fun raftNativeNavBarPublish(
     onTitleClick: (() -> Unit)? = null,
     titleImage: RaftNativeTabBarAvatar? = null,
     onSubtitleClick: (() -> Unit)? = null,
+    onStatusClick: (() -> Unit)? = null,
     preservePrefilledActions: Boolean = false,
 ): Boolean {
     val drawn = LocalRaftNativeNavBar.current
@@ -715,6 +726,7 @@ internal fun raftNativeNavBarPublish(
             onTitleClick = onTitleClick,
             titleImage = titleImage,
             onSubtitleClick = onSubtitleClick,
+            onStatusClick = onStatusClick,
             preservePrefilledActions = preservePrefilledActions,
         )
     SideEffect { if (active) bridge.publish(entry, head) }

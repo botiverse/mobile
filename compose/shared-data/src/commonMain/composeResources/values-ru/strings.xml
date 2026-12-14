@@ -92,6 +92,9 @@
     <string name="common_stop">Остановить</string>
     <string name="common_loading">Загрузка…</string>
     <string name="common_refreshing">Обновление</string>
+    <string name="header_status_waiting_for_network">Ожидание сети…</string>
+    <string name="header_status_connecting">Подключение…</string>
+    <string name="header_status_updating">Обновление…</string>
     <string name="common_copied">Скопировано</string>
     <string name="markdown_code_block_wrap_lines">Переносить строки</string>
     <string name="common_copy">Копировать</string>
@@ -132,7 +135,6 @@
     <string name="common_optional_suffix">(необязательно)</string>
     <string name="common_required">Обязательное поле</string>
     <string name="common_no_actions_available">Нет доступных действий</string>
-    <string name="app_shell_offline_banner">Нет подключения к интернету</string>
     <string name="settings_title">Настройки</string>
     <string name="settings_navigation_section_personal">Личное</string>
     <string name="settings_navigation_section_workspace">Рабочее пространство</string>

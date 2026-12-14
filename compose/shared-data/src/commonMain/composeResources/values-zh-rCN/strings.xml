@@ -92,6 +92,9 @@
     <string name="common_stop">停止</string>
     <string name="common_loading">加载中…</string>
     <string name="common_refreshing">正在刷新</string>
+    <string name="header_status_waiting_for_network">等待网络…</string>
+    <string name="header_status_connecting">连接中…</string>
+    <string name="header_status_updating">更新中…</string>
     <string name="common_copied">已复制</string>
     <string name="markdown_code_block_wrap_lines">自动换行</string>
     <string name="common_copy">复制</string>
@@ -132,7 +135,6 @@
     <string name="common_optional_suffix">（可选）</string>
     <string name="common_required">必填</string>
     <string name="common_no_actions_available">暂无可用操作</string>
-    <string name="app_shell_offline_banner">无网络连接</string>
     <string name="settings_title">设置</string>
     <string name="settings_navigation_section_personal">个人</string>
     <string name="settings_navigation_section_workspace">工作空间</string>

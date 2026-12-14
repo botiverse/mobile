@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.platform.testTag
 import build.raft.designsystem.components.raftTouchTarget
+import build.raft.designsystem.components.RaftHeaderStatusTitleDefaults
 import build.raft.designsystem.components.RaftIconTile
 import build.raft.designsystem.components.RaftIconTileSize
 import build.raft.designsystem.components.RaftIconTileVariant
@@ -57,6 +58,8 @@ import build.raft.app.shell.RaftNativeTabBarAvatar
 import build.raft.app.shell.RaftNativeTabBarCover
 import build.raft.app.shell.RaftSideColumnPosture
 import build.raft.app.shell.openRaftPage
+import build.raft.app.shell.rememberRaftHeaderSyncStatusUi
+import build.raft.app.shell.rememberRaftNativeHeaderStatusText
 import build.raft.app.shell.raftAppBottomTabBarContentInset
 import build.raft.app.shell.raftAppBottomTabBarOverlaysContent
 import build.raft.app.shell.raftBottomSafeAreaPadding
@@ -2944,20 +2947,12 @@ private fun RaftStructuralHomeShellContent(
         }
     }
     val pullRefreshing = contentRefreshing && standardPullToRefreshEnabled && pullRefreshActive
-    val hasDisplayedContent =
-        !showLoadingSkeletons &&
-            (
-                displayedChannels.isNotEmpty() ||
-                    displayedJointChannels.isNotEmpty() ||
-                    directMessageSectionRows.isNotEmpty() ||
-                    displayedPinned.isNotEmpty() ||
-                    displayedCustomSections.any { it.items.isNotEmpty() }
-            )
-    val headerRefreshing = homeHeaderRefreshIndicatorVisible(
-        contentRefreshing = contentRefreshing,
-        pullRefreshing = pullRefreshing,
-        hasDisplayedContent = hasDisplayedContent,
-    )
+    val homeHeaderStatus =
+        rememberRaftHeaderSyncStatusUi(
+            serverId = currentServerId,
+            updating = contentRefreshing || showLoadingSkeletons,
+            pullRefreshing = pullRefreshing,
+        )
     // artin 2026-08-06 ruling (task #113): app update does NOT go through the
     // notification center — it keeps its independent top banner. The Bell
     // trigger and center only see non-app-update notifications.
@@ -3102,7 +3097,8 @@ private fun RaftStructuralHomeShellContent(
                         serverIdentity = currentHomeHeaderServer,
                         serverSwitcherOpen = serverSwitcherExpanded,
                         notifications = visibleNotifications,
-                        refreshing = headerRefreshing,
+                        headerStatus = homeHeaderStatus.text,
+                        headerStatusShowDelayMillis = homeHeaderStatus.showDelayMillis,
                         topSafeArea = topSafeArea,
                         onServerSwitcherToggle = onServerBadgeClickWithDismiss,
                         onNotificationToggle = { notificationCenterExpanded = !notificationCenterExpanded },
@@ -3116,7 +3112,8 @@ private fun RaftStructuralHomeShellContent(
                             serverIdentity = currentHomeHeaderServer,
                             serverSwitcherOpen = serverSwitcherExpanded,
                             notifications = visibleNotifications,
-                            refreshing = headerRefreshing,
+                            headerStatus = homeHeaderStatus.text,
+                            headerStatusShowDelayMillis = homeHeaderStatus.showDelayMillis,
                             topSafeArea = topSafeArea,
                             onServerSwitcherToggle = onServerBadgeClickWithDismiss,
                             onNotificationToggle = { notificationCenterExpanded = !notificationCenterExpanded },
@@ -3130,7 +3127,8 @@ private fun RaftStructuralHomeShellContent(
                         serverSwitcherOpen = serverSwitcherExpanded,
                         notifications = visibleNotifications,
                         notificationCenterExpanded = notificationCenterExpanded,
-                        refreshing = headerRefreshing,
+                        headerStatus = homeHeaderStatus.text,
+                        headerStatusShowDelayMillis = homeHeaderStatus.showDelayMillis,
                         topSafeArea = topSafeArea,
                         bellInColumn = bellInColumn,
                         onServerBadgeClick = onServerBadgeClickWithDismiss,
@@ -3153,6 +3151,8 @@ private fun RaftStructuralHomeShellContent(
                         topSafeAreaOverride = topSafeArea,
                         contentStartPadding = RaftMainTabHeaderStartPadding,
                         titleStyle = RaftMainTabHeaderTitleStyle,
+                        headerStatus = homeHeaderStatus.text,
+                        headerStatusShowDelayMillis = homeHeaderStatus.showDelayMillis,
                         onTitleClick = {
                             dismissNotificationCenterForFocusLoss()
                             listScope.launch { listState.animateScrollToTopExpressive() }
@@ -6840,7 +6840,8 @@ private fun HomeNativeNavBarHead(
     serverIdentity: RaftServerSwitcherItem,
     serverSwitcherOpen: Boolean,
     notifications: List<RaftHomeNotificationItem>,
-    refreshing: Boolean,
+    headerStatus: String?,
+    headerStatusShowDelayMillis: Long,
     topSafeArea: Dp,
     onServerSwitcherToggle: () -> Unit,
     onNotificationToggle: () -> Unit,
@@ -6860,6 +6861,7 @@ private fun HomeNativeNavBarHead(
         )
     val leading = homeNativeNavBarServerLeading(serverIdentity)
     var nativeTitleImage by remember(leading) { mutableStateOf<RaftNativeTabBarAvatar?>(null) }
+    val nativeStatusText = rememberRaftNativeHeaderStatusText(headerStatus, headerStatusShowDelayMillis)
     val drawn =
         raftNativeNavBarPublish(
             title = serverName,
@@ -6868,7 +6870,7 @@ private fun HomeNativeNavBarHead(
             extras =
                 RaftNativeNavBarTitleExtras(
                     leading = leading,
-                    refreshing = refreshing,
+                    status = nativeStatusText,
                     chevron = if (serverSwitcherOpen) RaftNativeNavBarTitleChevron.Up else RaftNativeNavBarTitleChevron.Down,
                 ),
             onTitleClick = onServerSwitcherToggle,
@@ -6903,7 +6905,8 @@ private fun HomeTitlebar(
     serverSwitcherOpen: Boolean = false,
     notifications: List<RaftHomeNotificationItem>,
     notificationCenterExpanded: Boolean = false,
-    refreshing: Boolean,
+    headerStatus: String? = null,
+    headerStatusShowDelayMillis: Long = RaftHeaderStatusTitleDefaults.ShowDelayMillis,
     topSafeArea: Dp,
     /** iPhone Duo: the bell is in the side column; the head is the switcher line on paper. */
     bellInColumn: Boolean = false,
@@ -6963,14 +6966,13 @@ private fun HomeTitlebar(
                 server = homeTitlebarServerIdentity(serverIdentity, serverName, serverPublicPageLive),
                 unread = hasOtherServerUnread,
                 open = serverSwitcherOpen,
+                headerStatus = headerStatus,
+                headerStatusShowDelayMillis = headerStatusShowDelayMillis,
                 onClick = onServerBadgeClick,
                 onBlankClick = onBlankClick,
                 contentHeight = contentHeight,
                 modifier = Modifier.weight(1f)
             )
-            if (refreshing) {
-                RaftHeaderRefreshIndicator()
-            }
             // Who is working (Web WorkingNowSummary `count` on the frame, before the bell;
             // raft-design products/raft-chat/home.md). Takes no space while nobody is, or with
             // Settings › Appearance › Live agent activity off. Moved by the bell's inset like the
@@ -7008,6 +7010,8 @@ private fun HomeServerIdentityCluster(
     modifier: Modifier = Modifier,
     unread: Boolean = false,
     open: Boolean = false,
+    headerStatus: String? = null,
+    headerStatusShowDelayMillis: Long = RaftHeaderStatusTitleDefaults.ShowDelayMillis,
     onBlankClick: (() -> Unit)? = null,
     contentHeight: Dp = RaftAppSize.PageHeaderContentHeight,
 ) {
@@ -7046,6 +7050,8 @@ private fun HomeServerIdentityCluster(
         modifier = Modifier.testTag("mobile-workspace-trigger"),
         // Web: the button keeps its press fill while the server list is open.
         open = open,
+        status = headerStatus,
+        statusShowDelayMillis = headerStatusShowDelayMillis,
         avatar = {
             // Web: another server's unread rides on the avatar's badge corner (AttentionDot).
             RaftAvatarBadgeBox(

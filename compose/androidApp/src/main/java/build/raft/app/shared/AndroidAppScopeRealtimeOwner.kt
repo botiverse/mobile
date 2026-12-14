@@ -20,6 +20,7 @@ import build.raft.app.data.realtime.SocketIoRealtimeClient
 import build.raft.app.data.KeyValueAuthSessionStore
 import build.raft.app.data.SharedAuthTokenProvider
 import build.raft.app.data.SharedRaftAuthTransport
+import build.raft.app.data.ProcessRaftHostNetworkState
 import build.raft.app.data.RaftAndroidPushRegistrationBridge
 import build.raft.app.data.RaftAuthApiClient
 import build.raft.app.data.RaftHostNetworkNotifyContract
@@ -1430,6 +1431,7 @@ internal object AndroidAppScopeRealtimeOwner {
                 LOG_TAG,
                 "app_scope_lifecycle event=host_network_status online=$online source=$source"
             )
+            ProcessRaftHostNetworkState.update(online)
             postAndroidAppScopeEvent(
                 eventName = RaftHostNetworkNotifyContract.EventName,
                 eventData =

@@ -5,12 +5,15 @@ import build.raft.designsystem.theme.RaftScale
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.LocalRaftBarButtons
+import build.raft.designsystem.components.RaftHeaderStatusTitle
+import build.raft.designsystem.components.RaftHeaderStatusTitleDefaults
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.CompositionLocalProvider
 import build.raft.designsystem.components.RaftStatusBarBackdropClaim
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
 import build.raft.app.shell.LocalRaftNativeNavBar
+import build.raft.app.shell.LocalRaftNativeNavBarScript
 import build.raft.app.shell.LocalRaftSidePanePage
 import build.raft.app.shell.RaftAppShellBodyTopBanner
 import build.raft.app.shell.RaftNativeNavBarAction
@@ -21,6 +24,7 @@ import build.raft.app.shell.RaftNativeNavBarTitleImageCapture
 import build.raft.app.shell.RaftNativeTabBarAvatar
 import build.raft.app.shell.raftNativeNavBarHeadMapped
 import build.raft.app.shell.raftNativeNavBarPublish
+import build.raft.app.shell.rememberRaftNativeHeaderStatusText
 import build.raft.app.shell.raftHeadTopInsetOverlap
 import build.raft.app.shell.raftSideColumnActive
 import build.raft.app.shell.raftSideColumnBackAction
@@ -209,6 +213,10 @@ internal fun RaftTopPageHeader(
     // Web PanelHeader: `text-headline` 17/22 700 (it was 18/22).
     titleStyle: TextStyle = RaftType.Headline,
     refreshing: Boolean = false,
+    /** In-place Telegram-style connection/sync status replacing the title text (#proj-mobile:#653). */
+    headerStatus: String? = null,
+    headerStatusShowDelayMillis: Long = RaftHeaderStatusTitleDefaults.ShowDelayMillis,
+    onHeaderStatusClick: (() -> Unit)? = null,
     leadingContent: (@Composable BoxScope.() -> Unit)? = null,
     titleLeadingContent: (@Composable RowScope.() -> Unit)? = null,
     titleContent: (@Composable RowScope.() -> Unit)? = null,
@@ -264,18 +272,30 @@ internal fun RaftTopPageHeader(
     // The title's channel tile / DM avatar as this head draws it, captured offscreen for the bar.
     val nativeTitleLeading = nativeTitleExtras.leading
     var nativeTitleImage by remember(nativeTitleLeading) { mutableStateOf<RaftNativeTabBarAvatar?>(null) }
+    val nativeStatusText =
+        nativeTitleExtras.status
+            ?: if (nativeHeadMapped && (LocalRaftNativeNavBar.current != null || LocalRaftNativeNavBarScript.current != null)) {
+                rememberRaftNativeHeaderStatusText(headerStatus, headerStatusShowDelayMillis)
+            } else {
+                null
+            }
     if (
         nativeHeadMapped &&
         raftNativeNavBarPublish(
             title = title,
             subtitle = nativeSubtitle,
             actions = nativeActions,
-            extras = nativeTitleExtras.copy(refreshing = nativeTitleExtras.refreshing || refreshing),
+            extras =
+                nativeTitleExtras.copy(
+                    refreshing = nativeTitleExtras.refreshing || refreshing,
+                    status = nativeStatusText,
+                ),
             titleMenu = nativeTitleMenu,
             onBack = onBack ?: nativeOnBack,
             interceptsBack = nativeInterceptsBack,
             onTitleClick = onTitleClick ?: nativeOnTitleClick,
             onSubtitleClick = nativeOnSubtitleClick,
+            onStatusClick = onHeaderStatusClick,
             titleImage = nativeTitleImage,
             preservePrefilledActions = nativePreservePrefilledActions,
         )
@@ -375,19 +395,27 @@ internal fun RaftTopPageHeader(
                         verticalAlignment = if (subtitleContent != null) Alignment.CenterVertically else Alignment.Top,
                     ) {
                         // The title is measured first and keeps its room; the meta takes what is left.
-                        Text(
-                            text = title,
-                            modifier =
-                                Modifier
-                                    .raftSlot("panel-title")
-                                    .then(if (subtitleContent == null) Modifier.alignByBaseline() else Modifier)
-                                    .then(if (subtitleContent != null) titleTapModifier else Modifier)
-                                    .then(titleHeadingModifier)
-                                    .raftCopyable(titleCopyText),
-                            style = titleStyle,
-                            color = RaftColor.TextBlack,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        RaftHeaderStatusTitle(
+                            title = {
+                                Text(
+                                    text = title,
+                                    modifier =
+                                        Modifier
+                                            .raftSlot("panel-title")
+                                            .then(if (subtitleContent != null) titleTapModifier else Modifier)
+                                            .then(titleHeadingModifier)
+                                            .raftCopyable(titleCopyText),
+                                    style = titleStyle,
+                                    color = RaftColor.TextBlack,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            status = headerStatus,
+                            modifier = Modifier.then(if (subtitleContent == null) Modifier.alignByBaseline() else Modifier),
+                            showDelayMillis = headerStatusShowDelayMillis,
+                            textStyle = titleStyle,
+                            onStatusClick = onHeaderStatusClick,
                         )
                         if (subtitleContent != null) {
                             Box(Modifier.raftSlot("panel-meta").weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -431,18 +459,26 @@ internal fun RaftTopPageHeader(
                         gap = 2.dp,
                         secondary = stackedSecondary,
                     ) {
-                        Text(
-                            text = title,
-                            modifier =
-                                Modifier
-                                    .raftSlot("panel-title")
-                                    .then(if (subtitleContent != null) titleTapModifier else Modifier)
-                                    .then(titleHeadingModifier)
-                                    .raftCopyable(titleCopyText),
-                            style = titleStyle,
-                            color = RaftColor.TextBlack,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        RaftHeaderStatusTitle(
+                            title = {
+                                Text(
+                                    text = title,
+                                    modifier =
+                                        Modifier
+                                            .raftSlot("panel-title")
+                                            .then(if (subtitleContent != null) titleTapModifier else Modifier)
+                                            .then(titleHeadingModifier)
+                                            .raftCopyable(titleCopyText),
+                                    style = titleStyle,
+                                    color = RaftColor.TextBlack,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            status = headerStatus,
+                            showDelayMillis = headerStatusShowDelayMillis,
+                            textStyle = titleStyle,
+                            onStatusClick = onHeaderStatusClick,
                         )
                     }
                 }
@@ -494,6 +530,10 @@ internal fun RaftPanelBackHeader(
     modifier: Modifier = Modifier,
     topSafeArea: Dp = 0.dp,
     refreshing: Boolean = false,
+    /** In-place Telegram-style connection/sync status replacing the title text (#proj-mobile:#653). */
+    headerStatus: String? = null,
+    headerStatusShowDelayMillis: Long = RaftHeaderStatusTitleDefaults.ShowDelayMillis,
+    onHeaderStatusClick: (() -> Unit)? = null,
     onTitleClick: (() -> Unit)? = null,
     subtitleContent: (@Composable () -> Unit)? = null,
     leadingContent: (@Composable () -> Unit)? = null,
@@ -518,9 +558,23 @@ internal fun RaftPanelBackHeader(
             !raftSideColumnActive() &&
             raftNativeNavBarHeadMapped(trailingContent != null || paneCloses, nativeActions)
     if (!nativeHeadMapped) RaftNativeNavBarDecline()
+    val nativeStatusText =
+        if (nativeHeadMapped && (LocalRaftNativeNavBar.current != null || LocalRaftNativeNavBarScript.current != null)) {
+            rememberRaftNativeHeaderStatusText(headerStatus, headerStatusShowDelayMillis)
+        } else {
+            null
+        }
     if (
         nativeHeadMapped &&
-        raftNativeNavBarPublish(title, subtitle, nativeActions, RaftNativeNavBarTitleExtras(refreshing = refreshing), onBack = onBack, onTitleClick = onTitleClick)
+        raftNativeNavBarPublish(
+            title = title,
+            subtitle = subtitle,
+            actions = nativeActions,
+            extras = RaftNativeNavBarTitleExtras(refreshing = refreshing, status = nativeStatusText),
+            onBack = onBack,
+            onTitleClick = onTitleClick,
+            onStatusClick = onHeaderStatusClick,
+        )
     ) {
         RaftNativeNavBarHeadSpacer(
             bridge = LocalRaftNativeNavBar.current!!,
@@ -600,17 +654,25 @@ internal fun RaftPanelBackHeader(
                             horizontalArrangement = Arrangement.spacedBy(RaftPanelHeadInlineMetaGap),
                             verticalAlignment = if (subtitleContent != null) Alignment.CenterVertically else Alignment.Top,
                         ) {
-                            Text(
-                                text = title,
-                                modifier =
-                                    Modifier
-                                        .raftSlot("panel-title")
-                                        .then(if (subtitleContent == null) Modifier.alignByBaseline() else Modifier)
-                                        .then(if (subtitleContent != null) titleTapModifier else Modifier),
-                                style = RaftPanelHeaderTitleStyle,
-                                color = RaftColor.TextBlack,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            RaftHeaderStatusTitle(
+                                title = {
+                                    Text(
+                                        text = title,
+                                        modifier =
+                                            Modifier
+                                                .raftSlot("panel-title")
+                                                .then(if (subtitleContent != null) titleTapModifier else Modifier),
+                                        style = RaftPanelHeaderTitleStyle,
+                                        color = RaftColor.TextBlack,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                status = headerStatus,
+                                modifier = Modifier.then(if (subtitleContent == null) Modifier.alignByBaseline() else Modifier),
+                                showDelayMillis = headerStatusShowDelayMillis,
+                                textStyle = RaftPanelHeaderTitleStyle,
+                                onStatusClick = onHeaderStatusClick,
                             )
                             if (subtitleContent != null) {
                                 Box(Modifier.raftSlot("panel-meta").weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -652,16 +714,24 @@ internal fun RaftPanelBackHeader(
                                     .then(if (subtitleContent == null) titleTapModifier else Modifier),
                             secondary = stackedSecondary,
                         ) {
-                            Text(
-                                text = title,
-                                modifier =
-                                    Modifier
-                                        .raftSlot("panel-title")
-                                        .then(if (subtitleContent != null) titleTapModifier else Modifier),
-                                style = RaftPanelHeaderTitleStyle,
-                                color = RaftColor.TextBlack,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            RaftHeaderStatusTitle(
+                                title = {
+                                    Text(
+                                        text = title,
+                                        modifier =
+                                            Modifier
+                                                .raftSlot("panel-title")
+                                                .then(if (subtitleContent != null) titleTapModifier else Modifier),
+                                        style = RaftPanelHeaderTitleStyle,
+                                        color = RaftColor.TextBlack,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                status = headerStatus,
+                                showDelayMillis = headerStatusShowDelayMillis,
+                                textStyle = RaftPanelHeaderTitleStyle,
+                                onStatusClick = onHeaderStatusClick,
                             )
                         }
                     }

@@ -51,6 +51,7 @@ import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
+import build.raft.designsystem.components.RaftHeaderStatusTitleDefaults
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftSearchTrigger
@@ -102,6 +103,9 @@ internal fun RaftAppShellTopBar(
     searchShortcut: String? = null,
     /** L1 app-update button immediately before WorkingNowSummary and the bell (web TopBarUpdateButton); null draws none. */
     updateAction: RaftAppTopBarUpdateAction? = null,
+    /** In-place Telegram-style connection/sync status replacing the workspace name (#proj-mobile:#653). */
+    headerStatus: String? = null,
+    headerStatusShowDelayMillis: Long = RaftHeaderStatusTitleDefaults.ShowDelayMillis,
 ) {
     val unreadDescription = stringResource(Res.string.tab_activity_unread_dot)
     val otherUnreadDescription = stringResource(Res.string.home_server_switcher_other_unread)
@@ -126,6 +130,8 @@ internal fun RaftAppShellTopBar(
                         open = serverMenuOpen,
                         nameMaxWidth =
                             if (stripShown) RaftWorkspaceButtonDefaults.NameMaxWidthBesideStrip else RaftWorkspaceButtonDefaults.NameMaxWidth,
+                        status = headerStatus,
+                        statusShowDelayMillis = headerStatusShowDelayMillis,
                         avatar = {
                             // With the strip showing, the current server's avatar there carries another
                             // server's unread; without it, the button's avatar does (web AppTopBar).
