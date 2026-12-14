@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.data.ConversationArtifact
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
@@ -650,7 +651,7 @@ private fun RaftThreadScreenPayload.threadFilesConversationId(): String? = sourc
 
 internal fun RaftThreadScreenPayload.seedThreadFilesItems(): List<RaftThreadFileItem> {
     val sourceId = sourceThreadId.orEmpty()
-    val isReplySurface = surfaceKind == RaftThreadSurfaceKind.Reply
+    val isReplySurface = surfaceKind == RaftThreadSurfaceKind.ReplyThread
     val sourceLabel = if (isReplySurface) "Thread" else "Channel"
     val sourceType = if (isReplySurface) "thread" else "channel"
     val orderedMessages =

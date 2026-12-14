@@ -684,6 +684,10 @@ private fun ThreadMembersPageScreen() {
         remember(linkedSources) {
             linkedSources?.renderSlices ?: flowOf(null)
         }.collectAsState(linkedSources?.initialRenderSlice)
+    val usingSeededFallbackMembers =
+        channelMembersSlice.members.isEmpty() &&
+            channelMembersSlice.status in setOf(SharedServerMembersLoadStatus.Idle, SharedServerMembersLoadStatus.InFlight) &&
+            !linkedRenderSlice?.payload?.members.isNullOrEmpty()
     val members = remember(
         channelMembersSlice.members,
         channelMembersSlice.status,
@@ -1297,6 +1301,7 @@ private fun ThreadMembersPageScreen() {
             addMemberErrorTraceId = addMemberErrorTraceId,
             removalGate = removalGate,
             membersFailed = membersFailed, membersLoading = membersLoading,
+            rosterCountKnown = !usingSeededFallbackMembers,
             refreshing = channelMembersSlice.status == SharedServerMembersLoadStatus.InFlight && members.isNotEmpty(),
             canAddMembers = canAddMembers, agentStatusResolver = agentStatusResolver, memberAvatarResolver = memberAvatarResolver,
             guestConnectEntry = guestConnect.available,
@@ -1846,6 +1851,7 @@ internal fun ThreadMembersPageContent(
     /** Guest "Connect your servers" entry in Add Member's place (slock #16375/#16389). */
     guestConnectEntry: Boolean = false,
     onGuestConnect: () -> Unit = {},
+    rosterCountKnown: Boolean = true,
 ) {
     // A joint channel's two groups fold like the other sections and start open (web
     // MemberPageSection `defaultOpen`); only this page shows them, so their state stays here.
@@ -1899,7 +1905,7 @@ internal fun ThreadMembersPageContent(
         CompositionLocalProvider(LocalRaftSidePanePage provides headSidePane) {
             ChannelMembersPageHeader(
                 title = stringResource(if (addDialogVisible) Res.string.thread_action_add_member else Res.string.thread_members_heading),
-                count = (members.size + externalMemberCount).takeIf { !addDialogVisible && !membersLoading },
+                count = (members.size + externalMemberCount).takeIf { !addDialogVisible && !membersLoading && rosterCountKnown },
                 refreshing =
                     build.raft.app.channelMembersHeaderRefreshIndicatorVisible(
                         refreshing = refreshing,

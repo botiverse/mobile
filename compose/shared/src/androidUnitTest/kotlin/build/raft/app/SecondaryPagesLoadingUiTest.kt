@@ -238,7 +238,7 @@ class SecondaryPagesLoadingUiTest {
                 channelId = ChannelId("c-mobile"),
                 channelName = "proj-mobile",
                 channelKind = ConversationKind.Channel,
-                preview = "Offline cached bookmark",
+                lastMessagePreview = "Offline cached bookmark",
             )
         var state by
             mutableStateOf(

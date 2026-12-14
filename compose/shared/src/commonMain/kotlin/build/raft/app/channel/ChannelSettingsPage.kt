@@ -1336,7 +1336,7 @@ internal fun effectiveChannelSettingsMemberSlice(
             .mapNotNull { it.toMemberProfile() }
             .distinctBy { it.id }
     if (fallbackProfiles.isEmpty()) return memberSlice
-    return memberSlice.copy(members = fallbackProfiles)
+    return memberSlice.copy(members = fallbackProfiles, storedStandIn = true)
 }
 
 /** The confirmations web EditChannelDialog shows before a lifecycle action (`confirmDialogs`). */
@@ -1924,7 +1924,7 @@ internal fun ChannelMembersSection(
 ) {
     val effectiveSlice =
         if (slice.members.isEmpty() && fallbackMembers.isNotEmpty()) {
-            slice.copy(members = fallbackMembers)
+            slice.copy(members = fallbackMembers, storedStandIn = true)
         } else {
             slice
         }
@@ -2082,6 +2082,9 @@ private fun channelSettingsMemberSummary(slice: SharedServerChannelMembersSlice,
         return (fallbackCount ?: 0).toString()
     }
     val members = slice.members.distinctBy { it.id }
+    if (slice.storedStandIn && slice.status != SharedServerMembersLoadStatus.Loaded && fallbackCount != null && fallbackCount > members.size) {
+        return fallbackCount.toString()
+    }
     val humans = members.count { it.kind == MemberKind.Human }
     val agents = members.count { it.kind == MemberKind.Agent }
     val parts =
