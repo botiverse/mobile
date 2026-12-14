@@ -209,6 +209,12 @@ expect_android "pr shared modal components"  "all false true"   -- pull_request 
 expect_android "pr member avatar resolver" "all false true"   -- pull_request "$member_resolver" false feature
 expect_android "pr shared members store"   "all false true"   -- pull_request "$members_store" false feature
 expect_android "pr member avatar + ds"     "all true true"    -- pull_request "$member_resolver_ds" false feature
+i18n_pure="$(paths i18n_pure compose/shared-data/src/commonMain/composeResources/values-zh-rCN/strings.xml compose/shared-data/src/commonMain/composeResources/files/plurals/ru.json)"
+i18n_with_test="$(paths i18n_with_test compose/shared-data/src/commonMain/composeResources/values-zh-rCN/strings.xml compose/shared/src/androidUnitTest/kotlin/build/raft/app/AgentRaftCredentialRefusedUiTest.kt)"
+i18n_mixed_feature="$(paths i18n_mixed_feature compose/shared-data/src/commonMain/composeResources/values/strings.xml compose/shared/src/commonMain/kotlin/build/raft/app/thread/ThreadPageContent.kt)"
+expect_android "pr pure i18n catalog"      "all false true"   -- pull_request "$i18n_pure" false feature
+expect_android "pr i18n catalog + test"    "all false true"   -- pull_request "$i18n_with_test" false feature
+expect_android "pr feature + strings.xml"  "jvm false false"  -- pull_request "$i18n_mixed_feature" false feature
 expect_android "pr diff unknown"           "jvm true false"   -- pull_request "$unknown" false feature
 expect_android "pr docs-only (no Android)" "none false false" -- pull_request "$docs" false feature
 expect_android "pr look-alike branch"      "jvm false false"  -- pull_request "$common" false feature/stamp-mq/x

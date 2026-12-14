@@ -195,6 +195,36 @@ change_touches_shared_visual_resolvers() {
   return 1
 }
 
+# Pure i18n catalog sync PRs (#6842, #proj-mobile:a5178758): PRs whose non-doc/test
+# changes are exclusively composeResources locale catalogs (values*/strings.xml or
+# files/plurals/*.json), with no production *Main code changes. Runs :shared
+# Roborazzi goldens (android_unit_scope=all, run_roborazzi=true, keeping
+# run_designsystem_tests=false) so multi-locale reference screenshots are verified
+# before merge without slowing down ordinary feature PRs that add strings.xml keys.
+change_is_i18n_catalog_pr() {
+  local changed_paths_file="$1"
+  local path
+  local saw_i18n_catalog=false
+  while IFS= read -r path || test -n "$path"; do
+    path="${path%$'\r'}"
+    test -n "$path" || continue
+    case "$path" in
+      compose/*/src/commonMain/composeResources/values*/strings.xml|\
+      compose/*/src/commonMain/composeResources/files/plurals/*.json)
+        saw_i18n_catalog=true
+        ;;
+      */src/*Test/*|\
+      compose/shared/src/androidUnitTest/screenshots/*|\
+      change-logs/*|docs/*|*.md)
+        ;;
+      *)
+        return 1
+        ;;
+    esac
+  done < "$changed_paths_file"
+  test "$saw_i18n_catalog" = true
+}
+
 # Classify one repository path. The function mutates the platform booleans in
 # the caller and returns 0 only when Test owns coverage for that path.
 #
@@ -437,7 +467,8 @@ emit_plan() {
         elif ! change_touches_designsystem_or_tokens "$changed_paths_file"; then
           run_designsystem_tests=false
         fi
-        if change_touches_shared_visual_resolvers "$changed_paths_file"; then
+        if change_touches_shared_visual_resolvers "$changed_paths_file" || \
+           change_is_i18n_catalog_pr "$changed_paths_file"; then
           android_unit_scope=all
           run_roborazzi=true
         fi
