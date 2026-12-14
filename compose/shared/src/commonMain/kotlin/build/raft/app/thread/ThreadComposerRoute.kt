@@ -1762,6 +1762,22 @@ internal fun buildThreadComposerLocalMemberSuggestions(
     }
 
     // 3. Visible message authors (originMessage + threadMessages).
+    val localMembersById =
+        if (cleanServerId != null && serverMembersState != null) {
+            serverMembersState
+                .entryFor(ServerId(cleanServerId))
+                ?.members
+                .orEmpty()
+                .filterNot { it.isDeletedComposerAgent() }
+                .associateBy { it.id.value.trim() }
+        } else {
+            emptyMap()
+        }
+    val isJointChannel =
+        knownServers.any { serverRef ->
+            val refId = serverRef.id.value.trim()
+            refId.isNotEmpty() && (cleanServerId == null || refId != cleanServerId)
+        }
     val visibleMessages =
         buildList {
             if (originMessage != null) add(originMessage)
@@ -1779,6 +1795,13 @@ internal fun buildThreadComposerLocalMemberSuggestions(
         }
         val cleanId = message.authorId.trim().takeIf { it.isNotEmpty() }
         if (cleanId != null) inChannelIds += cleanId
+        val localDirectoryProfile = cleanId?.let { localMembersById[it] }
+        if (localDirectoryProfile != null) {
+            localDirectoryProfile
+                .toLocalMemberSuggestionOrNull(localServerId = cleanServerId, inMentionChannel = true)
+                ?.let(::putSuggestion)
+            continue
+        }
         val handle = message.authorHandle.canonicalServerMembersMentionHandle(cleanId) ?: continue
         val kind =
             if (message.externalAuthor != null) {
@@ -1786,6 +1809,13 @@ internal fun buildThreadComposerLocalMemberSuggestions(
             } else {
                 message.authorKind.toLocalComposerMemberKind()
             }
+        val candidateKey =
+            cleanId?.let { "${kind.name}:$it" } ?: "${kind.name}:${handle.trim().lowercase()}"
+        // In a joint channel, an author absent from payloadMembers, the channel slice, and the local
+        // server directory may belong to the other server: skip guessing isLocalServer = true.
+        if (isJointChannel && message.externalAuthor == null && candidateKey !in deduped) {
+            continue
+        }
         val displayName = message.authorName.trim().removePrefix("@").ifBlank { handle }
         putSuggestion(
             SharedMembersMemberSuggestion(

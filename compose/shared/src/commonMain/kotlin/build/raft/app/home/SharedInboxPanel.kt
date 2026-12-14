@@ -5,6 +5,7 @@ import build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode
 import build.raft.app.components.silent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import build.raft.app.model.avatarWireValueForAvatarSlot
 import build.raft.app.data.ArtifactKind
 import build.raft.app.data.ArtifactLinkTarget
 import build.raft.app.data.artifactWebUrl
@@ -487,32 +488,45 @@ internal fun SharedHomeActivityScreen(
     // Null while Home has not produced them yet (see nextActivityConversationListContext) so pinned-scope
     // baseline detection waits for real pins; the Activity list itself renders immediately on frame 0 from
     // state.snapshot and enriches mute/DM/channel-glyph decorations in place once Home arrives.
-    val liveAgentNamesSource =
+    val liveMembersFactsSource =
         remember(scopedMembersStore, activitySummaryServerId) {
             val serverId = activitySummaryServerId.value
             if (serverId.isBlank()) {
-                emptyMap<String, String>() to flowOf(emptyMap())
+                Triple(emptyMap<String, String>(), emptyMap<String, String>(), emptyMap<String, build.raft.app.model.MemberProfile>()) to
+                    flowOf(Triple(emptyMap(), emptyMap(), emptyMap()))
             } else {
-                fun extractLiveNames(membersState: build.raft.app.data.SharedServerMembersState): Map<String, String> =
-                    buildMap {
-                        membersState.entriesByServerId[serverId]?.members?.forEach { member ->
-                            if (member.kind != build.raft.app.model.MemberKind.Agent) return@forEach
-                            val name =
-                                loungeAgentDisplayName(member.displayName)
-                                    ?: loungeAgentDisplayName(member.handle)
-                            if (name != null) put(member.id.value, name)
-                        }
+                fun extractFacts(
+                    membersState: build.raft.app.data.SharedServerMembersState,
+                ): Triple<Map<String, String>, Map<String, String>, Map<String, build.raft.app.model.MemberProfile>> {
+                    val names = LinkedHashMap<String, String>()
+                    val avatars = LinkedHashMap<String, String>()
+                    val byId = LinkedHashMap<String, build.raft.app.model.MemberProfile>()
+                    membersState.entriesByServerId[serverId]?.members?.forEach { member ->
+                        val id = member.id.value.trim()
+                        if (id.isNotEmpty()) byId[id] = member
+                        if (member.kind != build.raft.app.model.MemberKind.Agent) return@forEach
+                        val name =
+                            loungeAgentDisplayName(member.displayName)
+                                ?: loungeAgentDisplayName(member.handle)
+                        if (name != null) names[id] = name
+                        val avatar = member.avatarWireValueForAvatarSlot()
+                        if (!avatar.isNullOrBlank()) avatars[id] = avatar
                     }
-                val initial = extractLiveNames(scopedMembersStore.state.value)
+                    return Triple(names, avatars, byId)
+                }
+                val initial = extractFacts(scopedMembersStore.state.value)
                 val flow =
                     scopedMembersStore.state
-                        .map(::extractLiveNames)
+                        .map(::extractFacts)
                         .distinctUntilChanged()
                         .deferWhile(RaftScrollFrameSignal.homeScrolling, enabled = panelInactiveFlow)
                 initial to flow
             }
         }
-    val liveAgentNames by liveAgentNamesSource.second.collectAsState(liveAgentNamesSource.first)
+    val liveMembersFacts by liveMembersFactsSource.second.collectAsState(liveMembersFactsSource.first)
+    val liveAgentNames = liveMembersFacts.first
+    val liveAgentAvatars = liveMembersFacts.second
+    val liveMembersById = liveMembersFacts.third
     val knownLoungesByServer by RaftAgentLounges.lounges.collectAsState()
     val knownLoungesForServer = knownLoungesByServer[activitySummaryServerId.value]
     val conversationListContextSource =
@@ -658,32 +672,6 @@ internal fun SharedHomeActivityScreen(
                 toAnswerState.waitingIndexForServer(activitySummaryServerId.value)
             }
         }
-    val conversationList =
-        remember(
-            conversationListContext,
-            knownLoungesForServer,
-            liveAgentNames,
-            conversationListAgentStatusResolver,
-            liveTasksById,
-            taskWaitingOnYouEnabled,
-            toAnswerWaitingIndex,
-            state.ownerUserId,
-        ) {
-            val baseContext =
-                (conversationListContext ?: ActivityConversationListContext.Empty)
-                    .withKnownLounges(knownLoungesForServer)
-                    .withLiveAgentNames(liveAgentNames)
-            ActivityConversationListPresentation(
-                context =
-                    baseContext.copy(
-                        currentMemberId = baseContext.currentMemberId ?: state.ownerUserId?.takeIf { it.isNotBlank() },
-                        liveTasksById = liveTasksById,
-                        taskWaitingEnabled = taskWaitingOnYouEnabled,
-                        toAnswerWaitingIndex = toAnswerWaitingIndex,
-                    ),
-                agentStatusResolver = conversationListAgentStatusResolver
-            )
-        }
     // t5/#419 A3: user-initiated opens resolve against the real conversation directory
     // (flow-based single source, #240) with the snapshot's real server id — the resolver is
     // the only exit; Pending is an explainable failure, never a guessed channel-shaped nav.
@@ -703,6 +691,70 @@ internal fun SharedHomeActivityScreen(
     val openConversationDirectory = remember(activityConversationDirectory, conversationDirectory) {
         listOf(activityConversationDirectory, conversationDirectory).mergedSharedConversationDirectoryState()
     }
+    val fallbackDirectoryDmPeers =
+        remember(conversationDirectory, liveMembersById, activitySummaryServerId) {
+            val serverId = activitySummaryServerId.value
+            if (serverId.isBlank()) {
+                emptyMap()
+            } else {
+                buildMap {
+                    conversationDirectory.projectionsByCanonicalId.values.forEach { projection ->
+                        if (projection.serverId.trim() != serverId) return@forEach
+                        if (projection.conversationKind != build.raft.app.model.ConversationKind.DirectMessage) return@forEach
+                        val channelId = projection.canonicalChannelId.trim().takeIf { it.isNotEmpty() } ?: return@forEach
+                        val peerId = projection.peerIdentity?.memberId?.value?.trim()?.takeIf { it.isNotEmpty() }
+                        val liveMember = peerId?.let { liveMembersById[it] }
+                        val peerIsAgent =
+                            liveMember?.kind == build.raft.app.model.MemberKind.Agent ||
+                                projection.peerIdentity?.kind == build.raft.app.model.MemberKind.Agent
+                        val avatar = liveMember?.avatarWireValueForAvatarSlot() ?: projection.avatarWireValue
+                        val displayName =
+                            liveMember?.displayName?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: projection.title.trim().takeIf { it.isNotEmpty() }
+                        put(
+                            channelId,
+                            ActivityConversationDmPeer(
+                                peerId = peerId,
+                                peerIsAgent = peerIsAgent,
+                                avatarWireValue = avatar,
+                                displayName = displayName,
+                                activityMuted = projection.activityNotificationPreference.activityMuted,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    val conversationList =
+        remember(
+            conversationListContext,
+            knownLoungesForServer,
+            liveAgentNames,
+            liveAgentAvatars,
+            fallbackDirectoryDmPeers,
+            conversationListAgentStatusResolver,
+            liveTasksById,
+            taskWaitingOnYouEnabled,
+            toAnswerWaitingIndex,
+            state.ownerUserId,
+        ) {
+            val baseContext =
+                (conversationListContext ?: ActivityConversationListContext.Empty)
+                    .withKnownLounges(knownLoungesForServer)
+                    .withLiveAgentNames(liveAgentNames)
+                    .withLiveAgentAvatars(liveAgentAvatars)
+                    .withFallbackDmPeers(fallbackDirectoryDmPeers)
+            ActivityConversationListPresentation(
+                context =
+                    baseContext.copy(
+                        currentMemberId = baseContext.currentMemberId ?: state.ownerUserId?.takeIf { it.isNotBlank() },
+                        liveTasksById = liveTasksById,
+                        taskWaitingEnabled = taskWaitingOnYouEnabled,
+                        toAnswerWaitingIndex = toAnswerWaitingIndex,
+                    ),
+                agentStatusResolver = conversationListAgentStatusResolver
+            )
+        }
     val activeDraftRecordsFlow =
         remember(sharedStores.composerDraftPersistSlice) {
             sharedStores.composerDraftPersistSlice.activeDraftRecordsState

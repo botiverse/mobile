@@ -1,6 +1,7 @@
 package build.raft.app
 
-import build.raft.app.data.ChannelActivityNotificationPreference
+import build.raft.app.data.ChannelLoungeAgent
+import build.raft.app.model.ChannelActivityNotificationPreference
 import build.raft.app.data.HomeChannelRow
 import build.raft.app.data.HomeDirectMessageRow
 import build.raft.app.data.HomeSnapshot
@@ -25,6 +26,7 @@ import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
+import build.raft.app.model.MemberServerRef
 import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
@@ -68,13 +70,30 @@ class LocalCacheFrameZeroTest {
                 lastMessageSenderName = "Fable",
                 lastMessageSenderId = "agent-fable",
                 lastMessageSenderKind = MemberKind.Agent,
+                lastMessageSenderAvatarWireValue = "pixel:robot",
+                participantIds = listOf(MemberId("user-1"), MemberId("agent-fable")),
+            )
+        val loungeItem =
+            InboxItem(
+                key = "channel:lounge-lagoon",
+                kind = InboxItemKind.Channel,
+                channelId = ChannelId("lounge-lagoon"),
+                channelName = "_lounge-agent-lagoon",
+                channelKind = ConversationKind.Channel,
+                unreadCount = 2,
+                lastMessageId = MessageId("msg-3"),
+                lastMessagePreview = "Lounge frame 0 preview",
+                lastMessageSenderName = "Lagoon",
+                lastMessageSenderId = "agent-lagoon",
+                lastMessageSenderKind = MemberKind.Agent,
+                loungeAgent = ChannelLoungeAgent(id = "agent-lagoon", name = "Lagoon", displayName = "Lagoon"),
             )
         val snapshot =
             InboxSnapshot(
                 server = ServerSummary(ServerId("server-1"), "Raft"),
-                items = listOf(channelItem, dmItem),
-                totalCount = 2,
-                totalUnreadCount = 4,
+                items = listOf(channelItem, dmItem, loungeItem),
+                totalCount = 3,
+                totalUnreadCount = 6,
             )
         val state =
             SharedActivityState(
@@ -95,12 +114,25 @@ class LocalCacheFrameZeroTest {
         )
 
         val entriesBeforeHome = activityConversationListEntries(snapshot.items)
-        val frameZeroChannelRow = channelItem.activityConversationRowModel(ActivityConversationListContext.Empty, InboxFilter.All)
-        val frameZeroDmRow = dmItem.activityConversationRowModel(ActivityConversationListContext.Empty, InboxFilter.All)
+        val frameZeroContext =
+            ActivityConversationListContext(currentMemberId = "user-1")
+                .withLiveAgentNames(mapOf("agent-lagoon" to "Lagoon"))
+                .withLiveAgentAvatars(mapOf("agent-lagoon" to "pixel:whale"))
+        val frameZeroChannelRow = channelItem.activityConversationRowModel(frameZeroContext, InboxFilter.All)
+        val frameZeroDmRow = dmItem.activityConversationRowModel(frameZeroContext, InboxFilter.All)
+        val frameZeroLoungeRow = loungeItem.activityConversationRowModel(frameZeroContext, InboxFilter.All)
         assertFalse(frameZeroChannelRow.muted)
         assertTrue(frameZeroChannelRow.showUnreadCount)
         assertEquals("mobile", frameZeroChannelRow.title?.text)
+        // DM row already has peer identity, avatar, agent badge, and peer-sender suppression on frame 0 before Home loads.
         assertEquals("Fable", frameZeroDmRow.title?.text)
+        assertEquals("agent-fable", frameZeroDmRow.dmPeer?.peerId)
+        assertEquals(true, frameZeroDmRow.dmPeer?.peerIsAgent)
+        assertEquals("pixel:robot", frameZeroDmRow.dmPeer?.avatarWireValue)
+        assertEquals(null, frameZeroDmRow.sender)
+        // Lounge row already renders "Lagoon's Lounge" (not #_lounge-...) and the agent's avatar on frame 0.
+        assertEquals("Lagoon", frameZeroLoungeRow.lounge?.agentName)
+        assertEquals("pixel:whale", frameZeroLoungeRow.lounge?.avatarWireValue)
 
         val homeContext =
             HomeSnapshot(
@@ -157,7 +189,7 @@ class LocalCacheFrameZeroTest {
                         snapshot =
                             HomeSnapshot(
                                 server = ServerSummary(ServerId("server-1"), "Raft"),
-                                currentMember = MemberProfile(id = MemberId("user-1"), displayName = "User", handle = "user"),
+                                currentMember = MemberProfile(id = MemberId("user-1"), displayName = "User", handle = "user", kind = MemberKind.Human),
                                 channels =
                                     listOf(
                                         HomeChannelRow(
@@ -367,6 +399,26 @@ class LocalCacheFrameZeroTest {
             )
         assertEquals(setOf("bob", "Lagoon", "carol"), privateSuggestions.map { it.handle }.toSet())
         assertTrue(privateSuggestions.none { it.handle == "dan" || it.handle == "alice" })
+
+        // Joint channel: an unrostered message author (not in payloadMembers, channel slice, or local directory)
+        // may belong to the other server and must not be synthesized with a guessed isLocalServer = true.
+        val jointSuggestions =
+            buildThreadComposerLocalMemberSuggestions(
+                serverId = "server-1",
+                mentionChannelId = "c-mobile",
+                memberScopedMentions = false,
+                payloadMembers = payloadMembers,
+                threadMessages = messages,
+                prioritizeThreadParticipants = false,
+                serverMembersState = serverMembersState,
+                knownServers =
+                    listOf(
+                        MemberServerRef(id = ServerId("server-1"), name = "Raft"),
+                        MemberServerRef(id = ServerId("server-2"), name = "Partner"),
+                    ),
+            )
+        assertTrue(jointSuggestions.none { it.handle == "carol" })
+        assertTrue(jointSuggestions.any { it.handle == "bob" })
     }
 
     @Test

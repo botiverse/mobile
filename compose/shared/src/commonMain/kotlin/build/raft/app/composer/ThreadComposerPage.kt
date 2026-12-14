@@ -3248,25 +3248,81 @@ private fun ThreadComposerContentLeafBody(
         val entries = withContext(Dispatchers.Default) { source.toThreadComposerChannelSuggestionSearchEntries() }
         indexedChannelSuggestions = ThreadComposerIndexedSuggestions(source = source, entries = entries)
     }
-    val memberRankingRequest =
-        remember(suggestionTrigger, indexedMemberSuggestions, state.memberSuggestions) {
-            (suggestionTrigger as? RaftComposerSuggestionTrigger.MemberTrigger)
-                ?.takeIf { trigger -> trigger.query.isNotBlank() }
-                ?.let { trigger ->
+    val synchronousMemberRanking =
+        remember(suggestionTrigger, state.memberSuggestions, indexedMemberSuggestions) {
+            val trigger = suggestionTrigger as? RaftComposerSuggestionTrigger.MemberTrigger
+            if (trigger == null || trigger.query.isBlank()) {
+                null
+            } else if (state.memberSuggestions.isEmpty()) {
+                emptyList()
+            } else if (state.memberSuggestions.size > ThreadComposerImmediateFilterMaxCandidates) {
+                null
+            } else {
+                val entries =
                     indexedMemberSuggestions
-                        ?.takeIf { indexed -> indexed.matches(state.memberSuggestions) }
-                        ?.let { indexed -> ThreadComposerSuggestionRankingRequest(trigger.query, indexed.entries) }
-                }
+                        ?.takeIf {
+                            it.matches(state.memberSuggestions) &&
+                                it.entries.size <= ThreadComposerImmediateFilterMaxCandidates
+                        }
+                        ?.entries
+                        ?: state.memberSuggestions.toThreadComposerMemberSuggestionSearchEntries()
+                rankThreadComposerMemberSuggestionEntries(
+                    query = trigger.query,
+                    entries = entries,
+                )
+            }
+        }
+    val synchronousChannelRanking =
+        remember(suggestionTrigger, state.channelSuggestions, indexedChannelSuggestions) {
+            val trigger = suggestionTrigger as? RaftComposerSuggestionTrigger.ChannelTrigger
+            if (trigger == null || trigger.query.isBlank()) {
+                null
+            } else if (state.channelSuggestions.isEmpty()) {
+                emptyList()
+            } else if (state.channelSuggestions.size > ThreadComposerImmediateFilterMaxCandidates) {
+                null
+            } else {
+                val entries =
+                    indexedChannelSuggestions
+                        ?.takeIf {
+                            it.matches(state.channelSuggestions) &&
+                                it.entries.size <= ThreadComposerImmediateFilterMaxCandidates
+                        }
+                        ?.entries
+                        ?: state.channelSuggestions.toThreadComposerChannelSuggestionSearchEntries()
+                rankThreadComposerChannelSuggestionEntries(
+                    query = trigger.query,
+                    entries = entries,
+                )
+            }
+        }
+    val memberRankingRequest =
+        remember(suggestionTrigger, indexedMemberSuggestions, state.memberSuggestions, synchronousMemberRanking) {
+            if (synchronousMemberRanking != null) {
+                null
+            } else {
+                (suggestionTrigger as? RaftComposerSuggestionTrigger.MemberTrigger)
+                    ?.takeIf { trigger -> trigger.query.isNotBlank() }
+                    ?.let { trigger ->
+                        indexedMemberSuggestions
+                            ?.takeIf { indexed -> indexed.matches(state.memberSuggestions) }
+                            ?.let { indexed -> ThreadComposerSuggestionRankingRequest(trigger.query, indexed.entries) }
+                    }
+            }
         }
     val channelRankingRequest =
-        remember(suggestionTrigger, indexedChannelSuggestions, state.channelSuggestions) {
-            (suggestionTrigger as? RaftComposerSuggestionTrigger.ChannelTrigger)
-                ?.takeIf { trigger -> trigger.query.isNotBlank() }
-                ?.let { trigger ->
-                    indexedChannelSuggestions
-                        ?.takeIf { indexed -> indexed.matches(state.channelSuggestions) }
-                        ?.let { indexed -> ThreadComposerSuggestionRankingRequest(trigger.query, indexed.entries) }
-                }
+        remember(suggestionTrigger, indexedChannelSuggestions, state.channelSuggestions, synchronousChannelRanking) {
+            if (synchronousChannelRanking != null) {
+                null
+            } else {
+                (suggestionTrigger as? RaftComposerSuggestionTrigger.ChannelTrigger)
+                    ?.takeIf { trigger -> trigger.query.isNotBlank() }
+                    ?.let { trigger ->
+                        indexedChannelSuggestions
+                            ?.takeIf { indexed -> indexed.matches(state.channelSuggestions) }
+                            ?.let { indexed -> ThreadComposerSuggestionRankingRequest(trigger.query, indexed.entries) }
+                    }
+            }
         }
     var memberRankingResult by remember(state.instanceId) {
         mutableStateOf<ThreadComposerSuggestionRankingResult<RaftComposerMemberItem>?>(null)
@@ -3320,52 +3376,6 @@ private fun ThreadComposerContentLeafBody(
         (suggestionTrigger as? RaftComposerSuggestionTrigger.MemberTrigger)?.query?.isBlank() == true
     val channelUsesImmediateSuggestions =
         (suggestionTrigger as? RaftComposerSuggestionTrigger.ChannelTrigger)?.query?.isBlank() == true
-    val synchronousMemberRanking =
-        remember(suggestionTrigger, state.memberSuggestions, indexedMemberSuggestions) {
-            val trigger = suggestionTrigger as? RaftComposerSuggestionTrigger.MemberTrigger
-            if (trigger == null || trigger.query.isBlank()) {
-                null
-            } else if (state.memberSuggestions.isEmpty()) {
-                emptyList()
-            } else {
-                val entries =
-                    indexedMemberSuggestions
-                        ?.takeIf { it.matches(state.memberSuggestions) }
-                        ?.entries
-                        ?: state.memberSuggestions
-                            .takeIf { it.size <= ThreadComposerImmediateFilterMaxCandidates }
-                            ?.toThreadComposerMemberSuggestionSearchEntries()
-                entries?.let {
-                    rankThreadComposerMemberSuggestionEntries(
-                        query = trigger.query,
-                        entries = it,
-                    )
-                }
-            }
-        }
-    val synchronousChannelRanking =
-        remember(suggestionTrigger, state.channelSuggestions, indexedChannelSuggestions) {
-            val trigger = suggestionTrigger as? RaftComposerSuggestionTrigger.ChannelTrigger
-            if (trigger == null || trigger.query.isBlank()) {
-                null
-            } else if (state.channelSuggestions.isEmpty()) {
-                emptyList()
-            } else {
-                val entries =
-                    indexedChannelSuggestions
-                        ?.takeIf { it.matches(state.channelSuggestions) }
-                        ?.entries
-                        ?: state.channelSuggestions
-                            .takeIf { it.size <= ThreadComposerImmediateFilterMaxCandidates }
-                            ?.toThreadComposerChannelSuggestionSearchEntries()
-                entries?.let {
-                    rankThreadComposerChannelSuggestionEntries(
-                        query = trigger.query,
-                        entries = it,
-                    )
-                }
-            }
-        }
     val effectiveMemberRankingReady = memberRankingReady || synchronousMemberRanking != null
     val effectiveChannelRankingReady = channelRankingReady || synchronousChannelRanking != null
     val filteredMemberSuggestions =

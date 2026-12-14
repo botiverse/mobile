@@ -121,6 +121,8 @@ internal fun MembersAgentActivityTab(
     bottomSafeArea: androidx.compose.ui.unit.Dp = 0.dp,
     /** True while this tab is the active pager page; keeps Back handlers and live panels off while inactive. */
     active: Boolean = true,
+    /** True once this tab is active or visited; defers overview open/freshness effects on unvisited neighbor pages. */
+    fetchEnabled: Boolean = true,
 ) {
     val copySucceeded =
         diagnosticActionState?.actionKey == "copy" && diagnosticActionState.successLabel != null
@@ -224,7 +226,7 @@ internal fun MembersAgentActivityTab(
         openSubagentKey = null
         workers?.onTimelineIntent?.invoke(AgentWorkerTimelineIntent.Close)
     }
-    if (overview != null && detail != null) {
+    if (fetchEnabled && overview != null && detail != null) {
         MembersAgentActivityOverviewEffects(overview, detail.agentId, detail.summary?.activity, serverId)
     }
     // Web AgentActivityLog: without the Overview flag the tab is the raw log alone, no toolbar

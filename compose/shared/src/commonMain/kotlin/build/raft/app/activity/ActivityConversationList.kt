@@ -220,6 +220,8 @@ internal data class ActivityConversationListContext(
      * channel itself is not in [loungesByChannelId] (slock #18506).
      */
     val liveAgentNamesById: Map<String, String> = emptyMap(),
+    /** Live agent avatar wire values keyed by agent id, so Lounge rows draw the agent's face on frame 0 before Home loads. */
+    val liveAgentAvatarsById: Map<String, String> = emptyMap(),
     /**
      * Home's joint channels by id. An object row carries only its home's channel id, so this is how
      * it knows its actor may be the other server's and must be resolved through `POST /api/actors/resolve`.
@@ -345,6 +347,60 @@ internal fun ActivityConversationListContext.withLiveAgentNames(
     if (names.isEmpty()) return this
     val merged = liveAgentNamesById + names
     return if (merged == liveAgentNamesById) this else copy(liveAgentNamesById = merged)
+}
+
+internal fun ActivityConversationListContext.withLiveAgentAvatars(
+    avatars: Map<String, String>,
+): ActivityConversationListContext {
+    if (avatars.isEmpty()) return this
+    val merged = avatars + liveAgentAvatarsById
+    return if (merged == liveAgentAvatarsById) this else copy(liveAgentAvatarsById = merged)
+}
+
+internal fun ActivityConversationListContext.withFallbackDmPeers(
+    fallbackPeers: Map<String, ActivityConversationDmPeer>,
+): ActivityConversationListContext {
+    if (fallbackPeers.isEmpty()) return this
+    val merged = fallbackPeers + dmPeersByChannelId
+    return if (merged == dmPeersByChannelId) this else copy(dmPeersByChannelId = merged)
+}
+
+/**
+ * Fallback DM peer resolved from the Activity row itself while Home's sidebar snapshot is still
+ * pending, preventing a generic tile / raw title / `"Peer: …"` sender-prefix jump once Home lands.
+ */
+internal fun InboxItem.resolveFallbackActivityDmPeer(
+    currentMemberId: String?,
+    senderProfiles: Map<String, SharedActivitySenderProfile> = emptyMap(),
+    dmPeerNames: Map<String, String> = emptyMap(),
+): ActivityConversationDmPeer? {
+    val cleanCurrentId = currentMemberId?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanLastSenderId =
+        lastMessageSenderId
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !hasActivitySystemSender() && (cleanCurrentId == null || it != cleanCurrentId) }
+    val participantPeerId =
+        participantIds
+            .asSequence()
+            .map { it.value.trim() }
+            .firstOrNull { it.isNotEmpty() && (cleanCurrentId == null || it != cleanCurrentId) }
+    val peerId = participantPeerId ?: cleanLastSenderId
+    val senderMatchesPeer = peerId != null && peerId == cleanLastSenderId
+    val peerIsAgent = if (senderMatchesPeer) lastMessageSenderKind == MemberKind.Agent else false
+    val avatarWireValue = if (senderMatchesPeer) lastMessageSenderAvatarWireValue?.takeIf { it.isNotBlank() } else null
+    val displayName =
+        dmPeerNames[channelId.value]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: peerId?.let { senderProfiles[it]?.displayName?.trim()?.takeIf { name -> name.isNotEmpty() } }
+            ?: (if (senderMatchesPeer) lastMessageSenderName?.trim()?.takeIf { it.isNotEmpty() } else null)
+            ?: channelName.trim().stripActivityTitlePrefix().takeIf { it.isNotEmpty() }
+    if (peerId == null && displayName == null && avatarWireValue == null) return null
+    return ActivityConversationDmPeer(
+        peerId = peerId,
+        peerIsAgent = peerIsAgent,
+        avatarWireValue = avatarWireValue,
+        displayName = displayName,
+        activityMuted = false,
+    )
 }
 
 /** The Home sidebar's glyph per channel id ([homeChannelSymbol]), for Activity's channel icons. */
@@ -685,7 +741,17 @@ internal fun InboxItem.activityConversationRowModel(
         }
     val threadInDirectMessage = kind == InboxItemKind.Thread && parentChannelKind == ConversationKind.DirectMessage
     val threadDmPeer = activityThreadDmPeer(context)
-    val dmPeer = if (directMessage) context.dmPeersByChannelId[channelId.value] else threadDmPeer
+    val dmPeer =
+        if (directMessage) {
+            context.dmPeersByChannelId[channelId.value]
+                ?: resolveFallbackActivityDmPeer(
+                    currentMemberId = context.currentMemberId,
+                    senderProfiles = senderProfiles,
+                    dmPeerNames = dmPeerNames,
+                )
+        } else {
+            threadDmPeer
+        }
     val serverLounge = loungeAgent
     val resolvedLounge =
         if (directMessage || threadInDirectMessage) {
@@ -710,6 +776,7 @@ internal fun InboxItem.activityConversationRowModel(
                         cleanAgentId?.let { agentId ->
                             fromContext?.takeIf { it.agentId == agentId }?.avatarWireValue
                                 ?: context.loungesByChannelId.values.firstOrNull { it.agentId == agentId }?.avatarWireValue
+                                ?: context.liveAgentAvatarsById[agentId]
                         },
                 )
             } else {

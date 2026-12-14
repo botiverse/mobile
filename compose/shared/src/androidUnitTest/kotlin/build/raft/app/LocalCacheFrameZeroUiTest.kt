@@ -24,7 +24,10 @@ import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.AgentAppEventPage
+import build.raft.app.data.AgentActivityOverviewIntent
+import build.raft.app.data.AgentActivityOverviewState
 import build.raft.app.data.AgentDetailSnapshot
+import build.raft.app.data.ChannelLoungeAgent
 import build.raft.app.data.AgentDetailSummary
 import build.raft.app.data.AgentReminderSummary
 import build.raft.app.data.AppLocale
@@ -45,10 +48,10 @@ import build.raft.app.data.SharedMembersMemberSuggestion
 import build.raft.app.data.SharedMembersMemberSuggestionSlice
 import build.raft.app.data.SharedServerMembersEntry
 import build.raft.app.data.SharedServerMembersState
-import build.raft.app.data.SharedThreadComposerDraftProjection
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.StoredAuthUser
 import build.raft.app.data.stringDescLocaleType
+import build.raft.app.members.MembersAgentActivityOverviewBinding
 import build.raft.app.members.MembersAgentDetailCallbacks
 import build.raft.app.members.MembersAgentDetailLoadState
 import build.raft.app.members.MembersAgentDetailPresentation
@@ -136,13 +139,47 @@ class LocalCacheFrameZeroUiTest {
                                 lastMessageSenderName = "Lagoon",
                                 lastMessageSenderId = "agent-lagoon",
                                 lastMessageSenderKind = MemberKind.Agent,
-                            )
+                            ),
+                            InboxItem(
+                                key = "dm:fable",
+                                kind = InboxItemKind.DirectMessage,
+                                channelId = ChannelId("dm-fable"),
+                                channelName = "Fable",
+                                channelKind = ConversationKind.DirectMessage,
+                                unreadCount = 1,
+                                lastMessageId = MessageId("m-2"),
+                                lastMessagePreview = "DM preview without sender jump",
+                                lastMessageSenderName = "Fable",
+                                lastMessageSenderId = "agent-fable",
+                                lastMessageSenderKind = MemberKind.Agent,
+                                lastMessageSenderAvatarWireValue = "pixel:robot",
+                                participantIds = listOf(MemberId("u-me"), MemberId("agent-fable")),
+                            ),
+                            InboxItem(
+                                key = "channel:lounge-lagoon",
+                                kind = InboxItemKind.Channel,
+                                channelId = ChannelId("lounge-lagoon"),
+                                channelName = "_lounge-agent-lagoon",
+                                channelKind = ConversationKind.Channel,
+                                unreadCount = 1,
+                                lastMessageId = MessageId("m-3"),
+                                lastMessagePreview = "Lounge preview on frame zero",
+                                lastMessageSenderName = "Lagoon",
+                                lastMessageSenderId = "agent-lagoon",
+                                lastMessageSenderKind = MemberKind.Agent,
+                                loungeAgent = ChannelLoungeAgent(id = "agent-lagoon", name = "Lagoon", displayName = "Lagoon"),
+                            ),
                         ),
-                    totalCount = 1,
-                    totalUnreadCount = 2,
+                    totalCount = 3,
+                    totalUnreadCount = 4,
                 )
             var conversationListPending by mutableStateOf(true)
-            var conversationList by mutableStateOf(ActivityConversationListPresentation())
+            var conversationList by
+                mutableStateOf(
+                    ActivityConversationListPresentation(
+                        context = ActivityConversationListContext(currentMemberId = "u-me"),
+                    )
+                )
 
             setContent {
                 val pager = remember { testPager() }
@@ -155,6 +192,7 @@ class LocalCacheFrameZeroUiTest {
                                     selectedFilter = InboxFilter.All,
                                     snapshot = snapshot,
                                     loaded = true,
+                                    ownerUserId = "u-me",
                                 ),
                             onOpenItem = {},
                             onClose = null,
@@ -177,20 +215,42 @@ class LocalCacheFrameZeroUiTest {
 
             waitForIdle()
             onNodeWithText("Loading…").assertDoesNotExist()
-            onNodeWithTag("inbox-row").assertIsDisplayed()
             onNodeWithText("proj-mobile", substring = true).assertIsDisplayed()
             onNodeWithText("Frame zero cached preview", substring = true).assertIsDisplayed()
+            // DM row renders peer title and preview without "Fable: " prefix jump while Home is pending.
+            onNodeWithText("Fable", substring = true).assertIsDisplayed()
+            onNodeWithText("DM preview without sender jump", substring = true).assertIsDisplayed()
+            onNodeWithText("Fable: DM preview", substring = true).assertDoesNotExist()
+            // Lounge row renders "Lagoon's Lounge" (never raw "#_lounge-agent-lagoon") while Home is pending.
+            onNodeWithText("Lagoon's Lounge", substring = true).assertIsDisplayed()
+            onNodeWithText("_lounge-agent-lagoon", substring = true).assertDoesNotExist()
 
             runOnIdle {
                 conversationListPending = false
                 conversationList =
                     ActivityConversationListPresentation(
-                        context = ActivityConversationListContext(mutedChannelIds = setOf("proj-mobile")),
+                        context =
+                            ActivityConversationListContext(
+                                currentMemberId = "u-me",
+                                mutedChannelIds = setOf("proj-mobile"),
+                                dmPeersByChannelId =
+                                    mapOf(
+                                        "dm-fable" to
+                                            ActivityConversationDmPeer(
+                                                peerId = "agent-fable",
+                                                peerIsAgent = true,
+                                                avatarWireValue = "pixel:robot",
+                                                displayName = "Fable",
+                                                activityMuted = false,
+                                            )
+                                    ),
+                            ),
                     )
             }
             waitForIdle()
-            onNodeWithTag("inbox-row").assertIsDisplayed()
-            onNodeWithText("Frame zero cached preview", substring = true).assertIsDisplayed()
+            onNodeWithText("Fable", substring = true).assertIsDisplayed()
+            onNodeWithText("DM preview without sender jump", substring = true).assertIsDisplayed()
+            onNodeWithText("Lagoon's Lounge", substring = true).assertIsDisplayed()
         }
 
     @Test
@@ -215,7 +275,7 @@ class LocalCacheFrameZeroUiTest {
                             snapshot =
                                 HomeSnapshot(
                                     server = ServerSummary(ServerId("server-1"), "Raft"),
-                                    currentMember = MemberProfile(id = MemberId("u-me"), displayName = "Me", handle = "me"),
+                                    currentMember = MemberProfile(id = MemberId("u-me"), displayName = "Me", handle = "me", kind = MemberKind.Human),
                                     channels =
                                         listOf(
                                             HomeChannelRow(
@@ -382,6 +442,8 @@ class LocalCacheFrameZeroUiTest {
     fun agentDetailReadsLocalTabOrderSynchronouslyAndRendersNeighborTabDuringHorizontalSwipeWithoutSpinner() =
         runRobolectricComposeUiTest {
             var farAppsFetchCount = 0
+            var neighborActivityOverviewIntents = 0
+            val overviewState = MutableStateFlow(AgentActivityOverviewState())
             val agent =
                 MemberProfile(
                     id = MemberId("agent-lagoon"),
@@ -426,6 +488,18 @@ class LocalCacheFrameZeroUiTest {
                                 currentServerId = "server-1",
                                 serverMembersState = SharedServerMembersState(),
                                 agentDetailState = MembersAgentDetailLoadState.Content(detail),
+                                activityOverview =
+                                    MembersAgentActivityOverviewBinding(
+                                        state = overviewState,
+                                        onIntent = { intent ->
+                                            if (
+                                                intent is AgentActivityOverviewIntent.Open ||
+                                                intent is AgentActivityOverviewIntent.ObserveFreshness
+                                            ) {
+                                                neighborActivityOverviewIntents += 1
+                                            }
+                                        },
+                                    ),
                                 canViewPrivateAgentSurfaces = { _, _ -> true },
                                 canManageAgent = { _, _ -> true },
                                 machineStatusRow = {
@@ -463,7 +537,7 @@ class LocalCacheFrameZeroUiTest {
                                         agentPanelTabOrderReady = false,
                                         localTabOrderReader = { serverId ->
                                             if (serverId == "server-1") {
-                                                listOf("reminders", "profile", "chat", "workspace", "integrations")
+                                                listOf("profile", "activity", "reminders", "chat", "workspace", "integrations")
                                             } else {
                                                 null
                                             }
@@ -476,27 +550,28 @@ class LocalCacheFrameZeroUiTest {
                 }
             }
 
-            // Frame 0: local tab order ("reminders" first, "profile" neighbor second) renders without RaftCenteredLoading,
-            // and far unvisited "Apps" ("integrations") tab has not triggered its remote loader.
+            // Frame 0: local tab order ("profile" first, "activity" immediate neighbor second) renders without RaftCenteredLoading,
+            // and neither the pre-composed neighbor Activity tab nor the far unvisited Apps tab triggers remote fetch effects.
             waitForIdle()
             onNodeWithText("Loading…").assertDoesNotExist()
-            onNodeWithText("Daily release check reminder").assertIsDisplayed()
+            onNodeWithText("Mobile DRI profile summary", substring = true).assertIsDisplayed()
+            assertEquals(0, neighborActivityOverviewIntents)
             assertEquals(0, farAppsFetchCount)
 
-            // Hold a mid-swipe horizontal drag toward the adjacent Profile tab: real neighbor content is rendered
+            // Hold a mid-swipe horizontal drag toward the adjacent Activity tab: real neighbor content is rendered
             // throughout the drag with zero full-screen "Loading…" spinner.
             onNodeWithTag("agent-detail-host").performTouchInput {
                 down(Offset(width * 0.8f, height * 0.6f))
-                moveBy(Offset(-width * 0.4f, 0f))
+                moveBy(Offset(-width * 0.2f, 0f))
             }
             waitForIdle()
             onNodeWithText("Loading…").assertDoesNotExist()
-            onNodeWithText("Mobile DRI profile summary", substring = true).assertExists()
             onNodeWithTag("agent-detail-host").performTouchInput {
                 up()
             }
             waitForIdle()
             onNodeWithText("Loading…").assertDoesNotExist()
+            assertEquals(0, neighborActivityOverviewIntents)
             assertEquals(0, farAppsFetchCount)
         }
 }

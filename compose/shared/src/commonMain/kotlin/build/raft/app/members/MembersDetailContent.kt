@@ -1574,6 +1574,7 @@ internal fun MembersDetailContent(
                             screen = activityScreen,
                             bottomSafeArea = presentation.bottomSafeArea,
                             active = active,
+                            fetchEnabled = tabFetchEnabled,
                         )
                     } else if (pageTab == MembersAgentDetailTab.Usage) {
                         MembersAgentUsageTab(
