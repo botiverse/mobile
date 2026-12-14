@@ -1093,48 +1093,42 @@ private fun ArtifactMetaAuthorText(
     Layout(
         modifier = modifier,
         content = {
-            if (active) {
-                val activeText =
-                    remember(fullText, name.length, activeColor) {
-                        buildAnnotatedString {
-                            append(fullText)
-                            addStyle(SpanStyle(color = activeColor), 0, name.length.coerceAtMost(fullText.length))
-                        }
-                    }
-                RaftText(
-                    text = activeText,
-                    modifier =
-                        Modifier
-                            .testTag(ArtifactMetaAuthorTestTag)
-                            .drawBehind {
-                                val drawn = layoutResult ?: return@drawBehind
-                                val bounds = artifactMetaAuthorNameBounds(drawn, name.length) ?: return@drawBehind
-                                val thickness = 1.5.dp.toPx()
-                                val baselineOffset = 3.dp.toPx()
-                                val underlineTop = drawn.getLineBaseline(0) + baselineOffset
-                                drawRect(
-                                    color = activeColor,
-                                    topLeft = Offset(bounds.left, underlineTop),
-                                    size = Size(bounds.width, thickness),
-                                )
-                            },
-                    style = style,
-                    color = color,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    onTextLayout = { layoutResult = it },
-                )
-            } else {
-                RaftText(
-                    text = fullText,
-                    modifier = Modifier.testTag(ArtifactMetaAuthorTestTag),
-                    style = style,
-                    color = color,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    onTextLayout = { layoutResult = it },
-                )
+    val displayText =
+        remember(fullText, name.length, active, activeColor) {
+            buildAnnotatedString {
+                append(fullText)
+                if (active) {
+                    addStyle(SpanStyle(color = activeColor), 0, name.length.coerceAtMost(fullText.length))
+                }
             }
+        }
+    Layout(
+        modifier = modifier,
+        content = {
+            RaftText(
+                text = displayText,
+                modifier =
+                    Modifier
+                        .testTag(ArtifactMetaAuthorTestTag)
+                        .drawBehind {
+                            if (!active) return@drawBehind
+                            val drawn = layoutResult ?: return@drawBehind
+                            val bounds = artifactMetaAuthorNameBounds(drawn, name.length) ?: return@drawBehind
+                            val thickness = 1.5.dp.toPx()
+                            val baselineOffset = 3.dp.toPx()
+                            val underlineTop = drawn.getLineBaseline(0) + baselineOffset
+                            drawRect(
+                                color = activeColor,
+                                topLeft = Offset(bounds.left, underlineTop),
+                                size = Size(bounds.width, thickness),
+                            )
+                        },
+                style = style,
+                color = color,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                onTextLayout = { layoutResult = it },
+            )
             Box(
                 Modifier
                     .testTag(ArtifactMetaAuthorLinkTestTag)
@@ -1154,14 +1148,11 @@ private fun ArtifactMetaAuthorText(
         val textPlaceable = measurables[0].measure(constraints)
         val bounds = layoutResult?.let { artifactMetaAuthorNameBounds(it, name.length) }
         val targetLeft = bounds?.left?.roundToInt()?.coerceIn(0, textPlaceable.width) ?: 0
-        val targetTop = bounds?.top?.roundToInt()?.coerceIn(0, textPlaceable.height) ?: 0
         val targetWidth =
             bounds?.width?.roundToInt()?.coerceIn(0, (textPlaceable.width - targetLeft).coerceAtLeast(0)) ?: 0
-        val targetHeight =
-            bounds?.height?.roundToInt()?.coerceIn(0, (textPlaceable.height - targetTop).coerceAtLeast(0)) ?: 0
-        val overlayPlaceable = measurables[1].measure(Constraints.fixed(targetWidth, targetHeight))
+        val overlayPlaceable = measurables[1].measure(Constraints.fixed(targetWidth, textPlaceable.height))
         layout(textPlaceable.width, textPlaceable.height) {
-            overlayPlaceable.place(targetLeft, targetTop)
+            overlayPlaceable.place(targetLeft, 0)
             textPlaceable.place(0, 0)
         }
     }

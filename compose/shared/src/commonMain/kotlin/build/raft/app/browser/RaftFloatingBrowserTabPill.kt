@@ -361,8 +361,15 @@ internal fun RaftFloatingBrowserTabPillHost(
         }
     }
 
-    fun expandArtifactToFullScreen(artifact: RaftFloatingArtifactWindow) {
-        val promoted = floatingCoordinator.prepareExpandArtifactToFullScreen(artifact.windowKey) ?: return
+    fun expandArtifactToFullScreen(
+        artifact: RaftFloatingArtifactWindow,
+        afterOpened: (() -> Unit)? = null,
+    ) {
+        val promoted = floatingCoordinator.prepareExpandArtifactToFullScreen(artifact.windowKey)
+        if (promoted == null) {
+            afterOpened?.invoke()
+            return
+        }
         RaftArtifactViewerMemory.cache.remember(
             promoted.scope,
             RaftArtifactViewerHeader(
@@ -381,8 +388,14 @@ internal fun RaftFloatingBrowserTabPillHost(
                     conversationId = promoted.conversationId,
                 )
             if (!opened) {
-                floatingCoordinator.floatArtifactInMiniWindow(promoted)
+                if (afterOpened != null) {
+                    floatingCoordinator.floatArtifactInMiniWindow(promoted)
+                    floatingCoordinator.collapseMiniWindowToEdgePill()
+                } else {
+                    floatingCoordinator.floatArtifactInMiniWindow(promoted)
+                }
             }
+            afterOpened?.invoke()
         }
     }
 
@@ -405,6 +418,14 @@ internal fun RaftFloatingBrowserTabPillHost(
                     when (activeMiniEntry) {
                         is RaftFloatingWindowEntry.AppTab -> expandAppTabToFullScreen(activeMiniEntry.tab)
                         is RaftFloatingWindowEntry.Artifact -> expandArtifactToFullScreen(activeMiniEntry.artifact)
+                    }
+                },
+                onExpandArtifactForOverlayAction = { afterOpened ->
+                    if (activeMiniEntry is RaftFloatingWindowEntry.Artifact) {
+                        expandArtifactToFullScreen(activeMiniEntry.artifact, afterOpened = afterOpened)
+                    } else {
+                        floatingCoordinator.collapseMiniWindowToEdgePill()
+                        afterOpened()
                     }
                 },
                 onClose = { floatingCoordinator.closeWindow(activeMiniEntry.id) },

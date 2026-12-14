@@ -820,6 +820,7 @@ internal fun RaftFloatingMiniWindowLiveHost(
     onClose: () -> Unit,
     horizontalSafeArea: RaftHorizontalSafeArea,
     voiceCallExtraDp: Dp,
+    onExpandArtifactForOverlayAction: ((() -> Unit) -> Unit)? = null,
 ) {
     val untitled = stringResource(Res.string.artifacts_activity_untitled)
     var appLiveUrl by remember(entry.id) {
@@ -887,6 +888,11 @@ internal fun RaftFloatingMiniWindowLiveHost(
                         bridge = bridge,
                         storeScope = entry.artifact.storeScope ?: storeScope,
                         floatingCoordinator = floatingCoordinator,
+                        onExpandForOverlayAction =
+                            onExpandArtifactForOverlayAction ?: { afterOpened ->
+                                floatingCoordinator.collapseMiniWindowToEdgePill()
+                                afterOpened()
+                            },
                         onClose = onClose,
                     )
             }
@@ -1429,6 +1435,7 @@ private fun RaftMiniWindowArtifactWebBody(
     bridge: BridgeModule,
     storeScope: RaftShellStoreScope?,
     floatingCoordinator: RaftFloatingWindowCoordinator,
+    onExpandForOverlayAction: (() -> Unit) -> Unit,
     onClose: () -> Unit,
 ) {
     val sharedStores = remember(bridge) { RaftSharedStoreRegistry.get(bridge) }
@@ -1467,6 +1474,7 @@ private fun RaftMiniWindowArtifactWebBody(
             )
         }
     val latestOnClose by rememberUpdatedState(onClose)
+    val latestOnExpandForOverlayAction by rememberUpdatedState(onExpandForOverlayAction)
     var latestSessionToken by remember(entry.windowKey, entry.keepAliveKey) { mutableStateOf(initialSession?.accessToken) }
 
     LaunchedEffect(recoveringPageToken) {
@@ -1536,6 +1544,7 @@ private fun RaftMiniWindowArtifactWebBody(
                 accessTokenRefresher = accessTokenRefresher,
                 retry = retryGeneration,
                 onSessionTokenObserved = { latestSessionToken = it },
+                onExpandForOverlayAction = { afterOpened -> latestOnExpandForOverlayAction(afterOpened) },
                 onClose = { latestOnClose() },
                 onRetry = {
                     RaftArtifactViewerMemory.cache.forgetKeptDocument(entry.scope, entry.keepAliveKey)
@@ -1576,6 +1585,7 @@ private fun RaftFloatingArtifactWebBody(
     accessTokenRefresher: SettingsWebViewAccessTokenRefresher,
     retry: Int,
     onSessionTokenObserved: (String?) -> Unit,
+    onExpandForOverlayAction: (() -> Unit) -> Unit,
     onClose: () -> Unit,
     onRetry: () -> Unit,
     sessionRecoveryAvailable: () -> Boolean,
@@ -1587,6 +1597,7 @@ private fun RaftFloatingArtifactWebBody(
     val session = snapshot.session?.takeIf { it.user.id.trim() == entry.scope.accountId }
     val coroutineScope = rememberCoroutineScope()
     val copiedMessage = stringResource(Res.string.common_copied)
+    val latestOnExpandForOverlayAction by rememberUpdatedState(onExpandForOverlayAction)
     val latestOnClose by rememberUpdatedState(onClose)
     val latestOnRetry by rememberUpdatedState(onRetry)
     val latestSessionRecoveryAvailable by rememberUpdatedState(sessionRecoveryAvailable)
@@ -1654,14 +1665,16 @@ private fun RaftFloatingArtifactWebBody(
                 val person = openTarget.person
                 val resolvedServerId = raftArtifactViewerResolveHostOpenPersonServerId(person, entry.scope, session)
                 if (resolvedServerId != null) {
-                    pager.openRaftArtifactActorProfilePage(
-                        actorId = person.actorId,
-                        kind = person.kind,
-                        serverId = resolvedServerId,
-                        sharedStores = sharedStores,
-                        storeScope = storeScope,
-                        instancePrefix = "artifact-mini-window",
-                    )
+                    latestOnExpandForOverlayAction {
+                        pager.openRaftArtifactActorProfilePage(
+                            actorId = person.actorId,
+                            kind = person.kind,
+                            serverId = resolvedServerId,
+                            sharedStores = sharedStores,
+                            storeScope = storeScope,
+                            instancePrefix = "artifact-mini-window",
+                        )
+                    }
                 }
             }
         }
