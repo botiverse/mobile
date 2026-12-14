@@ -1316,8 +1316,8 @@ internal fun AppShellMobileAppUnavailableEmptyState(
                     RaftButton(
                         text = stringResource(Res.string.rail_places_unavailable_go_to_apps),
                         onClick = onGoToApps,
-                        variant = RaftButtonVariant.Primary,
-                        size = RaftButtonSize.Lg,
+                        variant = RaftButtonVariant.Default,
+                        size = RaftButtonSize.Md,
                         modifier = Modifier.testTag(RaftMobileAppTabTags.UNAVAILABLE_GO_TO_APPS),
                     )
                 },
@@ -1998,6 +1998,12 @@ private fun AppShellMobileAppLoadError(
         RaftEmptyState(
             title = message,
             modifier = Modifier.fillMaxSize(),
+            icon = {
+                RaftContentLucideIcon(
+                    name = RaftLucideIconName.TriangleAlert,
+                    size = RaftEmptyStateDefaults.IconSize,
+                )
+            },
             actions =
                 if (onRetry != null) {
                     {
@@ -2005,8 +2011,8 @@ private fun AppShellMobileAppLoadError(
                             text = stringResource(Res.string.common_retry),
                             onClick = onRetry,
                             leadingIcon = { RaftSlotIcon(RaftLucideIconName.RefreshCw) },
-                            variant = RaftButtonVariant.Primary,
-                            size = RaftButtonSize.Lg,
+                            variant = RaftButtonVariant.Default,
+                            size = RaftButtonSize.Md,
                             modifier = Modifier.testTag(RaftMobileAppTabTags.LOAD_ERROR_RETRY),
                         )
                     }

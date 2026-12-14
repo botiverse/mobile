@@ -20,11 +20,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import build.raft.app.DualPaneMinimumWidthDp
 import build.raft.app.RaftBackHandler
+import build.raft.app.RaftContentLucideIcon
+import build.raft.app.RaftLucideIconName
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
+import build.raft.designsystem.components.RaftButtonVariant
+import build.raft.designsystem.components.RaftEmptyState
+import build.raft.designsystem.components.RaftEmptyStateDefaults
 import build.raft.designsystem.components.raftTapSink
-import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 
 /**
@@ -49,7 +53,7 @@ internal data class ConversationUnavailableNav(val wide: Boolean, val onBack: ()
 /** Provided by a thread page that can leave an unavailable conversation; absent keeps the old retry state. */
 internal val LocalConversationUnavailableNav = staticCompositionLocalOf<ConversationUnavailableNav?> { null }
 
-/** One sentence and one button, centred; the empty-state pattern of [RaftMessageLinkNotFoundScreen] without its tile. */
+/** Raft DS EmptyState matching web `ChannelAccessLost`: 36dp message icon, muted headline, and one default medium button. */
 @Composable
 internal fun RaftConversationUnavailableState(
     wide: Boolean,
@@ -57,30 +61,24 @@ internal fun RaftConversationUnavailableState(
     modifier: Modifier = Modifier,
 ) {
     RaftDesignSystemTheme {
-        Column(
-            modifier = modifier.fillMaxSize().padding(horizontal = 24.dp).testTag("conversation-unavailable"),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            RaftText(
-                text = stringResource(Res.string.conversation_unavailable_title),
-                style = RaftTheme.typography.headline,
-                color = RaftTheme.colors.foreground,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.widthIn(max = 320.dp),
-            )
-            Spacer(Modifier.height(24.dp))
-            RaftButton(
-                text =
-                    stringResource(
-                        if (wide) Res.string.conversation_unavailable_back_channels
-                        else Res.string.conversation_unavailable_back_conversations
-                    ),
-                onClick = onBack,
-                size = RaftButtonSize.Lg,
-                modifier = Modifier.widthIn(min = 200.dp).testTag("conversation-unavailable-back"),
-            )
-        }
+        RaftEmptyState(
+            title = stringResource(Res.string.conversation_unavailable_title),
+            modifier = modifier.fillMaxSize().testTag("conversation-unavailable"),
+            icon = { RaftContentLucideIcon(RaftLucideIconName.Message, size = RaftEmptyStateDefaults.IconSize) },
+            actions = {
+                RaftButton(
+                    text =
+                        stringResource(
+                            if (wide) Res.string.conversation_unavailable_back_channels
+                            else Res.string.conversation_unavailable_back_conversations
+                        ),
+                    onClick = onBack,
+                    variant = RaftButtonVariant.Default,
+                    size = RaftButtonSize.Md,
+                    modifier = Modifier.testTag("conversation-unavailable-back"),
+                )
+            },
+        )
     }
 }
 

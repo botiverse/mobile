@@ -4335,7 +4335,7 @@ private fun SharedActivityStateBody(
                         text = label,
                         onClick = onAction,
                         leadingIcon = { RaftSlotIcon(RaftLucideIconName.RefreshCw) },
-                        size = RaftButtonSize.Lg,
+                        size = RaftButtonSize.Md,
                     )
                 }
             },

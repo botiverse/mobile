@@ -20,6 +20,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftBackHandler
+import build.raft.app.RaftContentLucideIcon
+import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftPanelBackHeader
 import build.raft.app.RememberKmmResourceLocaleSeedFromLocalActivity
 import build.raft.app.compat.json.JSONObject
@@ -34,10 +36,10 @@ import build.raft.app.optBoolean
 import build.raft.app.shell.raftTopSafeAreaPadding
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
-import build.raft.designsystem.components.RaftIconTile
-import build.raft.designsystem.components.RaftIconTileSize
+import build.raft.designsystem.components.RaftButtonVariant
+import build.raft.designsystem.components.RaftEmptyState
+import build.raft.designsystem.components.RaftEmptyStateDefaults
 import build.raft.designsystem.components.raftTapSink
-import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 
 internal const val RAFT_MESSAGE_LINK_NOT_FOUND_PAGE = "compose_message_link_not_found"
@@ -117,45 +119,20 @@ internal fun RaftMessageLinkNotFoundScreen(
                 onBack = onBack,
                 topSafeArea = topSafeArea,
             )
-            Box(
-                modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 24.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    modifier = Modifier.widthIn(max = 320.dp).padding(bottom = 48.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    RaftIconTile(size = RaftIconTileSize.Lg) {
-                        RaftText(
-                            text = "?",
-                            style = RaftTheme.typography.title.copy(fontWeight = FontWeight.Bold),
-                            color = colors.foregroundMuted,
-                        )
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    RaftText(
-                        text = stringResource(Res.string.message_link_not_found_title),
-                        style = RaftTheme.typography.headline,
-                        color = colors.foreground,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    RaftText(
-                        text = stringResource(Res.string.message_link_not_found_body),
-                        style = RaftTheme.typography.callout,
-                        color = colors.foregroundMuted,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(24.dp))
+            RaftEmptyState(
+                title = stringResource(Res.string.message_link_not_found_title),
+                description = stringResource(Res.string.message_link_not_found_body),
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                icon = { RaftContentLucideIcon(RaftLucideIconName.SearchX, size = RaftEmptyStateDefaults.IconSize) },
+                actions = {
                     RaftButton(
                         text = stringResource(Res.string.common_back),
                         onClick = onBack,
-                        size = RaftButtonSize.Lg,
-                        modifier = Modifier.widthIn(min = 200.dp),
+                        variant = RaftButtonVariant.Default,
+                        size = RaftButtonSize.Md,
                     )
-                }
-            }
+                },
+            )
         }
     }
 }

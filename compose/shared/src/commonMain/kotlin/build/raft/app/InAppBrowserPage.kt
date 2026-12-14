@@ -488,11 +488,13 @@ internal fun RaftInAppBrowserError(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            Text(
-                text = message,
-                style = RaftType.Body.copy(color = RaftColor.TextMutedGray),
-                color = RaftColor.TextMutedGray,
-            )
+            RaftDesignSystemTheme {
+                build.raft.designsystem.components.RaftEmptyState(
+                    title = message,
+                    modifier = Modifier.fillMaxSize(),
+                    icon = { RaftSlotIcon(RaftLucideIconName.TriangleAlert) },
+                )
+            }
         }
         onRetry?.let {
             RaftButton(
@@ -500,7 +502,7 @@ internal fun RaftInAppBrowserError(
                 onClick = it,
                 leadingIcon = { RaftSlotIcon(RaftLucideIconName.RefreshCw) },
                 modifier = Modifier.fillMaxWidth(),
-                variant = RaftButtonVariant.Primary,
+                variant = RaftButtonVariant.Default,
                 size = RaftButtonSize.Lg,
             )
         }

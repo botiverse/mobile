@@ -315,18 +315,25 @@ internal fun RaftMessageLinkPublicPreviewScreen(
                 RaftPublicPreviewState.Loading ->
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) { RaftSpinner() }
                 RaftPublicPreviewState.Unavailable ->
-                    Box(Modifier.fillMaxWidth().weight(1f).padding(24.dp), contentAlignment = Alignment.Center) {
-                        Column(Modifier.widthIn(max = 320.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            RaftText(
-                                text = stringResource(Res.string.error_server_unreachable),
-                                style = RaftTheme.typography.callout,
-                                color = colors.foregroundMuted,
-                                textAlign = TextAlign.Center,
+                    build.raft.designsystem.components.RaftEmptyState(
+                        title = stringResource(Res.string.error_server_unreachable),
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        icon = {
+                            build.raft.app.RaftContentLucideIcon(
+                                build.raft.app.RaftLucideIconName.TriangleAlert,
+                                size = build.raft.designsystem.components.RaftEmptyStateDefaults.IconSize,
                             )
-                            Spacer(Modifier.height(16.dp))
-                            RaftButton(text = stringResource(Res.string.common_retry), onClick = onRetry, size = RaftButtonSize.Lg)
-                        }
-                    }
+                        },
+                        actions = {
+                            RaftButton(
+                                text = stringResource(Res.string.common_retry),
+                                onClick = onRetry,
+                                leadingIcon = { build.raft.app.components.RaftSlotIcon(build.raft.app.RaftLucideIconName.RefreshCw) },
+                                variant = build.raft.designsystem.components.RaftButtonVariant.Default,
+                                size = RaftButtonSize.Md,
+                            )
+                        },
+                    )
                 is RaftPublicPreviewState.Content -> RaftPublicPreviewMessageList(state, Modifier.fillMaxWidth().weight(1f))
                 RaftPublicPreviewState.NotFound -> Unit
             }

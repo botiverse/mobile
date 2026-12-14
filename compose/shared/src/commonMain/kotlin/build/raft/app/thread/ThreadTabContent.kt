@@ -170,7 +170,8 @@ internal fun ThreadTabContent(
                         null
                     )
                 },
-                traceId = payload.errorTraceId
+                traceId = payload.errorTraceId,
+                iconName = build.raft.app.RaftLucideIconName.TriangleAlert,
             )
         } else if (accessResolution == ThreadAccessResolution.NoPermission) {
             ThreadStateMessage(
@@ -184,7 +185,8 @@ internal fun ThreadTabContent(
                 } else {
                     stringResource(Res.string.thread_error_no_permission)
                 },
-                traceId = payload.errorTraceId
+                traceId = payload.errorTraceId,
+                iconName = build.raft.app.RaftLucideIconName.Lock,
             )
         } else if (renderEarlyLoadingShell) {
             if (timelineSlice.loadingIndicatorRevealed) {

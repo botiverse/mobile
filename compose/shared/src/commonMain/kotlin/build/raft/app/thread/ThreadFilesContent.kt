@@ -256,27 +256,29 @@ internal fun ThreadFilesContent(
         verticalArrangement = Arrangement.Top
     ) {
         when (payload.status) {
-            "loading" -> ThreadFilesStateMessage(stringResource(Res.string.thread_files_loading), null)
+            "loading" -> build.raft.app.RaftCenteredLoading(stringResource(Res.string.thread_files_loading))
             "error" -> ThreadFilesError(payload.errorCode ?: "unknown_error", payload.errorTraceId) { onEvent("retry", null) }
             "no_permission" ->
                 if (payload.errorServerMessage.isEdgeBlockedMarker()) {
                     ThreadFilesStateMessage(
                         stringResource(Res.string.thread_state_edge_blocked),
                         stringResource(Res.string.error_edge_blocked),
-                        traceId = payload.errorTraceId
+                        traceId = payload.errorTraceId,
+                        iconName = build.raft.app.RaftLucideIconName.Lock,
                     )
                 } else {
                     ThreadFilesStateMessage(
                         stringResource(Res.string.thread_files_no_permission),
                         payload.errorCode ?: "missing capability",
-                        traceId = payload.errorTraceId
+                        traceId = payload.errorTraceId,
+                        iconName = build.raft.app.RaftLucideIconName.Lock,
                     )
                 }
             // No files: the Artifacts alone, if any (web: the list waits for them so it doesn't flash empty).
             "empty" ->
                 when {
                     artifacts.items.isNotEmpty() -> ThreadFilesList(payload, artifacts, attachmentOpenStates, autoLoadRouteListKey, refreshing, onEvent)
-                    artifacts.loading -> ThreadFilesStateMessage(stringResource(Res.string.thread_files_loading), null)
+                    artifacts.loading -> build.raft.app.RaftCenteredLoading(stringResource(Res.string.thread_files_loading))
                     else -> ThreadFilesStateMessage(stringResource(Res.string.thread_files_empty_title), stringResource(Res.string.thread_files_empty_detail))
                 }
             else -> ThreadFilesList(payload, artifacts, attachmentOpenStates, autoLoadRouteListKey, refreshing, onEvent)
@@ -295,7 +297,7 @@ private fun ThreadFilesList(
 ) {
     if (payload.items.isEmpty() && artifacts.items.isEmpty()) {
         if (artifacts.loading) {
-            ThreadFilesStateMessage(stringResource(Res.string.thread_files_loading), null)
+            build.raft.app.RaftCenteredLoading(stringResource(Res.string.thread_files_loading))
         } else {
             ThreadFilesStateMessage(stringResource(Res.string.thread_files_empty_title), stringResource(Res.string.thread_files_empty_detail))
         }
@@ -965,53 +967,51 @@ private fun ThreadFilesLoadMore(
 
 @Composable
 private fun ThreadFilesError(errorCode: String, traceId: String? = null, onRetry: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = stringResource(Res.string.thread_files_error_load),
-            // Web ChannelFilesPanel: text-callout font-semibold (14/20 600).
-            style = RaftType.Callout.withRaftFontWeight(FontWeight.SemiBold).copy(color = RaftColor.TextBlack),
-            color = RaftColor.TextBlack
+    RaftDesignSystemTheme {
+        build.raft.designsystem.components.RaftEmptyState(
+            title = stringResource(Res.string.thread_files_error_load),
+            description = errorCode,
+            modifier = Modifier.fillMaxSize(),
+            icon = { build.raft.app.components.RaftSlotIcon(build.raft.app.RaftLucideIconName.TriangleAlert) },
+            actions = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    RaftTraceIdNote(traceId = traceId)
+                    RaftButton(
+                        text = stringResource(Res.string.common_retry),
+                        onClick = onRetry,
+                        variant = RaftButtonVariant.Default,
+                        size = RaftButtonSize.Md,
+                        leadingIcon = { build.raft.app.components.RaftSlotIcon(build.raft.app.RaftLucideIconName.RefreshCw) },
+                    )
+                }
+            },
         )
-        Text(
-            text = errorCode,
-            style = RaftType.Body.copy(color = RaftColor.TextMutedGray),
-            color = RaftColor.TextMutedGray
-        )
-        RaftTraceIdNote(traceId = traceId)
-        ThreadFilesLoadMore(loading = false, onClick = onRetry, label = stringResource(Res.string.common_retry))
     }
 }
 
 @Composable
-private fun ThreadFilesStateMessage(title: String, detail: String?, traceId: String? = null) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = title,
-            // Web EmptyStateTitle: text-headline font-bold (17/22 700).
-            style = RaftType.Headline.copy(color = RaftColor.TextBlack),
-            color = RaftColor.TextBlack
+private fun ThreadFilesStateMessage(
+    title: String,
+    detail: String?,
+    traceId: String? = null,
+    iconName: build.raft.app.RaftLucideIconName = build.raft.app.RaftLucideIconName.Files,
+) {
+    val hasTraceId = raftValidTraceIdOrNull(traceId) != null
+    RaftDesignSystemTheme {
+        build.raft.designsystem.components.RaftEmptyState(
+            title = title,
+            description = detail?.takeIf { it.isNotBlank() },
+            modifier = Modifier.fillMaxSize(),
+            icon = { build.raft.app.components.RaftSlotIcon(iconName) },
+            actions =
+                if (hasTraceId) {
+                    { RaftTraceIdNote(traceId = traceId) }
+                } else {
+                    null
+                },
         )
-        detail?.takeIf { it.isNotBlank() }?.let {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = it,
-                style = RaftType.Body.copy(color = RaftColor.TextMutedGray),
-                color = RaftColor.TextMutedGray,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        if (raftValidTraceIdOrNull(traceId) != null) {
-            Spacer(Modifier.height(8.dp))
-            RaftTraceIdNote(traceId = traceId)
-        }
     }
 }

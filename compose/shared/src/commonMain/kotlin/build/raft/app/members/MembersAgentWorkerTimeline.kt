@@ -326,7 +326,7 @@ internal fun MembersAgentWorkerTimelineDetail(
                                     text = stringResource(Res.string.common_retry),
                                     onClick = onRefresh,
                                     leadingIcon = { RaftSlotIcon(RaftLucideIconName.RefreshCw) },
-                                    size = RaftButtonSize.Lg,
+                                    size = RaftButtonSize.Md,
                                     modifier = Modifier.testTag(MembersAgentWorkerTimelineRetryTag),
                                 )
                                 RaftTraceIdNote(

@@ -1028,6 +1028,7 @@ private fun FeedbackTicketList(
                         item(key = "failed") {
                             RaftEmptyState(
                                 title = stringResource(list.error.messageResource()),
+                                icon = { build.raft.app.components.RaftSlotIcon(RaftLucideIconName.TriangleAlert) },
                                 actions = {
                                     FeedbackRetryWithTraceId(list.retrying, actions.onRetryList, list.errorTraceId)
                                 },
@@ -1039,7 +1040,11 @@ private fun FeedbackTicketList(
                         if (visible.isEmpty() && !(list.tickets.isEmpty() && list.nextCursor != null)) {
                             item(key = "empty") {
                                 val (title, body) = list.emptyKind.emptyResources()
-                                RaftEmptyState(title = stringResource(title), description = stringResource(body))
+                                RaftEmptyState(
+                                    title = stringResource(title),
+                                    description = stringResource(body),
+                                    icon = { build.raft.app.components.RaftSlotIcon(RaftLucideIconName.MessageSquare) },
+                                )
                             }
                         }
                         items(visible, key = { it.id }) { ticket ->
@@ -1396,6 +1401,7 @@ private fun FeedbackTicketThread(
                 item(key = "failed") {
                     RaftEmptyState(
                         title = stringResource(detail.loadError.messageResource()),
+                        icon = { build.raft.app.components.RaftSlotIcon(RaftLucideIconName.TriangleAlert) },
                         actions = {
                             FeedbackRetryWithTraceId(detail.retrying, actions.onRetryTicket, detail.loadErrorTraceId)
                         },

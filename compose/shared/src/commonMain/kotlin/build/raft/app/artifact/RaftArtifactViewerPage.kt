@@ -2357,27 +2357,20 @@ internal fun RaftArtifactViewerSplashCover(
 
 @Composable
 internal fun RaftArtifactViewerUnavailable(onClose: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxSize().background(RaftColor.SurfaceWhite).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            stringResource(Res.string.artifacts_viewer_unavailable_title),
-            style = RaftType.PageTitle.copy(color = RaftColor.TextBlack),
-            color = RaftColor.TextBlack,
-        )
-        Text(
-            stringResource(Res.string.artifacts_viewer_unavailable_body),
-            style = RaftType.Body.copy(color = RaftColor.TextMutedGray),
-            color = RaftColor.TextMutedGray,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        )
-        RaftButton(
-            text = stringResource(Res.string.common_close),
-            onClick = onClose,
-            size = RaftButtonSize.Lg,
-            leadingIcon = { RaftSlotIcon(RaftLucideIconName.X) },
+    build.raft.app.components.RaftDesignSystemTheme {
+        build.raft.designsystem.components.RaftEmptyState(
+            title = stringResource(Res.string.artifacts_viewer_unavailable_title),
+            description = stringResource(Res.string.artifacts_viewer_unavailable_body),
+            modifier = Modifier.fillMaxSize().background(build.raft.designsystem.theme.RaftTheme.colors.layerCanvas),
+            icon = { RaftSlotIcon(RaftLucideIconName.Artifact) },
+            actions = {
+                RaftButton(
+                    text = stringResource(Res.string.common_close),
+                    onClick = onClose,
+                    variant = build.raft.designsystem.components.RaftButtonVariant.Default,
+                    size = RaftButtonSize.Md,
+                )
+            },
         )
     }
 }

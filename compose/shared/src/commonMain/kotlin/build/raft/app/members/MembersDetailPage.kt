@@ -2201,7 +2201,7 @@ private fun MemberDetailErrorPageShell(
                     text = stringResource(Res.string.common_retry),
                     onClick = onRetry,
                     leadingIcon = { RaftSlotIcon(RaftLucideIconName.RefreshCw) },
-                    size = RaftButtonSize.Lg,
+                    size = RaftButtonSize.Md,
                 )
             },
         )
