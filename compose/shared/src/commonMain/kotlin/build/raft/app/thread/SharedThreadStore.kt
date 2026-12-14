@@ -229,6 +229,9 @@ internal class SharedThreadStore(
     private var freshnessServerId: String? = null
     private var freshnessActive: Boolean = false
     private var freshnessCatchUpInFlight: Boolean = false
+    private val _freshnessCatchUpInFlight = MutableStateFlow(false)
+    /** True while a reconnect or foreground freshness catch-up is in flight (#proj-mobile:#653). */
+    val freshnessCatchUpInFlightFlow: StateFlow<Boolean> = _freshnessCatchUpInFlight.asStateFlow()
     private var onFreshnessCatchUpTriggered: ((RaftFreshnessTrigger, String) -> Unit)? = null
 
     private val readStateProjection = ThreadReadStateProjection()
@@ -946,6 +949,7 @@ internal class SharedThreadStore(
                 if (!wasActive && active && normalizedServerId != null) {
                     freshnessGate.onVisibilityChanged(visible = true, serverId = normalizedServerId)?.let { trigger ->
                         freshnessCatchUpInFlight = true
+                        _freshnessCatchUpInFlight.value = true
                         trigger to normalizedServerId
                     }
                 } else {
@@ -976,6 +980,7 @@ internal class SharedThreadStore(
                 val serverId = freshnessServerId ?: return
                 val trigger = freshnessGate.onEvent(event, serverId, visible = freshnessActive) ?: return
                 freshnessCatchUpInFlight = true
+                _freshnessCatchUpInFlight.value = true
                 trigger to serverId
             }
         if (fired != null) {
@@ -1036,11 +1041,14 @@ internal class SharedThreadStore(
                 val serverId = freshnessServerId
                 if (serverId == null && freshnessObserveJob == null) {
                     freshnessGate.reset()
+                    _freshnessCatchUpInFlight.value = false
                     null
                 } else if (nextTrigger != null && serverId != null) {
                     freshnessCatchUpInFlight = true
+                    _freshnessCatchUpInFlight.value = true
                     nextTrigger to serverId
                 } else {
+                    _freshnessCatchUpInFlight.value = false
                     null
                 }
             }
@@ -1057,6 +1065,7 @@ internal class SharedThreadStore(
             freshnessCatchUpJob?.cancel()
             freshnessCatchUpJob = null
             freshnessCatchUpInFlight = false
+            _freshnessCatchUpInFlight.value = false
             freshnessActive = false
             freshnessServerId = null
             onFreshnessCatchUpTriggered = null
@@ -5752,6 +5761,10 @@ internal class SharedThreadViewModel(
     fun applyReplyThreadReadNow(parentMessageId: String, threadChannelId: String?) {
         store.applyReplyThreadReadNow(parentMessageId, threadChannelId)
     }
+
+    /** True while a reconnect or foreground freshness catch-up is in flight (#proj-mobile:#653). */
+    val freshnessCatchUpInFlightFlow: StateFlow<Boolean>
+        get() = store.freshnessCatchUpInFlightFlow
 
     fun setFreshnessObserver(
         serverId: String?,

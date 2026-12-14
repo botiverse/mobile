@@ -224,10 +224,8 @@ internal fun RaftAppShellSurface(
         }
     val wideComposerOnly = topNavigation != null && !topBarShown && composerOnlyRoom
     val effectiveModalHostState = modalHostState ?: ownedModalHostState
-    val effectiveTopNoticeBanner: (@Composable () -> Unit)? =
-        if (networkStatus == RaftAppShellNetworkStatus.Offline) null else topNoticeBanner
     val bodyTopBanner: (@Composable () -> Unit)? =
-        if (topNavigation == null) effectiveTopNoticeBanner else null
+        if (topNavigation == null) topNoticeBanner else null
     RaftInputFocusDismissHost { focusDismissModifier ->
         val drawerOpenGesture = LocalRaftHomeDrawerOpenGesture.current
         val focusOwnerRegistry = LocalRaftInputFocusOwnerRegistry.current
@@ -282,8 +280,8 @@ internal fun RaftAppShellSurface(
                             )
                         }
                     }
-                    if (topNavigation != null && topBarShown && effectiveTopNoticeBanner != null) {
-                        effectiveTopNoticeBanner()
+                    if (topNavigation != null && topBarShown && topNoticeBanner != null) {
+                        topNoticeBanner()
                         Box(
                             modifier =
                                 Modifier

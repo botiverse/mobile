@@ -1465,6 +1465,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         refresh = true,
                         pullRefresh = false,
                         headerIndicator = shownRowsAreOld(),
+                        freshnessCatchUp = true,
                         intent = SharedActivityIntent.Refresh,
                         fetchReason = InboxFetchReason.Visibility
                     )
@@ -1634,12 +1635,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             val shouldClearFlags =
                 synchronized(realtimeOwnerLock) {
                     clearedGeneration == loadGeneration &&
-                        (_state.value.silentPullRefreshing || _state.value.backgroundRefreshing)
+                        (_state.value.catchUpRefreshing || _state.value.silentPullRefreshing || _state.value.backgroundRefreshing)
                 }
             if (shouldClearFlags) {
                 _state.update { state ->
                     state.copy(
                         backgroundRefreshing = false,
+                        catchUpRefreshing = false,
                         silentPullRefreshing = false,
                     )
                 }
@@ -2256,6 +2258,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         refreshing = false,
                         pullRefreshing = false,
                         backgroundRefreshing = false,
+                        catchUpRefreshing = false,
                         silentPullRefreshing = false,
                         errorCode = null,
                         loadMoreErrorCode = null,
@@ -6017,6 +6020,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         pullRefresh: Boolean = false,
         backgroundRefresh: Boolean = false,
         headerIndicator: Boolean = false,
+        freshnessCatchUp: Boolean = false,
         intent: SharedActivityIntent,
         /** Why the first page is read; sent as `X-Raft-Fetch-Reason` (see [InboxFetchReason]). */
         fetchReason: InboxFetchReason? = null,
@@ -6086,6 +6090,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     // to cancel and restart the first.
                     val inFlightAgeMillis = foregroundResetLoadStartedAtMillis?.let { startedAt -> nowMillis() - startedAt }
                     if (activityRefreshJoinsInFlightLoad(inFlightAgeMillis, refreshCoalesceWindowMillis)) {
+                        if (freshnessCatchUp && current.snapshot != null && !current.catchUpRefreshing) {
+                            _state.update { state -> state.copy(catchUpRefreshing = true) }
+                        }
                         diagnosticsLogger(
                             "store_load domain=activity phase=coalesced intent=refresh " +
                                 "generation=$loadGeneration inFlightAgeMs=$inFlightAgeMillis"
@@ -6136,17 +6143,20 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 loadOutcome?.complete(false)
                 val outcome = CompletableDeferred<Boolean>()
                 loadOutcome = outcome
-                // This load owns the background and silent-pull flags now: a superseded load's
-                // clean-up below is fenced off by the generation.
+                // This load owns the background, catch-up, and silent-pull flags now: a superseded
+                // load's clean-up below is fenced off by the generation.
                 val backgroundRefreshing = refresh && effectiveBackgroundRefresh && _state.value.snapshot != null
+                val catchUpRefreshing = refresh && freshnessCatchUp && _state.value.snapshot != null
                 val silentPullRefreshing = refresh && isSilentPull && _state.value.snapshot != null
                 if (
                     _state.value.backgroundRefreshing != backgroundRefreshing ||
+                    _state.value.catchUpRefreshing != catchUpRefreshing ||
                     _state.value.silentPullRefreshing != silentPullRefreshing
                 ) {
                     _state.update { state ->
                         state.copy(
                             backgroundRefreshing = backgroundRefreshing,
+                            catchUpRefreshing = catchUpRefreshing,
                             silentPullRefreshing = silentPullRefreshing,
                         )
                     }
@@ -6492,11 +6502,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             }
                             if (
                                 generation == loadGeneration &&
-                                ((effectiveBackgroundRefresh && _state.value.backgroundRefreshing) || _state.value.silentPullRefreshing)
+                                (
+                                    (effectiveBackgroundRefresh && _state.value.backgroundRefreshing) ||
+                                        _state.value.catchUpRefreshing ||
+                                        _state.value.silentPullRefreshing
+                                )
                             ) {
                                 _state.update { state ->
                                     state.copy(
                                         backgroundRefreshing = if (effectiveBackgroundRefresh) false else state.backgroundRefreshing,
+                                        catchUpRefreshing = false,
                                         silentPullRefreshing = false,
                                     )
                                 }
@@ -10530,6 +10545,12 @@ data class SharedActivityState(
      * error state, and shows no refresh chrome at all (ticket 67609860).
      */
     val backgroundRefreshing: Boolean = false,
+    /**
+     * A reconnect or foreground freshness catch-up (`refreshForFreshness`) is in flight over
+     * already shown rows (#proj-mobile:#653). Surfaces `"Updating…"` in the header only if it runs
+     * past `RaftHeaderStatusTitleDefaults.ShowDelayMillis` (500 ms).
+     */
+    val catchUpRefreshing: Boolean = false,
     /**
      * A user-initiated silent pull-to-refresh (`mobile_realtime_pull_refresh_off_v0`) is in flight
      * over shown rows (#proj-mobile:#653). Surfaces `"Updating…"` in the header only if it runs

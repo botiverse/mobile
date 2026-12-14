@@ -1600,8 +1600,7 @@ internal fun rememberThreadDeferredLoadingScaffoldSlots(
             val threadHeaderStatus =
                 rememberThreadHeaderSyncStatusUi(
                     serverId = optimisticComposerHost?.serverId,
-                    payload = payload,
-                    forceUpdating = true,
+                    allowUpdating = false,
                 )
             ThreadPageHeader(
                 payload = payload,

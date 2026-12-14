@@ -253,9 +253,9 @@ fun RaftHeaderStatusTitle(
         val width = constraints.constrainWidth(contentWidth)
         val titlePlaceable = titlePlaceables.firstOrNull()
         val titleBaseline = titlePlaceable?.get(FirstBaseline)?.takeIf { it != AlignmentLine.Unspecified }
-        val alignmentLines =
+        val alignmentLines: Map<AlignmentLine, Int> =
             if (titlePlaceable != null && titleBaseline != null) {
-                mapOf(FirstBaseline to (height - titlePlaceable.height) / 2 + titleBaseline)
+                mapOf<AlignmentLine, Int>(FirstBaseline to (height - titlePlaceable.height) / 2 + titleBaseline)
             } else {
                 emptyMap()
             }

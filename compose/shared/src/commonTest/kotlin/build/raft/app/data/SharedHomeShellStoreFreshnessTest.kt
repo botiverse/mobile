@@ -9,6 +9,9 @@ import build.raft.app.model.Presence
 import build.raft.app.model.ServerId
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -350,6 +353,40 @@ class SharedHomeShellStoreFreshnessTest {
         store.requestSilentPull()
         runCurrent()
         assertEquals(1, homeRefreshAttempts)
+        store.clear()
+    }
+
+    @Test
+    fun homeCatchUpInFlightSpansRealSuspendedRefreshDuration() = runTest {
+        val nowMs = 1_000L
+        val freshness = MutableSharedFlow<RaftFreshnessEvent>(extraBufferCapacity = 16)
+        val refreshGate = CompletableDeferred<Boolean>()
+        val store =
+            SharedHomeShellStore(
+                homeState = MutableStateFlow(SharedHomeState()),
+                activityState = MutableStateFlow(SharedActivityState()),
+                searchSavedState = MutableStateFlow(SharedHomeSearchSavedState()),
+                dispatchHome = {},
+                dispatchActivity = {},
+                dispatchSearchSaved = {},
+                scope = backgroundScope,
+                freshness = freshness,
+                freshnessNowMillis = { nowMs },
+                freshnessLiveConnectionToken = { 9L },
+                refreshHomeForFreshness = { refreshGate.await() },
+            )
+        store.dispatch(SharedHomeShellIntent.SetSelectedTab("home"))
+        store.setFreshnessScope(serverId = "server-1", visible = true)
+        runCurrent()
+        assertFalse(store.homeCatchUpInFlight.value)
+
+        store.requestSilentPull()
+        runCurrent()
+        assertTrue(store.homeCatchUpInFlight.value, "homeCatchUpInFlight must stay true while refresh awaits network")
+
+        refreshGate.complete(true)
+        runCurrent()
+        assertFalse(store.homeCatchUpInFlight.value, "homeCatchUpInFlight must clear once the suspended refresh settles")
         store.clear()
     }
 }

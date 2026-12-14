@@ -448,7 +448,6 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
         // A reply thread's conversation name (web ThreadPanelHeader): the subtitle opens the parent
         // message in its channel or DM, so it needs the title view's own subtitle label.
         let subtitleTap = (lastExtras["subtitleTap"] as? Bool) ?? false
-        let statusTap = (lastExtras["statusTap"] as? Bool) ?? false
         // A title that opens a menu drawn by the page (Home's server switcher): its chevron,
         // "down" while closed, "up" while open.
         let chevron = lastExtras["chevron"] as? String
@@ -494,13 +493,6 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
                 subtitleLabel.isUserInteractionEnabled = true
                 subtitleLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(subtitleTapped)))
                 subtitleLabel.accessibilityTraits.insert(.button)
-            }
-            if statusTap, let statusRow = view.statusRow {
-                statusRow.isUserInteractionEnabled = true
-                statusRow.isAccessibilityElement = true
-                statusRow.accessibilityLabel = status
-                statusRow.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(statusTapped)))
-                statusRow.accessibilityTraits.insert(.button)
             }
             if titleTap {
                 view.isUserInteractionEnabled = true
@@ -654,10 +646,6 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
 
     @objc private func subtitleTapped() {
         _ = bridge.actionTapped(id: "subtitle")
-    }
-
-    @objc private func statusTapped() {
-        _ = bridge.actionTapped(id: "status")
     }
 
     private struct Action {
@@ -1140,9 +1128,6 @@ final class RaftNativeNavTitleView: UIStackView {
     /// The subtitle line, when there is one (the host makes it tappable).
     private(set) var subtitleLabel: UILabel?
 
-    /// The in-place status row (`[spinner + status]`), when connection/sync status replaces the title.
-    private(set) var statusRow: UIStackView?
-
     /// The app-drawn tile / avatar's size in points (shared RaftNativeNavBarTitleImageSize).
     static let leadingImagePoints: CGFloat = 28
 
@@ -1211,7 +1196,6 @@ final class RaftNativeNavTitleView: UIStackView {
             row.addArrangedSubview(spinner)
             row.addArrangedSubview(statusLabel)
             text.addArrangedSubview(row)
-            statusRow = row
         } else {
             let titleLabel = UILabel()
             titleLabel.attributedText = NSAttributedString(

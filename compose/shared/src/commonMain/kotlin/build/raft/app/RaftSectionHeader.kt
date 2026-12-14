@@ -216,7 +216,6 @@ internal fun RaftTopPageHeader(
     /** In-place Telegram-style connection/sync status replacing the title text (#proj-mobile:#653). */
     headerStatus: String? = null,
     headerStatusShowDelayMillis: Long = RaftHeaderStatusTitleDefaults.ShowDelayMillis,
-    onHeaderStatusClick: (() -> Unit)? = null,
     leadingContent: (@Composable BoxScope.() -> Unit)? = null,
     titleLeadingContent: (@Composable RowScope.() -> Unit)? = null,
     titleContent: (@Composable RowScope.() -> Unit)? = null,
@@ -295,7 +294,6 @@ internal fun RaftTopPageHeader(
             interceptsBack = nativeInterceptsBack,
             onTitleClick = onTitleClick ?: nativeOnTitleClick,
             onSubtitleClick = nativeOnSubtitleClick,
-            onStatusClick = onHeaderStatusClick,
             titleImage = nativeTitleImage,
             preservePrefilledActions = nativePreservePrefilledActions,
         )
@@ -415,7 +413,6 @@ internal fun RaftTopPageHeader(
                             modifier = Modifier.then(if (subtitleContent == null) Modifier.alignByBaseline() else Modifier),
                             showDelayMillis = headerStatusShowDelayMillis,
                             textStyle = titleStyle,
-                            onStatusClick = onHeaderStatusClick,
                         )
                         if (subtitleContent != null) {
                             Box(Modifier.raftSlot("panel-meta").weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -478,7 +475,6 @@ internal fun RaftTopPageHeader(
                             status = headerStatus,
                             showDelayMillis = headerStatusShowDelayMillis,
                             textStyle = titleStyle,
-                            onStatusClick = onHeaderStatusClick,
                         )
                     }
                 }
@@ -533,7 +529,6 @@ internal fun RaftPanelBackHeader(
     /** In-place Telegram-style connection/sync status replacing the title text (#proj-mobile:#653). */
     headerStatus: String? = null,
     headerStatusShowDelayMillis: Long = RaftHeaderStatusTitleDefaults.ShowDelayMillis,
-    onHeaderStatusClick: (() -> Unit)? = null,
     onTitleClick: (() -> Unit)? = null,
     subtitleContent: (@Composable () -> Unit)? = null,
     leadingContent: (@Composable () -> Unit)? = null,
@@ -573,7 +568,6 @@ internal fun RaftPanelBackHeader(
             extras = RaftNativeNavBarTitleExtras(refreshing = refreshing, status = nativeStatusText),
             onBack = onBack,
             onTitleClick = onTitleClick,
-            onStatusClick = onHeaderStatusClick,
         )
     ) {
         RaftNativeNavBarHeadSpacer(
@@ -672,7 +666,6 @@ internal fun RaftPanelBackHeader(
                                 modifier = Modifier.then(if (subtitleContent == null) Modifier.alignByBaseline() else Modifier),
                                 showDelayMillis = headerStatusShowDelayMillis,
                                 textStyle = RaftPanelHeaderTitleStyle,
-                                onStatusClick = onHeaderStatusClick,
                             )
                             if (subtitleContent != null) {
                                 Box(Modifier.raftSlot("panel-meta").weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -731,7 +724,6 @@ internal fun RaftPanelBackHeader(
                                 status = headerStatus,
                                 showDelayMillis = headerStatusShowDelayMillis,
                                 textStyle = RaftPanelHeaderTitleStyle,
-                                onStatusClick = onHeaderStatusClick,
                             )
                         }
                     }

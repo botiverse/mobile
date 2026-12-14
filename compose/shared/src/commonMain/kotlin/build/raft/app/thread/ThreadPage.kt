@@ -5024,6 +5024,7 @@ private fun SharedThreadRouteContentContent(
                 plainCandidateCensusSession = plainCandidateCensusSession,
                 messageMutationHost = messageMutationHost,
                 linkNavigator = linkNavigator,
+                threadHeaderCatchUpFlow = threadViewModel.freshnessCatchUpInFlightFlow,
             )
         val threadTaskConversationHead =
             rememberThreadTaskConversationHead(

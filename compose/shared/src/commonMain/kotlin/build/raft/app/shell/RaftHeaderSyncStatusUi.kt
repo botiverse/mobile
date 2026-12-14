@@ -2,6 +2,7 @@ package build.raft.app.shell
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import build.raft.app.data.ProcessRaftHostNetworkState
 import build.raft.app.data.RaftHeaderSyncStatus
@@ -35,6 +36,13 @@ internal fun raftHeaderSyncStatusShowDelayMillis(status: RaftHeaderSyncStatus?):
         -> RaftHeaderStatusTitleDefaults.ShowDelayMillis
     }
 
+/**
+ * Test-only override for [RaftHeaderSyncStatusUi.showDelayMillis] (e.g. `0L` in screenshot tests
+ * so [build.raft.designsystem.components.RaftHeaderStatusTitle] renders the active status on frame
+ * 0 without wall-clock `delay` races). Production always leaves this `null`.
+ */
+internal val LocalRaftHeaderStatusShowDelayOverride = compositionLocalOf<Long?> { null }
+
 @Composable
 internal fun rememberRaftHeaderSyncStatusUi(
     serverId: String?,
@@ -43,6 +51,7 @@ internal fun rememberRaftHeaderSyncStatusUi(
 ): RaftHeaderSyncStatusUi {
     val hostOnline by ProcessRaftHostNetworkState.online.collectAsState()
     val disconnectedServerIds by ProcessRaftSocketDowntime.disconnectedServerIds.collectAsState()
+    val delayOverride = LocalRaftHeaderStatusShowDelayOverride.current
     val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
     val socketConnecting = cleanServerId != null && cleanServerId in disconnectedServerIds
     val resolved =
@@ -62,7 +71,7 @@ internal fun rememberRaftHeaderSyncStatusUi(
     return RaftHeaderSyncStatusUi(
         status = resolved,
         text = text,
-        showDelayMillis = raftHeaderSyncStatusShowDelayMillis(resolved),
+        showDelayMillis = delayOverride ?: raftHeaderSyncStatusShowDelayMillis(resolved),
     )
 }
 

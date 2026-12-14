@@ -9,7 +9,8 @@ import kotlinx.coroutines.flow.asStateFlow
  * Telegram-style header connection / sync status ladder (#proj-mobile:#653):
  * - [WaitingForNetwork]: host OS reports offline (`"Waiting for network…"`).
  * - [Connecting]: host is online, active server realtime socket is down/reconnecting (`"Connecting…"`).
- * - [Updating]: host is online and socket is connected/idle, active surface is loading/refreshing (`"Updating…"`).
+ * - [Updating]: host is online and socket is connected/idle, active surface is running a
+ *   reconnect/foreground catch-up or a silent pull with no spinner of its own (`"Updating…"`).
  */
 @RaftCoreInternalApi
 enum class RaftHeaderSyncStatus {

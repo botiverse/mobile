@@ -951,6 +951,7 @@ internal data class RaftHomePayload(
     val notifications: List<RaftHomeNotificationItem> = emptyList(),
     val serverSwitcherExpanded: Boolean = false,
     val contentRefreshing: Boolean = false,
+    val headerSyncUpdating: Boolean = false,
     val contentRefreshEnabled: Boolean = true,
     val applyTopSafeArea: Boolean = true,
     val activitySelected: Boolean = false,
@@ -1114,6 +1115,7 @@ private fun RaftHomePageContent(routeVisibleTick: Int = 0) {
         savedCount = payload.savedCount,
         notifications = payload.notifications,
         contentRefreshing = payload.contentRefreshing,
+        headerSyncUpdating = payload.headerSyncUpdating,
         contentRefreshEnabled = payload.contentRefreshEnabled,
         serverSwitcherExpanded = payload.serverSwitcherExpanded,
         applyTopSafeArea = payload.applyTopSafeArea,
@@ -1920,6 +1922,7 @@ internal data class RaftStructuralHomeShellData(
     /** botiverse/slock #12066: the unread reads failed with `503 rw_unconfigured`; the notice says unavailable. */
     val unreadUnavailable: Boolean = false,
     val contentRefreshing: Boolean = false,
+    val headerSyncUpdating: Boolean = false,
     val contentRefreshEnabled: Boolean = true,
     val serverSwitcherExpanded: Boolean = false,
     val serverDrawerEnabled: Boolean = false,
@@ -2079,6 +2082,7 @@ internal fun RaftStructuralHomeShell(
     unreadStale: Boolean = false,
     unreadUnavailable: Boolean = false,
     contentRefreshing: Boolean = false,
+    headerSyncUpdating: Boolean = false,
     contentRefreshEnabled: Boolean = true,
     serverSwitcherExpanded: Boolean = false,
     serverDrawerEnabled: Boolean = false,
@@ -2227,6 +2231,7 @@ internal fun RaftStructuralHomeShell(
                 unreadStale = unreadStale,
                 unreadUnavailable = unreadUnavailable,
                 contentRefreshing = contentRefreshing,
+                headerSyncUpdating = headerSyncUpdating,
                 contentRefreshEnabled = contentRefreshEnabled,
                 serverSwitcherExpanded = serverSwitcherExpanded,
                 serverDrawerEnabled = serverDrawerEnabled,
@@ -2364,6 +2369,7 @@ private fun RaftStructuralHomeShellContent(
     val unreadStale = data.unreadStale
     val unreadUnavailable = data.unreadUnavailable
     val contentRefreshing = data.contentRefreshing
+    val headerSyncUpdating = data.headerSyncUpdating
     val contentRefreshEnabled = data.contentRefreshEnabled
     val serverSwitcherExpanded = data.serverSwitcherExpanded
     val serverDrawerEnabled = data.serverDrawerEnabled
@@ -2950,7 +2956,7 @@ private fun RaftStructuralHomeShellContent(
     val homeHeaderStatus =
         rememberRaftHeaderSyncStatusUi(
             serverId = currentServerId,
-            updating = contentRefreshing || showLoadingSkeletons,
+            updating = headerSyncUpdating && !showLoadingSkeletons,
             pullRefreshing = pullRefreshing,
         )
     // artin 2026-08-06 ruling (task #113): app update does NOT go through the

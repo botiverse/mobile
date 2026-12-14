@@ -1271,7 +1271,7 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                 val threadHeaderStatus =
                     rememberThreadHeaderSyncStatusUi(
                         serverId = forwardServerId?.value,
-                        payload = payload,
+                        allowUpdating = !renderEarlyLoadingShell && payload.status != "loading",
                     )
                 ThreadPageHeader(
                     onOpenTimeline =

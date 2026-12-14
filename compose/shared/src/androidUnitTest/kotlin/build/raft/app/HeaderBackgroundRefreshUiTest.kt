@@ -1,5 +1,6 @@
 package build.raft.app
 
+import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,9 +32,13 @@ import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
 import build.raft.app.resources.StringDesc
 import build.raft.app.shell.LocalRaftNativeNavBar
+import build.raft.app.shell.RaftAppShellNetworkStatus
+import build.raft.app.shell.RaftAppShellSurface
 import build.raft.app.shell.RaftNativeNavBarBridge
 import build.raft.app.shell.RaftNativeNavBarListener
 import build.raft.app.shell.RaftNativeTabBarAvatar
+import build.raft.app.shell.rememberRaftAppShellScope
+import build.raft.app.thread.LocalThreadHeaderCatchUpFlow
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.ThreadPageHeader
@@ -42,6 +47,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -101,7 +107,7 @@ class HeaderBackgroundRefreshUiTest {
     }
 
     @Test
-    fun threadHeaderPublishesStatusOnlyPastDelayAndNeverLegacyRefreshingSpinner() =
+    fun threadHeaderKeepsTitleOnInitialLoadAndBackgroundRefreshAndShowsUpdatingOnlyForCatchUp() =
         runRobolectricComposeUiTest {
             mainClock.autoAdvance = false
             fun settleFrames() {
@@ -113,22 +119,15 @@ class HeaderBackgroundRefreshUiTest {
             val bridge = RaftNativeNavBarBridge()
             val recorder = NativeNavExtrasRecorder()
             bridge.attachListener(recorder)
+            val catchUpFlow = MutableStateFlow(false)
 
             var payload by
                 mutableStateOf(
                     RaftThreadScreenPayload(
                         title = "engineering",
-                        status = "content",
+                        status = "loading",
                         backgroundRefreshing = true,
-                        messages =
-                            listOf(
-                                RaftThreadMessageItem(
-                                    id = "m1",
-                                    authorId = "u1",
-                                    authorName = "Artin",
-                                    body = "Already cached",
-                                )
-                            ),
+                        messages = emptyList(),
                     )
                 )
 
@@ -137,9 +136,14 @@ class HeaderBackgroundRefreshUiTest {
                 CompositionLocalProvider(
                     LocalActivity provides RaftPageActivity(pager),
                     LocalRaftNativeNavBar provides bridge,
+                    LocalThreadHeaderCatchUpFlow provides catchUpFlow,
                 ) {
                     RaftDesignSystemTheme {
-                        val statusUi = rememberThreadHeaderSyncStatusUi(serverId = "srv-1", payload = payload)
+                        val statusUi =
+                            rememberThreadHeaderSyncStatusUi(
+                                serverId = "srv-1",
+                                allowUpdating = payload.status != "loading",
+                            )
                         ThreadPageHeader(
                             payload = payload,
                             headerStatus = statusUi.text,
@@ -158,15 +162,44 @@ class HeaderBackgroundRefreshUiTest {
             }
 
             settleFrames()
-            // Before 500ms, neither legacy refreshing spinner nor "Updating…" appears.
-            mainClock.advanceTimeBy(300L)
+            // Even if a freshness catch-up is active while initial loading skeleton is shown,
+            // "Updating…" stays suppressed so the title renders immediately (#647).
+            runOnIdle { catchUpFlow.value = true }
+            mainClock.advanceTimeBy(1_200L)
             settleFrames()
-            val earlyExtras = Json.parseToJsonElement(recorder.lastExtrasJson).jsonObject
-            assertEquals(JsonPrimitive(false), earlyExtras["refreshing"] ?: JsonPrimitive(false))
-            assertEquals(null, earlyExtras["status"])
+            val loadingExtras = Json.parseToJsonElement(recorder.lastExtrasJson).jsonObject
+            assertEquals(JsonPrimitive(false), loadingExtras["refreshing"] ?: JsonPrimitive(false))
+            assertEquals(null, loadingExtras["status"])
             onNodeWithContentDescription("Refreshing").assertDoesNotExist()
 
-            // Past 500ms, native nav bar publishes "Updating…".
+            // Even while loaded + backgroundRefreshing (without catch-up), routine background refreshes stay quiet.
+            runOnIdle {
+                catchUpFlow.value = false
+                payload =
+                    payload.copy(
+                        status = "content",
+                        backgroundRefreshing = true,
+                        messages =
+                            listOf(
+                                RaftThreadMessageItem(
+                                    id = "m1",
+                                    authorId = "u1",
+                                    authorName = "Artin",
+                                    body = "Already cached",
+                                )
+                            ),
+                    )
+            }
+            mainClock.advanceTimeBy(800L)
+            settleFrames()
+            assertEquals(null, Json.parseToJsonElement(recorder.lastExtrasJson).jsonObject["status"])
+
+            // A real freshness catch-up publishes "Updating…" only after 500ms.
+            runOnIdle { catchUpFlow.value = true }
+            mainClock.advanceTimeBy(300L)
+            settleFrames()
+            assertEquals(null, Json.parseToJsonElement(recorder.lastExtrasJson).jsonObject["status"])
+
             mainClock.advanceTimeBy(250L)
             settleFrames()
             val updatingExtras = Json.parseToJsonElement(recorder.lastExtrasJson).jsonObject
@@ -182,7 +215,56 @@ class HeaderBackgroundRefreshUiTest {
         }
 
     @Test
-    fun homeHeaderShowsInPlaceStatusPastDelayAndKeepsTitleCleanWhenFast() =
+    fun threadLoadingShellStillShowsConnectingWhenSocketDisconnected() =
+        runRobolectricComposeUiTest {
+            mainClock.autoAdvance = false
+            fun settleFrames() {
+                Snapshot.sendApplyNotifications()
+                mainClock.advanceTimeByFrame()
+                waitForIdle()
+            }
+
+            ProcessRaftSocketDowntime.noteNotConnected("srv-1")
+            val payload = RaftThreadScreenPayload(title = "engineering", status = "loading")
+
+            setContent {
+                val pager = remember { testPager() }
+                CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+                    RaftDesignSystemTheme {
+                        val statusUi =
+                            rememberThreadHeaderSyncStatusUi(
+                                serverId = "srv-1",
+                                allowUpdating = payload.status != "loading",
+                            )
+                        ThreadPageHeader(
+                            payload = payload,
+                            headerStatus = statusUi.text,
+                            headerStatusShowDelayMillis = statusUi.showDelayMillis,
+                            applyTopSafeArea = false,
+                            showBack = true,
+                            onBack = {},
+                            onOpenInChannel = {},
+                            onOpenMemberProfile = {},
+                            onOpenSearch = {},
+                            onShowMembers = {},
+                            onShowSettings = {},
+                        )
+                    }
+                }
+            }
+
+            settleFrames()
+            mainClock.advanceTimeBy(900L)
+            settleFrames()
+            onNodeWithContentDescription("Connecting…", useUnmergedTree = true).assertDoesNotExist()
+
+            mainClock.advanceTimeBy(200L)
+            settleFrames()
+            onNodeWithContentDescription("Connecting…", useUnmergedTree = true).assertIsDisplayed()
+        }
+
+    @Test
+    fun homeHeaderShowsUpdatingOnlyForCatchUpOverContentAndNeverForRoutineRefreshOrSkeleton() =
         runRobolectricComposeUiTest {
             mainClock.autoAdvance = false
             fun settleFrames() {
@@ -192,6 +274,8 @@ class HeaderBackgroundRefreshUiTest {
             }
 
             var contentRefreshing by mutableStateOf(true)
+            var headerSyncUpdating by mutableStateOf(false)
+            var showLoadingSkeletons by mutableStateOf(false)
 
             setContent {
                 val pager = remember { testPager() }
@@ -209,7 +293,8 @@ class HeaderBackgroundRefreshUiTest {
                                 )
                             ),
                         contentRefreshing = contentRefreshing,
-                        showLoadingSkeletons = false,
+                        headerSyncUpdating = headerSyncUpdating,
+                        showLoadingSkeletons = showLoadingSkeletons,
                         showBottomBar = false,
                         searchAndActivityOnShellNav = true,
                         applyTopSafeArea = false,
@@ -217,16 +302,33 @@ class HeaderBackgroundRefreshUiTest {
                 }
             }
 
+            // Routine background contentRefreshing over cached rows never triggers "Updating…".
+            settleFrames()
+            mainClock.advanceTimeBy(800L)
             settleFrames()
             onNodeWithText("general", useUnmergedTree = true).assertIsDisplayed()
             onNodeWithContentDescription("Refreshing").assertDoesNotExist()
             onNodeWithContentDescription("Updating…", useUnmergedTree = true).assertDoesNotExist()
 
-            // Past 500ms, the server name cross-fades to "Updating…".
+            // Initial skeleton also suppresses "Updating…" so the header does not double-indicate.
+            runOnIdle {
+                showLoadingSkeletons = true
+                headerSyncUpdating = true
+            }
+            mainClock.advanceTimeBy(800L)
+            settleFrames()
+            onNodeWithContentDescription("Updating…", useUnmergedTree = true).assertDoesNotExist()
+
+            // Catch-up / silent pull over rendered rows surfaces "Updating…" after 500ms.
+            runOnIdle {
+                showLoadingSkeletons = false
+                contentRefreshing = false
+                headerSyncUpdating = true
+            }
+            settleFrames()
             mainClock.advanceTimeBy(550L)
             settleFrames()
             onNodeWithContentDescription("Updating…", useUnmergedTree = true).assertIsDisplayed()
-            onNodeWithContentDescription("Refreshing").assertDoesNotExist()
 
             // Realtime disconnect swaps immediately to "Connecting…" without waiting again.
             runOnIdle { ProcessRaftSocketDowntime.noteNotConnected("srv-1") }
@@ -237,7 +339,7 @@ class HeaderBackgroundRefreshUiTest {
             // Recovery clears after the minimum visible dwell (600ms).
             runOnIdle {
                 ProcessRaftSocketDowntime.noteConnected("srv-1")
-                contentRefreshing = false
+                headerSyncUpdating = false
             }
             mainClock.advanceTimeBy(700L)
             settleFrames()
@@ -248,7 +350,7 @@ class HeaderBackgroundRefreshUiTest {
         }
 
     @Test
-    fun activityHeaderShowsUpdatingPastDelayForSlowSilentPullAndClearsWhenDone() =
+    fun activityHeaderShowsUpdatingOnlyForCatchUpOrSilentPullAndNeverForRoutineRefreshOrFirstLoad() =
         runRobolectricComposeUiTest {
             mainClock.autoAdvance = false
             fun settleFrames() {
@@ -281,7 +383,9 @@ class HeaderBackgroundRefreshUiTest {
                         selectedFilter = InboxFilter.All,
                         snapshot = snapshot,
                         loaded = true,
+                        refreshing = true,
                         backgroundRefreshing = true,
+                        catchUpRefreshing = false,
                         silentPullRefreshing = false,
                     )
                 )
@@ -302,16 +406,16 @@ class HeaderBackgroundRefreshUiTest {
                 }
             }
 
-            // Quiet background reconcile never triggers header status.
+            // Routine refreshing / backgroundRefreshing over cached rows never triggers header status.
             settleFrames()
-            mainClock.advanceTimeBy(600L)
+            mainClock.advanceTimeBy(800L)
             settleFrames()
             onNodeWithContentDescription("Refreshing").assertDoesNotExist()
             onNodeWithContentDescription("Updating…", useUnmergedTree = true).assertDoesNotExist()
 
-            // Slow user silent pull surfaces "Updating…" after 500ms while preserving the unread subtitle.
+            // Reconnect/foreground catch-up surfaces "Updating…" after 500ms while preserving the unread subtitle.
             runOnIdle {
-                state = state.copy(silentPullRefreshing = true)
+                state = state.copy(refreshing = false, backgroundRefreshing = false, catchUpRefreshing = true)
             }
             settleFrames()
             mainClock.advanceTimeBy(300L)
@@ -325,12 +429,46 @@ class HeaderBackgroundRefreshUiTest {
 
             // Clearing returns smoothly after the 600ms dwell.
             runOnIdle {
-                state = state.copy(silentPullRefreshing = false)
+                state = state.copy(catchUpRefreshing = false)
             }
             mainClock.advanceTimeBy(700L)
             settleFrames()
             mainClock.advanceTimeBy(250L)
             settleFrames()
             onNodeWithContentDescription("Updating…", useUnmergedTree = true).assertDoesNotExist()
+
+            // Slow user silent pull also surfaces "Updating…" after 500ms.
+            runOnIdle {
+                state = state.copy(silentPullRefreshing = true)
+            }
+            mainClock.advanceTimeBy(550L)
+            settleFrames()
+            onNodeWithContentDescription("Updating…", useUnmergedTree = true).assertIsDisplayed()
+        }
+
+    @Test
+    fun appShellSurfaceKeepsTopNoticeBannerVisibleWhileOffline() =
+        runRobolectricComposeUiTest {
+            setContent {
+                val pager = remember { testPager() }
+                CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+                    RaftDesignSystemTheme {
+                        val shellScope = rememberRaftAppShellScope()
+                        RaftAppShellSurface(
+                            shellScope = shellScope,
+                            bottomTabs = emptyList(),
+                            onBottomTabSelected = {},
+                            networkStatus = RaftAppShellNetworkStatus.Offline,
+                            showBottomTabs = false,
+                            topNavigation = { Text("TopBar") },
+                            topNoticeBanner = { Text("App update available") },
+                        ) {
+                            Text("Body")
+                        }
+                    }
+                }
+            }
+            waitForIdle()
+            onNodeWithText("App update available").assertIsDisplayed()
         }
 }

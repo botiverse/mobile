@@ -153,6 +153,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -342,16 +343,27 @@ internal fun threadHeaderDisplayTitle(
 ): String =
     threadHeaderSafeTitleOrNull(title) ?: threadHeaderFallbackTitle(surfaceKind)
 
+internal val LocalThreadHeaderCatchUpFlow =
+    compositionLocalOf<kotlinx.coroutines.flow.StateFlow<Boolean>?> { null }
+
 @Composable
 internal fun rememberThreadHeaderSyncStatusUi(
     serverId: String?,
-    payload: RaftThreadScreenPayload,
-    forceUpdating: Boolean = false,
-): RaftHeaderSyncStatusUi =
-    rememberRaftHeaderSyncStatusUi(
+    updating: Boolean = false,
+    allowUpdating: Boolean = true,
+): RaftHeaderSyncStatusUi {
+    val catchUpFlow = LocalThreadHeaderCatchUpFlow.current
+    val catchUpInFlight =
+        if (catchUpFlow != null) {
+            catchUpFlow.collectAsState().value
+        } else {
+            false
+        }
+    return rememberRaftHeaderSyncStatusUi(
         serverId = serverId,
-        updating = forceUpdating || payload.status == "loading" || payload.backgroundRefreshing,
+        updating = allowUpdating && (updating || catchUpInFlight),
     )
+}
 
 @Composable
 internal fun ThreadPageHeader(

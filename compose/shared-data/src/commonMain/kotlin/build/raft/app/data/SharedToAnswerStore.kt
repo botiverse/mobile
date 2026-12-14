@@ -66,6 +66,8 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
     val ended: Map<String, ToAnswerEnded> = emptyMap(),
     /** Last row opened in Activity's detail pane; cleared on server switch / reset / clear. */
     val opened: ToAnswerOpened? = null,
+    /** True while a reconnect/foreground freshness catch-up or silent pull is in flight over loaded rows (#proj-mobile:#653). */
+    val catchUpRefreshing: Boolean = false,
 ) {
     val loading: Boolean get() = status == ToAnswerStatus.Loading
     val loaded: Boolean get() = status == ToAnswerStatus.Loaded
@@ -209,6 +211,9 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
         val catchUpToken = Any()
         freshnessCatchUpJob?.cancel()
         freshnessInFlightToken = catchUpToken
+        if (_state.value.loaded && !_state.value.catchUpRefreshing) {
+            _state.value = _state.value.copy(catchUpRefreshing = true)
+        }
         freshnessCatchUpJob =
             scope.launch {
                 var succeeded = false
@@ -245,6 +250,9 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
             if (freshnessCatchUpJob?.isActive == false) {
                 freshnessCatchUpJob = null
             }
+            if (_state.value.catchUpRefreshing) {
+                _state.value = _state.value.copy(catchUpRefreshing = false)
+            }
             if (freshnessObservers.isEmpty()) {
                 freshnessGate.reset()
                 return
@@ -270,6 +278,9 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
         freshnessCatchUpJob?.cancel()
         freshnessCatchUpJob = null
         freshnessInFlightToken = null
+        if (_state.value.catchUpRefreshing) {
+            _state.value = _state.value.copy(catchUpRefreshing = false)
+        }
     }
 
     /**
@@ -310,6 +321,9 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
                 }
                 freshnessCatchUpJob?.cancel()
                 freshnessCatchUpJob = null
+                if (_state.value.catchUpRefreshing) {
+                    _state.value = _state.value.copy(catchUpRefreshing = false)
+                }
                 loadJob?.cancel()
                 scope.launch {
                     loadNow(cleanServerId)

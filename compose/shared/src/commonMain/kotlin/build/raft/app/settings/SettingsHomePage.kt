@@ -6494,9 +6494,8 @@ private fun RaftAppShellReadyContent(
                             rememberRaftHeaderSyncStatusUi(
                                 serverId = serverMenuModel?.currentServer?.id,
                                 updating =
-                                    sharedHomeHeaderRefreshing(homeState) ||
-                                        homeState.content is SharedHomeContentState.Loading ||
-                                        homeCatchUpInFlight,
+                                    homeCatchUpInFlight &&
+                                        homeState.content is SharedHomeContentState.Content,
                             )
                         RaftAppShellTopBar(
                             currentServer = serverMenuModel?.currentServer,

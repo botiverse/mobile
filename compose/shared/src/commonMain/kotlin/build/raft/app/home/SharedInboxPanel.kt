@@ -1632,9 +1632,9 @@ internal fun SharedActivityPanelContent(
     val serverScrollKey = state.ownerServerId ?: state.snapshot?.server?.id?.value
     val activityUpdating =
         if (toAnswerUiState.showing) {
-            toAnswerUiState.state.loading
+            toAnswerUiState.state.catchUpRefreshing && toAnswerUiState.state.loaded
         } else {
-            state.loading || state.refreshing || state.silentPullRefreshing || conversationListPending
+            (state.catchUpRefreshing || state.silentPullRefreshing) && state.snapshot != null
         }
     val activityPullRefreshing =
         if (toAnswerUiState.showing) toAnswerUiState.pullRefreshing else state.pullRefreshing
