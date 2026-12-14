@@ -531,6 +531,11 @@ import kotlinx.atomicfu.locks.synchronized
     val insertRetries: Int? = null,
     /** Non-null for a live-moved row re-read (#raft-architecture:#66, web `leftOut`): row reads that left it out so far. */
     val leftOutRetries: Int? = null,
+    /**
+     * #raft-architecture:#81: asked because a sync `inbox_row` change named the row while the list was not fresh
+     * enough to take it. Read even while the list is hidden (in the foreground).
+     */
+    val notFreshSync: Boolean = false,
 )
 
 /** A follow-up audit waiting for its delay (web `followupTimers`). */
