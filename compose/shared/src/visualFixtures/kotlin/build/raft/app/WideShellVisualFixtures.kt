@@ -57,7 +57,10 @@ import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
+import build.raft.app.settings.LocalSettingsAppearancePreviewTimeLabel
+import build.raft.app.settings.LocalSettingsAppearanceVisualSwitches
 import build.raft.app.settings.SettingsAppearanceContent
+import build.raft.app.settings.SettingsAppearanceVisualSwitches
 import build.raft.app.settings.SettingsDetailShell
 import build.raft.app.settings.RaftSettingsSearchContext
 import build.raft.app.settings.SettingsNativeDetailPage
@@ -100,12 +103,15 @@ import build.raft.app.thread.ThreadSplitDetailEdgeInset
 import build.raft.app.thread.threadComposerBottomPadding
 import build.raft.app.thread.threadHeaderFallbackDisplayModel
 import build.raft.app.thread.threadOlderMessagesStatusSpec
+import build.raft.app.thread.threadRuleOutset
 import build.raft.app.thread.threadTimelineOuterInset
 import build.raft.app.thread.key
 import build.raft.app.thread.raftMessageBodyTextStyle
 import build.raft.designsystem.components.RaftKeyGlyph
+import build.raft.designsystem.components.RaftSeparator
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.tokens.RaftUiDimensionTokens
 import kotlin.time.Instant
 
 /**
@@ -179,7 +185,7 @@ private fun WideShellFrame(selectedTab: String, content: @Composable () -> Unit)
                     listOf(
                         RaftBottomTabItemPayload("home", "Home", RaftLucideIconName.House, selected = selectedTab == "home"),
                         RaftBottomTabItemPayload("activity", "Activity", RaftLucideIconName.Activity, selected = selectedTab == "activity"),
-                        RaftBottomTabItemPayload("tasks", "Tasks", RaftLucideIconName.SquareCheckBig, selected = selectedTab == "tasks"),
+                        RaftBottomTabItemPayload("tasks", "Tasks", RaftLucideIconName.ListTodo, selected = selectedTab == "tasks"),
                         RaftBottomTabItemPayload("members", "Members", RaftLucideIconName.Users),
                     ),
                 onSelect = {},
@@ -489,6 +495,7 @@ private fun WideChannel(withThread: Boolean) {
             Row(modifier) {
                 WideConversation(Modifier.weight(1f).fillMaxHeight(), "#$channelName", wideChannelRows(withThread), "Message #$channelName")
                 if (withThread) {
+                    Box(Modifier.width(RaftAppStroke.Thin).fillMaxHeight().background(RaftTheme.colors.lineSeam))
                     // A side pane's page: its head ends in Close and has no Back (as the shell's thread column).
                     CompositionLocalProvider(LocalRaftSidePanePage provides remember { RaftSidePanePage(depth = 1) {} }) {
                         // The thread's column shares the row with the conversation: its head has Expand
@@ -599,9 +606,15 @@ private fun WideMessages(
     // ThreadMessagesList's history boundary row: the whole history is shown, so it says where the
     // conversation (or the replies) begins, after the origin row and above the first message.
     val beginning = threadOlderMessagesStatusSpec(canLoadMoreBefore = false, replyThread = replies)
+    val outerInset = threadTimelineOuterInset()
     Column(
-        // The timeline's side inset as ThreadMessagesList's contentPadding sets it.
-        modifier.background(RaftColor.Canvas).padding(top = RaftAppSpacing.Sm).padding(horizontal = threadTimelineOuterInset()),
+        // The timeline's side inset as ThreadMessagesList's contentPadding sets it; a reply
+        // thread's parent starts `timeline-start` below the header, ends `timeline-end` above a
+        // full-pane rule, and puts `timeline-start` + `TIMELINE_NOTICE_ROW` above its boundary notice.
+        modifier
+            .background(RaftColor.Canvas)
+            .padding(top = if (originRows > 0) ThreadTimelineStart else RaftAppSpacing.Sm)
+            .padding(horizontal = outerInset),
         verticalArrangement = if (dateLabel != null) Arrangement.Bottom else Arrangement.Top,
     ) {
         head?.invoke()
@@ -609,9 +622,10 @@ private fun WideMessages(
         dateLabel?.let { ThreadDateDivider(it) }
         messages.forEachIndexed { index, message ->
             if (originRows > 0 && index == originRows) {
-                // ThreadOriginCard ends the thread's root with its hairline.
-                Box(Modifier.fillMaxWidth().height(RaftAppStroke.Thin).background(RaftColor.BorderHairline))
-                beginning?.let { ThreadHistoryStatusRow(it, loadingRevealDelayMs = 0L) }
+                Spacer(Modifier.height(RaftUiDimensionTokens.Compact.spacingTimelineEnd))
+                RaftSeparator(Modifier.threadRuleOutset(outerInset))
+                Spacer(Modifier.height(ThreadTimelineStart))
+                beginning?.let { ThreadHistoryStatusRow(it, loadingRevealDelayMs = 0L, timelineNotice = true) }
             }
             ThreadMessageCard(
                 message = message,
@@ -684,17 +698,29 @@ private fun WideSettingsAppearance() {
         detailPane = { _, modifier ->
             Box(modifier) {
                 SettingsDetailShell(title = "Appearance", subtitle = "", iconName = RaftLucideIconName.Type, onBack = {}) {
-                    SettingsAppearanceContent(
-                        state = ScreenLoadState.Content(SettingsAppearanceSnapshot()),
-                        actionState = null,
-                        fontSizeDraft = "md",
-                        bottomContentPadding = 0.dp,
-                        onFontSizeDraftChange = {},
-                        onSave = {},
-                        onRetry = {},
-                        showModeCard = settingsAppearanceShowsModeCard(session),
-                        themeServerName = session.settingsThemeServer()?.name,
-                    )
+                    CompositionLocalProvider(
+                        LocalSettingsAppearancePreviewTimeLabel provides "20:30",
+                        LocalSettingsAppearanceVisualSwitches provides
+                            SettingsAppearanceVisualSwitches(
+                                showLiveAgentActivity = true,
+                                showAgentModelName = true,
+                                showSenderDescription = true,
+                                hideEmptySidebarSections = false,
+                                showAppOnlyRows = false,
+                            ),
+                    ) {
+                        SettingsAppearanceContent(
+                            state = ScreenLoadState.Content(SettingsAppearanceSnapshot()),
+                            actionState = null,
+                            fontSizeDraft = "md",
+                            bottomContentPadding = 0.dp,
+                            onFontSizeDraftChange = {},
+                            onSave = {},
+                            onRetry = {},
+                            showModeCard = settingsAppearanceShowsModeCard(session),
+                            themeServerName = session.settingsThemeServer()?.name,
+                        )
+                    }
                 }
             }
         },

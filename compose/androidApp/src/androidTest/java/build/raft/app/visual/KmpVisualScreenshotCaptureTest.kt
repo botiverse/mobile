@@ -805,6 +805,20 @@ class KmpVisualScreenshotCaptureTest {
         )
     }
 
+    @Test
+    fun captureThreadMessageRowSendFailed() {
+        captureKmpComponentCase(
+            caseId = "components.thread.message-row.send-failed",
+            pageName = "compose_thread_message_row_visual",
+            pageData =
+                JSONObject()
+                    .put("instanceId", "visual-thread-message-row-send-failed")
+                    .put("visualFixture", "send_failed"),
+            crop = THREAD_MESSAGE_ROW_SAVED_CROP,
+            cropOverride = { awaitThreadRowContentCrop("components.thread.message-row.send-failed", "visual-thread-message-row-send-failed", widthDp = 374, insetDp = 16) }
+        )
+    }
+
     /** Task #12: inline image attachment frame (raft-ui MessageImageGallery, lone tall image). */
     @Test
     fun captureThreadMessageRowInlineImage() {

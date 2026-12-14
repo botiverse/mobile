@@ -14,6 +14,8 @@ import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftButtonSize
+import build.raft.designsystem.components.RaftSeparator
+import androidx.compose.ui.layout.layout
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.model.delegatedGroupKey
 import build.raft.app.markdown.ThreadMarkdownTag
@@ -775,6 +777,7 @@ internal fun ThreadOriginCard(
     translation: ThreadMessageTranslationUi? = null,
     onToggleTranslationOriginal: () -> Unit = {},
     onRetryTranslation: () -> Unit = {},
+    ruleOutset: Dp = 0.dp,
 ) {
     Column(
         modifier = modifier.fillMaxWidth()
@@ -818,98 +821,105 @@ internal fun ThreadOriginCard(
             }
             else -> {
                 timelineSlice.originMessage?.let { origin ->
-                    val linkedTask = linkedTasksProjection.lookup.threadLinkedTaskForMessage(origin)
-                    // Task v2 (web ThreadPanel `parentSourceTasks`): the parent's tasks list under it here too.
-                    val originSourceTasks = linkedTasksProjection.sourceTasksFor(origin)
-                    val displayOrigin =
-                        origin.withLinkedTaskProjection(linkedTasksProjection)
-                            .let { if (originSourceTasks.isEmpty()) it else it.withoutLinkedTask() }
-                    val linkedTaskAssigneeName = linkedTask?.threadLinkedTaskAssigneeDisplayName()
-                    val originActionCard = if (contentExtrasVisible) origin.threadActionCard() else null
-                    if (displayOrigin.isSystemMessage() && originActionCard == null) {
-                        ThreadSystemMessageRow(
-                            message = displayOrigin,
-                            timestampValue = origin.timestampLabel,
-                            messageBodyTextStyle = messageBodyTextStyle,
-                            agentStatusResolver = agentStatusResolver,
-                            memberAvatarResolver = memberAvatarResolver,
-                            memberModelLabelResolver = memberModelLabelResolver,
-                            onOpenMember = onOpenMember,
-                            onMentionAuthor = onMentionAuthor,
-                            diagnosticsLogger = diagnosticsLogger,
-                            isDm = timelineSlice.directMessageSurface,
+                    Box(
+                        Modifier.fillMaxWidth().padding(
+                            top = ThreadTimelineStart,
+                            bottom = RaftUiDimensionTokens.Compact.spacingTimelineEnd,
                         )
-                    } else {
-                        // The root message belongs to the parent scope, not this thread's read receipts.
-                        CompositionLocalProvider(LocalThreadPeerReadReceipts provides null) {
-                            ThreadMessageCard(
+                    ) {
+                        val linkedTask = linkedTasksProjection.lookup.threadLinkedTaskForMessage(origin)
+                        // Task v2 (web ThreadPanel `parentSourceTasks`): the parent's tasks list under it here too.
+                        val originSourceTasks = linkedTasksProjection.sourceTasksFor(origin)
+                        val displayOrigin =
+                            origin.withLinkedTaskProjection(linkedTasksProjection)
+                                .let { if (originSourceTasks.isEmpty()) it else it.withoutLinkedTask() }
+                        val linkedTaskAssigneeName = linkedTask?.threadLinkedTaskAssigneeDisplayName()
+                        val originActionCard = if (contentExtrasVisible) origin.threadActionCard() else null
+                        if (displayOrigin.isSystemMessage() && originActionCard == null) {
+                            ThreadSystemMessageRow(
                                 message = displayOrigin,
+                                timestampValue = origin.timestampLabel,
                                 messageBodyTextStyle = messageBodyTextStyle,
-                                hasReplyDraft = false,
-                                sourceTasks = originSourceTasks,
-                                onOpenSourceTask = { onThreadEvent("openSourceTask", it, null, null) },
-                                actionCard = originActionCard,
-                                highlightedMentions = highlightedMentions,
                                 agentStatusResolver = agentStatusResolver,
                                 memberAvatarResolver = memberAvatarResolver,
                                 memberModelLabelResolver = memberModelLabelResolver,
-                                shareSelectionActive = shareSelectionActive,
-                                selectedForShare = origin.id in selectedShareMessageIds,
-                                onToggleShareSelection = { onToggleShareSelection(origin.id) },
-                                showReplyAction = false,
-                                resolvedTaskAssigneeName =
-                                    linkedTaskAssigneeName
-                                        ?: renderConfig.resolveTaskAssigneeDisplayName(
-                                            value = displayOrigin.taskAssigneeName,
-                                            id = displayOrigin.taskAssigneeId
-                                        ),
-                                resolveMarkdownTagLabel = resolveMarkdownTagLabel,
-                                markdownTagContextSignature = markdownTagContextSignature,
-                                activeMarkdownTagKey = activeMarkdownTagKey,
-                                taskOpenEnabled = timelineSlice.showTaskOpenActions && contentExtrasVisible,
-                                taskStatusActionsEnabled = timelineSlice.showTaskStatusActions && contentExtrasVisible,
-                                showSaveAction = timelineSlice.showMessageSaveAction,
-                                isMarkdownTagValid = isMarkdownTagValid,
-                                onShowActions = { anchor -> onShowActions(origin, anchor) },
-                                onLongPressMenuOpened = { onLongPressMenuOpened(origin) },
-                                popupOpen = popupOpen,
-                                hoverToolbar = hoverToolbar,
-                                // The thread's parent takes a double tap too: its reaction bar.
-                                quickReactionsEnabled = threadMessageCanQuickReact(origin, timelineSlice, writeActionsEnabled),
-                                onShowQuickReactions = { anchor -> onShowQuickReactions(origin, anchor) },
                                 onOpenMember = onOpenMember,
-                                onExternalAuthor = onExternalAuthor,
-                                onOpenThread = { onThreadEvent("openMessageThread", it, null, null) },
-                                onOpenTask = { onThreadEvent("openTask", it, null, null) },
-                                onOpenTaskStatusMenu = { anchor -> onOpenTaskStatusMenu(origin, anchor) },
-                                onToggleReaction = { emoji -> onThreadEvent("toggleReaction", origin.id, null, emoji) },
-                                onToggleSave = { onThreadEvent("toggleMessageSaved", origin.id, null, null) },
-                                showReactionReactors = showReactionReactors,
-                                onShowAuthorDescription = onShowAuthorDescription,
-                                showReactionAddAction = timelineSlice.showReactionActions && contentExtrasVisible,
-                                onOpenCommentHost = { onThreadEvent("openCommentHost", origin.id, null, null) },
-                                timestampLabel = origin.timestampLabel,
-                                onOpenAttachment = { onThreadEvent("openAttachment", null, it, null) },
-                                onDownloadAttachment = { onThreadEvent("downloadAttachment", null, it, null) },
-                                attachmentOpenStates = if (contentExtrasVisible) attachmentOpenStates else emptyMap(),
-                                pendingActionCardIds = if (contentExtrasVisible) pendingActionCardIds else emptySet(),
-                                onCommitActionCard = { onThreadEvent("commitActionCard", it, null, null) },
-                                onOpenActionCardChannel = { onThreadEvent("openActionCardChannel", it, null, null) },
-                                currentServerSlug = currentServerSlug,
-                                onOpenMarkdownTag = onOpenMarkdownTag,
-                                onOpenMarkdownUrl = onOpenMarkdownUrl,
                                 onMentionAuthor = onMentionAuthor,
-                                onOpenForwardBundle = onOpenForwardBundle,
-                                richContentEnabled = contentExtrasVisible,
-                                focused = focusedMessageId == origin.id,
-                                searchMatch = searchMatchMessageId == origin.id,
-                                longMessageCollapse = longMessageCollapse,
-                                onToggleLongMessage = { onToggleLongMessage(origin.id) },
-                                onRetryActivityPreview = { onThreadEvent("retryActivityPreview", origin.id, null, null) },
-                                translation = translation?.takeIf { it.messageId == origin.id },
-                                onToggleTranslationOriginal = onToggleTranslationOriginal,
-                                onRetryTranslation = onRetryTranslation,
+                                diagnosticsLogger = diagnosticsLogger,
+                                isDm = timelineSlice.directMessageSurface,
                             )
+                        } else {
+                            // The root message belongs to the parent scope, not this thread's read receipts.
+                            CompositionLocalProvider(LocalThreadPeerReadReceipts provides null) {
+                                ThreadMessageCard(
+                                    message = displayOrigin,
+                                    messageBodyTextStyle = messageBodyTextStyle,
+                                    hasReplyDraft = false,
+                                    sourceTasks = originSourceTasks,
+                                    onOpenSourceTask = { onThreadEvent("openSourceTask", it, null, null) },
+                                    actionCard = originActionCard,
+                                    highlightedMentions = highlightedMentions,
+                                    agentStatusResolver = agentStatusResolver,
+                                    memberAvatarResolver = memberAvatarResolver,
+                                    memberModelLabelResolver = memberModelLabelResolver,
+                                    shareSelectionActive = shareSelectionActive,
+                                    selectedForShare = origin.id in selectedShareMessageIds,
+                                    onToggleShareSelection = { onToggleShareSelection(origin.id) },
+                                    showReplyAction = false,
+                                    resolvedTaskAssigneeName =
+                                        linkedTaskAssigneeName
+                                            ?: renderConfig.resolveTaskAssigneeDisplayName(
+                                                value = displayOrigin.taskAssigneeName,
+                                                id = displayOrigin.taskAssigneeId
+                                            ),
+                                    resolveMarkdownTagLabel = resolveMarkdownTagLabel,
+                                    markdownTagContextSignature = markdownTagContextSignature,
+                                    activeMarkdownTagKey = activeMarkdownTagKey,
+                                    taskOpenEnabled = timelineSlice.showTaskOpenActions && contentExtrasVisible,
+                                    taskStatusActionsEnabled = timelineSlice.showTaskStatusActions && contentExtrasVisible,
+                                    showSaveAction = timelineSlice.showMessageSaveAction,
+                                    isMarkdownTagValid = isMarkdownTagValid,
+                                    onShowActions = { anchor -> onShowActions(origin, anchor) },
+                                    onLongPressMenuOpened = { onLongPressMenuOpened(origin) },
+                                    popupOpen = popupOpen,
+                                    hoverToolbar = hoverToolbar,
+                                    // The thread's parent takes a double tap too: its reaction bar.
+                                    quickReactionsEnabled = threadMessageCanQuickReact(origin, timelineSlice, writeActionsEnabled),
+                                    onShowQuickReactions = { anchor -> onShowQuickReactions(origin, anchor) },
+                                    onOpenMember = onOpenMember,
+                                    onExternalAuthor = onExternalAuthor,
+                                    onOpenThread = { onThreadEvent("openMessageThread", it, null, null) },
+                                    onOpenTask = { onThreadEvent("openTask", it, null, null) },
+                                    onOpenTaskStatusMenu = { anchor -> onOpenTaskStatusMenu(origin, anchor) },
+                                    onToggleReaction = { emoji -> onThreadEvent("toggleReaction", origin.id, null, emoji) },
+                                    onToggleSave = { onThreadEvent("toggleMessageSaved", origin.id, null, null) },
+                                    showReactionReactors = showReactionReactors,
+                                    onShowAuthorDescription = onShowAuthorDescription,
+                                    showReactionAddAction = timelineSlice.showReactionActions && contentExtrasVisible,
+                                    onOpenCommentHost = { onThreadEvent("openCommentHost", origin.id, null, null) },
+                                    timestampLabel = origin.timestampLabel,
+                                    onOpenAttachment = { onThreadEvent("openAttachment", null, it, null) },
+                                    onDownloadAttachment = { onThreadEvent("downloadAttachment", null, it, null) },
+                                    attachmentOpenStates = if (contentExtrasVisible) attachmentOpenStates else emptyMap(),
+                                    pendingActionCardIds = if (contentExtrasVisible) pendingActionCardIds else emptySet(),
+                                    onCommitActionCard = { onThreadEvent("commitActionCard", it, null, null) },
+                                    onOpenActionCardChannel = { onThreadEvent("openActionCardChannel", it, null, null) },
+                                    currentServerSlug = currentServerSlug,
+                                    onOpenMarkdownTag = onOpenMarkdownTag,
+                                    onOpenMarkdownUrl = onOpenMarkdownUrl,
+                                    onMentionAuthor = onMentionAuthor,
+                                    onOpenForwardBundle = onOpenForwardBundle,
+                                    richContentEnabled = contentExtrasVisible,
+                                    focused = focusedMessageId == origin.id,
+                                    searchMatch = searchMatchMessageId == origin.id,
+                                    longMessageCollapse = longMessageCollapse,
+                                    onToggleLongMessage = { onToggleLongMessage(origin.id) },
+                                    onRetryActivityPreview = { onThreadEvent("retryActivityPreview", origin.id, null, null) },
+                                    translation = translation?.takeIf { it.messageId == origin.id },
+                                    onToggleTranslationOriginal = onToggleTranslationOriginal,
+                                    onRetryTranslation = onRetryTranslation,
+                                )
+                            }
                         }
                     }
                 } ?: renderConfig.originPreview?.takeIf { it.isNotBlank() }?.let {
@@ -922,9 +932,26 @@ internal fun ThreadOriginCard(
                 }
             }
         }
-        Box(modifier = Modifier.fillMaxWidth().height(RaftAppStroke.Thin).background(RaftColor.BorderHairline))
+        RaftSeparator(Modifier.threadRuleOutset(ruleOutset))
     }
 }
+
+/** Widens a full-bleed timeline rule by [outset] on each side, past the list's own side padding. */
+internal fun Modifier.threadRuleOutset(outset: Dp): Modifier =
+    if (outset == 0.dp) {
+        this
+    } else {
+        layout { measurable, constraints ->
+            if (!constraints.hasBoundedWidth) {
+                val placeable = measurable.measure(constraints)
+                return@layout layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+            }
+            val extra = outset.roundToPx()
+            val width = constraints.maxWidth + 2 * extra
+            val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+            layout(constraints.maxWidth, placeable.height) { placeable.place(-extra, 0) }
+        }
+    }
 
 // React parity: MessageItem's senderSubtitle — 12px mono at 40% black,
 // truncating flexibly between the name/badge and the timestamp.

@@ -76,6 +76,7 @@ components.thread.message-row.md-wrap-slice1
 components.thread.message-row.md-wrap-status606
 components.thread.message-row.md-wrap-task607
 components.thread.message-row.rich-content
+components.thread.message-row.send-failed
 components.thread.message-share.selection
 components.thread.message.row
 components.ui.avatar-list-row.states

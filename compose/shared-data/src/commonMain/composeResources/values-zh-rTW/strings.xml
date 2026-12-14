@@ -753,6 +753,8 @@
     <string name="thread_error_reason_response_unreadable">無法讀取伺服器回應，請再試一次。</string>
     <string name="thread_error_reason_cancelled">請求已取消，請再試一次。</string>
     <string name="thread_error_reason_generic">發生錯誤，請再試一次。</string>
+    <string name="thread_send_failure_not_sent">未傳送</string>
+    <string name="thread_send_failure_delete">刪除</string>
     <string name="thread_send_failure_summary">傳送失敗：%1$s</string>
     <string name="thread_send_failure_retry">重試</string>
     <string name="thread_send_failure_details">詳細資料</string>

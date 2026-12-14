@@ -521,11 +521,11 @@ internal fun settingsVisualHeaderSubtitle(variant: String): String = ""
 private fun settingsVisualSpec(variant: String): SettingsVisualSpec =
     when (variant) {
         "server-profile" ->
-            SettingsVisualSpec(variant, "Server Profile", "Workspace profile, role, and slug", RaftLucideIconName.Building2)
+            SettingsVisualSpec(variant, "Server profile", "Workspace profile, role, and slug", RaftLucideIconName.Building2)
         "server-danger" ->
             SettingsVisualSpec(variant, "Server Danger", "Leave or delete this workspace", RaftLucideIconName.TriangleAlert)
         "server-danger-modal" ->
-            SettingsVisualSpec(variant, "Server Profile", "Workspace profile, role, and slug", RaftLucideIconName.Building2)
+            SettingsVisualSpec(variant, "Server profile", "Workspace profile, role, and slug", RaftLucideIconName.Building2)
         "language-region" ->
             SettingsVisualSpec(variant, "Language & Region", "Language, timezone, and translation", RaftLucideIconName.Languages)
         "appearance" ->

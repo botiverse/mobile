@@ -285,9 +285,11 @@ import build.raft.app.resources.stringResource
 import build.raft.app.thread.RaftThreadAttachmentItem
 import build.raft.app.thread.RaftThreadMemberItem
 import build.raft.app.thread.RaftThreadMessageItem
+import build.raft.app.thread.RaftThreadPendingSendContext
 import build.raft.app.thread.RaftThreadReactionItem
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.RaftThreadTaskItem
+import build.raft.app.thread.ThreadMessageDeliveryFailed
 import build.raft.app.resources.StringDesc
 import build.raft.app.resources.desc
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -354,6 +356,7 @@ internal const val THREAD_MESSAGE_VISUAL_FIXTURE_MARKDOWN_LINK_CHILD = "markdown
 internal const val THREAD_MESSAGE_VISUAL_FIXTURE_MARKDOWN_MENTION_CHILD = "markdown_mention_child"
 internal const val THREAD_MESSAGE_VISUAL_FIXTURE_SAVED = "saved"
 internal const val THREAD_MESSAGE_VISUAL_FIXTURE_DELETED_HUMAN = "deleted_human"
+internal const val THREAD_MESSAGE_VISUAL_FIXTURE_SEND_FAILED = "send_failed"
 internal const val THREAD_MESSAGE_VISUAL_FIXTURE_INLINE_IMAGE = "inline_image"
 
 /** A tall phone-screenshot stand-in (9:20 SVG, yellow canvas, black block) for the inline image case. */
@@ -734,6 +737,54 @@ private fun threadVisualFixturePayload(
                         enabled = false
                     )
             )
+        THREAD_MESSAGE_VISUAL_FIXTURE_SEND_FAILED -> {
+            val failedBody = "今晚八点发版，发版前记得再看一眼 changelog。"
+            RaftThreadScreenPayload(
+                instanceId = resolvedInstanceId,
+                title = "#design",
+                subtitle = "Failed send message row fixture",
+                status = "content",
+                surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                streamChannelId = "channel-design",
+                sourceThreadId = "channel-design",
+                selectedTab = "chat",
+                showModeTabs = false,
+                alignOwnMessagesRight = false,
+                showMessageSaveAction = false,
+                showTaskOpenActions = false,
+                showTaskStatusActions = false,
+                messages =
+                    listOf(
+                        RaftThreadMessageItem(
+                            id = "optimistic-visual-send-failed",
+                            authorId = VisualFixtureData.Humans.Owner.ID,
+                            authorName = VisualFixtureData.Humans.Owner.NAME,
+                            authorDescription = VisualFixtureData.Humans.Owner.DESCRIPTION,
+                            authorKind = "human",
+                            isOwn = true,
+                            avatarLabel = VisualFixtureData.Humans.Owner.AVATAR_LABEL,
+                            timestampLabel = "2026-06-22T03:12:00Z",
+                            messageType = "Chat",
+                            body = failedBody,
+                            deliveryState = ThreadMessageDeliveryFailed,
+                            pendingSendErrorMessage = "对方已不在此服务器中。",
+                            pendingSendContext =
+                                RaftThreadPendingSendContext(
+                                    channelId = "channel-design",
+                                    body = failedBody,
+                                ),
+                        )
+                    ),
+                members = emptyList(),
+                showComposer = false,
+                joined = true,
+                composer =
+                    RaftThreadComposerPayload(
+                        instanceId = resolvedInstanceId,
+                        enabled = false
+                    )
+            )
+        }
         THREAD_MESSAGE_VISUAL_FIXTURE_INLINE_IMAGE ->
             RaftThreadScreenPayload(
                 instanceId = resolvedInstanceId,

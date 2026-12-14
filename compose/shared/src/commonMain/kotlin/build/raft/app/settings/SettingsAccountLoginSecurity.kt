@@ -215,6 +215,7 @@ private fun SettingsAccountPasskeysSection(
                             else -> null
                         },
                     wrapDescription = true,
+                    wrapTrailingBelowWidth = SettingsAppearanceInlineControlBreakpoint,
                     trailing = {
                         RaftButton(
                             text = stringResource(Res.string.settings_account_passkeys_add),
@@ -467,6 +468,7 @@ private fun SettingsAccountTwoStepSection(
                             else Res.string.settings_account_two_step_off_description
                         ),
                     wrapDescription = true,
+                    wrapTrailingBelowWidth = SettingsAppearanceInlineControlBreakpoint,
                     titleTrailing = {
                         RaftBadge(
                             text =

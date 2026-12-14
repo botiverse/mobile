@@ -902,6 +902,7 @@ private fun SettingsDeleteAccountRow(onClick: () -> Unit) {
             variant = RaftListRowVariant.Plain,
             description = stringResource(Res.string.settings_account_delete_detail),
             wrapDescription = true,
+            wrapTrailingBelowWidth = SettingsAppearanceInlineControlBreakpoint,
             trailing = {
                 RaftButton(
                     text = stringResource(Res.string.settings_account_delete_action),
@@ -1565,6 +1566,7 @@ internal fun SettingsLogoutAction(
                 variant = RaftListRowVariant.Plain,
                 description = payload.logoutDetail,
                 wrapDescription = true,
+                wrapTrailingBelowWidth = SettingsAppearanceInlineControlBreakpoint,
                 trailing = {
                     RaftButton(
                         text = payload.logoutLabel,
