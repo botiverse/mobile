@@ -888,6 +888,7 @@ internal fun LazyListScope.threadMessageItems(
                             onOpenAttachment = { onThreadEvent("openAttachment", null, it, null) },
                             onDownloadAttachment = { onThreadEvent("downloadAttachment", null, it, null) },
                             onRetryLocalSend = { onThreadEvent("retryLocalSend", message.id, null, null) },
+                            onDeleteLocalSend = { onThreadEvent("deleteLocalFailedSend", message.id, null, null) },
                             onRetryActivityPreview = { onThreadEvent("retryActivityPreview", message.id, null, null) },
                             onCopyLocalSendFailureDetails = {
                                 onThreadEvent("copyLocalSendFailureDetails", message.id, null, null)

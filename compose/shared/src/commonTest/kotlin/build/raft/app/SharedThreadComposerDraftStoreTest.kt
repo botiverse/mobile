@@ -1723,6 +1723,50 @@ class SharedThreadComposerDraftStoreTest {
         assertNull(accountBase.getString(scopedServerIdKey))
     }
 
+    @Test
+    fun deleteDraftByKeyClearsPersistedDraftPendingWritesAndSiblingsAndUpdatesActiveRecords() {
+        val storage = InMemoryRaftKeyValueStore()
+        val scheduler = FakeThreadComposerDraftPersistenceScheduler()
+        val persistence = SharedThreadComposerDraftPersistence(storage)
+        val slice = SharedThreadComposerDraftPersistSlice(persistence = persistence, scheduler = scheduler)
+        val store = SharedThreadComposerDraftStore(persistSlices = listOf(slice))
+
+        val rootKey = "send=general|parent=_|mention=general"
+        val replyUnresolvedKey = "send=general|parent=msg-9|mention=general"
+        val replyResolvedSiblingKey = "send=thread-9|parent=msg-9|mention=general"
+        val untouchedKey = "send=dm-alice|parent=_|mention=dm-alice"
+
+        persistence.save(rootKey, text = "channel draft", asTask = false, serverId = "s1")
+        persistence.save(replyUnresolvedKey, text = "older sibling reply", asTask = false, serverId = "s1")
+        persistence.save(replyResolvedSiblingKey, text = "newer sibling reply", asTask = false, serverId = "s1")
+        persistence.save(untouchedKey, text = "keep me", asTask = false, serverId = "s1")
+        slice.refreshForAccountBinding()
+
+        // Queue a pending throttled write on rootKey and verify deleteDraftByKey cancels it too.
+        store.dispatch(
+            SharedThreadComposerDraftIntent.Start(
+                composer = RaftThreadComposerPayload(instanceId = "c1"),
+                draftKey = rootKey,
+                serverId = "s1",
+            ),
+        )
+        store.dispatch(SharedThreadComposerDraftIntent.Change(seedText = "channel draft edited", seedAsTask = false))
+
+        assertTrue(slice.deleteDraftByKey(rootKey))
+        scheduler.runPending()
+        assertNull(persistence.read(rootKey))
+        assertFalse(slice.activeDraftRecordsState.value.any { it.key == rootKey })
+        assertFalse(slice.deleteDraftByKey(rootKey))
+
+        // Deleting one reply-thread key clears its matching sibling draft keys too.
+        assertTrue(slice.deleteDraftByKey(replyResolvedSiblingKey))
+        assertNull(persistence.read(replyResolvedSiblingKey))
+        assertNull(persistence.read(replyUnresolvedKey))
+        assertEquals(setOf(untouchedKey), slice.activeDraftRecordsState.value.map { it.key }.toSet())
+        assertEquals(listOf(untouchedKey), slice.draftListings().map { it.record.key })
+        assertFalse(slice.deleteDraftByKey("   "))
+    }
+
     private fun externalShareAttachment(status: String) =
         SharedThreadComposerAttachment(
             id = "local",

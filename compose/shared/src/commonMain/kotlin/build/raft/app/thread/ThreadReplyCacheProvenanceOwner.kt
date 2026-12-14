@@ -57,6 +57,14 @@ internal class ThreadReplyCacheProvenanceOwner(
         pendingSendJournal?.consume(provenance, route, localId)
             ?: ThreadPendingSendJournal.ConsumeResult.NotFound
 
+    internal fun clearPendingLocalSendAcrossGenerations(
+        provenance: ReplyCacheProvenance,
+        route: ThreadRouteIdentity,
+        localId: String,
+    ): ThreadPendingSendJournal.ConsumeResult =
+        pendingSendJournal?.consumeAcrossGenerations(provenance, route, localId)
+            ?: ThreadPendingSendJournal.ConsumeResult.NotFound
+
     /**
      * Terminal cleanup for an already-admitted send. The old provenance names the exact journal
      * row to retire; the live provenance is checked first and may be a same-binding token
@@ -123,6 +131,12 @@ internal class ThreadReplyCacheProvenanceOwner(
                 errorMessage = errorMessage,
             ) ?: true
         }
+
+    internal fun restoredFailedOrPendingLocalSendIds(
+        provenance: ReplyCacheProvenance,
+        route: ThreadRouteIdentity,
+    ): Set<String>? =
+        pendingSendJournal?.restore(provenance, route)?.mapTo(mutableSetOf()) { it.id }
 
     internal fun restorePendingLocalSends(
         provenance: ReplyCacheProvenance,

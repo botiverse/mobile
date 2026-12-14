@@ -21,6 +21,7 @@ import java.nio.file.Files
 import kotlin.io.path.deleteIfExists
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -582,6 +583,203 @@ class ThreadPendingSendJournalTest {
                     emptyList(),
                     journal.listFailedSendsForServer(provenance.environmentId, provenance.principalId, provenance.serverId),
                 )
+            }
+        }
+    }
+
+    @Test
+    fun consumeDeletesFailedSendAcrossAuthAndSelectionGenerations() {
+        withDatabase { path ->
+            val initial = provenance(authGeneration = 1L, selectionGeneration = 1L)
+            val afterSwitchAndRestart = provenance(authGeneration = 2L, selectionGeneration = 3L)
+            val channelRoute = route("channel-a")
+            val failedMsg = message("local-send-cross-gen", "rand-cross-gen")
+
+            JdbcSqliteDriver(url(path)).use { driver ->
+                val journal = journal(driver)
+                assertTrue(journal.persistSending(initial, channelRoute, failedMsg))
+                assertTrue(journal.markFailed(initial, channelRoute, failedMsg.id, "network_error", "offline"))
+            }
+
+            JdbcSqliteDriver(url(path)).use { driver ->
+                val restarted = journal(driver)
+                assertEquals(
+                    listOf(failedMsg.id),
+                    restarted.listFailedSendsForServer(
+                        afterSwitchAndRestart.environmentId,
+                        afterSwitchAndRestart.principalId,
+                        afterSwitchAndRestart.serverId,
+                    ).map { it.localId },
+                )
+                assertEquals(1, restarted.restore(afterSwitchAndRestart, channelRoute).size)
+
+                val vBefore = restarted.changeVersion.value
+                assertEquals(
+                    ThreadPendingSendJournal.ConsumeResult.NotFound,
+                    restarted.consume(afterSwitchAndRestart, channelRoute, failedMsg.id),
+                )
+                assertEquals(
+                    ThreadPendingSendJournal.ConsumeResult.Deleted,
+                    restarted.consumeAcrossGenerations(afterSwitchAndRestart, channelRoute, failedMsg.id),
+                )
+                assertTrue(restarted.changeVersion.value > vBefore)
+                assertEquals(
+                    emptyList(),
+                    restarted.listFailedSendsForServer(
+                        afterSwitchAndRestart.environmentId,
+                        afterSwitchAndRestart.principalId,
+                        afterSwitchAndRestart.serverId,
+                    ),
+                )
+                assertTrue(restarted.restore(afterSwitchAndRestart, channelRoute).isEmpty())
+                assertEquals(
+                    ThreadPendingSendJournal.ConsumeResult.NotFound,
+                    restarted.consumeAcrossGenerations(afterSwitchAndRestart, channelRoute, failedMsg.id),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun consumeAndConsumeCanonicalRandomIdCleanAllAccumulatedDuplicateRowsAcrossGenerations() {
+        withDatabase { path ->
+            val gen1 = provenance(authGeneration = 1L, selectionGeneration = 1L)
+            val gen2 = provenance(authGeneration = 1L, selectionGeneration = 2L)
+            val gen3 = provenance(authGeneration = 2L, selectionGeneration = 3L)
+            val channelRoute = route("channel-a")
+            val json = Json { encodeDefaults = true }
+
+            JdbcSqliteDriver(url(path)).use { driver ->
+                val journal = journal(driver)
+                // Case 1: duplicate rows for the same (localId, randomId) across selectionGeneration 1 & 2, consumed by localId.
+                val dupByLocal = message("local-send-dup-1", "rand-dup-1")
+                val dupByLocalJson = json.encodeToString(dupByLocal)
+                val dupByLocalCtxJson = json.encodeToString(requireNotNull(dupByLocal.pendingSendContext))
+                insertRaw(driver, gen1, channelRoute, dupByLocal.id, "rand-dup-1", dupByLocalJson, dupByLocalCtxJson, 10L)
+                insertRaw(driver, gen2, channelRoute, dupByLocal.id, "rand-dup-1", dupByLocalJson, dupByLocalCtxJson, 20L)
+                assertEquals(2, journal.restore(gen3, channelRoute).count { it.id == dupByLocal.id })
+
+                assertEquals(
+                    ThreadPendingSendJournal.ConsumeResult.Deleted,
+                    journal.consumeAcrossGenerations(gen3, channelRoute, dupByLocal.id),
+                )
+                assertTrue(journal.restore(gen3, channelRoute).none { it.id == dupByLocal.id })
+
+                // Case 2: duplicate rows for the same (localId, randomId) across selectionGeneration 1 & 2, consumed by randomId.
+                val dupByRandom = message("local-send-dup-2", "rand-dup-2")
+                val dupByRandomJson = json.encodeToString(dupByRandom)
+                val dupByRandomCtxJson = json.encodeToString(requireNotNull(dupByRandom.pendingSendContext))
+                insertRaw(driver, gen1, channelRoute, dupByRandom.id, "rand-dup-2", dupByRandomJson, dupByRandomCtxJson, 30L)
+                insertRaw(driver, gen2, channelRoute, dupByRandom.id, "rand-dup-2", dupByRandomJson, dupByRandomCtxJson, 40L)
+                assertEquals(2, journal.restore(gen3, channelRoute).count { it.id == dupByRandom.id })
+
+                assertEquals(
+                    ThreadPendingSendJournal.ConsumeResult.Deleted,
+                    journal.consumeCanonicalRandomId(gen3, channelRoute, "rand-dup-2"),
+                )
+                assertTrue(journal.restore(gen3, channelRoute).isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun persistSendingRetryAcrossSelectionGenerationsReplacesPriorRowWithoutDuplication() {
+        withDatabase { path ->
+            val gen1 = provenance(authGeneration = 1L, selectionGeneration = 1L)
+            val gen2 = provenance(authGeneration = 1L, selectionGeneration = 2L)
+            val channelRoute = route("channel-a")
+            val initialMsg = message("local-send-retry-cross", "rand-retry-cross")
+
+            JdbcSqliteDriver(url(path)).use { driver ->
+                val journal = journal(driver)
+                assertTrue(journal.persistSending(gen1, channelRoute, initialMsg))
+                assertTrue(journal.markFailed(gen1, channelRoute, initialMsg.id, "network_error", "offline"))
+                assertEquals(1, journal.listFailedSendsForServer(gen1.environmentId, gen1.principalId, gen1.serverId).size)
+
+                // Conflict safety across generations: reusing the same randomId for a different localId or route is rejected.
+                assertFalse(
+                    journal.persistSending(
+                        gen2,
+                        channelRoute,
+                        message("local-send-other", "rand-retry-cross"),
+                    ),
+                )
+                assertFalse(
+                    journal.persistSending(
+                        gen2,
+                        route("channel-b"),
+                        initialMsg,
+                    ),
+                )
+
+                // Explicit retry under selectionGeneration = 2 replaces the selectionGeneration = 1 row.
+                val failedRestored = journal.restore(gen2, channelRoute).single()
+                assertTrue(journal.persistSending(gen2, channelRoute, failedRestored))
+
+                val restoredAfterRetry = journal.restore(gen2, channelRoute)
+                assertEquals(1, restoredAfterRetry.size)
+                assertEquals(ThreadMessageDeliverySending, restoredAfterRetry.single().deliveryState)
+                assertEquals(
+                    emptyList(),
+                    journal.listFailedSendsForServer(gen2.environmentId, gen2.principalId, gen2.serverId),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun dismissFailedSendForServerDeletesAllFailedGenerationsAndPreservesInFlightSending() {
+        withDatabase { path ->
+            val gen1 = provenance(authGeneration = 1L, selectionGeneration = 1L)
+            val gen2 = provenance(authGeneration = 2L, selectionGeneration = 2L)
+            val channelRoute = route("channel-a")
+            val failedMsg = message("local-send-dismiss-1", "rand-dismiss-1")
+            val sendingMsg = message("local-send-still-sending", "rand-still-sending")
+
+            JdbcSqliteDriver(url(path)).use { driver ->
+                val journal = journal(driver)
+                assertTrue(journal.persistSending(gen1, channelRoute, failedMsg))
+                assertTrue(journal.markFailed(gen1, channelRoute, failedMsg.id, "network_error", "offline"))
+                // Also insert an accumulated failed duplicate in gen2 + an unrelated in-flight sending row.
+                val json = Json { encodeDefaults = true }
+                insertRaw(
+                    driver = driver,
+                    provenance = gen2,
+                    route = channelRoute,
+                    localId = failedMsg.id,
+                    randomId = "rand-dismiss-1",
+                    messageJson = json.encodeToString(failedMsg),
+                    pendingContextJson = json.encodeToString(requireNotNull(failedMsg.pendingSendContext)),
+                    createdAtMs = 200L,
+                )
+                assertTrue(journal.markFailed(gen2, channelRoute, failedMsg.id, "network_error", "offline"))
+                assertTrue(journal.persistSending(gen2, channelRoute, sendingMsg))
+
+                // Non-failed sending row is untouched by dismissFailedSendForServer.
+                assertEquals(
+                    emptyList(),
+                    journal.dismissFailedSendForServer(gen2.environmentId, gen2.principalId, gen2.serverId, sendingMsg.id),
+                )
+
+                val vBefore = journal.changeVersion.value
+                val dismissed =
+                    journal.dismissFailedSendForServer(
+                        environmentId = gen2.environmentId,
+                        principalId = gen2.principalId,
+                        serverId = gen2.serverId,
+                        localId = failedMsg.id,
+                    )
+                assertEquals(2, dismissed.size)
+                assertEquals("local-send-dismiss-1", dismissed.first().localId)
+                assertEquals("channel-a", dismissed.first().streamChannelId)
+                assertEquals("rand-dismiss-1", dismissed.first().randomId)
+                assertTrue(journal.changeVersion.value > vBefore)
+
+                assertEquals(
+                    emptyList(),
+                    journal.listFailedSendsForServer(gen2.environmentId, gen2.principalId, gen2.serverId),
+                )
+                assertEquals(listOf(sendingMsg.id), journal.restore(gen2, channelRoute).map { it.id })
             }
         }
     }

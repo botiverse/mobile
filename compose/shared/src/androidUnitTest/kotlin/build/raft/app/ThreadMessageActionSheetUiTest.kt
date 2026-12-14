@@ -597,4 +597,65 @@ class ThreadMessageActionSheetUiTest {
             advance(300)
             assertEquals(1, dismissed, "explicit Close button in sub-page header must dismiss the sheet directly")
         }
+
+    @Test
+    fun shortFailedSendSheetExpandsCompactDetentForInlineDeleteConfirmWithoutClipping() =
+        runRobolectricComposeUiTest {
+            var deleted = 0
+            mainClock.autoAdvance = false
+
+            setContent {
+                val message = sampleMessage(id = "local-send-short-1")
+                ThreadMessageActionSheet(
+                    message = message,
+                    replyMetadata = message.toThreadReplyMetadata(),
+                    messageBodyTextStyle = TextStyle.Default,
+                    showReplyAction = false,
+                    showSaveAction = false,
+                    showFollowAction = false,
+                    showTaskStatusAction = false,
+                    showConvertToTaskAction = false,
+                    showReactionActions = false,
+                    showCopyLinkAction = false,
+                    showShareMessagesAction = false,
+                    showCancelAction = false,
+                    showDeleteAction = true,
+                    onDismiss = {},
+                    onCopyLink = {},
+                    onReply = {},
+                    onCopy = {},
+                    onCopyCustomText = {},
+                    onShareMessages = {},
+                    onSave = {},
+                    onFollowThread = {},
+                    onUnfollowThread = {},
+                    onReact = {},
+                    onTaskStatusChange = {},
+                    onConvertToTask = {},
+                    onCancel = {},
+                    onDelete = { deleted++ },
+                )
+            }
+            advance(300)
+
+            val initialHeight = onNodeWithTag(ThreadMessageActionSheetSurfaceTag).fetchSemanticsNode().size.height
+            rowNode("Delete").performClick()
+            advance(300)
+
+            val expandedHeight = onNodeWithTag(ThreadMessageActionSheetSurfaceTag).fetchSemanticsNode().size.height
+            assertTrue(
+                expandedHeight > initialHeight,
+                "short failed-send sheet must grow its compact detent when inline delete confirm opens ($initialHeight -> $expandedHeight)",
+            )
+            val surfaceBounds = onNodeWithTag(ThreadMessageActionSheetSurfaceTag).fetchSemanticsNode().boundsInRoot
+            val cancelBounds = rowNode("Cancel").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val confirmDeleteButton = onAllNodes(hasClickAction() and hasText("Delete"))[0].assertIsDisplayed()
+            val confirmDeleteBounds = confirmDeleteButton.fetchSemanticsNode().boundsInRoot
+            assertTrue(cancelBounds.bottom <= surfaceBounds.bottom + 1f, "Cancel button must not be clipped")
+            assertTrue(confirmDeleteBounds.bottom <= surfaceBounds.bottom + 1f, "Confirm Delete button must not be clipped")
+
+            confirmDeleteButton.performClick()
+            advance(150)
+            assertEquals(1, deleted, "tapping confirm Delete must execute onDelete")
+        }
 }

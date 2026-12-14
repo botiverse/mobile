@@ -753,6 +753,8 @@
     <string name="thread_error_reason_response_unreadable">No se pudo leer la respuesta. Inténtalo de nuevo.</string>
     <string name="thread_error_reason_cancelled">Se canceló la solicitud. Inténtalo de nuevo.</string>
     <string name="thread_error_reason_generic">Algo salió mal. Inténtalo de nuevo.</string>
+    <string name="thread_send_failure_not_sent">No enviado</string>
+    <string name="thread_send_failure_delete">Eliminar</string>
     <string name="thread_send_failure_summary">No se pudo enviar: %1$s</string>
     <string name="thread_send_failure_retry">Reintentar</string>
     <string name="thread_send_failure_details">Detalles</string>

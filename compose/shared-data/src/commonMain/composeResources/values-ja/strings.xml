@@ -753,6 +753,8 @@
     <string name="thread_error_reason_response_unreadable">応答を読み取れませんでした。もう一度お試しください。</string>
     <string name="thread_error_reason_cancelled">リクエストはキャンセルされました。もう一度お試しください。</string>
     <string name="thread_error_reason_generic">問題が発生しました。もう一度お試しください。</string>
+    <string name="thread_send_failure_not_sent">未送信</string>
+    <string name="thread_send_failure_delete">削除</string>
     <string name="thread_send_failure_summary">送信に失敗しました: %1$s</string>
     <string name="thread_send_failure_retry">再試行</string>
     <string name="thread_send_failure_details">詳細</string>
