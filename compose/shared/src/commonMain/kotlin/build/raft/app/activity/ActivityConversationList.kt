@@ -375,24 +375,35 @@ internal fun InboxItem.resolveFallbackActivityDmPeer(
     dmPeerNames: Map<String, String> = emptyMap(),
 ): ActivityConversationDmPeer? {
     val cleanCurrentId = currentMemberId?.trim()?.takeIf { it.isNotEmpty() }
-    val cleanLastSenderId =
-        lastMessageSenderId
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() && !hasActivitySystemSender() && (cleanCurrentId == null || it != cleanCurrentId) }
+    val explicitPeerName = dmPeerNames[channelId.value]?.trim()?.takeIf { it.isNotEmpty() }
+    val strippedTitle = channelName.trim().stripActivityTitlePrefix().takeIf { it.isNotEmpty() }
     val participantPeerId =
         participantIds
             .asSequence()
             .map { it.value.trim() }
             .firstOrNull { it.isNotEmpty() && (cleanCurrentId == null || it != cleanCurrentId) }
+    // An unresolved DM whose title is still its raw channelId and lacks participants or an explicit
+    // peer-name map entry keeps the neutral DM tile + raw channelName fallback.
+    if (
+        participantPeerId == null &&
+        explicitPeerName == null &&
+        (strippedTitle == null || strippedTitle.equals(channelId.value.trim(), ignoreCase = true))
+    ) {
+        return null
+    }
+    val cleanLastSenderId =
+        lastMessageSenderId
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !hasActivitySystemSender() && (cleanCurrentId == null || it != cleanCurrentId) }
     val peerId = participantPeerId ?: cleanLastSenderId
     val senderMatchesPeer = peerId != null && peerId == cleanLastSenderId
     val peerIsAgent = if (senderMatchesPeer) lastMessageSenderKind == MemberKind.Agent else false
     val avatarWireValue = if (senderMatchesPeer) lastMessageSenderAvatarWireValue?.takeIf { it.isNotBlank() } else null
     val displayName =
-        dmPeerNames[channelId.value]?.trim()?.takeIf { it.isNotEmpty() }
+        explicitPeerName
             ?: peerId?.let { senderProfiles[it]?.displayName?.trim()?.takeIf { name -> name.isNotEmpty() } }
+            ?: strippedTitle?.takeIf { !it.equals(channelId.value.trim(), ignoreCase = true) }
             ?: (if (senderMatchesPeer) lastMessageSenderName?.trim()?.takeIf { it.isNotEmpty() } else null)
-            ?: channelName.trim().stripActivityTitlePrefix().takeIf { it.isNotEmpty() }
     if (peerId == null && displayName == null && avatarWireValue == null) return null
     return ActivityConversationDmPeer(
         peerId = peerId,

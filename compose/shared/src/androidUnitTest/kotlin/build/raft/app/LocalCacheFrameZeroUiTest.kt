@@ -537,7 +537,7 @@ class LocalCacheFrameZeroUiTest {
                                         agentPanelTabOrderReady = false,
                                         localTabOrderReader = { serverId ->
                                             if (serverId == "server-1") {
-                                                listOf("profile", "activity", "reminders", "chat", "workspace", "integrations")
+                                                listOf("reminders", "activity", "profile", "chat", "workspace", "integrations")
                                             } else {
                                                 null
                                             }
@@ -550,11 +550,11 @@ class LocalCacheFrameZeroUiTest {
                 }
             }
 
-            // Frame 0: local tab order ("profile" first, "activity" immediate neighbor second) renders without RaftCenteredLoading,
+            // Frame 0: local tab order ("reminders" first, "activity" immediate neighbor second) renders without RaftCenteredLoading,
             // and neither the pre-composed neighbor Activity tab nor the far unvisited Apps tab triggers remote fetch effects.
             waitForIdle()
             onNodeWithText("Loading…").assertDoesNotExist()
-            onNodeWithText("Mobile DRI profile summary", substring = true).assertIsDisplayed()
+            onNodeWithText("Daily release check reminder", substring = true).assertIsDisplayed()
             assertEquals(0, neighborActivityOverviewIntents)
             assertEquals(0, farAppsFetchCount)
 

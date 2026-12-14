@@ -1029,10 +1029,7 @@ internal fun ThreadComposerContentWithSuggestions(
     val initialMemberSlice =
         (memberSuggestionsFlow as? StateFlow<SharedMembersMemberSuggestionSlice>)?.value
             ?: SharedMembersMemberSuggestionSlice()
-    val collectedMemberSuggestionSlice by memberSuggestionsFlow.collectAsState(initialMemberSlice)
-    val rawMemberSuggestionSlice =
-        (memberSuggestionsFlow as? StateFlow<SharedMembersMemberSuggestionSlice>)?.value
-            ?: collectedMemberSuggestionSlice
+    val rawMemberSuggestionSlice by memberSuggestionsFlow.collectAsState(initialMemberSlice)
     val mentionScopeChannelId = surface.mentionScopeChannelId
     val memberSuggestionSlice =
         remember(rawMemberSuggestionSlice, effectiveServerMembersState, cleanServerId, mentionScopeChannelId, memberScopedMentions) {
@@ -1060,10 +1057,7 @@ internal fun ThreadComposerContentWithSuggestions(
     val initialChannelSlice =
         (channelSuggestionsFlow as? StateFlow<SharedMembersChannelSuggestionSlice>)?.value
             ?: SharedMembersChannelSuggestionSlice()
-    val collectedChannelSuggestionSlice by channelSuggestionsFlow.collectAsState(initialChannelSlice)
-    val channelSuggestionSlice =
-        (channelSuggestionsFlow as? StateFlow<SharedMembersChannelSuggestionSlice>)?.value
-            ?: collectedChannelSuggestionSlice
+    val channelSuggestionSlice by channelSuggestionsFlow.collectAsState(initialChannelSlice)
     val channelJointServers = LocalRaftChannelJointServers.current
     val loadedMemberSuggestions =
         remember(memberSuggestionSlice.suggestions, threadMessages, originMessage, prioritizeThreadParticipants, channelJointServers) {
