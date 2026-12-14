@@ -6870,6 +6870,9 @@
     <string name="task_assignment_notice_took_from">📌 %1$s tomó %2$s de %3$s</string>
     <string name="task_assignment_notice_unassigned">🔓 %1$s quitó la asignación de %2$s</string>
     <string name="task_assignment_notice_unassigned_from">🔓 %1$s quitó a %3$s de %2$s</string>
+    <string name="task_status_notice_moved">%1$s movió #%2$s “%3$s” a %4$s</string>
+    <string name="task_status_notice_backlog">%1$s movió #%2$s a %3$s</string>
+    <string name="task_status_notice_backlog_reason">%1$s movió #%2$s a %3$s: %4$s</string>
     <string name="agent_migration_notice_support_ref">Referencia de soporte de la migración: %1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d segundo</string>
     <string name="system_notice_duration_seconds_other">%1$d segundos</string>

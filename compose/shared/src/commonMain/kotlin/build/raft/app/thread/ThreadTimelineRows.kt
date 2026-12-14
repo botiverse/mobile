@@ -165,6 +165,10 @@ internal fun ThreadSystemMessageRow(
     // A task's title/description edit line, in the reader's language (web MessageItem `taskAmendNoticeLine`).
     val taskAmendNotice = remember(message.metadata) { taskAmendNoticeOf(message.metadata) }
     val taskAmendLine = taskAmendNotice?.let { taskAmendNoticeLine(it) }
+    // A task's status line, in the reader's language from its structure (botiverse/slock #19041,
+    // web MessageItem `taskStatusNoticeLine`); its stored text is the English record.
+    val taskStatusNotice = remember(message.metadata, message.messageType) { message.taskStatusNotice() }
+    val taskStatusText = taskStatusNotice?.let { taskStatusNoticeLine(it) }
     // Owner notice of a long delivery hold or recovery, in the reader's language and time zone
     // (its stored text is the English UTC record; web MessageItem `deliveryHoldNoticeLine`).
     val deliveryHoldNotice = remember(message.metadata) { deliveryHoldNoticeOf(message.metadata) }
@@ -182,10 +186,13 @@ internal fun ThreadSystemMessageRow(
     val starterNotice = remember(message.body, message.systemSubtype, message.messageType) { message.agentMigrationStarterNotice() }
     val starterNoticeText = starterNotice?.let { agentMigrationStarterNoticeText(it) }
     val systemBody =
-        remember(message.body, message.metadata, message.systemEventType, expanded, announcementLine, taskAmendLine, deliveryHoldLine, taskAssignmentText, systemNoticeLines, starterNoticeText) {
+        remember(message.body, message.metadata, message.systemEventType, expanded, announcementLine, taskAmendLine, taskStatusText, deliveryHoldLine, taskAssignmentText, systemNoticeLines, starterNoticeText) {
             when {
                 announcementLine != null -> announcementLine
                 taskAmendLine != null -> taskAmendLine
+                taskStatusText != null && expanded ->
+                    listOf(taskStatusText, message.expandedSystemDetails()).filter { it.isNotBlank() }.joinToString("\n")
+                taskStatusText != null -> taskStatusText
                 deliveryHoldLine != null -> deliveryHoldLine
                 taskAssignmentText != null -> taskAssignmentText
                 systemNoticeLines != null && expanded ->

@@ -19,6 +19,7 @@ import build.raft.app.RaftType
 import build.raft.app.data.TaskAmendNotice
 import build.raft.app.data.summarizeTaskAmendTitle
 import build.raft.app.data.taskAmendNoticeOf
+import build.raft.app.data.taskStatusNoticeOf
 import build.raft.app.fill
 import build.raft.app.messages
 import build.raft.app.resources.*
@@ -94,6 +95,9 @@ internal fun RaftThreadMessageItem.threadSystemMessageCategory(): ThreadSystemMe
     if (taskHandoffNotice() != null) return null
     if (isAssistantDmCardLine()) return null
     if (taskAmendNoticeOf(metadata) != null) return ThreadSystemMessageCategory.TaskUpdate
+    // A status line is a task update by its structure (shared taskStatusNotice.ts), whatever the
+    // language it reads in; the English patterns below are for lines written without one.
+    if (taskStatusNoticeOf(metadata) != null) return ThreadSystemMessageCategory.TaskUpdate
     val content = body.stripLeadingStatusGlyph()
     if (ThreadSystemTaskEventPattern.containsMatchIn(content)) return ThreadSystemMessageCategory.TaskUpdate
     if (ThreadSystemTaskMentionPattern.containsMatchIn(content)) return ThreadSystemMessageCategory.TaskUpdate

@@ -44,10 +44,12 @@ import build.raft.app.messages
 import build.raft.app.data.isChannelAnnouncementNoticeMetadataKey
 import build.raft.app.data.isTaskAmendNoticeMetadataKey
 import build.raft.app.data.isTaskAssignmentNoticeMetadataKey
+import build.raft.app.data.isTaskStatusNoticeMetadataKey
 import build.raft.app.data.isDeliveryHoldNoticeMetadataKey
 import build.raft.app.data.isDelegatedReceiptMetadataKey
 import build.raft.app.data.isSystemNoticeMetadataKey
 import build.raft.app.data.SYSTEM_NOTICE_KIND
+import build.raft.app.data.TASK_STATUS_NOTICE_KIND
 import build.raft.app.model.TaskStatus
 import build.raft.app.network.sync.ThreadRepliesReadModel
 import build.raft.app.origin
@@ -1583,10 +1585,12 @@ private val SystemNoticeShapeKeys = setOf(SystemNoticeMetadataKind, "version")
 internal fun RaftThreadMessageItem.expandedSystemDetails(): String =
     buildList {
         systemEventType?.takeIf { it.isNotBlank() }?.let { add("Type: ${it.sanitizeThreadSystemText()}") }
-        val systemNotice = metadata[SystemNoticeMetadataKind] == SYSTEM_NOTICE_KIND
+        val typedSystemNotice =
+            metadata[SystemNoticeMetadataKind] == SYSTEM_NOTICE_KIND ||
+                metadata[SystemNoticeMetadataKind] == TASK_STATUS_NOTICE_KIND
         metadata.entries.sortedBy { it.key }.forEach { (key, value) ->
-            if (systemNotice && key in SystemNoticeShapeKeys) return@forEach
-            if (key.isNotBlank() && value.isNotBlank() && !isChannelAnnouncementNoticeMetadataKey(key) && !isTaskAssignmentNoticeMetadataKey(key) && !isTaskAmendNoticeMetadataKey(key) && !isDeliveryHoldNoticeMetadataKey(key) && !isDelegatedReceiptMetadataKey(key) && !isSystemNoticeMetadataKey(key)) {
+            if (typedSystemNotice && key in SystemNoticeShapeKeys) return@forEach
+            if (key.isNotBlank() && value.isNotBlank() && !isChannelAnnouncementNoticeMetadataKey(key) && !isTaskAssignmentNoticeMetadataKey(key) && !isTaskAmendNoticeMetadataKey(key) && !isTaskStatusNoticeMetadataKey(key) && !isDeliveryHoldNoticeMetadataKey(key) && !isDelegatedReceiptMetadataKey(key) && !isSystemNoticeMetadataKey(key)) {
                 add("${key.sanitizeThreadSystemText()}: ${value.sanitizeThreadSystemText()}")
             }
         }
