@@ -477,15 +477,17 @@ private fun mergeReactiveV2ActionCardMetadata(
     ) {
         return incoming.metadata
     }
-    // A re-prepared / reopened card with a different confirmationVersion starts fresh on the server
-    // (for example, changing addressee to "anyone can answer"); never carry old addressee/question
-    // definition keys across a confirmationVersion change or terminal -> open reopen.
-    val sameConfirmationVersion =
-        existing.metadata["actionCard.confirmationVersion"] == incoming.metadata["actionCard.confirmationVersion"]
+    // A re-prepared / reopened card with a different confirmationVersion, or a legacy versionless card
+    // (`confirmationVersion == null`), cannot prove the server's definition stayed identical; only
+    // backfill V2-unprojected question keys when both sides carry the exact same non-null version.
+    val heldConfirmationVersion = existing.metadata["actionCard.confirmationVersion"]?.takeIf { it.isNotBlank() }
+    val incomingConfirmationVersion = incoming.metadata["actionCard.confirmationVersion"]?.takeIf { it.isNotBlank() }
+    val sameNonNullConfirmationVersion =
+        heldConfirmationVersion != null && heldConfirmationVersion == incomingConfirmationVersion
     val reopened =
         existing.threadActionCard()?.isTerminalState == true &&
             incoming.threadActionCard()?.isTerminalState != true
-    if (!sameConfirmationVersion || reopened) {
+    if (!sameNonNullConfirmationVersion || reopened) {
         return incoming.metadata
     }
     var backfilled: LinkedHashMap<String, String>? = null

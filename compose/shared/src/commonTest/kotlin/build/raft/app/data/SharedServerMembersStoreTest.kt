@@ -2944,6 +2944,69 @@ class SharedServerMembersStoreTest {
         assertEquals(setOf("u-cindy", "a-reef"), loaded.suggestions.map { it.memberId }.toSet())
     }
 
+    @Test
+    fun cancelledEnsureMemberSuggestionsResetsInFlightAndReloadsOnNextEnsure() = runTest {
+        // Tenny review on #6870: if `ensureMemberSuggestionsForServer` is cancelled while in flight
+        // (e.g. leaving the conversation), `status` must reset from `InFlight` back to `Idle` while
+        // preserving seeded fallback candidates so a subsequent `ensure` reloads and upgrades
+        // `inMentionChannel` instead of skipping forever as "already InFlight".
+        val repository = FakeMemberRepository()
+        val serverId = ServerId("server-1")
+        val channelId = ChannelId("channel-1")
+        val artin = member("u-artin", "Artin")
+        val lagoon = member("a-lagoon", "Lagoon").copy(kind = MemberKind.Agent)
+        repository.membersByServer[serverId.value] = listOf(artin, lagoon)
+        repository.channelMembersByChannel[channelId.value] = listOf(lagoon)
+        repository.getChannelMembersStarted = CompletableDeferred()
+        repository.releaseGetChannelMembers = CompletableDeferred()
+
+        val store = SharedServerMembersStore(repository)
+        store.seed(MemberSnapshot(server(serverId.value), listOf(artin, lagoon)))
+
+        val firstJob =
+            launch {
+                store.ensureMemberSuggestionsForServer(
+                    serverId = serverId,
+                    mentionChannelId = channelId.value,
+                    memberScopedMentions = false,
+                )
+            }
+        repository.getChannelMembersStarted?.await()
+        assertEquals(
+            SharedMembersLoadStatus.InFlight,
+            store.memberSuggestionSliceFlow(serverId, channelId.value, memberScopedMentions = false).first().status,
+        )
+
+        // Cancel the in-flight ensure (simulating route exit): slice resets to `Idle` and retains fallback candidates.
+        firstJob.cancelAndJoin()
+        val afterCancel =
+            store.memberSuggestionSliceFlow(
+                serverId = serverId,
+                mentionChannelId = channelId.value,
+                memberScopedMentions = false,
+            ).first()
+        assertEquals(SharedMembersLoadStatus.Idle, afterCancel.status)
+        assertEquals(setOf("u-artin", "a-lagoon"), afterCancel.suggestions.map { it.memberId }.toSet())
+
+        // Re-entering the route runs `ensureMemberSuggestionsForServer` cleanly to `Loaded` and upgrades `inMentionChannel`.
+        repository.getChannelMembersStarted = null
+        repository.releaseGetChannelMembers = null
+        store.ensureMemberSuggestionsForServer(
+            serverId = serverId,
+            mentionChannelId = channelId.value,
+            memberScopedMentions = false,
+        )
+        val reloaded =
+            store.memberSuggestionSliceFlow(
+                serverId = serverId,
+                mentionChannelId = channelId.value,
+                memberScopedMentions = false,
+            ).first()
+        assertEquals(SharedMembersLoadStatus.Loaded, reloaded.status)
+        assertTrue(reloaded.suggestions.first { it.memberId == "a-lagoon" }.inMentionChannel)
+        assertEquals(false, reloaded.suggestions.first { it.memberId == "u-artin" }.inMentionChannel)
+    }
+
     private class FakeMemberRepository : MemberRepository {
         val membersByServer = mutableMapOf("server-1" to listOf(member("u1", "Cindy")))
         val channelMembersByChannel = mutableMapOf<String, List<MemberProfile>>()

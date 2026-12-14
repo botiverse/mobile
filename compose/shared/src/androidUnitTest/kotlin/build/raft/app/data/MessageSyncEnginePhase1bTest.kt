@@ -1717,6 +1717,36 @@ class MessageSyncEnginePhase1bTest {
         assertNull(repreparedCard.questionAddresseeUserId)
         assertNull(repreparedCard.questionAddresseeHandle)
 
+        // 5b. Versionless cards (`confirmationVersion == null` on both sides) also refuse backfilling
+        // because equality of two nulls cannot prove the server's definition stayed unchanged.
+        val versionlessHeldCard =
+            openCard.copy(
+                confirmationVersion = null,
+                questionAddresseeUserId = "u-maya",
+                questionAddresseeHandle = "maya",
+            )
+        val versionlessPayload =
+            livePayload.copy(messages = listOf(answeredOnScreen.copy(body = "", metadata = versionlessHeldCard.toMessageMetadata())))
+        val versionlessV2Envelope =
+            repreparedV2Envelope.copy(
+                fact =
+                    repreparedV2Envelope.fact.copy(
+                        actionMetadata =
+                            (repreparedV2Envelope.fact.actionMetadata as build.raft.app.network.sync.CanonicalActionMetadataV2.ActionCard)
+                                .copy(confirmationVersion = null),
+                    ),
+            )
+        val versionlessProjected =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = versionlessPayload,
+                projection = UnifiedScopeProjection(scope = threadScope, canonicalEnvelopes = listOf(versionlessV2Envelope), coverageSummary = coverage),
+                currentUserId = userA,
+            )
+        val versionlessCard = kotlin.test.assertNotNull(versionlessProjected.messages.single().threadActionCard())
+        assertNull(versionlessCard.confirmationVersion)
+        assertNull(versionlessCard.questionAddresseeUserId)
+        assertNull(versionlessCard.questionAddresseeHandle)
+
         // 6. Deletion safety: when a V2 canonical update removes actionMetadata, attachments, or metadata keys,
         // reactive projection never resurrects removed cards, metadata keys, or attachments.
         val rowWithExtras =
