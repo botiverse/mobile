@@ -488,7 +488,7 @@ enum class RaftAppRatingPromptTrigger(val wire: String) {
     @SerialName("task_result_viewed") TaskResultViewed("task_result_viewed"),
     /** The person approved / confirmed an agent's action card and it ran. */
     @SerialName("action_card_approved") ActionCardApproved("action_card_approved"),
-    /** A live agent reply arrived in the active conversation while the person was not typing (#proj-seo:#1). */
+    /** Retired as a client trigger in 1.41.0; kept in the wire enum for slock `productEvents.ts` parity (#17695). */
     @SerialName("agent_reply_received") AgentReplyReceived("agent_reply_received"),
 }
 
