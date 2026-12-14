@@ -129,6 +129,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
@@ -2974,6 +2975,12 @@ private fun ThreadComposerContentLeafBody(
         quoteController.clearDuplicateFlash()
     }
     val currentAsTask by rememberUpdatedState(asTask)
+    val firstCharLatencyTracker =
+        remember(state.instanceId) {
+            ThreadComposerFirstCharLatencyTracker().apply {
+                syncProgrammaticText(editorOwner.lastPublishedText)
+            }
+        }
     // One-way observation of native TextFieldState edits (user typing, IME composing/commit,
     // cursor movement, text paste) to drive draft persistence and editing-continuation suggestions
     // without ever writing back into TextFieldState.
@@ -2985,7 +2992,13 @@ private fun ThreadComposerContentLeafBody(
                 editorOwner.currentSnapshot()
             }
         }.collect { snapshot ->
-            if (snapshot == null || snapshot == editorOwner.lastObservedSnapshot) return@collect
+            if (snapshot == null) return@collect
+            if (snapshot == editorOwner.lastObservedSnapshot) {
+                // Programmatic restore/clear already marked this snapshot observed: sync armed
+                // state without emitting a false first_char_latency sample.
+                firstCharLatencyTracker.syncProgrammaticText(snapshot.text)
+                return@collect
+            }
             val previousText = editorOwner.lastPublishedText
             editorOwner.markObserved(snapshot)
             suggestionSelectionDispatcher.updateDraft(
@@ -3001,9 +3014,27 @@ private fun ThreadComposerContentLeafBody(
                 onFocusedChanged = { focused = it },
             )
             if (snapshot.text != previousText) {
+                val shouldMeasureFirstChar = firstCharLatencyTracker.onUserTextChanged(previousText, snapshot.text)
+                val firstCharStartedAt = if (shouldMeasureFirstChar) TimeSource.Monotonic.markNow() else null
                 editorOwner.markObserved(snapshot, publishedText = snapshot.text)
                 currentVoiceDictationHost?.controller?.onUserEditedComposer(snapshot.text)
                 currentOnEvent("change", snapshot.text, currentAsTask, null)
+                if (firstCharStartedAt != null) {
+                    val keyToStateMs = firstCharStartedAt.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
+                    composerFocusScope.launch {
+                        withFrameNanos { }
+                        val durationMs = firstCharStartedAt.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
+                        val sample =
+                            firstCharLatencyTracker.recordSample(
+                                durationMs = durationMs,
+                                keyToStateMs = keyToStateMs,
+                            )
+                        raftLogInfo(
+                            ThreadComposerFirstCharLatencyTracker.PERF_TAG,
+                            formatFirstCharLatencyLogLine(sample = sample),
+                        )
+                    }
+                }
             } else if (snapshot.composition != null) {
                 currentVoiceDictationHost?.controller?.onUserEditedComposer(null)
             }

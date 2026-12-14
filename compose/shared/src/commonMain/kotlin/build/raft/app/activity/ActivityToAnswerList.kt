@@ -815,7 +815,9 @@ internal fun ActivityToAnswerList(
     onCopyLink: ((ToAnswerItem) -> Unit)? = null,
     onCloseCard: ((ToAnswerItem) -> Unit)? = null,
     closingMessageIds: Set<String> = emptySet(),
+    active: Boolean = true,
 ) {
+    RaftScrollFrameSignalEffect(list = "activity") { active && listState.isScrollInProgress }
     val layout = activityRowLayout
     val edge = activityColumnMargin(RaftTheme.scale, RaftTheme.pointerInput)
     val undoScope = rememberCoroutineScope()

@@ -883,6 +883,9 @@ final class SystemRaftIosDisplayLinkDriver: RaftIosDisplayLinkDriver {
         runOnMain { [weak self] in
             guard let self = self else { return }
             guard self.installed else { return }
+            if scrolling && !self.driver.isRunning && self.applicationState() == .active {
+                self.handleResumeDriver()
+            }
             if let emission = self.scrollTracker.onScrollChanged(
                 list: list,
                 scrolling: scrolling,
@@ -1037,6 +1040,9 @@ final class SystemRaftIosDisplayLinkDriver: RaftIosDisplayLinkDriver {
         if let summary = engine.pause(reason: "enter_background", now: now) {
             emit(summary)
         }
+        // Flush cumulative DS modifier node counters on backgrounding so single-route perf
+        // captures (`ds_list_scroll`) always have a post-scroll snapshot before termination.
+        emitDsNodeCounters(routeLeft: engine.route)
         for emission in scrollTracker.onPause(
             page: currentTracePageName,
             now: now,
@@ -1096,6 +1102,10 @@ final class SystemRaftIosDisplayLinkDriver: RaftIosDisplayLinkDriver {
         emit(emission.logRecord)
         if let payload = emission.tracePayload {
             traceSink?.reportScroll(payload)
+            // When performance-trace DS node counters are enabled (`ds_list_scroll`), emit a
+            // cumulative `ds_nodes` / `ds_node` snapshot at scroll session end so single-route
+            // scroll captures always produce adjacent snapshots for `DsRecompAccumulator`.
+            emitDsNodeCounters(routeLeft: engine.route)
         }
         if let flushPayload = emission.skippedFlushPayload {
             traceSink?.reportScrollSkippedFlush(flushPayload)

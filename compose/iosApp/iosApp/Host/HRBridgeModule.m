@@ -4329,18 +4329,65 @@ NSString *const RaftBridgeCallbackKey = @"callback";
     if (routeName.length == 0 && phase.length == 0) {
         return;
     }
+    NSString *sanitizedRoute = routeName.length > 0 ? routeName : @"unknown";
+    NSString *sanitizedPhase = phase.length > 0 ? phase : @"marker";
+    // Same ring-only suppression as Android RaftPerformanceDiagnostics.isThreadGenerationRingOnlyPhase().
+    BOOL ringOnlyPhase = [sanitizedRoute isEqualToString:@"kuikly_thread"] &&
+        ([sanitizedPhase isEqualToString:@"thread_reconcile_generation"] ||
+         [sanitizedPhase isEqualToString:@"thread_layout_generation"]);
+    if (ringOnlyPhase) {
+        return;
+    }
     [RaftIosDisplayLinkJankTracker notePerformanceMarkerWithRoute:routeName phase:phase];
     NSString *sceneId = RaftBridgeString(params[@"sceneId"]);
+    NSString *sanitizedSceneId = sceneId.length > 0 ? sceneId : sanitizedRoute;
     NSString *event = RaftBridgeString(params[@"event"]);
+    NSString *sanitizedEvent = event.length > 0 ? event : @"instant";
     NSString *threadHash = RaftBridgeString(params[@"threadHash"]);
-    NSString *duration = params[@"durationMs"] ? [NSString stringWithFormat:@" durationMs=%@", params[@"durationMs"]] : @"";
-    NSLog(@"[SlockPerfMarker] sceneId=%@ route=%@ phase=%@ event=%@ threadHash=%@%@",
-          sceneId.length > 0 ? sceneId : @"unknown",
-          routeName.length > 0 ? routeName : @"unknown",
-          phase.length > 0 ? phase : @"unknown",
-          event.length > 0 ? event : @"instant",
+    id rawDuration = params[@"durationMs"];
+    NSNumber *durationNum = [rawDuration isKindOfClass:NSNumber.class] ? (NSNumber *)rawDuration : nil;
+    BOOL hasDuration = durationNum != nil && durationNum.longLongValue >= 0;
+    NSString *duration = hasDuration ? [NSString stringWithFormat:@" durationMs=%lld", durationNum.longLongValue] : @"";
+    NSString *metadataPart = @"";
+    id rawMetadata = params[@"metadata"];
+    if ([rawMetadata isKindOfClass:NSDictionary.class]) {
+        NSDictionary *metaDict = (NSDictionary *)rawMetadata;
+        NSArray<NSString *> *sortedKeys = [[metaDict allKeys] sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+            return [[a description] compare:[b description]];
+        }];
+        NSMutableArray<NSString *> *pairs = [NSMutableArray arrayWithCapacity:sortedKeys.count];
+        for (id keyObj in sortedKeys) {
+            NSString *k = RaftBridgeString(keyObj);
+            NSString *v = RaftBridgeString(metaDict[keyObj]);
+            if (k.length == 0 || v.length == 0) {
+                continue;
+            }
+            NSString *clippedKey = k.length > 40 ? [k substringToIndex:40] : k;
+            NSString *clippedVal = v.length > 80 ? [v substringToIndex:80] : v;
+            [pairs addObject:[NSString stringWithFormat:@"%@:%@", clippedKey, clippedVal]];
+        }
+        if (pairs.count > 0) {
+            metadataPart = [NSString stringWithFormat:@" metadata=%@", [pairs componentsJoinedByString:@","]];
+        }
+    }
+    NSString *diagMessage = [NSString stringWithFormat:
+        @"marker route=%@ operation=%@ phase=%@ event=%@ sceneId=%@%@%@",
+        sanitizedRoute,
+        sanitizedPhase,
+        sanitizedPhase,
+        sanitizedEvent,
+        sanitizedSceneId,
+        duration,
+        metadataPart];
+    RaftIosDiagnosticsRecord(@"info", @"SlockPerf", diagMessage);
+    NSLog(@"[SlockPerfMarker] sceneId=%@ route=%@ phase=%@ event=%@ threadHash=%@%@%@",
+          sanitizedSceneId,
+          sanitizedRoute,
+          sanitizedPhase,
+          sanitizedEvent,
           threadHash.length > 0 ? threadHash : @"unknown",
-          duration);
+          duration,
+          metadataPart);
 }
 
 - (void)kuiklyPerformanceSnapshot:(NSDictionary *)args {

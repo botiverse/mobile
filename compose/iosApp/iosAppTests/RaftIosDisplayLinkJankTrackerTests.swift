@@ -1035,6 +1035,71 @@ final class RaftIosDisplayLinkJankTrackerTests: XCTestCase {
         XCTAssertEqual(traces.navTransitionPayloads[4].durationMs, 80)
     }
 
+    func testActivityScrollSessionEmitsActivityListAndFlushesDsNodeCountersOnScrollAndBackground() {
+        let center = NotificationCenter()
+        let driver = FakeDisplayLinkDriver()
+        let traces = RecordingTraceSink()
+        var currentNow = 4000.0
+        var logs: [RaftIosDisplayLinkJankLogRecord] = []
+        var dsSnapshotRoutes: [String] = []
+        var simulatedCreates = 0
+
+        let tracker = RaftIosDisplayLinkJankTracker(
+            notificationCenter: center,
+            applicationState: { .active },
+            nowProvider: { currentNow },
+            maxFpsProvider: { 120 },
+            deviceModelProvider: { "iPhone17,2" },
+            osVersionProvider: { "18.4.1" },
+            driver: driver,
+            logSink: { level, tag, message in
+                logs.append(RaftIosDisplayLinkJankLogRecord(level: level, tag: tag, message: message))
+            },
+            traceSink: traces.makeSink(),
+            dsNodeCounterLines: { routeLeft in
+                dsSnapshotRoutes.append(routeLeft)
+                return [
+                    "ds_nodes route=\(routeLeft) ds_node_updates_count=0 ds_node_creates_count=\(simulatedCreates)",
+                    "ds_node component=raftClickable creates=\(simulatedCreates) updates=0",
+                ]
+            }
+        )
+        tracker.install()
+        tracker.noteRoute("compose_slock_app_shell", operation: "page_appear")
+        tracker.notePerformanceScene("kuikly_activity", action: "enter")
+
+        // Scroll on Activity list emits list="activity" + post-scroll DS node counter snapshot.
+        let hz120 = 1.0 / 120.0
+        simulatedCreates = 420
+        tracker.noteScrollChanged(list: "activity", scrolling: true)
+        var t = 4000.005
+        for _ in 0..<7 {
+            driver.emit(sample(timestamp: t, budget: hz120, now: t + 0.0003, maxFps: 120))
+            t += hz120
+        }
+        currentNow = t + 0.001
+        tracker.noteScrollChanged(list: "activity", scrolling: false)
+
+        XCTAssertEqual(traces.scrollPayloads.count, 1)
+        XCTAssertEqual(traces.scrollPayloads[0].page, "compose_slock_app_shell")
+        XCTAssertEqual(traces.scrollPayloads[0].list, "activity")
+        XCTAssertTrue(dsSnapshotRoutes.contains("kuikly_activity"))
+
+        let scrollDsSnapshots = logs.filter { $0.message.hasPrefix("ds_nodes route=kuikly_activity ") }
+        XCTAssertEqual(scrollDsSnapshots.count, 1)
+        XCTAssertEqual(fields(from: scrollDsSnapshots[0].message)["ds_node_creates_count"], "420")
+
+        // Entering background flushes one more snapshot for single-route perf captures.
+        simulatedCreates = 450
+        currentNow = 4001.0
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        let afterBgDsSnapshots = logs.filter { $0.message.hasPrefix("ds_nodes route=kuikly_activity ") }
+        XCTAssertEqual(afterBgDsSnapshots.count, 2)
+        XCTAssertEqual(fields(from: afterBgDsSnapshots[1].message)["ds_node_creates_count"], "450")
+
+        tracker.uninstall()
+    }
+
     func testHardwareDeviceModelReturnsNonEmptyCodeAndNeverGenericMarketingName() {
         let model = RaftIosFrameMetricsDeviceInfo.hardwareDeviceModel()
         XCTAssertNotNil(model)

@@ -4,6 +4,7 @@ import build.raft.app.network.installIosRaftUserAgentDevice
 import build.raft.app.shell.RaftHostWindowInsets
 import build.raft.app.data.RaftAppAppearanceRuntime
 import build.raft.app.data.RaftFrameMetricsTraceReporter
+import build.raft.app.data.RaftStoreThreading
 import build.raft.app.compat.pager.RaftPageRegistry
 import build.raft.app.image.RaftImageHost
 import build.raft.app.image.RaftManagedImageRead
@@ -74,7 +75,32 @@ class RaftIosManagedImageBytes(
  * host hooks on iOS: the release notes document cache was Android-only.
  */
 object RaftIosHostHooks {
+    private const val TAG_VERIFY = "SlockKuiklyVerify"
+
     private var installed = false
+    private var storeThreadingVerificationInstalled = false
+
+    /**
+     * Installs or clears the Debug-only `RaftStoreThreading` violation guard (`#wg-mobile-sync:#532`,
+     * matching Android's `BasePager.configureStoreThreadVerification` under `BuildConfig.DEBUG`).
+     *
+     * iOS app startup calls this ONLY inside `#if DEBUG` (after `RaftIosSharedLogBridge.install()`),
+     * so Release builds never install a handler and keep `RaftStoreThreading.violationHandler == null`
+     * (zero runtime overhead in Release). Idempotent when already installed.
+     */
+    fun installDebugStoreThreadingVerification(debugBuild: Boolean) {
+        if (!debugBuild) {
+            RaftStoreThreading.installViolationHandler(null)
+            storeThreadingVerificationInstalled = false
+            return
+        }
+        if (storeThreadingVerificationInstalled && RaftStoreThreading.violationHandler != null) return
+        storeThreadingVerificationInstalled = true
+        RaftStoreThreading.installViolationHandler { violation ->
+            raftLogError(TAG_VERIFY, violation.toString())
+        }
+        raftLogInfo(TAG_VERIFY, "store_verify_enabled")
+    }
 
     /**
      * A page controller went away: drop its window-inset snapshot (keyed `ios:page:<uuid>`, see

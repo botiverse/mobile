@@ -947,6 +947,23 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
                                                                                      scale:scale]];
     // Always this controller's own key: an id inherited through pageData would name another page.
     mParam[RaftHostWindowIdKey] = RaftPageWindowId(_raftControllerToken);
+    // Parity with Android RaftCmpActivity.putKuiklyVerificationFlagsIfMissing():
+    // enable BasePager store-threading verification in Debug builds only (never Release).
+#ifdef DEBUG
+    if (mParam[@"slockKuiklyVerifyThread"] == nil) {
+        mParam[@"slockKuiklyVerifyThread"] = @YES;
+    }
+    if (mParam[@"slockKuiklyVerifyReactiveObserver"] == nil) {
+        mParam[@"slockKuiklyVerifyReactiveObserver"] = @YES;
+    }
+#else
+    if (mParam[@"slockKuiklyVerifyThread"] == nil) {
+        mParam[@"slockKuiklyVerifyThread"] = @NO;
+    }
+    if (mParam[@"slockKuiklyVerifyReactiveObserver"] == nil) {
+        mParam[@"slockKuiklyVerifyReactiveObserver"] = @NO;
+    }
+#endif
     return mParam;
 }
 

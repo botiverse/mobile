@@ -3958,6 +3958,31 @@ class TestMobilePerfV2Architecture(unittest.TestCase):
         self.assertEqual(ios_run["segments"]["ds_recomp_redundant_count"], 2)
         self.assertEqual(ios_diag["extra"]["ds_recomp_by_component"][0]["component"], "RaftCopyable")
 
+    def test_ios_extracts_first_char_latency_and_global_search_marker_duration(self) -> None:
+        first_char_log = (
+            '{"tag":"SlockPerf","level":"info","message":"first_char_latency route=kuikly_thread '
+            'phase=composer_first_char durationMs=24 duration_ms=24 first_char_p50_ms=22 '
+            'first_char_p95_ms=36 key_to_state_ms=4 samples=5"}\n'
+        )
+        fc_parsed = ios_xctrace.parse_ios_signpost_or_log_markers(app_log_text=first_char_log)
+        self.assertEqual(fc_parsed["duration_ms"], 24.0)
+        self.assertEqual(fc_parsed["segments"]["first_char_p50_ms"], 22)
+        self.assertEqual(fc_parsed["segments"]["first_char_p95_ms"], 36)
+        self.assertEqual(fc_parsed["segments"]["key_to_state_ms"], 4)
+
+        search_marker_only_log = (
+            '{"tag":"SlockPerf","level":"info","message":"marker route=kuikly_home_search '
+            'operation=global_search_typeahead phase=global_search_typeahead event=end '
+            'sceneId=kuikly_home_search:none durationMs=187 metadata=network_ms:150,recompose_layout_ms:12"}\n'
+            '{"tag":"SlockPerf","level":"info","message":"global_search_typeahead route=kuikly_home_search '
+            'phase=global_search_typeahead event=ui_committed durationMs=187 duration_ms=187 '
+            'network_ms=150 recompose_layout_ms=12 refresh=true result=ok queryLen=5"}\n'
+        )
+        gs_parsed = ios_xctrace.parse_ios_signpost_or_log_markers(app_log_text=search_marker_only_log)
+        self.assertEqual(gs_parsed["duration_ms"], 187.0)
+        self.assertEqual(gs_parsed["segments"]["network_ms"], 150)
+        self.assertEqual(gs_parsed["segments"]["recompose_layout_ms"], 12)
+
     def _make_v2_row(
         self,
         *,

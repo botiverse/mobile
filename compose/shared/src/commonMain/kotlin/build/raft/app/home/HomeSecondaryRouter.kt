@@ -57,6 +57,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import kotlin.time.TimeSource
 import build.raft.app.base.Utils
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftStroke
@@ -90,6 +92,10 @@ import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.SharedHomeDataSource
 import build.raft.app.data.SharedHomeIntent
 import build.raft.app.data.SharedHomeSavedStateCache
+import build.raft.app.data.GLOBAL_SEARCH_PERF_PHASE
+import build.raft.app.data.GLOBAL_SEARCH_PERF_ROUTE
+import build.raft.app.data.GLOBAL_SEARCH_PERF_TAG
+import build.raft.app.data.formatGlobalSearchUiCommitLogLine
 import build.raft.app.data.SharedHomeSearchSavedIntent
 import build.raft.app.data.SharedHomeSearchSavedViewModel
 import build.raft.app.data.SharedHomeShellDestinationActivity
@@ -1062,6 +1068,40 @@ private fun HomeSearchRouterContent(
         }
     val ownListState = rememberLazyListState()
     val searchListState = listState ?: ownListState
+    RaftScrollFrameSignalEffect(list = "search") { searchListState.isScrollInProgress }
+    val lastSearchPerf = searchSavedState.search.lastSearchPerf
+    LaunchedEffect(lastSearchPerf?.generation) {
+        val perf = lastSearchPerf ?: return@LaunchedEffect
+        val uiCommitStartedAt = TimeSource.Monotonic.markNow()
+        withFrameNanos { }
+        val recomposeLayoutMs = uiCommitStartedAt.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
+        val totalDurationMs = perf.durationMs + recomposeLayoutMs
+        environment.bridge.performanceMarker(
+            phase = GLOBAL_SEARCH_PERF_PHASE,
+            routeName = GLOBAL_SEARCH_PERF_ROUTE,
+            event = "end",
+            durationMs = totalDurationMs,
+            metadata =
+                mapOf(
+                    "network_ms" to perf.networkMs.toString(),
+                    "recompose_layout_ms" to recomposeLayoutMs.toString(),
+                    "refresh" to perf.refresh.toString(),
+                    "result" to perf.result,
+                    "queryLen" to perf.queryLength.toString(),
+                ),
+        )
+        raftLogInfo(
+            GLOBAL_SEARCH_PERF_TAG,
+            formatGlobalSearchUiCommitLogLine(
+                durationMs = totalDurationMs,
+                networkMs = perf.networkMs,
+                recomposeLayoutMs = recomposeLayoutMs,
+                refresh = perf.refresh,
+                result = perf.result,
+                queryLength = perf.queryLength,
+            ),
+        )
+    }
     val activeDraftRecords by environment.composerDraftPersistSlice.activeDraftRecordsState.collectAsState()
     // t5/#419 A3: user-initiated opens resolve against the real directory + server id.
     val conversationDirectoryFlow =
