@@ -8,14 +8,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.data.AgentMigrationActionError
+import build.raft.app.data.AgentMigrationErrorCodes
 import build.raft.app.data.AppLocale
 import build.raft.app.data.ComputerRuntimeRescanResult
+import build.raft.app.data.MigrationErrorContext
+import build.raft.app.data.MigrationTargetRuntimeDetectionIncomplete
 import build.raft.app.data.ScreenLoadState
 import build.raft.app.data.SettingsComputerDetailSnapshot
 import build.raft.app.data.SettingsComputerRuntimeDetection
@@ -40,13 +46,14 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Runtime rescan (web slock#18922, `#proj-mobile:#626`) on screen:
- * - the Computer page: Rescan beside "Detected runtimes" for an online Computer the viewer may
+ * Runtime rescan (web slock#18922, `#proj-mobile:#626`; copy aligned in slock#18924 / #19061) on screen:
+ * - the Computer page: Check again beside "Detected runtimes" for an online Computer the viewer may
  *   rescan; once pressed the detection line takes over ("Detecting runtimes…") until the Computer
- *   answers, then Rescan comes back; none offline or without the right;
+ *   answers, then Check again comes back; none offline or without the right;
  * - the agent forms' runtime field (create and Edit runtime config share it): the ↻ for the
  *   Computer's controller or an editMachines viewer, busy while the Computer detects, and the model
- *   list asked again (with refresh) only once detection is complete.
+ *   list asked again (with refresh) only once detection is complete;
+ * - the migration incomplete-detection error banner names Check again / 「重新检查」.
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -139,7 +146,8 @@ class RuntimeRescanUiTest {
             }
         }
         waitForIdle()
-        assertEquals(1, count(COMPUTER_RUNTIME_RESCAN_TAG, this), "Rescan beside Detected runtimes")
+        assertEquals(1, count(COMPUTER_RUNTIME_RESCAN_TAG, this), "Check again beside Detected runtimes")
+        onNodeWithTag(COMPUTER_RUNTIME_RESCAN_TAG).assertTextEquals("Check again")
         assertEquals(0, count(COMPUTER_RUNTIME_DETECTION_TAG, this), "no detection line after a complete detection")
 
         onNodeWithTag(COMPUTER_RUNTIME_RESCAN_TAG, useUnmergedTree = true).performClick()
@@ -157,7 +165,7 @@ class RuntimeRescanUiTest {
         snapshot = detailSnapshot(online = true, canEdit = true, detection = detection(SettingsComputerRuntimeDetectionStatus.Complete, 300L))
         waitForIdle()
         assertEquals(0, count(COMPUTER_RUNTIME_DETECTION_TAG, this))
-        assertEquals(1, count(COMPUTER_RUNTIME_RESCAN_TAG, this), "Rescan is back once the Computer answered")
+        assertEquals(1, count(COMPUTER_RUNTIME_RESCAN_TAG, this), "Check again is back once the Computer answered")
     }
 
     @Test
@@ -189,7 +197,7 @@ class RuntimeRescanUiTest {
 
         snapshot = detailSnapshot(online = true, canEdit = true, detection = null)
         waitForIdle()
-        assertEquals(1, count(COMPUTER_RUNTIME_RESCAN_TAG, this), "an older Computer without detection reports still gets Rescan")
+        assertEquals(1, count(COMPUTER_RUNTIME_RESCAN_TAG, this), "an older Computer without detection reports still gets Check again")
     }
 
     // --- The runtime field's ↻ (create and Edit runtime config) ---------------------------------
@@ -242,7 +250,10 @@ class RuntimeRescanUiTest {
             }
         }
         waitForIdle()
-        onNodeWithTag(RUNTIME_FIELD_RESCAN_TAG, useUnmergedTree = true).assertIsEnabled().performClick()
+        onNodeWithTag(RUNTIME_FIELD_RESCAN_TAG, useUnmergedTree = true)
+            .assertContentDescriptionEquals("Check this computer's runtimes again")
+            .assertIsEnabled()
+            .performClick()
         waitForIdle()
         assertEquals(listOf("m-1"), requests)
         onNodeWithTag(RUNTIME_FIELD_RESCAN_TAG, useUnmergedTree = true).assertIsNotEnabled()
@@ -300,5 +311,50 @@ class RuntimeRescanUiTest {
         waitForIdle()
         onNodeWithTag(RUNTIME_FIELD_RESCAN_TAG, useUnmergedTree = true).assertIsEnabled()
         assertEquals(emptyList(), recorder.refreshed)
+    }
+
+    @Test
+    fun migrationIncompleteDetectionErrorNamesCheckAgainInEnglish() = runRobolectricComposeUiTest {
+        val incompleteError =
+            AgentMigrationActionError(
+                code = AgentMigrationErrorCodes.TargetRuntimeDetectionPending,
+                targetRuntimeDetectionIncomplete = MigrationTargetRuntimeDetectionIncomplete("codex"),
+            )
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                AgentMigrationActionErrorBanner(
+                    error = incompleteError,
+                    context = MigrationErrorContext.Start,
+                )
+            }
+        }
+        waitForIdle()
+        onNodeWithText(
+            "The target computer's last runtime detection did not finish for Codex CLI. Choose Check again on its Computer page, then try again.",
+            useUnmergedTree = true,
+        ).assertExists()
+    }
+
+    @Test
+    fun migrationIncompleteDetectionErrorNamesCheckAgainInChinese() = runRobolectricComposeUiTest {
+        StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+        val incompleteError =
+            AgentMigrationActionError(
+                code = AgentMigrationErrorCodes.TargetRuntimeDetectionPending,
+                targetRuntimeDetectionIncomplete = MigrationTargetRuntimeDetectionIncomplete("codex"),
+            )
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                AgentMigrationActionErrorBanner(
+                    error = incompleteError,
+                    context = MigrationErrorContext.Start,
+                )
+            }
+        }
+        waitForIdle()
+        onNodeWithText(
+            "目标计算机上一次运行时检测没有完成 Codex CLI 的检测。请在该计算机页面选择「重新检查」，然后再试一次。",
+            useUnmergedTree = true,
+        ).assertExists()
     }
 }

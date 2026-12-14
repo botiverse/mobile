@@ -37,6 +37,7 @@ import kotlinx.coroutines.launch
 @RaftCoreInternalApi data class AgentMigrationActionError(
     val code: String,
     val serverMessage: String? = null,
+    val targetRuntimeDetectionIncomplete: MigrationTargetRuntimeDetectionIncomplete? = null,
     val targetRuntimeNotReady: MigrationTargetRuntimeNotReady? = null,
     val targetDiskFull: MigrationTargetDiskShortfall? = null,
     val targetMachineId: String? = null,
@@ -509,6 +510,7 @@ private fun DataResult<*>.isProPlanRequired(): Boolean =
             AgentMigrationActionError(
                 code = error.serverCode ?: error.code,
                 serverMessage = error.serverMessage,
+                targetRuntimeDetectionIncomplete = parseMigrationTargetRuntimeDetectionIncompleteFromFields(error.serverFields),
                 targetRuntimeNotReady = parseMigrationTargetRuntimeNotReadyFromFields(error.serverFields),
                 targetDiskFull = parseMigrationTargetDiskShortfallFromFields(error.serverFields),
             )

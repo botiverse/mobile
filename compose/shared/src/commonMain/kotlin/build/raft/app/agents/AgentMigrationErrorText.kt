@@ -189,6 +189,7 @@ internal fun AgentMigrationActionErrorBanner(
                     context = context,
                     sourceComputerName = sourceComputerName,
                     targetComputerName = targetComputerName,
+                    targetRuntimeDetectionIncomplete = error.targetRuntimeDetectionIncomplete,
                     targetRuntimeNotReady = error.targetRuntimeNotReady,
                     targetDiskFull = error.targetDiskFull,
                     runtimeDisplayName = ::raftAgentRuntimeDisplayName

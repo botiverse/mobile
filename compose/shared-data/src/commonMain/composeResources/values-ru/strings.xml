@@ -2774,7 +2774,7 @@
     <string name="agent_create_label_description">Описание</string>
     <string name="agent_create_label_computer">Компьютер</string>
     <string name="agent_create_label_runtime">Среда выполнения</string>
-    <string name="agent_create_runtime_rescan_label">Повторить поиск сред выполнения на этом компьютере</string>
+    <string name="agent_create_runtime_rescan_label">Снова проверить среды выполнения на этом компьютере</string>
     <string name="agent_create_runtime_rescan_tooltip">Прямо сейчас запросить у этого компьютера список установленных сред выполнения</string>
     <string name="agent_create_label_key">Имя переменной окружения</string>
     <string name="agent_create_label_value">Значение: %1$s</string>
@@ -5159,7 +5159,7 @@
     <string name="agent_migration_error_start_failed">Не удалось начать перенос. Проверьте оба компьютера и попробуйте ещё раз.</string>
     <string name="agent_migration_error_status_failed">Не удалось загрузить статус переноса. Обновите страницу и попробуйте ещё раз.</string>
     <string name="agent_migration_error_target_runtime_detection_pending">Целевой компьютер ещё определяет доступные среды выполнения. Попробуйте чуть позже.</string>
-    <string name="agent_migration_error_target_runtime_detection_incomplete">Последний поиск сред выполнения на целевом компьютере не завершился. Не проверены: %1$s. Повторите поиск на странице компьютера и попробуйте ещё раз.</string>
+    <string name="agent_migration_error_target_runtime_detection_incomplete">На целевом компьютере не завершилась последняя проверка среды выполнения %1$s. Нажмите «Проверить снова» на странице компьютера и попробуйте ещё раз.</string>
     <string name="agent_migration_error_target_runtime_needs_login">На компьютере %2$s не выполнен вход в %1$s, поэтому агент не сможет там отвечать. Сначала войдите на этом компьютере, выберите другой компьютер или всё равно перенесите.</string>
     <string name="agent_migration_error_target_runtime_credential_invalid">Вход в %1$s на компьютере %2$s был отклонён, поэтому агент не сможет там отвечать. Войдите на этом компьютере заново, выберите другой компьютер или всё равно перенесите.</string>
     <string name="agent_migration_error_target_runtime_usage_limit">Аккаунт %1$s на компьютере %2$s достиг лимита использования, поэтому агент не сможет там отвечать до его сброса. Выберите другой компьютер или всё равно перенесите.</string>
@@ -7412,7 +7412,7 @@
     <string name="settings_computers_runtime_detection_pending">Поиск сред выполнения… Ниже — последний подтверждённый список.</string>
     <string name="settings_computers_runtime_detection_incomplete">Не удалось до конца проверить: %1$s. Для них показано последнее известное состояние.</string>
     <string name="settings_computers_runtime_detection_incomplete_none">Не удалось до конца проверить среды выполнения. Ниже — последний подтверждённый список.</string>
-    <string name="settings_computers_runtime_detection_rescan">Повторить поиск</string>
+    <string name="settings_computers_runtime_detection_rescan">Проверить снова</string>
     <string name="settings_computers_runtime_detection_rescan_not_allowed">Попросите создателя компьютера или владельца либо администратора сервера повторить попытку.</string>
     <string name="settings_computers_runtime_detection_rescan_failed_generic">Не удалось проверить снова. Попробуйте ещё раз.</string>
     <string name="settings_computers_runtime_detection_rescan_failed_offline">Компьютер не в сети, поиск невозможен.</string>
