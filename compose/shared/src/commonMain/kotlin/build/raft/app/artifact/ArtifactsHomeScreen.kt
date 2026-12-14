@@ -60,6 +60,7 @@ import build.raft.app.data.artifactCanonicalId
 import build.raft.app.data.artifactDateTimestamp
 import build.raft.app.data.buildArtifactsHomeGroups
 import build.raft.app.data.isArtifactDimmed
+import build.raft.app.data.isOpenableArtifactActor
 import build.raft.app.markdown.lucideIcon
 import build.raft.app.resources.*
 import build.raft.app.settings.LocalRaftPhoneTabRootBottomInset
@@ -115,6 +116,8 @@ internal fun ArtifactsHomeScreen(
     /** Open an Artifact directly onto its comments pane (from the open-comments settle prompt, #516). */
     onOpenComments: ((artifactId: String, row: ArtifactsHomeRow?) -> Unit)? = null,
     onCopyLink: ((ArtifactsHomeRow) -> Unit)? = null,
+    /** Open an Artifact author's native Agent or Human profile card (#proj-workspace:#523). */
+    onOpenAuthor: ((ArtifactsHomeActor) -> Unit)? = null,
     /** The tile's cover: screenshot, excerpt, or placeholder (dimmed flag + top-right corner badges). */
     cover: @Composable (ArtifactsHomeRow, Boolean, (@Composable () -> Unit)?) -> Unit =
         { row, _, corner -> ArtifactsHomeTilePlaceholder(row.summary.kind, corner) },
@@ -148,6 +151,7 @@ internal fun ArtifactsHomeScreen(
                         onIntent = onIntent,
                         onOpen = onOpen,
                         onCopyLink = onCopyLink,
+                        onOpenAuthor = onOpenAuthor,
                         cover = cover,
                         thumbnail = thumbnail,
                     )
@@ -753,6 +757,7 @@ private fun ArtifactsHomeList(
     onIntent: (ArtifactsHomeIntent) -> Unit,
     onOpen: (ArtifactsHomeRow) -> Unit,
     onCopyLink: ((ArtifactsHomeRow) -> Unit)?,
+    onOpenAuthor: ((ArtifactsHomeActor) -> Unit)?,
     cover: @Composable (ArtifactsHomeRow, Boolean, (@Composable () -> Unit)?) -> Unit,
     thumbnail: @Composable (ArtifactsHomeRow, Boolean) -> Unit,
 ) {
@@ -917,6 +922,8 @@ private fun ArtifactsHomeList(
                                             val settling = row.summary.id in state.settlingIds
                                             val followingPending = row.summary.id in state.followingIds
                                             val copyAction = onCopyLink?.let { cb -> { cb(row) } }
+                                            val authorAction =
+                                                onOpenAuthor?.takeIf { isOpenableArtifactActor(row.author) }?.let { cb -> { cb(row.author) } }
                                             val followAction: (Boolean) -> Unit = { next -> onIntent(ArtifactsHomeIntent.SetFollowing(row.summary.id, next)) }
                                             val settleAction: (Boolean) -> Unit = { next -> onIntent(ArtifactsHomeIntent.SetSettled(row.summary.id, next)) }
                                             Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -935,6 +942,7 @@ private fun ArtifactsHomeList(
                                                     unfollowed = unfollowed,
                                                     followingPending = followingPending,
                                                     onSetFollowing = followAction,
+                                                    onOpenAuthor = authorAction,
                                                     fillHeight = true,
                                                     modifier = Modifier.fillMaxHeight(),
                                                     cover = cover,
@@ -955,6 +963,8 @@ private fun ArtifactsHomeList(
                                 val settling = row.summary.id in state.settlingIds
                                 val followingPending = row.summary.id in state.followingIds
                                 val copyAction = onCopyLink?.let { cb -> { cb(row) } }
+                                val authorAction =
+                                    onOpenAuthor?.takeIf { isOpenableArtifactActor(row.author) }?.let { cb -> { cb(row.author) } }
                                 val followAction: (Boolean) -> Unit = { next -> onIntent(ArtifactsHomeIntent.SetFollowing(row.summary.id, next)) }
                                 val settleAction: (Boolean) -> Unit = { next -> onIntent(ArtifactsHomeIntent.SetSettled(row.summary.id, next)) }
                                 ArtifactsHomeListRow(
@@ -973,6 +983,7 @@ private fun ArtifactsHomeList(
                                     unfollowed = unfollowed,
                                     followingPending = followingPending,
                                     onSetFollowing = followAction,
+                                    onOpenAuthor = authorAction,
                                     thumbnail = thumbnail,
                                 )
                             }

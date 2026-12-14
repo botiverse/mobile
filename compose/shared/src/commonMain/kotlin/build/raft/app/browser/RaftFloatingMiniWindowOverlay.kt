@@ -1609,7 +1609,7 @@ private fun RaftFloatingArtifactWebBody(
         )
     }
     var pendingHostAction by remember { mutableStateOf<Pair<RaftArtifactViewerHostAction, String>?>(null) }
-    var pendingOpenMessage by remember { mutableStateOf<Pair<String?, String>?>(null) }
+    var pendingHostOpen by remember { mutableStateOf<Pair<RaftArtifactViewerHostOpenTarget?, String>?>(null) }
     var hashBeforeHostRequest by remember { mutableStateOf("") }
 
     LaunchedEffect(pendingHostAction) {
@@ -1643,13 +1643,29 @@ private fun RaftFloatingArtifactWebBody(
         pendingHostAction = null
     }
 
-    LaunchedEffect(pendingOpenMessage) {
-        val (link, hashBefore) = pendingOpenMessage ?: return@LaunchedEffect
+    LaunchedEffect(pendingHostOpen) {
+        val (openTarget, hashBefore) = pendingHostOpen ?: return@LaunchedEffect
         controller.evaluateJavaScript(raftArtifactViewerHostOpenTakenScript(entry.scope.webOrigin, hashBefore))
-        if (link != null) {
-            RaftMessageLinkIngress.accept(link, "artifact_mini_window", entry.scope.webOrigin)
+        when (openTarget) {
+            null -> Unit
+            is RaftArtifactViewerHostOpenTarget.Message ->
+                RaftMessageLinkIngress.accept(openTarget.url, "artifact_mini_window", entry.scope.webOrigin)
+            is RaftArtifactViewerHostOpenTarget.Person -> {
+                val person = openTarget.person
+                val resolvedServerId = raftArtifactViewerResolveHostOpenPersonServerId(person, entry.scope, session)
+                if (resolvedServerId != null) {
+                    pager.openRaftArtifactActorProfilePage(
+                        actorId = person.actorId,
+                        kind = person.kind,
+                        serverId = resolvedServerId,
+                        sharedStores = sharedStores,
+                        storeScope = storeScope,
+                        instancePrefix = "artifact-mini-window",
+                    )
+                }
+            }
         }
-        pendingOpenMessage = null
+        pendingHostOpen = null
     }
 
     if (session == null) {
@@ -1748,11 +1764,11 @@ private fun RaftFloatingArtifactWebBody(
         val asksOpen = raftArtifactViewerAsksHostOpen(clean)
         if (hostAction == null && !asksOpen) {
             hashBeforeHostRequest = clean.substringAfter('#', "")
-        } else if (pendingHostAction == null && pendingOpenMessage == null) {
+        } else if (pendingHostAction == null && pendingHostOpen == null) {
             if (hostAction != null) {
                 pendingHostAction = hostAction to clean
             } else {
-                pendingOpenMessage = raftArtifactViewerHostOpenMessageLink(clean, entry.scope.webOrigin) to hashBeforeHostRequest
+                pendingHostOpen = raftArtifactViewerHostOpenTarget(clean, entry.scope.webOrigin) to hashBeforeHostRequest
             }
         }
     }

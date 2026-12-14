@@ -2,6 +2,7 @@ package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
 
+import build.raft.app.model.MemberKind
 import build.raft.app.model.ServerId
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -203,6 +204,27 @@ data class ArtifactsHomeActor(
 }
 
 data class ArtifactsHomeBehalf(val id: String, val displayName: String)
+
+/**
+ * Whether [actor] can be opened in the native profile card (web `useOpenArtifactActor.ts`
+ * `isOpenableArtifactActor`, botiverse/slock #19069): has a non-blank id, is neither deleted nor
+ * system (`gone` absent/blank), and is an `"agent"` or `"user"` (own `"You"` actor included).
+ */
+@RaftCoreInternalApi fun isOpenableArtifactActor(actor: ArtifactsHomeActor?): Boolean =
+    actor != null &&
+        !actor.id.isNullOrBlank() &&
+        actor.gone.isNullOrBlank() &&
+        (actor.type == "agent" || actor.type == "user")
+
+/** Native [MemberKind] for an openable Artifact [actor], or null when not openable. */
+@RaftCoreInternalApi fun artifactActorMemberKindOrNull(actor: ArtifactsHomeActor?): MemberKind? {
+    if (!isOpenableArtifactActor(actor)) return null
+    return when (actor?.type) {
+        "agent" -> MemberKind.Agent
+        "user" -> MemberKind.Human
+        else -> null
+    }
+}
 
 /** web `ArtifactNews` (`artifactNews.ts`): the one pink sticker's facts. */
 data class ArtifactsHomeNews(

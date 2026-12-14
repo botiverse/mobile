@@ -414,6 +414,15 @@ internal fun ArtifactsHomeRoute(pageVisibleResumeTick: Int = 0, pageVisible: Boo
                     bridge.copyToPasteboard(artifactWebUrl(webBaseUrl, ArtifactLinkTarget(row.summary.id)))
                     bridge.toast(copiedMessage)
                 },
+                onOpenAuthor = { actor ->
+                    pager.openRaftArtifactActorProfile(
+                        actor = actor,
+                        serverId = serverId,
+                        sharedStores = sharedStores,
+                        storeScope = storeScope,
+                        instancePrefix = "artifacts-home",
+                    )
+                },
                 cover = { row, dimmed, corner -> ArtifactsHomeTileCover(row, dimmed, corner) },
                 thumbnail = { row, dimmed -> ArtifactsHomeRowThumbnail(row, dimmed) },
                 currentArtifactId = artifactPane.currentArtifactIdOrNull().takeIf { wide },

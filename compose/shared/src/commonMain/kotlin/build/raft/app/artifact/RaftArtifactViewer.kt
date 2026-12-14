@@ -8,8 +8,10 @@ import build.raft.app.data.artifactIdOrNull
 import build.raft.app.data.ArtifactSummary
 import build.raft.app.data.AuthenticatedRouteOwner
 import build.raft.app.data.RaftClientConfigAppHosts
+import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.artifactWebUrl
 import build.raft.app.data.isArtifactContentHost
+import build.raft.app.model.MemberKind
 import build.raft.app.settings.SETTINGS_WEBVIEW_REFRESH_LEAD_MS
 import build.raft.app.settings.SettingsWebViewTokenClock
 import build.raft.app.settings.raftAuthenticatedOwnWebPageUrlOrNull
@@ -17,6 +19,7 @@ import build.raft.app.settings.raftUrlIsAppStoreRestrictedPurchaseUrl
 import build.raft.app.shell.RaftOwnLinkRoute
 import build.raft.app.shell.RaftOwnLinkWebPageReason
 import build.raft.app.shell.raftOwnLinkRoute
+import build.raft.app.thread.isRaftLinkIdentifier
 import build.raft.app.thread.key
 import build.raft.app.thread.parseRaftMessageLink
 import build.raft.app.thread.raftLinkPercentDecodeOrNull
@@ -705,10 +708,11 @@ internal fun raftArtifactViewerBaseEmbedQuery(
     desktopModeOffered: Boolean = true,
     floatWindowOffered: Boolean = true,
     rowExpandOffered: Boolean = false,
+    hostOpen: String = RAFT_ARTIFACT_VIEWER_HOST_OPEN_MESSAGE_PERSON,
 ): String =
     "embed=$SharedSettingsEmbedContract&shell=$SharedSettingsEmbedHostShell&back=$RAFT_ARTIFACT_VIEWER_HOST_BACK" +
         "&$RAFT_ARTIFACT_VIEWER_HOST_MENU_PARAM=${raftArtifactViewerHostMenu(desktopModeOffered, floatWindowOffered, rowExpandOffered)}" +
-        "&$RAFT_ARTIFACT_VIEWER_HOST_OPEN_PARAM=$RAFT_ARTIFACT_VIEWER_HOST_OPEN_MESSAGE"
+        "&$RAFT_ARTIFACT_VIEWER_HOST_OPEN_PARAM=$hostOpen"
 
 /** [raftArtifactViewerBaseEmbedQuery] where Desktop Mode and the float window are offered (every App item in `hostMenu`). */
 internal val RaftArtifactViewerEmbedQuery: String = raftArtifactViewerBaseEmbedQuery(desktopModeOffered = true)
@@ -898,16 +902,31 @@ internal fun raftArtifactViewerHostAction(url: String): RaftArtifactViewerHostAc
 }
 
 /**
- * `hostOpen=message` (web #proj-workspace:#351): the App opens a message the page links to (the
- * Artifact's original message, a "Linked from" discussion) itself. A page that knows it does not
- * route to the message: it stays on the Artifact and sets its address's fragment to
+ * `hostOpen=message,person` (web #proj-workspace:#351, #proj-workspace:#523): the App opens a
+ * message (`message`) or an agent/human profile (`person`) the page links to itself. A page that
+ * knows it does not route away: it stays on the Artifact and sets its address's fragment to
  * `#host=open&to=<encodeURIComponent(path and query)>`, as its other `#host=<name>` requests
- * (slock `artifactPageOpening.ts`: replaced, no history entry). A web that does not know it routes
- * itself to the message as before, and the viewer closes for it ([RaftArtifactViewerNavigation.OpenMessage]).
+ * (slock `artifactPageOpening.ts`: replaced, no history entry). A web that does not know `message`
+ * routes itself to the message as before, and the viewer closes for it ([RaftArtifactViewerNavigation.OpenMessage]).
  */
 internal const val RAFT_ARTIFACT_VIEWER_HOST_OPEN_PARAM = "hostOpen"
 internal const val RAFT_ARTIFACT_VIEWER_HOST_OPEN_MESSAGE = "message"
+internal const val RAFT_ARTIFACT_VIEWER_HOST_OPEN_PERSON = "person"
+internal const val RAFT_ARTIFACT_VIEWER_HOST_OPEN_MESSAGE_PERSON = "message,person"
 private const val RAFT_ARTIFACT_VIEWER_HOST_OPEN_REQUEST_PREFIX = "open&to="
+
+/**
+ * The targets the `hostOpen` query parameter in [url] names (empty: none). Commas may come back
+ * percent-encoded (`%2C`) when the page's keeper rewrites the query with `URLSearchParams`.
+ */
+internal fun raftArtifactViewerHostOpenNames(url: String): List<String> =
+    raftArtifactViewerQueryParam(url, RAFT_ARTIFACT_VIEWER_HOST_OPEN_PARAM)
+        ?.replace("%2C", ",")
+        ?.replace("%2c", ",")
+        ?.split(',')
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        .orEmpty()
 
 /** Whether [url] carries a `#host=open&to=…` request, whatever it names (handled or dropped, then taken off the address). */
 internal fun raftArtifactViewerAsksHostOpen(url: String): Boolean =
@@ -941,6 +960,111 @@ internal fun raftArtifactViewerHostOpenMessageLink(
         val parsed = parseRaftMessageLink(it, configuredWebUrl = webOrigin, appHosts = appHosts) ?: return@takeIf false
         parsed.messageId != null || parsed.isTask
     }
+}
+
+/** Whitelisted native person target decoded from `#host=open&to=/s/<slug>/(agent|human)/<id>`. */
+internal data class RaftArtifactViewerHostOpenPerson(
+    val serverSlug: String,
+    val kind: MemberKind,
+    val actorId: String,
+)
+
+/** Typed target resolved from an embedded viewer `#host=open&to=…` request. */
+internal sealed interface RaftArtifactViewerHostOpenTarget {
+    data class Message(val url: String) : RaftArtifactViewerHostOpenTarget
+    data class Person(val person: RaftArtifactViewerHostOpenPerson) : RaftArtifactViewerHostOpenTarget
+}
+
+/**
+ * Strictly whitelisted person profile target from `#host=open&to=…` on [webOrigin] (#proj-workspace:#523,
+ * Tenny contract rule 2): accepts ONLY a single-percent-decoded `to` matching
+ * `/s/<slug>/(agent|human)/<id>` with non-empty valid identifiers (`[A-Za-z0-9_-]{1,128}`), no query
+ * `?`, no `#`, no extra path segments, no `.` or `..`, and no whitespace, control chars, `\`, `@`, or `%`.
+ * Any other or untrusted `to` returns null and never triggers navigation.
+ */
+internal fun raftArtifactViewerHostOpenPersonLink(
+    url: String,
+    webOrigin: String,
+): RaftArtifactViewerHostOpenPerson? {
+    val origin = raftWebOriginOf(webOrigin) ?: return null
+    if (raftWebOriginOf(url) != origin) return null
+    val request =
+        raftArtifactViewerHostRequest(url)
+            ?.takeIf { it.startsWith(RAFT_ARTIFACT_VIEWER_HOST_OPEN_REQUEST_PREFIX) }
+            ?: return null
+    val encoded = request.removePrefix(RAFT_ARTIFACT_VIEWER_HOST_OPEN_REQUEST_PREFIX)
+    if (encoded.isEmpty() || encoded.any { it == '&' || it == '/' || it == '?' || it == '#' || it == '+' }) return null
+    val to = raftLinkPercentDecodeOrNull(encoded) ?: return null
+    if (
+        !to.startsWith("/s/") ||
+        to.any { it == '?' || it == '#' || it == '%' || it == '\\' || it == '@' || it.isWhitespace() || it < ' ' || it == '\u007f' }
+    ) {
+        return null
+    }
+    if (raftWebOriginOf(origin + to) != origin) return null
+    val segments = to.split('/')
+    if (segments.size != 5 || segments[0].isNotEmpty() || segments[1] != "s") return null
+    val serverSlug = segments[2]
+    val kind =
+        when (segments[3]) {
+            "agent" -> MemberKind.Agent
+            "human" -> MemberKind.Human
+            else -> return null
+        }
+    val actorId = segments[4]
+    if (!isRaftLinkIdentifier(serverSlug) || !isRaftLinkIdentifier(actorId)) return null
+    return RaftArtifactViewerHostOpenPerson(
+        serverSlug = serverSlug,
+        kind = kind,
+        actorId = actorId,
+    )
+}
+
+/**
+ * Resolves a `#host=open&to=…` request on [webOrigin] to a whitelisted [RaftArtifactViewerHostOpenTarget]
+ * ([RaftArtifactViewerHostOpenTarget.Message] or [RaftArtifactViewerHostOpenTarget.Person]), or null
+ * when untrusted / unsupported.
+ */
+internal fun raftArtifactViewerHostOpenTarget(
+    url: String,
+    webOrigin: String,
+    appHosts: Set<String> = RaftClientConfigAppHosts.current,
+): RaftArtifactViewerHostOpenTarget? {
+    raftArtifactViewerHostOpenMessageLink(url, webOrigin, appHosts)?.let {
+        return RaftArtifactViewerHostOpenTarget.Message(it)
+    }
+    raftArtifactViewerHostOpenPersonLink(url, webOrigin)?.let {
+        return RaftArtifactViewerHostOpenTarget.Person(it)
+    }
+    return null
+}
+
+/**
+ * Resolves [person]'s `serverSlug` against the viewer [scope] and authenticated [session]: matches
+ * [scope]'s active server first, then any server the signed-in account is a member of in [session].
+ * Returns null if the session does not match [scope] or the user is not a member of `serverSlug`.
+ */
+internal fun raftArtifactViewerResolveHostOpenPersonServerId(
+    person: RaftArtifactViewerHostOpenPerson,
+    scope: RaftArtifactViewerScope,
+    session: StoredAuthSession?,
+): String? {
+    val activeSession = session ?: return null
+    if (activeSession.user.id.trim() != scope.accountId) return null
+    val targetSlug = person.serverSlug.trim()
+    if (!isRaftLinkIdentifier(targetSlug)) return null
+    val scopeServer =
+        activeSession.servers.firstOrNull { server ->
+            val slug = server.slug?.trim()
+            server.id.trim() == scope.serverId && slug != null && slug.equals(targetSlug, ignoreCase = true)
+        }
+    if (scopeServer != null) return scopeServer.id.trim().takeIf { it.isNotEmpty() }
+    val joinedServer =
+        activeSession.servers.firstOrNull { server ->
+            val slug = server.slug?.trim()
+            slug != null && slug.equals(targetSlug, ignoreCase = true)
+        }
+    return joinedServer?.id?.trim()?.takeIf { it.isNotEmpty() }
 }
 
 /**

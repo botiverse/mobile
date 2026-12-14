@@ -1520,9 +1520,10 @@ private fun RaftArtifactViewerWebBody(
     val currentFreshReloadAvailable by rememberUpdatedState(freshReloadAvailable)
     val attachedAt = remember { kotlin.time.TimeSource.Monotonic.markNow() }
     val inColumn = LocalRaftArtifactViewerInColumn.current
-    // A message the page asks the App to open (`#host=open&to=…`, `hostOpen=message`; the page stays on the
-    // Artifact), being handled: the link (null: not one the App takes) and the fragment the address had before.
-    var pendingOpenMessage by remember { mutableStateOf<Pair<String?, String>?>(null) }
+    // A message or person profile the page asks the App to open (`#host=open&to=…`,
+    // `hostOpen=message,person`; the page stays on the Artifact), being handled: the whitelisted
+    // target (null: not one the App takes) and the fragment the address had before.
+    var pendingHostOpen by remember { mutableStateOf<Pair<RaftArtifactViewerHostOpenTarget?, String>?>(null) }
     var hashBeforeHostRequest by remember { mutableStateOf("") }
     // #proj-workspace:#512: the page's landscape request (phones only; RaftHost `viewport:orientation`).
     val hostCapabilities = remember { raftArtifactViewerHostCapabilities(raftPlatformIsPhone()) }
@@ -1574,7 +1575,7 @@ private fun RaftArtifactViewerWebBody(
             hashBeforeHostRequest = url.substringAfter('#', "")
         } else if (
             !asksClose &&
-            pendingHostAction == null && pendingOpenMessage == null &&
+            pendingHostAction == null && pendingHostOpen == null &&
             raftArtifactViewerHostActionIsNew(
                 url = url,
                 handledUrl = handledHostActionUrl,
@@ -1588,7 +1589,7 @@ private fun RaftArtifactViewerWebBody(
             if (hostAction != null) {
                 pendingHostAction = hostAction to url
             } else {
-                pendingOpenMessage = raftArtifactViewerHostOpenMessageLink(url, scope.webOrigin) to hashBeforeHostRequest
+                pendingHostOpen = raftArtifactViewerHostOpenTarget(url, scope.webOrigin) to hashBeforeHostRequest
             }
         }
         val addressNavigation = raftArtifactViewerNavigation(url, scope.webOrigin, shownTarget.id)
@@ -1765,25 +1766,47 @@ private fun RaftArtifactViewerWebBody(
         currentOnHostAction(action, shown?.version)
         pendingHostAction = null
     }
-    LaunchedEffect(pendingOpenMessage) {
-        val (link, hashBefore) = pendingOpenMessage ?: return@LaunchedEffect
+    LaunchedEffect(pendingHostOpen) {
+        val (openTarget, hashBefore) = pendingHostOpen ?: return@LaunchedEffect
         // The request comes off the address (the fragment it had goes back): the page never left the Artifact.
         if (controller.evaluateJavaScript(raftArtifactViewerHostOpenTakenScript(scope.webOrigin, hashBefore))) {
             handledHostActionCleared = true
         }
-        if (link == null) {
-            host.bridge.log("artifact_viewer_host_open result=dropped reason=not_a_message_link")
-        } else if (inColumn) {
-            // The wide layout's Artifact column closes for it, as when the page routed to the message itself.
-            host.bridge.log("artifact_viewer_host_open result=column_closes")
-            left = true
-            currentOnLeave(RaftArtifactViewerNavigation.OpenMessage(link), raftArtifactViewerLogDestination(link))
-        } else {
-            // Over the viewer, which stays as it is: Back from the conversation returns to this Artifact.
-            host.bridge.log("artifact_viewer_host_open result=opened_over to=${raftArtifactViewerLogDestination(link)}")
-            RaftMessageLinkIngress.accept(link, "artifact_viewer", scope.webOrigin)
+        when (openTarget) {
+            null -> host.bridge.log("artifact_viewer_host_open result=dropped reason=untrusted_target")
+            is RaftArtifactViewerHostOpenTarget.Message ->
+                if (inColumn) {
+                    // The wide layout's Artifact column closes for it, as when the page routed to the message itself.
+                    host.bridge.log("artifact_viewer_host_open result=column_closes")
+                    left = true
+                    currentOnLeave(RaftArtifactViewerNavigation.OpenMessage(openTarget.url), raftArtifactViewerLogDestination(openTarget.url))
+                } else {
+                    // Over the viewer, which stays as it is: Back from the conversation returns to this Artifact.
+                    host.bridge.log("artifact_viewer_host_open result=opened_over to=${raftArtifactViewerLogDestination(openTarget.url)}")
+                    RaftMessageLinkIngress.accept(openTarget.url, "artifact_viewer", scope.webOrigin)
+                }
+            is RaftArtifactViewerHostOpenTarget.Person -> {
+                val person = openTarget.person
+                val resolvedServerId = raftArtifactViewerResolveHostOpenPersonServerId(person, scope, session)
+                if (resolvedServerId == null) {
+                    host.bridge.log("artifact_viewer_host_open_person result=dropped reason=server_not_joined")
+                } else {
+                    val opened =
+                        host.pager.openRaftArtifactActorProfilePage(
+                            actorId = person.actorId,
+                            kind = person.kind,
+                            serverId = resolvedServerId,
+                            sharedStores = host.sharedStores,
+                            storeScope = host.openStoreScope ?: host.storeScope,
+                            instancePrefix = "artifact-viewer",
+                        )
+                    host.bridge.log(
+                        "artifact_viewer_host_open_person result=${if (opened) "opened_over" else "skipped"} kind=${person.kind.name.lowercase()}",
+                    )
+                }
+            }
         }
-        pendingOpenMessage = null
+        pendingHostOpen = null
     }
     LaunchedEffect(visible, address, hostDesktop) {
         if (!visible || address.isBlank() || pendingHostAction != null) return@LaunchedEffect

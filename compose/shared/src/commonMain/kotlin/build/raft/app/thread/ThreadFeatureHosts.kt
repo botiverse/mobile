@@ -61,6 +61,7 @@ import build.raft.app.data.TaskConversationHeaderState
 import build.raft.app.data.TaskConversationHeaderViewModel
 import build.raft.app.data.TasksUiState
 import build.raft.app.data.appLinkViewerKey
+import build.raft.app.data.artifactActorMemberKindOrNull
 import build.raft.app.data.homeStateForPage
 import build.raft.app.shell.LocalRaftLinkNavigator
 import build.raft.app.shell.RaftLinkNavigator
@@ -90,6 +91,7 @@ import build.raft.app.members.raftOriginServerLogos
 import build.raft.app.raftPlatformMessageTextPointerSelectable
 import build.raft.app.rememberRaftChannelKindsState
 import build.raft.app.rememberThreadPendingMentionTargetMap
+import build.raft.app.resolveRaftArtifactActorSourceServerId
 import build.raft.app.members.rememberThreadProfileDescriptionArtifactHost
 import build.raft.app.thread.memberDetailIdentity
 import build.raft.app.traceId
@@ -315,6 +317,10 @@ internal fun rememberThreadFeatureHosts(
     val appLinkPreviewViewerId = currentSession?.user?.id?.takeIf(String::isNotBlank)
     val appLinkPreviewConversationId = renderedThread.streamChannelId ?: initialRouteIdentity.instanceKey
     val currentPageActive by rememberUpdatedState(active)
+    val currentOnOpenMemberProfile by rememberUpdatedState(onOpenMemberProfile)
+    val currentArtifactThread by rememberUpdatedState(renderedThread)
+    val currentArtifactTimelineSlice by rememberUpdatedState(renderedTimelineSlice)
+    val currentArtifactMembersStore by rememberUpdatedState(serverMembersStore)
     val appLinkPreviewHost =
         remember(sharedStores, appLinkPreviewViewerId, currentServerId, appLinkPreviewConversationId) {
             val viewerId = appLinkPreviewViewerId
@@ -344,6 +350,22 @@ internal fun rememberThreadFeatureHosts(
                             follows = sharedStores.artifactFollowStore,
                             isPageVisible = { currentPageActive },
                             attachmentSaves = sharedStores.artifactAttachmentSavesStore,
+                            onOpenActorProfile = { actor ->
+                                val actorId = actor.id?.trim()?.takeIf { it.isNotEmpty() }
+                                val kind = artifactActorMemberKindOrNull(actor)
+                                if (actorId != null && kind != null) {
+                                    val sourceServerId =
+                                        resolveRaftArtifactActorSourceServerId(
+                                            actorId = actorId,
+                                            kind = kind,
+                                            serverId = serverId,
+                                            membersStore = currentArtifactMembersStore,
+                                        )
+                                    memberDetailIdentity(actorId, kind, sourceServerId?.value ?: serverId)?.let { identity ->
+                                        currentOnOpenMemberProfile(currentArtifactThread, currentArtifactTimelineSlice, identity)
+                                    }
+                                }
+                            },
                         ),
                     // The batched link-card read (App link cards v2).
                     batchedRead = true,
