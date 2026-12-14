@@ -154,10 +154,46 @@ class SharedActivityStoreHeaderRefreshTest {
 
         assertTrue(store.state.value.pullRefreshing)
         assertFalse(store.state.value.headerRefreshing)
+        assertFalse(store.state.value.visibilityRefreshing)
         gates.gate(2).complete(true)
         runCurrent()
         assertFalse(store.state.value.pullRefreshing)
         assertFalse(store.state.value.headerRefreshing)
+        assertFalse(store.state.value.visibilityRefreshing)
+    }
+
+    @Test
+    fun returnRefreshMarksVisibilityRefreshingEvenOnFreshRowsAndClearsOnCompletion() = runTest {
+        val gates = Gates()
+        val store = store(gates)
+        wallMillis += 5_000L
+
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+
+        assertTrue(store.state.value.refreshing)
+        assertTrue(store.state.value.visibilityRefreshing)
+        assertFalse(store.state.value.backgroundRefreshing)
+        gates.gate(2).complete(true)
+        runCurrent()
+        assertFalse(store.state.value.refreshing)
+        assertFalse(store.state.value.visibilityRefreshing)
+    }
+
+    @Test
+    fun realtimeBackgroundRefreshNeverMarksVisibilityRefreshing() = runTest {
+        val gates = Gates()
+        val store = store(gates)
+        wallMillis += 5_000L
+
+        startRealtimeReconcile(store)
+
+        assertTrue(store.state.value.backgroundRefreshing)
+        assertFalse(store.state.value.visibilityRefreshing)
+        gates.gate(2).complete(true)
+        runCurrent()
+        assertFalse(store.state.value.backgroundRefreshing)
+        assertFalse(store.state.value.visibilityRefreshing)
     }
 
     private companion object {

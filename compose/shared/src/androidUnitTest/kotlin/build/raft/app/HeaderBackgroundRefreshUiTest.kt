@@ -446,6 +446,42 @@ class HeaderBackgroundRefreshUiTest {
             mainClock.advanceTimeBy(700L)
             settleFrames()
             onNodeWithContentDescription("Updating…", useUnmergedTree = true).assertIsDisplayed()
+
+            // Clearing silent pull returns to the title after dwell.
+            runOnIdle {
+                state = state.copy(silentPullRefreshing = false)
+            }
+            settleFrames()
+            mainClock.advanceTimeBy(700L)
+            settleFrames()
+            mainClock.advanceTimeBy(250L)
+            settleFrames()
+            onNodeWithContentDescription("Updating…", useUnmergedTree = true).assertDoesNotExist()
+
+            // Slow return-to-Activity Visibility refresh also surfaces "Updating…" after 500ms
+            // while preserving the unread subtitle, and clears smoothly once finished.
+            runOnIdle {
+                state = state.copy(visibilityRefreshing = true)
+            }
+            settleFrames()
+            mainClock.advanceTimeBy(300L)
+            settleFrames()
+            onNodeWithContentDescription("Updating…", useUnmergedTree = true).assertDoesNotExist()
+
+            mainClock.advanceTimeBy(250L)
+            settleFrames()
+            onNodeWithContentDescription("Updating…", useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithText("2 unread", useUnmergedTree = true).assertIsDisplayed()
+
+            runOnIdle {
+                state = state.copy(visibilityRefreshing = false)
+            }
+            settleFrames()
+            mainClock.advanceTimeBy(700L)
+            settleFrames()
+            mainClock.advanceTimeBy(250L)
+            settleFrames()
+            onNodeWithContentDescription("Updating…", useUnmergedTree = true).assertDoesNotExist()
         }
 
     @Test

@@ -1123,6 +1123,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 refresh = true,
                                 pullRefresh = false,
                                 headerIndicator = shownRowsAreOld(),
+                                visibilityRefresh = true,
                                 intent = intent,
                                 fetchReason = InboxFetchReason.Visibility
                             )
@@ -1133,6 +1134,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         refresh = true,
                         pullRefresh = false,
                         headerIndicator = shownRowsAreOld(),
+                        visibilityRefresh = true,
                         intent = intent,
                         fetchReason = InboxFetchReason.Visibility
                     )
@@ -1635,7 +1637,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             val shouldClearFlags =
                 synchronized(realtimeOwnerLock) {
                     clearedGeneration == loadGeneration &&
-                        (_state.value.catchUpRefreshing || _state.value.silentPullRefreshing || _state.value.backgroundRefreshing)
+                        (
+                            _state.value.catchUpRefreshing ||
+                                _state.value.silentPullRefreshing ||
+                                _state.value.visibilityRefreshing ||
+                                _state.value.backgroundRefreshing
+                        )
                 }
             if (shouldClearFlags) {
                 _state.update { state ->
@@ -1643,6 +1650,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         backgroundRefreshing = false,
                         catchUpRefreshing = false,
                         silentPullRefreshing = false,
+                        visibilityRefreshing = false,
                     )
                 }
             }
@@ -2260,6 +2268,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         backgroundRefreshing = false,
                         catchUpRefreshing = false,
                         silentPullRefreshing = false,
+                        visibilityRefreshing = false,
                         errorCode = null,
                         loadMoreErrorCode = null,
                     ),
@@ -6021,6 +6030,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         backgroundRefresh: Boolean = false,
         headerIndicator: Boolean = false,
         freshnessCatchUp: Boolean = false,
+        visibilityRefresh: Boolean = false,
         intent: SharedActivityIntent,
         /** Why the first page is read; sent as `X-Raft-Fetch-Reason` (see [InboxFetchReason]). */
         fetchReason: InboxFetchReason? = null,
@@ -6090,8 +6100,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     // to cancel and restart the first.
                     val inFlightAgeMillis = foregroundResetLoadStartedAtMillis?.let { startedAt -> nowMillis() - startedAt }
                     if (activityRefreshJoinsInFlightLoad(inFlightAgeMillis, refreshCoalesceWindowMillis)) {
-                        if (freshnessCatchUp && current.snapshot != null && !current.catchUpRefreshing) {
-                            _state.update { state -> state.copy(catchUpRefreshing = true) }
+                        val needsCatchUp = freshnessCatchUp && current.snapshot != null && !current.catchUpRefreshing
+                        val needsVisibility = visibilityRefresh && current.snapshot != null && !current.visibilityRefreshing
+                        if (needsCatchUp || needsVisibility) {
+                            _state.update { state ->
+                                state.copy(
+                                    catchUpRefreshing = state.catchUpRefreshing || needsCatchUp,
+                                    visibilityRefreshing = state.visibilityRefreshing || needsVisibility,
+                                )
+                            }
                         }
                         diagnosticsLogger(
                             "store_load domain=activity phase=coalesced intent=refresh " +
@@ -6143,21 +6160,25 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 loadOutcome?.complete(false)
                 val outcome = CompletableDeferred<Boolean>()
                 loadOutcome = outcome
-                // This load owns the background, catch-up, and silent-pull flags now: a superseded
-                // load's clean-up below is fenced off by the generation.
+                // This load owns the background, catch-up, silent-pull, and visibility flags now:
+                // a superseded load's clean-up below is fenced off by the generation.
                 val backgroundRefreshing = refresh && effectiveBackgroundRefresh && _state.value.snapshot != null
                 val catchUpRefreshing = refresh && freshnessCatchUp && _state.value.snapshot != null
                 val silentPullRefreshing = refresh && isSilentPull && _state.value.snapshot != null
+                val visibilityRefreshing =
+                    refresh && visibilityRefresh && !pullRefresh && !effectiveBackgroundRefresh && _state.value.snapshot != null
                 if (
                     _state.value.backgroundRefreshing != backgroundRefreshing ||
                     _state.value.catchUpRefreshing != catchUpRefreshing ||
-                    _state.value.silentPullRefreshing != silentPullRefreshing
+                    _state.value.silentPullRefreshing != silentPullRefreshing ||
+                    _state.value.visibilityRefreshing != visibilityRefreshing
                 ) {
                     _state.update { state ->
                         state.copy(
                             backgroundRefreshing = backgroundRefreshing,
                             catchUpRefreshing = catchUpRefreshing,
                             silentPullRefreshing = silentPullRefreshing,
+                            visibilityRefreshing = visibilityRefreshing,
                         )
                     }
                 }
@@ -6505,7 +6526,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 (
                                     (effectiveBackgroundRefresh && _state.value.backgroundRefreshing) ||
                                         _state.value.catchUpRefreshing ||
-                                        _state.value.silentPullRefreshing
+                                        _state.value.silentPullRefreshing ||
+                                        _state.value.visibilityRefreshing
                                 )
                             ) {
                                 _state.update { state ->
@@ -6513,6 +6535,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                         backgroundRefreshing = if (effectiveBackgroundRefresh) false else state.backgroundRefreshing,
                                         catchUpRefreshing = false,
                                         silentPullRefreshing = false,
+                                        visibilityRefreshing = false,
                                     )
                                 }
                             }
@@ -10557,6 +10580,14 @@ data class SharedActivityState(
      * past `RaftHeaderStatusTitleDefaults.ShowDelayMillis` (500 ms).
      */
     val silentPullRefreshing: Boolean = false,
+    /**
+     * A user-visible return-to-Activity refresh ([SharedActivityIntent.Refresh] with
+     * [InboxFetchReason.Visibility]) is in flight over already shown rows (dm:@artin:#233).
+     * Surfaces `"Updating…"` in the header only if it runs past
+     * `RaftHeaderStatusTitleDefaults.ShowDelayMillis` (500 ms), so fast refreshes stay quiet while
+     * slower returns never feel frozen.
+     */
+    val visibilityRefreshing: Boolean = false,
     /**
      * The current [refreshing] load may show the header indicator ([headerRefreshing]): it is the
      * open, a server / filter switch, or a visible-route Refresh (resume, re-entry) over rows last

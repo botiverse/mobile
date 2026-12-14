@@ -1145,4 +1145,42 @@ class ToAnswerStoreTest {
         assertEquals(MessageId("p-slow"), thirdResolved.single().conversationIdentity.thread?.parentMessageId)
         assertEquals("m-thread", thirdResolved.single().anchorMessageId)
     }
+
+    @Test
+    fun loadWithSurfaceUpdatingMarksVisibilityRefreshingOnlyOverLoadedRows() = runTest {
+        val api = FakeToAnswerApi()
+        val firstGate = CompletableDeferred<DataResult<ToAnswerListResponse>>()
+        val returnGate = CompletableDeferred<DataResult<ToAnswerListResponse>>()
+        val silentGate = CompletableDeferred<DataResult<ToAnswerListResponse>>()
+        api.enqueueSuspend { firstGate.await() }
+        api.enqueueSuspend { returnGate.await() }
+        api.enqueueSuspend { silentGate.await() }
+        val store = SharedToAnswerStore(api = api, scope = backgroundScope)
+
+        // First cold load must not set visibilityRefreshing even when surfaceUpdating = true.
+        store.load("srv-1", surfaceUpdating = true)
+        runCurrent()
+        assertTrue(store.state.value.loading)
+        assertFalse(store.state.value.visibilityRefreshing)
+        firstGate.complete(DataResult.Content(ToAnswerListResponse(listOf(item("m-1")), 1)))
+        runCurrent()
+        assertTrue(store.state.value.loaded)
+        assertFalse(store.state.value.visibilityRefreshing)
+
+        // Return-to-Activity reload over already-loaded rows sets visibilityRefreshing until settled.
+        store.load("srv-1", surfaceUpdating = true)
+        runCurrent()
+        assertTrue(store.state.value.visibilityRefreshing)
+        returnGate.complete(DataResult.Content(ToAnswerListResponse(listOf(item("m-1")), 1)))
+        runCurrent()
+        assertFalse(store.state.value.visibilityRefreshing)
+
+        // Default load(serverId) without surfaceUpdating stays silent in the header.
+        store.load("srv-1")
+        runCurrent()
+        assertFalse(store.state.value.visibilityRefreshing)
+        silentGate.complete(DataResult.Content(ToAnswerListResponse(listOf(item("m-1")), 1)))
+        runCurrent()
+        assertFalse(store.state.value.visibilityRefreshing)
+    }
 }

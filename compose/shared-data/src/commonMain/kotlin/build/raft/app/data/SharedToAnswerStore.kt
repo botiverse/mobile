@@ -68,6 +68,8 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
     val opened: ToAnswerOpened? = null,
     /** True while a reconnect/foreground freshness catch-up or silent pull is in flight over loaded rows (#proj-mobile:#653). */
     val catchUpRefreshing: Boolean = false,
+    /** True while a visible return-to-Activity refresh is in flight over loaded rows (dm:@artin:#233). */
+    val visibilityRefreshing: Boolean = false,
 ) {
     val loading: Boolean get() = status == ToAnswerStatus.Loading
     val loaded: Boolean get() = status == ToAnswerStatus.Loaded
@@ -305,7 +307,10 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
     }
 
     /** Launches a fetch of `GET /api/actions/to-answer` for [serverId] when `to_answer_list` is enabled. */
-    fun load(serverId: String): Job? {
+    fun load(
+        serverId: String,
+        surfaceUpdating: Boolean = false,
+    ): Job? {
         val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return null
         if (!isFlagEnabled(ServerId(cleanServerId))) {
             resetServer(cleanServerId)
@@ -321,12 +326,25 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
                 }
                 freshnessCatchUpJob?.cancel()
                 freshnessCatchUpJob = null
-                if (_state.value.catchUpRefreshing) {
-                    _state.value = _state.value.copy(catchUpRefreshing = false)
+                val current = _state.value
+                val nextVisibilityRefreshing =
+                    surfaceUpdating && current.serverId == cleanServerId && current.loaded
+                if (current.catchUpRefreshing || current.visibilityRefreshing != nextVisibilityRefreshing) {
+                    _state.value =
+                        current.copy(
+                            catchUpRefreshing = false,
+                            visibilityRefreshing = nextVisibilityRefreshing,
+                        )
                 }
                 loadJob?.cancel()
                 scope.launch {
-                    loadNow(cleanServerId)
+                    loadNowInternal(
+                        serverId = cleanServerId,
+                        priority = DataRequestPriority.Foreground,
+                        silent = false,
+                        notifyFreshnessGate = true,
+                        surfaceUpdating = surfaceUpdating,
+                    )
                 }.also { job ->
                     loadJob = job
                 }
@@ -379,6 +397,7 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
         priority: DataRequestPriority,
         silent: Boolean,
         notifyFreshnessGate: Boolean,
+        surfaceUpdating: Boolean = false,
     ): Boolean {
         val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return false
         if (!isFlagEnabled(ServerId(cleanServerId))) {
@@ -409,7 +428,19 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
                             status = if (silent) ToAnswerStatus.Idle else ToAnswerStatus.Loading,
                         )
                 } else if (!silent && current.status != ToAnswerStatus.Loaded) {
-                    _state.value = current.copy(status = ToAnswerStatus.Loading, errorCode = null)
+                    _state.value =
+                        current.copy(
+                            status = ToAnswerStatus.Loading,
+                            errorCode = null,
+                            visibilityRefreshing = false,
+                        )
+                } else if (current.loaded) {
+                    val nextVisibilityRefreshing = surfaceUpdating
+                    if (current.visibilityRefreshing != nextVisibilityRefreshing) {
+                        _state.value = current.copy(visibilityRefreshing = nextVisibilityRefreshing)
+                    }
+                } else if (current.visibilityRefreshing) {
+                    _state.value = current.copy(visibilityRefreshing = false)
                 }
                 nextGeneration
             }
@@ -498,6 +529,11 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
             cancelled = true
             throw cancellation
         } finally {
+            synchronized(lock) {
+                if (request == generation && _state.value.visibilityRefreshing) {
+                    _state.value = _state.value.copy(visibilityRefreshing = false)
+                }
+            }
             externalGateToken?.let { token ->
                 completeFreshnessCatchUp(token = token, succeeded = succeeded, cancelled = cancelled)
             }

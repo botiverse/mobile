@@ -820,7 +820,7 @@ internal fun SharedHomeActivityScreen(
         if (activityPageDidAppearShouldRefresh(routeVisibleTick, active = latestActive)) {
             activityStore.dispatch(SharedActivityIntent.Refresh)
             if (latestToAnswerEnabled && latestActivityServerId.isNotBlank()) {
-                sharedStores.toAnswerStore.load(latestActivityServerId)
+                sharedStores.toAnswerStore.load(latestActivityServerId, surfaceUpdating = true)
             }
         }
     }
@@ -838,7 +838,7 @@ internal fun SharedHomeActivityScreen(
                         bridge.log("shared_activity_app_lifecycle_resume_refresh")
                         activityStore.dispatch(SharedActivityIntent.Refresh)
                         if (latestToAnswerEnabled && latestActivityServerId.isNotBlank()) {
-                            sharedStores.toAnswerStore.load(latestActivityServerId)
+                            sharedStores.toAnswerStore.load(latestActivityServerId, surfaceUpdating = true)
                         }
                     }
                 }
@@ -852,7 +852,7 @@ internal fun SharedHomeActivityScreen(
     ActivitySurfaceVisitEffects(activityStore, active = active, visitActive = visitActive) {
         bridge.log("shared_activity_entry_refresh source=active_edge")
         if (latestToAnswerEnabled && latestActivityServerId.isNotBlank()) {
-            sharedStores.toAnswerStore.load(latestActivityServerId)
+            sharedStores.toAnswerStore.load(latestActivityServerId, surfaceUpdating = true)
         }
     }
     val lastOpenedStore = remember { ActivityLastOpenedStore(raftSharedPreferenceStore()) }
@@ -1632,9 +1632,11 @@ internal fun SharedActivityPanelContent(
     val serverScrollKey = state.ownerServerId ?: state.snapshot?.server?.id?.value
     val activityUpdating =
         if (toAnswerUiState.showing) {
-            toAnswerUiState.state.catchUpRefreshing && toAnswerUiState.state.loaded
+            (toAnswerUiState.state.catchUpRefreshing || toAnswerUiState.state.visibilityRefreshing) &&
+                toAnswerUiState.state.loaded
         } else {
-            (state.catchUpRefreshing || state.silentPullRefreshing) && state.snapshot != null
+            (state.catchUpRefreshing || state.silentPullRefreshing || state.visibilityRefreshing) &&
+                state.snapshot != null
         }
     val activityPullRefreshing =
         if (toAnswerUiState.showing) toAnswerUiState.pullRefreshing else state.pullRefreshing
