@@ -8453,4 +8453,12 @@
     <string name="message_ui_chart_mark">%1$s，%2$s：%3$s</string>
     <string name="message_ui_chart_category">分类</string>
     <string name="message_ui_chart_truncated">共 %2$d 行，仅显示前 %1$d 行。</string>
+    <string name="thread_otter_title">贴纸</string>
+    <string name="thread_otter_star">收藏表情</string>
+    <string name="thread_otter_unstar">取消收藏</string>
+    <string name="thread_otter_caption">给贴纸加句话（可选）</string>
+    <string name="thread_otter_attach">放入输入框</string>
+    <string name="thread_otter_pose">小海獭 %1$d</string>
+    <string name="thread_otter_original">查看原图</string>
+    <string name="thread_otter_saved">收藏的表情</string>
 </resources>

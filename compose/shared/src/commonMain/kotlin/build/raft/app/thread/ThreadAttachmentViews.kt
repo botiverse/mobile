@@ -197,7 +197,11 @@ internal fun ThreadMessageAttachments(
         verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
         horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start
     ) {
-        if (imageAttachments.isNotEmpty()) {
+        val sticker = imageAttachments.singleOrNull()
+        val pose = sticker?.let { raftStickerPose(it.name, it.mimeType) }
+        if (sticker != null && pose != null && attachments.size == 1) {
+            RaftStickerMessage(sticker, pose, pending) { onOpenAttachment(sticker.id) }
+        } else if (imageAttachments.isNotEmpty()) {
             val imageDimensions =
                 remember(imageAttachments) {
                     imageAttachments.map { RaftMessageImageDimensions(width = it.width, height = it.height) }
