@@ -31,8 +31,10 @@ import build.raft.app.strictProjectionDiagnosticsLogger
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 private val canonicalV2ThreadProjectionJson = Json {
     encodeDefaults = true
+    explicitNulls = false
 }
 
 /** Reads the stored presentation object the way the REST card decode reads it. */

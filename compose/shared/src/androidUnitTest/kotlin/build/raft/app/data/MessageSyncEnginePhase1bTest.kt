@@ -1462,10 +1462,41 @@ class MessageSyncEnginePhase1bTest {
         // (which would morph `ButtonRow` -> `SlimCard` -> `ButtonRow`) or blank the answered summary.
         val part = partition(principal = userA, server = serverA)
         val threadScope = SyncScopeKey(partition = part, scopeId = "th-card-4c92a239", scopeKind = "thread")
-        val askedPresentationJson =
-            """{"catalog":"action-card.v1","icon":"message","title":{"key":"actionCard.text.raw","text":{"en":"{t}"},"params":{"t":"Share QA proxy with whom?"}},"spec":{"root":"root","elements":{"root":{"type":"Stack","props":{},"children":["q"]},"q":{"type":"Choice","props":{"name":"share","options":[{"value":"all","label":"All agents"},{"value":"none","label":"Only me"}],"placement":"inline"}}}}}"""
-        val answeredPresentationJson =
-            """{"catalog":"action-card.v1","icon":"message","title":{"key":"actionCard.text.raw","text":{"en":"{t}"},"params":{"t":"Share QA proxy with whom?"}},"spec":{"root":"root","elements":{"root":{"type":"Stack","props":{}},"children":[]}},"result":{"root":"r","elements":{"r":{"type":"Stack","props":{},"children":["line"]},"line":{"type":"Text","props":{"text":"artin answered: All agents"}}}}}"""
+        fun rawMsg(text: String) = """{"key":"actionCard.text.raw","text":{"en":"{t}"},"params":{"t":"$text"}}"""
+        val askedRaw =
+            """
+            {"catalog":"action-card.v1","icon":"message","title":${rawMsg("Scout asks")},
+             "spec":{"root":"root","elements":{
+               "root":{"type":"Stack","props":{},"children":["properties","actions"]},
+               "properties":{"type":"Stack","props":{},"children":["for","q_share"]},
+               "for":{"type":"Field","props":{"label":{"key":"actionCard.question.for","text":{"en":"For"}},"value":{"key":"actionCard.question.anyone","text":{"en":"Anyone in this channel"}}}},
+               "q_share":{"type":"Field","props":{"label":{"key":"actionCard.question.question","text":{"en":"Question"}},"value":"Share QA proxy with whom?"}},
+               "actions":{"type":"Stack","props":{"direction":"row","wrap":true,"role":"actions"},"children":["answer"]},
+               "answer":{"type":"Button","props":{"label":{"key":"actionCard.question.answer.one","text":{"en":"Answer Question"}},"emphasis":"primary","action":{"kind":"open_form","form":"answers"}}}}},
+             "forms":{"answers":{"title":{"key":"actionCard.question.form.title.one","text":{"en":"Answer Question"}},
+               "submitLabel":{"key":"actionCard.question.form.submit","text":{"en":"Answer"}},"placement":"inline",
+               "fields":[{"type":"Choice","name":"share","label":${rawMsg("Share QA proxy with whom?")},"required":true,"multiple":false,
+                 "options":[{"value":"all","label":${rawMsg("All agents")}},{"value":"none","label":${rawMsg("Only me")}}],
+                 "other":{"label":{"key":"actionCard.question.other","text":{"en":"Other…"}},"maxLength":500}}]}}}
+            """.trimIndent()
+        val answeredRaw =
+            """
+            {"catalog":"action-card.v1","icon":"message","title":${rawMsg("Scout asks")},
+             "spec":{"root":"root","elements":{
+               "root":{"type":"Stack","props":{},"children":["properties"]},
+               "properties":{"type":"Stack","props":{},"children":["for","q_share"]},
+               "for":{"type":"Field","props":{"label":{"key":"actionCard.question.for","text":{"en":"For"}},"value":{"key":"actionCard.question.anyone","text":{"en":"Anyone in this channel"}}}},
+               "q_share":{"type":"Field","props":{"label":{"key":"actionCard.question.question","text":{"en":"Question"}},"value":"Share QA proxy with whom?"}}}},
+             "result":{"root":"root","elements":{
+               "root":{"type":"Stack","props":{},"children":["summary"]},
+               "summary":{"type":"Text","props":{"text":{"key":"actionCard.question.answeredLine","text":{"en":"{user} answered {answer}"},"params":{"user":{"kind":"user","id":"11111111-1111-4111-8111-111111111111","fallback":"artin"},"answer":"All agents"}}}}}}}
+            """.trimIndent()
+        val askedElement = kotlinx.serialization.json.Json.parseToJsonElement(askedRaw)
+        val answeredElement = kotlinx.serialization.json.Json.parseToJsonElement(answeredRaw)
+        kotlin.test.assertNotNull(parseActionCardSpec(askedElement), "asked spec fixture must be valid action-card.v1")
+        kotlin.test.assertNotNull(parseActionCardSpec(answeredElement), "answered spec fixture must be valid action-card.v1")
+        val askedPresentationJson = askedElement.toString()
+        val answeredPresentationJson = answeredElement.toString()
         val singleChoiceQuestions = listOf(ThreadActionCardQuestion(kind = "single", options = 2, widestOptionColumns = 14))
         val openCard =
             ThreadActionCard(
