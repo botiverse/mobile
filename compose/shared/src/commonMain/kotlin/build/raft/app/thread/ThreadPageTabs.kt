@@ -166,8 +166,15 @@ private fun RaftThreadFilesPayload.findThreadAttachment(attachmentId: String): R
         )
     }
 
-private fun RaftThreadFilesPayload.shouldFetchInitialFiles(): Boolean =
-    status == "loading" || (status == "error" && items.isEmpty())
+internal fun SharedThreadFilesState.shouldFetchInitialFiles(): Boolean =
+    !initialFetchCompleted || payload.status == "loading" || (payload.status == "error" && payload.items.isEmpty())
+
+/**
+ * Only an explicit pull-to-refresh ([SharedThreadFilesIntent.PullRefresh]) activates the Files tab's
+ * pull-refresh state; initial and background refreshes over cached or seeded file rows stay silent.
+ */
+internal fun threadFilesRefreshIndicatorActive(state: SharedThreadFilesState): Boolean =
+    state.refreshing
 
 /**
  * task #346: state payload of [ThreadChatTab]. See RaftStructuralHomeShellData for why
@@ -912,7 +919,7 @@ internal fun ThreadFilesTab(
                 artifacts = artifactsScope
             )
         )
-        if (vm.state.value.payload.shouldFetchInitialFiles()) {
+        if (vm.state.value.shouldFetchInitialFiles()) {
             vm.dispatch(SharedThreadFilesIntent.Refresh("initial_tab"))
         }
     }
@@ -932,7 +939,7 @@ internal fun ThreadFilesTab(
         payload = payload,
         attachmentOpenStates = attachmentOpenStates,
         autoLoadRouteListKey = threadInstanceKey,
-        refreshing = filesState.refreshing,
+        refreshing = threadFilesRefreshIndicatorActive(filesState),
         artifacts = filesState.artifacts
     ) { action, attachmentId ->
         when (action) {

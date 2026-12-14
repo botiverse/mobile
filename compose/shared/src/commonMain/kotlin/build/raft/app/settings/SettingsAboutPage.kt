@@ -35,6 +35,8 @@ import build.raft.app.ErrorPresentationStrings
 import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftLucideIconName
 import build.raft.app.SharedSettingsDefaultWebBaseUrl
+import build.raft.app.network.RaftAppIdentity
+import build.raft.app.network.RaftAppIdentityRegistry
 import kotlinx.coroutines.flow.map
 
 @Composable
@@ -452,16 +454,42 @@ private fun settingsAboutPayloadCopy(): SettingsAboutPayloadCopy {
     )
 }
 
+internal fun appShellAboutFallbackSnapshot(
+    session: StoredAuthSession?,
+    identity: RaftAppIdentity? = RaftAppIdentityRegistry.current(),
+    unknownVersionLabel: String = "",
+    unknownUserLabel: String = "",
+    noneServerLabel: String = "",
+    signedInLabel: String = "",
+    signedOutLabel: String = "",
+    checkingLabel: String = "",
+): SharedSettingsAboutSnapshot {
+    val version = identity?.version?.trim()?.takeIf { it.isNotEmpty() } ?: unknownVersionLabel
+    val build = identity?.buildNumber?.trim().orEmpty()
+    return SharedSettingsAboutSnapshot(
+        appName = identity?.name?.trim()?.takeIf { it.isNotEmpty() } ?: "Raft",
+        versionLabel = version,
+        versionCodeLabel = build,
+        buildLabel = build,
+        signedInUserLabel = session?.user?.bestDisplayName ?: unknownUserLabel,
+        selectedServerLabel = session?.currentServerSummary()?.name ?: noneServerLabel,
+        sessionStatusLabel = if (session != null) signedInLabel else signedOutLabel,
+        socketStatusLabel = checkingLabel,
+        notificationStatusLabel = checkingLabel,
+    )
+}
+
 @Composable
 internal fun appShellAboutFallback(session: StoredAuthSession?): SharedSettingsAboutSnapshot =
-    SharedSettingsAboutSnapshot(
-        appName = "Raft",
-        versionLabel = stringResource(Res.string.settings_state_loading),
-        signedInUserLabel = session?.user?.bestDisplayName ?: stringResource(Res.string.settings_about_state_unknown),
-        selectedServerLabel = session?.currentServerSummary()?.name ?: stringResource(Res.string.settings_about_state_none),
-        sessionStatusLabel = if (session != null) stringResource(Res.string.settings_about_state_signed_in) else stringResource(Res.string.settings_about_state_signed_out),
-        socketStatusLabel = stringResource(Res.string.settings_about_state_checking),
-        notificationStatusLabel = stringResource(Res.string.settings_about_state_checking)
+    appShellAboutFallbackSnapshot(
+        session = session,
+        identity = RaftAppIdentityRegistry.current(),
+        unknownVersionLabel = stringResource(Res.string.settings_about_state_unknown),
+        unknownUserLabel = stringResource(Res.string.settings_about_state_unknown),
+        noneServerLabel = stringResource(Res.string.settings_about_state_none),
+        signedInLabel = stringResource(Res.string.settings_about_state_signed_in),
+        signedOutLabel = stringResource(Res.string.settings_about_state_signed_out),
+        checkingLabel = stringResource(Res.string.settings_about_state_checking),
     )
 
 internal fun SharedSettingsAboutSnapshot.toAboutPayload(

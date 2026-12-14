@@ -201,7 +201,12 @@ internal fun SharedHomeSavedPanel(
             SharedHomeSavedHeader(
                 count = state.totalCount.takeIf { it > 0 } ?: projectedItems.size,
                 onClose = onClose,
-                refreshing = state.refreshing || state.pullRefreshing,
+                refreshing =
+                    savedHeaderRefreshIndicatorVisible(
+                        refreshing = state.refreshing,
+                        pullRefreshing = state.pullRefreshing,
+                        coldLoading = true,
+                    ),
                 topSafeAreaPadding = shellScope.topInset(includeTopSafeArea),
                 onTitleClick = onTitleClick
             )
@@ -210,6 +215,9 @@ internal fun SharedHomeSavedPanel(
         }
         return
     }
+    val hasDisplayedContent =
+        projectedItems.isNotEmpty() ||
+            (state.errorCode == null && state.noPermissionCode == null && (state.empty || state.loaded))
     Box(
         modifier =
             Modifier
@@ -221,7 +229,12 @@ internal fun SharedHomeSavedPanel(
                 count = state.totalCount.takeIf { it > 0 } ?: projectedItems.size,
                 onClose = onClose,
                 // artin task #22: the pull indicator below is the only chrome for a pulled refresh.
-                refreshing = raftHeaderRefreshIndicatorVisible(state.refreshing, state.pullRefreshing),
+                refreshing =
+                    savedHeaderRefreshIndicatorVisible(
+                        refreshing = state.refreshing,
+                        pullRefreshing = state.pullRefreshing,
+                        hasDisplayedContent = hasDisplayedContent,
+                    ),
                 topSafeAreaPadding = shellScope.topInset(includeTopSafeArea),
                 onTitleClick = onTitleClick
             )
@@ -431,6 +444,16 @@ private fun SharedHomeSavedEmptyState() {
                 .height(300.dp)
     )
 }
+
+internal fun savedHeaderRefreshIndicatorVisible(
+    refreshing: Boolean,
+    pullRefreshing: Boolean = false,
+    hasDisplayedContent: Boolean = false,
+    coldLoading: Boolean = false,
+): Boolean =
+    !hasDisplayedContent &&
+        !coldLoading &&
+        raftHeaderRefreshIndicatorVisible(refreshing = refreshing, pullRefreshing = pullRefreshing)
 
 @Composable
 private fun SharedHomeSavedHeader(

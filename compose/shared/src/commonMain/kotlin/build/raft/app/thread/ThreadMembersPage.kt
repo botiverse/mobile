@@ -282,6 +282,7 @@ internal data class ThreadMembersPageRoute(
      * members strip's dashed add tile); applied once, when the viewer may add members.
      */
     val openAddMember: Boolean = false,
+    val threadLinkKey: String? = null,
 )
 
 /** pageData key for [ThreadMembersPageRoute.openAddMember]: `"add"` opens Add Member. */
@@ -485,7 +486,8 @@ internal fun threadMemberRemovalConfirmation(
 
 internal fun RaftThreadScreenPayload.toThreadMembersPageData(
     serverId: ServerId,
-    channelId: ChannelId
+    channelId: ChannelId,
+    threadLinkKey: String? = null,
 ): JSONObject =
     JSONObject().apply {
         put("pageName", THREAD_MEMBERS_PAGE)
@@ -496,6 +498,7 @@ internal fun RaftThreadScreenPayload.toThreadMembersPageData(
         todayEpochDay?.let { put("todayEpochDay", it) }
         nowEpochMillis?.let { put("nowEpochMillis", it) }
         put("timeFormat", timeFormat)
+        threadLinkKey?.takeIf(String::isNotBlank)?.let { put(THREAD_SETTINGS_LINK_KEY, it) }
     }
 
 internal fun JSONObject.toThreadMembersPageRouteOrNull(): ThreadMembersPageRoute? {
@@ -510,6 +513,7 @@ internal fun JSONObject.toThreadMembersPageRouteOrNull(): ThreadMembersPageRoute
         nowEpochMillis = optString("nowEpochMillis").toLongOrNull(),
         timeFormat = optString("timeFormat").trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) },
         openAddMember = optString(THREAD_MEMBERS_INITIAL_VIEW_KEY).trim() == "add",
+        threadLinkKey = optString(THREAD_SETTINGS_LINK_KEY).trim().takeIf { it.isNotBlank() },
     )
 }
 
@@ -669,23 +673,59 @@ private fun ThreadMembersPageScreen() {
                 channelProjections[parentId]?.jointServers?.takeIf { it.isNotEmpty() }
                     ?: conversationIdentityProvider?.resolveProjection(route.serverId, parentId)?.jointServers
             }.orEmpty()
+    val linkedSources =
+        remember(route.threadLinkKey, route.serverId, route.channelId) {
+            route.threadLinkKey
+                ?.let(ThreadSettingsPageLinks::get)
+                ?.sources
+                ?.takeIf { it.serverId == route.serverId && it.channelId == route.channelId }
+        }
+    val linkedRenderSlice by
+        remember(linkedSources) {
+            linkedSources?.renderSlices ?: flowOf(null)
+        }.collectAsState(linkedSources?.initialRenderSlice)
+    val usingSeededFallbackMembers =
+        channelMembersSlice.members.isEmpty() &&
+            channelMembersSlice.status in setOf(SharedServerMembersLoadStatus.Idle, SharedServerMembersLoadStatus.InFlight) &&
+            !linkedRenderSlice?.payload?.members.isNullOrEmpty()
     val members = remember(
-        channelMembersSlice.members, canRemoveMembers, canChangeMemberRoles, viewerUserId, route.serverId, channelJointServers
+        channelMembersSlice.members,
+        channelMembersSlice.status,
+        linkedRenderSlice?.payload?.members,
+        canRemoveMembers,
+        canChangeMemberRoles,
+        viewerUserId,
+        route.serverId,
+        channelJointServers,
     ) {
-        channelMembersSlice.members
-            .distinctBy { it.threadMemberKey }
-            .map { profile -> profile.toRaftThreadMemberItem(route.serverId, knownServers = channelJointServers).let { row ->
-                row.copy(
-                    canRemove =
-                        !channelMembersSlice.storedStandIn &&
-                            memberRemovableFromChannel(
-                                member = profile,
-                                viewerServerId = route.serverId.value,
-                                canRemoveChannelMembers = canRemoveMembers,
-                            ),
-                    roleAction = channelMemberRoleAction(profile, canChangeMemberRoles, viewerUserId),
-                )
-            } }
+        val sliceRows =
+            channelMembersSlice.members
+                .distinctBy { it.threadMemberKey }
+                .map { profile -> profile.toRaftThreadMemberItem(route.serverId, knownServers = channelJointServers).let { row ->
+                    row.copy(
+                        canRemove =
+                            !channelMembersSlice.storedStandIn &&
+                                memberRemovableFromChannel(
+                                    member = profile,
+                                    viewerServerId = route.serverId.value,
+                                    canRemoveChannelMembers = canRemoveMembers,
+                                ),
+                        roleAction = channelMemberRoleAction(profile, canChangeMemberRoles, viewerUserId),
+                    )
+                } }
+        if (
+            sliceRows.isEmpty() &&
+            channelMembersSlice.status in setOf(SharedServerMembersLoadStatus.Idle, SharedServerMembersLoadStatus.InFlight)
+        ) {
+            linkedRenderSlice
+                ?.payload
+                ?.members
+                .orEmpty()
+                .distinctBy { it.memberKey }
+                .map { it.copy(canRemove = false, roleAction = null) }
+        } else {
+            sliceRows
+        }
     }
     // The roster's own-server agents get detailed activity while this page is open (at most 200).
     RaftAgentActivitySubscriptionEffect(
@@ -1261,6 +1301,7 @@ private fun ThreadMembersPageScreen() {
             addMemberErrorTraceId = addMemberErrorTraceId,
             removalGate = removalGate,
             membersFailed = membersFailed, membersLoading = membersLoading,
+            rosterCountKnown = !usingSeededFallbackMembers,
             refreshing = channelMembersSlice.status == SharedServerMembersLoadStatus.InFlight && members.isNotEmpty(),
             canAddMembers = canAddMembers, agentStatusResolver = agentStatusResolver, memberAvatarResolver = memberAvatarResolver,
             guestConnectEntry = guestConnect.available,
@@ -1810,6 +1851,7 @@ internal fun ThreadMembersPageContent(
     /** Guest "Connect your servers" entry in Add Member's place (slock #16375/#16389). */
     guestConnectEntry: Boolean = false,
     onGuestConnect: () -> Unit = {},
+    rosterCountKnown: Boolean = true,
 ) {
     // A joint channel's two groups fold like the other sections and start open (web
     // MemberPageSection `defaultOpen`); only this page shows them, so their state stays here.
@@ -1856,11 +1898,21 @@ internal fun ThreadMembersPageContent(
                     }
                 }
             }
+        val hasDisplayedRoster =
+            members.isNotEmpty() ||
+                externalMemberCount > 0 ||
+                externalInvites?.visibleInvites("")?.isNotEmpty() == true
         CompositionLocalProvider(LocalRaftSidePanePage provides headSidePane) {
             ChannelMembersPageHeader(
                 title = stringResource(if (addDialogVisible) Res.string.thread_action_add_member else Res.string.thread_members_heading),
-                count = (members.size + externalMemberCount).takeIf { !addDialogVisible && !membersLoading },
-                refreshing = rosterPullState.headerRefreshing(refreshing),
+                count = (members.size + externalMemberCount).takeIf { !addDialogVisible && !membersLoading && rosterCountKnown },
+                refreshing =
+                    build.raft.app.channelMembersHeaderRefreshIndicatorVisible(
+                        refreshing = refreshing,
+                        pullRefreshing = rosterPullState.pullRefreshing(refreshing),
+                        hasDisplayedMembers = hasDisplayedRoster,
+                        bodyShowsLoadingState = membersLoading,
+                    ),
                 onBack = {
                     if (addDialogVisible) {
                         if (addMemberStatus != "adding") {

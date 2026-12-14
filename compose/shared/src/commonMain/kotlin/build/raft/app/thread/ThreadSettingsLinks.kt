@@ -104,7 +104,7 @@ internal fun rememberThreadSettingsLinks(
     settingsPageLinkKey: String,
     onBack: () -> Unit,
     onOpenThreadPayload: (RaftThreadScreenPayload) -> Unit,
-    onOpenMembersPager: (RaftThreadScreenPayload, ServerId, ChannelId, RaftShellStoreScope, Boolean) -> Unit,
+    onOpenMembersPager: (RaftThreadScreenPayload, ServerId, ChannelId, RaftShellStoreScope, Boolean, String?) -> Unit,
     onOpenChannelSettings: (ServerId, ChannelId, RaftShellStoreScope, String) -> Unit,
 ): ThreadSettingsLinks {
     // What the settings drawer (and the phone's settings page) do beyond the members strip and
@@ -308,7 +308,7 @@ internal fun rememberThreadSettingsLinks(
             onOpenMembers = { add ->
                 val serverId = threadMembersServerId
                 val channelId = threadMembersChannelId
-                if (serverId != null && channelId != null) onOpenMembersPager(renderedThread, serverId, channelId, storeScope, add)
+                if (serverId != null && channelId != null) onOpenMembersPager(renderedThread, serverId, channelId, storeScope, add, settingsPageLinkKey)
             },
             onLeaveConversation = { leaveAfterSettingsPage = true },
             // The standalone settings page: delete, disconnect or a private leave goes back as the

@@ -14,8 +14,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -421,9 +423,10 @@ class RaftMobileWebPanelUiTest {
             }
         }
 
-        // Visible immediately on frame 0 without advancing 200ms.
+        // Visible immediately on frame 0 without advancing 200ms, as a clean canvas backdrop with no duplicate center spinner.
         mainClock.advanceTimeByFrame()
         onNodeWithTag(RAFT_MOBILE_WEB_PANEL_LOADING_PLACEHOLDER_TAG).assertIsDisplayed()
+        onNodeWithTag(RAFT_MOBILE_WEB_PANEL_LOADING_PLACEHOLDER_TAG, useUnmergedTree = true).onChildren().assertCountEquals(0)
         onNodeWithTag(RAFT_WEB_PAGE_LOADING_BAR_TAG).assertExists()
 
         // Once the initial document commits, placeholder disappears while top bar continues loading.

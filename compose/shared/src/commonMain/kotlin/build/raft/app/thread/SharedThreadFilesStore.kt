@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.data.ConversationArtifact
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
@@ -31,6 +32,8 @@ internal data class SharedThreadFilesState(
     val basePayload: RaftThreadScreenPayload = RaftThreadScreenPayload(),
     val payload: RaftThreadFilesPayload = RaftThreadFilesPayload(),
     val requestInFlight: Boolean = false,
+    /** False until an authoritative channel-files fetch has completed for the current route. */
+    val initialFetchCompleted: Boolean = false,
     /** A pull-to-refresh is reloading the first page while the loaded list stays on screen. */
     val refreshing: Boolean = false,
     /** The conversation's Artifacts, at the head of the list (workspace_artifacts_v0; web #11580). */
@@ -131,10 +134,11 @@ internal class SharedThreadFilesStore(
                 requestJob?.cancel()
                 requestJob = null
                 resetInFlightFlag()
+                val hasCachedItems = _state.value.payload.items.isNotEmpty()
                 launchFetch(
                     reason = intent.reason,
                     cursor = null,
-                    keepContent = false,
+                    keepContent = hasCachedItems,
                     showRefreshing = false,
                     priority = DataRequestPriority.Visible,
                     silent = false,
@@ -255,6 +259,7 @@ internal class SharedThreadFilesStore(
     private fun canRunFreshnessCatchUp(): Boolean {
         val current = _state.value
         return current.basePayload.threadFilesConversationId() != null &&
+            current.initialFetchCompleted &&
             current.payload.status != "loading"
     }
 
@@ -336,6 +341,10 @@ internal class SharedThreadFilesStore(
         val nextPayload =
             when {
                 routeChanged -> basePayload.initialThreadFilesRoutePayload()
+                !current.initialFetchCompleted && current.payload.items.isEmpty() ->
+                    basePayload.initialThreadFilesRoutePayload().copy(
+                        instanceId = current.payload.instanceId.ifBlank { basePayload.instanceId }
+                    )
                 else -> current.payload.copy(instanceId = current.payload.instanceId.ifBlank { basePayload.instanceId })
             }
         val artifactsChanged = routeChanged || artifacts != artifactsScope
@@ -346,12 +355,13 @@ internal class SharedThreadFilesStore(
                 basePayload = basePayload,
                 payload = nextPayload,
                 requestInFlight = if (routeChanged) false else current.requestInFlight,
+                initialFetchCompleted = if (routeChanged) false else current.initialFetchCompleted,
                 refreshing = if (routeChanged) false else current.refreshing,
                 artifacts = if (artifactsChanged) ThreadFilesArtifactsState() else current.artifacts
             )
         )
         // The flag turned on (or another server) for a list already read: its Artifacts now.
-        if (artifactsChanged && !routeChanged && nextPayload.status != "loading") {
+        if (artifactsChanged && !routeChanged && current.initialFetchCompleted && nextPayload.status != "loading") {
             loadArtifactsFirstPage(silent = false, priority = DataRequestPriority.Visible)
         }
         diagnosticsLogger?.invoke(
@@ -485,7 +495,14 @@ internal class SharedThreadFilesStore(
                             errorTraceId = result.blocker.traceId
                         )
                 }
-            reduce(latest.copy(payload = nextPayload, requestInFlight = false, refreshing = false))
+            reduce(
+                latest.copy(
+                    payload = nextPayload,
+                    requestInFlight = false,
+                    initialFetchCompleted = latest.initialFetchCompleted || (cursor == null && succeeded),
+                    refreshing = false,
+                )
+            )
             diagnosticsLogger?.invoke(
                 "thread_files_result reason=$reason threadId=${basePayload.sourceThreadId.orEmpty()} " +
                     "cursor=${cursor.orEmpty()} status=${nextPayload.status} items=${nextPayload.items.size} " +
@@ -632,5 +649,61 @@ private fun RaftThreadScreenPayload.threadFilesRouteKey(): String =
 /** The conversation whose files the tab lists (`GET /api/channels/:id/files`): its Artifacts too. */
 private fun RaftThreadScreenPayload.threadFilesConversationId(): String? = sourceThreadId?.takeIf { it.isNotBlank() }
 
-internal fun RaftThreadScreenPayload.initialThreadFilesRoutePayload(): RaftThreadFilesPayload =
-    RaftThreadFilesPayload(instanceId = instanceId)
+internal fun RaftThreadScreenPayload.seedThreadFilesItems(): List<RaftThreadFileItem> {
+    val sourceId = sourceThreadId.orEmpty()
+    val isReplySurface = surfaceKind == RaftThreadSurfaceKind.ReplyThread
+    val sourceLabel = if (isReplySurface) "Thread" else "Channel"
+    val sourceType = if (isReplySurface) "thread" else "channel"
+    val orderedMessages =
+        buildList {
+            addAll(messages.asReversed())
+            originMessage?.let { origin ->
+                if (messages.none { it.id == origin.id }) add(origin)
+            }
+        }
+    return orderedMessages
+        .asSequence()
+        .filter { message ->
+            message.deletedAt == null &&
+                !message.hiddenForMe &&
+                !message.activityPreviewSeed &&
+                message.deliveryState == ThreadMessageDeliverySent &&
+                message.attachments.isNotEmpty()
+        }
+        .flatMap { message ->
+            message.attachments.asSequence().mapNotNull { attachment ->
+                val cleanAttachmentId = attachment.id.trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                RaftThreadFileItem(
+                    attachmentId = cleanAttachmentId,
+                    messageId = message.id,
+                    channelId = sourceId,
+                    name = attachment.name,
+                    sizeBytes = attachment.sizeBytes,
+                    sizeLabel = attachment.sizeLabel,
+                    createdAtLabel = message.timestampLabel,
+                    sourceLabel = sourceLabel,
+                    sourceType = sourceType,
+                    sourceChannelId = sourceId,
+                    mimeType = attachment.mimeType,
+                    thumbnailUrl = attachment.thumbnailUrl,
+                    rasterPreviewUrl = attachment.rasterPreviewUrl,
+                    hasThumbnail = attachment.hasThumbnail,
+                )
+            }
+        }
+        .distinctBy { it.attachmentId }
+        .toList()
+}
+
+internal fun RaftThreadScreenPayload.initialThreadFilesRoutePayload(): RaftThreadFilesPayload {
+    val seededItems = seedThreadFilesItems()
+    return if (seededItems.isNotEmpty()) {
+        RaftThreadFilesPayload(
+            instanceId = instanceId,
+            status = "content",
+            items = seededItems,
+        )
+    } else {
+        RaftThreadFilesPayload(instanceId = instanceId)
+    }
+}

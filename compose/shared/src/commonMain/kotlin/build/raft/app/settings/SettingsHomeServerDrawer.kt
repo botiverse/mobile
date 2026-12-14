@@ -633,7 +633,8 @@ internal fun HomeServerDrawerState.toRaftHomeServerDrawerHostedSections(
                 ),
             normalizedContent = section.normalizedContent,
             hasCachedConversations =
-                section.content?.snapshot?.let { it.channels.isNotEmpty() || it.directMessages.isNotEmpty() } == true
+                section.normalizedContent.rows.isNotEmpty() ||
+                    section.content?.snapshot?.let { it.channels.isNotEmpty() || it.directMessages.isNotEmpty() } == true
         )
     }
 

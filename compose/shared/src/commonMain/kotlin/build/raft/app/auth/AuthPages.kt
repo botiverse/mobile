@@ -9,6 +9,7 @@ import build.raft.app.settings.RAFT_APP_SHELL_PAGE
 import build.raft.app.settings.SharedSettingsAboutContent
 import build.raft.app.settings.SharedSettingsApiEnvironmentContent
 import build.raft.app.settings.SharedSettingsDiagnosticsContent
+import build.raft.app.settings.appShellAboutFallback
 import build.raft.app.settings.appShellPageData
 import build.raft.app.settings.authChooseServerPageData
 import build.raft.app.settings.iconName
@@ -575,7 +576,7 @@ private fun AuthAboutScreen(initialDestination: AuthAboutDestination = AuthAbout
                 SharedSettingsAboutContent(
                     bottomContentPadding = aboutBottomContentPadding,
                     state = aboutState,
-                    fallback = SharedSettingsAboutSnapshot(sessionStatusLabel = stringResource(Res.string.settings_about_state_signed_out)),
+                    fallback = appShellAboutFallback(session = null),
                     developerState = developerState,
                     includeDeveloperShortcuts = true,
                     updateCheck = (developerState as? ScreenLoadState.Content<SharedSettingsDeveloperSnapshot>)?.data?.updateCheck,

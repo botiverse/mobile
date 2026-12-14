@@ -163,10 +163,6 @@ internal fun SharedMembersScreen(
     // In the split view the detail pane is page state; only the compact detail overlay blocks
     // the full-page back swipe.
     RaftBackHandler(enabled = active && selectedDetail != null, label = "members_detail_pane", blocksBackSwipe = !showMemberSplit) { selectedDetail = null }
-    var state by remember(currentServerId) {
-        mutableStateOf<SharedMembersUiState>(initialContent ?: SharedMembersUiState.Loading)
-    }
-    var optimisticMembers by remember(currentServerId) { mutableStateOf<List<MemberProfile>>(emptyList()) }
     val liveMembersEntry by remember(serverMembersStore, currentServerId) {
         val cleanServerId = currentServerId?.trim().orEmpty()
         if (cleanServerId.isBlank()) {
@@ -181,6 +177,22 @@ internal fun SharedMembersScreen(
                 ?: SharedServerMembersEntry(serverId = currentServerId.orEmpty())
         }
     )
+    var state by remember(currentServerId) {
+        val sessionServer = session?.servers?.firstOrNull { it.id == currentServerId }?.toServerSummary()
+        val storeSnapshot =
+            currentServerId?.let { serverMembersStore.currentServerMembersContent(ServerId(it), fallbackServer = sessionServer) }
+        val seeded =
+            resolveSharedMembersCachedContent(
+                currentState = null,
+                initialContent = initialContent,
+                currentServerId = currentServerId,
+                currentUserId = session?.user?.id,
+                storeSnapshot = storeSnapshot,
+                storeEntryStatus = liveMembersEntry.status,
+            )
+        mutableStateOf<SharedMembersUiState>(seeded ?: SharedMembersUiState.Loading)
+    }
+    var optimisticMembers by remember(currentServerId) { mutableStateOf<List<MemberProfile>>(emptyList()) }
     val archivedAgentIds by remember(serverMembersStore, currentServerId) {
         val cleanServerId = currentServerId?.trim().orEmpty()
         if (cleanServerId.isBlank()) flowOf(emptySet()) else serverMembersStore.deletedAgentIdsFlow(ServerId(cleanServerId))
@@ -263,9 +275,20 @@ internal fun SharedMembersScreen(
         membersRetryForce = false
         var previousContent: SharedMembersUiState.Content? = null
         try {
+            val server = session?.servers?.firstOrNull { it.id == currentServerId }?.toServerSummary()
+            val currentStoreEntry =
+                currentServerId?.let { serverMembersStore.currentServerMembersEntry(ServerId(it)) }
+            val currentStoreSnapshot =
+                currentServerId?.let { serverMembersStore.currentServerMembersContent(ServerId(it), fallbackServer = server) }
             previousContent =
-                sharedMembersCachedContentForServer(state as? SharedMembersUiState.Content, currentServerId)
-                    ?: sharedMembersCachedContentForServer(initialContent, currentServerId)
+                resolveSharedMembersCachedContent(
+                    currentState = state as? SharedMembersUiState.Content,
+                    initialContent = initialContent,
+                    currentServerId = currentServerId,
+                    currentUserId = session?.user?.id,
+                    storeSnapshot = currentStoreSnapshot,
+                    storeEntryStatus = currentStoreEntry?.status ?: SharedServerMembersLoadStatus.Idle,
+                )
             if (previousContent != null) {
                 serverMembersStore.seed(MemberSnapshot(previousContent.server, previousContent.members))
                 state = previousContent
@@ -273,7 +296,6 @@ internal fun SharedMembersScreen(
             } else {
                 state = SharedMembersUiState.Loading
             }
-            val server = session?.servers?.firstOrNull { it.id == currentServerId }?.toServerSummary()
             if (session == null || currentServerId.isNullOrBlank() || server == null) {
                 // Was silent: a Retry that ends here never reached the network.
                 raftLogger("SlockMembersPage")(
@@ -778,6 +800,28 @@ internal fun sharedMembersCachedContentForServer(
     cachedContent?.takeIf { content ->
         !serverId.isNullOrBlank() && content.server.id.value == serverId
     }
+
+internal fun resolveSharedMembersCachedContent(
+    currentState: SharedMembersUiState.Content?,
+    initialContent: SharedMembersUiState.Content?,
+    currentServerId: String?,
+    currentUserId: String?,
+    storeSnapshot: MemberSnapshot?,
+    storeEntryStatus: SharedServerMembersLoadStatus = SharedServerMembersLoadStatus.Idle,
+): SharedMembersUiState.Content? {
+    sharedMembersCachedContentForServer(currentState, currentServerId)?.let { return it }
+    sharedMembersCachedContentForServer(initialContent, currentServerId)?.let { return it }
+    val cleanServerId = currentServerId?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    val snapshot = storeSnapshot?.takeIf { it.server.id.value == cleanServerId } ?: return null
+    if (snapshot.members.isEmpty() && storeEntryStatus != SharedServerMembersLoadStatus.Loaded) {
+        return null
+    }
+    return SharedMembersUiState.Content(
+        server = snapshot.server,
+        members = snapshot.members,
+        currentUserId = currentUserId,
+    )
+}
 
 private fun String.toSingleLineDiagnostics(): String =
     lineSequence()
