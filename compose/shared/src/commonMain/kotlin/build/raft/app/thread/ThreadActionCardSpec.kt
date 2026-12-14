@@ -150,14 +150,23 @@ internal fun ActionCardSpecTree.hasButton(predicate: (ActionCardSpecAction) -> B
     elements.values.any { node -> node is ActionCardSpecButton && predicate(node.action) }
 
 /**
- * The `StepUpAction` key (slock `stepUpGate.ts` `STEP_UP_ACTIONS`) of a card's execute, where the
- * server's second-step rule for its kind is a step-up with one (`actionCardSecondFactor.ts`):
- * `agent:create_external`'s Create agent (schemaVersion 15) is `agent_credential_mint`, the same
- * key its dialog's confirm steps up with. Null for the rest (approver-class or none): the dialog
- * then offers no Continue in browser, whose start needs the key.
+ * The `StepUpAction` key (slock `stepUpGate.ts` `STEP_UP_ACTIONS`) each card kind's execute steps
+ * up with: the `step_up` rows of slock `services/actionCardSecondFactor.ts`
+ * `ACTION_CARD_SECOND_FACTOR` (staging 4a166d59), keyed by action type. Kinds there that are
+ * `approver` or `none` have no key and are not listed. "Verify it's you" offers Continue in
+ * browser only with a key (the web step-up's start refuses one without: 400 `invalid_action`).
  */
+internal val ActionCardExecuteStepUpActions: Map<String, String> =
+    mapOf(
+        // Hands the new agent's login to its proposer, as minting an agent key (schemaVersion 15 Create agent).
+        AgentCreateExternalActionCardType to EXTERNAL_AGENT_CARD_STEP_UP_ACTION,
+        // Registers an app and hands its new client secret to the requesting agent.
+        "integration:register_app" to "integration_app_register",
+    )
+
+/** [ActionCardExecuteStepUpActions] for this card's type (case-insensitive, as card types compare), else null. */
 internal fun ThreadActionCard.executeStepUpAction(): String? =
-    if (type.equals(AgentCreateExternalActionCardType, ignoreCase = true)) EXTERNAL_AGENT_CARD_STEP_UP_ACTION else null
+    ActionCardExecuteStepUpActions.entries.firstOrNull { (kind, _) -> type.equals(kind, ignoreCase = true) }?.value
 
 /** The `open` intents that lead to buying: the upgrade dialog and a seat request's Add Seats. */
 internal val ActionCardSpecUpgradeIntents: Set<ActionCardSpecIntent> = setOf(ActionCardSpecIntent.UpgradeDialog, ActionCardSpecIntent.AddSeats)
