@@ -307,7 +307,7 @@ internal fun MembersAgentActivityOverview(
                     text = stringResource(Res.string.common_retry),
                     onClick = { binding.onIntent(AgentActivityOverviewIntent.Refresh) },
                     leadingIcon = { RaftSlotIcon(RaftLucideIconName.RefreshCw) },
-                    size = RaftButtonSize.Lg,
+                    size = RaftButtonSize.Md,
                 )
             },
         )

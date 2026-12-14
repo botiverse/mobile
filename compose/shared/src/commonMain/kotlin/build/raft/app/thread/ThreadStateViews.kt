@@ -116,29 +116,26 @@ internal fun threadEmptyStandInAwaitsFirstLoad(
 ): Boolean = status == "empty" && durableLastKnown && !mainLoadFailed
 
 @Composable
-internal fun ThreadStateMessage(title: String, detail: String?, traceId: String? = null) {
-    Box(
-        modifier = Modifier.fillMaxSize().raftSafeAreaHorizontalPadding().padding(horizontal = 24.dp, vertical = 32.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                text = title,
-                style = RaftType.Body.withRaftFontWeight(FontWeight.W600).copy(color = RaftColor.TextBlack),
-                color = RaftColor.TextBlack
-            )
-            detail?.takeIf { it.isNotBlank() }?.let {
-                Text(
-                    text = it,
-                    style = RaftType.Input.copy(fontSize = 12.sp, lineHeight = 16.sp, color = RaftColor.TextMutedGray),
-                    color = RaftColor.TextMutedGray
-                )
-            }
-            RaftTraceIdNote(traceId)
-        }
+internal fun ThreadStateMessage(
+    title: String,
+    detail: String?,
+    traceId: String? = null,
+    iconName: build.raft.app.RaftLucideIconName = build.raft.app.RaftLucideIconName.Message,
+) {
+    val hasTraceId = build.raft.app.network.raftValidTraceIdOrNull(traceId) != null
+    build.raft.app.components.RaftDesignSystemTheme {
+        build.raft.designsystem.components.RaftEmptyState(
+            title = title,
+            description = detail?.takeIf { it.isNotBlank() },
+            modifier = Modifier.fillMaxSize().raftSafeAreaHorizontalPadding(),
+            icon = { build.raft.app.components.RaftSlotIcon(iconName) },
+            actions =
+                if (hasTraceId) {
+                    { RaftTraceIdNote(traceId) }
+                } else {
+                    null
+                },
+        )
     }
 }
 
@@ -185,29 +182,23 @@ internal fun ThreadStateActionMessage(
     actionLabel: String,
     onClick: () -> Unit,
     traceId: String? = null,
+    iconName: build.raft.app.RaftLucideIconName = build.raft.app.RaftLucideIconName.TriangleAlert,
 ) {
-    Box(
-        modifier = Modifier.fillMaxSize().raftSafeAreaHorizontalPadding().padding(horizontal = 24.dp, vertical = 32.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = title,
-                style = RaftType.Body.withRaftFontWeight(FontWeight.W600).copy(color = RaftColor.TextBlack),
-                color = RaftColor.TextBlack
-            )
-            detail?.takeIf { it.isNotBlank() }?.let {
-                Text(
-                    text = it,
-                    style = RaftType.Input.copy(fontSize = 12.sp, lineHeight = 16.sp, color = RaftColor.TextMutedGray),
-                    color = RaftColor.TextMutedGray
-                )
-            }
-            RaftTraceIdNote(traceId)
-            ThreadHeaderAction(label = actionLabel, onClick = onClick)
-        }
+    build.raft.app.components.RaftDesignSystemTheme {
+        build.raft.designsystem.components.RaftEmptyState(
+            title = title,
+            description = detail?.takeIf { it.isNotBlank() },
+            modifier = Modifier.fillMaxSize().raftSafeAreaHorizontalPadding(),
+            icon = { build.raft.app.components.RaftSlotIcon(iconName) },
+            actions = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    RaftTraceIdNote(traceId)
+                    ThreadHeaderAction(label = actionLabel, onClick = onClick)
+                }
+            },
+        )
     }
 }

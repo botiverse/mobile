@@ -1198,39 +1198,42 @@ private fun MembersWorkspaceNodeRow(
 
 @Composable
 private fun MembersWorkspaceEmptyState(message: String, onRefresh: () -> Unit) {
-    // The tree is full width; its own messages keep the bars' 12dp sides.
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm)
-    ) {
-        MembersDetailField(stringResource(Res.string.member_label_files), message)
-        RaftButton(
-            text = stringResource(Res.string.common_retry),
-            onClick = onRefresh,
-            modifier = Modifier.fillMaxWidth(),
-            size = RaftButtonSize.Lg,
-            leadingIcon = { RaftContentLucideIcon(RaftLucideIconName.RefreshCw, size = 18.dp) }
-        )
-    }
+    RaftEmptyState(
+        title = message,
+        modifier = Modifier.fillMaxWidth(),
+        icon = { RaftContentLucideIcon(RaftLucideIconName.FolderOpen, size = RaftEmptyStateDefaults.IconSize) },
+        actions = {
+            RaftButton(
+                text = stringResource(Res.string.common_retry),
+                onClick = onRefresh,
+                variant = RaftButtonVariant.Default,
+                size = RaftButtonSize.Md,
+                leadingIcon = { build.raft.app.components.RaftSlotIcon(RaftLucideIconName.RefreshCw) },
+            )
+        },
+    )
 }
 
 @Composable
 private fun MembersWorkspaceErrorState(message: String, onRefresh: (() -> Unit)?) {
-    // The tree is full width; its own messages keep the bars' 12dp sides.
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm)
-    ) {
-        MembersDetailField(stringResource(Res.string.member_label_state), message)
+    RaftEmptyState(
+        title = message,
+        modifier = Modifier.fillMaxWidth(),
+        icon = { RaftContentLucideIcon(RaftLucideIconName.TriangleAlert, size = RaftEmptyStateDefaults.IconSize) },
         // No Retry for an error a retry cannot fix (web `isFinalLoadError`).
-        if (onRefresh != null) RaftButton(
-            text = stringResource(Res.string.common_retry),
-            onClick = onRefresh,
-            modifier = Modifier.fillMaxWidth(),
-            size = RaftButtonSize.Lg,
-            leadingIcon = { RaftContentLucideIcon(RaftLucideIconName.RefreshCw, size = 18.dp) }
-        )
-    }
+        actions =
+            onRefresh?.let { refresh ->
+                {
+                    RaftButton(
+                        text = stringResource(Res.string.common_retry),
+                        onClick = refresh,
+                        variant = RaftButtonVariant.Default,
+                        size = RaftButtonSize.Md,
+                        leadingIcon = { build.raft.app.components.RaftSlotIcon(RaftLucideIconName.RefreshCw) },
+                    )
+                }
+            },
+    )
 }
 
 @Composable

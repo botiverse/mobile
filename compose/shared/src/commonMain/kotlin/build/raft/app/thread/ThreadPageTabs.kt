@@ -651,7 +651,8 @@ private fun ThreadChatTabContent(
                         ?: stringResource(Res.string.common_error),
                 actionLabel = stringResource(Res.string.common_retry),
                 onClick = { onThreadEvent("retryThreadLoad", null, null, null) },
-                traceId = renderConfig.errorTraceId
+                traceId = renderConfig.errorTraceId,
+                iconName = build.raft.app.RaftLucideIconName.TriangleAlert,
             )
         "no_permission" ->
             ThreadStateMessage(
@@ -665,7 +666,8 @@ private fun ThreadChatTabContent(
                 } else {
                     stringResource(Res.string.thread_error_no_permission)
                 },
-                traceId = renderConfig.errorTraceId
+                traceId = renderConfig.errorTraceId,
+                iconName = build.raft.app.RaftLucideIconName.Lock,
             )
         "empty" ->
             if (timelineSlice.originStatus != "none") {

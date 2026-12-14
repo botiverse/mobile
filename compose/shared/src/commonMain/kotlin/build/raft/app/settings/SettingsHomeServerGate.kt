@@ -1078,7 +1078,6 @@ internal fun PageErrorContent(
             Modifier
                 .fillMaxSize()
                 .background(RaftColor.SurfaceWhite),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         RaftTopPageHeader(
             title = title,
@@ -1092,7 +1091,8 @@ internal fun PageErrorContent(
             code = code,
             traceId = traceId,
             retryLabel = retryLabel,
-            onRetry = onRetry
+            onRetry = onRetry,
+            modifier = Modifier.fillMaxWidth().weight(1f),
         )
     }
 }
@@ -1107,7 +1107,6 @@ internal fun MembersPageErrorContent(
 ) {
     Column(
         modifier = Modifier.fillMaxSize().background(RaftColor.Canvas),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         MembersPageHeader(title = stringResource(Res.string.tab_members), onBack = onBack)
         PageErrorBody(
@@ -1115,7 +1114,8 @@ internal fun MembersPageErrorContent(
             code = code,
             traceId = traceId,
             retryLabel = stringResource(Res.string.common_retry),
-            onRetry = onRetry
+            onRetry = onRetry,
+            modifier = Modifier.fillMaxWidth().weight(1f),
         )
     }
 }
@@ -1126,38 +1126,41 @@ private fun PageErrorBody(
     code: String,
     traceId: String? = null,
     retryLabel: String?,
-    onRetry: (() -> Unit)?
+    onRetry: (() -> Unit)?,
+    modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .raftSafeAreaHorizontalPadding()
-                .padding(RaftAppSpacing.Md)
-                .raftCardSurface()
-                .padding(RaftAppSpacing.Md)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs)) {
-            Text(text = message, style = RaftType.ButtonBold, color = RaftColor.TextBlack)
-            val codeMessage = code.userFacingErrorCodeMessage(localizedErrorPresentationStrings())
+    val codeMessage = code.userFacingErrorCodeMessage(localizedErrorPresentationStrings())
+    val hasAction = retryLabel != null && onRetry != null
+    val hasTraceId = build.raft.app.network.raftValidTraceIdOrNull(traceId) != null
+    RaftDesignSystemTheme {
+        build.raft.designsystem.components.RaftEmptyState(
+            title = message,
             // A page whose message is already the generic sentence its code resolves to says it once.
-            if (codeMessage != message) {
-                Text(
-                    text = codeMessage,
-                    style = RaftType.Caption,
-                    color = RaftColor.DangerStrong
-                )
-            }
-            RaftTraceIdNote(traceId = traceId)
-            if (retryLabel != null && onRetry != null) {
-                RaftButton(
-                    text = retryLabel,
-                    onClick = onRetry,
-                    variant = RaftButtonVariant.Default,
-                    size = RaftButtonSize.Lg,
-                    leadingIcon = { RaftSlotIcon(RaftLucideIconName.RefreshCw) }
-                )
-            }
-        }
+            description = codeMessage.takeIf { it != message },
+            modifier = modifier.raftSafeAreaHorizontalPadding(),
+            icon = { build.raft.app.components.RaftSlotIcon(RaftLucideIconName.TriangleAlert) },
+            actions =
+                if (hasAction || hasTraceId) {
+                    {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            RaftTraceIdNote(traceId = traceId)
+                            if (retryLabel != null && onRetry != null) {
+                                RaftButton(
+                                    text = retryLabel,
+                                    onClick = onRetry,
+                                    variant = RaftButtonVariant.Default,
+                                    size = RaftButtonSize.Md,
+                                    leadingIcon = { build.raft.app.components.RaftSlotIcon(RaftLucideIconName.RefreshCw) },
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    null
+                },
+        )
     }
 }

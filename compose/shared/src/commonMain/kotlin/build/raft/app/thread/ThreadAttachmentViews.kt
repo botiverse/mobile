@@ -791,7 +791,10 @@ internal fun ThreadAttachmentCommentsContent(
         }
         when (state.status) {
             "loading" ->
-                ThreadStateMessage(stringResource(Res.string.thread_comments_loading), null)
+                build.raft.app.RaftCenteredLoading(
+                    message = stringResource(Res.string.thread_comments_loading),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                )
             "error" ->
                 ThreadStateActionMessage(
                     title = stringResource(Res.string.thread_comments_load_failed),

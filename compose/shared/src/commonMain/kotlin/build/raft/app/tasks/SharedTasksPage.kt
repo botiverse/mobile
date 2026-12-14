@@ -2773,7 +2773,7 @@ private fun SharedTasksStateBody(
                                 text = actionLabel,
                                 onClick = onAction,
                                 leadingIcon = { RaftSlotIcon(RaftLucideIconName.RefreshCw) },
-                                size = RaftButtonSize.Lg,
+                                size = RaftButtonSize.Md,
                             )
                         }
                     }

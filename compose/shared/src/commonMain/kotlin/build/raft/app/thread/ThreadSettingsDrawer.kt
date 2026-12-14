@@ -440,21 +440,16 @@ private fun ThreadChannelActionWarning(
 }
 
 @Composable
-internal fun ThreadModalEmptyState(title: String, detail: String) {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = title,
-            style = RaftType.Body.withRaftFontWeight(FontWeight.W600).copy(color = RaftColor.TextBlack),
-            color = RaftColor.TextBlack
-        )
-        Text(
-            text = detail,
-            style = RaftType.Caption,
-            color = RaftColor.TextMutedGray
+internal fun ThreadModalEmptyState(
+    title: String,
+    detail: String,
+    iconName: RaftLucideIconName = RaftLucideIconName.Message,
+) {
+    build.raft.app.components.RaftDesignSystemTheme {
+        build.raft.designsystem.components.RaftEmptyState(
+            title = title,
+            description = detail.takeIf { it.isNotBlank() },
+            icon = { build.raft.app.components.RaftSlotIcon(iconName) },
         )
     }
 }

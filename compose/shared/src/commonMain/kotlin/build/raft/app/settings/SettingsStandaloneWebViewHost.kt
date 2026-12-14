@@ -1440,38 +1440,29 @@ internal fun SettingsWebViewErrorContent(
     if (applyTopSafeArea) {
         RaftStatusBarBackdropClaim(backgroundColor, enabled = topSafeArea > 0.dp)
     }
-    Column(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .background(backgroundColor)
-                .raftSafeAreaHorizontalPadding()
-                .padding(
-                    start = 16.dp,
-                    top = 16.dp + topSafeArea,
-                    end = 16.dp,
-                    bottom = 16.dp + bottomSafeArea + extraBottomPadding.coerceAtLeast(0.dp),
-                ),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        RaftStickerTile(fill = RaftColor.Brand, size = RaftIconTileSize.Lg) {
-            RaftSlotIcon(RaftLucideIconName.TriangleAlert, size = RaftIconTileSize.Lg.icon)
-        }
-        Text(
-            stringResource(Res.string.settings_webview_error_title),
-            style = RaftType.PageTitle.copy(color = RaftColor.TextBlack),
-            color = RaftColor.TextBlack,
-        )
-        Text(
-            body,
-            style = RaftType.Body.copy(color = RaftColor.TextMutedGray),
-            color = RaftColor.TextMutedGray,
-        )
-        RaftButton(
-            text = actionLabel,
-            onClick = onAction,
-            size = RaftButtonSize.Lg,
-            leadingIcon = { RaftSlotIcon(actionIcon) },
+    build.raft.app.components.RaftDesignSystemTheme {
+        build.raft.designsystem.components.RaftEmptyState(
+            title = stringResource(Res.string.settings_webview_error_title),
+            description = body,
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .background(backgroundColor)
+                    .raftSafeAreaHorizontalPadding()
+                    .padding(
+                        top = topSafeArea,
+                        bottom = bottomSafeArea + extraBottomPadding.coerceAtLeast(0.dp),
+                    ),
+            icon = { RaftSlotIcon(RaftLucideIconName.TriangleAlert) },
+            actions = {
+                RaftButton(
+                    text = actionLabel,
+                    onClick = onAction,
+                    variant = build.raft.designsystem.components.RaftButtonVariant.Default,
+                    size = RaftButtonSize.Md,
+                    leadingIcon = { RaftSlotIcon(actionIcon) },
+                )
+            },
         )
     }
 }
