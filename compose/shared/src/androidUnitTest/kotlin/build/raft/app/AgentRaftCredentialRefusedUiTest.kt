@@ -142,6 +142,6 @@ class AgentRaftCredentialRefusedUiTest {
         runRobolectricComposeUiTest {
             StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
             showHero(refused = true, onRetry = null, showActivityDetail = false)
-            onNodeWithText("Raft 凭证已失效").assertExists()
+            onNodeWithText("Raft 凭据已失效").assertExists()
         }
 }
