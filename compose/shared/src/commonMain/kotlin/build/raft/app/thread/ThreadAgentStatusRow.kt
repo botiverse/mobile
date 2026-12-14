@@ -81,8 +81,9 @@ internal val LocalThreadAgentStatusChips = compositionLocalOf { false }
 
 /**
  * The chips' row (web `AgentTypingLine` status row, raft-design working-agents "Status row"): 32, the
- * 28 chips' taps reaching 44 past it. The row floats over the list: its end keeps this and 6dp
- * more at all times ([threadListEndLine]), so nothing above the composer moves the list.
+ * 28 chips' taps reaching 44 past it. The row floats over the list's end without adding any reserved
+ * bottom spacer ([threadListEndLine]), so idle conversations keep the normal 16dp bottom padding and
+ * chips coming, going or growing never move the list or the composer.
  */
 internal val ThreadAgentStatusRowHeight = 32.dp
 
@@ -139,11 +140,12 @@ internal data class ThreadListEndLine(val shown: Boolean, val height: Dp)
 
 /**
  * Off, the end grows by the line's slot only while a line shows ([lineShown], [lineHeight]), as
- * before. With [chipsEnabled] the line floats over the list (artin, #proj-mobile:7ebe2479): the end
- * always keeps one chip row's slot, so chips coming, going or growing never move the list.
+ * before. With [chipsEnabled] the line floats purely over the list's end without reserving layout
+ * room (artin, #proj-mobile:7ebe2479 & dm:@artin:#229): the list keeps its normal 16dp bottom
+ * padding at rest (no permanent 38dp blank gap) and never jumps when chips appear or disappear.
  */
 internal fun threadListEndLine(chipsEnabled: Boolean, lineShown: Boolean, lineHeight: Dp): ThreadListEndLine =
-    if (chipsEnabled) ThreadListEndLine(shown = true, height = ThreadAgentStatusRowHeight) else ThreadListEndLine(lineShown, lineHeight)
+    if (chipsEnabled) ThreadListEndLine(shown = false, height = 0.dp) else ThreadListEndLine(lineShown, lineHeight)
 
 /** How the working chip says it (option C): the full sentence, the short summary, or faces + count. */
 internal enum class ThreadAgentStatusWorkingStep { Full, Short, Count }

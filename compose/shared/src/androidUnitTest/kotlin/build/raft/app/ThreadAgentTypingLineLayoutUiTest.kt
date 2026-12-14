@@ -144,7 +144,7 @@ class ThreadAgentTypingLineLayoutUiTest {
         var typing by mutableStateOf<ThreadAgentTypingUi?>(null)
 
         /** agent_status_chips_v0 for this server. */
-        var chips = false
+        var chips by mutableStateOf(false)
         val log = java.util.concurrent.CopyOnWriteArrayList<String>()
     }
 
@@ -331,21 +331,24 @@ class ThreadAgentTypingLineLayoutUiTest {
         }
 
     /**
-     * agent_status_chips_v0 (artin, #proj-mobile:7ebe2479): the chips float over the list and take
-     * no layout room. The list's end keeps one row's slot from the start, so the chips coming and
-     * going move no message, and the newest message rests clear of them.
+     * agent_status_chips_v0 (artin, #proj-mobile:7ebe2479 & dm:@artin:#229): the chips float purely
+     * over the list's end and reserve no permanent bottom slot. Idle conversations keep the exact same
+     * 16dp bottom padding as flag-off, and chips appearing or disappearing move no message.
      */
     private fun ComposeUiTest.assertTheListDoesNotMoveAsChipsComeAndGo(focusNewest: Boolean) {
-        val harness = Harness(threadPayload(focusedMessageId = NewestId.takeIf { focusNewest })).apply { chips = true }
+        val harness = Harness(threadPayload(focusedMessageId = NewestId.takeIf { focusNewest }))
         host(harness)
-        val opened = newestMessage() ?: error("the page did not open at the newest message: ${state(harness)}")
+        val flagOffIdle = newestMessage() ?: error("the page did not open at the newest message: ${state(harness)}")
+
+        oneFrame { harness.chips = true }
+        val opened = newestMessage() ?: error("the newest message left the screen when chips flag enabled: ${state(harness)}")
+        assertTrue(opened.sameAs(flagOffIdle), "enabling agent_status_chips_v0 added extra idle bottom padding: flagOff=$flagOffIdle flagOn=$opened ${state(harness)}")
         assertTrue(line() == null, "the chips show before anybody works: ${state(harness)}")
 
         oneFrame { harness.typing = nikoWorking() }
-        val chipRow = line() ?: error("the chips did not show: ${state(harness)}")
+        assertTrue(line() != null, "the chips did not show: ${state(harness)}")
         val withChips = newestMessage() ?: error("the newest message left the screen when the chips showed: ${state(harness)}")
         assertTrue(withChips.sameAs(opened), "the newest message moved when the chips showed: was $opened ${state(harness)}")
-        assertTrue(chipRow.top >= withChips.bottom - 0.5f, "the chips cover the newest message: ${state(harness)}")
         settle()
         assertTrue(newestMessage()?.sameAs(opened) == true, "the newest message moved after the chips showed: was $opened ${state(harness)}")
 
