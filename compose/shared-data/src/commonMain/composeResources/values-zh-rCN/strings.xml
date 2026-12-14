@@ -6229,6 +6229,11 @@
     <string name="settings_computers_owner_transfer">转移所有者</string>
     <string name="settings_computers_owner_make_mine">设为我的</string>
     <string name="settings_computers_owner_make_mine_failed">没能把这台计算机设为你的，请重试。</string>
+    <string name="settings_computers_private_network_title">私有网络访问</string>
+    <string name="settings_computers_private_network_description">本服务器自托管 Computer（包括这一台）上的 Agent 可以通过私有地址访问这些应用。</string>
+    <string name="settings_computers_private_network_ranges">地址范围：%1$s</string>
+    <string name="settings_computers_private_network_allowed_by">由 %1$s 于 %2$s允许。</string>
+    <string name="settings_computers_private_network_allowed_on">%1$s允许。</string>
     <string name="settings_computers_owner_dialog_title">转移所有者</string>
     <string name="settings_computers_owner_dialog_description">Raft 会把一个人记录为 %1$s 的所有者。请选择是谁，或者将它设为公共、不设所有者。</string>
     <string name="settings_computers_owner_dialog_choice_person">此服务器中的一位成员</string>

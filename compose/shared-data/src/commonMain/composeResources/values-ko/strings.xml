@@ -6009,6 +6009,11 @@
     <string name="settings_computers_owner_transfer">소유자 넘기기</string>
     <string name="settings_computers_owner_make_mine">내 것으로 하기</string>
     <string name="settings_computers_owner_make_mine_failed">이 컴퓨터를 내 것으로 하지 못했어요. 다시 시도해 주세요.</string>
+    <string name="settings_computers_private_network_title">사설 네트워크 액세스</string>
+    <string name="settings_computers_private_network_description">이 서버의 셀프호스팅 Computer(이 Computer 포함)에 있는 Agent는 사설 주소로 이 앱들에 접근할 수 있습니다.</string>
+    <string name="settings_computers_private_network_ranges">주소 범위: %1$s</string>
+    <string name="settings_computers_private_network_allowed_by">%2$s에 %1$s 님이 허용함.</string>
+    <string name="settings_computers_private_network_allowed_on">%1$s에 허용함.</string>
     <string name="settings_computers_owner_dialog_title">소유자 넘기기</string>
     <string name="settings_computers_owner_dialog_description">Raft는 %1$s의 소유자로 한 사람을 기록해요. 누구로 할지 고르거나, 소유자 없이 공개로 두세요.</string>
     <string name="settings_computers_owner_dialog_choice_person">이 서버의 멤버</string>

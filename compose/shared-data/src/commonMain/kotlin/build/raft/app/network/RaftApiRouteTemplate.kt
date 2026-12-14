@@ -36,7 +36,7 @@ import build.raft.app.RaftCoreInternalApi
     "oauth", "objects", "offer", "onboarding-identity-adoption", "onboarding-settings", "operations", "operator-events",
     "options", "order", "orphaned", "overview", "owner", "passkey", "passkeys", "payment-method", "pending-link",
     "period-metrics", "permissions", "permission-updates", "platforms", "poll", "portal", "prepaid", "prepare", "preview",
-    "pricing", "probe", "probes", "proc-jobs", "product-analytics-settings", "product-feedback", "profile",
+    "pricing", "private-network-access", "private-network-grants", "probe", "probes", "proc-jobs", "product-analytics-settings", "product-feedback", "profile",
     "prompt-events", "providers", "public", "public-search", "public-visibility", "push", "push-tokens", "quote",
     "raftbench", "read", "read-all", "readers", "reconfirm", "redemption", "refresh", "regenerate-secret", "registration",
     "register", "reject", "release-notes", "reminders", "request-approval", "request-publish", "requests",
