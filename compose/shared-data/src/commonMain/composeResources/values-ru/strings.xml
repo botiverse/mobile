@@ -8429,4 +8429,22 @@
     <string name="agent_voice_call_speaker">Динамик</string>
     <string name="agent_voice_call_interrupted">Другой звонок занял звук, поэтому этот звонок завершён.</string>
     <string name="agent_voice_call_problem_connect_failed">Не удалось подключить звонок в этой сети. Попробуйте другую сеть и позвоните снова.</string>
+    <string name="message_ui_frame_label">Сгенерированное представление</string>
+    <string name="message_ui_frame_by">автор: %1$s</string>
+    <string name="message_ui_frame_description">Представление, сгенерированное агентом %1$s. Оно не является частью Raft.</string>
+    <string name="message_ui_view_source">Показать исходный код</string>
+    <string name="message_ui_source_title">Исходный код представления от %1$s</string>
+    <string name="message_ui_source_label">Исходный код</string>
+    <string name="message_ui_unsupported">Для этого представления нужна более новая версия Raft. Перезагрузите страницу, чтобы увидеть его.</string>
+    <string name="message_ui_failed">Не удалось показать это представление.</string>
+    <string name="message_ui_interactive_hint">Интерактивно в веб‑версии или приложении для компьютера.</string>
+    <string name="message_ui_chart_invalid">Не удалось построить диаграмму: %1$s</string>
+    <string name="message_ui_chart_kind_line">Линейная диаграмма</string>
+    <string name="message_ui_chart_kind_bar">Столбчатая диаграмма</string>
+    <string name="message_ui_chart_kind_area">Диаграмма с областями</string>
+    <string name="message_ui_chart_summary_one">%1$s: %2$s, %3$d строка</string>
+    <string name="message_ui_chart_summary_other">%1$s: %2$s, %3$d строки</string>
+    <string name="message_ui_chart_mark">%1$s, %2$s: %3$s</string>
+    <string name="message_ui_chart_category">Категория</string>
+    <string name="message_ui_chart_truncated">Показаны первые %1$d из %2$d строк.</string>
 </resources>

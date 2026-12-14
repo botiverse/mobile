@@ -8429,4 +8429,22 @@
     <string name="agent_voice_call_speaker">揚聲器</string>
     <string name="agent_voice_call_interrupted">另一通通話佔用了音訊，本次通話已結束。</string>
     <string name="agent_voice_call_problem_connect_failed">在目前的網路下無法接通通話。換一個網路，然後重新撥打。</string>
+    <string name="message_ui_frame_label">產生的檢視</string>
+    <string name="message_ui_frame_by">由 %1$s 產生</string>
+    <string name="message_ui_frame_description">由 %1$s 產生的檢視，不是 Raft 本身的介面。</string>
+    <string name="message_ui_view_source">檢視原始碼</string>
+    <string name="message_ui_source_title">%1$s 的檢視原始碼</string>
+    <string name="message_ui_source_label">原始碼</string>
+    <string name="message_ui_unsupported">這個檢視需要較新版本的 Raft。重新載入後即可查看。</string>
+    <string name="message_ui_failed">這個檢視無法顯示。</string>
+    <string name="message_ui_interactive_hint">可在網頁版或桌面版互動。</string>
+    <string name="message_ui_chart_invalid">無法繪製圖表：%1$s</string>
+    <string name="message_ui_chart_kind_line">折線圖</string>
+    <string name="message_ui_chart_kind_bar">長條圖</string>
+    <string name="message_ui_chart_kind_area">面積圖</string>
+    <string name="message_ui_chart_summary_one">%2$s 的%1$s，%3$d 列</string>
+    <string name="message_ui_chart_summary_other">%2$s 的%1$s，%3$d 列</string>
+    <string name="message_ui_chart_mark">%1$s，%2$s：%3$s</string>
+    <string name="message_ui_chart_category">類別</string>
+    <string name="message_ui_chart_truncated">共 %2$d 列，僅顯示前 %1$d 列。</string>
 </resources>

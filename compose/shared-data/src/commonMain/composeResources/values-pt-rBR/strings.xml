@@ -8429,4 +8429,22 @@
     <string name="agent_voice_call_speaker">Alto-falante</string>
     <string name="agent_voice_call_interrupted">Outra chamada assumiu o áudio, então esta chamada terminou.</string>
     <string name="agent_voice_call_problem_connect_failed">A chamada não conseguiu se conectar nesta rede. Tente outra rede e ligue novamente.</string>
+    <string name="message_ui_frame_label">Visualização gerada</string>
+    <string name="message_ui_frame_by">por %1$s</string>
+    <string name="message_ui_frame_description">Uma visualização gerada por %1$s. Não faz parte do Raft.</string>
+    <string name="message_ui_view_source">Ver código-fonte</string>
+    <string name="message_ui_source_title">Código-fonte da visualização de %1$s</string>
+    <string name="message_ui_source_label">Código-fonte</string>
+    <string name="message_ui_unsupported">Esta visualização precisa de uma versão mais recente do Raft. Recarregue para vê-la.</string>
+    <string name="message_ui_failed">Não foi possível mostrar esta visualização.</string>
+    <string name="message_ui_interactive_hint">Interativo no aplicativo web ou para computador.</string>
+    <string name="message_ui_chart_invalid">Não é possível desenhar o gráfico: %1$s</string>
+    <string name="message_ui_chart_kind_line">Gráfico de linhas</string>
+    <string name="message_ui_chart_kind_bar">Gráfico de barras</string>
+    <string name="message_ui_chart_kind_area">Gráfico de área</string>
+    <string name="message_ui_chart_summary_one">%1$s de %2$s, %3$d linha</string>
+    <string name="message_ui_chart_summary_other">%1$s de %2$s, %3$d linhas</string>
+    <string name="message_ui_chart_mark">%1$s, %2$s: %3$s</string>
+    <string name="message_ui_chart_category">Categoria</string>
+    <string name="message_ui_chart_truncated">Mostrando as primeiras %1$d de %2$d linhas.</string>
 </resources>

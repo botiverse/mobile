@@ -735,6 +735,15 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
      * the notice ([readSystemNotice]: the row shows its content), never the message.
      */
     val lines: JsonElement? = null,
+    /*
+     * An inline generated view (`kind: "message-ui"`, MessageUi.kt, botiverse/slock #18954,
+     * docs/contracts/message-gen-ui.md; it also reads [version]): kept as JSON so malformed or
+     * newer fields degrade only the view ([readMessageUi] -> `unsupported`), never the message row.
+     */
+    val source: JsonElement? = null,
+    val sourceHash: JsonElement? = null,
+    val registryVersion: JsonElement? = null,
+    val snapshot: JsonElement? = null,
 )
 
 /** The generic system notice this `actionMetadata` carries, read as the shared reader reads it; null for anything else. */
@@ -887,6 +896,7 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
                         "reason", "changed", "foldKey", "status", "backlogReason",
                         "delegatedReceipt", "delegatedReceipts", "joinedChannels", "joinedNotForwarded",
                         "notice", "computerName", "agents", "detail", "window", "model", "untilMs", "noticeAtMs", "lines",
+                        "source", "sourceHash", "registryVersion", "snapshot",
                         -> put(key, value)
                         // Unknown future keys are dropped here so strict Json decoders never drop the message row.
                     }

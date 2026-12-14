@@ -8430,4 +8430,22 @@
     <string name="agent_voice_call_speaker">スピーカー</string>
     <string name="agent_voice_call_interrupted">別の通話が音声を使用したため、この通話は終了しました。</string>
     <string name="agent_voice_call_problem_connect_failed">このネットワークでは通話を接続できませんでした。別のネットワークに切り替えてから、もう一度かけてください。</string>
+    <string name="message_ui_frame_label">生成されたビュー</string>
+    <string name="message_ui_frame_by">作成: %1$s</string>
+    <string name="message_ui_frame_description">%1$s が生成したビューです。Raft の一部ではありません。</string>
+    <string name="message_ui_view_source">ソースを表示</string>
+    <string name="message_ui_source_title">%1$s のビューのソース</string>
+    <string name="message_ui_source_label">ソースコード</string>
+    <string name="message_ui_unsupported">このビューには新しいバージョンの Raft が必要です。再読み込みすると表示されます。</string>
+    <string name="message_ui_failed">このビューは表示できませんでした。</string>
+    <string name="message_ui_interactive_hint">Web版またはデスクトップ版で操作できます。</string>
+    <string name="message_ui_chart_invalid">グラフを描画できません: %1$s</string>
+    <string name="message_ui_chart_kind_line">折れ線グラフ</string>
+    <string name="message_ui_chart_kind_bar">棒グラフ</string>
+    <string name="message_ui_chart_kind_area">面グラフ</string>
+    <string name="message_ui_chart_summary_one">%2$s の%1$s、%3$d 行</string>
+    <string name="message_ui_chart_summary_other">%2$s の%1$s、%3$d 行</string>
+    <string name="message_ui_chart_mark">%1$s、%2$s: %3$s</string>
+    <string name="message_ui_chart_category">カテゴリー</string>
+    <string name="message_ui_chart_truncated">%2$d 行のうち最初の %1$d 行を表示しています。</string>
 </resources>
