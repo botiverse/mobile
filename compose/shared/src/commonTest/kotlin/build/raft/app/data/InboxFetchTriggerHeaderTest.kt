@@ -53,7 +53,9 @@ class InboxFetchTriggerHeaderTest {
                 "reply_gap", "row_reply_gap", "position_audit", "row_undone", "task_waiting",
                 // #raft-architecture:#67 stage-2 observability: split former `other` fallbacks.
                 "offpage_unread_uncertain", "remote_done_offpage", "remote_read_offpage",
-                "notification_level", "thread_followers", "task_deleted", "reminders"
+                "notification_level", "thread_followers", "task_deleted", "reminders",
+                // #wg-mobile-sync:#533 (`slock#19098` / `#19099`): followed-thread reload + summary ask.
+                "followed_not_listed", "followed_not_listed_ask",
             ),
             InboxRefreshTrigger.entries.map { it.wireValue }
         )

@@ -336,6 +336,18 @@ interface ConversationRepository {
         limit: Int = DEFAULT_PAGE_LIMIT
     ): DataResult<ThreadSnapshot> = getThread(threadId, includeFollowedSummaries = false, limit = limit)
     suspend fun getChannelThreads(channelId: ChannelId, limit: Int = DEFAULT_PAGE_LIMIT): DataResult<ThreadListSnapshot>
+
+    /**
+     * Targeted `GET /api/channels/:id/threads?parentMessageIds=...` read for specific parent
+     * messages (`slock#19098` / `#19099` `followed_not_listed_ask`). Carries any active
+     * [InboxFetchReasonContext] observability headers (`X-Raft-Fetch-Reason`/`Trigger`/`Coalesced`).
+     */
+    suspend fun getChannelThreadSummaries(
+        serverId: ServerId,
+        channelId: ChannelId,
+        parentMessageIds: List<MessageId>,
+    ): DataResult<ThreadListSnapshot> = DataResult.Empty(EmptyReason.NoInboxItems)
+
     suspend fun getFollowedThreads(serverId: ServerId, limit: Int = DEFAULT_PAGE_LIMIT): DataResult<ThreadListSnapshot>
 
     /**

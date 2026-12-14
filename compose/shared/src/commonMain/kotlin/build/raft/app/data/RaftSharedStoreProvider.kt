@@ -3043,6 +3043,15 @@ internal class RaftSharedStoreProvider private constructor(
         SharedFollowedTaskUnreadStore(
             dataSource = NetworkFollowedTaskUnreadDataSource(networkClient),
             scope = threadSendScope,
+            isConversationSeenOpen = { serverId, conversationId ->
+                homeStores.entries().any { (scope, store) ->
+                    val content = store.state.value.content as? SharedHomeContentState.Content
+                    content?.snapshot?.server?.id?.value == serverId &&
+                        raftHostShowsContent(scope.shellInstanceId) &&
+                        (store.state.value.selectedConversationId == conversationId ||
+                            adaptiveWorkspaceStore(scope).snapshot().openSideThreadMatch()?.conversationIds?.contains(conversationId) == true)
+                }
+            },
         )
     }
 
@@ -3590,13 +3599,19 @@ internal class RaftSharedStoreProvider private constructor(
             } else {
                 null
             }
-        val followedByHome = homeSnapshot?.followedThreadUnread?.containsKey(threadChannelId) == true
+        val homeStore = homeStores.get(scope)
+        val homeFollow =
+            homeStore?.knownThreadFollow(
+                serverId = ServerId(serverId),
+                parentMessageId = parentMessageId,
+                threadChannelId = threadChannelId,
+            ) ?: ActivityKnownThreadFollow.Unknown
         val followedByPayload = cachedParent?.second == true
         val follow =
-            if (followedByHome || followedByPayload) {
-                ActivityKnownThreadFollow.Followed
-            } else {
-                ActivityKnownThreadFollow.Unknown
+            when {
+                homeFollow != ActivityKnownThreadFollow.Unknown -> homeFollow
+                followedByPayload -> ActivityKnownThreadFollow.Followed
+                else -> ActivityKnownThreadFollow.Unknown
             }
         return ActivityUnlistedThreadContext(
             follow = follow,
@@ -5289,6 +5304,17 @@ internal class RaftSharedStoreProvider private constructor(
                         ?.parentChannelId
                         ?.value
                         ?: tasksDataStore.parentChannelIdForTaskConversation(serverId.value, threadChannelId)
+                },
+                resolveParentMessageForThread = { serverId, parentChannelId, parentMessageId ->
+                    threadPayloadStore.cachedParentMessageForActivity(serverId.value, parentChannelId, parentMessageId)?.first
+                },
+                fetchChannelThreadSummaries = { serverId, parentChannelId, parentMessageIds ->
+                    fetchChannelThreadFollowedStates(
+                        networkClient = networkClient(scope),
+                        serverId = serverId,
+                        parentChannelId = parentChannelId,
+                        parentMessageIds = parentMessageIds,
+                    )
                 },
                 // Identity first: the hint slice attaches to the durable content it restores.
                 persistSlices = listOf(homeIdentityPersistSlice, homeRowHintPersistSlice),

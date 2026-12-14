@@ -151,6 +151,16 @@ enum class InboxRefreshTrigger(val wireValue: String) {
     TaskDeleted("task_deleted"),
     /** `RealtimeRefreshRequired` for `RealtimeRefreshScope.Reminders`. */
     Reminders("reminders"),
+    /**
+     * `slock#19098`: a reply into a thread/task conversation not held in the unread-only
+     * followed-thread list reloading the followed-thread unread list (`followed_not_listed`).
+     */
+    FollowedNotListed("followed_not_listed"),
+    /**
+     * `slock#19098` / `#19099`: targeted `GET /channels/:id/threads?parentMessageIds=` read
+     * asking whether this viewer follows the unlisted thread(s) before deciding to reload the list.
+     */
+    FollowedNotListedAsk("followed_not_listed_ask"),
 }
 
 /** The trigger a realtime event gives the Activity re-read it asks for. */

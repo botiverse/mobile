@@ -142,9 +142,13 @@ private suspend fun RaftNetworkClient.channelThreads(
     parentMessageIds: List<MessageId>? = null,
     serverIdOverride: ServerId? = null,
 ): HomeNetworkResponse =
-    request(
+    // Server `GET /api/channels/:id/threads` records `X-Raft-Fetch-Trigger` / `X-Raft-Fetch-Coalesced`
+    // trace attributes when asked by `followed_not_listed_ask` (`slock#19099`); unlabelled callers
+    // send empty headers identically to plain `request(...)`.
+    requestWithHeaders(
         priority = priority,
         path = "channels/${channelId.value}/threads",
+        headers = currentInboxFetchReasonHeaders(),
         serverIdOverride = serverIdOverride,
         query =
             listOfNotNull(
@@ -1364,6 +1368,39 @@ class RealConversationRepository private constructor(
             },
             emptyWhen = { it.threads.isEmpty() },
             source = "channel_threads",
+            mapper = { bodyText -> parseChannelThreadListSnapshotFromBody(bodyText, context) }
+        )
+    }
+
+    override suspend fun getChannelThreadSummaries(
+        serverId: ServerId,
+        channelId: ChannelId,
+        parentMessageIds: List<MessageId>,
+    ): DataResult<ThreadListSnapshot> {
+        val context = sessionStore.readSession()?.toNetworkServerContext(serverId) ?: return authRequired()
+        if (parentMessageIds.isEmpty()) {
+            return DataResult.Content(
+                ThreadListSnapshot(
+                    server = context.server,
+                    threads = emptyList(),
+                    totalCount = 0,
+                    hasMore = false,
+                    nextOffset = null,
+                )
+            )
+        }
+        return executeConversation(
+            emptyReason = EmptyReason.NoInboxItems,
+            block = {
+                networkClient.channelThreads(
+                    priority = DataRequestPriority.Background,
+                    channelId = channelId,
+                    parentMessageIds = parentMessageIds,
+                    serverIdOverride = context.server.id,
+                )
+            },
+            emptyWhen = { false },
+            source = "channel_thread_summaries",
             mapper = { bodyText -> parseChannelThreadListSnapshotFromBody(bodyText, context) }
         )
     }
