@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.ComposerIconButton
 import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftViewCaptureRef
-import build.raft.app.compat.ui.imageResource
+import org.jetbrains.compose.resources.imageResource
 import build.raft.app.data.PlatformFile
 import build.raft.app.data.raftSharedPreferenceStore
 import build.raft.app.raftCaptureRef
