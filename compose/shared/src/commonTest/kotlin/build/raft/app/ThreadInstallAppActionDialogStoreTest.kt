@@ -257,14 +257,12 @@ class ThreadInstallAppActionDialogStoreTest {
     fun unavailableAppAndBeforeInstallStaleBlockAndForgetCache() = runTest {
         val recorder = Recorder()
         var currentRecord: MarketplaceInstallRecord? = null
-        var promptTextConsent = false
         val store =
             ThreadInstallAppActionDialogStore(
                 scope = backgroundScope,
                 install = { id, _ -> recorder.installs += id; DataResult.Content(executed) },
                 loadRecord = { _, _ -> DataResult.Content(currentRecord) },
                 forgetRecords = { recorder.forgets++ },
-                isPromptTextConsentEnabled = { promptTextConsent },
             )
 
         // 1. App absent from Marketplace list -> unavailable + forgetRecords + Add disabled.
@@ -297,18 +295,10 @@ class ThreadInstallAppActionDialogStoreTest {
         assertEquals(false, store.state.value?.canInstall)
         assertEquals(4, recorder.forgets)
 
-        // 5. Prompt text revision mismatch: ignored when app_prompt_text_consent is OFF, blocked + forget when ON.
+        // 5. Prompt text revision mismatch: always blocked + forgetRecords.
         val cardWithRev = card.copy(installTextRevisionId = "rev-1")
         currentRecord = matchingRecord.copy(promptTextRevisionId = "rev-2")
-        promptTextConsent = false
         store.dispatch(ThreadInstallAppActionIntent.Open("m-5", cardWithRev))
-        runCurrent()
-        assertNull(store.state.value?.beforeInstallStale)
-        assertEquals(true, store.state.value?.canInstall)
-        assertEquals(4, recorder.forgets)
-
-        promptTextConsent = true
-        store.dispatch(ThreadInstallAppActionIntent.Open("m-6", cardWithRev))
         runCurrent()
         assertEquals(ThreadInstallAppBeforeInstallStale.TextChanged, store.state.value?.beforeInstallStale)
         assertEquals(false, store.state.value?.canInstall)
@@ -338,7 +328,6 @@ class ThreadInstallAppActionDialogStoreTest {
                 },
                 loadRecord = { _, _ -> DataResult.Content(recordWithText) },
                 forgetRecords = { recorder.forgets++ },
-                isPromptTextConsentEnabled = { true },
             )
 
         store.dispatch(ThreadInstallAppActionIntent.Open("m-install", withText))

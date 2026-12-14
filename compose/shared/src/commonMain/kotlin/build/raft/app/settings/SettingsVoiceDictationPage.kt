@@ -80,7 +80,7 @@ internal const val SettingsVoiceDictionaryCountTag = "settings-voice-dictionary-
 private fun voiceDictationDictionaryStoreOrNull(): SharedVoiceDictationDictionaryStore? =
     RaftSharedStoreRegistry.currentOrNull()?.voiceDictationDictionaryStore
 
-/** The current server first, then the account's other servers: where the flag is looked up. */
+/** The current server first, then the account's other servers (`X-Server-Id` context for POST/PATCH). */
 private fun StoredAuthSession?.voiceDictionaryServerIds(): Pair<String?, List<String>> {
     val current = this?.currentServerId?.trim()?.takeIf { it.isNotEmpty() }
     val others = this?.servers.orEmpty().map { it.id.trim() }.filter { it.isNotEmpty() && it != current }
@@ -88,25 +88,13 @@ private fun StoredAuthSession?.voiceDictionaryServerIds(): Pair<String?, List<St
 }
 
 /**
- * Whether Settings lists Voice dictation: the dictionary flag is on (current server first, then
- * any joined server), or the account already has entries, which stay viewable and deletable with
- * the flag off. With the flag off the entries are read once in the background to know.
+ * Whether Settings lists Voice dictation: always visible for a signed-in account (`voice_dictation_dictionary_v0`
+ * retired in 1.41).
  */
-internal fun settingsVoiceDictationRowVisible(flagOn: Boolean, hasEntries: Boolean): Boolean = flagOn || hasEntries
-
 @Composable
 internal fun rememberSettingsVoiceDictationRowVisible(session: StoredAuthSession?): Boolean {
-    val provider = remember { RaftSharedStoreRegistry.currentOrNull() } ?: return false
-    val store = provider.voiceDictationDictionaryStore
-    val flagRevision by provider.serverFeatureFlags.snapshotRevision.collectAsState()
-    val state by store.state.collectAsState()
-    val userId = session?.user?.id?.trim()?.takeIf { it.isNotEmpty() } ?: return false
-    val (current, others) = remember(session) { session.voiceDictionaryServerIds() }
-    val flagOn = remember(flagRevision, current, others) { store.flagServerId(current, others) != null }
-    LaunchedEffect(flagOn, userId) {
-        if (!flagOn) store.load(DataRequestPriority.Background)
-    }
-    return settingsVoiceDictationRowVisible(flagOn = flagOn, hasEntries = state.userId == userId && state.hasEntries)
+    remember { RaftSharedStoreRegistry.currentOrNull() } ?: return false
+    return !session?.user?.id?.trim().isNullOrEmpty()
 }
 
 /** The page content: the Personal dictionary card. */
@@ -116,14 +104,12 @@ internal fun SettingsVoiceDictationContent(
     bottomContentPadding: Dp,
 ) {
     val store = remember { voiceDictationDictionaryStoreOrNull() } ?: return
-    val provider = remember { RaftSharedStoreRegistry.currentOrNull() } ?: return
-    val flagRevision by provider.serverFeatureFlags.snapshotRevision.collectAsState()
     val state by store.state.collectAsState()
     val userId = session?.user?.id?.trim()?.takeIf { it.isNotEmpty() }
     val (current, others) = remember(session) { session.voiceDictionaryServerIds() }
-    val flagServerId = remember(flagRevision, current, others) { store.flagServerId(current, others) }
-    var serverSaysDisabled by remember(flagServerId) { mutableStateOf(false) }
-    val canEdit = flagServerId != null && !serverSaysDisabled
+    val preferredServerId = remember(current, others) { store.preferredServerId(current, others) }
+    var serverSaysDisabled by remember(userId, preferredServerId) { mutableStateOf(false) }
+    val canEdit = !serverSaysDisabled
 
     LaunchedEffect(userId) {
         if (userId != null) {
@@ -148,9 +134,6 @@ internal fun SettingsVoiceDictationContent(
             val snapshot = state.snapshot?.takeIf { state.userId == userId }
             val loadFailure = state.loadFailure
             when {
-                // Flag off with nothing saved: no card (web PersonalDictionaryVoiceDictationCard). When
-                // the server refused an edit as disabled, the card stays so that error stays readable.
-                snapshot != null && flagServerId == null && snapshot.entries.isEmpty() -> Unit
                 snapshot != null ->
                     Box(Modifier.fillMaxWidth().settingsSearchAnchor("voice-dictation-personal-dictionary", SettingsSearchSectionShape)) {
                         SettingsVoiceDictionaryCard(
@@ -164,7 +147,7 @@ internal fun SettingsVoiceDictationContent(
                             clearing = state.clearing,
                             savingSettings = state.savingSettings,
                             canEdit = canEdit,
-                            flagServerId = flagServerId,
+                            flagServerId = preferredServerId,
                             onServerSaysDisabled = { serverSaysDisabled = true },
                         )
                     }

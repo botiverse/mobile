@@ -36,10 +36,7 @@ import build.raft.app.data.SharedRailPlacesState
 import build.raft.app.data.SharedRailPlacesStore
 import build.raft.app.data.SharedRailTabOrderIntent
 import build.raft.app.data.SharedRailTabOrderStore
-import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.StoredAuthSession
-import build.raft.app.data.TAB_BAR_APPS_V1_FEATURE_FLAG_KEY
-import build.raft.app.data.TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY
 import build.raft.app.data.clampWireRaftMobileBarCount
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.isRaftMobileBuiltInPlaceId
@@ -50,7 +47,6 @@ import build.raft.app.data.resolveAppLinkIconUrl
 import build.raft.app.data.withRaftRailKeptPlaceKeys
 import build.raft.app.iconName
 import build.raft.app.members.iconName
-import build.raft.app.model.ServerId
 import build.raft.app.raftAppEntryOriginOf
 import build.raft.app.raftPlatformIsAndroid
 import build.raft.app.raftPlatformIsDesktop
@@ -650,38 +646,31 @@ internal const val AppShellPhoneMoreGridColumns: Int = 4
 
 /**
  * Whether per-server phone & native tablet/foldable navigation places are enabled for [serverId]
- * (`tab_bar_places_v0`, `#proj-mobile:#329`).
+ * (`#proj-mobile:#329`; `tab_bar_places_v0` retired in 1.41).
  *
- * - Default OFF when unresolved, missing, failed, or false.
+ * - Enabled whenever [serverId] is non-blank on Android and iOS.
  * - ALWAYS false on Desktop Compose (`isDesktop == true`), which exclusively uses desktop
- *   `rail_places_v0` / `places` and never reads `mobilePlaces`.
+ *   `places` and never reads `mobilePlaces`.
  */
 internal fun appShellTabBarPlacesEnabled(
-    flags: SharedServerFeatureFlags,
     serverId: String?,
     isDesktop: Boolean = raftPlatformIsDesktop(),
 ): Boolean {
     if (isDesktop) return false
-    val id = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
-    return flags.isEnabled(ServerId(id), TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY)
+    return !serverId?.trim().isNullOrEmpty()
 }
 
 /**
  * Whether third-party Apps in mobile navigation places are enabled for [serverId]
- * (`tab_bar_apps_v1`, `#proj-mobile:#455`, `#proj-workspace:#502`).
+ * (`#proj-mobile:#455`, `#proj-workspace:#502`; `tab_bar_apps_v1` retired in 1.41).
  *
- * - Two-flag gate: effective ONLY when `tab_bar_places_v0` is ALSO enabled on [serverId].
+ * - Enabled whenever mobile places are enabled on [serverId] (Android and iOS).
  * - ALWAYS false on Desktop Compose (`isDesktop == true`).
  */
 internal fun appShellTabBarAppsEnabled(
-    flags: SharedServerFeatureFlags,
     serverId: String?,
     isDesktop: Boolean = raftPlatformIsDesktop(),
-): Boolean {
-    if (!appShellTabBarPlacesEnabled(flags, serverId, isDesktop = isDesktop)) return false
-    val id = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
-    return flags.isEnabled(ServerId(id), TAB_BAR_APPS_V1_FEATURE_FLAG_KEY)
-}
+): Boolean = appShellTabBarPlacesEnabled(serverId, isDesktop = isDesktop)
 
 /**
  * Maps a wire mobile place key (`RAIL_MOBILE_PLACE_IDS` or `app:<clientId>`) to its phone shell
@@ -1145,12 +1134,12 @@ internal fun rememberAppShellMobilePlacesShellState(
             )
         }
     val enabled =
-        remember(sharedStores.serverFeatureFlags, readyServerId, flagRevision, isDesktopHost) {
-            appShellTabBarPlacesEnabled(sharedStores.serverFeatureFlags, readyServerId, isDesktop = isDesktopHost)
+        remember(readyServerId, isDesktopHost) {
+            appShellTabBarPlacesEnabled(readyServerId, isDesktop = isDesktopHost)
         }
     val appsEnabled =
-        remember(sharedStores.serverFeatureFlags, readyServerId, flagRevision, isDesktopHost) {
-            appShellTabBarAppsEnabled(sharedStores.serverFeatureFlags, readyServerId, isDesktop = isDesktopHost)
+        remember(readyServerId, isDesktopHost) {
+            appShellTabBarAppsEnabled(readyServerId, isDesktop = isDesktopHost)
         }
     val store = sharedStores.mobileRailPlacesStore
     val storeState = store.state.collectAsState()

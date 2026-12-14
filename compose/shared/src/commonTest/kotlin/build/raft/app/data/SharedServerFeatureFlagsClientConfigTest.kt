@@ -180,7 +180,7 @@ class SharedServerFeatureFlagsClientConfigTest {
                                 "platform": "mobile",
                                 "serverId": "${server.value}",
                                 "flags": {
-                                    "mobile_unified_message_store_v0": true,
+                                    "failed_turn_notice": true,
                                     "workspace_artifacts_v0": true,
                                     "mobile_dictation_core_legacy_v0": true
                                 },
@@ -221,7 +221,7 @@ class SharedServerFeatureFlagsClientConfigTest {
         assertEquals(1, clientConfigCalls, "concurrent + follow-up prefetches must share a single GET /api/client-config")
         assertEquals(0, evaluateCalls, "legacy POST /evaluate must not be called when /api/client-config succeeds")
 
-        assertTrue(flags.isUnifiedMessageStoreEnabled(server))
+        assertTrue(flags.isFailedTurnNoticeEnabled(server))
         assertTrue(flags.isEnabled(server, WORKSPACE_ARTIFACTS_FEATURE_FLAG_KEY))
         assertTrue(flags.isVoiceDictationCoreLegacyEnabled(server))
         assertEquals(0.1, resolveActiveServerTraceSampleRate(server.value, MOBILE_THREAD_OPEN_TRACE_NAME, 1.0, flags = flags.traceSampleSnapshotFor(server)))
@@ -246,7 +246,7 @@ class SharedServerFeatureFlagsClientConfigTest {
                                     "platform": "mobile",
                                     "serverId": "${server.value}",
                                     "flags": {
-                                        "mobile_unified_message_store_v0": true
+                                        "failed_turn_notice": true
                                     },
                                     "variants": {},
                                     "traceSample": {
@@ -282,7 +282,7 @@ class SharedServerFeatureFlagsClientConfigTest {
         flags.prefetch(server)
 
         // Omitted normal flag -> false; present normal flag -> true; omitted client-default-on -> true.
-        assertTrue(flags.isUnifiedMessageStoreEnabled(server))
+        assertTrue(flags.isFailedTurnNoticeEnabled(server))
         assertFalse(flags.isEnabled(server, WORKER_V1_FEATURE_FLAG_KEY))
         assertFalse(flags.isEnabled(server, AGENT_LOUNGE_FEATURE_FLAG_KEY))
         assertTrue(flags.isActivityInPlaceEnabled(server), "omitted client-default-on flag evaluates true")
@@ -295,11 +295,11 @@ class SharedServerFeatureFlagsClientConfigTest {
         assertEquals(0.5, resolveTraceSampleRate(MOBILE_HTTP_ERROR_TRACE_NAME, traceSnap.traceSampleEvaluations(MOBILE_HTTP_ERROR_TRACE_NAME), 0.5))
 
         // Explicit flags["mobile_activity_inplace_v1"] = false kills client-default-on immediately,
-        // and omitting mobile_unified_message_store_v0 turns it OFF.
+        // and omitting failed_turn_notice turns it OFF.
         killed = true
         flags.prefetch(server, forceRefresh = true)
         assertFalse(flags.isActivityInPlaceEnabled(server), "explicit false kills client-default-on flag")
-        assertFalse(flags.isUnifiedMessageStoreEnabled(server), "omitted normal flag turns OFF")
+        assertFalse(flags.isFailedTurnNoticeEnabled(server), "omitted normal flag turns OFF")
         assertEquals(0.1, resolveTraceSampleRate(MOBILE_THREAD_OPEN_TRACE_NAME, flags.traceSampleSnapshotFor(server).traceSampleEvaluations(MOBILE_THREAD_OPEN_TRACE_NAME), 0.1))
     }
 
@@ -407,7 +407,7 @@ class SharedServerFeatureFlagsClientConfigTest {
                                         "platform": "mobile",
                                         "serverId": "${server.value}",
                                         "flags": {
-                                            "mobile_unified_message_store_v0": true,
+                                            "failed_turn_notice": true,
                                             "mobile_thread_page_size_v0": true
                                         },
                                         "variants": {
@@ -446,7 +446,7 @@ class SharedServerFeatureFlagsClientConfigTest {
         val first = flags.prefetch(server)
         val revAfterFirst = flags.snapshotRevision.value
         assertTrue(first.resolved)
-        assertTrue(flags.isUnifiedMessageStoreEnabled(server))
+        assertTrue(flags.isFailedTurnNoticeEnabled(server))
         assertEquals("40", first.variant(MOBILE_THREAD_PAGE_SIZE_FEATURE_FLAG_KEY))
         assertEquals(0.25, resolveTraceSampleRate(MOBILE_THREAD_OPEN_TRACE_NAME, flags.traceSampleSnapshotFor(server).traceSampleEvaluations(MOBILE_THREAD_OPEN_TRACE_NAME), 1.0))
 
@@ -454,14 +454,14 @@ class SharedServerFeatureFlagsClientConfigTest {
         val second = flags.prefetch(server, forceRefresh = true)
         assertEquals(first, second)
         assertEquals(revAfterFirst, flags.snapshotRevision.value, "warm 304 must not trigger unnecessary recomposition")
-        assertTrue(flags.isUnifiedMessageStoreEnabled(server))
+        assertTrue(flags.isFailedTurnNoticeEnabled(server))
         assertEquals("40", flags.snapshotFor(server).variant(MOBILE_THREAD_PAGE_SIZE_FEATURE_FLAG_KEY))
         assertEquals(0.25, resolveTraceSampleRate(MOBILE_THREAD_OPEN_TRACE_NAME, flags.traceSampleSnapshotFor(server).traceSampleEvaluations(MOBILE_THREAD_OPEN_TRACE_NAME), 1.0))
 
         // Third fetch receives 200 with updated ETag and payload.
         val third = flags.prefetch(server, forceRefresh = true)
         assertTrue(flags.snapshotRevision.value > revAfterFirst)
-        assertFalse(flags.isUnifiedMessageStoreEnabled(server))
+        assertFalse(flags.isFailedTurnNoticeEnabled(server))
         assertNull(third.variant(MOBILE_THREAD_PAGE_SIZE_FEATURE_FLAG_KEY))
         assertEquals(0.5, resolveTraceSampleRate(MOBILE_THREAD_OPEN_TRACE_NAME, flags.traceSampleSnapshotFor(server).traceSampleEvaluations(MOBILE_THREAD_OPEN_TRACE_NAME), 1.0))
         assertEquals(
@@ -496,7 +496,7 @@ class SharedServerFeatureFlagsClientConfigTest {
                                             "platform": "mobile",
                                             "serverId": "${server.value}",
                                             "flags": {
-                                                "mobile_unified_message_store_v0": true,
+                                                "failed_turn_notice": true,
                                                 "mobile_web_container_v1": true,
                                                 "mobile_activity_inplace_v1": false
                                             },
@@ -534,7 +534,7 @@ class SharedServerFeatureFlagsClientConfigTest {
                         },
                     lastKnown = newStore(),
                 )
-            assertFalse(process2.isUnifiedMessageStoreEnabled(server), "non-last-known flag must stay OFF before online verification")
+            assertFalse(process2.isFailedTurnNoticeEnabled(server), "non-last-known flag must stay OFF before online verification")
             assertTrue(process2.isEnabled(server, MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY), "last-known ON holds offline")
             assertFalse(process2.isActivityInPlaceEnabled(server), "last-known kill holds offline")
 
@@ -542,7 +542,7 @@ class SharedServerFeatureFlagsClientConfigTest {
             val hydrated = process2.prefetch(server)
             assertTrue(hydrated.resolved)
             assertEquals(listOf<String?>("""W/"cc1:cold1234""""), coldSentEtags)
-            assertTrue(process2.isUnifiedMessageStoreEnabled(server))
+            assertTrue(process2.isFailedTurnNoticeEnabled(server))
             assertFalse(process2.isActivityInPlaceEnabled(server))
             assertEquals("13100000", hydrated.variant(MOBILE_MIN_BUILD_ANDROID_V1_FEATURE_FLAG_KEY))
             assertEquals(0.2, resolveTraceSampleRate(MOBILE_THREAD_OPEN_TRACE_NAME, process2.traceSampleSnapshotFor(server).traceSampleEvaluations(MOBILE_THREAD_OPEN_TRACE_NAME), 1.0))
@@ -681,7 +681,7 @@ class SharedServerFeatureFlagsClientConfigTest {
                                         "platform": "mobile",
                                         "serverId": "${server.value}",
                                         "flags": {
-                                            "mobile_unified_message_store_v0": true
+                                            "failed_turn_notice": true
                                         },
                                         "variants": {},
                                         "traceSample": {
@@ -701,7 +701,7 @@ class SharedServerFeatureFlagsClientConfigTest {
                                         "platform": "mobile",
                                         "serverId": "${server.value}",
                                         "flags": {
-                                            "mobile_unified_message_store_v0": true
+                                            "failed_turn_notice": true
                                         },
                                         "variants": {},
                                         "traceSample": {}
@@ -713,7 +713,7 @@ class SharedServerFeatureFlagsClientConfigTest {
                             releaseShared.await()
                             clientConfigResponse(
                                 etag = """W/"cc1:stale-shared-a"""",
-                                body = """{"schemaVersion":1,"flags":{"mobile_unified_message_store_v0":true}}""",
+                                body = """{"schemaVersion":1,"flags":{"failed_turn_notice":true}}""",
                             )
                         }
                         else ->
@@ -745,7 +745,7 @@ class SharedServerFeatureFlagsClientConfigTest {
 
         // Account A resolves client-config snapshot and caches ETag.
         assertTrue(flags.prefetch(server).resolved)
-        assertTrue(flags.isUnifiedMessageStoreEnabled(server))
+        assertTrue(flags.isFailedTurnNoticeEnabled(server))
         assertTrue(flags.traceSampleSnapshotFor(server).resolved)
 
         // Start in-flight forceRefresh for Account A that finishes AFTER clearAll().
@@ -757,11 +757,11 @@ class SharedServerFeatureFlagsClientConfigTest {
         flags.clearAll()
         assertFalse(flags.snapshotFor(server).resolved)
         assertFalse(flags.traceSampleSnapshotFor(server).resolved)
-        assertFalse(flags.isUnifiedMessageStoreEnabled(server))
+        assertFalse(flags.isFailedTurnNoticeEnabled(server))
 
         releaseForce.complete(Unit)
         assertFalse(staleForce.await().resolved, "pre-clear in-flight client-config forceRefresh must be fenced")
-        assertFalse(flags.isUnifiedMessageStoreEnabled(server))
+        assertFalse(flags.isFailedTurnNoticeEnabled(server))
         assertTrue(observedKeys.isEmpty(), "fenced client-config response must not invoke onEvaluation")
 
         // Verify clearAll() cancels a shared in-flight client-config request cleanly.
@@ -776,7 +776,7 @@ class SharedServerFeatureFlagsClientConfigTest {
         // Account B prefetches cleanly and MUST NOT send Account A's If-None-Match ETag.
         phase = 3
         assertTrue(flags.prefetch(server).resolved)
-        assertFalse(flags.isUnifiedMessageStoreEnabled(server))
+        assertFalse(flags.isFailedTurnNoticeEnabled(server))
         assertEquals(
             listOf(null, """W/"cc1:acct-a"""", null, null),
             sentEtags,
@@ -793,6 +793,7 @@ class SharedServerFeatureFlagsClientConfigTest {
                 readStateController = ReadStateV1DiagnosticOverrideController { now },
             )
         registry.configureEntitlement(true)
+        val centralKey = MOBILE_REALTIME_PULL_REFRESH_OFF_FEATURE_FLAG_KEY
 
         val api =
             object : RaftFeatureFlagsApi {
@@ -806,7 +807,7 @@ class SharedServerFeatureFlagsClientConfigTest {
                                 "platform": "mobile",
                                 "serverId": "${server.value}",
                                 "flags": {
-                                    "mobile_unified_message_store_v0": true
+                                    "$centralKey": true
                                 },
                                 "variants": {},
                                 "traceSample": {}
@@ -825,18 +826,19 @@ class SharedServerFeatureFlagsClientConfigTest {
                         registry = registry,
                         currentEnvironmentId = { "https://api-aws-staging.botiverse.dev/api/" },
                         currentAccountId = { "acct-qa1" },
+                        centralKeys = setOf(centralKey),
                     ),
             )
 
         flags.prefetch(server)
         // Server ON -> ForceOff overrides to false while raw snapshot stays true.
-        assertTrue(flags.isUnifiedMessageStoreEnabled(server))
+        assertTrue(flags.isEnabled(server, centralKey))
         assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
-            registry.setMode(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff),
+            registry.setMode(centralKey, DiagnosticFeatureFlagOverrideMode.ForceOff),
         )
-        assertFalse(flags.isUnifiedMessageStoreEnabled(server))
-        assertTrue(flags.snapshotFor(server).isEnabled(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY))
-        val decisionOff = registry.snapshot(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY).lastDecision
+        assertFalse(flags.isEnabled(server, centralKey))
+        assertTrue(flags.snapshotFor(server).isEnabled(centralKey))
+        val decisionOff = registry.snapshot(centralKey).lastDecision
         assertNotNull(decisionOff)
         assertTrue(decisionOff.serverEffective)
         assertFalse(decisionOff.finalEffective)
@@ -860,15 +862,16 @@ class SharedServerFeatureFlagsClientConfigTest {
                         registry = registry,
                         currentEnvironmentId = { "https://api-aws-staging.botiverse.dev/api/" },
                         currentAccountId = { "acct-qa1" },
+                        centralKeys = setOf(centralKey),
                     ),
             )
         flagsWithOmittedOverride.prefetch(server)
         assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
-            registry.setMode(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOn),
+            registry.setMode(centralKey, DiagnosticFeatureFlagOverrideMode.ForceOn),
         )
-        assertTrue(flagsWithOmittedOverride.isUnifiedMessageStoreEnabled(server))
-        assertFalse(flagsWithOmittedOverride.snapshotFor(server).isEnabled(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY))
-        val decisionOn = registry.snapshot(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY).lastDecision
+        assertTrue(flagsWithOmittedOverride.isEnabled(server, centralKey))
+        assertFalse(flagsWithOmittedOverride.snapshotFor(server).isEnabled(centralKey))
+        val decisionOn = registry.snapshot(centralKey).lastDecision
         assertNotNull(decisionOn)
         assertFalse(decisionOn.serverEffective)
         assertTrue(decisionOn.finalEffective)

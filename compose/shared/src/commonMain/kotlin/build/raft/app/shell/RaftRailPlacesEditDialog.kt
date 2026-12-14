@@ -33,13 +33,11 @@ import build.raft.app.RaftContentLucideIcon
 import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftMobileWebPanelCoordinator
 import build.raft.app.components.RaftDesignSystemTheme
-import build.raft.app.data.RAIL_PLACES_V0_FEATURE_FLAG_KEY
 import build.raft.app.data.RaftRailPlace
 import build.raft.app.data.RaftRailPlaceApp
 import build.raft.app.data.RaftRailPlacesSnapshot
 import build.raft.app.data.RailPlacesSaveOutcome
 import build.raft.app.data.SharedRailPlacesStore
-import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.isRaftRailBuiltInPlaceId
 import build.raft.app.data.isRaftRailKeptPlaceId
 import build.raft.app.data.raftRailAddPlace
@@ -51,7 +49,6 @@ import build.raft.app.data.raftRailRemovePlace
 import build.raft.app.data.withRaftRailKeptPlaceKeys
 import build.raft.app.iconName
 import build.raft.app.members.iconName
-import build.raft.app.model.ServerId
 import build.raft.app.origin
 import build.raft.app.raftAppEntryOriginOf
 import build.raft.app.resources.*
@@ -78,16 +75,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 /**
- * Whether per-server rail places are enabled for [serverId] (botiverse/slock #16715
- * `rail_places_v0`): default OFF when unresolved, missing, failed, or false.
+ * Whether per-server rail places are enabled for [serverId] (botiverse/slock #16715;
+ * `rail_places_v0` retired in 1.41): enabled whenever [serverId] is non-blank.
  */
 internal fun appShellRailPlacesEnabled(
-    flags: SharedServerFeatureFlags,
     serverId: String?,
-): Boolean {
-    val id = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
-    return flags.isEnabled(ServerId(id), RAIL_PLACES_V0_FEATURE_FLAG_KEY)
-}
+): Boolean = !serverId?.trim().isNullOrEmpty()
 
 /** An App place on [serverId] that was no longer usable when tapped (web `UnavailableRailApp`). */
 internal data class RaftUnavailableRailApp(

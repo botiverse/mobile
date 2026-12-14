@@ -85,13 +85,11 @@ internal enum class ThreadInstallAppBeforeInstallStale {
 
 /**
  * Compares the live Marketplace [record] against the card's bound fields (raw name hash, service
- * key, scopes/groups, and prompt-text revision when [promptTextConsent] is on). Null means the
- * record still matches the binding.
+ * key, scopes/groups, and prompt-text revision). Null means the record still matches the binding.
  */
 internal fun installAppBeforeInstallStale(
     card: ThreadActionCard,
     record: MarketplaceInstallRecord,
-    promptTextConsent: Boolean,
 ): ThreadInstallAppBeforeInstallStale? {
     val sameName =
         if (!card.clientNameSha256.isNullOrBlank()) {
@@ -108,7 +106,7 @@ internal fun installAppBeforeInstallStale(
     ) {
         return ThreadInstallAppBeforeInstallStale.PermissionsChanged
     }
-    if (promptTextConsent && record.promptTextRevisionId != card.installTextRevisionId) {
+    if (record.promptTextRevisionId != card.installTextRevisionId) {
         return ThreadInstallAppBeforeInstallStale.TextChanged
     }
     return null
@@ -117,9 +115,9 @@ internal fun installAppBeforeInstallStale(
 /**
  * The confirmation an `integration:install_marketplace_app` card's button opens (web
  * `InstallAppCardDialog`, slock #13189 / #13217, Q1 Tenny 6cad605e). What the admin consents to
- * (App name, permissions, and prompt text when `app_prompt_text_consent` is on) comes ONLY from
- * the App's live Marketplace record (`GET integrations/marketplace`), never from card fields. The
- * card's bound fields are only compared against that record to block stale requests before execute.
+ * (App name, permissions, and prompt text) comes ONLY from the App's live Marketplace record
+ * (`GET integrations/marketplace`), never from card fields. The card's bound fields are only
+ * compared against that record to block stale requests before execute.
  * Only its Add action executes the card; × (Cancel) and Back run nothing.
  */
 internal data class ThreadInstallAppActionDialogState(
@@ -128,8 +126,6 @@ internal data class ThreadInstallAppActionDialogState(
     val card: ThreadActionCard,
     /** Live Marketplace record read; consent data comes exclusively from here. */
     val recordLoad: ThreadInstallAppRecordLoad = ThreadInstallAppRecordLoad.Loading,
-    /** Server feature flag `app_prompt_text_consent`: gates prompt-text display and revision check. */
-    val promptTextConsent: Boolean = false,
     val submitting: Boolean = false,
     /** A refusal no retry fixes (the card no longer matches the app): Add stays disabled. */
     val blocked: Boolean = false,
@@ -148,7 +144,7 @@ internal data class ThreadInstallAppActionDialogState(
         get() {
             if (!card.installSetBound) return null
             val record = loadedRecord ?: return null
-            return installAppBeforeInstallStale(card, record, promptTextConsent)
+            return installAppBeforeInstallStale(card, record)
         }
 
     /** The card left `prepared` while the dialog was open (done, withdrawn, closed, frozen, or to confirm again). */
@@ -244,8 +240,6 @@ internal class ThreadInstallAppActionDialogStore(
     private val loadRecord: suspend (card: ThreadActionCard, fresh: Boolean) -> DataResult<MarketplaceInstallRecord?>,
     /** Invalidates cached Marketplace reads when the App is unavailable, mismatched, or refused with 409. */
     private val forgetRecords: (card: ThreadActionCard) -> Unit = {},
-    /** Whether `app_prompt_text_consent` is enabled for the card's server. */
-    private val isPromptTextConsentEnabled: (card: ThreadActionCard) -> Boolean = { false },
     /** The executed card, to apply to the thread; the dialog has closed. */
     private val onInstalled: (messageId: String, card: ThreadActionCard) -> Unit = { _, _ -> },
     /** A NoPermission the route handles (session expired); true closes the dialog. */
@@ -274,13 +268,11 @@ internal class ThreadInstallAppActionDialogStore(
                 if (!intent.card.isInstallMarketplaceAppAction()) return
                 if (_state.value?.submitting == true) return
                 val token = ++recordLoadToken
-                val promptTextConsent = isPromptTextConsentEnabled(intent.card)
                 _state.value =
                     ThreadInstallAppActionDialogState(
                         messageId = intent.messageId,
                         card = intent.card,
                         recordLoad = ThreadInstallAppRecordLoad.Loading,
-                        promptTextConsent = promptTextConsent,
                     )
                 if (intent.card.installSetBound) {
                     loadMarketplaceRecord(
@@ -337,7 +329,7 @@ internal class ThreadInstallAppActionDialogStore(
                     val record = result.data
                     if (
                         latest.card.installSetBound &&
-                        (record == null || installAppBeforeInstallStale(latest.card, record, latest.promptTextConsent) != null)
+                        (record == null || installAppBeforeInstallStale(latest.card, record) != null)
                     ) {
                         forgetRecords(latest.card)
                     }
@@ -362,7 +354,7 @@ internal class ThreadInstallAppActionDialogStore(
         val current = _state.value ?: return
         if (!current.canInstall) return
         val token = ++requestToken
-        val shownTextRevisionId = if (current.promptTextConsent) current.loadedRecord?.promptTextRevisionId else null
+        val shownTextRevisionId = current.loadedRecord?.promptTextRevisionId
         _state.value = current.copy(submitting = true, failed = false, staleCode = null, errorServerMessage = null)
         scope.launch {
             val outcome =
@@ -444,7 +436,6 @@ internal fun threadInstallAppActionDialogStore(
     dataSource: SharedThreadDataSource,
     loadRecord: suspend (card: ThreadActionCard, fresh: Boolean) -> DataResult<MarketplaceInstallRecord?>,
     forgetRecords: (card: ThreadActionCard) -> Unit = {},
-    isPromptTextConsentEnabled: (card: ThreadActionCard) -> Boolean = { false },
     applyCard: (messageId: String, card: ThreadActionCard) -> Unit,
     toastInstalled: () -> Unit,
     routeAuthRequired: (DataResult.NoPermission) -> Boolean,
@@ -457,7 +448,6 @@ internal fun threadInstallAppActionDialogStore(
         install = { messageId, card -> dataSource.confirmInstallMarketplaceAppActionCard(messageId, card) },
         loadRecord = loadRecord,
         forgetRecords = forgetRecords,
-        isPromptTextConsentEnabled = isPromptTextConsentEnabled,
         onInstalled = { messageId, card ->
             applyCard(messageId, card)
             toastInstalled()
@@ -644,9 +634,7 @@ private fun ColumnScope.ThreadInstallAppActionDialogBody(
                         )
                     }
                 }
-                if (state.promptTextConsent) {
-                    record.promptText?.let { text -> ThreadAppPromptTextSection(text, service = record.clientKey) }
-                }
+                record.promptText?.let { text -> ThreadAppPromptTextSection(text, service = record.clientKey) }
                 val beforeStale =
                     when (state.beforeInstallStale) {
                         ThreadInstallAppBeforeInstallStale.AppChanged ->

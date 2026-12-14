@@ -14,8 +14,8 @@ import kotlinx.coroutines.test.runTest
 
 /**
  * When the composer learns a dictionary term and what that sends (#wg-live:#47, web slock #17802,
- * artin 12-02): flag on, auto-learn on and privacy mode off, or nothing is counted; a term
- * corrected twice is added silently, and any refusal is dropped silently.
+ * artin 12-02): auto-learn on and privacy mode off, or nothing is counted; a term corrected twice
+ * is added silently, and any refusal is dropped silently.
  */
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class SharedVoiceDictationDictionaryStoreTest {
@@ -27,11 +27,6 @@ class SharedVoiceDictationDictionaryStoreTest {
         override fun putString(key: String, value: String?) {
             if (value == null) values.remove(key) else values[key] = value
         }
-    }
-
-    private class FlagsApi(private val on: Boolean) : RaftFeatureFlagsApi {
-        override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse =
-            HomeNetworkResponse(code = 200, bodyText = """{"evaluations":[{"key":"$VOICE_DICTATION_DICTIONARY_FEATURE_FLAG_KEY","enabled":$on}]}""")
     }
 
     private class FakeDictionaryApi(
@@ -77,7 +72,6 @@ class SharedVoiceDictationDictionaryStoreTest {
     private val learned: Triple<String, String, ServerId?> = Triple("ScopeDB", VOICE_DICTATION_DICTIONARY_SOURCE_LEARNED, ServerId("s1"))
 
     private fun TestScope.store(
-        flagOn: Boolean = true,
         autoLearn: Boolean = true,
         privacyOff: Boolean = true,
         api: FakeDictionaryApi = FakeDictionaryApi(autoLearn),
@@ -88,14 +82,12 @@ class SharedVoiceDictationDictionaryStoreTest {
         SharedVoiceDictationDictionaryStore(
             api = api,
             candidates = VoiceDictationDictionaryCandidateStore(prefs),
-            featureFlags = SharedServerFeatureFlags(FlagsApi(flagOn)),
             currentUserId = userId,
             // Not backgroundScope: TestScope.advanceUntilIdle does not wait for background work.
             scope = this,
             logger = logger,
             noticeSeen = VoiceDictationDictionaryNoticeSeenStore(prefs),
             privacyAllowsLearning = { privacyOff },
-            flagLookup = { it == ServerId("s1") && flagOn },
         )
 
     private fun TestScope.send(store: SharedVoiceDictationDictionaryStore, from: String = dictated, to: String = sent) {
@@ -118,10 +110,10 @@ class SharedVoiceDictationDictionaryStoreTest {
     }
 
     @Test
-    fun nothingIsLearnedWithTheFlagOffAutoLearnOffOrPrivacyModeOn() = runTest {
-        for (setup in listOf(Triple(false, true, true), Triple(true, false, true), Triple(true, true, false))) {
-            val api = FakeDictionaryApi(autoLearn = setup.second)
-            val store = store(flagOn = setup.first, privacyOff = setup.third, api = api)
+    fun nothingIsLearnedWithAutoLearnOffOrPrivacyModeOn() = runTest {
+        for ((autoLearn, privacyOff) in listOf(false to true, true to false)) {
+            val api = FakeDictionaryApi(autoLearn = autoLearn)
+            val store = store(autoLearn = autoLearn, privacyOff = privacyOff, api = api)
             send(store)
             send(store)
             assertTrue(api.upserts.isEmpty())
@@ -210,16 +202,17 @@ class SharedVoiceDictationDictionaryStoreTest {
     }
 
     @Test
-    fun theLearningNoticeNeedsTheFlagAndLearningOn() = runTest {
-        for (store in listOf(store(flagOn = false), store(autoLearn = false), store(privacyOff = false))) {
+    fun theLearningNoticeNeedsServerAndLearningOn() = runTest {
+        for (store in listOf(store(autoLearn = false), store(privacyOff = false))) {
             store.onVoiceButtonPressed("s1")
             advanceUntilIdle()
             assertNull(store.notice.value)
         }
         val store = store()
-        store.onVoiceButtonPressed("s9")
+        store.onVoiceButtonPressed(null)
+        store.onVoiceButtonPressed("   ")
         advanceUntilIdle()
-        assertNull(store.notice.value, "the flag is off on that server")
+        assertNull(store.notice.value, "blank serverId does not raise notice")
     }
 
     @Test
