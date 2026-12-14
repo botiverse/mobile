@@ -146,6 +146,23 @@ private fun CanonicalAttachmentV2.toAttachmentItem(index: Int): RaftThreadAttach
     )
 
 /**
+ * `ThreadActionCard` metadata keys for `question:ask` that [CanonicalActionCardActionV2] does not
+ * persist or project at all (`questions`, `pages`, `addressee`, `expiresInMinutes`). Only a merge
+ * whose incoming side is proven to come from [CanonicalMessageEnvelopeV2.toThreadMessageItem] at
+ * the same `confirmationVersion` may fill these from the held screen item (Hands 4c92a239); full
+ * wire paths (REST / realtime WS) project every present field and never backfill omitted keys.
+ */
+internal val CANONICAL_V2_UNPROJECTED_QUESTION_CARD_METADATA_KEYS: Set<String> =
+    setOf(
+        "actionCard.questions",
+        "actionCard.questionHasPages",
+        "actionCard.questionAsksAnyone",
+        "actionCard.questionAddresseeUserId",
+        "actionCard.questionAddresseeHandle",
+        "actionCard.questionExpiresInMinutes",
+    )
+
+/**
  * Re-shapes the typed V2 action family into the wire metadata the existing card/bundle
  * projections consume, so V2 reads render exactly like a REST-decoded card. Field names of
  * [CanonicalActionCardActionV2] are the wire action's own names (the normalizer decodes the

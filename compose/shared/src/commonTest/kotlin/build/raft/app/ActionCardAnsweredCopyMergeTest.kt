@@ -1,19 +1,12 @@
 package build.raft.app
 
 import build.raft.app.data.ThreadActionCard
-import build.raft.app.data.ThreadActionCardQuestion
-import build.raft.app.data.actionCardSpecToRender
 import build.raft.app.data.isOlderActionCardCopy
 import build.raft.app.data.toMessageMetadata
-import build.raft.app.thread.QuestionCardLayout
-import build.raft.app.thread.RAFT_APP_ACTION_CARD_CAPABILITIES
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadScreenPayload
-import build.raft.app.thread.ThreadIncomingCopy
 import build.raft.app.thread.mergeRealtimeUpdate
-import build.raft.app.thread.mergedThroughSyncCore
 import build.raft.app.thread.preserveStableTimelineFrom
-import build.raft.app.thread.questionCardLayout
 import build.raft.app.thread.threadActionCard
 import build.raft.app.thread.withActionCard
 import kotlin.test.Test
@@ -150,40 +143,49 @@ class ActionCardAnsweredCopyMergeTest {
     }
 
     @Test
-    fun v2ProjectedOrRebuiltCopyWithoutQuestionsKeepsButtonRowQuestionLayout() {
-        // Hands 4c92a239: CanonicalActionCardActionV2 omits `questions`, so a V2 reactive / durable
-        // copy of an answered 1-question single-choice card has `questions = emptyList()`, which on
-        // its own would flip `questionCardLayout` from frameless `ButtonRow` to bordered `SlimCard`.
-        val singleChoiceQuestions = listOf(ThreadActionCardQuestion(kind = "single", options = 2, widestOptionColumns = 16))
-        val answeredButtonRow = answered.copy(questions = singleChoiceQuestions)
-        val openButtonRow = open.copy(questions = singleChoiceQuestions)
-        val v2AnsweredWithoutQuestions = answered.copy(questions = emptyList())
+    fun serverUpdateSwitchingQuestionToAnyoneClearsPreviousAddresseeUserId() {
+        // Tenny review on #6870: full wire updates (REST / realtime WS / execute response) project
+        // every present action key, so when the server changes a question card to "anyone can answer"
+        // and drops `questionAddresseeUserId`, merge paths must NOT backfill the old addressee.
+        val addressedToMaya =
+            open.copy(
+                confirmationVersion = 1,
+                questionAddresseeUserId = "u-maya",
+                questionAddresseeHandle = "maya",
+                questionAsksAnyone = false,
+            )
+        val switchedToAnyone =
+            open.copy(
+                confirmationVersion = 2,
+                questionAddresseeUserId = null,
+                questionAddresseeHandle = null,
+                questionAsksAnyone = true,
+            )
 
-        fun RaftThreadMessageItem.assertButtonRowLayout(context: String) {
-            val resolvedCard = assertNotNull(threadActionCard(), context)
-            assertEquals(singleChoiceQuestions, resolvedCard.questions, context)
-            val spec = assertNotNull(resolvedCard.actionCardSpecToRender(capabilities = RAFT_APP_ACTION_CARD_CAPABILITIES), context)
-            assertEquals(QuestionCardLayout.ButtonRow, resolvedCard.questionCardLayout(spec), context)
-        }
+        val afterRealtime = row(addressedToMaya).mergeRealtimeUpdate(row(switchedToAnyone)).threadActionCard()
+        assertNotNull(afterRealtime)
+        kotlin.test.assertNull(afterRealtime.questionAddresseeUserId)
+        kotlin.test.assertNull(afterRealtime.questionAddresseeHandle)
+        assertTrue(afterRealtime.questionAsksAnyone)
 
-        payload(row(v2AnsweredWithoutQuestions))
-            .preserveStableTimelineFrom(payload(row(answeredButtonRow)))
-            .messages
-            .single()
-            .assertButtonRowLayout("refresh/catch-up V2 copy over answered ButtonRow")
+        val afterRefresh =
+            payload(row(switchedToAnyone))
+                .preserveStableTimelineFrom(payload(row(addressedToMaya)))
+                .messages
+                .single()
+                .threadActionCard()
+        assertNotNull(afterRefresh)
+        kotlin.test.assertNull(afterRefresh.questionAddresseeUserId)
+        assertTrue(afterRefresh.questionAsksAnyone)
 
-        row(openButtonRow)
-            .mergeRealtimeUpdate(row(v2AnsweredWithoutQuestions))
-            .assertButtonRowLayout("realtime update omitting questions over open ButtonRow")
-
-        payload(row(openButtonRow))
-            .withActionCard("m-question", v2AnsweredWithoutQuestions)
-            .messages
-            .single()
-            .assertButtonRowLayout("withActionCard omitting questions over open ButtonRow")
-
-        row(openButtonRow)
-            .mergedThroughSyncCore(row(v2AnsweredWithoutQuestions), ThreadIncomingCopy.FullRead)
-            .assertButtonRowLayout("sync-core full read omitting questions over open ButtonRow")
+        val afterApply =
+            payload(row(addressedToMaya))
+                .withActionCard("m-question", switchedToAnyone)
+                .messages
+                .single()
+                .threadActionCard()
+        assertNotNull(afterApply)
+        kotlin.test.assertNull(afterApply.questionAddresseeUserId)
+        assertTrue(afterApply.questionAsksAnyone)
     }
 }

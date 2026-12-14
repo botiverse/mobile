@@ -797,7 +797,7 @@ internal fun RaftThreadMessageItem.mergeRealtimeUpdate(
             when {
                 update.metadata.isEmpty() -> metadata
                 isOlderActionCardCopy(held = metadata, incoming = update.metadata) -> update.metadata.withHeldActionCardKeys(metadata)
-                else -> update.metadata.withPreservedActionCardDefinitionKeys(metadata)
+                else -> update.metadata
             },
         body = update.body.ifBlank { body },
         // A realtime update with a body carries the full text: a cut Activity seed is no longer cut.

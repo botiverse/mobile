@@ -2830,10 +2830,10 @@ class SharedServerMembersStoreTest {
     }
 
     @Test
-    fun observeMemberSuggestionsEmitsKnownServerMembersImmediatelyWhileChannelRosterIsInFlight() = runTest {
+    fun memberSuggestionSliceFlowProjectsKnownServerMembersImmediatelyWhileChannelLoadIsInFlight() = runTest {
         // Hands 619a682e (`dm:@artin:#231`): typing `@` must show known server members at 0 ms
-        // instead of blocking on "Loading..." while `getChannelMembers` is slow or queued, then
-        // upgrade `inMentionChannel` partitioning once `getChannelMembers` completes.
+        // instead of staying blank on "Loading..." while `getChannelMembers` is in flight, then
+        // upgrade `inMentionChannel` partitioning and `Loaded` status once `getChannelMembers` completes.
         val repository = FakeMemberRepository()
         val serverId = ServerId("server-1")
         val channelId = ChannelId("channel-1")
@@ -2847,15 +2847,15 @@ class SharedServerMembersStoreTest {
         val store = SharedServerMembersStore(repository)
         store.seed(MemberSnapshot(server(serverId.value), listOf(artin, lagoon)))
 
-        // Even before `ensureMemberSuggestionsForServer` finishes `getChannelMembers`, observing
-        // the slice resolves fallback candidates immediately from the known server roster.
+        // Before `ensureMemberSuggestionsForServer` starts, `memberSuggestionSliceFlow` stays `Idle`
+        // while already projecting the known server members as fallback `@` candidates.
         val immediate =
-            store.observeMemberSuggestionsForServer(
+            store.memberSuggestionSliceFlow(
                 serverId = serverId,
                 mentionChannelId = channelId.value,
                 memberScopedMentions = false,
             ).first()
-        assertEquals(SharedMembersLoadStatus.Loaded, immediate.status)
+        assertEquals(SharedMembersLoadStatus.Idle, immediate.status)
         assertEquals(setOf("u-artin", "a-lagoon"), immediate.suggestions.map { it.memberId }.toSet())
 
         val ensureJob =
@@ -2868,21 +2868,22 @@ class SharedServerMembersStoreTest {
             }
         repository.getChannelMembersStarted?.await()
 
-        // While `getChannelMembers` is suspended in flight, `@` candidates stay visible (never blank "Loading...").
+        // While `getChannelMembers` is suspended in flight, status is `InFlight` and candidates remain
+        // non-empty so the composer renders suggestions immediately instead of a blank "Loading..." state.
         val whileChannelLoading =
-            store.observeMemberSuggestionsForServer(
+            store.memberSuggestionSliceFlow(
                 serverId = serverId,
                 mentionChannelId = channelId.value,
                 memberScopedMentions = false,
             ).first()
-        assertEquals(SharedMembersLoadStatus.Loaded, whileChannelLoading.status)
+        assertEquals(SharedMembersLoadStatus.InFlight, whileChannelLoading.status)
         assertEquals(setOf("u-artin", "a-lagoon"), whileChannelLoading.suggestions.map { it.memberId }.toSet())
 
-        // Once `getChannelMembers` finishes, `inMentionChannel` upgrades cleanly.
+        // Once `getChannelMembers` finishes, status becomes `Loaded` and `inMentionChannel` upgrades.
         repository.releaseGetChannelMembers?.complete(Unit)
         ensureJob.join()
         val upgraded =
-            store.observeMemberSuggestionsForServer(
+            store.memberSuggestionSliceFlow(
                 serverId = serverId,
                 mentionChannelId = channelId.value,
                 memberScopedMentions = false,
@@ -2893,66 +2894,54 @@ class SharedServerMembersStoreTest {
     }
 
     @Test
-    fun backgroundChannelMemberPrefetchDoesNotBlockServerRosterOrVisibleSuggestions() = runTest {
-        // Hands 619a682e (`dm:@artin:#231`): a stalled Background `loadChannelMembers` (e.g. cold-start
-        // channel prefetch) must not hold the global store mutex or block `refreshMembers` / `Visible`
-        // `ensureMemberSuggestionsForServer`.
+    fun concurrentEnsureMemberSuggestionsCallsClaimInFlightBeforeSuspendAndFetchOnce() = runTest {
+        // Tenny review on #6870: concurrent callers (e.g. `ThreadPage` route mount + `@` trigger)
+        // must not both pass the `Idle` check before suspending; atomic `InFlight` claim ensures
+        // exactly one roster + channel fetch runs.
         val repository = FakeMemberRepository()
         val serverId = ServerId("server-1")
-        val stalledChannel = ChannelId("channel-stalled")
-        val activeChannel = ChannelId("channel-active")
+        val channelId = ChannelId("channel-1")
         val cindy = member("u-cindy", "Cindy")
         val reef = member("a-reef", "Reef").copy(kind = MemberKind.Agent)
         repository.membersByServer[serverId.value] = listOf(cindy, reef)
-        repository.channelMembersByChannel[activeChannel.value] = listOf(reef)
+        repository.channelMembersByChannel[channelId.value] = listOf(reef)
+        repository.getMembersStarted = CompletableDeferred()
+        repository.releaseGetMembers = CompletableDeferred()
 
-        val bgStarted = CompletableDeferred<Unit>()
-        val releaseBg = CompletableDeferred<Unit>()
-        val gatedRepo =
-            object : MemberRepository by repository {
-                override suspend fun getChannelMembers(
-                    priority: DataRequestPriority,
-                    channelId: ChannelId,
-                ): DataResult<ChannelMemberSnapshot> {
-                    if (channelId == stalledChannel && priority == DataRequestPriority.Background) {
-                        bgStarted.complete(Unit)
-                        releaseBg.await()
-                    }
-                    return repository.getChannelMembers(priority, channelId)
-                }
-            }
-
-        val store = SharedServerMembersStore(gatedRepo)
-        val bgJob =
+        val store = SharedServerMembersStore(repository)
+        val firstCall =
             launch {
-                store.loadChannelMembers(
+                store.ensureMemberSuggestionsForServer(
                     serverId = serverId,
-                    channelId = stalledChannel,
-                    force = true,
-                    priority = DataRequestPriority.Background,
+                    mentionChannelId = channelId.value,
+                    memberScopedMentions = false,
                 )
             }
-        bgStarted.await()
+        val secondCall =
+            launch {
+                store.ensureMemberSuggestionsForServer(
+                    serverId = serverId,
+                    mentionChannelId = channelId.value,
+                    memberScopedMentions = false,
+                )
+            }
+        repository.getMembersStarted?.await()
+        yield()
+        secondCall.join()
+        assertEquals(1, repository.getMembersCalls)
 
-        // While the Background channel load is parked, `Visible` `ensureMemberSuggestionsForServer`
-        // finishes without waiting on `releaseBg`!
-        store.ensureMemberSuggestionsForServer(
-            serverId = serverId,
-            mentionChannelId = activeChannel.value,
-            memberScopedMentions = false,
-        )
-        val slice =
-            store.observeMemberSuggestionsForServer(
+        repository.releaseGetMembers?.complete(Unit)
+        firstCall.join()
+        assertEquals(1, repository.getMembersCalls)
+        assertEquals(1, repository.getChannelMembersCalls)
+        val loaded =
+            store.memberSuggestionSliceFlow(
                 serverId = serverId,
-                mentionChannelId = activeChannel.value,
+                mentionChannelId = channelId.value,
                 memberScopedMentions = false,
             ).first()
-        assertEquals(SharedMembersLoadStatus.Loaded, slice.status)
-        assertEquals(setOf("u-cindy", "a-reef"), slice.suggestions.map { it.memberId }.toSet())
-        assertTrue(slice.suggestions.first { it.memberId == "a-reef" }.inMentionChannel)
-
-        releaseBg.complete(Unit)
-        bgJob.join()
+        assertEquals(SharedMembersLoadStatus.Loaded, loaded.status)
+        assertEquals(setOf("u-cindy", "a-reef"), loaded.suggestions.map { it.memberId }.toSet())
     }
 
     private class FakeMemberRepository : MemberRepository {

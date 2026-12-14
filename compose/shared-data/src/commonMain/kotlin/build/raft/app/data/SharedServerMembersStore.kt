@@ -46,8 +46,6 @@ import build.raft.app.data.realtime.RaftRealtimeConnectionCauses
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -64,7 +62,6 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.sync.Mutex
@@ -1054,42 +1051,6 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
     private var channelMembersFreshnessJob: Job? = null
     private val serverMembersSilentPullGates = mutableMapOf<String, RaftFreshnessGate>()
 
-    private data class ChannelMemberLoadKey(
-        val scope: SharedServerChannelMembersScope,
-        val backgroundLane: Boolean,
-    )
-
-    private val channelLoadLock = SynchronizedObject()
-    private val channelLoadMutexes = mutableMapOf<ChannelMemberLoadKey, Mutex>()
-    private val channelSliceRevisionByScope = mutableMapOf<SharedServerChannelMembersScope, Long>()
-
-    private fun acquireChannelLoadMutex(key: ChannelMemberLoadKey): Mutex =
-        synchronized(channelLoadLock) {
-            channelLoadMutexes.getOrPut(key) { Mutex() }
-        }
-
-    private fun bumpChannelSliceRevision(scope: SharedServerChannelMembersScope): Long =
-        synchronized(channelLoadLock) {
-            val next = (channelSliceRevisionByScope[scope] ?: 0L) + 1L
-            channelSliceRevisionByScope[scope] = next
-            next
-        }
-
-    private fun currentChannelSliceRevision(scope: SharedServerChannelMembersScope): Long =
-        synchronized(channelLoadLock) {
-            channelSliceRevisionByScope[scope] ?: 0L
-        }
-
-    private fun pruneChannelLoadState() {
-        val keepScopes = _state.value.channelMemberSlices.keys
-        synchronized(channelLoadLock) {
-            channelSliceRevisionByScope.keys.retainAll(keepScopes)
-            channelLoadMutexes.entries.removeAll { (key, loadMutex) ->
-                key.scope !in keepScopes && !loadMutex.isLocked
-            }
-        }
-    }
-
     /**
      * Records a realtime member/presence sync on [serverId] so silent pull-to-refresh on the
      * server Members list (#proj-mobile:#512) debounces within 10 s.
@@ -1956,33 +1917,35 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                 memberScopedMentions = memberScopedMentions,
                 excludeOutsiderGuests = excludeOutsiderGuests,
             )
-        if (slice.suggestions.isNotEmpty() || slice.status == SharedMembersLoadStatus.Loaded) {
+        if (
+            slice.suggestions.isNotEmpty() ||
+            slice.status == SharedMembersLoadStatus.Loaded ||
+            slice.status == SharedMembersLoadStatus.Error
+        ) {
             return slice
         }
         val serverKey = serverId.value.trim()
         if (serverKey.isBlank()) return slice
+        val normalizedChannelId = mentionChannelId.normalizedServerMembersId()
         val fallbackSuggestions =
             buildCurrentMemberSuggestions(
                 suggestionScope =
                     SharedMembersMentionScope(
                         serverId = serverKey,
-                        mentionChannelId = mentionChannelId.normalizedServerMembersId(),
+                        mentionChannelId = normalizedChannelId,
                         memberScopedMentions = memberScopedMentions,
                         excludeOutsiderGuests = excludeOutsiderGuests,
                     ),
                 stateSnapshot = current,
             )
-        return if (fallbackSuggestions.isEmpty()) {
-            slice
-        } else {
-            val filtered =
-                if (mentionChannelId.normalizedServerMembersId() == null && current.entriesByServerId[serverKey]?.server.hidesHumanDirectoryFromViewer()) {
-                    fallbackSuggestions.filter { it.kind == MemberKind.Agent }
-                } else {
-                    fallbackSuggestions
-                }
-            slice.copy(suggestions = filtered)
-        }
+        if (fallbackSuggestions.isEmpty()) return slice
+        val filtered =
+            if (normalizedChannelId == null && current.entriesByServerId[serverKey]?.server.hidesHumanDirectoryFromViewer()) {
+                fallbackSuggestions.filter { it.kind == MemberKind.Agent }
+            } else {
+                fallbackSuggestions
+            }
+        return if (filtered.isEmpty()) slice else slice.copy(suggestions = filtered)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -2642,7 +2605,6 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                     val nextMembers = slice.members.removeServerMember(memberKey, memberKind)
                     if (nextMembers.size != slice.members.size) {
                         changed = true
-                        bumpChannelSliceRevision(scope)
                         slice.copy(members = nextMembers)
                     } else {
                         slice
@@ -4467,147 +4429,71 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         cachedLoadedChannelSnapshot(scope, initialBinding.writeGeneration, force)?.let {
             return DataResult.Content(it)
         }
-        val loadKey =
-            ChannelMemberLoadKey(
-                scope = scope,
-                backgroundLane = priority == DataRequestPriority.Background,
-            )
-        val channelLoadMutex = acquireChannelLoadMutex(loadKey)
-        return channelLoadMutex.withLock {
-            val currentBinding = currentChannelMembersOwner(ServerId(serverKey))
-            if (currentBinding != initialBinding) {
+        return mutex.withLock {
+            val admittedBinding = currentChannelMembersOwner(ServerId(serverKey))
+            if (admittedBinding != initialBinding) {
                 return@withLock staleChannelMembersOwnerResult()
             }
-            cachedLoadedChannelSnapshot(scope, currentBinding.writeGeneration, force)?.let {
+            cachedLoadedChannelSnapshot(scope, admittedBinding.writeGeneration, force)?.let {
                 return@withLock DataResult.Content(it)
             }
-            val inMemoryBeforeRead =
-                _state.value.channelMemberSlices[scope]?.takeIf {
-                    it.ownerWriteGeneration == currentBinding.writeGeneration
-                }
-            val offlineStored =
-                if (
-                    inMemoryBeforeRead == null ||
-                    (inMemoryBeforeRead.members.isEmpty() && inMemoryBeforeRead.status != SharedServerMembersLoadStatus.Loaded)
-                ) {
-                    channelMembersOffline?.read(scope)
-                } else {
-                    null
-                }
-            data class AdmittedChannelLoad(
-                val binding: SharedServerChannelMembersOwnerBinding,
-                val previousForBinding: SharedServerChannelMembersSlice?,
-                val hadPreviousInMemory: Boolean,
-                val peerPresenceRequest: ProcessPresenceRosterProjectionRequest?,
-                val startRevision: Long,
-            )
-            val admittedOutcome: Any =
-                mutex.withLock {
-                    val admittedBinding = currentChannelMembersOwner(ServerId(serverKey))
-                    if (admittedBinding != initialBinding) {
-                        return@withLock staleChannelMembersOwnerResult()
-                    }
-                    cachedLoadedChannelSnapshot(scope, admittedBinding.writeGeneration, force)?.let {
-                        return@withLock DataResult.Content(it)
-                    }
-                    val previous = _state.value.channelMemberSlices[scope]
-                    val previousInMemory =
-                        previous?.takeIf {
-                            it.ownerWriteGeneration == admittedBinding.writeGeneration
-                        }
-                    // Offline-first: nothing in memory for this channel yet: the stored rows stand in, read-only.
-                    val previousForBinding =
-                        if (
-                            previousInMemory == null ||
-                            (previousInMemory.members.isEmpty() && previousInMemory.status != SharedServerMembersLoadStatus.Loaded)
-                        ) {
-                            offlineStored?.let { stored ->
-                                SharedServerChannelMembersSlice(
-                                    environmentId = scope.environmentId,
-                                    accountId = scope.accountId,
-                                    serverId = scope.serverId,
-                                    channelId = scope.channelId,
-                                    ownerWriteGeneration = admittedBinding.writeGeneration,
-                                    members =
-                                        authoritativeProfilesForPublication(
-                                            key = serverKey,
-                                            profiles = stored.members.filterDeletedAgents(serverKey)
-                                        ),
-                                    externalMembers = stored.externalMembers,
-                                    storedStandIn = true,
-                                )
-                            } ?: previousInMemory
-                        } else {
-                            previousInMemory
-                        }
-                    val startRevision = currentChannelSliceRevision(scope)
-                    putChannelSlice(
-                        scope,
-                        (previousForBinding ?: SharedServerChannelMembersSlice(
-                            environmentId = scope.environmentId,
-                            accountId = scope.accountId,
-                            serverId = serverKey,
-                            channelId = channelKey,
-                            ownerWriteGeneration = admittedBinding.writeGeneration
-                        )).copy(
+            val previous = _state.value.channelMemberSlices[scope]
+            val previousInMemory = previous?.takeIf {
+                it.ownerWriteGeneration == admittedBinding.writeGeneration
+            }
+            // Offline-first: nothing in memory for this channel yet: the stored rows stand in, read-only.
+            val previousForBinding =
+                if (previousInMemory == null || (previousInMemory.members.isEmpty() && previousInMemory.status != SharedServerMembersLoadStatus.Loaded)) {
+                    channelMembersOffline?.read(scope)?.let { stored ->
+                        SharedServerChannelMembersSlice(
                             environmentId = scope.environmentId,
                             accountId = scope.accountId,
                             serverId = scope.serverId,
                             channelId = scope.channelId,
                             ownerWriteGeneration = admittedBinding.writeGeneration,
-                            status = SharedServerMembersLoadStatus.InFlight,
-                            errorCode = null
+                            members = authoritativeProfilesForPublication(key = serverKey, profiles = stored.members.filterDeletedAgents(serverKey)),
+                            externalMembers = stored.externalMembers,
+                            storedStandIn = true,
                         )
-                    )
-                    // Same request-time fence as the forced roster refill: captured BEFORE the request so a
-                    // response that lands after a reconnect rebaseline, realtime write, or auth clear cannot
-                    // write peer-agent presence facts.
-                    val peerPresenceRequest =
-                        presenceWrite(ServerId(serverKey))
-                            ?.takeIf { it.toChannelMembersOwnerBinding() == admittedBinding }
-                            ?.let { write ->
-                                presenceRegistry.captureRosterProjectionRequest(
-                                    owner = write.owner,
-                                    writeGeneration = write.writeGeneration
-                                )
-                            }
-                    AdmittedChannelLoad(
-                        binding = admittedBinding,
-                        previousForBinding = previousForBinding,
-                        hadPreviousInMemory = previousInMemory != null,
-                        peerPresenceRequest = peerPresenceRequest,
-                        startRevision = startRevision,
-                    )
+                    } ?: previousInMemory
+                } else {
+                    previousInMemory
                 }
-            if (admittedOutcome is DataResult<*>) {
-                @Suppress("UNCHECKED_CAST")
-                return@withLock admittedOutcome as DataResult<ChannelMemberSnapshot>
-            }
-            val admitted = admittedOutcome as AdmittedChannelLoad
-            val admittedBinding = admitted.binding
-            val previousForBinding = admitted.previousForBinding
-            val peerPresenceRequest = admitted.peerPresenceRequest
-            val startRevision = admitted.startRevision
+            putChannelSlice(
+                scope,
+                (previousForBinding ?: SharedServerChannelMembersSlice(
+                    environmentId = scope.environmentId,
+                    accountId = scope.accountId,
+                    serverId = serverKey,
+                    channelId = channelKey,
+                    ownerWriteGeneration = admittedBinding.writeGeneration
+                )).copy(
+                    environmentId = scope.environmentId,
+                    accountId = scope.accountId,
+                    serverId = scope.serverId,
+                    channelId = scope.channelId,
+                    ownerWriteGeneration = admittedBinding.writeGeneration,
+                    status = SharedServerMembersLoadStatus.InFlight,
+                    errorCode = null
+                )
+            )
+            // Same request-time fence as the forced roster refill: captured BEFORE the request so a
+            // response that lands after a reconnect rebaseline, realtime write, or auth clear cannot
+            // write peer-agent presence facts.
+            val peerPresenceRequest =
+                presenceWrite(ServerId(serverKey))
+                    ?.takeIf { it.toChannelMembersOwnerBinding() == admittedBinding }
+                    ?.let { write ->
+                        presenceRegistry.captureRosterProjectionRequest(
+                            owner = write.owner,
+                            writeGeneration = write.writeGeneration
+                        )
+                    }
             val answerStamp = channelMembersOffline?.now() ?: 0L
             val result =
                 try {
                     memberRepository.getChannelMembers(priority, ChannelId(channelKey))
                 } catch (cancellation: CancellationException) {
-                    withContext(NonCancellable) {
-                        mutex.withLock {
-                            if (
-                                currentChannelMembersOwner(ServerId(serverKey)) == admittedBinding &&
-                                currentChannelSliceRevision(scope) == startRevision &&
-                                _state.value.channelMemberSlices[scope]?.status == SharedServerMembersLoadStatus.InFlight
-                            ) {
-                                if (previousForBinding != null) {
-                                    putChannelSlice(scope, previousForBinding)
-                                } else if (!admitted.hadPreviousInMemory) {
-                                    removeChannelSlice(scope, bumpRevision = false)
-                                }
-                            }
-                        }
-                    }
                     throw cancellation
                 } catch (throwable: Throwable) {
                     logger(
@@ -4615,168 +4501,129 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                             "channelId=$channelKey result=exception type=${throwable::class.simpleName}"
                     )
                     val error = DataResult.Error(ScreenError(code = "channel_members_exception", retryable = true))
-                    return@withLock mutex.withLock {
-                        if (currentChannelMembersOwner(ServerId(serverKey)) != admittedBinding) {
-                            return@withLock staleChannelMembersOwnerResult()
-                        }
-                        if (currentChannelSliceRevision(scope) != startRevision) {
-                            cachedLoadedChannelSnapshot(scope, admittedBinding.writeGeneration, force = false)?.let {
-                                return@withLock DataResult.Content(it)
-                            }
-                            return@withLock error
-                        }
-                        bumpChannelSliceRevision(scope)
-                        markChannelFailure(scope, previousForBinding, error.error.code)
-                        error
-                    }
-                }
-            var reopenScope: SharedServerChannelMembersScope? = null
-            var forgetScope: SharedServerChannelMembersScope? = null
-            val committed =
-                mutex.withLock {
                     if (currentChannelMembersOwner(ServerId(serverKey)) != admittedBinding) {
-                        logger(
-                            "shared_server_channel_members_load_result serverId=$serverKey " +
-                                "channelId=$channelKey result=stale_owner_ignored"
-                        )
                         return@withLock staleChannelMembersOwnerResult()
                     }
-                    // A higher-priority load or local membership mutation committed while this request was
-                    // in flight: keep the newer slice instead of clobbering it with an older response.
-                    if (currentChannelSliceRevision(scope) != startRevision) {
-                        cachedLoadedChannelSnapshot(scope, admittedBinding.writeGeneration, force = false)?.let {
-                            return@withLock DataResult.Content(it)
-                        }
-                        return@withLock result
-                    }
-                    when (result) {
-                        is DataResult.Content -> {
-                            val normalizedChannelId = result.data.channelId.value.trim().ifBlank { channelKey }
-                            val normalizedScope = admittedBinding.scope(ChannelId(normalizedChannelId))
-                                ?: return@withLock staleChannelMembersOwnerResult()
-                            if (normalizedScope != scope && currentChannelSliceRevision(normalizedScope) != 0L) {
-                                cachedLoadedChannelSnapshot(normalizedScope, admittedBinding.writeGeneration, force = false)?.let {
-                                    removeChannelSlice(scope, bumpRevision = true)
-                                    return@withLock DataResult.Content(it)
-                                }
-                            }
-                            val members =
-                                authoritativeProfilesForPublication(
-                                    key = serverKey,
-                                    profiles =
-                                        result.data.members
-                                            .distinctBy { "${it.kind.name}:${it.id.value.trim()}" }
-                                            .filterDeletedAgents(serverKey)
-                                )
-                            bumpChannelSliceRevision(normalizedScope)
-                            reopenScope = normalizedScope
-                            putChannelSlice(
-                                normalizedScope,
-                                SharedServerChannelMembersSlice(
-                                    environmentId = normalizedScope.environmentId,
-                                    accountId = normalizedScope.accountId,
-                                    serverId = serverKey,
-                                    channelId = normalizedChannelId,
-                                    ownerWriteGeneration = admittedBinding.writeGeneration,
-                                    members = members,
-                                    externalMembers = result.data.externalMembers,
-                                    canAddMembers = result.data.canAddMembers,
-                                    canRemoveMembers = result.data.canRemoveMembers,
-                                    canChangeMemberRoles = result.data.canChangeMemberRoles,
-                                    canAddMembersKnown = true,
-                                    status = SharedServerMembersLoadStatus.Loaded,
-                                    errorCode = null,
-                                    liveActivityAgentIds = result.data.liveActivityAgentIds,
-                                    offlineAnswerStamp = answerStamp,
-                                    federateChannels = result.data.federateChannels
-                                )
-                            )
-                            if (normalizedScope != scope) removeChannelSlice(scope, bumpRevision = true)
-                            applyPeerAgentChannelPresence(
-                                request = peerPresenceRequest,
-                                serverId = serverKey,
-                                profiles = members,
-                                liveActivityAgentIds = result.data.liveActivityAgentIds
-                            )
-                            channelPeerPresenceTransports =
-                                channelPeerPresenceTransports + (normalizedScope to peerPresenceRequest?.transport)
-                            logger(
-                                "shared_server_channel_members_load_result serverId=$serverKey " +
-                                    "channelId=$normalizedChannelId result=content members=${members.size}"
-                            )
-                            DataResult.Content(
-                                ChannelMemberSnapshot(
-                                    channelId = ChannelId(normalizedChannelId),
-                                    members = members,
-                                    externalMembers = result.data.externalMembers,
-                                    canAddMembers = result.data.canAddMembers,
-                                    canRemoveMembers = result.data.canRemoveMembers,
-                                    canChangeMemberRoles = result.data.canChangeMemberRoles,
-                                    liveActivityAgentIds = result.data.liveActivityAgentIds,
-                                    federateChannels = result.data.federateChannels
-                                )
-                            )
-                        }
-                        is DataResult.Empty -> {
-                            bumpChannelSliceRevision(scope)
-                            putChannelSlice(
-                                scope,
-                                SharedServerChannelMembersSlice(
-                                    environmentId = scope.environmentId,
-                                    accountId = scope.accountId,
-                                    serverId = serverKey,
-                                    channelId = channelKey,
-                                    ownerWriteGeneration = admittedBinding.writeGeneration,
-                                    members = emptyList(),
-                                    canAddMembers =
-                                        previousForBinding
-                                            ?.takeIf { it.canAddMembersKnown }
-                                            ?.canAddMembers
-                                            ?: false,
-                                    canAddMembersKnown = previousForBinding?.canAddMembersKnown == true,
-                                    status = SharedServerMembersLoadStatus.Loaded,
-                                    errorCode = null,
-                                    offlineAnswerStamp = answerStamp,
-                                    federateChannels = previousForBinding?.takeUnless { it.storedStandIn }?.federateChannels
-                                )
-                            )
-                            logger("shared_server_channel_members_load_result serverId=$serverKey channelId=$channelKey result=empty")
-                            result
-                        }
-                        is DataResult.Error -> {
-                            bumpChannelSliceRevision(scope)
-                            if (result.isConversationAccessLost()) {
-                                markLostChannelInMemory(scope, result.error.code)
-                                forgetScope = scope
-                            } else {
-                                markChannelFailure(scope, previousForBinding, result.error.code)
-                            }
-                            logger(
-                                "shared_server_channel_members_load_result serverId=$serverKey " +
-                                    "channelId=$channelKey result=error code=${result.error.code}"
-                            )
-                            result
-                        }
-                        is DataResult.NoPermission -> {
-                            bumpChannelSliceRevision(scope)
-                            if (result.isConversationAccessLost()) {
-                                markLostChannelInMemory(scope, result.blocker.code)
-                                forgetScope = scope
-                            } else {
-                                markChannelFailure(scope, previousForBinding, result.blocker.code)
-                            }
-                            logger(
-                                "shared_server_channel_members_load_result serverId=$serverKey " +
-                                    "channelId=$channelKey result=no_permission code=${result.blocker.code}"
-                            )
-                            result
-                        }
-                    }
+                    markChannelFailure(scope, previousForBinding, error.error.code)
+                    return@withLock error
                 }
-            // A fresh answer re-opens the offline mirror; lost access forgets it outside [mutex].
-            reopenScope?.let { channelMembersOffline?.reopen(it) }
-            forgetScope?.let { channelMembersOffline?.forget(it) }
-            committed
+            if (currentChannelMembersOwner(ServerId(serverKey)) != admittedBinding) {
+                logger(
+                    "shared_server_channel_members_load_result serverId=$serverKey " +
+                        "channelId=$channelKey result=stale_owner_ignored"
+                )
+                return@withLock staleChannelMembersOwnerResult()
+            }
+            when (result) {
+                is DataResult.Content -> {
+                    val normalizedChannelId = result.data.channelId.value.trim().ifBlank { channelKey }
+                    val normalizedScope = admittedBinding.scope(ChannelId(normalizedChannelId))
+                        ?: return@withLock staleChannelMembersOwnerResult()
+                    val members =
+                        authoritativeProfilesForPublication(
+                            key = serverKey,
+                            profiles =
+                                result.data.members
+                                    .distinctBy { "${it.kind.name}:${it.id.value.trim()}" }
+                                    .filterDeletedAgents(serverKey)
+                        )
+                    // A fresh answer: the offline mirror may store this channel again (after a lost-access drop).
+                    channelMembersOffline?.reopen(normalizedScope)
+                    putChannelSlice(
+                        normalizedScope,
+                        SharedServerChannelMembersSlice(
+                            environmentId = normalizedScope.environmentId,
+                            accountId = normalizedScope.accountId,
+                            serverId = serverKey,
+                            channelId = normalizedChannelId,
+                            ownerWriteGeneration = admittedBinding.writeGeneration,
+                            members = members,
+                            externalMembers = result.data.externalMembers,
+                            canAddMembers = result.data.canAddMembers,
+                            canRemoveMembers = result.data.canRemoveMembers,
+                            canChangeMemberRoles = result.data.canChangeMemberRoles,
+                            canAddMembersKnown = true,
+                            status = SharedServerMembersLoadStatus.Loaded,
+                            errorCode = null,
+                            liveActivityAgentIds = result.data.liveActivityAgentIds,
+                            offlineAnswerStamp = answerStamp,
+                            federateChannels = result.data.federateChannels
+                        )
+                    )
+                    if (normalizedScope != scope) removeChannelSlice(scope)
+                    applyPeerAgentChannelPresence(
+                        request = peerPresenceRequest,
+                        serverId = serverKey,
+                        profiles = members,
+                        liveActivityAgentIds = result.data.liveActivityAgentIds
+                    )
+                    channelPeerPresenceTransports =
+                        channelPeerPresenceTransports + (normalizedScope to peerPresenceRequest?.transport)
+                    logger(
+                        "shared_server_channel_members_load_result serverId=$serverKey " +
+                            "channelId=$normalizedChannelId result=content members=${members.size}"
+                    )
+                    return@withLock DataResult.Content(
+                        ChannelMemberSnapshot(
+                            channelId = ChannelId(normalizedChannelId),
+                            members = members,
+                            externalMembers = result.data.externalMembers,
+                            canAddMembers = result.data.canAddMembers,
+                            canRemoveMembers = result.data.canRemoveMembers,
+                            canChangeMemberRoles = result.data.canChangeMemberRoles,
+                            liveActivityAgentIds = result.data.liveActivityAgentIds,
+                            federateChannels = result.data.federateChannels
+                        )
+                    )
+                }
+                is DataResult.Empty -> {
+                    putChannelSlice(
+                        scope,
+                        SharedServerChannelMembersSlice(
+                            environmentId = scope.environmentId,
+                            accountId = scope.accountId,
+                            serverId = serverKey,
+                            channelId = channelKey,
+                            ownerWriteGeneration = admittedBinding.writeGeneration,
+                            members = emptyList(),
+                            canAddMembers =
+                                previousForBinding
+                                    ?.takeIf { it.canAddMembersKnown }
+                                    ?.canAddMembers
+                                    ?: false,
+                            canAddMembersKnown = previousForBinding?.canAddMembersKnown == true,
+                            status = SharedServerMembersLoadStatus.Loaded,
+                            errorCode = null,
+                            offlineAnswerStamp = answerStamp,
+                            federateChannels = previousForBinding?.takeUnless { it.storedStandIn }?.federateChannels
+                        )
+                    )
+                    logger("shared_server_channel_members_load_result serverId=$serverKey channelId=$channelKey result=empty")
+                }
+                is DataResult.Error -> {
+                    if (result.isConversationAccessLost()) {
+                        dropLostChannel(scope, result.error.code)
+                    } else {
+                        markChannelFailure(scope, previousForBinding, result.error.code)
+                    }
+                    logger(
+                        "shared_server_channel_members_load_result serverId=$serverKey " +
+                            "channelId=$channelKey result=error code=${result.error.code}"
+                    )
+                }
+                is DataResult.NoPermission -> {
+                    if (result.isConversationAccessLost()) {
+                        dropLostChannel(scope, result.blocker.code)
+                    } else {
+                        markChannelFailure(scope, previousForBinding, result.blocker.code)
+                    }
+                    logger(
+                        "shared_server_channel_members_load_result serverId=$serverKey " +
+                            "channelId=$channelKey result=no_permission code=${result.blocker.code}"
+                    )
+                }
+            }
+            result
         }
     }
 
@@ -4797,54 +4644,86 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                 memberScopedMentions = memberScopedMentions,
                 excludeOutsiderGuests = excludeOutsiderGuests,
             )
-        val currentSlice = _state.value.memberSuggestionSlices[suggestionScope] ?: SharedMembersMemberSuggestionSlice()
-        if (
-            !force &&
-            (currentSlice.status == SharedMembersLoadStatus.Loaded ||
-                currentSlice.status == SharedMembersLoadStatus.InFlight)
-        ) {
-            logger("shared_server_members_suggestions_skip serverId=$key reason=loaded_or_inflight")
-            return
+        // Atomically claim the InFlight transition BEFORE any suspending call (`hydrateFromDurable`,
+        // `refreshMembersForSuggestions`, or `loadChannelMembers`) so concurrent callers (such as
+        // `ThreadPage` route mount + `@` trigger) never both pass the Idle check and double-fetch.
+        var seededEmpty = false
+        while (true) {
+            val snapshot = _state.value
+            val currentSlice = snapshot.memberSuggestionSlices[suggestionScope] ?: SharedMembersMemberSuggestionSlice()
+            if (
+                !force &&
+                (currentSlice.status == SharedMembersLoadStatus.Loaded ||
+                    currentSlice.status == SharedMembersLoadStatus.InFlight)
+            ) {
+                logger("shared_server_members_suggestions_skip serverId=$key reason=loaded_or_inflight")
+                return
+            }
+            val seededInMemory =
+                if (currentSlice.suggestions.isNotEmpty()) {
+                    currentSlice.suggestions
+                } else {
+                    buildCurrentMemberSuggestions(
+                        suggestionScope = suggestionScope,
+                        stateSnapshot = snapshot,
+                    )
+                }
+            val nextSlice =
+                currentSlice.copy(
+                    suggestions = seededInMemory,
+                    status = SharedMembersLoadStatus.InFlight,
+                    errorCode = null,
+                )
+            val nextState =
+                snapshot.copy(
+                    memberSuggestionSlices = snapshot.memberSuggestionSlices + (suggestionScope to nextSlice)
+                )
+            if (_state.compareAndSet(snapshot, nextState)) {
+                seededEmpty = seededInMemory.isEmpty()
+                break
+            }
         }
         if (!memberScopedMentions) {
             hydrateFromDurable(ServerId(key))
         }
-        val offlineChannelStored =
-            normalizedMentionChannelId?.let { channelId ->
-                val binding = currentChannelMembersOwner(ServerId(key))
-                val channelScope = binding?.scope(ChannelId(channelId))
-                val existingInMemory =
-                    channelScope?.let { scope ->
-                        _state.value.channelMemberSlices[scope]
-                            ?.takeIf { it.ownerWriteGeneration == binding.writeGeneration }
+        if (seededEmpty) {
+            val offlineChannelStored =
+                normalizedMentionChannelId?.let { channelId ->
+                    val binding = currentChannelMembersOwner(ServerId(key))
+                    val channelScope = binding?.scope(ChannelId(channelId))
+                    val existingInMemory =
+                        channelScope?.let { scope ->
+                            _state.value.channelMemberSlices[scope]
+                                ?.takeIf { it.ownerWriteGeneration == binding.writeGeneration }
+                        }
+                    if (
+                        channelScope != null &&
+                        (existingInMemory == null || (existingInMemory.members.isEmpty() && existingInMemory.status != SharedServerMembersLoadStatus.Loaded))
+                    ) {
+                        channelMembersOffline?.read(channelScope)
+                    } else {
+                        null
                     }
-                if (
-                    channelScope != null &&
-                    (existingInMemory == null || (existingInMemory.members.isEmpty() && existingInMemory.status != SharedServerMembersLoadStatus.Loaded))
-                ) {
-                    channelMembersOffline?.read(channelScope)
-                } else {
-                    null
                 }
-            }
-        val seededSuggestions =
-            if (currentSlice.suggestions.isNotEmpty()) {
-                currentSlice.suggestions
-            } else {
+            val hydratedSeed =
                 buildCurrentMemberSuggestions(
                     suggestionScope = suggestionScope,
                     offlineChannelStored = offlineChannelStored,
                 )
+            if (hydratedSeed.isNotEmpty()) {
+                _state.update { current ->
+                    val liveSlice = current.memberSuggestionSlices[suggestionScope] ?: return@update current
+                    if (liveSlice.status != SharedMembersLoadStatus.InFlight || liveSlice.suggestions.isNotEmpty()) {
+                        current
+                    } else {
+                        current.copy(
+                            memberSuggestionSlices =
+                                current.memberSuggestionSlices + (suggestionScope to liveSlice.copy(suggestions = hydratedSeed))
+                        )
+                    }
+                }
             }
-        setMemberSuggestionSlice(
-            scope = suggestionScope,
-            slice =
-                currentSlice.copy(
-                    suggestions = seededSuggestions,
-                    status = SharedMembersLoadStatus.InFlight,
-                    errorCode = null
-                )
-        )
+        }
         if (memberScopedMentions) {
             loadScopedMemberSuggestions(
                 serverId = key,
@@ -4995,26 +4874,20 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         suggestionScope: SharedMembersMentionScope,
         stateSnapshot: SharedServerMembersState = _state.value,
         offlineChannelStored: StoredChannelMembers? = null,
-        channelSnapshotOverride: ChannelMemberSnapshot? = null,
     ): List<SharedMembersMemberSuggestion> {
         val serverKey = suggestionScope.serverId.normalizedServerMembersId() ?: return emptyList()
         val channelBinding = currentChannelMembersOwner(ServerId(serverKey))
         val channelSlice =
-            if (channelSnapshotOverride == null) {
-                suggestionScope.mentionChannelId?.let { channelId ->
-                    channelBinding
-                        ?.scope(ChannelId(channelId))
-                        ?.let { scope ->
-                            stateSnapshot.channelMemberSlices[scope]
-                                ?.takeIf { it.ownerWriteGeneration == channelBinding.writeGeneration && !it.accessLost }
-                        }
-                }
-            } else {
-                null
+            suggestionScope.mentionChannelId?.let { channelId ->
+                channelBinding
+                    ?.scope(ChannelId(channelId))
+                    ?.let { scope ->
+                        stateSnapshot.channelMemberSlices[scope]
+                            ?.takeIf { it.ownerWriteGeneration == channelBinding.writeGeneration && !it.accessLost }
+                    }
             }
         val channelMembers =
             when {
-                channelSnapshotOverride != null -> channelSnapshotOverride.members
                 channelSlice != null && (channelSlice.members.isNotEmpty() || channelSlice.status == SharedServerMembersLoadStatus.Loaded) ->
                     channelSlice.members
                 offlineChannelStored != null ->
@@ -5026,7 +4899,6 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
             }
         val externalMembers =
             when {
-                channelSnapshotOverride != null -> channelSnapshotOverride.externalMembers
                 channelSlice != null && (channelSlice.externalMembers.isNotEmpty() || channelSlice.status == SharedServerMembersLoadStatus.Loaded) ->
                     channelSlice.externalMembers
                 offlineChannelStored != null -> offlineChannelStored.externalMembers
@@ -5035,7 +4907,7 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         if (suggestionScope.memberScopedMentions) {
             if (suggestionScope.mentionChannelId == null) return emptyList()
             return channelMembers.toServerMembersMemberSuggestions(localServerId = serverKey) +
-                externalMembers.toExternalMemberMentionSuggestions(serverKey)
+                externalMembers.toExternalMemberMentionSuggestions(localServerId = serverKey)
         }
         val directoryBinding = currentDirectoryOwnerBinding(ServerId(serverKey))
         val matchingEntry =
@@ -5056,7 +4928,6 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         val inChannelIds = channelMembers.map { it.id.value }.toSet()
         val directoryForSuggestions =
             if (suggestionScope.excludeOutsiderGuests) {
-                // A Guest joins only its bound channel: never offered outside a private/joint channel.
                 serverMembers.filter { member ->
                     member.id.value in inChannelIds || member.listedForMembersReader(showGuests = false)
                 }
@@ -5093,92 +4964,52 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         suggestionScope: SharedMembersMentionScope,
         preserveExistingOnEmpty: Boolean
     ) {
-        val hadLoadedRoster = holdsServerLoadedRoster(ServerId(serverId))
-        val result: DataResult<Unit>
-        val preloadedChannelSnapshot: ChannelMemberSnapshot?
-        if (hadLoadedRoster && mentionChannelId != null) {
-            val pair =
-                coroutineScope {
-                    val channelDeferred =
-                        async {
-                            loadChannelMembersBestEffort(
-                                serverId = serverId,
-                                mentionChannelId = mentionChannelId
-                            )?.also { snapshot ->
-                                val interim =
-                                    buildCurrentMemberSuggestions(
-                                        suggestionScope = suggestionScope,
-                                        channelSnapshotOverride = snapshot,
-                                    )
-                                if (interim.isNotEmpty()) {
-                                    val current =
-                                        _state.value.memberSuggestionSlices[suggestionScope]
-                                            ?: SharedMembersMemberSuggestionSlice()
-                                    if (current.status == SharedMembersLoadStatus.InFlight) {
-                                        setMemberSuggestionSlice(
-                                            scope = suggestionScope,
-                                            slice = current.copy(suggestions = interim, errorCode = null)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    val membersResult =
-                        runCatchingPreservingCancellation {
-                            refreshMembersForSuggestions(ServerId(serverId))
-                        }
-                    membersResult to channelDeferred.await()
-                }
-            result =
-                pair.first.getOrElse { throwable ->
-                    logger("shared_server_members_suggestions_members_result serverId=$serverId result=exception message=${throwable.message.orEmpty()}")
-                    setMemberSuggestionFailure(suggestionScope, "members_exception")
-                    return
-                }
-            preloadedChannelSnapshot = pair.second
-        } else {
-            result =
-                runCatchingPreservingCancellation {
-                    refreshMembersForSuggestions(ServerId(serverId))
-                }.getOrElse { throwable ->
-                    logger("shared_server_members_suggestions_members_result serverId=$serverId result=exception message=${throwable.message.orEmpty()}")
-                    setMemberSuggestionFailure(suggestionScope, "members_exception")
-                    return
-                }
-            preloadedChannelSnapshot = null
-        }
+        val result =
+            runCatchingPreservingCancellation {
+                refreshMembersForSuggestions(ServerId(serverId))
+            }.getOrElse { throwable ->
+                logger("shared_server_members_suggestions_members_result serverId=$serverId result=exception message=${throwable.message.orEmpty()}")
+                setMemberSuggestionFailure(suggestionScope, "members_exception")
+                return
+            }
         when (result) {
             is DataResult.Content -> {
-                if (mentionChannelId != null && preloadedChannelSnapshot == null) {
-                    val directoryInterim = buildCurrentMemberSuggestions(suggestionScope)
-                    if (directoryInterim.isNotEmpty()) {
-                        val current =
-                            _state.value.memberSuggestionSlices[suggestionScope]
-                                ?: SharedMembersMemberSuggestionSlice()
-                        if (current.suggestions.isEmpty()) {
-                            setMemberSuggestionSlice(
-                                scope = suggestionScope,
-                                slice = current.copy(suggestions = directoryInterim, errorCode = null)
-                            )
-                        }
-                    }
-                }
                 // The directory part follows the Members page's guest rule; a guest still comes in
                 // through the mention channel's own roster below (web: the server lists guests only
                 // to owners and admins, a channel roster lists its guests to everyone in it).
+                val serverMembers = mentionDirectoryMembers(serverId)
                 val channelSnapshot =
-                    preloadedChannelSnapshot
-                        ?: mentionChannelId?.let { channelId ->
-                            loadChannelMembersBestEffort(
-                                serverId = serverId,
-                                mentionChannelId = channelId
-                            )
+                    mentionChannelId?.let { channelId ->
+                        loadChannelMembersBestEffort(
+                            serverId = serverId,
+                            mentionChannelId = channelId
+                        )
+                    }
+                val channelMembers = channelSnapshot?.members.orEmpty()
+                val inChannelIds = channelMembers.map { it.id.value }.toSet()
+                val directoryForSuggestions =
+                    if (suggestionScope.excludeOutsiderGuests) {
+                        // A Guest joins only its bound channel: never offered outside a private/joint channel.
+                        serverMembers.filter { member ->
+                            member.id.value in inChannelIds || member.listedForMembersReader(showGuests = false)
                         }
+                    } else {
+                        serverMembers
+                    }
                 val suggestions =
-                    buildCurrentMemberSuggestions(
-                        suggestionScope = suggestionScope,
-                        channelSnapshotOverride = channelSnapshot,
-                    )
+                    if (mentionChannelId == null) {
+                        directoryForSuggestions.toServerMembersMemberSuggestions()
+                    } else {
+                        directoryForSuggestions.toServerMembersMemberSuggestions(
+                            localServerId = serverId,
+                            inMentionChannelIds = inChannelIds
+                        ).mergeServerMembersMentionChannelSuggestions(
+                            channelMembers.toServerMembersMemberSuggestions(
+                                localServerId = serverId,
+                                inMentionChannel = true
+                            )
+                        ) + channelSnapshot?.externalMembers.orEmpty().toExternalMemberMentionSuggestions(serverId)
+                    }
                 setMemberSuggestionSlice(
                     scope = suggestionScope,
                     slice = loadedMemberSuggestionSlice(suggestionScope, suggestions, preserveExistingOnEmpty)
@@ -5186,13 +5017,12 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
             }
             is DataResult.Empty -> {
                 val channelSnapshot =
-                    preloadedChannelSnapshot
-                        ?: mentionChannelId?.let { channelId ->
-                            loadChannelMembersBestEffort(
-                                serverId = serverId,
-                                mentionChannelId = channelId
-                            )
-                        }
+                    mentionChannelId?.let { channelId ->
+                        loadChannelMembersBestEffort(
+                            serverId = serverId,
+                            mentionChannelId = channelId
+                        )
+                    }
                 setMemberSuggestionSlice(
                     scope = suggestionScope,
                     slice =
@@ -5205,18 +5035,8 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                         )
                 )
             }
-            is DataResult.Error ->
-                setMemberSuggestionFailure(
-                    scope = suggestionScope,
-                    errorCode = result.error.code,
-                    clearSuggestions = result.isConversationAccessLost(),
-                )
-            is DataResult.NoPermission ->
-                setMemberSuggestionFailure(
-                    scope = suggestionScope,
-                    errorCode = result.blocker.code,
-                    clearSuggestions = result.isConversationAccessLost(),
-                )
+            is DataResult.Error -> setMemberSuggestionFailure(suggestionScope, result.error.code)
+            is DataResult.NoPermission -> setMemberSuggestionFailure(suggestionScope, result.blocker.code)
         }
     }
 
@@ -5272,18 +5092,8 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                             preserveExistingOnEmpty = preserveExistingOnEmpty
                         )
                 )
-            is DataResult.Error ->
-                setMemberSuggestionFailure(
-                    scope = suggestionScope,
-                    errorCode = result.error.code,
-                    clearSuggestions = result.isConversationAccessLost(),
-                )
-            is DataResult.NoPermission ->
-                setMemberSuggestionFailure(
-                    scope = suggestionScope,
-                    errorCode = result.blocker.code,
-                    clearSuggestions = result.isConversationAccessLost(),
-                )
+            is DataResult.Error -> setMemberSuggestionFailure(suggestionScope, result.error.code)
+            is DataResult.NoPermission -> setMemberSuggestionFailure(suggestionScope, result.blocker.code)
         }
     }
 
@@ -5566,15 +5376,13 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
 
     private fun setMemberSuggestionFailure(
         scope: SharedMembersMentionScope,
-        errorCode: String?,
-        clearSuggestions: Boolean = false,
+        errorCode: String?
     ) {
         val currentSlice = _state.value.memberSuggestionSlices[scope] ?: SharedMembersMemberSuggestionSlice()
         setMemberSuggestionSlice(
             scope = scope,
             slice =
                 currentSlice.copy(
-                    suggestions = if (clearSuggestions) emptyList() else currentSlice.suggestions,
                     status = SharedMembersLoadStatus.Error,
                     errorCode = errorCode
                 )
@@ -5606,10 +5414,10 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
     }
 
     /**
-     * Lost access to the channel (non-auth 403 / 404): its rows leave memory, so neither the page
-     * nor suggestion slices show them again. Caller holds [mutex] and forgets disk outside [mutex].
+     * Lost access to the channel (non-auth 403 / 404): its rows leave memory and disk, so neither the
+     * page nor a cold start shows them again. Caller holds [mutex].
      */
-    private fun markLostChannelInMemory(scope: SharedServerChannelMembersScope, code: String) {
+    private suspend fun dropLostChannel(scope: SharedServerChannelMembersScope, code: String) {
         val current = _state.value.channelMemberSlices[scope]
         putChannelSlice(
             scope,
@@ -5624,15 +5432,7 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                 accessLost = true,
             )
         )
-        _state.value =
-            _state.value.let { stateSnapshot ->
-                stateSnapshot.copy(
-                    memberSuggestionSlices =
-                        stateSnapshot.memberSuggestionSlices.filterKeys { suggestionScope ->
-                            !(suggestionScope.serverId == scope.serverId && suggestionScope.mentionChannelId == scope.channelId)
-                        }
-                )
-            }
+        channelMembersOffline?.forget(scope)
     }
 
     private fun markChannelFailure(
@@ -5902,12 +5702,6 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
      */
     private fun removeLostAccessRoster(key: String, binding: SharedServerChannelMembersOwnerBinding) {
         removeEntry(key)
-        _state.value =
-            _state.value.let { current ->
-                current.copy(
-                    memberSuggestionSlices = current.memberSuggestionSlices.filterKeys { it.serverId != key }
-                )
-            }
         jointActors?.clearServer(ServerId(key))
         publishedProcessVersionsByOwner.remove(binding)
         synchronized(recencyLock) { serverRecency.remove(key) }
@@ -5933,13 +5727,9 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
     private fun pruneChannelPeerPresenceTransports() {
         val slices = _state.value.channelMemberSlices
         channelPeerPresenceTransports = channelPeerPresenceTransports.filterKeys { it in slices }
-        pruneChannelLoadState()
     }
 
-    private fun removeChannelSlice(scope: SharedServerChannelMembersScope, bumpRevision: Boolean = true) {
-        if (bumpRevision) {
-            bumpChannelSliceRevision(scope)
-        }
+    private fun removeChannelSlice(scope: SharedServerChannelMembersScope) {
         channelPeerPresenceTransports = channelPeerPresenceTransports - scope
         _state.value =
             _state.value.copy(
@@ -5961,7 +5751,6 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         val scope = binding.scope(ChannelId(channelKey)) ?: return
         val current = _state.value.channelMemberSlices[scope] ?: return
         if (current.ownerWriteGeneration != binding.writeGeneration) return
-        bumpChannelSliceRevision(scope)
         val nextMembers =
             if (addedOnServer != null) {
                 // A joint channel's roster may hold this person only through the peer server; an
@@ -5997,7 +5786,6 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         val scope = binding.scope(ChannelId(channelKey)) ?: return
         val current = _state.value.channelMemberSlices[scope] ?: return
         if (current.ownerWriteGeneration != binding.writeGeneration) return
-        bumpChannelSliceRevision(scope)
         putChannelSlice(
             scope,
             current.copy(

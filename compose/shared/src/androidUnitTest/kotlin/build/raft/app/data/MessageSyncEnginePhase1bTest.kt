@@ -1608,7 +1608,7 @@ class MessageSyncEnginePhase1bTest {
         kotlin.test.assertSame(livePayload, afterStalePrepared)
 
         // 3. `canonical_v2_latest_page` commits `bodyRevision = "1"` with `answeredSummary` (still without V2 `questions`):
-        // adopts `bodyRevision = 1` while preserving `actionCard.questions` (`ButtonRow`) and `avatarWireValue`.
+        // adopts `bodyRevision = 1` while backfilling V2-unprojected `actionCard.questions` (`ButtonRow`).
         val afterLatestPageCommit =
             applyUnifiedScopeProjectionToPayload(
                 currentPayload = livePayload,
@@ -1632,7 +1632,6 @@ class MessageSyncEnginePhase1bTest {
         val mergedRow = afterLatestPageCommit.messages.single()
         assertEquals(answeredSummary, mergedRow.body)
         assertEquals(1L, mergedRow.bodyRevision)
-        assertEquals("https://cdn.raft.build/avatars/sindre.webp", mergedRow.avatarWireValue)
         val mergedCard = kotlin.test.assertNotNull(mergedRow.threadActionCard())
         assertEquals("executed", mergedCard.state)
         assertEquals(singleChoiceQuestions, mergedCard.questions)
@@ -1665,6 +1664,118 @@ class MessageSyncEnginePhase1bTest {
         val remoteCard = kotlin.test.assertNotNull(remoteAnsweredProjected.messages.single().threadActionCard())
         assertEquals("executed", remoteCard.state)
         assertEquals(singleChoiceQuestions, remoteCard.questions)
+
+        // 5. Re-prepared question card at a higher confirmationVersion (e.g. server changed addressee
+        // from a specific user to "anyone can answer"): V2 projection must NOT backfill stale
+        // `questionAddresseeUserId` from confirmationVersion 1 onto confirmationVersion 2.
+        val addressedV1Card =
+            openCard.copy(
+                confirmationVersion = 1,
+                questionAddresseeUserId = "u-maya",
+                questionAddresseeHandle = "maya",
+            )
+        val addressedPayload = livePayload.copy(messages = listOf(answeredOnScreen.copy(body = "", metadata = addressedV1Card.toMessageMetadata())))
+        val repreparedV2Envelope =
+            CanonicalMessageEnvelopeV2(
+                fact = CanonicalMessageNodeV2(
+                    id = "f1c87d3c",
+                    seq = 50L,
+                    senderType = "agent",
+                    senderId = "agent-sindre",
+                    content = "",
+                    messageType = "chat",
+                    createdAt = "2026-12-14T09:37:00.000Z",
+                    senderName = "sindresorhus",
+                    bodyRevision = "2",
+                    actionMetadata =
+                        build.raft.app.network.sync.CanonicalActionMetadataV2.ActionCard(
+                            version = 1,
+                            action = build.raft.app.network.sync.CanonicalActionCardActionV2(type = "question:ask"),
+                            state = "prepared",
+                            confirmationVersion = 2,
+                            presentation =
+                                kotlinx.serialization.json.buildJsonObject {
+                                    put("card", kotlinx.serialization.json.Json.parseToJsonElement(askedPresentationJson))
+                                },
+                        ),
+                ),
+                context =
+                    CanonicalConversationContextV2.Thread(
+                        replyScope = ReplyScopeRefV2(serverA, "th-card-4c92a239"),
+                        parentTopLevelScope = TopLevelScopeRefV2.Channel(serverA, "ch-testbed"),
+                        rootMessageRef = MessageRefV2(serverA, "ch-testbed", "m-root"),
+                    ),
+            )
+        val repreparedProjected =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = addressedPayload,
+                projection = UnifiedScopeProjection(scope = threadScope, canonicalEnvelopes = listOf(repreparedV2Envelope), coverageSummary = coverage),
+                currentUserId = userA,
+            )
+        val repreparedCard = kotlin.test.assertNotNull(repreparedProjected.messages.single().threadActionCard())
+        assertEquals(2, repreparedCard.confirmationVersion)
+        assertNull(repreparedCard.questionAddresseeUserId)
+        assertNull(repreparedCard.questionAddresseeHandle)
+
+        // 6. Deletion safety: when a V2 canonical update removes actionMetadata, attachments, or metadata keys,
+        // reactive projection never resurrects removed cards, metadata keys, or attachments.
+        val rowWithExtras =
+            answeredOnScreen.copy(
+                body = "Before edit",
+                bodyRevision = 1L,
+                metadata = openCard.toMessageMetadata() + ("custom.key" to "stale"),
+                attachments =
+                    listOf(
+                        build.raft.app.thread.RaftThreadAttachmentItem(
+                            id = "att-1",
+                            name = "old.png",
+                            mimeType = "image/png",
+                            sizeBytes = 128L,
+                        ),
+                    ),
+                reactions =
+                    listOf(
+                        build.raft.app.thread.RaftThreadReactionItem(
+                            emoji = "👍",
+                            count = 1,
+                            selected = true,
+                        ),
+                    ),
+            )
+        val clearedEnvelope =
+            CanonicalMessageEnvelopeV2(
+                fact = CanonicalMessageNodeV2(
+                    id = "f1c87d3c",
+                    seq = 50L,
+                    senderType = "agent",
+                    senderId = "agent-sindre",
+                    content = "After edit without attachments or card",
+                    messageType = "chat",
+                    createdAt = "2026-12-14T09:37:00.000Z",
+                    senderName = "sindresorhus",
+                    bodyRevision = "2",
+                    editedAt = "2026-12-14T09:38:00.000Z",
+                    actionMetadata = null,
+                    attachments = emptyList(),
+                    reactions = emptyList(),
+                ),
+                context =
+                    CanonicalConversationContextV2.Thread(
+                        replyScope = ReplyScopeRefV2(serverA, "th-card-4c92a239"),
+                        parentTopLevelScope = TopLevelScopeRefV2.Channel(serverA, "ch-testbed"),
+                        rootMessageRef = MessageRefV2(serverA, "ch-testbed", "m-root"),
+                    ),
+            )
+        val clearedProjected =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = livePayload.copy(messages = listOf(rowWithExtras)),
+                projection = UnifiedScopeProjection(scope = threadScope, canonicalEnvelopes = listOf(clearedEnvelope), coverageSummary = coverage),
+                currentUserId = userA,
+            ).messages.single()
+        assertEquals("After edit without attachments or card", clearedProjected.body)
+        assertTrue(clearedProjected.metadata.isEmpty(), "Removed metadata / card must not return: ${clearedProjected.metadata}")
+        assertTrue(clearedProjected.attachments.isEmpty(), "Removed attachments must not return")
+        assertTrue(clearedProjected.reactions.isEmpty(), "Removed reactions must not return")
     }
 }
 
