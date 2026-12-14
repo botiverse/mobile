@@ -23,6 +23,7 @@ import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.ServerId
 import build.raft.app.thread.RaftMessageLinkInbox
+import build.raft.app.thread.isRaftLinkIdentifier
 import build.raft.app.thread.raftLinkPercentDecodeOrNull
 import build.raft.app.thread.raftOwnWebLinkPath
 import build.raft.app.thread.raftOwnWebLinkRawQueryOrNull
@@ -44,7 +45,7 @@ internal const val AGENT_DM_LINK_NAVIGATION_SOURCE: String = "agent_dm_link"
  * - `/s/<slug>/agent/<agentId>?intent=dm`
  * - `/s/<slug>/members?profile=agent:<agentId>&intent=dm`
  *
- * [serverSlug] and [agentId] are percent-decoded and guaranteed non-blank without `/`.
+ * [serverSlug] and [agentId] are percent-decoded and validated by [isRaftLinkIdentifier] (`[A-Za-z0-9_-]{1,128}`).
  */
 internal data class RaftAgentDmLink(
     val serverSlug: String,
@@ -123,14 +124,14 @@ internal fun parseRaftAgentDmLink(
 
     val slug =
         decodeAgentLinkPathSegmentOrNull(segments[1])
-            ?.takeIf { it.isNotBlank() && it == it.trim() && '/' !in it }
+            ?.takeIf(::isRaftLinkIdentifier)
             ?: return null
 
     return when {
         segments.size == 4 && segments[2] == "agent" -> {
             val agentId =
                 decodeAgentLinkPathSegmentOrNull(segments[3])
-                    ?.takeIf { it.isNotBlank() && it == it.trim() && '/' !in it }
+                    ?.takeIf(::isRaftLinkIdentifier)
                     ?: return null
             RaftAgentDmLink(serverSlug = slug, agentId = agentId)
         }
@@ -139,7 +140,7 @@ internal fun parseRaftAgentDmLink(
             if (!profile.startsWith(AGENT_DM_LINK_PROFILE_PREFIX)) return null
             val agentId =
                 profile.removePrefix(AGENT_DM_LINK_PROFILE_PREFIX)
-                    .takeIf { it.isNotBlank() && it == it.trim() && '/' !in it }
+                    .takeIf(::isRaftLinkIdentifier)
                     ?: return null
             RaftAgentDmLink(serverSlug = slug, agentId = agentId)
         }
@@ -298,7 +299,7 @@ internal interface RaftAgentDmLinkExecutionHost {
 
     fun homeSnapshotFor(serverId: ServerId): HomeSnapshot?
 
-    fun supplementOpenedDirectMessage(authority: OpenedDirectMessageAuthority, conversation: HomeDirectMessageRow)
+    suspend fun supplementOpenedDirectMessage(authority: OpenedDirectMessageAuthority, conversation: HomeDirectMessageRow)
 
     fun channelRepository(): ChannelRepository
 

@@ -146,9 +146,9 @@ class AgentDmLinkTest {
             parseRaftAgentDmLink("$prod/s/server/agent/agent-1/?intent=dm&x=1#bio", configuredWebUrl = null, appHosts = noHosts),
         )
         assertEquals(
-            RaftAgentDmLink(serverSlug = "my-server", agentId = "agent:1"),
+            RaftAgentDmLink(serverSlug = "my-server", agentId = "agent-1"),
             parseRaftAgentDmLink(
-                "https://APP.RAFT.BUILD./s/my%2Dserver/agent/agent%3A1?foo=bar&intent=dm",
+                "https://APP.RAFT.BUILD./s/my%2Dserver/agent/agent%2D1?foo=bar&intent=dm",
                 configuredWebUrl = null,
                 appHosts = noHosts,
             ),
@@ -201,9 +201,19 @@ class AgentDmLinkTest {
                 "$prod/s/server/agent/agent-1?intent=DM",
                 "$prod/s/server/agent/agent-1?intent=call",
                 "$prod/s/server/agent/agent-1?intent=&intent=dm",
-                // Disguised path separator in encoded segment.
+                // Disguised path separator, dot segments, query/hash escapes, and non-identifier characters.
                 "$prod/s/server/agent/agent-1%2Factivity?intent=dm",
                 "$prod/s/ser%2Fver/agent/agent-1?intent=dm",
+                "$prod/s/server/agent/agent%3F1?intent=dm",
+                "$prod/s/server/members?profile=agent%3Aagent%3F1&intent=dm",
+                "$prod/s/server/agent/..?intent=dm",
+                "$prod/s/server/agent/.?intent=dm",
+                "$prod/s/server/members?profile=agent%3A..&intent=dm",
+                "$prod/s/../agent/agent-1?intent=dm",
+                "$prod/s/server/agent/agent%231?intent=dm",
+                "$prod/s/server/members?profile=agent%3Aagent%231&intent=dm",
+                "$prod/s/server/agent/agent%252F1?intent=dm",
+                "$prod/s/server/agent/agent%3A1?intent=dm",
                 // Untrusted origins, non-https, relative paths, and malformed inputs.
                 "https://evil.example/s/server/agent/agent-1?intent=dm",
                 "https://app.raft.build.evil.example/s/server/agent/agent-1?intent=dm",
@@ -645,7 +655,7 @@ class AgentDmLinkTest {
 
         override fun homeSnapshotFor(serverId: ServerId): HomeSnapshot? = homeByServer[serverId.value]
 
-        override fun supplementOpenedDirectMessage(
+        override suspend fun supplementOpenedDirectMessage(
             authority: OpenedDirectMessageAuthority,
             conversation: HomeDirectMessageRow,
         ) {

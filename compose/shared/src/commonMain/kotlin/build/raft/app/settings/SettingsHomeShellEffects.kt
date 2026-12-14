@@ -782,7 +782,7 @@ internal suspend fun appShellOpenAgentDmLink(
                 override fun homeSnapshotFor(serverId: ServerId): HomeSnapshot? =
                     liveNav.homeStore.snapshotFor(serverId)
 
-                override fun supplementOpenedDirectMessage(
+                override suspend fun supplementOpenedDirectMessage(
                     authority: OpenedDirectMessageAuthority,
                     conversation: HomeDirectMessageRow,
                 ) {
