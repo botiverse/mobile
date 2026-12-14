@@ -4,13 +4,21 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import build.raft.app.withRaftFontWeight
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
@@ -19,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -152,15 +159,71 @@ internal fun RaftStickerHost(actions: ThreadRouteComposerActions?, active: Boole
 private fun OtterTile(atlas: ImageBitmap, pose: Int, modifier: Modifier) {
     val label = stringResource(Res.string.thread_otter_pose, pose + 1)
     Canvas(modifier.semantics { contentDescription = label }) {
-        val cell = atlas.width / 3
-        if (cell > 0 && atlas.height >= 3 * cell) {
-            drawImage(
-                image = atlas,
-                srcOffset = IntOffset((pose % 3) * cell, (pose / 3) * cell),
-                srcSize = IntSize(cell, cell),
-                dstSize = IntSize(size.width.toInt(), size.height.toInt())
+        drawOtter(atlas, pose, size.width.toInt())
+    }
+}
+
+private fun DrawScope.drawOtter(atlas: ImageBitmap, pose: Int, side: Int) {
+    val cell = atlas.width / 3
+    if (cell <= 0 || atlas.height < 3 * cell) return
+    drawImage(
+        image = atlas,
+        srcOffset = IntOffset((pose % 3) * cell, (pose / 3) * cell),
+        srcSize = IntSize(cell, cell),
+        dstSize = IntSize(side, side),
+        dstOffset = IntOffset((size.width.toInt() - side) / 2, 0),
+        filterQuality = FilterQuality.High,
+    )
+}
+
+// Fixed artwork coordinates keep the saved lettering independent of display density and font scale.
+@Composable
+private fun stickerArtwork(atlas: ImageBitmap, pose: Int, caption: String): ImageBitmap {
+    val measurer = rememberTextMeasurer()
+    val style = RaftTheme.typography.headline.withRaftFontWeight(FontWeight.ExtraBold)
+    return remember(atlas, pose, caption, style, measurer) {
+        val scale = 6
+        val side = 168 * scale
+        val density = Density(scale.toFloat())
+        val bitmap = ImageBitmap(side, side)
+        CanvasDrawScope().draw(
+            density, LayoutDirection.Ltr, androidx.compose.ui.graphics.Canvas(bitmap),
+            Size(side.toFloat(), side.toFloat())
+        ) {
+            drawOtter(atlas, pose, if (caption.isEmpty()) side else 141 * scale)
+            if (caption.isEmpty()) return@draw
+            fun measure(points: Float) = measurer.measure(
+                text = caption,
+                style = style.copy(fontSize = points.sp, lineHeight = 34.sp),
+                softWrap = false, maxLines = 1, density = density,
             )
+            var points = 28f
+            var text = measure(points)
+            while (text.size.width > 140 * scale && points > 10f) {
+                points = (points * 140 * scale / text.size.width - 0.1f).coerceAtLeast(10f)
+                text = measure(points)
+            }
+            val width = text.size.width + 22.dp.toPx()
+            val height = 44.dp.toPx()
+            val center = Offset(size.width / 2, size.height - 8.dp.toPx() - height / 2)
+            // Rotate the canvas before rasterization. Two filled paths avoid a dark hairline
+            // from antialiasing a white stroke over a coincident dark outer edge.
+            rotate(-5f, center) {
+                fun capsule(inset: Float, color: Color) {
+                    val radius = height / 2 - inset
+                    drawRoundRect(
+                        color, Offset(center.x - width / 2 + inset, center.y - radius),
+                        Size(width - 2 * inset, 2 * radius), CornerRadius(radius)
+                    )
+                }
+                capsule(0f, Color.White)
+                capsule(3.dp.toPx(), Color(0xFF231919))
+                drawText(text, color = Color.White, topLeft = Offset(
+                    center.x - text.size.width / 2f, center.y - text.size.height / 2f
+                ))
+            }
         }
+        bitmap
     }
 }
 
@@ -215,31 +278,16 @@ private fun StickerSheet(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             if (selected != null) {
-                Box(
-                    Modifier.size(168.dp).raftCaptureRef(onRef = { capture = it }),
-                    contentAlignment = Alignment.TopCenter
+                val artwork = stickerArtwork(atlas, selected, caption.trim())
+                val label = stringResource(Res.string.thread_otter_pose, selected + 1)
+                Canvas(
+                    Modifier.size(168.dp).semantics { contentDescription = label }
+                        .raftCaptureRef(onRef = { capture = it }, render = { artwork })
                 ) {
-                    OtterTile(atlas, selected, Modifier.size(if (caption.isBlank()) 168.dp else 141.dp))
-                    if (caption.isNotBlank()) {
-                        // These colors belong to the exported artwork, even in dark mode.
-                        val capsule = RoundedCornerShape(50)
-                        RaftText(
-                            text = caption.trim(),
-                            modifier = Modifier.align(Alignment.BottomCenter)
-                                .padding(start = 3.dp, end = 3.dp, bottom = 8.dp)
-                                .rotate(-5f)
-                                .background(Color(0xFF231919), capsule)
-                                .border(3.dp, Color.White, capsule)
-                                .padding(horizontal = 11.dp, vertical = 5.dp),
-                            color = Color.White,
-                            style = RaftTheme.typography.headline.withRaftFontWeight(FontWeight.ExtraBold)
-                                .copy(fontSize = 28.sp, lineHeight = 34.sp),
-                            autoSize = TextAutoSize.StepBased(10.sp, 28.sp, 0.5.sp),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Clip
-                        )
-                    }
+                    drawImage(
+                        artwork, dstSize = IntSize(size.width.toInt(), size.height.toInt()),
+                        filterQuality = FilterQuality.High,
+                    )
                 }
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
