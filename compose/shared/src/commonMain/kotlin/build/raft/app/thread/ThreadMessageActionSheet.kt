@@ -695,7 +695,7 @@ internal fun ThreadMessageActionSheet(
                         Column(
                             modifier =
                                 Modifier
-                                    .weight(1f)
+                                    .weight(1f, fill = false)
                                     .fillMaxWidth()
                                     .raftDrawerNestedScroll()
                                     .verticalScroll(scrollState)

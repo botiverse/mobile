@@ -1418,7 +1418,7 @@ class RaftDraftsTest {
         assertEquals(listOf(firstId), journal.listFailedSendsForServer("env-test", "u1", "s1").map { it.localId })
         assertEquals(
             ThreadPendingSendJournal.ConsumeResult.Deleted,
-            journal.consume(gen3, channelRoute, firstId),
+            journal.consumeAcrossGenerations(gen3, channelRoute, firstId),
         )
         assertEquals(emptyList(), journal.listFailedSendsForServer("env-test", "u1", "s1"))
 

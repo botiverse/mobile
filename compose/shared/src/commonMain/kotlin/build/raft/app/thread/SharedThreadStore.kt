@@ -4626,7 +4626,7 @@ internal class SharedThreadStore(
         val provenance = dataSource.currentReplyCacheProvenance() ?: return
         val currentPayload = _state.value.payload
         val route = currentPayload.resolveThreadRouteIdentity()
-        val cleanup = dataSource.clearPendingLocalSend(provenance, route, messageId)
+        val cleanup = dataSource.clearPendingLocalSendAcrossGenerations(provenance, route, messageId)
         if (dataSource.hasDurablePendingSendJournal &&
             cleanup == ThreadPendingSendJournal.ConsumeResult.Failed
         ) {
@@ -4651,7 +4651,7 @@ internal class SharedThreadStore(
         val provenance = dataSource.currentReplyCacheProvenance() ?: return
         val currentPayload = _state.value.payload
         val route = currentPayload.resolveThreadRouteIdentity()
-        val cleanup = dataSource.clearPendingLocalSend(provenance, route, messageId)
+        val cleanup = dataSource.clearPendingLocalSendAcrossGenerations(provenance, route, messageId)
         if (dataSource.hasDurablePendingSendJournal &&
             cleanup == ThreadPendingSendJournal.ConsumeResult.Failed
         ) {

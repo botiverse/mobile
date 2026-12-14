@@ -615,8 +615,12 @@ class ThreadPendingSendJournalTest {
 
                 val vBefore = restarted.changeVersion.value
                 assertEquals(
-                    ThreadPendingSendJournal.ConsumeResult.Deleted,
+                    ThreadPendingSendJournal.ConsumeResult.NotFound,
                     restarted.consume(afterSwitchAndRestart, channelRoute, failedMsg.id),
+                )
+                assertEquals(
+                    ThreadPendingSendJournal.ConsumeResult.Deleted,
+                    restarted.consumeAcrossGenerations(afterSwitchAndRestart, channelRoute, failedMsg.id),
                 )
                 assertTrue(restarted.changeVersion.value > vBefore)
                 assertEquals(
@@ -630,7 +634,7 @@ class ThreadPendingSendJournalTest {
                 assertTrue(restarted.restore(afterSwitchAndRestart, channelRoute).isEmpty())
                 assertEquals(
                     ThreadPendingSendJournal.ConsumeResult.NotFound,
-                    restarted.consume(afterSwitchAndRestart, channelRoute, failedMsg.id),
+                    restarted.consumeAcrossGenerations(afterSwitchAndRestart, channelRoute, failedMsg.id),
                 )
             }
         }
@@ -657,7 +661,7 @@ class ThreadPendingSendJournalTest {
 
                 assertEquals(
                     ThreadPendingSendJournal.ConsumeResult.Deleted,
-                    journal.consume(gen3, channelRoute, dupByLocal.id),
+                    journal.consumeAcrossGenerations(gen3, channelRoute, dupByLocal.id),
                 )
                 assertTrue(journal.restore(gen3, channelRoute).none { it.id == dupByLocal.id })
 

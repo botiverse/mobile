@@ -1211,6 +1211,49 @@ internal class ThreadPendingSendJournal private constructor(
     ): ConsumeResult {
         val result =
             synchronized(lock) {
+                val ownerScopeId = provenance.threadPendingSendOwnerScopeId ?: return@synchronized ConsumeResult.Failed
+                if (failureInjector?.rejectDeleteSafely() == true) return@synchronized ConsumeResult.Failed
+                var result = ConsumeResult.NotFound
+                runCatching {
+                    backend.transactionBlocking {
+                        val row =
+                            candidateRows(provenance, ownerScopeId)
+                                .filter { candidate -> candidate.localId == localId && candidate.matchesRoute(route) }
+                                .singleOrNull()
+                                ?: return@transactionBlocking
+                        val deleted = backend.deleteThreadPendingSend(
+                            environmentId = provenance.environmentId,
+                            principalId = provenance.principalId,
+                            serverId = provenance.serverId,
+                            ownerScopeId = ownerScopeId,
+                            authGeneration = provenance.authGeneration,
+                            selectionGeneration = provenance.selectionGeneration,
+                            routeInstanceKey = row.routeInstanceKey,
+                            localId = localId,
+                        )
+                        check(deleted == 1L) { "pending-send delete affected $deleted rows" }
+                        result = ConsumeResult.Deleted
+                    }
+                }.onFailure { result = ConsumeResult.Failed }
+                result
+            }
+        if (result == ConsumeResult.Deleted) bumpChangeVersion()
+        return result
+    }
+
+    /**
+     * User-initiated local send deletion (`dismissLocalFailedSend` / `cancelLocalSend`, `dm:@artin:#230`):
+     * matches across all `(ownerScopeId, authGeneration, selectionGeneration)` rows for the same
+     * `(environmentId, principalId, serverId)` and [route] (mirroring [restore] and [listFailedSendsForServer])
+     * while leaving generation-fenced [consume] intact for token-rotation rehome cleanup.
+     */
+    fun consumeAcrossGenerations(
+        provenance: ReplyCacheProvenance,
+        route: ThreadRouteIdentity,
+        localId: String,
+    ): ConsumeResult {
+        val result =
+            synchronized(lock) {
                 if (!provenance.hasCompleteStableIdentity()) return@synchronized ConsumeResult.Failed
                 if (provenance.threadPendingSendOwnerScopeId == null) return@synchronized ConsumeResult.Failed
                 if (failureInjector?.rejectDeleteSafely() == true) return@synchronized ConsumeResult.Failed
