@@ -1607,7 +1607,6 @@ internal fun HomeTitlebarResizeVisualScreen() {
             serverName = if (useLongServerName) "Raft Android Workspace" else "Raft",
             hasOtherServerUnread = true,
             notifications = emptyList(),
-            refreshing = false,
             topSafeArea = 0.dp,
             onServerBadgeClick = { useLongServerName = !useLongServerName },
             onNotificationToggle = {}
@@ -1661,7 +1660,6 @@ internal fun HomeNotificationCenterManyVisualScreen(scrolledToEnd: Boolean = fal
             hasOtherServerUnread = false,
             notifications = notifications,
             notificationCenterExpanded = true,
-            refreshing = false,
             topSafeArea = 0.dp,
             onServerBadgeClick = {},
             onNotificationToggle = {}
@@ -1719,7 +1717,6 @@ internal fun HomeNotificationCenterSecurityVisualScreen() {
             hasOtherServerUnread = false,
             notifications = notifications,
             notificationCenterExpanded = true,
-            refreshing = false,
             topSafeArea = 0.dp,
             onServerBadgeClick = {},
             onNotificationToggle = {}
@@ -1747,7 +1744,6 @@ internal fun HomeAppUpdateBannerVisualScreen() {
             serverName = "Raft Design",
             hasOtherServerUnread = false,
             notifications = emptyList(),
-            refreshing = false,
             topSafeArea = 0.dp,
             onServerBadgeClick = {},
             onNotificationToggle = {}
@@ -1802,7 +1798,6 @@ internal fun HomeNotificationTriggerStatesVisualScreen() {
             hasOtherServerUnread = false,
             notifications = emptyList(),
             notificationCenterExpanded = false,
-            refreshing = false,
             topSafeArea = 0.dp,
             onServerBadgeClick = {},
             onNotificationToggle = {}
@@ -1813,7 +1808,6 @@ internal fun HomeNotificationTriggerStatesVisualScreen() {
             hasOtherServerUnread = false,
             notifications = visualHomeNotifications(),
             notificationCenterExpanded = false,
-            refreshing = false,
             topSafeArea = 0.dp,
             onServerBadgeClick = {},
             onNotificationToggle = {}
@@ -1824,7 +1818,6 @@ internal fun HomeNotificationTriggerStatesVisualScreen() {
             hasOtherServerUnread = false,
             notifications = visualHomeNotifications(),
             notificationCenterExpanded = true,
-            refreshing = false,
             topSafeArea = 0.dp,
             onServerBadgeClick = {},
             onNotificationToggle = {}
@@ -1836,7 +1829,6 @@ internal fun HomeNotificationTriggerStatesVisualScreen() {
                 hasOtherServerUnread = false,
                 notifications = visualHomeNotifications(),
                 notificationCenterExpanded = false,
-                refreshing = false,
                 topSafeArea = 0.dp,
                 onServerBadgeClick = {},
                 onNotificationToggle = {}
