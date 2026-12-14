@@ -7,6 +7,8 @@ import build.raft.app.RaftPendingSendPromptLink
 import build.raft.app.RaftSendPromptLinkInbox
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.ThreadRouteIdentity
+import build.raft.app.agents.RaftAgentDmLinkInbox
+import build.raft.app.agents.RaftPendingAgentDmLink
 import build.raft.app.cmp.host.RaftCmpPageArgs
 import build.raft.app.data.SharedWindowNavigationCoordinator
 import build.raft.app.data.WindowNavigationAction
@@ -64,6 +66,9 @@ internal interface RaftShellNavigationIntakeHost {
 
     /** Opens a taken data-export deep link ([RaftDataExportLinkInbox]) via Data & privacy WebView or browser fallback. */
     suspend fun openDataExportLink(taken: RaftPendingDataExportLink) {}
+
+    /** Opens a taken agent-DM link ([RaftAgentDmLinkInbox]) by opening/creating the DM or falling back to the agent profile. */
+    suspend fun openAgentDmLink(taken: RaftPendingAgentDmLink) {}
 
     /** Opens the in-app Download Center ([SETTINGS_STORAGE_PAGE]) from a platform notification tap. */
     fun openDownloadCenter(taken: RaftPendingDownloadCenterLaunch) {}
@@ -145,6 +150,7 @@ internal class RaftShellNavigationIntake(
     private val sendPromptInbox: RaftSendPromptLinkInbox = RaftSendPromptLinkInbox.Process,
     private val downloadCenterInbox: RaftDownloadCenterLaunchInbox = RaftDownloadCenterLaunchInbox.Process,
     private val dataExportInbox: RaftDataExportLinkInbox = RaftDataExportLinkInbox.Process,
+    private val agentDmInbox: RaftAgentDmLinkInbox = RaftAgentDmLinkInbox.Process,
 ) {
     private val wakeups = Channel<Unit>(Channel.CONFLATED)
     private val pendingActivityServerId = MutableStateFlow<String?>(null)
@@ -185,6 +191,7 @@ internal class RaftShellNavigationIntake(
             launch { sendPromptInbox.pending.collect { pending -> if (pending != null) wake() } }
             launch { downloadCenterInbox.pending.collect { pending -> if (pending != null) wake() } }
             launch { dataExportInbox.pending.collect { pending -> if (pending != null) wake() } }
+            launch { agentDmInbox.pending.collect { pending -> if (pending != null) wake() } }
             for (ignored in wakeups) {
                 takeArtifactLink(host)?.let { taken ->
                     host.closeIncomingNavigationCover()
@@ -205,6 +212,10 @@ internal class RaftShellNavigationIntake(
                 takeDataExportLink(host)?.let { taken ->
                     host.closeIncomingNavigationCover()
                     launch { host.openDataExportLink(taken) }
+                }
+                takeAgentDmLink(host)?.let { taken ->
+                    host.closeIncomingNavigationCover()
+                    launch { host.openAgentDmLink(taken) }
                 }
                 takeDownloadCenterLaunch(host)?.let { taken ->
                     host.closeIncomingNavigationCover()
@@ -307,6 +318,18 @@ internal class RaftShellNavigationIntake(
             return null
         }
         host.log("data_export_link_take id=${taken.id} source=${taken.source}")
+        return taken
+    }
+
+    private fun takeAgentDmLink(host: RaftShellNavigationIntakeHost): RaftPendingAgentDmLink? {
+        val pending = agentDmInbox.pending.value ?: return null
+        if (!host.messageLinkSessionReady()) return null
+        val taken = agentDmInbox.take(pending.id)
+        if (taken == null) {
+            host.log("agent_dm_link_take_skipped id=${pending.id} reason=taken_replaced_or_expired")
+            return null
+        }
+        host.log("agent_dm_link_take id=${taken.id} source=${taken.source}")
         return taken
     }
 

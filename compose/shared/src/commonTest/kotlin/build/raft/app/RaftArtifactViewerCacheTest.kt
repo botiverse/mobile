@@ -185,9 +185,11 @@ class RaftArtifactViewerCacheTest {
                 "https://app.raft.build/s/acme/channel/$cid?msg=$mid&task=$cid%3Atask%3A$tid",
                 "https://open.raft.build/s/acme/channel/$cid",
                 "https://app.raft.build./s/acme/channel/$cid",
-                // Join and invite links: their pages in the app.
+                // Join, invite, and agent-DM links: their pages in the app.
                 "$web/join/tok-1",
                 "https://app.raft.build/external-invite/inv-1",
+                "$web/s/acme/agent/agent-1?intent=dm",
+                "https://app.raft.build/s/acme/members?profile=agent%3Aagent-1&intent=dm",
             )
         for (url in inApp) {
             assertEquals(RaftArtifactViewerBlockedTarget.OpenMessage(url), raftArtifactViewerBlockedNavigationTarget(url, web, target.id, emptySet()), url)

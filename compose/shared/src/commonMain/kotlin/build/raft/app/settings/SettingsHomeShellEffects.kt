@@ -24,6 +24,23 @@ import build.raft.app.shell.AppShellChildPagePrewarmPolicy
 import build.raft.app.shell.AppShellPhoneBottomBarKeys
 import build.raft.app.AppShellSendPromptHostState
 import build.raft.app.HomeMessageOpenRequest
+import build.raft.app.MemberDetailIdentity
+import build.raft.app.agents.RaftAgentDmLinkExecutionHost
+import build.raft.app.agents.RaftPendingAgentDmLink
+import build.raft.app.agents.executeRaftAgentDmLink
+import build.raft.app.agents.shouldLoadMembersForAgentDmLink
+import build.raft.app.data.ChannelRepository
+import build.raft.app.data.HomeDirectMessageRow
+import build.raft.app.data.HomeSnapshot
+import build.raft.app.data.OpenedDirectMessageAuthority
+import build.raft.app.data.RealChannelRepository
+import build.raft.app.members.MEMBER_DETAIL_PAGE
+import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
+import build.raft.app.raftFallbackDateTimeContext
+import build.raft.app.shell.openRaftPage
+import build.raft.app.shell.withRaftClearToShellRoot
+import build.raft.app.thread.openRaftMessageLinkNotFoundPage
 import build.raft.app.shell.PrewarmAdmissionGate
 import build.raft.app.RaftAdaptivePaneState
 import build.raft.app.shell.RaftAppDestination
@@ -687,6 +704,143 @@ internal suspend fun appShellOpenNotificationAppTarget(
     return true
 }
 
+/**
+ * Executes an agent-DM link open (`/s/<slug>/agent/<agentId>?intent=dm` or
+ * `/s/<slug>/members?profile=agent:<agentId>&intent=dm`, `botiverse/slock#19070`) outside
+ * composition via [executeRaftAgentDmLink].
+ */
+internal suspend fun appShellOpenAgentDmLink(
+    taken: RaftPendingAgentDmLink,
+    liveNav: AppShellLiveNavigationState,
+    navigationIntake: RaftShellNavigationIntake,
+    onDismissServerMenu: () -> Unit,
+    serverUnavailableMessage: String,
+    signInMessage: String,
+) {
+    val sharedStores = liveNav.sharedStores
+    val storeScope = liveNav.storeScope
+    val bridge = liveNav.bridge
+    val pager = liveNav.pager
+    val lazyChannelRepository = lazy {
+        RealChannelRepository(
+            sessionStore = sharedStores.authStore(storeScope),
+            networkClient = sharedStores.networkClient(storeScope),
+            warningLogger = { message -> bridge.logWarn("agent_dm_link_channel_repository $message") },
+        )
+    }
+    executeRaftAgentDmLink(
+        taken = taken,
+        host =
+            object : RaftAgentDmLinkExecutionHost {
+                override fun currentSession(): StoredAuthSession? = liveNav.liveReadySession()
+
+                override fun currentSelectedServerId(): String? = liveNav.liveReadyServerId()
+
+                override suspend fun selectServer(targetServerId: String): SharedAuthResult<StoredAuthSession> =
+                    liveNav.authDataSource.selectServer(targetServerId)
+
+                override fun onServerSwitched(updatedSession: StoredAuthSession, targetServerId: String) {
+                    liveNav.homePushSelection?.cancel("agent_dm_link_open")
+                    liveNav.authGateViewModel.dispatch(SharedAuthGateIntent.ServerReady(updatedSession))
+                    liveNav.homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedConversation(null))
+                    liveNav.homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.SelectServer(targetServerId)))
+                    liveNav.reconcileLiveRealtimeForServer(targetServerId)
+                }
+
+                override fun onServerSwitchFailed(result: SharedAuthResult.Failure, targetServerId: String) {
+                    bridge.logWarn("agent_dm_link_drop reason=${result.code.name} targetServerId=$targetServerId")
+                    bridge.errorToast(serverUnavailableMessage, result.traceId)
+                }
+
+                override fun onUnauthenticated(targetServerId: String) {
+                    bridge.logWarn("agent_dm_link_drop reason=unauthenticated targetServerId=$targetServerId")
+                    bridge.toast(signInMessage)
+                }
+
+                override fun onDismissServerMenu() = onDismissServerMenu()
+
+                override fun openServerNotFound() {
+                    pager.openRaftMessageLinkNotFoundPage(liveNav.liveNavigationStoreScope())
+                }
+
+                override suspend fun awaitServerMembers(serverId: ServerId): List<MemberProfile> {
+                    val membersStore = sharedStores.serverMembersStore(storeScope)
+                    val entry = membersStore.currentServerMembersEntry(serverId)
+                    if (shouldLoadMembersForAgentDmLink(entry)) {
+                        runCatchingPreservingCancellation {
+                            membersStore.refreshMembers(
+                                serverId = serverId,
+                                priority = DataRequestPriority.Foreground,
+                                force = false,
+                                reason = "agent_dm_link",
+                            )
+                        }
+                    }
+                    return membersStore.currentServerMembers(serverId)
+                }
+
+                override fun homeSnapshotFor(serverId: ServerId): HomeSnapshot? =
+                    liveNav.homeStore.snapshotFor(serverId)
+
+                override suspend fun supplementOpenedDirectMessage(
+                    authority: OpenedDirectMessageAuthority,
+                    conversation: HomeDirectMessageRow,
+                ) {
+                    liveNav.homeStore.supplementOpenedDirectMessage(authority, conversation)
+                }
+
+                override fun channelRepository(): ChannelRepository = lazyChannelRepository.value
+
+                override fun enqueueDirectMessageNavigation(intent: WindowNavigationIntent): Boolean =
+                    navigationIntake.enqueue(intent)
+
+                override fun openFallbackAgentProfile(
+                    targetServerId: String,
+                    agentId: String,
+                    agent: MemberProfile?,
+                    switchedServer: Boolean,
+                    reason: String,
+                ) {
+                    val identity =
+                        MemberDetailIdentity(
+                            memberId = MemberId(agentId),
+                            kind = MemberKind.Agent,
+                            sourceServerId = ServerId(targetServerId),
+                        )
+                    val pageData = homeSearchMemberDetailPageData(identity, raftFallbackDateTimeContext())
+                    if (pageData == null) {
+                        bridge.logWarn(
+                            "agent_dm_link_fallback_skip reason=invalid_page_data fallbackReason=$reason " +
+                                "targetServerId=$targetServerId agentId=$agentId"
+                        )
+                        return
+                    }
+                    if (agent != null) {
+                        val seedMember = agent.copy(serverId = agent.serverId ?: ServerId(targetServerId))
+                        liveNav.appShellAgentDetailStore.dispatch(SharedAgentDetailIntent.SeedDetailFromMember(seedMember))
+                    }
+                    val clearToShellRoot =
+                        appShellShouldClearToShellRoot(
+                            switchedServer = switchedServer,
+                            targetServerId = targetServerId,
+                            hostTopPage = pager.host?.navigator?.topPage(),
+                        )
+                    pager.openRaftPage(
+                        pageName = MEMBER_DETAIL_PAGE,
+                        pageData = pageData.withRaftClearToShellRoot(clearToShellRoot),
+                        storeScopeOverride = liveNav.liveNavigationStoreScope(targetServerId),
+                    )
+                    bridge.log(
+                        "agent_dm_link_fallback reason=$reason id=${taken.id} source=${taken.source} " +
+                            "targetServerId=$targetServerId agentId=$agentId clearToShellRoot=$clearToShellRoot"
+                    )
+                }
+
+                override fun log(message: String) = bridge.log(message)
+            },
+    )
+}
+
 // Moved verbatim out of RaftAppShellReadyContent (JVM method size; #4802, task #102).
 @Composable
 @NonRestartableComposable
@@ -839,6 +993,16 @@ internal fun AppShellExternalLinkNavigationEffects(
             }
         }
     }
+    val latestOpenAgentDmLink by rememberUpdatedState<suspend (RaftPendingAgentDmLink) -> Unit> { taken ->
+        appShellOpenAgentDmLink(
+            taken = taken,
+            liveNav = liveNav,
+            navigationIntake = navigationIntake,
+            onDismissServerMenu = latestOnDismissServerMenu,
+            serverUnavailableMessage = serverUnavailableMessage,
+            signInMessage = signInMessage,
+        )
+    }
     val latestOpenDownloadCenter by rememberUpdatedState<(RaftPendingDownloadCenterLaunch) -> Unit> { taken ->
         val topPageName = pager.host?.navigator?.topPage()?.pageName
         if (topPageName == SETTINGS_STORAGE_PAGE) {
@@ -907,6 +1071,8 @@ internal fun AppShellExternalLinkNavigationEffects(
                 override fun openSendPromptLink(taken: RaftPendingSendPromptLink) = latestOpenSendPromptLink(taken)
 
                 override suspend fun openDataExportLink(taken: RaftPendingDataExportLink) = latestOpenDataExportLink(taken)
+
+                override suspend fun openAgentDmLink(taken: RaftPendingAgentDmLink) = latestOpenAgentDmLink(taken)
 
                 override fun openDownloadCenter(taken: RaftPendingDownloadCenterLaunch) = latestOpenDownloadCenter(taken)
 
