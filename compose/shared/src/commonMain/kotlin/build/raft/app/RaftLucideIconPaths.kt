@@ -2693,6 +2693,16 @@ internal object RaftLucideIconPaths {
                         RaftLucidePathSpec("M3 12v7"),
                     ),
                 )
+            RaftLucideIconName.TextWrap ->
+                RaftLucideIconSpec(
+                    "text-wrap",
+                    listOf(
+                        RaftLucidePathSpec("m16 16-3 3 3 3"),
+                        RaftLucidePathSpec("M3 12h14.5a1 1 0 0 1 0 7H13"),
+                        RaftLucidePathSpec("M3 19h6"),
+                        RaftLucidePathSpec("M3 5h18"),
+                    ),
+                )
             RaftLucideIconName.ThumbsDown ->
                 RaftLucideIconSpec(
                     "thumbs-down",

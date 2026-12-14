@@ -338,6 +338,7 @@ LUCIDE_ICONS = [
     "terminal",
     "text-align-start",
     "text-quote",
+    "text-wrap",
     "thumbs-down",
     "thumbs-up",
     "timer-reset",
