@@ -3,6 +3,7 @@ type: improved
 area: activity
 platforms: [android, ios, desktop]
 rollout: full
+pull_request: 6877
 ---
 
 ## zh-CN
