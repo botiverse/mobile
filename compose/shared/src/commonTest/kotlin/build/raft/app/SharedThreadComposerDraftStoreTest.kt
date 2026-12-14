@@ -1750,7 +1750,7 @@ class SharedThreadComposerDraftStoreTest {
                 serverId = "s1",
             ),
         )
-        store.dispatch(SharedThreadComposerDraftIntent.Change(text = "channel draft edited", asTask = false))
+        store.dispatch(SharedThreadComposerDraftIntent.Change(seedText = "channel draft edited", seedAsTask = false))
 
         assertTrue(slice.deleteDraftByKey(rootKey))
         scheduler.runPending()
