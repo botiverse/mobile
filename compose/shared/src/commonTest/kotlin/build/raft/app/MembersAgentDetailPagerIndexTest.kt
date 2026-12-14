@@ -4,8 +4,11 @@ import build.raft.app.members.MembersAgentDetailTab
 import build.raft.app.members.membersAgentDetailPageTab
 import build.raft.app.members.membersAgentDetailPagerIndex
 import build.raft.app.members.membersAgentDetailShouldComposeTab
+import build.raft.app.members.membersAgentDetailShouldFetchTab
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 /**
  * task #232 PR2: the agent-detail TabPager is index-aligned with the visible
@@ -47,6 +50,65 @@ class MembersAgentDetailPagerIndexTest {
                 pageTab = MembersAgentDetailTab.Chat,
                 selectedTab = MembersAgentDetailTab.Chat,
                 visitedTabs = setOf(MembersAgentDetailTab.Profile)
+            )
+        )
+    }
+
+    @Test
+    fun immediate_neighbor_and_visited_tabs_compose_for_swipe_while_unvisited_far_tabs_hold_fetches() {
+        val visited = setOf(MembersAgentDetailTab.Profile)
+
+        // Immediate neighbor (page 1 next to selected page 0) composes for frame-0 horizontal swipe,
+        // while its side-effect network fetch stays gated off until activated/visited.
+        assertTrue(
+            membersAgentDetailShouldComposeTab(
+                pageTab = MembersAgentDetailTab.Activity,
+                selectedTab = MembersAgentDetailTab.Profile,
+                visitedTabs = visited,
+                pageIndex = 1,
+                selectedIndex = 0,
+                active = false,
+            )
+        )
+        assertFalse(
+            membersAgentDetailShouldFetchTab(
+                pageTab = MembersAgentDetailTab.Activity,
+                selectedTab = MembersAgentDetailTab.Profile,
+                visitedTabs = visited,
+                active = false,
+            )
+        )
+
+        // Unvisited far tab (page 3 while selected is page 0) neither composes nor fetches.
+        assertFalse(
+            membersAgentDetailShouldComposeTab(
+                pageTab = MembersAgentDetailTab.Workspace,
+                selectedTab = MembersAgentDetailTab.Profile,
+                visitedTabs = visited,
+                pageIndex = 3,
+                selectedIndex = 0,
+                active = false,
+            )
+        )
+
+        // Previously visited tab stays composed and fetch-enabled even when non-adjacent.
+        val visitedWithWorkspace = setOf(MembersAgentDetailTab.Profile, MembersAgentDetailTab.Workspace)
+        assertTrue(
+            membersAgentDetailShouldComposeTab(
+                pageTab = MembersAgentDetailTab.Workspace,
+                selectedTab = MembersAgentDetailTab.Profile,
+                visitedTabs = visitedWithWorkspace,
+                pageIndex = 3,
+                selectedIndex = 0,
+                active = false,
+            )
+        )
+        assertTrue(
+            membersAgentDetailShouldFetchTab(
+                pageTab = MembersAgentDetailTab.Workspace,
+                selectedTab = MembersAgentDetailTab.Profile,
+                visitedTabs = visitedWithWorkspace,
+                active = false,
             )
         )
     }

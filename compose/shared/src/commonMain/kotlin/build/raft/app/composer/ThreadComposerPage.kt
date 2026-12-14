@@ -277,6 +277,7 @@ private val ThreadComposerRightActionGroupSpacing = 8.dp
 private val ThreadComposerToolbarLabelSpacing = 8.dp
 private const val ThreadComposerMentionActionNoticeDurationMillis = 1800L
 private const val ThreadComposerSuggestionQueryDebounceMillis = 24L
+private const val ThreadComposerImmediateFilterMaxCandidates = 512
 // raft-ui 0.58.1 `ComposerSuggestionList` geometry: `max-h-60` root with `p-1`, opening
 // `mb-2` above the composer; `min-h-9 px-2.5 py-1 gap-2.5` options with a `gap-1.5`
 // title/meta content row; `px-2.5 pt-2 pb-1` caption group labels; 19dp compact avatars
@@ -1524,7 +1525,8 @@ internal fun threadComposerEffectiveSuggestionStatus(
 ): SharedMembersLoadStatus {
     if (!triggerActive || rankingReady || usesImmediateSuggestions) return sourceStatus
     return when (sourceStatus) {
-        SharedMembersLoadStatus.InFlight -> SharedMembersLoadStatus.InFlight
+        SharedMembersLoadStatus.InFlight,
+        SharedMembersLoadStatus.Loaded -> SharedMembersLoadStatus.InFlight
         else -> sourceStatus
     }
 }
@@ -3318,14 +3320,67 @@ private fun ThreadComposerContentLeafBody(
         (suggestionTrigger as? RaftComposerSuggestionTrigger.MemberTrigger)?.query?.isBlank() == true
     val channelUsesImmediateSuggestions =
         (suggestionTrigger as? RaftComposerSuggestionTrigger.ChannelTrigger)?.query?.isBlank() == true
+    val synchronousMemberRanking =
+        remember(suggestionTrigger, state.memberSuggestions, indexedMemberSuggestions) {
+            val trigger = suggestionTrigger as? RaftComposerSuggestionTrigger.MemberTrigger
+            if (trigger == null || trigger.query.isBlank()) {
+                null
+            } else if (state.memberSuggestions.isEmpty()) {
+                emptyList()
+            } else {
+                val entries =
+                    indexedMemberSuggestions
+                        ?.takeIf { it.matches(state.memberSuggestions) }
+                        ?.entries
+                        ?: state.memberSuggestions
+                            .takeIf { it.size <= ThreadComposerImmediateFilterMaxCandidates }
+                            ?.toThreadComposerMemberSuggestionSearchEntries()
+                entries?.let {
+                    rankThreadComposerMemberSuggestionEntries(
+                        query = trigger.query,
+                        entries = it,
+                    )
+                }
+            }
+        }
+    val synchronousChannelRanking =
+        remember(suggestionTrigger, state.channelSuggestions, indexedChannelSuggestions) {
+            val trigger = suggestionTrigger as? RaftComposerSuggestionTrigger.ChannelTrigger
+            if (trigger == null || trigger.query.isBlank()) {
+                null
+            } else if (state.channelSuggestions.isEmpty()) {
+                emptyList()
+            } else {
+                val entries =
+                    indexedChannelSuggestions
+                        ?.takeIf { it.matches(state.channelSuggestions) }
+                        ?.entries
+                        ?: state.channelSuggestions
+                            .takeIf { it.size <= ThreadComposerImmediateFilterMaxCandidates }
+                            ?.toThreadComposerChannelSuggestionSearchEntries()
+                entries?.let {
+                    rankThreadComposerChannelSuggestionEntries(
+                        query = trigger.query,
+                        entries = it,
+                    )
+                }
+            }
+        }
+    val effectiveMemberRankingReady = memberRankingReady || synchronousMemberRanking != null
+    val effectiveChannelRankingReady = channelRankingReady || synchronousChannelRanking != null
     val filteredMemberSuggestions =
         if (suggestionTrigger is RaftComposerSuggestionTrigger.MemberTrigger) {
             displayedThreadComposerSuggestions(
                 usesImmediateSuggestions = memberUsesImmediateSuggestions,
-                rankingReady = memberRankingReady,
-                rankingResultSuggestions = memberRankingResult?.suggestions.orEmpty(),
+                rankingReady = effectiveMemberRankingReady,
+                rankingResultSuggestions =
+                    if (memberRankingReady) {
+                        memberRankingResult?.suggestions.orEmpty()
+                    } else {
+                        synchronousMemberRanking ?: memberRankingResult?.suggestions.orEmpty()
+                    },
                 immediateSuggestions = immediateMemberSuggestions,
-                pendingFallbackSuggestions = immediateThreadComposerMemberSuggestions("", state.memberSuggestions)
+                pendingFallbackSuggestions = synchronousMemberRanking.orEmpty(),
             )
         } else {
             emptyList()
@@ -3334,10 +3389,15 @@ private fun ThreadComposerContentLeafBody(
         if (suggestionTrigger is RaftComposerSuggestionTrigger.ChannelTrigger) {
             displayedThreadComposerSuggestions(
                 usesImmediateSuggestions = channelUsesImmediateSuggestions,
-                rankingReady = channelRankingReady,
-                rankingResultSuggestions = channelRankingResult?.suggestions.orEmpty(),
+                rankingReady = effectiveChannelRankingReady,
+                rankingResultSuggestions =
+                    if (channelRankingReady) {
+                        channelRankingResult?.suggestions.orEmpty()
+                    } else {
+                        synchronousChannelRanking ?: channelRankingResult?.suggestions.orEmpty()
+                    },
                 immediateSuggestions = immediateChannelSuggestions,
-                pendingFallbackSuggestions = immediateThreadComposerSuggestions("", state.channelSuggestions)
+                pendingFallbackSuggestions = synchronousChannelRanking.orEmpty(),
             )
         } else {
             emptyList()
@@ -3345,14 +3405,14 @@ private fun ThreadComposerContentLeafBody(
     val effectiveMemberSuggestionsStatus =
         threadComposerEffectiveSuggestionStatus(
             triggerActive = suggestionTrigger is RaftComposerSuggestionTrigger.MemberTrigger,
-            rankingReady = memberRankingReady,
+            rankingReady = effectiveMemberRankingReady,
             usesImmediateSuggestions = memberUsesImmediateSuggestions,
             sourceStatus = state.memberSuggestionsStatus
         )
     val effectiveChannelSuggestionsStatus =
         threadComposerEffectiveSuggestionStatus(
             triggerActive = suggestionTrigger is RaftComposerSuggestionTrigger.ChannelTrigger,
-            rankingReady = channelRankingReady,
+            rankingReady = effectiveChannelRankingReady,
             usesImmediateSuggestions = channelUsesImmediateSuggestions,
             sourceStatus = state.channelSuggestionsStatus
         )

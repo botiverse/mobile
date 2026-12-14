@@ -202,8 +202,9 @@ class HeaderBackgroundRefreshVisibilityTest {
             ).headerRefreshing
         )
 
-        // Snapshot held back behind conversationListPending, To answer loading empty, or uncached filter -> not yet displayed.
-        assertFalse(activityHasDisplayedSnapshotContent(cachedState, conversationListPending = true))
+        // Cached snapshot renders on frame 0 even while Home's conversationListContext is still pending (#649).
+        assertTrue(activityHasDisplayedSnapshotContent(cachedState, conversationListPending = true))
+        // To answer loading empty or uncached filter -> not yet displayed.
         assertFalse(
             activityHasDisplayedSnapshotContent(
                 cachedState,

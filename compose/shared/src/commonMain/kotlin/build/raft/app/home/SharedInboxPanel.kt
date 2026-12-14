@@ -484,39 +484,45 @@ internal fun SharedHomeActivityScreen(
     }
     val scopedMembersStore = remember(sharedStores, storeScope) { sharedStores.serverMembersStore(storeScope) }
     // Selector over the Home content: only the pins, mutes and DM peers of this server reach the list.
-    // Null while Home has not produced them yet (see nextActivityConversationListContext): Home facts
-    // never apply after the rows have painted.
-    val conversationListContextSource =
-        remember(sharedHomeStore, scopedMembersStore, activitySummaryServerId) {
+    // Null while Home has not produced them yet (see nextActivityConversationListContext) so pinned-scope
+    // baseline detection waits for real pins; the Activity list itself renders immediately on frame 0 from
+    // state.snapshot and enriches mute/DM/channel-glyph decorations in place once Home arrives.
+    val liveAgentNamesSource =
+        remember(scopedMembersStore, activitySummaryServerId) {
             val serverId = activitySummaryServerId.value
-            val liveAgentNamesFlow =
-                if (serverId.isBlank()) {
-                    flowOf(emptyMap())
-                } else {
-                    scopedMembersStore.state
-                        .map { membersState ->
-                            buildMap {
-                                membersState.entriesByServerId[serverId]?.members?.forEach { member ->
-                                    if (member.kind != build.raft.app.model.MemberKind.Agent) return@forEach
-                                    val name =
-                                        loungeAgentDisplayName(member.displayName)
-                                            ?: loungeAgentDisplayName(member.handle)
-                                    if (name != null) put(member.id.value, name)
-                                }
-                            }
+            if (serverId.isBlank()) {
+                emptyMap<String, String>() to flowOf(emptyMap())
+            } else {
+                fun extractLiveNames(membersState: build.raft.app.data.SharedServerMembersState): Map<String, String> =
+                    buildMap {
+                        membersState.entriesByServerId[serverId]?.members?.forEach { member ->
+                            if (member.kind != build.raft.app.model.MemberKind.Agent) return@forEach
+                            val name =
+                                loungeAgentDisplayName(member.displayName)
+                                    ?: loungeAgentDisplayName(member.handle)
+                            if (name != null) put(member.id.value, name)
                         }
+                    }
+                val initial = extractLiveNames(scopedMembersStore.state.value)
+                val flow =
+                    scopedMembersStore.state
+                        .map(::extractLiveNames)
                         .distinctUntilChanged()
-                }
+                        .deferWhile(RaftScrollFrameSignal.homeScrolling, enabled = panelInactiveFlow)
+                initial to flow
+            }
+        }
+    val liveAgentNames by liveAgentNamesSource.second.collectAsState(liveAgentNamesSource.first)
+    val knownLoungesByServer by RaftAgentLounges.lounges.collectAsState()
+    val knownLoungesForServer = knownLoungesByServer[activitySummaryServerId.value]
+    val conversationListContextSource =
+        remember(sharedHomeStore, activitySummaryServerId) {
+            val serverId = activitySummaryServerId.value
             if (serverId.isBlank()) {
                 ActivityConversationListContext.Empty to flowOf(ActivityConversationListContext.Empty)
             } else if (sharedHomeStore == null) {
                 val unavailable = nextActivityConversationListContext(null, null, serverId)
-                unavailable to
-                    liveAgentNamesFlow
-                        .combine(RaftAgentLounges.lounges) { liveNames, lounges ->
-                            unavailable?.withKnownLounges(lounges[serverId])?.withLiveAgentNames(liveNames)
-                        }
-                        .distinctUntilChanged()
+                unavailable to flowOf(unavailable)
             } else {
                 val initial = nextActivityConversationListContext(null, sharedHomeStore.state.value.content, serverId)
                 val base =
@@ -526,10 +532,6 @@ internal fun SharedHomeActivityScreen(
                         .runningFold(initial) { previous, content ->
                             nextActivityConversationListContext(previous, content, serverId)
                         }
-                        // Agent Lounge v0: Lounges known by id rename their rows as they become known.
-                        .combine(RaftAgentLounges.lounges) { context, lounges -> context?.withKnownLounges(lounges[serverId]) }
-                        // slock #18506: live agent store renames override stale payload loungeAgent names.
-                        .combine(liveAgentNamesFlow) { context, liveNames -> context?.withLiveAgentNames(liveNames) }
                         .distinctUntilChanged()
                 initial to base.deferWhile(RaftScrollFrameSignal.homeScrolling, enabled = panelInactiveFlow)
             }
@@ -659,13 +661,18 @@ internal fun SharedHomeActivityScreen(
     val conversationList =
         remember(
             conversationListContext,
+            knownLoungesForServer,
+            liveAgentNames,
             conversationListAgentStatusResolver,
             liveTasksById,
             taskWaitingOnYouEnabled,
             toAnswerWaitingIndex,
             state.ownerUserId,
         ) {
-            val baseContext = conversationListContext ?: ActivityConversationListContext.Empty
+            val baseContext =
+                (conversationListContext ?: ActivityConversationListContext.Empty)
+                    .withKnownLounges(knownLoungesForServer)
+                    .withLiveAgentNames(liveAgentNames)
             ActivityConversationListPresentation(
                 context =
                     baseContext.copy(
@@ -1325,13 +1332,13 @@ private val sharedActivityDiagnosticsSequence = atomic(0L)
 
 internal fun activityHasDisplayedSnapshotContent(
     state: SharedActivityState,
-    conversationListPending: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") conversationListPending: Boolean = false,
     toAnswerUiState: ActivityToAnswerUiState = ActivityToAnswerUiState.Disabled,
 ): Boolean =
     if (toAnswerUiState.showing) {
         toAnswerUiState.state.items.isNotEmpty()
     } else {
-        state.snapshot != null && !conversationListPending
+        state.snapshot != null
     }
 
 /**
@@ -1524,7 +1531,7 @@ internal fun SharedHomeActivityPanel(
 }
 
 @Composable
-private fun SharedActivityPanelContent(
+internal fun SharedActivityPanelContent(
     state: SharedActivityState,
     onOpenItem: (InboxItem) -> Unit,
     onClose: (() -> Unit)?,
@@ -1551,7 +1558,7 @@ private fun SharedActivityPanelContent(
     mainTab: Boolean = false,
     conversationList: ActivityConversationListPresentation = ActivityConversationListPresentation(),
     channelMute: ActivityChannelMuteControl? = null,
-    /** The list layout's flag or Home context is not decided yet: keep the loading state, paint nothing. */
+    /** True while Home's conversation list context is still computing; never blocks frame-0 snapshot rendering. */
     conversationListPending: Boolean = false,
     scrollToTopRequest: Int = 0,
     active: Boolean = true,
@@ -1766,7 +1773,7 @@ private fun SharedActivityPanelContent(
                 )
             } else {
                 key(state.selectedFilter) {
-                    if (state.snapshot != null && !conversationListPending) {
+                    if (state.snapshot != null) {
                         CompositionLocalProvider(LocalRaftArtifactOpenInColumn provides (onOpenArtifact != null)) {
                             SharedActivityBodyContent(
                                 active = active,

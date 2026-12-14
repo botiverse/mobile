@@ -961,17 +961,36 @@ internal fun membersAgentDetailPageTab(
 
 /**
  * Whether [pageTab] should compose its full tab body inside the agent-detail
- * [TabPager]. Unvisited tabs render a lightweight loading placeholder so
- * opening Agent Detail only composes the initial [selectedTab]; once a tab has
- * been selected (added to [visitedTabs]), it remains composed across swipes
- * (`keepItemAlive = true`) so swiping back and forth never unmounts or flashes
- * a loading spinner.
+ * [TabPager]. Composes the currently selected/active tab, any tab already in
+ * [visitedTabs] (kept alive across swipes via `keepItemAlive = true`), and immediate
+ * horizontal neighbor pages (`abs(pageIndex - selectedIndex) <= 1`) so dragging
+ * left or right reveals real tab content on frame 0 instead of a loading spinner.
+ * Unvisited far tabs render an empty placeholder and defer side-effect fetches.
  */
 internal fun membersAgentDetailShouldComposeTab(
     pageTab: MembersAgentDetailTab?,
     selectedTab: MembersAgentDetailTab,
     visitedTabs: Set<MembersAgentDetailTab>,
-): Boolean = pageTab != null && (pageTab == selectedTab || pageTab in visitedTabs)
+    pageIndex: Int = -1,
+    selectedIndex: Int = -1,
+    active: Boolean = false,
+): Boolean {
+    if (pageTab == null) return false
+    if (active || pageTab == selectedTab || pageTab in visitedTabs) return true
+    return pageIndex >= 0 && selectedIndex >= 0 && kotlin.math.abs(pageIndex - selectedIndex) <= 1
+}
+
+/**
+ * Whether mount-time remote fetches for [pageTab] may run inside [TabPager].
+ * Pre-composed unvisited neighbor pages hold off network side effects until the
+ * user actually selects or swipes onto the tab.
+ */
+internal fun membersAgentDetailShouldFetchTab(
+    pageTab: MembersAgentDetailTab?,
+    selectedTab: MembersAgentDetailTab,
+    visitedTabs: Set<MembersAgentDetailTab>,
+    active: Boolean = false,
+): Boolean = pageTab != null && (active || pageTab == selectedTab || pageTab in visitedTabs)
 
 internal fun List<MembersAgentDetailTab>.membersMoveTab(
     fromIndex: Int,
