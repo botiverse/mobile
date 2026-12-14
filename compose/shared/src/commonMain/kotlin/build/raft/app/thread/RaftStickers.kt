@@ -1,6 +1,15 @@
 package build.raft.app.thread
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import build.raft.app.withRaftFontWeight
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -207,20 +216,42 @@ private fun StickerSheet(
         ) {
             if (selected != null) {
                 Box(
-                    Modifier.size(148.dp).raftCaptureRef(onRef = { capture = it }),
+                    Modifier.size(168.dp).raftCaptureRef(onRef = { capture = it }),
                     contentAlignment = Alignment.TopCenter
                 ) {
-                    OtterTile(atlas, selected, Modifier.size(if (caption.isBlank()) 148.dp else 122.dp))
+                    OtterTile(atlas, selected, Modifier.size(if (caption.isBlank()) 168.dp else 141.dp))
                     if (caption.isNotBlank()) {
+                        // These colors belong to the exported artwork, even in dark mode.
+                        val capsule = RoundedCornerShape(50)
                         RaftText(
                             text = caption.trim(),
                             modifier = Modifier.align(Alignment.BottomCenter)
-                                .background(RaftTheme.colors.foreground, RoundedCornerShape(16.dp))
-                                .padding(horizontal = 9.dp, vertical = 3.dp),
-                            color = RaftTheme.colors.layerCanvas,
-                            style = RaftTheme.typography.callout,
+                                .padding(start = 3.dp, end = 3.dp, bottom = 8.dp)
+                                .rotate(-5f)
+                                .background(Color(0xFF231919), capsule)
+                                .border(3.dp, Color.White, capsule)
+                                .padding(horizontal = 11.dp, vertical = 5.dp),
+                            color = Color.White,
+                            style = RaftTheme.typography.headline.withRaftFontWeight(FontWeight.ExtraBold)
+                                .copy(fontSize = 28.sp, lineHeight = 34.sp),
+                            autoSize = TextAutoSize.StepBased(10.sp, 28.sp, 0.5.sp),
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            softWrap = false,
+                            overflow = TextOverflow.Clip
+                        )
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    poses.forEach { n ->
+                        val shape = RoundedCornerShape(14.dp)
+                        OtterTile(
+                            atlas, n, Modifier.size(58.dp)
+                                .then(if (selected == n) Modifier.border(2.dp, RaftTheme.colors.foreground, shape) else Modifier)
+                                .raftClickable(enabled = !busy, shape = shape, onClick = { pose = n })
+                                .padding(3.dp)
                         )
                     }
                 }
@@ -243,7 +274,7 @@ private fun StickerSheet(
                 RaftText(stringResource(Res.string.thread_otter_saved), style = RaftTheme.typography.callout)
                 StickerGrid(atlas, saved, busy) { pose = it }
             }
-            StickerGrid(atlas, poses.toList(), busy) { pose = it }
+            if (selected == null) StickerGrid(atlas, poses.toList(), busy) { pose = it }
         }
     }
 }
