@@ -23,6 +23,7 @@ import build.raft.app.data.toMessageItemMetadata
 import build.raft.app.resources.StringDesc
 import build.raft.app.thread.LocalThreadActionCardNames
 import build.raft.app.thread.LocalThreadActionCardSpecHost
+import build.raft.app.thread.LocalThreadViewerServerId
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.ThreadActionCardEntityKind
 import build.raft.app.thread.ThreadActionCardNameLookup
@@ -63,13 +64,18 @@ class ThreadSystemNoticeUiTest {
         StringDesc.localeType = previousLocale
     }
 
-    private fun ComposeUiTest.rows(vararg lines: RaftThreadMessageItem, names: ThreadActionCardNameLookup = ThreadActionCardNameLookup.None) {
+    private fun ComposeUiTest.rows(
+        vararg lines: RaftThreadMessageItem,
+        names: ThreadActionCardNameLookup = ThreadActionCardNameLookup.None,
+        viewerServerId: String? = null,
+    ) {
         setContent {
             val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
             CompositionLocalProvider(
                 LocalActivity provides RaftPageActivity(pager),
                 LocalThreadActionCardSpecHost provides ThreadActionCardSpecHost(viewerUserId = null),
                 LocalThreadActionCardNames provides names,
+                LocalThreadViewerServerId provides viewerServerId,
             ) {
                 RaftDesignSystemTheme {
                     ThreadTaskHandoffFixtures.WithTime {
@@ -142,6 +148,73 @@ class ThreadSystemNoticeUiTest {
             StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
             rows(SystemNoticeFixtures.unreadable)
             onNodeWithText(SystemNoticeFixtures.UNREADABLE_CONTENT, useUnmergedTree = true).assertExists()
+        }
+
+    @Test
+    fun taskStatusLinesInEnglishWithGlyphAndBacklogVariants() =
+        runRobolectricComposeUiTest {
+            val f = TaskStatusNoticeFixtures
+            rows(f.done, f.inProgress, f.closed, f.backlog, f.backlogWithReason)
+            onNodeWithText("✅ Ada moved #7 \"Plan the DB migration\" to Done", useUnmergedTree = true).assertExists()
+            onNodeWithText("🔄 Bob moved #7 \"Plan the DB migration\" to In progress", useUnmergedTree = true).assertExists()
+            onNodeWithText("🚫 Ada moved #7 \"Plan the DB migration\" to Closed", useUnmergedTree = true).assertExists()
+            onNodeWithText("Ada moved #7 to Backlog", useUnmergedTree = true).assertExists()
+            onNodeWithText("Ada moved #7 to Backlog: waits for the server-side record", useUnmergedTree = true).assertExists()
+        }
+
+    @Test
+    fun taskStatusLinesInSimplifiedChineseReuseTaskPanelLabelsAndGlyphs() =
+        runRobolectricComposeUiTest {
+            val f = TaskStatusNoticeFixtures
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            rows(f.done, f.inProgress, f.inReview, f.backlog, f.backlogWithReason)
+            onNodeWithText("✅ Ada 把 #7「Plan the DB migration」的状态改为已完成", useUnmergedTree = true).assertExists()
+            onNodeWithText("🔄 Bob 把 #7「Plan the DB migration」的状态改为进行中", useUnmergedTree = true).assertExists()
+            onNodeWithText("👀 Ada 把 #7「Plan the DB migration」的状态改为评审中", useUnmergedTree = true).assertExists()
+            onNodeWithText("Ada 把 #7 的状态改为暂缓", useUnmergedTree = true).assertExists()
+            onNodeWithText("Ada 把 #7 的状态改为暂缓：waits for the server-side record", useUnmergedTree = true).assertExists()
+        }
+
+    @Test
+    fun taskStatusActorResolvesRosterNameBeforeStaleFallback() =
+        runRobolectricComposeUiTest {
+            val f = TaskStatusNoticeFixtures
+            val names =
+                ThreadActionCardNameLookup { kind, id ->
+                    when {
+                        kind == ThreadActionCardEntityKind.Agent && id == f.AGENT_ID -> "Ada Renamed"
+                        kind == ThreadActionCardEntityKind.Human && id == f.USER_ID -> "Bobby"
+                        else -> null
+                    }
+                }
+            rows(f.done, f.inProgress, f.crossServerDone, names = names, viewerServerId = f.VIEWER_SERVER_ID)
+            onNodeWithText("✅ Ada Renamed moved #7 \"Plan the DB migration\" to Done", useUnmergedTree = true).assertExists()
+            onNodeWithText("🔄 Bobby moved #7 \"Plan the DB migration\" to In progress", useUnmergedTree = true).assertExists()
+            // Another server's actor keeps its fallback instead of matching the viewer's local roster.
+            onNodeWithText("✅ Ada moved #9 \"Cross-server task\" to Done", useUnmergedTree = true).assertExists()
+        }
+
+    @Test
+    fun expandedTaskStatusKeepsLocalizedLineWithoutLeakingMetadata() =
+        runRobolectricComposeUiTest {
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            rows(TaskStatusNoticeFixtures.done)
+            onNode(hasText("把 #7「Plan the DB migration」", substring = true), useUnmergedTree = true).performClick()
+            waitForIdle()
+            onNodeWithText("✅ Ada 把 #7「Plan the DB migration」的状态改为已完成", useUnmergedTree = true).assertExists()
+            onNode(hasText("taskStatusNotice", substring = true), useUnmergedTree = true).assertDoesNotExist()
+            onNode(hasText("task-status", substring = true), useUnmergedTree = true).assertDoesNotExist()
+            onNode(hasText("version:", substring = true), useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun unreadableTaskStatusVersionOrStatusFallsBackToStoredEnglishContent() =
+        runRobolectricComposeUiTest {
+            val f = TaskStatusNoticeFixtures
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            rows(f.unknownVersion, f.unknownStatus)
+            onNodeWithText(f.UNKNOWN_VERSION_CONTENT, useUnmergedTree = true).assertExists()
+            onNodeWithText(f.UNKNOWN_STATUS_CONTENT, useUnmergedTree = true).assertExists()
         }
 }
 
@@ -227,4 +300,101 @@ internal object SystemNoticeFixtures {
         )
 
     val all = listOf(completed, failed, resets, unreadable)
+}
+
+/** Task status notice rows (`actionMetadata.kind: "task-status"`, botiverse/slock #19041) for [ThreadSystemNoticeUiTest]. */
+internal object TaskStatusNoticeFixtures {
+    const val AGENT_ID = "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b"
+    const val USER_ID = "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e"
+    const val VIEWER_SERVER_ID = "11111111-2222-4333-8444-555555555555"
+    const val OTHER_SERVER_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+    const val UNKNOWN_VERSION_CONTENT = "✅ Ada moved #7 \"Plan the DB migration\" to Done"
+    const val UNKNOWN_STATUS_CONTENT = "📝 Ada moved #7 \"Plan the DB migration\" to cancelled"
+
+    private const val ADA = """{"kind":"agent","id":"$AGENT_ID","fallback":"Ada"}"""
+    private const val BOB = """{"kind":"user","id":"$USER_ID","fallback":"Bob"}"""
+    private val wireJson = Json { ignoreUnknownKeys = true }
+
+    private fun row(id: String, at: String, content: String, metadataJson: String): RaftThreadMessageItem =
+        RaftThreadMessageItem(
+            id = id,
+            authorId = "system",
+            authorName = "system",
+            timestampLabel = at,
+            messageType = "system",
+            metadata = wireJson.decodeFromString(WireActionCardMetadata.serializer(), metadataJson).toMessageItemMetadata(),
+            body = content,
+        )
+
+    val done =
+        row(
+            "ts1",
+            "2026-11-10T12:00:00.000Z",
+            "✅ Ada moved #7 \"Plan the DB migration\" to Done",
+            """{"kind":"task-status","version":1,"taskNumber":7,"actor":$ADA,"status":"done","title":"Plan the DB migration"}""",
+        )
+
+    val inProgress =
+        row(
+            "ts2",
+            "2026-11-10T12:01:00.000Z",
+            "🔄 Bob moved #7 \"Plan the DB migration\" to In Progress",
+            """{"kind":"task-status","version":1,"taskNumber":7,"actor":$BOB,"status":"in_progress","title":"Plan the DB migration"}""",
+        )
+
+    val inReview =
+        row(
+            "ts3",
+            "2026-11-10T12:02:00.000Z",
+            "👀 Ada moved #7 \"Plan the DB migration\" to In Review",
+            """{"kind":"task-status","version":1,"taskNumber":7,"actor":$ADA,"status":"in_review","title":"Plan the DB migration"}""",
+        )
+
+    val closed =
+        row(
+            "ts4",
+            "2026-11-10T12:03:00.000Z",
+            "🚫 Ada moved #7 \"Plan the DB migration\" to Closed",
+            """{"kind":"task-status","version":1,"taskNumber":7,"actor":$ADA,"status":"closed","title":"Plan the DB migration"}""",
+        )
+
+    val backlog =
+        row(
+            "ts5",
+            "2026-11-10T12:04:00.000Z",
+            "Ada moved #7 to Backlog",
+            """{"kind":"task-status","version":1,"taskNumber":7,"actor":$ADA,"status":"backlog","title":"Plan the DB migration"}""",
+        )
+
+    val backlogWithReason =
+        row(
+            "ts6",
+            "2026-11-10T12:05:00.000Z",
+            "Ada moved #7 to Backlog: waits for the server-side record",
+            """{"kind":"task-status","version":1,"taskNumber":7,"actor":$ADA,"status":"backlog","title":"Plan the DB migration","backlogReason":"waits for the server-side record"}""",
+        )
+
+    val crossServerDone =
+        row(
+            "ts7",
+            "2026-11-10T12:06:00.000Z",
+            "✅ Ada moved #9 \"Cross-server task\" to Done",
+            """{"kind":"task-status","version":1,"taskNumber":9,"actor":{"kind":"agent","id":"$AGENT_ID","serverId":"$OTHER_SERVER_ID","fallback":"Ada"},"status":"done","title":"Cross-server task"}""",
+        )
+
+    val unknownVersion =
+        row(
+            "ts8",
+            "2026-11-10T12:07:00.000Z",
+            UNKNOWN_VERSION_CONTENT,
+            """{"kind":"task-status","version":2,"taskNumber":7,"actor":$ADA,"status":"done","title":"Plan the DB migration"}""",
+        )
+
+    val unknownStatus =
+        row(
+            "ts9",
+            "2026-11-10T12:08:00.000Z",
+            UNKNOWN_STATUS_CONTENT,
+            """{"kind":"task-status","version":1,"taskNumber":7,"actor":$ADA,"status":"cancelled","title":"Plan the DB migration"}""",
+        )
 }

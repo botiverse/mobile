@@ -7029,6 +7029,9 @@
     <string name="task_assignment_notice_took_from">📌 %1$s が %2$sを %3$s から引き継いで担当しました</string>
     <string name="task_assignment_notice_unassigned">🔓 %1$s が %2$sの割り当てを解除しました</string>
     <string name="task_assignment_notice_unassigned_from">🔓 %1$s が %2$sから %3$s の割り当てを解除しました</string>
+    <string name="task_status_notice_moved">%1$s が #%2$s「%3$s」を%4$sに移動しました</string>
+    <string name="task_status_notice_backlog">%1$s が #%2$s を%3$sに移動しました</string>
+    <string name="task_status_notice_backlog_reason">%1$s が #%2$s を%3$sに移動しました：%4$s</string>
     <string name="agent_migration_notice_support_ref">移行サポート番号：%1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d 秒</string>
     <string name="system_notice_duration_seconds_other">%1$d 秒</string>

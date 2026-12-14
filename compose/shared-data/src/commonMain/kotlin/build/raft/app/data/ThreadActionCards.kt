@@ -701,6 +701,15 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     val changed: JsonElement? = null,
     val foldKey: JsonElement? = null,
     /*
+     * A task status line (`kind: "task-status"`, TaskStatusNotice.kt, botiverse/slock #19041):
+     * reuses [version], [taskNumber], [actor], [title]; [status] and [backlogReason] stay lenient
+     * JsonElements, and [backlogReasonPresent] distinguishes explicit `backlogReason: null`
+     * (refused) from absent under `coerceInputValues = true`.
+     */
+    val status: JsonElement? = null,
+    val backlogReason: JsonElement? = null,
+    val backlogReasonPresent: Boolean = backlogReason != null,
+    /*
      * A delegated-send receipt's lines (`kind: "delegated-receipt"`, AssistantDmCards.kt): kept as
      * JSON for the same reason.
      */
@@ -808,6 +817,24 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     )
 }
 
+/** The task status notice this `actionMetadata` carries, read as the shared reader reads it; null for anything else. */
+@RaftCoreInternalApi fun WireActionCardMetadata.taskStatusNotice(): TaskStatusNotice? {
+    if (kind != TASK_STATUS_NOTICE_KIND) return null
+    return readTaskStatusNotice(
+        JsonObject(
+            buildMap {
+                put("kind", JsonPrimitive(TASK_STATUS_NOTICE_KIND))
+                version?.let { put("version", JsonPrimitive(it)) }
+                taskNumber?.let { put("taskNumber", it) }
+                actor?.let { put("actor", it) }
+                status?.let { put("status", it) }
+                title?.let { put("title", it) }
+                if (backlogReasonPresent) put("backlogReason", backlogReason ?: JsonNull)
+            }
+        )
+    )
+}
+
 /** The delivery-hold owner notice this `actionMetadata` carries, read as the web reads it; null for anything else. */
 @RaftCoreInternalApi fun WireActionCardMetadata.deliveryHoldNotice(): DeliveryHoldNotice? {
     if (kind != DELIVERY_HOLD_NOTICE_KIND) return null
@@ -857,20 +884,22 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
                         "presentation" -> (value as? JsonObject)?.let { put(key, sanitizeWireActionCardPresentation(it)) }
                         "card", "actions", "for", "answererCanClose", "closedBy", "handledBy", "seatOutcome",
                         "change", "actor", "artifactId", "title", "taskNumber", "assignee", "previousAssignee",
-                        "reason", "changed", "foldKey", "delegatedReceipt", "delegatedReceipts", "joinedChannels", "joinedNotForwarded",
+                        "reason", "changed", "foldKey", "status", "backlogReason",
+                        "delegatedReceipt", "delegatedReceipts", "joinedChannels", "joinedNotForwarded",
                         "notice", "computerName", "agents", "detail", "window", "model", "untilMs", "noticeAtMs", "lines",
                         -> put(key, value)
                         // Unknown future keys are dropped here so strict Json decoders never drop the message row.
                     }
                 }
                 put("previousAssigneePresent", JsonPrimitive("previousAssignee" in element))
+                put("backlogReasonPresent", JsonPrimitive("backlogReason" in element))
             }
         return JsonObject(sanitized)
     }
 
     override fun transformSerialize(element: JsonElement): JsonElement =
-        if (element is JsonObject && "previousAssigneePresent" in element) {
-            JsonObject(element - "previousAssigneePresent")
+        if (element is JsonObject && ("previousAssigneePresent" in element || "backlogReasonPresent" in element)) {
+            JsonObject(element - "previousAssigneePresent" - "backlogReasonPresent")
         } else {
             element
         }

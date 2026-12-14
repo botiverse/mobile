@@ -6870,6 +6870,9 @@
     <string name="task_assignment_notice_took_from">📌 %1$s: задача %2$s взята в работу у исполнителя %3$s</string>
     <string name="task_assignment_notice_unassigned">🔓 %1$s: с задачи %2$s снят исполнитель</string>
     <string name="task_assignment_notice_unassigned_from">🔓 %1$s: исполнитель %3$s снят с задачи %2$s</string>
+    <string name="task_status_notice_moved">%1$s: задача #%2$s «%3$s» перемещена в «%4$s»</string>
+    <string name="task_status_notice_backlog">%1$s: задача #%2$s перемещена в «%3$s»</string>
+    <string name="task_status_notice_backlog_reason">%1$s: задача #%2$s перемещена в «%3$s»: %4$s</string>
     <string name="agent_migration_notice_support_ref">Номер переноса для поддержки: %1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d секунда</string>
     <string name="system_notice_duration_seconds_other">%1$d секунды</string>
