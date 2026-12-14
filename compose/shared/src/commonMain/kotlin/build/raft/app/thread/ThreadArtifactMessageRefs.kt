@@ -1090,9 +1090,6 @@ private fun ArtifactMetaAuthorText(
     val hovered by interaction.collectIsHoveredAsStateDirect()
     val active = pressed || hovered
     var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
-    Layout(
-        modifier = modifier,
-        content = {
     val displayText =
         remember(fullText, name.length, active, activeColor) {
             buildAnnotatedString {
