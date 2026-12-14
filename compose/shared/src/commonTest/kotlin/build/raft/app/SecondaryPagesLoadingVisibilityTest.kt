@@ -66,7 +66,7 @@ class SecondaryPagesLoadingVisibilityTest {
         val drawerState =
             HomeServerDrawerState(
                 expanded = true,
-                expandedServerIds = setOf(serverId.value),
+                expandedServerIds = setOf(serverId),
                 sections =
                     mapOf(
                         serverId to

@@ -258,6 +258,7 @@ class SecondaryPagesLoadingUiTest {
                         onIntent = {},
                         onClose = {},
                         onOpenItem = {},
+                        bottomContentPadding = 0.dp,
                         includeTopSafeArea = false,
                     )
                 }
