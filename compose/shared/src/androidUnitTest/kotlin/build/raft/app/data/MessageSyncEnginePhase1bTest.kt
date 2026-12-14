@@ -55,6 +55,7 @@ import build.raft.app.resolveThreadRouteIdentity
 import build.raft.app.shared.data.local.RaftDatabase
 import build.raft.app.shell.MobilePhoneTabCountStore
 import build.raft.app.shell.RaftBesideMemoryRepository
+import build.raft.app.thread.QuestionCardLayout
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadPendingSendContext
 import build.raft.app.thread.RaftThreadScreenPayload
@@ -66,11 +67,14 @@ import build.raft.app.thread.ThreadOpenFrameRows
 import build.raft.app.thread.ThreadOpenTraceSession
 import build.raft.app.thread.ThreadUnifiedLoadingSlot
 import build.raft.app.thread.UnifiedLocalMemberProfile
+import build.raft.app.thread.actionCardSpecToRender
 import build.raft.app.thread.applyUnifiedLocalThreadOpen
 import build.raft.app.thread.applyUnifiedScopeProjectionToPayload
 import build.raft.app.thread.foldProcessWideThreadUpdatedIntoReplyCaches
+import build.raft.app.thread.questionCardLayout
 import build.raft.app.thread.resolveThreadUnifiedLoadingState
 import build.raft.app.thread.shouldUseSilentFirstFrameCalibration
+import build.raft.app.thread.threadActionCard
 import build.raft.app.thread.withUnifiedLocalChildThreadInlineReplies
 import build.raft.messagesync.core.MessageWindowDirection
 import build.raft.messagesync.core.MessageWindowProof
@@ -1473,6 +1477,392 @@ class MessageSyncEnginePhase1bTest {
                 collectJob.cancel()
             }
         }
+    }
+
+    @Test
+    fun reactiveProjectionPreservesActionCardQuestionsAndAnsweredBodyAcrossPostReplyEmissions() {
+        // Hands 4c92a239: CanonicalActionCardActionV2 omits `action.questions`. When the viewer
+        // answers a 1-question single-choice `ButtonRow` card, SQLite V2 emits multiple invalidations
+        // (`ActionCardUpdated` before `fact.content` catches up, stale `prepared` preview/page, and
+        // `canonical_v2_latest_page` with `bodyRevision`). None of them may drop `actionCard.questions`
+        // (which would morph `ButtonRow` -> `SlimCard` -> `ButtonRow`) or blank the answered summary.
+        val part = partition(principal = userA, server = serverA)
+        val threadScope = SyncScopeKey(partition = part, scopeId = "th-card-4c92a239", scopeKind = "thread")
+        fun rawMsg(text: String) = """{"key":"actionCard.text.raw","text":{"en":"{t}"},"params":{"t":"$text"}}"""
+        val askedRaw =
+            """
+            {"catalog":"action-card.v1","icon":"message","title":${rawMsg("Scout asks")},
+             "spec":{"root":"root","elements":{
+               "root":{"type":"Stack","props":{},"children":["properties","actions"]},
+               "properties":{"type":"Stack","props":{},"children":["for","q_share"]},
+               "for":{"type":"Field","props":{"label":{"key":"actionCard.question.for","text":{"en":"For"}},"value":{"key":"actionCard.question.anyone","text":{"en":"Anyone in this channel"}}}},
+               "q_share":{"type":"Field","props":{"label":{"key":"actionCard.question.question","text":{"en":"Question"}},"value":"Share QA proxy with whom?"}},
+               "actions":{"type":"Stack","props":{"direction":"row","wrap":true,"role":"actions"},"children":["answer"]},
+               "answer":{"type":"Button","props":{"label":{"key":"actionCard.question.answer.one","text":{"en":"Answer Question"}},"emphasis":"primary","action":{"kind":"open_form","form":"answers"}}}}},
+             "forms":{"answers":{"title":{"key":"actionCard.question.form.title.one","text":{"en":"Answer Question"}},
+               "submitLabel":{"key":"actionCard.question.form.submit","text":{"en":"Answer"}},"placement":"inline",
+               "fields":[{"type":"Choice","name":"share","label":${rawMsg("Share QA proxy with whom?")},"required":true,"multiple":false,
+                 "options":[{"value":"all","label":${rawMsg("All agents")}},{"value":"none","label":${rawMsg("Only me")}}],
+                 "other":{"label":{"key":"actionCard.question.other","text":{"en":"Other…"}},"maxLength":500}}]}}}
+            """.trimIndent()
+        val answeredRaw =
+            """
+            {"catalog":"action-card.v1","icon":"message","title":${rawMsg("Scout asks")},
+             "spec":{"root":"root","elements":{
+               "root":{"type":"Stack","props":{},"children":["properties"]},
+               "properties":{"type":"Stack","props":{},"children":["for","q_share"]},
+               "for":{"type":"Field","props":{"label":{"key":"actionCard.question.for","text":{"en":"For"}},"value":{"key":"actionCard.question.anyone","text":{"en":"Anyone in this channel"}}}},
+               "q_share":{"type":"Field","props":{"label":{"key":"actionCard.question.question","text":{"en":"Question"}},"value":"Share QA proxy with whom?"}}}},
+             "result":{"root":"root","elements":{
+               "root":{"type":"Stack","props":{},"children":["summary"]},
+               "summary":{"type":"Text","props":{"text":{"key":"actionCard.question.answeredLine","text":{"en":"{user} answered {answer}"},"params":{"user":{"kind":"user","id":"11111111-1111-4111-8111-111111111111","fallback":"artin"},"answer":"All agents"}}}}}}}
+            """.trimIndent()
+        val askedElement = kotlinx.serialization.json.Json.parseToJsonElement(askedRaw)
+        val answeredElement = kotlinx.serialization.json.Json.parseToJsonElement(answeredRaw)
+        kotlin.test.assertNotNull(parseActionCardSpec(askedElement), "asked spec fixture must be valid action-card.v1")
+        kotlin.test.assertNotNull(parseActionCardSpec(answeredElement), "answered spec fixture must be valid action-card.v1")
+        val askedPresentationJson = askedElement.toString()
+        val answeredPresentationJson = answeredElement.toString()
+        val singleChoiceQuestions = listOf(ThreadActionCardQuestion(kind = "single", options = 2, widestOptionColumns = 14))
+        val openCard =
+            ThreadActionCard(
+                type = "question:ask",
+                state = "prepared",
+                confirmationVersion = 1,
+                presentationCardJson = askedPresentationJson,
+                questions = singleChoiceQuestions,
+            )
+        val answeredSummary = "Share QA proxy with whom? artin answered: All agents"
+        val answeredCard =
+            openCard.copy(
+                state = "executed",
+                executedAt = "2026-12-14T09:37:35.098Z",
+                executedByUserId = userA,
+                executedByUserName = "artin",
+                presentationCardJson = answeredPresentationJson,
+            )
+        val answeredOnScreen =
+            RaftThreadMessageItem(
+                id = "f1c87d3c",
+                authorId = "agent-sindre",
+                authorName = "sindresorhus",
+                authorKind = "agent",
+                isOwn = false,
+                avatarLabel = "S",
+                avatarWireValue = "https://cdn.raft.build/avatars/sindre.webp",
+                timestampLabel = "2026-12-14T09:37:00.000Z",
+                seq = 50L,
+                messageType = "Chat",
+                body = answeredSummary,
+                metadata = answeredCard.toMessageMetadata(),
+            )
+        val livePayload =
+            RaftThreadScreenPayload(
+                surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                instanceId = "th-card-4c92a239",
+                sourceThreadId = "th-card-4c92a239",
+                streamChannelId = "th-card-4c92a239",
+                parentChannelId = "ch-testbed",
+                messages = listOf(answeredOnScreen),
+            )
+        val coverage =
+            ScopeCoverageSummary(
+                reachesOldest = true,
+                headAtVerify = true,
+                highestCoveredSeq = 50L,
+                lowestCoveredSeq = 50L,
+                hasOlderGap = false,
+                hasNewerGap = false,
+                segmentCount = 1,
+                hasLocalCoverage = true,
+            )
+
+        fun v2Envelope(
+            state: String,
+            content: String,
+            presentationCardJson: String,
+            executedAt: String? = null,
+            bodyRevision: String? = null,
+        ): CanonicalMessageEnvelopeV2 {
+            val presentationObj =
+                kotlinx.serialization.json.buildJsonObject {
+                    put("card", kotlinx.serialization.json.Json.parseToJsonElement(presentationCardJson))
+                }
+            return CanonicalMessageEnvelopeV2(
+                fact = CanonicalMessageNodeV2(
+                    id = "f1c87d3c",
+                    seq = 50L,
+                    senderType = "agent",
+                    senderId = "agent-sindre",
+                    content = content,
+                    messageType = "chat",
+                    createdAt = "2026-12-14T09:37:00.000Z",
+                    senderName = "sindresorhus",
+                    bodyRevision = bodyRevision,
+                    actionMetadata =
+                        build.raft.app.network.sync.CanonicalActionMetadataV2.ActionCard(
+                            version = 1,
+                            action = build.raft.app.network.sync.CanonicalActionCardActionV2(type = "question:ask"),
+                            state = state,
+                            executedAt = executedAt,
+                            executedByUserName = executedAt?.let { "artin" },
+                            executedByUserId = executedAt?.let { userA },
+                            confirmationVersion = 1,
+                            presentation = presentationObj,
+                        ),
+                ),
+                context =
+                    CanonicalConversationContextV2.Thread(
+                        replyScope = ReplyScopeRefV2(serverA, "th-card-4c92a239"),
+                        parentTopLevelScope = TopLevelScopeRefV2.Channel(serverA, "ch-testbed"),
+                        rootMessageRef = MessageRefV2(serverA, "m-root"),
+                    ),
+            )
+        }
+
+        // 1. V2 emission right after `applyActionCardUpdated` (card is `executed`, SQLite `fact.content` still blank):
+        // must be a strict no-op, keeping both `answeredSummary` and `actionCard.questions`.
+        val afterLocalCardWrite =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = livePayload,
+                projection =
+                    UnifiedScopeProjection(
+                        scope = threadScope,
+                        canonicalEnvelopes =
+                            listOf(
+                                v2Envelope(
+                                    state = "executed",
+                                    content = "",
+                                    presentationCardJson = answeredPresentationJson,
+                                    executedAt = "2026-12-14T09:37:35.098Z",
+                                ),
+                            ),
+                        coverageSummary = coverage,
+                    ),
+                currentUserId = userA,
+            )
+        kotlin.test.assertSame(livePayload, afterLocalCardWrite)
+
+        // 2. Stale pre-answer `prepared` V2 row from an overlapping preview/catch-up write: must not reopen or wipe body.
+        val afterStalePrepared =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = livePayload,
+                projection =
+                    UnifiedScopeProjection(
+                        scope = threadScope,
+                        canonicalEnvelopes =
+                            listOf(
+                                v2Envelope(
+                                    state = "prepared",
+                                    content = "",
+                                    presentationCardJson = askedPresentationJson,
+                                ),
+                            ),
+                        coverageSummary = coverage,
+                    ),
+                currentUserId = userA,
+            )
+        kotlin.test.assertSame(livePayload, afterStalePrepared)
+
+        // 3. `canonical_v2_latest_page` commits `bodyRevision = "1"` with `answeredSummary` (still without V2 `questions`):
+        // adopts `bodyRevision = 1` while backfilling V2-unprojected `actionCard.questions` (`ButtonRow`).
+        val afterLatestPageCommit =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = livePayload,
+                projection =
+                    UnifiedScopeProjection(
+                        scope = threadScope,
+                        canonicalEnvelopes =
+                            listOf(
+                                v2Envelope(
+                                    state = "executed",
+                                    content = answeredSummary,
+                                    presentationCardJson = answeredPresentationJson,
+                                    executedAt = "2026-12-14T09:37:35.098Z",
+                                    bodyRevision = "1",
+                                ),
+                            ),
+                        coverageSummary = coverage,
+                    ),
+                currentUserId = userA,
+            )
+        val mergedRow = afterLatestPageCommit.messages.single()
+        assertEquals(answeredSummary, mergedRow.body)
+        assertEquals(1L, mergedRow.bodyRevision)
+        val mergedCard = kotlin.test.assertNotNull(mergedRow.threadActionCard())
+        assertEquals("executed", mergedCard.state)
+        assertEquals(singleChoiceQuestions, mergedCard.questions)
+        val mergedSpec = kotlin.test.assertNotNull(mergedCard.actionCardSpecToRender(capabilities = RAFT_APP_ACTION_CARD_CAPABILITIES))
+        assertEquals(QuestionCardLayout.ButtonRow, mergedCard.questionCardLayout(mergedSpec))
+
+        // 4. Another client answers while this screen still shows the open `ButtonRow` card: V2 projection advances
+        // straight to answered `ButtonRow` without ever dropping `actionCard.questions`.
+        val openOnScreen = answeredOnScreen.copy(body = "", metadata = openCard.toMessageMetadata())
+        val openPayload = livePayload.copy(messages = listOf(openOnScreen))
+        val remoteAnsweredProjected =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = openPayload,
+                projection =
+                    UnifiedScopeProjection(
+                        scope = threadScope,
+                        canonicalEnvelopes =
+                            listOf(
+                                v2Envelope(
+                                    state = "executed",
+                                    content = answeredSummary,
+                                    presentationCardJson = answeredPresentationJson,
+                                    executedAt = "2026-12-14T09:37:35.098Z",
+                                ),
+                            ),
+                        coverageSummary = coverage,
+                    ),
+                currentUserId = userA,
+            )
+        val remoteCard = kotlin.test.assertNotNull(remoteAnsweredProjected.messages.single().threadActionCard())
+        assertEquals("executed", remoteCard.state)
+        assertEquals(singleChoiceQuestions, remoteCard.questions)
+
+        // 5. Re-prepared question card at a higher confirmationVersion (e.g. server changed addressee
+        // from a specific user to "anyone can answer"): V2 projection must NOT backfill stale
+        // `questionAddresseeUserId` from confirmationVersion 1 onto confirmationVersion 2.
+        val addressedV1Card =
+            openCard.copy(
+                confirmationVersion = 1,
+                questionAddresseeUserId = "u-maya",
+                questionAddresseeHandle = "maya",
+            )
+        val addressedPayload = livePayload.copy(messages = listOf(answeredOnScreen.copy(body = "", metadata = addressedV1Card.toMessageMetadata())))
+        val repreparedV2Envelope =
+            CanonicalMessageEnvelopeV2(
+                fact = CanonicalMessageNodeV2(
+                    id = "f1c87d3c",
+                    seq = 50L,
+                    senderType = "agent",
+                    senderId = "agent-sindre",
+                    content = "",
+                    messageType = "chat",
+                    createdAt = "2026-12-14T09:37:00.000Z",
+                    senderName = "sindresorhus",
+                    bodyRevision = "2",
+                    actionMetadata =
+                        build.raft.app.network.sync.CanonicalActionMetadataV2.ActionCard(
+                            version = 1,
+                            action = build.raft.app.network.sync.CanonicalActionCardActionV2(type = "question:ask"),
+                            state = "prepared",
+                            confirmationVersion = 2,
+                            presentation =
+                                kotlinx.serialization.json.buildJsonObject {
+                                    put("card", kotlinx.serialization.json.Json.parseToJsonElement(askedPresentationJson))
+                                },
+                        ),
+                ),
+                context =
+                    CanonicalConversationContextV2.Thread(
+                        replyScope = ReplyScopeRefV2(serverA, "th-card-4c92a239"),
+                        parentTopLevelScope = TopLevelScopeRefV2.Channel(serverA, "ch-testbed"),
+                        rootMessageRef = MessageRefV2(serverA, "m-root"),
+                    ),
+            )
+        val repreparedProjected =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = addressedPayload,
+                projection = UnifiedScopeProjection(scope = threadScope, canonicalEnvelopes = listOf(repreparedV2Envelope), coverageSummary = coverage),
+                currentUserId = userA,
+            )
+        val repreparedCard = kotlin.test.assertNotNull(repreparedProjected.messages.single().threadActionCard())
+        assertEquals(2, repreparedCard.confirmationVersion)
+        assertNull(repreparedCard.questionAddresseeUserId)
+        assertNull(repreparedCard.questionAddresseeHandle)
+
+        // 5b. Versionless cards (`confirmationVersion == null` on both sides) also refuse backfilling
+        // because equality of two nulls cannot prove the server's definition stayed unchanged.
+        val versionlessHeldCard =
+            openCard.copy(
+                confirmationVersion = null,
+                questionAddresseeUserId = "u-maya",
+                questionAddresseeHandle = "maya",
+            )
+        val versionlessPayload =
+            livePayload.copy(messages = listOf(answeredOnScreen.copy(body = "", metadata = versionlessHeldCard.toMessageMetadata())))
+        val versionlessV2Envelope =
+            repreparedV2Envelope.copy(
+                fact =
+                    repreparedV2Envelope.fact.copy(
+                        actionMetadata =
+                            (repreparedV2Envelope.fact.actionMetadata as build.raft.app.network.sync.CanonicalActionMetadataV2.ActionCard)
+                                .copy(confirmationVersion = null),
+                    ),
+            )
+        val versionlessProjected =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = versionlessPayload,
+                projection = UnifiedScopeProjection(scope = threadScope, canonicalEnvelopes = listOf(versionlessV2Envelope), coverageSummary = coverage),
+                currentUserId = userA,
+            )
+        val versionlessCard = kotlin.test.assertNotNull(versionlessProjected.messages.single().threadActionCard())
+        assertNull(versionlessCard.confirmationVersion)
+        assertNull(versionlessCard.questionAddresseeUserId)
+        assertNull(versionlessCard.questionAddresseeHandle)
+
+        // 6. Deletion safety: when a V2 canonical update removes actionMetadata, attachments, or metadata keys,
+        // reactive projection never resurrects removed cards, metadata keys, or attachments.
+        val rowWithExtras =
+            answeredOnScreen.copy(
+                body = "Before edit",
+                bodyRevision = 1L,
+                metadata = openCard.toMessageMetadata() + ("custom.key" to "stale"),
+                attachments =
+                    listOf(
+                        build.raft.app.thread.RaftThreadAttachmentItem(
+                            id = "att-1",
+                            name = "old.png",
+                            mimeType = "image/png",
+                            sizeBytes = 128L,
+                        ),
+                    ),
+                reactions =
+                    listOf(
+                        build.raft.app.thread.RaftThreadReactionItem(
+                            emoji = "👍",
+                            count = 1,
+                            selected = true,
+                        ),
+                    ),
+            )
+        val clearedEnvelope =
+            CanonicalMessageEnvelopeV2(
+                fact = CanonicalMessageNodeV2(
+                    id = "f1c87d3c",
+                    seq = 50L,
+                    senderType = "agent",
+                    senderId = "agent-sindre",
+                    content = "After edit without attachments or card",
+                    messageType = "chat",
+                    createdAt = "2026-12-14T09:37:00.000Z",
+                    senderName = "sindresorhus",
+                    bodyRevision = "2",
+                    editedAt = "2026-12-14T09:38:00.000Z",
+                    actionMetadata = null,
+                    attachments = emptyList(),
+                    reactions = emptyList(),
+                ),
+                context =
+                    CanonicalConversationContextV2.Thread(
+                        replyScope = ReplyScopeRefV2(serverA, "th-card-4c92a239"),
+                        parentTopLevelScope = TopLevelScopeRefV2.Channel(serverA, "ch-testbed"),
+                        rootMessageRef = MessageRefV2(serverA, "m-root"),
+                    ),
+            )
+        val clearedProjected =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = livePayload.copy(messages = listOf(rowWithExtras)),
+                projection = UnifiedScopeProjection(scope = threadScope, canonicalEnvelopes = listOf(clearedEnvelope), coverageSummary = coverage),
+                currentUserId = userA,
+            ).messages.single()
+        assertEquals("After edit without attachments or card", clearedProjected.body)
+        assertTrue(clearedProjected.metadata.isEmpty(), "Removed metadata / card must not return: ${clearedProjected.metadata}")
+        assertTrue(clearedProjected.attachments.isEmpty(), "Removed attachments must not return")
+        assertTrue(clearedProjected.reactions.isEmpty(), "Removed reactions must not return")
     }
 }
 

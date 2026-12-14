@@ -1003,10 +1003,12 @@ internal fun QuestionButtons(
                 color = RaftTheme.colors.foregroundHint,
             )
     }
-    if (waiting && canSubmit) {
+    if ((waiting || submitting) && canSubmit) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             RaftText(stringResource(Res.string.action_card_question_submitted), style = RaftTheme.typography.callout, color = RaftTheme.colors.foregroundMuted)
-            RaftButton(text = stringResource(Res.string.action_card_question_undo), onClick = { undoable.undo() }, size = RaftButtonSize.Compact)
+            if (waiting) {
+                RaftButton(text = stringResource(Res.string.action_card_question_undo), onClick = { undoable.undo() }, size = RaftButtonSize.Compact)
+            }
         }
     } else {
         if (hint != null) QuestionHint(hint)

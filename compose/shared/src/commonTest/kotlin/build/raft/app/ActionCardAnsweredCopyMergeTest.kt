@@ -141,4 +141,51 @@ class ActionCardAnsweredCopyMergeTest {
         assertEquals("executed", live.cardState())
         assertEquals("mei", live.metadata["pinnedBy"])
     }
+
+    @Test
+    fun serverUpdateSwitchingQuestionToAnyoneClearsPreviousAddresseeUserId() {
+        // Tenny review on #6870: full wire updates (REST / realtime WS / execute response) project
+        // every present action key, so when the server changes a question card to "anyone can answer"
+        // and drops `questionAddresseeUserId`, merge paths must NOT backfill the old addressee.
+        val addressedToMaya =
+            open.copy(
+                confirmationVersion = 1,
+                questionAddresseeUserId = "u-maya",
+                questionAddresseeHandle = "maya",
+                questionAsksAnyone = false,
+            )
+        val switchedToAnyone =
+            open.copy(
+                confirmationVersion = 2,
+                questionAddresseeUserId = null,
+                questionAddresseeHandle = null,
+                questionAsksAnyone = true,
+            )
+
+        val afterRealtime = row(addressedToMaya).mergeRealtimeUpdate(row(switchedToAnyone)).threadActionCard()
+        assertNotNull(afterRealtime)
+        kotlin.test.assertNull(afterRealtime.questionAddresseeUserId)
+        kotlin.test.assertNull(afterRealtime.questionAddresseeHandle)
+        assertTrue(afterRealtime.questionAsksAnyone)
+
+        val afterRefresh =
+            payload(row(switchedToAnyone))
+                .preserveStableTimelineFrom(payload(row(addressedToMaya)))
+                .messages
+                .single()
+                .threadActionCard()
+        assertNotNull(afterRefresh)
+        kotlin.test.assertNull(afterRefresh.questionAddresseeUserId)
+        assertTrue(afterRefresh.questionAsksAnyone)
+
+        val afterApply =
+            payload(row(addressedToMaya))
+                .withActionCard("m-question", switchedToAnyone)
+                .messages
+                .single()
+                .threadActionCard()
+        assertNotNull(afterApply)
+        kotlin.test.assertNull(afterApply.questionAddresseeUserId)
+        assertTrue(afterApply.questionAsksAnyone)
+    }
 }

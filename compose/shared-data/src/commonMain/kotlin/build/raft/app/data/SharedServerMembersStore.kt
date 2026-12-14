@@ -46,6 +46,7 @@ import build.raft.app.data.realtime.RaftRealtimeConnectionCauses
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -62,6 +63,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.sync.Mutex
@@ -1829,7 +1831,8 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
     ): Flow<SharedMembersMemberSuggestionSlice> =
         state
             .map { current ->
-                current.memberSuggestionSlice(
+                resolveMemberSuggestionSlice(
+                    current = current,
                     serverId = serverId,
                     mentionChannelId = mentionChannelId,
                     memberScopedMentions = memberScopedMentions,
@@ -1837,6 +1840,51 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                 )
             }
             .distinctUntilChanged()
+
+    private fun resolveMemberSuggestionSlice(
+        current: SharedServerMembersState,
+        serverId: ServerId,
+        mentionChannelId: String? = null,
+        memberScopedMentions: Boolean = false,
+        excludeOutsiderGuests: Boolean = false,
+    ): SharedMembersMemberSuggestionSlice {
+        val slice =
+            current.memberSuggestionSlice(
+                serverId = serverId,
+                mentionChannelId = mentionChannelId,
+                memberScopedMentions = memberScopedMentions,
+                excludeOutsiderGuests = excludeOutsiderGuests,
+            )
+        if (
+            slice.suggestions.isNotEmpty() ||
+            slice.status == SharedMembersLoadStatus.Loaded ||
+            slice.status == SharedMembersLoadStatus.Error
+        ) {
+            return slice
+        }
+        val serverKey = serverId.value.trim()
+        if (serverKey.isBlank()) return slice
+        val normalizedChannelId = mentionChannelId.normalizedServerMembersId()
+        val fallbackSuggestions =
+            buildCurrentMemberSuggestions(
+                suggestionScope =
+                    SharedMembersMentionScope(
+                        serverId = serverKey,
+                        mentionChannelId = normalizedChannelId,
+                        memberScopedMentions = memberScopedMentions,
+                        excludeOutsiderGuests = excludeOutsiderGuests,
+                    ),
+                stateSnapshot = current,
+            )
+        if (fallbackSuggestions.isEmpty()) return slice
+        val filtered =
+            if (normalizedChannelId == null && current.entriesByServerId[serverKey]?.server.hidesHumanDirectoryFromViewer()) {
+                fallbackSuggestions.filter { it.kind == MemberKind.Agent }
+            } else {
+                fallbackSuggestions
+            }
+        return if (filtered.isEmpty()) slice else slice.copy(suggestions = filtered)
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun channelMemberSliceFlow(
@@ -4534,33 +4582,129 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                 memberScopedMentions = memberScopedMentions,
                 excludeOutsiderGuests = excludeOutsiderGuests,
             )
-        val currentSlice = _state.value.memberSuggestionSlices[suggestionScope] ?: SharedMembersMemberSuggestionSlice()
-        if (
-            !force &&
-            (currentSlice.status == SharedMembersLoadStatus.Loaded ||
-                currentSlice.status == SharedMembersLoadStatus.InFlight)
-        ) {
-            logger("shared_server_members_suggestions_skip serverId=$key reason=loaded_or_inflight")
-            return
+        // Atomically claim the InFlight transition BEFORE any suspending call (`hydrateFromDurable`,
+        // `refreshMembersForSuggestions`, or `loadChannelMembers`) so concurrent callers (such as
+        // `ThreadPage` route mount + `@` trigger) never both pass the Idle check and double-fetch.
+        var seededEmpty = false
+        var previousStatus = SharedMembersLoadStatus.Idle
+        while (true) {
+            val snapshot = _state.value
+            val currentSlice = snapshot.memberSuggestionSlices[suggestionScope] ?: SharedMembersMemberSuggestionSlice()
+            if (
+                !force &&
+                (currentSlice.status == SharedMembersLoadStatus.Loaded ||
+                    currentSlice.status == SharedMembersLoadStatus.InFlight)
+            ) {
+                logger("shared_server_members_suggestions_skip serverId=$key reason=loaded_or_inflight")
+                return
+            }
+            val seededInMemory =
+                if (currentSlice.suggestions.isNotEmpty()) {
+                    currentSlice.suggestions
+                } else {
+                    buildCurrentMemberSuggestions(
+                        suggestionScope = suggestionScope,
+                        stateSnapshot = snapshot,
+                    )
+                }
+            val nextSlice =
+                currentSlice.copy(
+                    suggestions = seededInMemory,
+                    status = SharedMembersLoadStatus.InFlight,
+                    errorCode = null,
+                )
+            val nextState =
+                snapshot.copy(
+                    memberSuggestionSlices = snapshot.memberSuggestionSlices + (suggestionScope to nextSlice)
+                )
+            if (_state.compareAndSet(snapshot, nextState)) {
+                seededEmpty = seededInMemory.isEmpty()
+                previousStatus = currentSlice.status
+                break
+            }
         }
-        setMemberSuggestionSlice(
-            scope = suggestionScope,
-            slice = currentSlice.copy(status = SharedMembersLoadStatus.InFlight, errorCode = null)
-        )
-        if (memberScopedMentions) {
-            loadScopedMemberSuggestions(
-                serverId = key,
-                mentionChannelId = normalizedMentionChannelId,
-                suggestionScope = suggestionScope,
-                preserveExistingOnEmpty = force
-            )
-        } else {
-            loadMemberSuggestions(
-                serverId = key,
-                mentionChannelId = normalizedMentionChannelId,
-                suggestionScope = suggestionScope,
-                preserveExistingOnEmpty = force
-            )
+        try {
+            if (!memberScopedMentions) {
+                hydrateFromDurable(ServerId(key))
+            }
+            if (seededEmpty) {
+                val offlineChannelStored =
+                    normalizedMentionChannelId?.let { channelId ->
+                        val binding = currentChannelMembersOwner(ServerId(key))
+                        val channelScope = binding?.scope(ChannelId(channelId))
+                        val existingInMemory =
+                            channelScope?.let { scope ->
+                                _state.value.channelMemberSlices[scope]
+                                    ?.takeIf { it.ownerWriteGeneration == binding.writeGeneration }
+                            }
+                        if (
+                            channelScope != null &&
+                            (existingInMemory == null || (existingInMemory.members.isEmpty() && existingInMemory.status != SharedServerMembersLoadStatus.Loaded))
+                        ) {
+                            channelMembersOffline?.read(channelScope)
+                        } else {
+                            null
+                        }
+                    }
+                val hydratedSeed =
+                    buildCurrentMemberSuggestions(
+                        suggestionScope = suggestionScope,
+                        offlineChannelStored = offlineChannelStored,
+                    )
+                if (hydratedSeed.isNotEmpty()) {
+                    _state.update { current ->
+                        val liveSlice = current.memberSuggestionSlices[suggestionScope] ?: return@update current
+                        if (liveSlice.status != SharedMembersLoadStatus.InFlight || liveSlice.suggestions.isNotEmpty()) {
+                            current
+                        } else {
+                            current.copy(
+                                memberSuggestionSlices =
+                                    current.memberSuggestionSlices + (suggestionScope to liveSlice.copy(suggestions = hydratedSeed))
+                            )
+                        }
+                    }
+                }
+            }
+            if (memberScopedMentions) {
+                loadScopedMemberSuggestions(
+                    serverId = key,
+                    mentionChannelId = normalizedMentionChannelId,
+                    suggestionScope = suggestionScope,
+                    preserveExistingOnEmpty = force
+                )
+            } else {
+                loadMemberSuggestions(
+                    serverId = key,
+                    mentionChannelId = normalizedMentionChannelId,
+                    suggestionScope = suggestionScope,
+                    preserveExistingOnEmpty = force
+                )
+            }
+        } catch (cancellation: CancellationException) {
+            withContext(NonCancellable) {
+                val restoredStatus =
+                    if (previousStatus == SharedMembersLoadStatus.Loaded) {
+                        SharedMembersLoadStatus.Loaded
+                    } else {
+                        SharedMembersLoadStatus.Idle
+                    }
+                _state.update { current ->
+                    val liveSlice = current.memberSuggestionSlices[suggestionScope] ?: return@update current
+                    if (liveSlice.status == SharedMembersLoadStatus.InFlight) {
+                        current.copy(
+                            memberSuggestionSlices =
+                                current.memberSuggestionSlices +
+                                    (suggestionScope to liveSlice.copy(status = restoredStatus))
+                        )
+                    } else {
+                        current
+                    }
+                }
+            }
+            throw cancellation
+        } catch (throwable: Throwable) {
+            logger("shared_server_members_suggestions_result serverId=$key result=exception message=${throwable.message.orEmpty()}")
+            setMemberSuggestionFailure(suggestionScope, "suggestions_exception")
         }
     }
 
@@ -4693,6 +4837,94 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
     private fun staleChannelMembersOwnerResult(): DataResult.Error =
         DataResult.Error(ScreenError(code = "channel_members_owner_stale", retryable = true))
 
+    private fun buildCurrentMemberSuggestions(
+        suggestionScope: SharedMembersMentionScope,
+        stateSnapshot: SharedServerMembersState = _state.value,
+        offlineChannelStored: StoredChannelMembers? = null,
+    ): List<SharedMembersMemberSuggestion> {
+        val serverKey = suggestionScope.serverId.normalizedServerMembersId() ?: return emptyList()
+        val channelBinding = currentChannelMembersOwner(ServerId(serverKey))
+        val channelSlice =
+            suggestionScope.mentionChannelId?.let { channelId ->
+                channelBinding
+                    ?.scope(ChannelId(channelId))
+                    ?.let { scope ->
+                        stateSnapshot.channelMemberSlices[scope]
+                            ?.takeIf { it.ownerWriteGeneration == channelBinding.writeGeneration && !it.accessLost }
+                    }
+            }
+        val channelMembers =
+            when {
+                channelSlice != null && (channelSlice.members.isNotEmpty() || channelSlice.status == SharedServerMembersLoadStatus.Loaded) ->
+                    channelSlice.members
+                offlineChannelStored != null ->
+                    authoritativeProfilesForPublication(
+                        key = serverKey,
+                        profiles = offlineChannelStored.members.filterDeletedAgents(serverKey)
+                    )
+                else -> emptyList()
+            }
+        val externalMembers =
+            when {
+                channelSlice != null && (channelSlice.externalMembers.isNotEmpty() || channelSlice.status == SharedServerMembersLoadStatus.Loaded) ->
+                    channelSlice.externalMembers
+                offlineChannelStored != null -> offlineChannelStored.externalMembers
+                else -> emptyList()
+            }
+        if (suggestionScope.memberScopedMentions) {
+            if (suggestionScope.mentionChannelId == null) return emptyList()
+            return channelMembers.toServerMembersMemberSuggestions(localServerId = serverKey) +
+                externalMembers.toExternalMemberMentionSuggestions(localServerId = serverKey)
+        }
+        val directoryBinding = currentDirectoryOwnerBinding(ServerId(serverKey))
+        val matchingEntry =
+            stateSnapshot.entryFor(ServerId(serverKey))
+                ?.takeIf { entry -> directoryBinding == null || entry.matches(directoryBinding) }
+        val serverMembers =
+            if (matchingEntry != null) {
+                matchingEntry
+                    .visibleDirectoryMembers()
+                    .withServerMemberPresenceFacts(presenceFactsNow(ServerId(serverKey)))
+                    .listedForMembersReaderRole(matchingEntry.server?.role)
+            } else {
+                emptyList()
+            }
+        if (serverMembers.isEmpty() && channelMembers.isEmpty() && externalMembers.isEmpty()) {
+            return emptyList()
+        }
+        val inChannelIds = channelMembers.map { it.id.value }.toSet()
+        val directoryForSuggestions =
+            if (suggestionScope.excludeOutsiderGuests) {
+                serverMembers.filter { member ->
+                    member.id.value in inChannelIds || member.listedForMembersReader(showGuests = false)
+                }
+            } else {
+                serverMembers
+            }
+        return if (suggestionScope.mentionChannelId == null) {
+            directoryForSuggestions.toServerMembersMemberSuggestions()
+        } else {
+            directoryForSuggestions.toServerMembersMemberSuggestions(
+                localServerId = serverKey,
+                inMentionChannelIds = inChannelIds
+            ).mergeServerMembersMentionChannelSuggestions(
+                channelMembers.toServerMembersMemberSuggestions(
+                    localServerId = serverKey,
+                    inMentionChannel = true
+                )
+            ) + externalMembers.toExternalMemberMentionSuggestions(localServerId = serverKey)
+        }
+    }
+
+    private suspend fun refreshMembersForSuggestions(serverId: ServerId): DataResult<Unit> {
+        val key = serverId.value.normalizedServerMembersId()
+        if (key != null && incrementalSyncCoversRoster(ServerId(key)) && holdsServerLoadedRoster(ServerId(key))) {
+            logger("store_load domain=server_members serverId=$key result=sync_roster_held network=false reason=member_suggestions")
+            return DataResult.Content(Unit)
+        }
+        return refreshMembers(serverId, DataRequestPriority.Visible, reason = "member_suggestions")
+    }
+
     private suspend fun loadMemberSuggestions(
         serverId: String,
         mentionChannelId: String?,
@@ -4701,7 +4933,7 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
     ) {
         val result =
             runCatchingPreservingCancellation {
-                refreshMembers(ServerId(serverId), DataRequestPriority.Visible)
+                refreshMembersForSuggestions(ServerId(serverId))
             }.getOrElse { throwable ->
                 logger("shared_server_members_suggestions_members_result serverId=$serverId result=exception message=${throwable.message.orEmpty()}")
                 setMemberSuggestionFailure(suggestionScope, "members_exception")
