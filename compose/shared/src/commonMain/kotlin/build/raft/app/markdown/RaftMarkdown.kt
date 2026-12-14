@@ -3657,13 +3657,23 @@ private val RaftMarkdownCodeBlockInnerHorizontalPadding =
     RaftMarkdownCodeBlockHorizontalPadding - RaftMarkdownCodeBlockBorderWidth
 private val RaftMarkdownCodeBlockInnerVerticalPadding =
     RaftMarkdownCodeBlockVerticalPadding - RaftMarkdownCodeBlockBorderWidth
-// raft-ui 0.119 CodeBlock (`slock#18858`): actions float at the top right over the code surface,
-// so the code uses the full width (both scrolling and wrapped) with symmetrical horizontal padding.
-private val RaftMarkdownCodeBlockInnerPadding =
-    PaddingValues(
-        horizontal = RaftMarkdownCodeBlockInnerHorizontalPadding,
-        vertical = RaftMarkdownCodeBlockInnerVerticalPadding,
-    )
+private val RaftMarkdownCodeSurfaceVerticalInset = 8.dp
+private val RaftMarkdownCodeActionInset = 6.dp
+private val RaftMarkdownCodeActionGap = RaftAppSpacing.Xs
+private val RaftMarkdownCodeActionStartLead = RaftAppSpacing.Sm
+private val RaftMarkdownCodeActionButtonSize = RaftUiComponentTokens.Touch.rowActionSize
+private val RaftMarkdownCodeActionInnerEnd = RaftMarkdownCodeActionInset - RaftMarkdownCodeBlockBorderWidth
+private val RaftMarkdownCodeBlockMinHeight = RaftMarkdownCodeActionButtonSize + RaftMarkdownCodeActionInset * 2
+// Reserve the opaque floating action plate's exact width at the trailing edge of the code in every
+// mode (scroll, wrap, and share image) so first-line text never hides beneath Copy / Wrap lines
+// and horizontal scroll extends far enough to clear the plate completely (#wg-mobile-sync:#523).
+internal val RaftMarkdownCodeBlockOneActionEndPadding =
+    RaftMarkdownCodeActionStartLead + RaftMarkdownCodeActionButtonSize + RaftMarkdownCodeActionInnerEnd
+internal val RaftMarkdownCodeBlockTwoActionEndPadding =
+    RaftMarkdownCodeActionStartLead +
+        RaftMarkdownCodeActionButtonSize * 2 +
+        RaftMarkdownCodeActionGap +
+        RaftMarkdownCodeActionInnerEnd
 internal val RaftMarkdownMinimumInlineLineHeight = 22.sp
 // web hr: raft-ui Separator (1px `line-hairline`) with `my-2`.
 private val RaftMarkdownDividerColor: Color get() = RaftColor.BorderHairline
@@ -3710,6 +3720,7 @@ private fun RaftMarkdownCodeBlockWithCopy(
 }
 
 internal const val RAFT_MARKDOWN_CODE_BLOCK_SURFACE_TAG = "markdown-code-block-surface"
+internal const val RAFT_MARKDOWN_CODE_BLOCK_TEXT_TAG = "markdown-code-block-text"
 internal const val RAFT_MARKDOWN_CODE_BLOCK_WRAP_TAG = "markdown-code-block-wrap"
 internal const val RAFT_MARKDOWN_CODE_BLOCK_COPY_TAG = "markdown-code-block-copy"
 
@@ -3760,11 +3771,18 @@ internal fun raftMarkdownCodeBlockHasOverflow(
 
 private data class RaftMarkdownCodeLayoutSnapshot(
     val laidOutWrapped: Boolean,
+    val laidOutWithWrapToggle: Boolean,
     val visualLineCount: Int,
     val logicalLineCount: Int,
     val didOverflowWidth: Boolean,
     val maxLineRightPx: Float,
 )
+
+internal fun raftMarkdownCodeBlockAvailableWidthPx(
+    containerWidthPx: Int,
+    startPaddingPx: Float,
+    endPaddingPx: Float,
+): Float = (containerWidthPx - startPaddingPx - endPaddingPx).coerceAtLeast(0f)
 
 @Composable
 private fun RaftMarkdownCodeBlockContent(
@@ -3784,23 +3802,45 @@ private fun RaftMarkdownCodeBlockContent(
     val fitWidth = LocalRaftMarkdownFitWidth.current
     val wrap = fitWidth || RaftDisplayPreferenceRuntime.observeCodeBlockWrap()
     val density = LocalDensity.current
-    val horizontalPaddingPx = with(density) { (RaftMarkdownCodeBlockInnerHorizontalPadding.roundToPx() * 2).toFloat() }
+    val startPaddingPx = with(density) { RaftMarkdownCodeBlockInnerHorizontalPadding.roundToPx().toFloat() }
+    val actionStartLeadPx = with(density) { RaftMarkdownCodeActionStartLead.roundToPx() }
+    val actionButtonSizePx = with(density) { RaftMarkdownCodeActionButtonSize.roundToPx() }
+    val actionGapPx = with(density) { RaftMarkdownCodeActionGap.roundToPx() }
+    val actionInnerEndPx = with(density) { RaftMarkdownCodeActionInnerEnd.roundToPx() }
+    val oneActionEndPaddingPx = (actionStartLeadPx + actionButtonSizePx + actionInnerEndPx).toFloat()
+    val twoActionEndPaddingPx =
+        (actionStartLeadPx + actionButtonSizePx * 2 + actionGapPx + actionInnerEndPx).toFloat()
     var containerWidthPx by remember { mutableIntStateOf(0) }
     var lastLayout by remember { mutableStateOf<RaftMarkdownCodeLayoutSnapshot?>(null) }
     val logicalLineCount = remember(code) { raftMarkdownCodeLogicalLineCount(code) }
     val currentLogicalLineCount by rememberUpdatedState(logicalLineCount)
-    val innerWidthPx = (containerWidthPx - horizontalPaddingPx).coerceAtLeast(0f)
+    val oneActionInnerWidthPx =
+        raftMarkdownCodeBlockAvailableWidthPx(containerWidthPx, startPaddingPx, oneActionEndPaddingPx)
+    val twoActionInnerWidthPx =
+        raftMarkdownCodeBlockAvailableWidthPx(containerWidthPx, startPaddingPx, twoActionEndPaddingPx)
     val hasOverflow =
         lastLayout?.let { snapshot ->
+            val availableWidthPx =
+                if (snapshot.laidOutWrapped && snapshot.laidOutWithWrapToggle) {
+                    twoActionInnerWidthPx
+                } else {
+                    oneActionInnerWidthPx
+                }
             raftMarkdownCodeBlockHasOverflow(
                 laidOutWrapped = snapshot.laidOutWrapped,
                 visualLineCount = snapshot.visualLineCount,
                 logicalLineCount = snapshot.logicalLineCount,
                 didOverflowWidth = snapshot.didOverflowWidth,
                 maxLineRightPx = snapshot.maxLineRightPx,
-                innerWidthPx = innerWidthPx,
+                innerWidthPx = availableWidthPx,
             )
         } == true
+    val showWrapToggle = hasOverflow && !fitWidth
+    val currentShowWrapToggle by rememberUpdatedState(showWrapToggle)
+    val reservedEndPadding =
+        with(density) {
+            (if (showWrapToggle) twoActionEndPaddingPx else oneActionEndPaddingPx).toDp()
+        }
 
     // Code blocks stay left-to-right even inside RTL blockquotes or lists (botiverse/slock #15039).
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -3809,6 +3849,7 @@ private fun RaftMarkdownCodeBlockContent(
             language = language,
             style = style.withRaftTextDirection(RaftTextDirection.Ltr),
             wrap = wrap,
+            endPadding = reservedEndPadding,
             onContainerWidthChanged = { widthPx ->
                 if (containerWidthPx != widthPx) containerWidthPx = widthPx
             },
@@ -3821,6 +3862,7 @@ private fun RaftMarkdownCodeBlockContent(
                 val snapshot =
                     RaftMarkdownCodeLayoutSnapshot(
                         laidOutWrapped = laidOutWrapped,
+                        laidOutWithWrapToggle = currentShowWrapToggle,
                         visualLineCount = layoutResult.lineCount,
                         logicalLineCount = currentLogicalLineCount,
                         didOverflowWidth = layoutResult.didOverflowWidth,
@@ -3841,7 +3883,7 @@ private fun RaftMarkdownCodeBlockContent(
                     logicalLineCount == 1 && (!wrap || lastLayout?.let { it.laidOutWrapped && it.visualLineCount == 1 } == true)
                 val actionPlateShape = RoundedCornerShape(bottomStart = RaftAppRadius.Chip)
                 val actionButtons: @Composable RowScope.() -> Unit = {
-                    if (hasOverflow && !fitWidth) {
+                    if (showWrapToggle) {
                         val wrapChipShape = RoundedCornerShape(RaftAppRadius.Chip)
                         RaftIconButton(
                             onClick = { RaftDisplayPreferenceRuntime.setCodeBlockWrap(!wrap) },
@@ -3905,7 +3947,7 @@ private fun RaftMarkdownCodeBlockContent(
                                     .background(RaftMarkdownCodeBlockBackground)
                                     .padding(
                                         start = RaftMarkdownCodeActionStartLead,
-                                        end = RaftMarkdownCodeActionInset - RaftMarkdownCodeBlockBorderWidth,
+                                        end = RaftMarkdownCodeActionInnerEnd,
                                     ),
                             horizontalArrangement = Arrangement.spacedBy(RaftMarkdownCodeActionGap),
                             verticalAlignment = Alignment.CenterVertically,
@@ -3922,8 +3964,8 @@ private fun RaftMarkdownCodeBlockContent(
                                 .background(RaftMarkdownCodeBlockBackground, actionPlateShape)
                                 .padding(
                                     start = RaftMarkdownCodeActionStartLead,
-                                    top = RaftMarkdownCodeActionInset - RaftMarkdownCodeBlockBorderWidth,
-                                    end = RaftMarkdownCodeActionInset - RaftMarkdownCodeBlockBorderWidth,
+                                    top = RaftMarkdownCodeActionInnerEnd,
+                                    end = RaftMarkdownCodeActionInnerEnd,
                                 ),
                         horizontalArrangement = Arrangement.spacedBy(RaftMarkdownCodeActionGap),
                         verticalAlignment = Alignment.CenterVertically,
@@ -3934,12 +3976,6 @@ private fun RaftMarkdownCodeBlockContent(
         )
     }
 }
-
-private val RaftMarkdownCodeSurfaceVerticalInset = 8.dp
-private val RaftMarkdownCodeActionInset = 6.dp
-private val RaftMarkdownCodeActionGap = RaftAppSpacing.Xs
-private val RaftMarkdownCodeActionStartLead = RaftAppSpacing.Sm
-private val RaftMarkdownCodeBlockMinHeight = RaftUiComponentTokens.Touch.rowActionSize + RaftMarkdownCodeActionInset * 2
 
 /**
  * Told when a tap lands on a code block, so a message row's own tap can leave it alone: the web's
@@ -3974,6 +4010,7 @@ private fun RaftMarkdownCodeSurface(
     language: String?,
     style: TextStyle,
     wrap: Boolean,
+    endPadding: Dp,
     onContainerWidthChanged: (Int) -> Unit,
     onCodeTextLayout: (laidOutWrapped: Boolean, TextLayoutResult) -> Unit,
     floatingActions: @Composable BoxScope.() -> Unit,
@@ -4011,11 +4048,18 @@ private fun RaftMarkdownCodeSurface(
                     .onSizeChanged { onContainerWidthChanged(it.width) }
                     .clip(innerShape)
         ) {
+            val textPadding =
+                PaddingValues(
+                    start = RaftMarkdownCodeBlockInnerHorizontalPadding,
+                    top = RaftMarkdownCodeBlockInnerVerticalPadding,
+                    end = endPadding,
+                    bottom = RaftMarkdownCodeBlockInnerVerticalPadding,
+                )
             val textModifier =
                 if (wrap) {
-                    Modifier.fillMaxWidth().padding(RaftMarkdownCodeBlockInnerPadding)
+                    Modifier.fillMaxWidth().padding(textPadding).testTag(RAFT_MARKDOWN_CODE_BLOCK_TEXT_TAG)
                 } else {
-                    Modifier.padding(RaftMarkdownCodeBlockInnerPadding)
+                    Modifier.padding(textPadding).testTag(RAFT_MARKDOWN_CODE_BLOCK_TEXT_TAG)
                 }
             val contentModifier =
                 if (wrap) {
