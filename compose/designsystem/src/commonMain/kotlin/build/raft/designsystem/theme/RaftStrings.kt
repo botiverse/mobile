@@ -91,7 +91,7 @@ internal fun raftFormatString(template: String, vararg args: String): String {
 private val RaftStringPlaceholder = Regex("%(\\d+)\\\$s")
 
 /** [items] joined with [RaftStrings.listPair], from the start: "Kirby, Tenny, Lagoon". */
-internal fun RaftStrings.joinList(items: List<String>): String =
+fun RaftStrings.joinList(items: List<String>): String =
     items.reduceOrNull { acc, item -> raftFormatString(listPair, acc, item) } ?: ""
 
 /** The enclosing [RaftStrings]; English outside any provider (so outside [RaftTheme] too). */

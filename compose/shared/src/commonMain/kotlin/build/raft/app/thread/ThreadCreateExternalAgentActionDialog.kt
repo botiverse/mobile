@@ -65,7 +65,10 @@ import build.raft.designsystem.components.RaftTextField
 import build.raft.designsystem.components.RaftTextFieldDefaults
 import build.raft.designsystem.components.RaftTextarea
 import build.raft.designsystem.text.RaftText
+import build.raft.designsystem.theme.LocalRaftStrings
+import build.raft.designsystem.theme.RaftStrings
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.theme.joinList
 import kotlinx.coroutines.launch
 
 // An agent's `agent:create_external` card (botiverse/slock #18640 / #18647 / #18652 / #18809,
@@ -437,7 +440,7 @@ internal fun ThreadExternalAgentCreatedContent(
                     } else {
                         stringResource(
                             Res.string.external_agent_from_card_joined,
-                            created.channelIds.joinToString(", ") { id -> channelName(id)?.let { "#${it.removePrefix("#")}" } ?: unknownChannel },
+                            externalAgentJoinedChannels(created.channelIds, channelName, unknownChannel, LocalRaftStrings.current),
                         )
                     },
                     modifier = Modifier.testTag("external-agent-card-joined"),
@@ -524,6 +527,18 @@ private fun ExternalAgentSheet(
         )
     }
 }
+
+/**
+ * The channels a made agent joined, for "Joined …": `#name` (or [unknownChannel]) joined with the
+ * locale's list separator ([RaftStrings.listPair], `common_list_pair`: "、" in Chinese and
+ * Japanese, ", " otherwise).
+ */
+internal fun externalAgentJoinedChannels(
+    channelIds: List<String>,
+    channelName: (id: String) -> String?,
+    unknownChannel: String,
+    strings: RaftStrings,
+): String = strings.joinList(channelIds.map { id -> channelName(id)?.let { "#${it.removePrefix("#")}" } ?: unknownChannel })
 
 /** A cancel's refusal in the person's words (web `externalAgentLoginCancelErrorText`). */
 @Composable
