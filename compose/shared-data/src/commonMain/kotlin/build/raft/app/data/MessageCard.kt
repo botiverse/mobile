@@ -108,6 +108,7 @@ data class RaftMessageCard(
     val meta = this ?: return emptyMap()
     return meta.toThreadActionCard()?.toMessageMetadata()
         ?: meta.messageCardMetadata()
+            .ifEmpty { meta.messageUiMetadata() }
             .ifEmpty { meta.channelAnnouncementNotice()?.toMessageMetadata().orEmpty() }
             .ifEmpty { meta.taskAssignmentNotice()?.toMessageMetadata().orEmpty() }
             .ifEmpty { meta.taskAmendNotice()?.toMessageMetadata().orEmpty() }

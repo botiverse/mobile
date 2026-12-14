@@ -47,6 +47,7 @@ import build.raft.app.data.isTaskAssignmentNoticeMetadataKey
 import build.raft.app.data.isTaskStatusNoticeMetadataKey
 import build.raft.app.data.isDeliveryHoldNoticeMetadataKey
 import build.raft.app.data.isDelegatedReceiptMetadataKey
+import build.raft.app.data.isMessageUiMetadataKey
 import build.raft.app.data.isSystemNoticeMetadataKey
 import build.raft.app.data.SYSTEM_NOTICE_KIND
 import build.raft.app.data.TASK_STATUS_NOTICE_KIND
@@ -1646,7 +1647,7 @@ internal fun RaftThreadMessageItem.expandedSystemDetails(): String =
                 metadata[SystemNoticeMetadataKind] == TASK_STATUS_NOTICE_KIND
         metadata.entries.sortedBy { it.key }.forEach { (key, value) ->
             if (typedSystemNotice && key in SystemNoticeShapeKeys) return@forEach
-            if (key.isNotBlank() && value.isNotBlank() && !isChannelAnnouncementNoticeMetadataKey(key) && !isTaskAssignmentNoticeMetadataKey(key) && !isTaskAmendNoticeMetadataKey(key) && !isTaskStatusNoticeMetadataKey(key) && !isDeliveryHoldNoticeMetadataKey(key) && !isDelegatedReceiptMetadataKey(key) && !isSystemNoticeMetadataKey(key)) {
+            if (key.isNotBlank() && value.isNotBlank() && !isChannelAnnouncementNoticeMetadataKey(key) && !isTaskAssignmentNoticeMetadataKey(key) && !isTaskAmendNoticeMetadataKey(key) && !isTaskStatusNoticeMetadataKey(key) && !isDeliveryHoldNoticeMetadataKey(key) && !isDelegatedReceiptMetadataKey(key) && !isSystemNoticeMetadataKey(key) && !isMessageUiMetadataKey(key)) {
                 add("${key.sanitizeThreadSystemText()}: ${value.sanitizeThreadSystemText()}")
             }
         }

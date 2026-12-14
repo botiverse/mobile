@@ -539,6 +539,16 @@ const val MOBILE_SYNC_CORE_PREFETCH_V0_FEATURE_FLAG_KEY: String = "mobile_sync_c
  */
 const val AGENT_STATUS_CHIPS_V0_FEATURE_FLAG_KEY: String = "agent_status_chips_v0"
 
+/**
+ * Inline generative UI in a message (`#wg-mobile-sync:#524`, botiverse/slock #18954 / #18957 / #18981,
+ * `docs/contracts/message-gen-ui.md`, `MESSAGE_GEN_UI_FEATURE_FLAG_KEY`): per server, default OFF
+ * (unresolved or missing evaluates false; non-last-known; not client-default-on). When ON for the
+ * active server, a message with `actionMetadata.kind == "message-ui"` renders its generated view
+ * under the message's normal Markdown text; when OFF (or dynamically flipped OFF), nothing is drawn
+ * under the text.
+ */
+@RaftCoreInternalApi const val MESSAGE_GEN_UI_FEATURE_FLAG_KEY: String = "message_gen_ui_v0"
+
 /** Effective Early access policy across a signed-in account's joined servers. */
 data class RaftEarlyAccessFlagPolicy(
     val visible: Boolean = false,
@@ -662,6 +672,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     // Minimum supported build (RaftMinBuildGate): the threshold is the flag's variant.
     MOBILE_MIN_BUILD_ANDROID_V1_FEATURE_FLAG_KEY,
     MOBILE_MIN_BUILD_IOS_V1_FEATURE_FLAG_KEY,
+    // Inline generative UI in a message (#wg-mobile-sync:#524, botiverse/slock #18954, default OFF).
+    MESSAGE_GEN_UI_FEATURE_FLAG_KEY,
 )
 
 /**
@@ -1554,6 +1566,13 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isComposerLiveMarkdownEnabled(serverId: ServerId?): Boolean =
         serverId != null && isEnabled(serverId, COMPOSER_LIVE_MARKDOWN_FEATURE_FLAG_KEY)
+
+    /**
+     * Inline generative UI in a message gate (`#wg-mobile-sync:#524`, botiverse/slock #18954
+     * `MESSAGE_GEN_UI_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or missing evaluates false).
+     */
+    @RaftCoreInternalApi fun isMessageGenUiEnabled(serverId: ServerId?): Boolean =
+        serverId != null && isEnabled(serverId, MESSAGE_GEN_UI_FEATURE_FLAG_KEY)
 
     /**
      * Internal-only voice dictation bad-case sample opt-in gate (`#wg-call:#7`, botiverse/slock

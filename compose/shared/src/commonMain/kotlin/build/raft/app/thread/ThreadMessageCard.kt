@@ -2382,6 +2382,26 @@ private fun ThreadMessageCardContent(
                                     }
                                 }
                             }
+                            // Inline generative UI (`message_gen_ui_v0`, web `MessageUiSlot`): drawn
+                            // under the message's normal Markdown text when enabled on this server.
+                            if (
+                                richContentEnabled &&
+                                    interactive &&
+                                    !rowRetracted &&
+                                    !shareCaptureActive &&
+                                    actionCard == null &&
+                                    messageCard == null &&
+                                    forwardBundle == null &&
+                                    threadMessageHasUiMetadata(message.metadata)
+                            ) {
+                                ThreadMessageUiSlot(
+                                    messageId = message.id,
+                                    metadata = message.metadata,
+                                    agentName = localizedAuthorName,
+                                    onOpenUrl = onOpenMarkdownUrl,
+                                    modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
+                                )
+                            }
                             if (hasThreadAttachments) {
                                 Box(modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)) {
                                     ThreadMessageInlineControl(role = "attachments") {

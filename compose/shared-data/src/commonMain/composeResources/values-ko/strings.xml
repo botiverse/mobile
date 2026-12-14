@@ -8429,4 +8429,22 @@
     <string name="agent_voice_call_speaker">스피커</string>
     <string name="agent_voice_call_interrupted">다른 통화가 오디오를 사용해서 이 통화가 종료되었어요.</string>
     <string name="agent_voice_call_problem_connect_failed">이 네트워크에서는 통화를 연결할 수 없어요. 다른 네트워크로 바꾼 후 다시 전화하세요.</string>
+    <string name="message_ui_frame_label">생성된 뷰</string>
+    <string name="message_ui_frame_by">작성: %1$s</string>
+    <string name="message_ui_frame_description">%1$s이(가) 생성한 뷰입니다. Raft의 일부가 아닙니다.</string>
+    <string name="message_ui_view_source">소스 보기</string>
+    <string name="message_ui_source_title">%1$s의 뷰 소스</string>
+    <string name="message_ui_source_label">소스 코드</string>
+    <string name="message_ui_unsupported">이 보기는 더 새로운 형식을 사용합니다. 앱을 업데이트하면 볼 수 있습니다.</string>
+    <string name="message_ui_failed">이 뷰를 표시할 수 없습니다.</string>
+    <string name="message_ui_interactive_hint">웹 또는 데스크톱 앱에서 상호작용할 수 있습니다.</string>
+    <string name="message_ui_chart_invalid">차트를 그릴 수 없습니다: %1$s</string>
+    <string name="message_ui_chart_kind_line">꺾은선 차트</string>
+    <string name="message_ui_chart_kind_bar">막대 차트</string>
+    <string name="message_ui_chart_kind_area">영역 차트</string>
+    <string name="message_ui_chart_summary_one">%2$s의 %1$s, %3$d행</string>
+    <string name="message_ui_chart_summary_other">%2$s의 %1$s, %3$d행</string>
+    <string name="message_ui_chart_mark">%1$s, %2$s: %3$s</string>
+    <string name="message_ui_chart_category">카테고리</string>
+    <string name="message_ui_chart_truncated">%2$d행 중 처음 %1$d행을 표시합니다.</string>
 </resources>
