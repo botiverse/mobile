@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import build.raft.app.RaftAgentStatusResolver
 import build.raft.app.RaftAppAppearance
 import build.raft.app.RaftAppRadius
 import build.raft.app.RaftColor
@@ -33,6 +34,8 @@ import build.raft.app.RaftLucideIconName
 import build.raft.app.members.RaftMemberAvatarResolver
 import build.raft.app.members.RaftMemberModelLabelResolver
 import build.raft.app.members.iconName
+import build.raft.app.model.AgentStatus
+import build.raft.app.raftAgentStatusIndicatorState
 import build.raft.app.RaftType
 import build.raft.app.assistant.AssistantOtterVisibleRow
 import build.raft.app.assistant.AssistantOwnerOtterRow
@@ -653,6 +656,18 @@ private val AppearancePreviewAvatarResolver =
         avatarFlow = { flowOf("pixel:random:cindy-preview") },
     )
 
+/** Web `APPEARANCE_PREVIEW_AGENT` (`status: "active"`): online presence dot on the preview avatar. */
+private val AppearancePreviewStatusState =
+    raftAgentStatusIndicatorState(
+        status = AgentStatus.Online,
+        presence = AgentStatus.Online.presence,
+        external = false,
+    )
+
+private val AppearancePreviewStatusResolver: RaftAgentStatusResolver = { memberId ->
+    flowOf(AppearancePreviewStatusState.takeIf { memberId == APPEARANCE_PREVIEW_AGENT_ID })
+}
+
 /**
  * The Web's preview: a real message row (`MessageItem`) from the agent Cindy in the reader's
  * message size, with a mention, a channel and inline code. It follows "Show agent model" too.
@@ -706,6 +721,7 @@ private fun SettingsAppearancePreview(fontSizeKey: String) {
             onOpenAttachment = {},
             onOpenMarkdownTag = { _, _ -> },
             onOpenMarkdownUrl = {},
+            agentStatusResolver = AppearancePreviewStatusResolver,
             memberAvatarResolver = AppearancePreviewAvatarResolver,
             memberModelLabelResolver = AppearancePreviewModelLabelResolver,
             outerPadding = 0.dp,

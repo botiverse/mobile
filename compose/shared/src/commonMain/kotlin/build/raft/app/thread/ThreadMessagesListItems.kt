@@ -327,6 +327,7 @@ internal fun LazyListScope.threadMessageItems(
                         translationStore?.retryTranslation(origin.toTranslationCandidate())
                     }
                 },
+                ruleOutset = threadTimelineOuterInset(),
             )
         }
     }
@@ -337,12 +338,17 @@ internal fun LazyListScope.threadMessageItems(
             Column(Modifier.fillMaxWidth()) {
             // Task v2 on a phone: the head above where the conversation begins, or above the
             // older messages still to load (they come in under it: it stays the first row).
-            // Its rule runs across the pane, and the notice under it starts `timeline-start` below.
+            // Its rule runs across the pane, and the notice under it (or under a thread's root
+            // message rule, web `useThreadTimelineRows` `TIMELINE_START_ABOVE_ROW` +
+            // `TIMELINE_NOTICE_ROW`) starts `timeline-start` below.
+            val hasLeadingRule = taskHeadRow != null || renderPayload.hasThreadOriginItem()
             taskHeadRow?.let {
                 TaskConversationHeadRowContent(it, ruleOutset = threadTimelineOuterInset())
+            }
+            if (hasLeadingRule) {
                 Spacer(Modifier.height(ThreadTimelineStart))
             }
-            val noticeInTimeline = taskHeadRow != null
+            val noticeInTimeline = hasLeadingRule
             when {
                 renderPayload.canLoadMoreBefore && renderPayload.olderMessagesStatus == "error" ->
                     ThreadInlineActionRow(
@@ -888,6 +894,7 @@ internal fun LazyListScope.threadMessageItems(
                             onOpenAttachment = { onThreadEvent("openAttachment", null, it, null) },
                             onDownloadAttachment = { onThreadEvent("downloadAttachment", null, it, null) },
                             onRetryLocalSend = { onThreadEvent("retryLocalSend", message.id, null, null) },
+                            onDeleteLocalSend = { onThreadEvent("deleteLocalFailedSend", message.id, null, null) },
                             onRetryActivityPreview = { onThreadEvent("retryActivityPreview", message.id, null, null) },
                             onCopyLocalSendFailureDetails = {
                                 onThreadEvent("copyLocalSendFailureDetails", message.id, null, null)

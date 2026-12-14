@@ -666,6 +666,7 @@ private data class ThreadMessageCardCallbacks(
     val onOpenAttachment: (String) -> Unit,
     val onDownloadAttachment: (String) -> Unit,
     val onRetryLocalSend: () -> Unit,
+    val onDeleteLocalSend: () -> Unit = {},
     val onCopyLocalSendFailureDetails: () -> Unit,
     val onCommitActionCard: (String) -> Unit,
     /** A spec card's navigate to a channel (its id): ThreadPage `openActionCardChannel`. */
@@ -739,6 +740,7 @@ fun ThreadMessageCard(
     onOpenAttachment: (String) -> Unit,
     onDownloadAttachment: (String) -> Unit = {},
     onRetryLocalSend: () -> Unit = {},
+    onDeleteLocalSend: () -> Unit = {},
     onCopyLocalSendFailureDetails: () -> Unit = {},
     attachmentOpenStates: Map<String, ThreadAttachmentOpenUiState> = emptyMap(),
     pendingActionCardIds: Set<String> = emptySet(),
@@ -861,6 +863,7 @@ fun ThreadMessageCard(
                 onOpenAttachment = onOpenAttachment,
                 onDownloadAttachment = onDownloadAttachment,
                 onRetryLocalSend = onRetryLocalSend,
+                onDeleteLocalSend = onDeleteLocalSend,
                 onCopyLocalSendFailureDetails = onCopyLocalSendFailureDetails,
                 onCommitActionCard = onCommitActionCard,
                 onOpenActionCardChannel = onOpenActionCardChannel,
@@ -938,6 +941,7 @@ private fun ThreadMessageCardContent(
     val onOpenAttachment = callbacks.onOpenAttachment
     val onDownloadAttachment = callbacks.onDownloadAttachment
     val onRetryLocalSend = callbacks.onRetryLocalSend
+    val onDeleteLocalSend = callbacks.onDeleteLocalSend
     val onCopyLocalSendFailureDetails = callbacks.onCopyLocalSendFailureDetails
     val attachmentOpenStates = data.attachmentOpenStates
     val pendingActionCardIds = data.pendingActionCardIds
@@ -2401,6 +2405,7 @@ private fun ThreadMessageCardContent(
                                             alignEnd = alignOwnMessageRight,
                                             retryEnabled = writeActionsEnabled,
                                             onRetry = onRetryLocalSend,
+                                            onDelete = onDeleteLocalSend,
                                             onCopyDetails = onCopyLocalSendFailureDetails
                                         )
                                     }

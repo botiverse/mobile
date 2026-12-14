@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -344,6 +345,12 @@ fun RaftListRow(
      * row it landed on.
      */
     pressed: Boolean = false,
+    /**
+     * Web `@max-lg:flex-wrap` + `@max-lg:basis-full` on plain settings rows (`512.dp` = `32rem`):
+     * when the row's width inside its group is narrower than this threshold, [trailing] wraps onto
+     * its own full-width line `12.dp` (`gap-3`) below the body instead of squeezing beside it.
+     */
+    wrapTrailingBelowWidth: Dp? = null,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -378,7 +385,7 @@ fun RaftListRow(
         LocalRaftContentColor provides inks.ink3,
         LocalRaftSurfaceColor provides surface,
     ) {
-        Row(
+        val outerRowModifier =
             modifier.raftSlot("list-row")
                 .fillMaxWidth()
                 .heightIn(min = raftListRowMinHeight(variant, attached, interactive, RaftTheme.controls.height, pointer))
@@ -402,15 +409,14 @@ fun RaftListRow(
                 // where the text starts) stays out of the horizontal safe area.
                 .raftSafeAreaHorizontalPadding()
                 .then(if (divider && !attached && ruleStart != null) Modifier.topHairline(colors.lineHairline, ruleStart) else Modifier)
-                .padding(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = raftListRowTopPadding(variant, attached, pointer),
-                    bottom = raftListRowPaddingY(variant, pointer),
-                ),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = align,
-        ) {
+        val innerPaddingModifier =
+            Modifier.padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = raftListRowTopPadding(variant, attached, pointer),
+                bottom = raftListRowPaddingY(variant, pointer),
+            )
+        val leadingAndBody: @Composable RowScope.() -> Unit = {
             if (leading != null) {
                 Box(Modifier.raftSlot("list-row-icon"), contentAlignment = Alignment.Center) {
                     // A risk colors the leading icon too (`--list-row-risk-ink`) and makes it 18dp
@@ -499,8 +505,48 @@ fun RaftListRow(
                     RaftSaveStatus(saveStatus, Modifier.padding(top = RaftSaveStatusDefaults.Gap - bodyGap))
                 }
             }
-            if (trailing != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, content = trailing)
+        }
+
+        if (trailing != null && wrapTrailingBelowWidth != null) {
+            BoxWithConstraints(outerRowModifier) {
+                if (maxWidth < wrapTrailingBelowWidth) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().then(innerPaddingModifier),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = align,
+                            content = leadingAndBody,
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            content = trailing,
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().then(innerPaddingModifier),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = align,
+                    ) {
+                        leadingAndBody()
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, content = trailing)
+                    }
+                }
+            }
+        } else {
+            Row(
+                outerRowModifier.then(innerPaddingModifier),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = align,
+            ) {
+                leadingAndBody()
+                if (trailing != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, content = trailing)
+                }
             }
         }
     }

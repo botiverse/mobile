@@ -753,6 +753,8 @@
     <string name="thread_error_reason_response_unreadable">응답을 읽지 못했어요. 다시 시도해 주세요.</string>
     <string name="thread_error_reason_cancelled">요청이 취소되었어요. 다시 시도해 주세요.</string>
     <string name="thread_error_reason_generic">문제가 발생했어요. 다시 시도해 주세요.</string>
+    <string name="thread_send_failure_not_sent">보내지 못함</string>
+    <string name="thread_send_failure_delete">삭제</string>
     <string name="thread_send_failure_summary">전송 실패: %1$s</string>
     <string name="thread_send_failure_retry">다시 시도</string>
     <string name="thread_send_failure_details">세부 정보</string>
