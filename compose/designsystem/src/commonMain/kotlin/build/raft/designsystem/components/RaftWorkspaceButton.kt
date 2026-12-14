@@ -70,6 +70,8 @@ fun RaftWorkspaceButton(
     open: Boolean = false,
     interactionSource: MutableInteractionSource? = null,
     nameMaxWidth: Dp = RaftWorkspaceButtonDefaults.NameMaxWidth,
+    status: String? = null,
+    statusShowDelayMillis: Long = RaftHeaderStatusTitleDefaults.ShowDelayMillis,
 ) {
     val look = raftButtonLook(RaftButtonVariant.OnFrame, enabled = true, frameless = false, colors = RaftTheme.colors)
     val textStyle = raftButtonTextStyle(RaftButtonSize.Md, RaftButtonVariant.OnFrame, RaftTheme.typography)
@@ -93,14 +95,22 @@ fun RaftWorkspaceButton(
         ) {
             Box(contentAlignment = Alignment.Center) { avatar() }
             Spacer(Modifier.width(RaftWorkspaceButtonDefaults.AvatarNameGap))
-            RaftText(
-                text = name,
-                style = textStyle,
-                color = look.ink,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
+            RaftHeaderStatusTitle(
+                title = {
+                    RaftText(
+                        text = name,
+                        style = textStyle,
+                        color = look.ink,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                status = status,
                 modifier = Modifier.raftSlot("workspace-button-name").weight(1f, fill = false).widthIn(max = nameMaxWidth),
+                showDelayMillis = statusShowDelayMillis,
+                textStyle = textStyle,
+                color = RaftTheme.colors.foregroundMuted,
             )
             if (mark != null) {
                 Spacer(Modifier.width(RaftWorkspaceButtonDefaults.MarkGap))

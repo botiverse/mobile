@@ -631,10 +631,12 @@ internal fun rememberThreadProvidedValues(
     plainCandidateCensusSession: RaftMarkdownPlainCandidateSession?,
     messageMutationHost: ThreadMessageMutationHost? = null,
     linkNavigator: RaftLinkNavigator? = null,
+    threadHeaderCatchUpFlow: kotlinx.coroutines.flow.StateFlow<Boolean>? = null,
 ): Array<ProvidedValue<*>> {
     val threadProvidedValues = raftMarkdownProvidedValuesWith(
         listOfNotNull<ProvidedValue<*>>(
             linkNavigator?.let { LocalRaftLinkNavigator provides it },
+            threadHeaderCatchUpFlow?.let { LocalThreadHeaderCatchUpFlow provides it },
             LocalPhoneConversationHeaderPrimaryConfig provides
                 rememberPhoneConversationHeaderPrimaryConfig(
                     flags = sharedStores.serverFeatureFlags,

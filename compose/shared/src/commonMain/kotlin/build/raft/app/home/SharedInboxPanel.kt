@@ -10,6 +10,7 @@ import build.raft.app.data.ArtifactKind
 import build.raft.app.data.ArtifactLinkTarget
 import build.raft.app.data.artifactWebUrl
 import build.raft.designsystem.haptics.rememberRaftHaptics
+import build.raft.designsystem.components.RaftHeaderStatusTitleDefaults
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
@@ -17,6 +18,7 @@ import build.raft.app.shell.AppShellScrollToTopRequestFence
 import build.raft.app.shell.RaftAppShellBodyTopBanner
 import build.raft.app.shell.RaftAppShellScope
 import build.raft.app.shell.rememberRaftAppShellScope
+import build.raft.app.shell.rememberRaftHeaderSyncStatusUi
 import build.raft.app.shell.rememberRaftWebPageOpener
 import build.raft.app.thread.SharedThreadDataSource
 import build.raft.app.thread.currentServerSlug
@@ -1617,21 +1619,6 @@ internal fun SharedActivityPanelContent(
     prewarmActive: Boolean = active,
     toAnswerUiState: ActivityToAnswerUiState = ActivityToAnswerUiState.Disabled,
 ) {
-    val hasDisplayedContent =
-        activityHasDisplayedSnapshotContent(
-            state = state,
-            conversationListPending = conversationListPending,
-            toAnswerUiState = toAnswerUiState,
-        )
-    val refreshPresentation =
-        activityRefreshPresentation(
-            headerRefreshing = state.headerRefreshing,
-            pullRefreshing = state.pullRefreshing,
-            hasDisplayedContent = hasDisplayedContent,
-        )
-    // Delayed and held so a quick reload never flashes; a pull hides it at once.
-    val headerRefreshIndicatorVisible =
-        rememberRaftDelayedIndicatorVisible(refreshPresentation.headerRefreshing) && !refreshPresentation.pullRefreshing
     // task #232 (#2224 review blocker 1): the panel owns per-filter scroll
     // states, so it must also own title-tap scroll-to-top — a caller-held
     // LazyListState attaches to no list here and dies silently (the parameter
@@ -1643,6 +1630,20 @@ internal fun SharedActivityPanelContent(
     // set is a closed enum of seven, and this list is index-aligned with
     // InboxFilter.entries (All/Unread/Mentions/Pinned/Saved/Tasks/Artifacts entry order).
     val serverScrollKey = state.ownerServerId ?: state.snapshot?.server?.id?.value
+    val activityUpdating =
+        if (toAnswerUiState.showing) {
+            toAnswerUiState.state.catchUpRefreshing && toAnswerUiState.state.loaded
+        } else {
+            (state.catchUpRefreshing || state.silentPullRefreshing) && state.snapshot != null
+        }
+    val activityPullRefreshing =
+        if (toAnswerUiState.showing) toAnswerUiState.pullRefreshing else state.pullRefreshing
+    val activityHeaderStatus =
+        rememberRaftHeaderSyncStatusUi(
+            serverId = serverScrollKey ?: toAnswerUiState.state.serverId,
+            updating = activityUpdating,
+            pullRefreshing = activityPullRefreshing,
+        )
     val pageListStates =
         key(serverScrollKey) {
             listOf(
@@ -1734,7 +1735,9 @@ internal fun SharedActivityPanelContent(
             onClose = onClose,
             mainTab = mainTab,
             topSafeAreaPadding = topSafeAreaPadding,
-            refreshing = headerRefreshIndicatorVisible,
+            refreshing = false,
+            headerStatus = activityHeaderStatus.text,
+            headerStatusShowDelayMillis = activityHeaderStatus.showDelayMillis,
             onTitleClick = {
                 scrollToTopScope.launch { scrollSelectedPageToTop() }
             },
@@ -2033,6 +2036,8 @@ internal fun SharedActivityHeader(
     onClose: (() -> Unit)?,
     topSafeAreaPadding: Dp,
     refreshing: Boolean,
+    headerStatus: String? = null,
+    headerStatusShowDelayMillis: Long = RaftHeaderStatusTitleDefaults.ShowDelayMillis,
     onTitleClick: (() -> Unit)? = null,
     mainTab: Boolean = false,
     subtitleOverride: String? = null,
@@ -2084,6 +2089,8 @@ internal fun SharedActivityHeader(
             contentEndPadding = activityColumnMargin(RaftScale.Wide, RaftTheme.pointerInput),
             titleStyle = RaftType.Headline,
             refreshing = refreshing,
+            headerStatus = headerStatus,
+            headerStatusShowDelayMillis = headerStatusShowDelayMillis,
             onTitleClick = onTitleClick,
             showBodyTopBanner = false,
             subtitleInline = true,
@@ -2103,6 +2110,8 @@ internal fun SharedActivityHeader(
             contentStartPadding = 16.dp,
             titleStyle = RaftMainTabHeaderTitleStyle,
             refreshing = refreshing,
+            headerStatus = headerStatus,
+            headerStatusShowDelayMillis = headerStatusShowDelayMillis,
             onTitleClick = onTitleClick,
             showBodyTopBanner = false,
         )
@@ -2117,6 +2126,8 @@ internal fun SharedActivityHeader(
         modifier = headerModifier,
         topSafeArea = topSafeAreaPadding,
         refreshing = refreshing,
+        headerStatus = headerStatus,
+        headerStatusShowDelayMillis = headerStatusShowDelayMillis,
         onTitleClick = onTitleClick,
     )
 }

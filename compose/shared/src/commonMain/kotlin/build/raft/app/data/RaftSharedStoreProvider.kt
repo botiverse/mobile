@@ -3980,7 +3980,12 @@ internal class RaftSharedStoreProvider private constructor(
             processReadReceiptCoordinator().replayPendingReads()
         }
         // #proj-mobile:#172: time the OS reports no network is offline_ms, not disconnected_ms.
-        RaftHostNetworkEvents(eventBus).addListener { signal -> RaftRealtimeSessionHealth.onHostNetwork(signal.online) }
+        // #proj-mobile:#653: also keep process-wide host network availability current for headers
+        // (including pushed phone Thread screens outside RaftAppShellSurface).
+        RaftHostNetworkEvents(eventBus).addListener { signal ->
+            ProcessRaftHostNetworkState.update(signal.online)
+            RaftRealtimeSessionHealth.onHostNetwork(signal.online)
+        }
         // Reads a previous process could not send. A session not restored yet keeps them for the
         // first realtime connect.
         threadSendScope.launch { processReadReceiptCoordinator().replayPendingReads() }

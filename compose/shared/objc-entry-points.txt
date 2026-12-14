@@ -488,6 +488,7 @@ callable build.raft.app.data.installRaftIosExternalShareEnvelopeHost
 callable build.raft.app.data.raftClearLegacyFontPreference
 callable build.raft.app.data.raftIosReadCachedAvatarImageData
 callable build.raft.app.data.raftIosRenderPixelAvatarRgba
+callable build.raft.app.data.raftPostIosHostNetworkOffline
 callable build.raft.app.data.raftPostIosHostNetworkOnline
 callable build.raft.app.data.raftRefreshIosConnectionsForNetworkChange
 callable build.raft.app.data.updateRaftHostVisibility

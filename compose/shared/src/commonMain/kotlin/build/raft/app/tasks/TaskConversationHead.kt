@@ -16,6 +16,8 @@ import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.platform.InspectorInfo
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftAvatarTrigger
+import build.raft.designsystem.components.RaftHeaderStatusTitle
+import build.raft.designsystem.components.RaftHeaderStatusTitleDefaults
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftPullDownPanel
 import build.raft.designsystem.motion.RaftMotion
@@ -1932,9 +1934,15 @@ internal fun TaskSummary.taskConversationHeaderChrome(
 
 /** The top bar's title block for [chrome] (in place of the conversation title). */
 @Composable
-internal fun TaskConversationBarTitle(chrome: TaskConversationHeaderChrome, modifier: Modifier = Modifier) {
+internal fun TaskConversationBarTitle(
+    chrome: TaskConversationHeaderChrome,
+    modifier: Modifier = Modifier,
+    headerStatus: String? = null,
+    headerStatusShowDelayMillis: Long = RaftHeaderStatusTitleDefaults.ShowDelayMillis,
+) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
+    val labelStyle = typography.subhead.copy(fontWeight = FontWeight.Bold)
     val label =
         chrome.taskNumber?.let { stringResource(Res.string.tasks_detail_task_identifier, it) } ?: chrome.ref
     // At large text the bar has room for one line: the task line keeps it.
@@ -1966,12 +1974,19 @@ internal fun TaskConversationBarTitle(chrome: TaskConversationHeaderChrome, modi
         // one line — "Task #7", then the ref after it on its baseline, the ref giving up its room
         // first (`shrink-[1000]`). Wide touch devices (tablets) keep the two-line stack below.
         Row(modifier.then(toggle), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            RaftText(
-                label,
+            RaftHeaderStatusTitle(
+                title = {
+                    RaftText(
+                        label,
+                        style = labelStyle,
+                        color = colors.foreground,
+                        maxLines = 1,
+                    )
+                },
+                status = headerStatus,
                 modifier = Modifier.alignByBaseline(),
-                style = typography.subhead.copy(fontWeight = FontWeight.Bold),
-                color = colors.foreground,
-                maxLines = 1,
+                showDelayMillis = headerStatusShowDelayMillis,
+                textStyle = labelStyle,
             )
             if (refLine) {
                 refLink(Modifier.weight(1f, fill = false).alignByBaseline())
@@ -1986,7 +2001,14 @@ internal fun TaskConversationBarTitle(chrome: TaskConversationHeaderChrome, modi
     ) {
         if (chrome.summarized) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                RaftText(label, style = typography.subhead.copy(fontWeight = FontWeight.Bold), color = colors.foreground, maxLines = 1)
+                RaftHeaderStatusTitle(
+                    title = {
+                        RaftText(label, style = labelStyle, color = colors.foreground, maxLines = 1)
+                    },
+                    status = headerStatus,
+                    showDelayMillis = headerStatusShowDelayMillis,
+                    textStyle = labelStyle,
+                )
                 RaftTaskStatusBadge(chrome.status.raftTaskStatus(), chrome.status.localizedLabel(), size = RaftTaskStatusBadgeSize.Sm)
                 // The face only (Kirby: a cut name says less than the face), named for screen readers.
                 chrome.assigneeName?.let { name ->
@@ -2021,7 +2043,14 @@ internal fun TaskConversationBarTitle(chrome: TaskConversationHeaderChrome, modi
                 TaskBarChevron(open = chrome.headFloatOpen)
             }
         } else {
-            RaftText(label, style = typography.subhead.copy(fontWeight = FontWeight.Bold), color = colors.foreground, maxLines = 1)
+            RaftHeaderStatusTitle(
+                title = {
+                    RaftText(label, style = labelStyle, color = colors.foreground, maxLines = 1)
+                },
+                status = headerStatus,
+                showDelayMillis = headerStatusShowDelayMillis,
+                textStyle = labelStyle,
+            )
         }
     }
 }

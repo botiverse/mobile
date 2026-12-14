@@ -1597,11 +1597,18 @@ internal fun rememberThreadDeferredLoadingScaffoldSlots(
     return ThreadRouteScaffoldSlots(
         scaffoldPlan = ThreadRouteMountPlan.LoadingShell.toThreadRouteScaffoldPlan(),
         header = {
+            val threadHeaderStatus =
+                rememberThreadHeaderSyncStatusUi(
+                    serverId = optimisticComposerHost?.serverId,
+                    allowUpdating = false,
+                )
             ThreadPageHeader(
                 payload = payload,
                 headerDisplay = displayModel,
                 activityMutedIndicatorVisible = false,
                 memberAvatarResolver = memberAvatarResolver,
+                headerStatus = threadHeaderStatus.text,
+                headerStatusShowDelayMillis = threadHeaderStatus.showDelayMillis,
                 showActions = false,
                 showBack = !threadInSplitDetailPane(),
                 onBack = onBack,

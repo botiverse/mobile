@@ -19,6 +19,7 @@ final class RaftIosNetworkPathMonitor {
 
     /// A path flaps while Wi-Fi associates or a VPN comes up: one signal once it has settled.
     static let onlineDebounceSeconds: TimeInterval = 1.0
+    static let offlineDebounceSeconds: TimeInterval = 0.5
 
     private let queue = DispatchQueue(label: "build.raft.network-path-monitor")
     private var monitor: NWPathMonitor?
@@ -26,6 +27,8 @@ final class RaftIosNetworkPathMonitor {
     private var lastChangeUptime: TimeInterval?
     private var onlineEdges = RaftIosNetworkOnlineEdgeDetector()
     private var pendingOnline: DispatchWorkItem?
+    private var pendingOffline: DispatchWorkItem?
+    private var reportedOffline = false
     private var primaryInterfaceChanges = RaftIosPrimaryInterfaceChangeDetector()
     private var pendingRecycle: DispatchWorkItem?
     private var pendingRecycleChange: String?
@@ -50,11 +53,23 @@ final class RaftIosNetworkPathMonitor {
         let satisfied = path.status == .satisfied
         currentPathSatisfied = satisfied
         let interfaces = Self.interfaceNames(of: path)
+        if satisfied {
+            pendingOffline?.cancel()
+            pendingOffline = nil
+        } else {
+            pendingOnline?.cancel()
+            pendingOnline = nil
+            if !reportedOffline && pendingOffline == nil {
+                scheduleOffline()
+            }
+        }
         if let reason = onlineEdges.update(
             satisfied: satisfied,
             interfaces: interfaces
         ) {
             scheduleOnline(reason: reason)
+        } else if satisfied && reportedOffline && pendingOnline == nil {
+            scheduleOnline(reason: "satisfied")
         }
         if satisfied {
             let primary = RaftIosPrimaryInterfaceChangeDetector.primary(of: interfaces)
@@ -92,6 +107,7 @@ final class RaftIosNetworkPathMonitor {
         let item = DispatchWorkItem { [weak self] in
             guard let self, self.currentPathSatisfied else { return }
             self.pendingOnline = nil
+            self.reportedOffline = false
             DispatchQueue.main.async {
                 RaftIosHostNetworkStatusKt.raftPostIosHostNetworkOnline(source: "ios_path_\(reason)")
             }
@@ -106,6 +122,31 @@ final class RaftIosNetworkPathMonitor {
         }
         pendingOnline = item
         queue.asyncAfter(deadline: .now() + Self.onlineDebounceSeconds, execute: item)
+    }
+
+    // Runs on `queue`. Posts offline once the path stays unsatisfied past the brief debounce,
+    // avoiding false offline edges during Wi-Fi/cellular handoffs.
+    private func scheduleOffline() {
+        pendingOffline?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, !self.currentPathSatisfied else { return }
+            self.pendingOffline = nil
+            guard !self.reportedOffline else { return }
+            self.reportedOffline = true
+            DispatchQueue.main.async {
+                RaftIosHostNetworkStatusKt.raftPostIosHostNetworkOffline(source: "ios_path_unsatisfied")
+            }
+            RaftIosDiagnosticsRecordWithContext(
+                "warn",
+                "SlockIosNetworkPath",
+                "network_path_offline_posted",
+                0,
+                false,
+                true
+            )
+        }
+        pendingOffline = item
+        queue.asyncAfter(deadline: .now() + Self.offlineDebounceSeconds, execute: item)
     }
 
     // Runs on `queue`. Debounced like the online post; a newer change replaces a pending one. The

@@ -1268,6 +1268,11 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                         onThreadEvent("openChannelSettings", null, null, null)
                     }
                 }
+                val threadHeaderStatus =
+                    rememberThreadHeaderSyncStatusUi(
+                        serverId = forwardServerId?.value,
+                        allowUpdating = !renderEarlyLoadingShell && payload.status != "loading",
+                    )
                 ThreadPageHeader(
                     onOpenTimeline =
                         threadOutline?.openTimelineAction(
@@ -1289,6 +1294,8 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                     agentStatusResolver = agentStatusResolver,
                     memberAvatarResolver = memberAvatarResolver,
                     avatarServerId = forwardServerId?.value,
+                    headerStatus = threadHeaderStatus.text,
+                    headerStatusShowDelayMillis = threadHeaderStatus.showDelayMillis,
                     showBack = !threadInSplitDetailPane(),
                     // Task v2 & reply thread pull-down: header Back closes the covering panel first, then leaves the page.
                     onBack =

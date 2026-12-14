@@ -117,6 +117,12 @@ class SharedHomeShellStore(
     private var observedHomeServerId: String? = homeState.value.activeHomeServerId()
     private var pendingSavedSummaryRefreshServerId: String? = null
 
+    private val _homeCatchUpInFlight = MutableStateFlow(false)
+    private var homeCatchUpGeneration: Long = 0L
+
+    /** True while a Home freshness catch-up or silent pull is in flight (#proj-mobile:#653). */
+    val homeCatchUpInFlight: StateFlow<Boolean> = _homeCatchUpInFlight.asStateFlow()
+
     private val _state =
         MutableStateFlow(
             SharedHomeShellState(
@@ -235,6 +241,8 @@ class SharedHomeShellStore(
             freshnessCatchUpJob?.cancel()
             freshnessCatchUpJob = null
             freshnessCatchUpInFlight = false
+            homeCatchUpGeneration += 1L
+            _homeCatchUpInFlight.value = false
             freshnessServerId = null
             freshnessHostVisible = false
             freshnessGate.reset()
@@ -417,16 +425,30 @@ class SharedHomeShellStore(
                 true
             }
         } else {
-            val ok =
-                refreshHomeForFreshness?.invoke() ?: run {
-                    dispatchHomeVisibleRefresh()
-                    true
+            val generation =
+                synchronized(freshnessLock) {
+                    homeCatchUpGeneration += 1L
+                    _homeCatchUpInFlight.value = true
+                    homeCatchUpGeneration
                 }
-            refreshSavedSummary()
-            if (silentPull) {
-                refreshActivitySummary(observedHomeServerId ?: freshnessServerId, "silent_home_pull")
+            try {
+                val ok =
+                    refreshHomeForFreshness?.invoke() ?: run {
+                        dispatchHomeVisibleRefresh()
+                        true
+                    }
+                refreshSavedSummary()
+                if (silentPull) {
+                    refreshActivitySummary(observedHomeServerId ?: freshnessServerId, "silent_home_pull")
+                }
+                ok
+            } finally {
+                synchronized(freshnessLock) {
+                    if (homeCatchUpGeneration == generation) {
+                        _homeCatchUpInFlight.value = false
+                    }
+                }
             }
-            ok
         }
     }
 
@@ -500,6 +522,8 @@ class SharedHomeShellStore(
             freshnessCatchUpJob?.cancel()
             freshnessCatchUpJob = null
             freshnessCatchUpInFlight = false
+            homeCatchUpGeneration += 1L
+            _homeCatchUpInFlight.value = false
             freshnessHostVisible = false
             freshnessServerId = null
             onFreshnessCatchUpTriggered = { _, _, _, _ -> }

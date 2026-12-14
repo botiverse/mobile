@@ -471,6 +471,7 @@ import build.raft.app.shell.RaftAppShellSurface
 import build.raft.app.shell.RaftAppShellTopBar
 import build.raft.app.shell.RaftAppShellTopBarHistory
 import build.raft.app.shell.RaftAppShellTopBarState
+import build.raft.app.shell.rememberRaftHeaderSyncStatusUi
 import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftAppTopBarNotificationOverlay
 import build.raft.app.shell.RaftBackgroundKillNoticeSettingsLink
@@ -6488,6 +6489,14 @@ private fun RaftAppShellReadyContent(
                                     enabled = wideNavHistory.canGoBack,
                                 )
                             )
+                        val homeCatchUpInFlight by homeShellStore.homeCatchUpInFlight.collectAsState()
+                        val topBarHeaderStatus =
+                            rememberRaftHeaderSyncStatusUi(
+                                serverId = serverMenuModel?.currentServer?.id,
+                                updating =
+                                    homeCatchUpInFlight &&
+                                        homeState.content is SharedHomeContentState.Content,
+                            )
                         RaftAppShellTopBar(
                             currentServer = serverMenuModel?.currentServer,
                             servers = serverMenuModel?.servers.orEmpty(),
@@ -6542,6 +6551,8 @@ private fun RaftAppShellReadyContent(
                                         serverMenuState.dismiss()
                                     },
                                 ),
+                            headerStatus = topBarHeaderStatus.text,
+                            headerStatusShowDelayMillis = topBarHeaderStatus.showDelayMillis,
                         )
                     }
                 } else {
@@ -7685,6 +7696,7 @@ private fun RaftAppShellReadyContent(
                                 homeAssistantAnswers.values.mapNotNull { it.assistant?.agentId }.toSet()
                             }
                         val homeListPane: @Composable (Boolean) -> Unit = { listActive ->
+                            val homeCatchUpInFlightForList by homeShellStore.homeCatchUpInFlight.collectAsState()
                             SharedHomeScreen(
                                 bridge = bridge,
                                 state = homeState,
@@ -7706,6 +7718,7 @@ private fun RaftAppShellReadyContent(
                                 homeServerAvatarEnabled = true,
                                 // artin task #8: on a wide screen the top bar holds the server.
                                 serverSwitcherInTopBar = navRailActive,
+                                homeCatchUpInFlight = homeCatchUpInFlightForList,
                                 // The phone bar or the wide rail carries Search and Activity (nav
                                 // spec §5): the list keeps only Saved, never a second copy.
                                 searchAndActivityOnShellNav = appShellNavCarriesSearchAndActivity(navRailActive),

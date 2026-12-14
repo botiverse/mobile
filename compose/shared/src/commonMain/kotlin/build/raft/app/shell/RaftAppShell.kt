@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.ime
 import build.raft.designsystem.components.raftConsumeSafeAreaHorizontal
-import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.focus.LocalRaftFocusInteractionObserverInstalled
 import build.raft.designsystem.focus.RaftFocusRegion
 import build.raft.designsystem.focus.RaftFocusRegionHost
@@ -26,9 +25,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import build.raft.app.compat.ui.LocalRaftHostImeInsets
 import build.raft.app.compat.ui.raftImeBottomPx
 import build.raft.designsystem.components.LocalRaftPageCoverSignal
-import build.raft.designsystem.components.RaftBanner
-import build.raft.designsystem.components.RaftBannerSize
-import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftStatusBarBackdropClaim
 import build.raft.designsystem.components.RaftLaidAside
 import build.raft.designsystem.theme.RaftTheme
@@ -228,14 +224,8 @@ internal fun RaftAppShellSurface(
         }
     val wideComposerOnly = topNavigation != null && !topBarShown && composerOnlyRoom
     val effectiveModalHostState = modalHostState ?: ownedModalHostState
-    val effectiveTopNoticeBanner: (@Composable () -> Unit)? =
-        if (networkStatus == RaftAppShellNetworkStatus.Offline) null else topNoticeBanner
     val bodyTopBanner: (@Composable () -> Unit)? =
-        when {
-            networkStatus == RaftAppShellNetworkStatus.Offline -> ({ RaftAppShellNetworkBanner() })
-            topNavigation == null -> effectiveTopNoticeBanner
-            else -> null
-        }
+        if (topNavigation == null) topNoticeBanner else null
     RaftInputFocusDismissHost { focusDismissModifier ->
         val drawerOpenGesture = LocalRaftHomeDrawerOpenGesture.current
         val focusOwnerRegistry = LocalRaftInputFocusOwnerRegistry.current
@@ -290,8 +280,8 @@ internal fun RaftAppShellSurface(
                             )
                         }
                     }
-                    if (topNavigation != null && topBarShown && effectiveTopNoticeBanner != null) {
-                        effectiveTopNoticeBanner()
+                    if (topNavigation != null && topBarShown && topNoticeBanner != null) {
+                        topNoticeBanner()
                         Box(
                             modifier =
                                 Modifier
@@ -741,30 +731,4 @@ internal val LocalRaftAppShellBodyTopBanner =
 @Composable
 internal fun RaftAppShellBodyTopBanner() {
     LocalRaftAppShellBodyTopBanner.current?.invoke()
-}
-
-internal const val RAFT_APP_SHELL_NETWORK_BANNER_TAG = "raft-app-shell-network-banner"
-
-@Composable
-internal fun RaftAppShellNetworkBanner(modifier: Modifier = Modifier) {
-    RaftDesignSystemTheme {
-        Box(
-            modifier =
-                modifier
-                    .fillMaxWidth()
-                    .background(RaftTheme.colors.layerCanvas)
-                    .raftSafeAreaHorizontalPadding()
-                    .padding(horizontal = RaftAppSpacing.Md, vertical = RaftAppSpacing.Sm),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            RaftBanner(
-                description = stringResource(Res.string.app_shell_offline_banner),
-                status = RaftBannerStatus.Warning,
-                size = RaftBannerSize.Sm,
-                modifier = Modifier.testTag(RAFT_APP_SHELL_NETWORK_BANNER_TAG).fillMaxWidth(),
-                showIcon = true,
-                onDismiss = null,
-            )
-        }
-    }
 }

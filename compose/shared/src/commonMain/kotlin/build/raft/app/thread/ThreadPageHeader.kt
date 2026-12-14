@@ -21,6 +21,8 @@ import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.components.LocalRaftCopyHandler
 import build.raft.designsystem.components.LocalRaftPaneGridHeadTabs
 import build.raft.designsystem.components.RaftCopyHandler
+import build.raft.designsystem.components.RaftHeaderStatusTitle
+import build.raft.designsystem.components.RaftHeaderStatusTitleDefaults
 import build.raft.designsystem.components.RaftPaneGridHeadFit
 import build.raft.designsystem.components.raftCopyable
 import build.raft.designsystem.components.rememberRaftCopyAction
@@ -55,11 +57,13 @@ import build.raft.app.members.LocalRaftMemberPreviewCardSource
 import build.raft.app.members.RaftMemberAvatarResolver
 import build.raft.app.members.iconName
 import build.raft.app.RaftMonoFamily
+import build.raft.app.shell.RaftHeaderSyncStatusUi
 import build.raft.app.shell.RaftNativeNavBarAction
 import build.raft.app.shell.RaftNativeNavBarPlacement
 import build.raft.app.shell.RaftNativeNavBarTitleChevron
 import build.raft.app.shell.RaftNativeNavBarTitleExtras
 import build.raft.app.shell.RaftNativeNavBarTitleLeading
+import build.raft.app.shell.rememberRaftHeaderSyncStatusUi
 import build.raft.app.RaftNotificationLevelDialog
 import build.raft.app.RaftNotificationLevelTarget
 import build.raft.app.RaftPanelAction
@@ -149,6 +153,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -338,6 +343,28 @@ internal fun threadHeaderDisplayTitle(
 ): String =
     threadHeaderSafeTitleOrNull(title) ?: threadHeaderFallbackTitle(surfaceKind)
 
+internal val LocalThreadHeaderCatchUpFlow =
+    compositionLocalOf<kotlinx.coroutines.flow.StateFlow<Boolean>?> { null }
+
+@Composable
+internal fun rememberThreadHeaderSyncStatusUi(
+    serverId: String?,
+    updating: Boolean = false,
+    allowUpdating: Boolean = true,
+): RaftHeaderSyncStatusUi {
+    val catchUpFlow = LocalThreadHeaderCatchUpFlow.current
+    val catchUpInFlight =
+        if (catchUpFlow != null) {
+            catchUpFlow.collectAsState().value
+        } else {
+            false
+        }
+    return rememberRaftHeaderSyncStatusUi(
+        serverId = serverId,
+        updating = allowUpdating && (updating || catchUpInFlight),
+    )
+}
+
 @Composable
 internal fun ThreadPageHeader(
     agentFollowersHeader: @Composable () -> Unit = {},
@@ -351,6 +378,9 @@ internal fun ThreadPageHeader(
     memberAvatarResolver: RaftMemberAvatarResolver = EmptyRaftMemberAvatarResolver,
     /** Scopes the swapped title's sender avatar (directory read, image cache). */
     avatarServerId: String? = null,
+    /** In-place Telegram-style connection/sync status replacing the conversation title (#proj-mobile:#653). */
+    headerStatus: String? = null,
+    headerStatusShowDelayMillis: Long = RaftHeaderStatusTitleDefaults.ShowDelayMillis,
     applyTopSafeArea: Boolean = true,
     showActions: Boolean = true,
     /** False for a channel / DM shown as the detail pane of a split (list on its left), as on web desktop. */
@@ -760,6 +790,8 @@ internal fun ThreadPageHeader(
                 val measured = with(headerDensity) { size.width.toDp().value }
                 if (measured != headerWidthDp) headerWidthDp = measured
             },
+        headerStatus = headerStatus,
+        headerStatusShowDelayMillis = headerStatusShowDelayMillis,
         nativeSubtitle = nativeHeaderSubtitle,
         nativeOnTitleClick = toggleOriginalPull,
         nativeOnSubtitleClick =
@@ -806,7 +838,7 @@ internal fun ThreadPageHeader(
                             RaftNativeNavBarTitleLeading.Channel(headerDisplay.channelKindGlyph)
                         else -> null
                     },
-                refreshing = threadHeaderRefreshIndicatorVisible(payload),
+                refreshing = false,
                 chevron =
                     if (pullable) {
                         if (pullOpen) RaftNativeNavBarTitleChevron.Up else RaftNativeNavBarTitleChevron.Down
@@ -900,7 +932,12 @@ internal fun ThreadPageHeader(
             if (taskConversationChrome != null) {
                 // Task v2 (web TaskConversationBar): the ref over "Task #7", and on a phone the task's
                 // state with the chevron that pulls the head down.
-                TaskConversationBarTitle(taskConversationChrome, Modifier.weight(1f))
+                TaskConversationBarTitle(
+                    chrome = taskConversationChrome,
+                    modifier = Modifier.weight(1f),
+                    headerStatus = headerStatus,
+                    headerStatusShowDelayMillis = headerStatusShowDelayMillis,
+                )
             } else {
                 val copyText =
                     loungeTitle?.takeIf { loungeHeader != null }
@@ -947,17 +984,24 @@ internal fun ThreadPageHeader(
                         )
                 val titleRowContent: @Composable (Modifier) -> Unit = { rowModifier ->
                     ThreadHeaderNameFirstRow(modifier = rowModifier) {
-                        ThreadHeaderTitleText(
-                            normalTitle = localizedHeaderTitle,
-                            state = headerOriginal,
-                            // raft-ui `PanelTitle`: text-headline (17/22 bold; 16/24 in the wide type).
-                            style = RaftType.Headline.copy(color = RaftColor.TextBlack),
-                            color = RaftColor.TextBlack,
-                            pullable = pullable,
-                            pullOpen = pullOpen,
-                            onTogglePull = toggleOriginalPull,
-                            avatarServerId = avatarServerId,
-                            memberAvatarResolver = memberAvatarResolver,
+                        RaftHeaderStatusTitle(
+                            title = {
+                                ThreadHeaderTitleText(
+                                    normalTitle = localizedHeaderTitle,
+                                    state = headerOriginal,
+                                    // raft-ui `PanelTitle`: text-headline (17/22 bold; 16/24 in the wide type).
+                                    style = RaftType.Headline.copy(color = RaftColor.TextBlack),
+                                    color = RaftColor.TextBlack,
+                                    pullable = pullable,
+                                    pullOpen = pullOpen,
+                                    onTogglePull = toggleOriginalPull,
+                                    avatarServerId = avatarServerId,
+                                    memberAvatarResolver = memberAvatarResolver,
+                                )
+                            },
+                            status = headerStatus,
+                            showDelayMillis = headerStatusShowDelayMillis,
+                            textStyle = RaftType.Headline,
                         )
                         if (
                             loungeHeader == null &&

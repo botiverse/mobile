@@ -12,15 +12,36 @@ import kotlinx.serialization.json.put
  *
  * `RaftIosNetworkPathMonitor` calls it on the main thread (as Android posts it on its main looper), only
  * on an unsatisfied → satisfied edge or a change of the satisfied path's interfaces, debounced; never for
- * every path update. iOS posts no offline event (Android's offline banner source stays Android-only).
+ * every path update.
  */
 fun raftPostIosHostNetworkOnline(source: String) {
+    ProcessRaftHostNetworkState.update(true)
     RaftEventBuses.appScope().post(
         eventName = RaftHostNetworkNotifyContract.EventName,
         eventData =
             buildJsonObject {
                 put(RaftHostNetworkNotifyContract.KeyStatus, RaftHostNetworkNotifyContract.StatusOnline)
                 put(RaftHostNetworkNotifyContract.KeyOnline, true)
+                put(RaftHostNetworkNotifyContract.KeySource, source)
+            },
+        crossProcess = false,
+        source = "ios_host",
+    )
+}
+
+/**
+ * The iOS host's network-unavailable signal (#proj-mobile:#653): debounced in
+ * `RaftIosNetworkPathMonitor` when `NWPath.status != .satisfied` so Home / Activity / Thread
+ * headers show "Waiting for network…" instead of hanging on "Connecting…".
+ */
+fun raftPostIosHostNetworkOffline(source: String) {
+    ProcessRaftHostNetworkState.update(false)
+    RaftEventBuses.appScope().post(
+        eventName = RaftHostNetworkNotifyContract.EventName,
+        eventData =
+            buildJsonObject {
+                put(RaftHostNetworkNotifyContract.KeyStatus, RaftHostNetworkNotifyContract.StatusOffline)
+                put(RaftHostNetworkNotifyContract.KeyOnline, false)
                 put(RaftHostNetworkNotifyContract.KeySource, source)
             },
         crossProcess = false,

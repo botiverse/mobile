@@ -262,8 +262,10 @@ data class RaftNativeNavBarTitleExtras(
     val leading: RaftNativeNavBarTitleLeading? = null,
     /** A count next to the title (the members page's roster count). */
     val badge: String? = null,
-    /** The head's refresh spinner. */
+    /** The head's refresh spinner (legacy secondary pages without a header status title). */
     val refreshing: Boolean = false,
+    /** In-place connection / sync status replacing the title text (#proj-mobile:#653). */
+    val status: String? = null,
     /** The chevron of a title whose tap ([RaftNativeNavBarHead.onTitleClick]) opens a page-drawn menu. */
     val chevron: RaftNativeNavBarTitleChevron? = null,
 )
@@ -582,6 +584,7 @@ private fun RaftNativeNavBarTitleExtras.toJson(): JsonObject =
         }
         badge?.let { put("badge", it) }
         if (refreshing) put("refreshing", true)
+        status?.takeIf { it.isNotBlank() }?.let { put("status", it) }
         chevron?.let { put("chevron", it.wire) }
     }
 

@@ -92,6 +92,9 @@
     <string name="common_stop">중지</string>
     <string name="common_loading">불러오는 중…</string>
     <string name="common_refreshing">새로고침 중</string>
+    <string name="header_status_waiting_for_network">네트워크 기다리는 중…</string>
+    <string name="header_status_connecting">연결 중…</string>
+    <string name="header_status_updating">업데이트 중…</string>
     <string name="common_copied">복사됨</string>
     <string name="markdown_code_block_wrap_lines">줄 바꿈</string>
     <string name="common_copy">복사</string>
@@ -132,7 +135,6 @@
     <string name="common_optional_suffix">(선택)</string>
     <string name="common_required">필수</string>
     <string name="common_no_actions_available">사용할 수 있는 작업이 없어요</string>
-    <string name="app_shell_offline_banner">인터넷에 연결되어 있지 않아요</string>
     <string name="settings_title">설정</string>
     <string name="settings_navigation_section_personal">개인</string>
     <string name="settings_navigation_section_workspace">워크스페이스</string>
