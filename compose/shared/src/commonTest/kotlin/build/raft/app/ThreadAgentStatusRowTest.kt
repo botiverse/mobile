@@ -50,14 +50,14 @@ class ThreadAgentStatusRowTest {
     }
 
     @Test
-    fun withChipsTheListEndKeepsOneFixedRowSlotWhateverShows() {
-        // Chips float: the same slot with nothing, a text line or the chips above the composer.
+    fun withChipsTheListEndKeepsNormalIdleSpacerWithoutPermanentReserve() {
+        // Chips float purely over the list: normal 16dp spacer at all times (no permanent 38dp reserve, no list jump).
         val slots =
             listOf(false to 24.dp, true to 24.dp, true to ThreadAgentStatusRowHeight).map { (shown, height) ->
                 val line = threadListEndLine(chipsEnabled = true, lineShown = shown, lineHeight = height)
                 threadBottomSpacerAndAnchorTrailingHeight(line.shown, line.height)
             }
-        assertEquals(setOf(16.dp + ThreadAgentStatusRowHeight + 6.dp), slots.toSet())
+        assertEquals(setOf(16.dp), slots.toSet())
         // Off: the end grows only while a line shows, as before.
         assertEquals(ThreadListEndLine(false, 24.dp), threadListEndLine(chipsEnabled = false, lineShown = false, lineHeight = 24.dp))
         assertEquals(ThreadListEndLine(true, 24.dp), threadListEndLine(chipsEnabled = false, lineShown = true, lineHeight = 24.dp))
