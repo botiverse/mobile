@@ -178,12 +178,6 @@ internal fun rememberThreadRouteActionCards(
                     val serverId = card.sourceServerId?.takeIf { it.isNotBlank() } ?: latestCurrentServerId
                     marketplaceInstallRecordDataSource.forget(serverIdOverride = serverId)
                 },
-                isPromptTextConsentEnabled = { card ->
-                    val serverId = card.sourceServerId?.takeIf { it.isNotBlank() } ?: latestCurrentServerId
-                    sharedStores.serverFeatureFlags.isAppPromptTextConsentEnabled(
-                        serverId?.takeIf { it.isNotBlank() }?.let(::ServerId),
-                    )
-                },
                 applyCard = { messageId, card -> threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(messageId, card)) },
                 // The card's done line names what was installed.
                 toastInstalled = {

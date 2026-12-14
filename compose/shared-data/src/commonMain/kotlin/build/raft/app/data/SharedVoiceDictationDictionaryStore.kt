@@ -59,7 +59,6 @@ data class VoiceDictationDictionaryNotice(val userId: String)
 class SharedVoiceDictationDictionaryStore(
     private val api: VoiceDictationDictionaryApi,
     private val candidates: VoiceDictationDictionaryCandidateStore,
-    private val featureFlags: SharedServerFeatureFlags,
     private val currentUserId: suspend () -> String?,
     private val scope: CoroutineScope,
     private val logger: (String) -> Unit = {},
@@ -67,8 +66,6 @@ class SharedVoiceDictationDictionaryStore(
     private val noticeSeen: VoiceDictationDictionaryNoticeSeenStore? = null,
     /** Learning runs only while `RAFT_PRIVACY_MODE` is explicitly off (web `privacyMode === "off"`). */
     private val privacyAllowsLearning: () -> Boolean = { RaftTelemetryPrivacy.state.value == RaftPrivacyMode.Off },
-    /** The dictionary flag for one server (the evaluated per-server flags). */
-    private val flagLookup: (ServerId) -> Boolean = { featureFlags.isEnabled(it, VOICE_DICTATION_DICTIONARY_FEATURE_FLAG_KEY) },
 ) {
     private val mutableState = MutableStateFlow(VoiceDictationDictionaryState())
     val state: StateFlow<VoiceDictationDictionaryState> = mutableState.asStateFlow()
@@ -81,16 +78,12 @@ class SharedVoiceDictationDictionaryStore(
     private val loadMutex = Mutex()
     private var loadJob: Job? = null
 
-    /** Whether the flag is on for [serverId]. */
-    fun flagEnabled(serverId: String?): Boolean =
-        serverId?.trim()?.takeIf { it.isNotEmpty() }?.let { flagLookup(ServerId(it)) } == true
-
     /**
-     * The server to send with `POST` / `PATCH` so the server evaluates the flag where the app found
-     * it on: [preferred] (the current server) first, else any of [others]; null when none.
+     * Preferred server to send with `POST` / `PATCH` (`X-Server-Id`): [preferred] (the current
+     * server) first, else any of [others]; null when none.
      */
-    fun flagServerId(preferred: String?, others: Collection<String> = emptyList()): String? =
-        (listOfNotNull(preferred) + others).map(String::trim).filter(String::isNotEmpty).distinct().firstOrNull(::flagEnabled)
+    fun preferredServerId(preferred: String?, others: Collection<String> = emptyList()): String? =
+        (listOfNotNull(preferred) + others).map(String::trim).filter(String::isNotEmpty).firstOrNull()
 
     /** Reads the dictionary (single-flight). [force] re-reads even when already loaded for this account. */
     fun load(priority: DataRequestPriority = DataRequestPriority.Visible, force: Boolean = false) {
@@ -207,13 +200,13 @@ class SharedVoiceDictationDictionaryStore(
     /**
      * One actual send after a dictation on [target]: diffs [dictatedSnapshot] (the composer right
      * after dictation ended) against [sentText] once and counts the extracted terms locally. Runs
-     * only with the flag on, auto-learn on and privacy mode off (web
-     * `useComposerVoiceDictation.reportSubmitted`, slock #17802). A term counted twice is added
-     * silently as `learned` (artin 12-02: no confirm chip, no toast).
+     * only with auto-learn on and privacy mode off (web `useComposerVoiceDictation.reportSubmitted`,
+     * slock #17802). A term counted twice is added silently as `learned` (artin 12-02: no confirm
+     * chip, no toast).
      */
     fun learnFromSend(target: VoiceDictationDictionaryTarget, dictatedSnapshot: String, sentText: String) {
-        val serverId = target.serverId
-        if (!flagEnabled(serverId) || !privacyAllowsLearning()) return
+        val serverId = target.serverId.trim()
+        if (serverId.isEmpty() || !privacyAllowsLearning()) return
         scope.launch {
             val userId = currentUserId()?.trim()?.takeIf { it.isNotEmpty() } ?: return@launch
             loadNow(DataRequestPriority.Background, force = false)
@@ -269,12 +262,12 @@ class SharedVoiceDictationDictionaryStore(
     }
 
     /**
-     * The voice button was pressed in a composer on [serverId]: the first time with the flag on and
-     * learning active, the one-time notice is raised. It stays until answered ([answerNotice]).
+     * The voice button was pressed in a composer on [serverId]: the first time with learning
+     * active, the one-time notice is raised. It stays until answered ([answerNotice]).
      */
     fun onVoiceButtonPressed(serverId: String?) {
         val seen = noticeSeen ?: return
-        if (mutableNotice.value != null || !flagEnabled(serverId) || !privacyAllowsLearning()) return
+        if (mutableNotice.value != null || serverId?.trim().isNullOrEmpty() || !privacyAllowsLearning()) return
         scope.launch {
             val userId = currentUserId()?.trim()?.takeIf { it.isNotEmpty() } ?: return@launch
             if (seen.isSeen(userId)) {

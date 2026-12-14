@@ -5131,8 +5131,8 @@ private fun RaftAppShellReadyContent(
         railTabOrderStateState = railTabOrderStateState,
     )
     val railPlacesEnabled =
-        remember(sharedStores.serverFeatureFlags, readyServerId, artifactsFlagRevision) {
-            appShellRailPlacesEnabled(sharedStores.serverFeatureFlags, readyServerId)
+        remember(readyServerId) {
+            appShellRailPlacesEnabled(readyServerId)
         }
     val railPlacesStore = sharedStores.railPlacesStore
     val railPlacesStateState = railPlacesStore.state.collectAsState()

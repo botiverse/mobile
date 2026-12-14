@@ -14,8 +14,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
 /*
- * Channel and DM announcements (#proj-chat:#29, #proj-chat:#47, flag
- * [CHANNEL_ANNOUNCEMENT_FEATURE_FLAG_KEY]).
+ * Channel and DM announcements (#proj-chat:#29, #proj-chat:#47; `channel_announcement_v0` retired in 1.41).
  *
  * A conversation's pinned content is one Artifact homed in that channel or DM, set by the channel's
  * owner (one of its channel admins) or a server owner or admin on a channel, or by either

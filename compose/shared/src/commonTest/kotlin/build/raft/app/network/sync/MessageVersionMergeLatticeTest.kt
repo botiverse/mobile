@@ -1,20 +1,12 @@
 package build.raft.app.network.sync
 
-import build.raft.app.data.HomeNetworkResponse
-import build.raft.app.data.MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY
 import build.raft.app.data.REGISTERED_SERVER_FEATURE_FLAG_KEYS
-import build.raft.app.data.RaftFeatureFlagsApi
-import build.raft.app.data.SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS
-import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.parseChannelThreadSummaryRecord
 import build.raft.app.data.parseSharedInboxSnapshot
-import build.raft.app.model.ServerId
 import build.raft.messagesync.core.MessageVersionMergeDecision
-import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -22,42 +14,11 @@ import kotlin.test.assertTrue
 class MessageVersionMergeLatticeTest {
 
     @Test
-    fun featureFlagIsRegisteredDefaultOffRemotelyKillableAndSupportsDiagnosticOverride() = runTest {
-        assertEquals("mobile_unified_message_store_v0", MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY)
-        assertTrue(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
-        assertFalse(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
-
-        val server = ServerId("s1")
-        var serverEnabled = false
-        val api = object : RaftFeatureFlagsApi {
-            override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse =
-                HomeNetworkResponse(
-                    code = 200,
-                    bodyText = """{"evaluations":[{"key":"$MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY","enabled":$serverEnabled}]}""",
-                )
-        }
-        val flags = SharedServerFeatureFlags(api)
-        assertFalse(flags.isUnifiedMessageStoreEnabled(server), "unresolved must default OFF")
-        flags.prefetch(server)
-        assertFalse(flags.isUnifiedMessageStoreEnabled(server), "server OFF stays OFF")
-
-        serverEnabled = true
-        flags.prefetch(server, forceRefresh = true)
-        assertTrue(flags.isUnifiedMessageStoreEnabled(server), "server ON enables flag")
-
-        serverEnabled = false
-        flags.prefetch(server, forceRefresh = true)
-        assertFalse(flags.isUnifiedMessageStoreEnabled(server), "remote kill-switch immediately disables flag")
-
-        var now = 1_000L
+    fun retiredUnifiedMessageStoreFlagIsUnregisteredFromServerAndDiagnosticOverrides() {
+        assertFalse("mobile_unified_message_store_v0" in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+        val now = 1_000L
         val registry = DiagnosticFeatureFlagOverrideRegistry({ now }, ReadStateV1DiagnosticOverrideController { now })
-        registry.configureEntitlement(true)
-        assertTrue(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY in registry.supportedKeys)
-        val scope = DiagnosticFeatureFlagScope("https://api.example", "acct-1", "s1")
-        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
-            registry.setMode(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOn),
-        )
-        assertTrue(registry.decide(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY, false, scope).finalEffective)
+        assertFalse("mobile_unified_message_store_v0" in registry.supportedKeys)
     }
 
     @Test

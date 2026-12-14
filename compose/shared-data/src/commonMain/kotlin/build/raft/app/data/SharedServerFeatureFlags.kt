@@ -90,6 +90,11 @@ const val THREAD_MARKDOWN_SINGLE_PARAGRAPH_LIGHT_FEATURE_FLAG_KEY: String =
 // 1.31 (dm:@artin 2026-11-26): sync_core_notification_prefs_v0 had no readers; mobile_inbox_inplace_v0
 // was superseded by mobile_activity_inplace_v1 in 1.30; mobile_raft_sign_in_v0 graduated to 100% live
 // in 1.29 (prod config v707) and native in-app browser Raft sign-in is now always enabled when signed in.
+// Retired in 1.41 (#raft-architecture:#55 weekly batch): tab_bar_places_v0, tab_bar_apps_v1,
+// rail_places_v0, mobile_unified_message_store_v0, voice_dictation_dictionary_v0,
+// channel_announcement_v0, and app_prompt_text_consent graduated to 100% in production and their
+// former "on" behavior is now active everywhere (their Feature Flag Admin rows stay until older
+// mobile versions age out).
 
 /**
  * Keys that are ON unless the server explicitly decides otherwise (artin 2026-10-10: DoH defaults on,
@@ -194,15 +199,6 @@ const val PUBLIC_SERVER_FEATURE_FLAG_KEY: String = "public_server_v0"
 const val SERVER_SSO_FEATURE_FLAG_KEY: String = "server_sso_v1"
 
 /**
- * Channel announcements (botiverse/slock `packages/shared/src/featureFlags.ts`
- * `CHANNEL_ANNOUNCEMENT_FEATURE_FLAG_KEY`, web `serverFeatureFlags.ts` `channelAnnouncement`): per server,
- * default off. On, a public, private or joint channel shows its announcement strip above the timeline and
- * an Announcement row in its details (ChannelAnnouncementApi.kt). Off (or unresolved), neither shows and
- * no announcement is read.
- */
-const val CHANNEL_ANNOUNCEMENT_FEATURE_FLAG_KEY: String = "channel_announcement_v0"
-
-/**
  * Server Labs UI (botiverse/slock `packages/shared/src/featureFlags.ts` `SERVER_LABS_UI_FEATURE_FLAG_KEY`,
  * drizzle 0192): per server, default off. On, Settings shows Labs (web `labsUiEnabled`); the Labs
  * routes stay the authority on who may change what.
@@ -296,36 +292,6 @@ fun normalizeMobileEarlyAccessChannelVariant(raw: String?): String? {
     if (normalized in MOBILE_EARLY_ACCESS_FORBIDDEN_CHANNELS) return null
     return normalized.takeIf { MOBILE_EARLY_ACCESS_CHANNEL_SLUG_REGEX.matches(it) }
 }
-
-/**
- * Per-server wide rail places (botiverse/slock #16715 `packages/web/src/store/serverFeatureFlags.ts`
- * `RAIL_PLACES_FLAG_KEY`): per server, default OFF (unresolved or missing evaluates false).
- * When ON, the wide rail uses per-server places (`GET/PATCH /servers/:id/sidebar-order`, installed
- * App places, and Edit navigation bar). When OFF or loading, the wide rail keeps the standard
- * built-in tabs in the account's order (`users.rail_tab_order`) and never reads or writes per-server
- * rail places.
- */
-const val RAIL_PLACES_V0_FEATURE_FLAG_KEY: String = "rail_places_v0"
-
-/**
- * Per-server phone & native tablet/foldable navigation places (botiverse/slock #16964,
- * `#proj-mobile:#329`): per server, default OFF (unresolved or missing evaluates false).
- * When ON on Android and iOS, the phone bottom tab bar (first 1..4 visible built-in places +
- * Server tab) and the native tablet/foldable navigation rail project from per-server `mobilePlaces`
- * (`GET/PATCH /servers/:id/sidebar-order` and `mobile_places:updated`). Desktop Compose never reads
- * `mobilePlaces`.
- */
-const val TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY: String = "tab_bar_places_v0"
-
-/**
- * Third-party Apps in the mobile navigation bar (`botiverse/slock` #17449, `#proj-mobile:#455`,
- * `#proj-workspace:#502`): per server, default OFF (unresolved or missing evaluates false;
- * non-last-known). Effective ONLY when [TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY] is ALSO enabled on
- * that server, and never enabled on Desktop Compose. Renamed from `tab_bar_apps_v0` in 1.35.0 so
- * older 1.34.0 builds (which keep `tab_bar_apps_v0` permanently OFF) never expose the pre-fix
- * popover layout.
- */
-const val TAB_BAR_APPS_V1_FEATURE_FLAG_KEY: String = "tab_bar_apps_v1"
 
 /**
  * Codex Realtime voice calls (botiverse/slock `CODEX_REALTIME_VOICE_FEATURE_FLAG_KEY`, slock #18472 / #18497,
@@ -497,15 +463,6 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
 @RaftCoreInternalApi const val VOICE_FEEDBACK_SAMPLE_V0_FEATURE_FLAG_KEY: String = "voice_feedback_sample_v0"
 
 /**
- * Personal voice dictation dictionary (`#wg-live:#47`, botiverse/slock `#17788`
- * `VOICE_DICTATION_DICTIONARY_FLAG_KEY`): user-level on the server, evaluated per server here,
- * default OFF (unresolved or missing evaluates false; non-last-known). On: Settings › Voice
- * dictation can add terms and change the dictionary settings, and the composer learns from edits
- * after dictation when auto-learn is on. Off: existing entries stay viewable and deletable.
- */
-@RaftCoreInternalApi const val VOICE_DICTATION_DICTIONARY_FEATURE_FLAG_KEY: String = "voice_dictation_dictionary_v0"
-
-/**
  * Pro seat add, non-owner seat-request cards, and seat-join-blocked notices (botiverse/slock
  * `#11507 #11576` `PRO_SEAT_ADD_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or
  * missing evaluates false; non-last-known).
@@ -528,14 +485,6 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
  * avatars is never gated.
  */
 @RaftCoreInternalApi const val HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY: String = "human_avatar_builder_v0"
-
-/**
- * App prompt-text consent gate (botiverse/slock `APP_PROMPT_TEXT_CONSENT_FEATURE_FLAG_KEY`,
- * `#proj-mobile:#261`, slock `#13189`): per server, default OFF (unresolved or missing evaluates
- * false; non-last-known). When ON, the install confirmation dialog shows the Marketplace record's
- * prompt text and checks `promptTextRevisionId` against the card's bound `installTextRevisionId`.
- */
-@RaftCoreInternalApi const val APP_PROMPT_TEXT_CONSENT_FEATURE_FLAG_KEY: String = "app_prompt_text_consent"
 
 /**
  * Message edit & delete (botiverse/slock `MESSAGE_EDIT_DELETE_FEATURE_FLAG_KEY`, slock #17863, Architecture
@@ -564,18 +513,6 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
  * instead of locally expiring at `resetsAt`.
  */
 @RaftCoreInternalApi const val QUOTA_RESET_AUTO_RESUME_FEATURE_FLAG_KEY: String = "quota_reset_auto_resume_v0"
-
-/**
- * Unified Message Sync Engine (`#proj-mobile:#538`, RFC v5): **user-scoped (account-wide)**,
- * default OFF (unresolved or missing evaluates false; non-last-known; remotely killable without
- * an app release). Because `slock_cache_v4.db` is per account across all joined servers and
- * `POST /api/feature-flags/evaluate` always evaluates with `userId: req.userId!`, every server
- * returns the same boolean for the signed-in account. When OFF, `messagePreviewEntity` is never
- * read or written and all legacy read paths remain untouched. Local QA switch: Diagnostics
- * "Local Feature Overrides" ForceOn/ForceOff latch
- * ([build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry]).
- */
-const val MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY: String = "mobile_unified_message_store_v0"
 
 /**
  * Thread open gap hold (#proj-mobile:#601): when the conversation's local copy is known to miss newer
@@ -655,7 +592,6 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     // Settings search: who finds Public access and Single sign-on.
     PUBLIC_SERVER_FEATURE_FLAG_KEY,
     SERVER_SSO_FEATURE_FLAG_KEY,
-    CHANNEL_ANNOUNCEMENT_FEATURE_FLAG_KEY,
     // The Computer usage card's "Use a limit reset" for Claude Code.
     CLAUDE_LIMIT_RESET_FEATURE_FLAG_KEY,
     // Standalone cross-platform Hybrid WebView Container (`compose/web-container`, default OFF).
@@ -669,12 +605,6 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     // Long-lived Early access visibility & default-channel gates (#proj-mobile:e48030bc, default OFF).
     MOBILE_EARLY_ACCESS_VISIBLE_FEATURE_FLAG_KEY,
     MOBILE_EARLY_ACCESS_DEFAULT_ON_FEATURE_FLAG_KEY,
-    // Per-server wide rail places (botiverse/slock #16715, default OFF).
-    RAIL_PLACES_V0_FEATURE_FLAG_KEY,
-    // Per-server phone & native tablet/foldable navigation places (botiverse/slock #16964, default OFF).
-    TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY,
-    // Third-party Apps in the mobile navigation bar (botiverse/slock #17449, #proj-mobile:#455, #proj-workspace:#502, default OFF).
-    TAB_BAR_APPS_V1_FEATURE_FLAG_KEY,
     // Codex Realtime voice calls (#wg-mobile-sync:#480, slock #18472, default OFF).
     CODEX_REALTIME_VOICE_FEATURE_FLAG_KEY,
     // Workers v1 (#wg-mobile-sync:#284, default OFF).
@@ -703,16 +633,12 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     COMPOSER_LIVE_MARKDOWN_FEATURE_FLAG_KEY,
     // Internal-only voice dictation bad-case sample opt-in (#wg-call:#7, slock #17246, default OFF).
     VOICE_FEEDBACK_SAMPLE_V0_FEATURE_FLAG_KEY,
-    // Personal voice dictation dictionary + learning from edits (#wg-live:#47, slock #17788, default OFF).
-    VOICE_DICTATION_DICTIONARY_FEATURE_FLAG_KEY,
     // Pro seat add, non-owner seat requests, and seat-join-blocked notices (botiverse/slock #11507 #11576, default OFF).
     PRO_SEAT_ADD_FEATURE_FLAG_KEY,
     // Post-onboarding "How did you hear about Raft?" prompt (botiverse/slock referral_source_prompt_v0, default OFF).
     REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY,
     // Human pixel avatar builder (botiverse/slock HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY, default OFF).
     HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY,
-    // App prompt-text consent in Marketplace install confirmation (botiverse/slock #13189, default OFF).
-    APP_PROMPT_TEXT_CONSENT_FEATURE_FLAG_KEY,
     // Message edit & delete (botiverse/slock #17863, default OFF).
     MESSAGE_EDIT_DELETE_V0_FEATURE_FLAG_KEY,
     // Agent failed-turn notice & Retry (botiverse/slock #17835/#17873/#17936, default OFF).
@@ -727,8 +653,6 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY,
     // MiniMax Code OAR runtime (botiverse/slock #18945, default OFF).
     AGENT_RUNTIME_OAR_MINIMAX_CODE_FEATURE_FLAG_KEY,
-    // Unified Message Sync Engine (#proj-mobile:#538, RFC v2, default OFF).
-    MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY,
     // Thread open gap hold (#proj-mobile:#601, default OFF; FFA rule for internal servers).
     MOBILE_THREAD_OPEN_GAP_HOLD_V0_FEATURE_FLAG_KEY,
     // Sync Core silent background prefetch, Phase 1 (#proj-mobile:#604, default OFF).
@@ -1478,13 +1402,6 @@ class SharedServerFeatureFlags(
         isEnabled(serverId, MCP_ACCOUNT_MODEL_FEATURE_FLAG_KEY)
 
     /**
-     * App prompt-text consent gate (botiverse/slock `APP_PROMPT_TEXT_CONSENT_FEATURE_FLAG_KEY`):
-     * per server, default OFF (unresolved or missing evaluates false).
-     */
-    @RaftCoreInternalApi fun isAppPromptTextConsentEnabled(serverId: ServerId?): Boolean =
-        isEnabled(serverId, APP_PROMPT_TEXT_CONSENT_FEATURE_FLAG_KEY)
-
-    /**
      * Account-level Data export gate across [serverIds]: personal data export is user-scoped on the
      * server (`evaluateFeatureFlag({ key: "data_export_v0", userId, serverId: null })`), while
      * client evaluations run per joined server. True when any joined server enables
@@ -1674,61 +1591,6 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isMessageEditDeleteEnabled(serverId: ServerId?): Boolean =
         serverId != null && isEnabled(serverId, MESSAGE_EDIT_DELETE_V0_FEATURE_FLAG_KEY)
-
-    /**
-     * Unified Message Sync Engine gate (`#proj-mobile:#538`, RFC v5, `mobile_unified_message_store_v0`):
-     * **user-scoped (account-wide)**, default OFF (unresolved or missing evaluates false; non-last-known).
-     * Delegates to [isUnifiedMessageStoreEnabledForAccount] with [serverId] as preferred snapshot so
-     * every server and cross-server surface (Activity / Inbox / Thread) reads one consistent boolean
-     * for the signed-in account.
-     */
-    @RaftCoreInternalApi fun isUnifiedMessageStoreEnabled(serverId: ServerId? = null): Boolean =
-        isUnifiedMessageStoreEnabledForAccount(preferredServerId = serverId)
-
-    /**
-     * Account-level Unified Message Sync Engine gate (`#proj-mobile:#538`, RFC v5):
-     * `mobile_unified_message_store_v0` is a user-scoped FFA flag (`slock_cache_v4.db` is per account
-     * across all servers; `POST /api/feature-flags/evaluate` evaluates with `userId: req.userId!`).
-     *
-     * Resolution order:
-     * 1. Local QA diagnostic override (ForceOn -> true, ForceOff -> false) via [diagnosticOverride].
-     * 2. [preferredServerId]'s resolved online snapshot if present.
-     * 3. Any resolved online snapshot for the signed-in account (all servers return the same user-scoped value).
-     * 4. Default OFF (`false`) when unresolved or missing (non-last-known).
-     */
-    @RaftCoreInternalApi fun isUnifiedMessageStoreEnabledForAccount(
-        preferredServerId: ServerId? = null,
-    ): Boolean {
-        val currentSnapshots = snapshots
-        val preferredKey = preferredServerId?.value?.trim()?.takeIf { it.isNotEmpty() }
-        val preferredResolved = preferredKey?.let { currentSnapshots[it] }?.takeIf { it.resolved }
-        val fallbackResolvedServerId =
-            if (preferredKey == null) {
-                (currentSnapshots.values.firstOrNull { snap ->
-                    snap.resolved && snap.isEnabled(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY)
-                } ?: currentSnapshots.values.firstOrNull { snap -> snap.resolved })?.serverId
-            } else {
-                null
-            }
-        val effectiveServerId =
-            preferredResolved?.serverId
-                ?: preferredKey?.let(::ServerId)
-                ?: fallbackResolvedServerId
-        val serverDefault =
-            when {
-                preferredResolved != null ->
-                    preferredResolved.isEnabled(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY)
-                else ->
-                    currentSnapshots.values.any { snap ->
-                        snap.resolved && snap.isEnabled(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY)
-                    }
-            }
-        return applyDiagnosticOverride(
-            effectiveServerId,
-            MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY,
-            serverDefault,
-        )
-    }
 
     /**
      * Resolves the account-wide Early access policy across [serverIds] (`#proj-mobile:e48030bc`,

@@ -973,10 +973,9 @@ private fun ChannelSettingsPageScreen() {
         if (settingsState.effect != null) settingsStore.dispatch(ChannelSettingsIntent.ConsumeEffect)
     }
 
-    // Channel announcements (channel_announcement_v0): the Announcement row, for a channel that may have one.
+    // Channel announcements: the Announcement row, for a channel that may have one.
     val announcementKey =
         rememberChannelAnnouncementKey(
-            flags = sharedStores.serverFeatureFlags,
             serverId = route.serverId.value,
             channelId = route.channelId.value,
             channelType = channel?.let(::channelSettingsAnnouncementChannelType),

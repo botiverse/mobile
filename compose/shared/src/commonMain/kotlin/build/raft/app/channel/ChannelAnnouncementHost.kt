@@ -16,7 +16,6 @@ import build.raft.app.base.BridgeModule
 import build.raft.app.data.ArtifactKind
 import build.raft.app.data.ArtifactLinkTarget
 import build.raft.app.data.ArtifactSummaryAnswer
-import build.raft.app.data.CHANNEL_ANNOUNCEMENT_FEATURE_FLAG_KEY
 import build.raft.app.data.ChannelAnnouncementIntent
 import build.raft.app.data.ChannelAnnouncementKey
 import build.raft.app.data.ChannelAnnouncementMutationStatus
@@ -40,14 +39,11 @@ import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.SharedChannelAnnouncementStore
 import build.raft.app.data.SharedConversationDirectoryState
 import build.raft.app.data.SharedHomeContentState
-import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.answersFor
 import build.raft.app.data.artifactWebUrl
 import build.raft.app.thread.ThreadAfterMotionEffect
 import build.raft.app.data.channelTypeSupportsAnnouncement
 import build.raft.app.data.raftForegroundGateNowMillis
-import build.raft.app.data.rememberServerFeatureLatched
-import build.raft.app.model.ServerId
 import build.raft.app.resources.*
 import build.raft.app.settings.standaloneSettingsWebBaseUrl
 import build.raft.app.shell.raftWindowWide
@@ -66,21 +62,19 @@ import kotlinx.coroutines.launch
  */
 
 /**
- * The channel or DM whose announcement shows here, or null: the flag off for the server (or not
- * yet evaluated), no channel, or a conversation that can't have one (a reply thread, a task).
+ * The channel or DM whose announcement shows here, or null: no server/channel, or a conversation
+ * that can't have one (a reply thread, a task). (`channel_announcement_v0` retired in 1.41.)
  */
 @Composable
 internal fun rememberChannelAnnouncementKey(
-    flags: SharedServerFeatureFlags?,
     serverId: String?,
     channelId: String?,
     channelType: String?,
 ): ChannelAnnouncementKey? {
     val cleanServerId = serverId?.takeIf { it.isNotBlank() }
-    val enabled = rememberServerFeatureLatched(flags, cleanServerId?.let(::ServerId), CHANNEL_ANNOUNCEMENT_FEATURE_FLAG_KEY)
     val cleanChannelId = channelId?.takeIf { it.isNotBlank() }
-    return remember(enabled, cleanServerId, cleanChannelId, channelType) {
-        if (!enabled || cleanServerId == null || cleanChannelId == null || !channelTypeSupportsAnnouncement(channelType)) {
+    return remember(cleanServerId, cleanChannelId, channelType) {
+        if (cleanServerId == null || cleanChannelId == null || !channelTypeSupportsAnnouncement(channelType)) {
             null
         } else {
             ChannelAnnouncementKey(cleanServerId, cleanChannelId)
@@ -408,7 +402,7 @@ internal fun rememberThreadChannelAnnouncementStripSlot(
     active: Boolean,
     channelArchived: Boolean = false,
 ): (@Composable (onOpenSettings: () -> Unit) -> Unit)? {
-    val key = rememberChannelAnnouncementKey(sharedStores.serverFeatureFlags, serverId, channelId, channelType) ?: return null
+    val key = rememberChannelAnnouncementKey(serverId, channelId, channelType) ?: return null
     val homeStore = remember(sharedStores, storeScope) { sharedStores.sharedHomeStore(storeScope) }
     val homeState by remember(homeStore) { homeStore?.state ?: kotlinx.coroutines.flow.MutableStateFlow(null) }.collectAsState()
     val snapshot = (homeState?.content as? SharedHomeContentState.Content)?.snapshot
@@ -643,8 +637,8 @@ internal fun ChannelSettingsAnnouncementSection(
 
 /**
  * DM details › Pinned content (web `ChannelOverflowMenu` `isDmChannel`, botiverse/slock 05ad55edb):
- * shown above Your preferences when `channel_announcement_v0` is on; either participant may pin
- * while the DM is not archived. Never shown for an Agent Lounge.
+ * shown above Your preferences; either participant may pin while the DM is not archived. Never
+ * shown for an Agent Lounge.
  */
 @Composable
 internal fun DirectMessageDetailsAnnouncementSection(
@@ -658,7 +652,7 @@ internal fun DirectMessageDetailsAnnouncementSection(
     modifier: Modifier = Modifier,
     onOpened: (() -> Unit)? = null,
 ) {
-    val key = rememberChannelAnnouncementKey(sharedStores.serverFeatureFlags, serverId, channelId, "dm") ?: return
+    val key = rememberChannelAnnouncementKey(serverId, channelId, "dm") ?: return
     ChannelSettingsAnnouncementSection(
         sharedStores = sharedStores,
         storeScope = storeScope,

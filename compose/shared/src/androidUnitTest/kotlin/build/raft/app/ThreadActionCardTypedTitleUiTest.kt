@@ -326,7 +326,6 @@ class ThreadActionCardTypedTitleUiTest {
                                 messageId = "m-install-3",
                                 card = spoofedCard,
                                 recordLoad = ThreadInstallAppRecordLoad.Loaded(authoritativeRecord),
-                                promptTextConsent = true,
                             ),
                     )
                 }

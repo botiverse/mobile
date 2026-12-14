@@ -11,7 +11,6 @@ import build.raft.app.model.ConversationKind
 import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MessageId
-import build.raft.app.model.ServerId
 import build.raft.app.model.ThreadUpdated
 import build.raft.app.network.sync.CanonicalConversationContextV2
 import build.raft.app.network.sync.CanonicalMessageEnvelopeV2
@@ -108,7 +107,7 @@ import kotlin.test.assertTrue
  * - Flag OFF strict zero-read / zero-write isolation on `messagePreviewEntity`.
  * - RFC v8 §7.1 transient `threadId` non-body evolution + atomic stale preview deletion.
  * - Per-server independent scope eviction + `historyLimited == true` server cutoff boundary.
- * - User-scoped `mobile_unified_message_store_v0` account-level flag resolution.
+ * - Retired `mobile_unified_message_store_v0` stays unregistered and always active in production.
  * - Tenny's 4 §6.3 guardrails: Settings clear local cache preserves MMKV outbox; sign-out unchecked
  *   preserves cache & fences writes; sign-out checked clears both; same-account re-login blocks
  *   cached display until channel-list reconciliation; preserved MMKV outbox never auto-sends on
@@ -563,33 +562,8 @@ class MessageSyncEnginePhase1bTest {
     }
 
     @Test
-    fun unifiedMessageStoreFlagIsUserScopedAcrossServersWithDiagnosticOverride() = runBlocking {
-        var forcedOverride: Boolean? = null
-        val api = object : RaftFeatureFlagsApi {
-            override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse =
-                HomeNetworkResponse(
-                    code = 200,
-                    bodyText = """{"evaluations":[{"key":"$MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY","enabled":true,"reason":"rule"}]}""",
-                )
-        }
-        val flags = SharedServerFeatureFlags(
-            api = api,
-            keys = listOf(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY),
-            traceSampleKeys = emptyList(),
-            diagnosticOverride = ServerFeatureFlagDiagnosticOverride { _, key, serverEffective ->
-                if (key == MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY) forcedOverride ?: serverEffective else serverEffective
-            },
-        )
-        assertFalse(flags.isUnifiedMessageStoreEnabledForAccount())
-
-        // Server A resolves true -> account-wide helper returns true even when preferring Server B.
-        flags.prefetch(ServerId(serverA))
-        assertTrue(flags.isUnifiedMessageStoreEnabledForAccount(preferredServerId = ServerId(serverB)))
-        assertTrue(flags.isUnifiedMessageStoreEnabled(ServerId(serverB)))
-
-        // Diagnostic override forces OFF across all servers.
-        forcedOverride = false
-        assertFalse(flags.isUnifiedMessageStoreEnabledForAccount(preferredServerId = ServerId(serverA)))
+    fun unifiedMessageStoreFlagIsRetiredAndUnregistered() {
+        assertFalse("mobile_unified_message_store_v0" in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
     }
 
     @Test

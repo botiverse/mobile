@@ -117,13 +117,12 @@ class ThreadVoiceDictationDictionarySnapshotTest {
 class ThreadVoiceDictationDictionaryNoticePriorityTest {
     private fun visible(
         hasNotice: Boolean = true,
-        flagOn: Boolean = true,
         learningOn: Boolean = true,
         canShowSurface: Boolean = true,
         hasError: Boolean = false,
         fallbackActive: Boolean = false,
         showLowQuota: Boolean = false,
-    ) = voiceDictationDictionaryNoticeVisible(hasNotice, flagOn, learningOn, canShowSurface, hasError, fallbackActive, showLowQuota)
+    ) = voiceDictationDictionaryNoticeVisible(hasNotice, learningOn, canShowSurface, hasError, fallbackActive, showLowQuota)
 
     @Test
     fun errorsFallbackAndLowQuotaRankAboveTheNotice() {
@@ -134,9 +133,8 @@ class ThreadVoiceDictationDictionaryNoticePriorityTest {
     }
 
     @Test
-    fun itNeedsANoticeTheFlagLearningAndAComposerThatShowsVoice() {
+    fun itNeedsANoticeLearningAndAComposerThatShowsVoice() {
         kotlin.test.assertFalse(visible(hasNotice = false))
-        kotlin.test.assertFalse(visible(flagOn = false))
         kotlin.test.assertFalse(visible(learningOn = false))
         kotlin.test.assertFalse(visible(canShowSurface = false))
     }

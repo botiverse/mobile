@@ -644,20 +644,11 @@ class RaftMobileRailPlacesTest {
     @Test
     fun nativeTabletRailReadsMobilePlacesWhileDesktopAlwaysIgnoresMobilePlaces() =
         runTest {
-            val api =
-                object : RaftFeatureFlagsApi {
-                    override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse =
-                        HomeNetworkResponse(
-                            code = 200,
-                            bodyText = """{"evaluations":[{"key":"$TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY","enabled":true}]}""",
-                        )
-                }
-            val flags = SharedServerFeatureFlags(api)
-            flags.prefetch(ServerId("srv-1"))
-
-            // Flag ON on Android/iOS (`isDesktop = false`), ALWAYS OFF on Desktop (`isDesktop = true`).
-            assertTrue(appShellTabBarPlacesEnabled(flags, "srv-1", isDesktop = false))
-            assertFalse(appShellTabBarPlacesEnabled(flags, "srv-1", isDesktop = true))
+            // Always ON on Android/iOS (`isDesktop = false`) for non-blank serverId, ALWAYS OFF on Desktop (`isDesktop = true`).
+            assertTrue(appShellTabBarPlacesEnabled("srv-1", isDesktop = false))
+            assertFalse(appShellTabBarPlacesEnabled("srv-1", isDesktop = true))
+            assertFalse(appShellTabBarPlacesEnabled(null, isDesktop = false))
+            assertFalse(appShellTabBarPlacesEnabled("   ", isDesktop = false))
 
             val stampApp = RaftRailPlaceApp(stampId, "Stamp", null, "https://stamp.build")
             val builtInItems =
@@ -1841,39 +1832,16 @@ class RaftMobileRailPlacesTest {
         }
 
     @Test
-    fun tabBarAppsTwoFlagGateRequiresTabBarPlacesAndNeverEnablesOnDesktop() =
+    fun tabBarAppsAlwaysEnabledOnMobileForNonBlankServerAndNeverEnablesOnDesktop() =
         runTest {
-            suspend fun flagsWith(placesOn: Boolean, appsOn: Boolean): SharedServerFeatureFlags {
-                val api =
-                    object : RaftFeatureFlagsApi {
-                        override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse =
-                            HomeNetworkResponse(
-                                code = 200,
-                                bodyText =
-                                    """{"evaluations":[""" +
-                                        """{"key":"$TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY","enabled":$placesOn},""" +
-                                        """{"key":"$TAB_BAR_APPS_V1_FEATURE_FLAG_KEY","enabled":$appsOn}""" +
-                                        """]}""",
-                            )
-                    }
-                return SharedServerFeatureFlags(api).also { it.prefetch(ServerId("srv-1")) }
-            }
-
-            // Both ON on mobile -> enabled; ALWAYS false on Desktop Compose.
-            val bothOn = flagsWith(placesOn = true, appsOn = true)
-            assertTrue(appShellTabBarAppsEnabled(bothOn, "srv-1", isDesktop = false))
-            assertFalse(appShellTabBarAppsEnabled(bothOn, "srv-1", isDesktop = true))
-            assertFalse(appShellTabBarAppsEnabled(bothOn, "srv-other", isDesktop = false))
-
-            // tab_bar_apps_v1 ON without tab_bar_places_v0 -> stays disabled (two-flag gate invariant).
-            val onlyApps = flagsWith(placesOn = false, appsOn = true)
-            assertFalse(appShellTabBarPlacesEnabled(onlyApps, "srv-1", isDesktop = false))
-            assertFalse(appShellTabBarAppsEnabled(onlyApps, "srv-1", isDesktop = false))
-
-            // tab_bar_places_v0 ON with tab_bar_apps_v1 OFF -> Step 1 only, apps disabled.
-            val onlyPlaces = flagsWith(placesOn = true, appsOn = false)
-            assertTrue(appShellTabBarPlacesEnabled(onlyPlaces, "srv-1", isDesktop = false))
-            assertFalse(appShellTabBarAppsEnabled(onlyPlaces, "srv-1", isDesktop = false))
+            assertTrue(appShellTabBarPlacesEnabled("srv-1", isDesktop = false))
+            assertTrue(appShellTabBarAppsEnabled("srv-1", isDesktop = false))
+            assertFalse(appShellTabBarPlacesEnabled("srv-1", isDesktop = true))
+            assertFalse(appShellTabBarAppsEnabled("srv-1", isDesktop = true))
+            assertFalse(appShellTabBarPlacesEnabled(null, isDesktop = false))
+            assertFalse(appShellTabBarAppsEnabled(null, isDesktop = false))
+            assertFalse(appShellTabBarPlacesEnabled("   ", isDesktop = false))
+            assertFalse(appShellTabBarAppsEnabled("   ", isDesktop = false))
         }
 
     @Test

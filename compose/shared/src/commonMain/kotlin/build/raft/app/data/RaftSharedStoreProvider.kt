@@ -525,17 +525,17 @@ internal fun CoroutineScope.observeProcessReadReceiptAuthLifecycle(
  * Keys whose diagnostic override is resolved centrally inside [SharedServerFeatureFlags] rather
  * than by a dedicated consumer wrapper.
  *
- * The other keys in [DiagnosticFeatureFlagOverrideRegistry.supportedKeys]
+ * The keys currently in [DiagnosticFeatureFlagOverrideRegistry.supportedKeys]
  * (`sync_core_read_state_v1`, `mobile_activity_stable_order_v1`,
- * `thread_markdown_single_paragraph_light_v0`,
- * `mobile_web_container_v1`, `mobile_realtime_pull_refresh_off_v0`) read raw server state via
+ * `thread_markdown_single_paragraph_light_v0`, `mobile_web_container_v1`,
+ * `mobile_realtime_pull_refresh_off_v0`, `mobile_text_autospace_v0`) read raw server state via
  * [SharedServerFeatureFlags.isEnabled] and invoke [DiagnosticFeatureFlagOverrideRegistry.decide]
  * at their own consumer sites (including channel-exact `sync_core_read_state_v1`). Applying the
  * override centrally for them would double-apply decisions and overwrite recorded `serverEffective`
- * evidence with the overridden boolean.
+ * evidence with the overridden boolean. (`mobile_unified_message_store_v0` was retired in 1.41.)
  */
 internal val SERVER_FEATURE_FLAG_CENTRAL_DIAGNOSTIC_OVERRIDE_KEYS: Set<String> =
-    setOf(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY)
+    emptySet()
 
 internal fun createServerFeatureFlagDiagnosticOverride(
     registry: DiagnosticFeatureFlagOverrideRegistry,
@@ -857,13 +857,13 @@ internal class RaftSharedStoreProvider private constructor(
     ): RaftRailPlaceApp? {
         val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return null
         val fromMobile =
-            if (build.raft.app.shell.appShellTabBarPlacesEnabled(serverFeatureFlags, cleanServerId)) {
+            if (build.raft.app.shell.appShellTabBarPlacesEnabled(cleanServerId)) {
                 mobileRailPlacesStore.usableAppOn(cleanServerId, originOrUrl)
             } else {
                 null
             }
         if (fromMobile != null) return fromMobile
-        return if (build.raft.app.shell.appShellRailPlacesEnabled(serverFeatureFlags, cleanServerId)) {
+        return if (build.raft.app.shell.appShellRailPlacesEnabled(cleanServerId)) {
             railPlacesStore.usableAppOn(cleanServerId, originOrUrl)
         } else {
             null
@@ -1373,7 +1373,8 @@ internal class RaftSharedStoreProvider private constructor(
 
     /**
      * Unified Message Sync Engine Phase 1b preview ingestion coordinator (`mobile_unified_message_store_v0`
-     * gated): writes Activity & Channel summary previews into isolated `messagePreviewEntity`.
+     * retired in 1.41; always active): writes Activity & Channel summary previews into isolated
+     * `messagePreviewEntity`.
      */
     internal val messagePreviewIngestionCoordinator =
         MessagePreviewIngestionCoordinator(
@@ -1383,12 +1384,11 @@ internal class RaftSharedStoreProvider private constructor(
         )
 
     /**
-     * User-scoped `mobile_unified_message_store_v0` check across all servers for the active account.
+     * Unified Message Sync Engine is always enabled across all servers (`mobile_unified_message_store_v0`
+     * retired in 1.41).
      */
-    internal fun isUnifiedMessageStoreEnabled(serverId: String? = null): Boolean {
-        val preferred = serverId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId)
-        return serverFeatureFlags.isUnifiedMessageStoreEnabledForAccount(preferred)
-    }
+    @Suppress("UNUSED_PARAMETER")
+    internal fun isUnifiedMessageStoreEnabled(serverId: String? = null): Boolean = true
 
     /** #proj-mobile:#601: per-server `mobile_thread_open_gap_hold_v0` (default OFF). */
     internal fun isThreadOpenGapHoldEnabled(serverId: String? = null): Boolean =
@@ -1405,8 +1405,7 @@ internal class RaftSharedStoreProvider private constructor(
     ): Boolean = accountReLoginReconciliationGate.isReconciliationRequired(environmentId, serverId, principalId)
 
     /**
-     * Ingests fresh server Activity (`InboxItem`) previews into isolated `messagePreviewEntity`
-     * when `mobile_unified_message_store_v0` is enabled. Performs zero SQLite work when disabled.
+     * Ingests fresh server Activity (`InboxItem`) previews into isolated `messagePreviewEntity`.
      */
     internal fun ingestActivityPreviewsAsync(
         serverId: String,
@@ -1414,7 +1413,6 @@ internal class RaftSharedStoreProvider private constructor(
         items: List<InboxItem>,
     ) {
         if (items.isEmpty()) return
-        if (!isUnifiedMessageStoreEnabled(serverId)) return
         val environmentId = apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
         if (environmentId.isEmpty() || serverId.isBlank() || accountId.isBlank()) return
         val partition =
@@ -1431,16 +1429,15 @@ internal class RaftSharedStoreProvider private constructor(
                     partition = partition,
                     items = items,
                     expectedPartitionGeneration = expectedGen,
-                    unifiedMessageStoreEnabled = isUnifiedMessageStoreEnabled(serverId),
+                    unifiedMessageStoreEnabled = true,
                 )
             }
         }
     }
 
     /**
-     * Reads a stored forwarded-bundle message directly from Sync Core (`dm:@artin:#194`) when
-     * `mobile_unified_message_store_v0` is enabled so Forward Bundle Detail opens without an extra
-     * `messages/context` round-trip.
+     * Reads a stored forwarded-bundle message directly from Sync Core (`dm:@artin:#194`) so
+     * Forward Bundle Detail opens without an extra `messages/context` round-trip.
      */
     internal suspend fun readStoredForwardBundle(
         owner: AuthenticatedRouteOwner,
@@ -1461,7 +1458,6 @@ internal class RaftSharedStoreProvider private constructor(
         ) {
             return null
         }
-        if (!isUnifiedMessageStoreEnabled(serverId)) return null
         val partition =
             DurablePartitionKey(
                 environmentId = environmentId,
@@ -1481,14 +1477,13 @@ internal class RaftSharedStoreProvider private constructor(
 
     /**
      * Ingests fresh Channel thread summary (`ThreadSummary.latestReplies`) previews into isolated
-     * `messagePreviewEntity` when `mobile_unified_message_store_v0` is enabled.
+     * `messagePreviewEntity`.
      */
     internal fun ingestChannelSummaryPreviewsAsync(
         provenance: ReplyCacheProvenance,
         projections: Collection<ThreadRepliesAcceptedProjection>,
     ) {
         if (projections.isEmpty()) return
-        if (!isUnifiedMessageStoreEnabled(provenance.serverId)) return
         val environmentId = provenance.environmentId.trim().trimEnd('/')
         val serverId = provenance.serverId.trim()
         val principalId = provenance.principalId.trim()
@@ -1507,7 +1502,7 @@ internal class RaftSharedStoreProvider private constructor(
                     partition = partition,
                     projections = projections,
                     expectedPartitionGeneration = expectedGen,
-                    unifiedMessageStoreEnabled = isUnifiedMessageStoreEnabled(serverId),
+                    unifiedMessageStoreEnabled = true,
                 )
             }
         }
@@ -1553,7 +1548,6 @@ internal class RaftSharedStoreProvider private constructor(
     /**
      * Unified Message Sync Engine Phase 2a (RFC v9 §1.2): persists a confirmed viewer-private
      * `hiddenForMe` overlay into `messageViewerOverlayEntity` and notifies reactive scope observers.
-     * Strictly gated on `mobile_unified_message_store_v0`: no-op when disabled.
      */
     internal fun recordHiddenForMeOverlayAsync(
         serverId: String,
@@ -1564,7 +1558,6 @@ internal class RaftSharedStoreProvider private constructor(
         val cleanChannel = channelId.trim()
         val cleanMessage = messageId.trim()
         if (cleanServer.isEmpty() || cleanChannel.isEmpty() || cleanMessage.isEmpty()) return
-        if (!isUnifiedMessageStoreEnabled(cleanServer)) return
         val session = authStore.readInMemorySessionSnapshot()?.session ?: return
         val accountId = session.user.id.trim().takeIf { it.isNotEmpty() } ?: return
         val environmentId = apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
@@ -3034,7 +3027,7 @@ internal class RaftSharedStoreProvider private constructor(
      * fans out optimistic sends, HTTP 200 confirmed sends, cancelled/dismissed sends, edits,
      * retractions, and delete-for-me mutations synchronously to every Activity and Home store
      * matching `(environmentId, serverId, principalId)`, and folds confirmed writes asynchronously
-     * into durable `CanonicalMessageV2` storage when `mobile_unified_message_store_v0` is enabled.
+     * into durable `CanonicalMessageV2` storage.
      */
     internal val localMessageWriteCoordinator: SyncCoreLocalMessageWriteCoordinator by lazy {
         SyncCoreLocalMessageWriteCoordinator(
@@ -3046,13 +3039,11 @@ internal class RaftSharedStoreProvider private constructor(
                     homeStores.entries().forEach { (_, store) ->
                         store.applyLocalMessageWrite(write)
                     }
-                    if (isUnifiedMessageStoreEnabled(write.owner.serverId)) {
-                        threadSendScope.launch {
-                            canonicalMessageV2LocalWriteApplier.apply(
-                                write = write,
-                                unifiedMessageStoreEnabled = isUnifiedMessageStoreEnabled(write.owner.serverId),
-                            )
-                        }
+                    threadSendScope.launch {
+                        canonicalMessageV2LocalWriteApplier.apply(
+                            write = write,
+                            unifiedMessageStoreEnabled = true,
+                        )
                     }
                 }
             },
@@ -3328,34 +3319,27 @@ internal class RaftSharedStoreProvider private constructor(
     /**
      * Per-server rail places (`GET/PATCH /servers/:id/sidebar-order` + `rail_places:updated`,
      * botiverse/slock #16682 + #16684 + #16715): built-ins and installed App places after fixed
-     * Chat & Activity, gated per server behind [RAIL_PLACES_V0_FEATURE_FLAG_KEY].
+     * Chat & Activity.
      */
     val railPlacesStore: SharedRailPlacesStore by lazy {
         SharedRailPlacesStore(
             dataSource = NetworkRailPlacesDataSource(networkClient),
             scope = RaftStoreThreading.newScope(),
             logger = sharedInfoLogger("SlockRailPlaces", "rail_places"),
-            isServerEnabled = { serverId ->
-                serverFeatureFlags.isEnabled(ServerId(serverId), RAIL_PLACES_V0_FEATURE_FLAG_KEY)
-            },
         )
     }
 
     /**
      * Per-server phone & native tablet/foldable navigation places
      * (`GET/PATCH /servers/:id/sidebar-order` + `mobile_places:updated`, botiverse/slock #16964,
-     * `#proj-mobile:#329`): gated per server behind [TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY] and never
-     * enabled on Desktop Compose.
+     * `#proj-mobile:#329`): always enabled on Android & iOS and never enabled on Desktop Compose.
      */
     val mobileRailPlacesStore: SharedMobileRailPlacesStore by lazy {
         SharedMobileRailPlacesStore(
             dataSource = NetworkMobilePlacesDataSource(networkClient),
             scope = RaftStoreThreading.newScope(),
             logger = sharedInfoLogger("SlockMobilePlaces", "mobile_places"),
-            isServerEnabled = { serverId ->
-                !build.raft.app.raftPlatformIsDesktop() &&
-                    serverFeatureFlags.isEnabled(ServerId(serverId), TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY)
-            },
+            isServerEnabled = { !build.raft.app.raftPlatformIsDesktop() },
         )
     }
 
@@ -3435,7 +3419,6 @@ internal class RaftSharedStoreProvider private constructor(
         SharedVoiceDictationDictionaryStore(
             api = VoiceDictationDictionaryNetworkApi(networkClient),
             candidates = VoiceDictationDictionaryCandidateStore(sharedPreferenceStore),
-            featureFlags = serverFeatureFlags,
             currentUserId = { authStore.readSession()?.user?.id },
             scope = threadSendScope,
             logger = sharedInfoLogger("RaftVoiceDictionary"),

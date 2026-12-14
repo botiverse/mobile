@@ -755,31 +755,11 @@ class RaftServerRailPlacesTest {
             assertEquals(stampApp, store.usableAppOn("srv-on", "https://stamp.build/inbox"))
             assertNull(store.usableApp("srv-off", stampId))
 
-            // Verify appShellRailPlacesEnabled defaults OFF when unresolved, false, or blank serverId.
-            val flags =
-                SharedServerFeatureFlags(
-                    object : RaftFeatureFlagsApi {
-                        override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse =
-                            if (serverId.value == "srv-on") {
-                                HomeNetworkResponse(
-                                    code = 200,
-                                    bodyText = """{"evaluations":[{"key":"$RAIL_PLACES_V0_FEATURE_FLAG_KEY","enabled":true}]}""",
-                                )
-                            } else {
-                                HomeNetworkResponse(
-                                    code = 200,
-                                    bodyText = """{"evaluations":[{"key":"$RAIL_PLACES_V0_FEATURE_FLAG_KEY","enabled":false}]}""",
-                                )
-                            }
-                    },
-                )
-            assertFalse(appShellRailPlacesEnabled(flags, null))
-            assertFalse(appShellRailPlacesEnabled(flags, "   "))
-            assertFalse(appShellRailPlacesEnabled(flags, "srv-on"))
-            flags.prefetch(ServerId("srv-on"))
-            flags.prefetch(ServerId("srv-off"))
-            assertTrue(appShellRailPlacesEnabled(flags, "srv-on"))
-            assertFalse(appShellRailPlacesEnabled(flags, "srv-off"))
+            // Verify appShellRailPlacesEnabled is enabled for any non-blank serverId and false for null/blank.
+            assertFalse(appShellRailPlacesEnabled(null))
+            assertFalse(appShellRailPlacesEnabled("   "))
+            assertTrue(appShellRailPlacesEnabled("srv-on"))
+            assertTrue(appShellRailPlacesEnabled("srv-off"))
 
             follow.cancel()
         }

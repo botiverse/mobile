@@ -1,7 +1,6 @@
 package build.raft.app.data
 
 import build.raft.app.raftSha256Hex
-import build.raft.app.model.ServerId
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -179,21 +178,8 @@ class MarketplaceInstallRecordApiTest {
     }
 
     @Test
-    fun appPromptTextConsentFeatureFlagIsRegisteredAndReadsSnapshot() = runTest {
-        assertTrue(APP_PROMPT_TEXT_CONSENT_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
-        val serverId = ServerId("srv-1")
-        val api =
-            object : RaftFeatureFlagsApi {
-                override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse =
-                    HomeNetworkResponse(
-                        code = 200,
-                        bodyText = """{"evaluations":[{"key":"$APP_PROMPT_TEXT_CONSENT_FEATURE_FLAG_KEY","enabled":true}]}""",
-                    )
-            }
-        val store = SharedServerFeatureFlags(api)
-        assertFalse(store.isAppPromptTextConsentEnabled(serverId))
-        store.prefetch(serverId)
-        assertTrue(store.isAppPromptTextConsentEnabled(serverId))
+    fun retiredAppPromptTextConsentFeatureFlagIsUnregistered() {
+        assertFalse("app_prompt_text_consent" in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
     }
 
     @Test

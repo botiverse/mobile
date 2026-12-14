@@ -646,12 +646,8 @@ private fun ThreadMessagesListContent(
         )
     val unifiedMessageStoreEnabled =
         renderPayload.unifiedMessageStoreEnabled ||
-            adaptiveSharedStores.serverFeatureFlags.isUnifiedMessageStoreEnabledForAccount(
-                preferredServerId =
-                    (LocalThreadViewerServerId.current ?: adaptiveStoreScope.initialServerId)
-                        ?.trim()
-                        ?.takeIf { it.isNotEmpty() }
-                        ?.let { build.raft.app.model.ServerId(it) },
+            adaptiveSharedStores.isUnifiedMessageStoreEnabled(
+                LocalThreadViewerServerId.current ?: adaptiveStoreScope.initialServerId,
             )
     val showReplyLoadingSkeleton =
         renderPayload.messages.isEmpty() &&

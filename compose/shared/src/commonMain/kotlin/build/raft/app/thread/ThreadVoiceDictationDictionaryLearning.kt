@@ -168,13 +168,12 @@ internal fun ThreadVoiceDictationDictionarySnapshot.onSent(host: ThreadVoiceDict
  */
 internal fun voiceDictationDictionaryNoticeVisible(
     hasNotice: Boolean,
-    flagOn: Boolean,
     learningOn: Boolean,
     canShowSurface: Boolean,
     hasError: Boolean,
     fallbackActive: Boolean,
     showLowQuota: Boolean,
-): Boolean = hasNotice && flagOn && learningOn && canShowSurface && !hasError && !fallbackActive && !showLowQuota
+): Boolean = hasNotice && learningOn && canShowSurface && !hasError && !fallbackActive && !showLowQuota
 
 @Composable
 private fun rememberVoiceDictationDictionaryVisibleNotice(
@@ -189,8 +188,7 @@ private fun rememberVoiceDictationDictionaryVisibleNotice(
     val privacyMode by RaftTelemetryPrivacy.state.collectAsState()
     val visible =
         voiceDictationDictionaryNoticeVisible(
-            hasNotice = notice.userId == dictionaryState.userId,
-            flagOn = store.flagEnabled(host.serverId),
+            hasNotice = notice.userId == dictionaryState.userId && !host.serverId.isNullOrBlank(),
             learningOn = privacyMode == RaftPrivacyMode.Off && dictionaryState.snapshot?.settings?.autoLearnEnabled == true,
             canShowSurface = true,
             hasError = state.error != null,
