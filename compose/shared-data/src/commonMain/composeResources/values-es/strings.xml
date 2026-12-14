@@ -8429,4 +8429,12 @@
     <string name="agent_voice_call_speaker">Altavoz</string>
     <string name="agent_voice_call_interrupted">Otra llamada tomó el audio, así que esta llamada terminó.</string>
     <string name="agent_voice_call_problem_connect_failed">La llamada no pudo conectarse en esta red. Prueba con otra red y vuelve a llamar.</string>
+    <string name="thread_otter_title">Stickers</string>
+    <string name="thread_otter_star">Guardar</string>
+    <string name="thread_otter_unstar">Quitar</string>
+    <string name="thread_otter_caption">Añade texto (opcional)</string>
+    <string name="thread_otter_attach">Añadir al mensaje</string>
+    <string name="thread_otter_pose">Nutria %1$d</string>
+    <string name="thread_otter_original">Ver imagen</string>
+    <string name="thread_otter_saved">Favoritos</string>
 </resources>

@@ -2909,6 +2909,7 @@ private fun SharedThreadRouteContentContent(
     val composerSendKeyEnabled = rememberComposerSendKeyEnabled(chatLayoutPreferenceStore, eventBus)
     val composerSendKey = build.raft.app.data.RaftComposerSendKeyRuntime.observeSendKey()
     var loadingSlotsBuilder: (@Composable () -> ThreadRouteScaffoldSlots)? = null
+    var stickerActions: ThreadRouteComposerActions? = null
     var featureSlotsBuilder: (@Composable () -> ThreadRouteScaffoldSlots)? = null
     if (routeMountPlan == ThreadRouteMountPlan.LoadingShell) {
         val loadingServerId = headerProjectionServerId?.value ?: currentSession?.currentServerId
@@ -4461,6 +4462,7 @@ private fun SharedThreadRouteContentContent(
             markdownTaskOpenRequestGate = markdownTaskOpenRequestGate,
         )
     val threadRouteComposerActions = buildThreadRouteComposerActions()
+    stickerActions = threadRouteComposerActions
     fun performComposerSend(): Boolean = threadRouteComposerActions.performComposerSend()
     // The external-share auto-send below runs in an effect keyed only on the thread: it must
     // send with the latest session, provenance and upload store, not the first frame's (null
@@ -5484,11 +5486,13 @@ private fun SharedThreadRouteContentContent(
             )
         }
     }
-    ThreadRouteScaffoldStage(
-        isLoadingShell = routeMountPlan == ThreadRouteMountPlan.LoadingShell,
-        loadingSlots = loadingSlotsBuilder,
-        featureSlots = featureSlotsBuilder,
-    )
+    RaftStickerHost(stickerActions, active && routeMountPlan != ThreadRouteMountPlan.LoadingShell) {
+        ThreadRouteScaffoldStage(
+            isLoadingShell = routeMountPlan == ThreadRouteMountPlan.LoadingShell,
+            loadingSlots = loadingSlotsBuilder,
+            featureSlots = featureSlotsBuilder,
+        )
+    }
 }
 
 @Composable

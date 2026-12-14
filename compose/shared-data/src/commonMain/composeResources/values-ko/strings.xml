@@ -8429,4 +8429,12 @@
     <string name="agent_voice_call_speaker">스피커</string>
     <string name="agent_voice_call_interrupted">다른 통화가 오디오를 사용해서 이 통화가 종료되었어요.</string>
     <string name="agent_voice_call_problem_connect_failed">이 네트워크에서는 통화를 연결할 수 없어요. 다른 네트워크로 바꾼 후 다시 전화하세요.</string>
+    <string name="thread_otter_title">스티커</string>
+    <string name="thread_otter_star">즐겨찾기</string>
+    <string name="thread_otter_unstar">즐겨찾기 해제</string>
+    <string name="thread_otter_caption">문구 추가 (선택)</string>
+    <string name="thread_otter_attach">메시지에 추가</string>
+    <string name="thread_otter_pose">해달 %1$d</string>
+    <string name="thread_otter_original">원본 보기</string>
+    <string name="thread_otter_saved">즐겨찾는 표정</string>
 </resources>

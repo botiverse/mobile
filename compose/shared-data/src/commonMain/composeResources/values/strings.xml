@@ -8431,4 +8431,12 @@
     <string name="agent_voice_call_speaker">Speaker</string>
     <string name="agent_voice_call_interrupted">Another call took the audio, so this call ended.</string>
     <string name="agent_voice_call_problem_connect_failed">The call couldn't connect on this network. Try another network, then call again.</string>
+    <string name="thread_otter_title">Stickers</string>
+    <string name="thread_otter_star">Favorite</string>
+    <string name="thread_otter_unstar">Unfavorite</string>
+    <string name="thread_otter_caption">Caption (optional)</string>
+    <string name="thread_otter_attach">Add to message</string>
+    <string name="thread_otter_pose">Otter %1$d</string>
+    <string name="thread_otter_original">Open image</string>
+    <string name="thread_otter_saved">Favorite poses</string>
 </resources>

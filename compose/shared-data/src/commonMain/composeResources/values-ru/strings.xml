@@ -8429,4 +8429,12 @@
     <string name="agent_voice_call_speaker">Динамик</string>
     <string name="agent_voice_call_interrupted">Другой звонок занял звук, поэтому этот звонок завершён.</string>
     <string name="agent_voice_call_problem_connect_failed">Не удалось подключить звонок в этой сети. Попробуйте другую сеть и позвоните снова.</string>
+    <string name="thread_otter_title">Стикеры</string>
+    <string name="thread_otter_star">В избранное</string>
+    <string name="thread_otter_unstar">Убрать</string>
+    <string name="thread_otter_caption">Подпись (необязательно)</string>
+    <string name="thread_otter_attach">Добавить к сообщению</string>
+    <string name="thread_otter_pose">Выдра %1$d</string>
+    <string name="thread_otter_original">Открыть изображение</string>
+    <string name="thread_otter_saved">Избранное</string>
 </resources>

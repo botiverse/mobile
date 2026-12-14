@@ -8429,4 +8429,12 @@
     <string name="agent_voice_call_speaker">揚聲器</string>
     <string name="agent_voice_call_interrupted">另一通通話佔用了音訊，本次通話已結束。</string>
     <string name="agent_voice_call_problem_connect_failed">在目前的網路下無法接通通話。換一個網路，然後重新撥打。</string>
+    <string name="thread_otter_title">貼圖</string>
+    <string name="thread_otter_star">收藏表情</string>
+    <string name="thread_otter_unstar">取消收藏</string>
+    <string name="thread_otter_caption">加上一句話（選填）</string>
+    <string name="thread_otter_attach">放入輸入框</string>
+    <string name="thread_otter_pose">小海獺 %1$d</string>
+    <string name="thread_otter_original">檢視原圖</string>
+    <string name="thread_otter_saved">收藏的表情</string>
 </resources>

@@ -8430,4 +8430,12 @@
     <string name="agent_voice_call_speaker">スピーカー</string>
     <string name="agent_voice_call_interrupted">別の通話が音声を使用したため、この通話は終了しました。</string>
     <string name="agent_voice_call_problem_connect_failed">このネットワークでは通話を接続できませんでした。別のネットワークに切り替えてから、もう一度かけてください。</string>
+    <string name="thread_otter_title">スタンプ</string>
+    <string name="thread_otter_star">お気に入りに追加</string>
+    <string name="thread_otter_unstar">お気に入りを解除</string>
+    <string name="thread_otter_caption">ひと言を追加（任意）</string>
+    <string name="thread_otter_attach">メッセージに追加</string>
+    <string name="thread_otter_pose">ラッコ %1$d</string>
+    <string name="thread_otter_original">元の画像を表示</string>
+    <string name="thread_otter_saved">お気に入りの表情</string>
 </resources>

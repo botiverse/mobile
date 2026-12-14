@@ -4955,6 +4955,9 @@ private fun ThreadComposerToolbarRow(
                         contentDescription = stringResource(Res.string.composer_attach_file),
                         onClick = { onEvent("attachFile", null, null, null) }
                     )
+                    if (state.attachmentReorderEnabled) {
+                        build.raft.app.thread.RaftStickerButton(composerEnabled)
+                    }
                 }
             }
             Row(
