@@ -3704,19 +3704,31 @@ private fun SharedThreadRouteContentContent(
                     memberScopedMentions = effectiveMemberSuggestionScope.memberScopedMentions,
                     excludeOutsiderGuests = effectiveMemberSuggestionScope.excludeOutsiderGuests,
                 )
-                    .onStart {
-                        serverMembersStore.ensureMemberSuggestionsForServer(
-                            serverId = serverId,
-                            mentionChannelId = memberSuggestionScopeChannelId,
-                            memberScopedMentions = effectiveMemberSuggestionScope.memberScopedMentions,
-                            excludeOutsiderGuests = effectiveMemberSuggestionScope.excludeOutsiderGuests,
-                        )
-                    }
-                    .distinctUntilChanged()
             } else {
                 emptyMemberSuggestionSliceFlow
             }
         }
+    LaunchedEffect(
+        serverMembersStore,
+        currentServerId,
+        memberSuggestionScopeChannelId,
+        effectiveMemberSuggestionScope,
+        featureOwnerMountPlan.mountMemberSuggestionsOwner,
+    ) {
+        val serverId = currentServerId?.let(::ServerId)
+        if (
+            featureOwnerMountPlan.mountMemberSuggestionsOwner &&
+            serverMembersStore != null &&
+            serverId != null
+        ) {
+            serverMembersStore.ensureMemberSuggestionsForServer(
+                serverId = serverId,
+                mentionChannelId = memberSuggestionScopeChannelId,
+                memberScopedMentions = effectiveMemberSuggestionScope.memberScopedMentions,
+                excludeOutsiderGuests = effectiveMemberSuggestionScope.excludeOutsiderGuests,
+            )
+        }
+    }
     val emptyChannelSuggestionsFlow = remember { MutableStateFlow(SharedMembersChannelSuggestionSlice()) }
     val channelSuggestionsFlow = remember(membersStore, featureOwnerMountPlan.mountChannelSuggestionsOwner) {
         membersStore

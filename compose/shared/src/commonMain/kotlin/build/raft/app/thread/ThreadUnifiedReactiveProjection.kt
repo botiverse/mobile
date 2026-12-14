@@ -3,10 +3,17 @@
 package build.raft.app.thread
 
 import build.raft.app.RaftThreadSurfaceKind
+import build.raft.app.data.QuestionAskActionCardType
+import build.raft.app.data.isOlderActionCardCopy
+import build.raft.app.data.isTerminalState
+import build.raft.app.data.messageMetadataHasActionCard
+import build.raft.app.network.sync.CANONICAL_V2_UNPROJECTED_QUESTION_CARD_METADATA_KEYS
+import build.raft.app.network.sync.CanonicalActionMetadataV2
 import build.raft.app.network.sync.CanonicalMessageEnvelopeV2
 import build.raft.app.network.sync.MessageSyncScopeChangeReason
 import build.raft.app.network.sync.UnifiedScopeProjection
 import build.raft.app.network.sync.toThreadMessageItem
+import kotlinx.serialization.json.JsonObject
 
 /**
  * Unified Message Sync Engine Phase 2a (RFC v9): projects reactive [UnifiedScopeProjection]
@@ -105,7 +112,7 @@ internal fun applyUnifiedScopeProjectionToPayload(
                 mutableMessages?.add(existing)
                 continue
             }
-            val merged = mergeReactiveCanonicalMessage(existing = existing, incoming = incoming)
+            val merged = mergeReactiveCanonicalMessage(existing = existing, incoming = incoming, envelope = envelope)
             if (merged !== existing && merged != existing) {
                 ensureMutableCopy(index).add(merged)
             } else {
@@ -183,6 +190,7 @@ internal fun applyUnifiedScopeProjectionToPayload(
                                     mergeReactiveCanonicalMessage(
                                         existing = currentOrigin,
                                         incoming = projectedCanonicalParent,
+                                        envelope = matchingParentEnvelope,
                                     )
                                 if (mergedOrigin !== currentOrigin && mergedOrigin != currentOrigin) {
                                     nextOrigin = mergedOrigin
@@ -260,6 +268,20 @@ private fun canSkipReactiveEnvelopeProjection(
     if (!fact.deletedAt.isNullOrBlank()) return false
     if (existing.isRetracted) return true
 
+    val hasExistingActionCard = messageMetadataHasActionCard(existing.metadata)
+    when (val incomingAction = fact.actionMetadata) {
+        is CanonicalActionMetadataV2.ActionCard -> {
+            if (!hasExistingActionCard) return false
+            if (!canSkipReactiveActionCardProjection(existing, incomingAction)) return false
+        }
+        is CanonicalActionMetadataV2.ForwardedBundle -> {
+            if (existing.forwardBundle == null) return false
+        }
+        null -> {
+            if (hasExistingActionCard) return false
+        }
+    }
+
     val existingRev = existing.bodyRevision
     val incomingRev = fact.bodyRevision?.toLongOrNull()
     val existingEditedAt = existing.editedAt
@@ -293,9 +315,34 @@ private fun canSkipReactiveEnvelopeProjection(
     return true
 }
 
+private fun canSkipReactiveActionCardProjection(
+    existing: RaftThreadMessageItem,
+    incoming: CanonicalActionMetadataV2.ActionCard,
+): Boolean {
+    val existingMetadata = existing.metadata
+    val existingState = existingMetadata["actionCard.state"]?.ifBlank { null } ?: "prepared"
+    val incomingState = incoming.state.trim().ifEmpty { "prepared" }
+    if (!existingState.equals(incomingState, ignoreCase = true)) return false
+    if (existingMetadata["actionCard.confirmationVersion"] != incoming.confirmationVersion?.toString()) return false
+    if (existingMetadata["actionCard.executedAt"] != incoming.executedAt?.takeIf { it.isNotBlank() }) return false
+    if (existingMetadata["actionCard.executedByUserId"] != incoming.executedByUserId?.takeIf { it.isNotBlank() }) return false
+    if (existingMetadata["actionCard.closedAt"] != incoming.closedAt?.takeIf { it.isNotBlank() }) return false
+    if ((existingMetadata["actionCard.handledBy"] != null) != (incoming.handledBy != null)) return false
+    if ((existingMetadata["actionCard.seatOutcome"] != null) != (incoming.seatOutcome != null)) return false
+    val incomingCardObj = incoming.presentation?.get("card") as? JsonObject
+    val incomingHasResult = incomingCardObj?.get("result") != null || incoming.result != null
+    val existingHasResult =
+        existing.threadActionCard()?.presentationCard?.result != null ||
+            existingMetadata["actionCard.resultKind"] != null ||
+            existingMetadata["actionCard.resultId"] != null ||
+            existingMetadata["actionCard.resultOutcome"] != null
+    return incomingHasResult == existingHasResult
+}
+
 private fun mergeReactiveCanonicalMessage(
     existing: RaftThreadMessageItem,
     incoming: RaftThreadMessageItem,
+    envelope: CanonicalMessageEnvelopeV2,
 ): RaftThreadMessageItem {
     // One-way viewer-private hiddenForMe never reverts.
     if (existing.hiddenForMe) return existing
@@ -320,26 +367,55 @@ private fun mergeReactiveCanonicalMessage(
     }
     if (existing.isRetracted) return existing
 
+    // Action-card monotonicity + backfilling ONLY keys proven unprojected by V2's schema.
+    val incomingV2ActionCard = envelope.fact.actionMetadata as? CanonicalActionMetadataV2.ActionCard
+    val incomingIsOlderActionCard =
+        incomingV2ActionCard != null &&
+            isOlderActionCardCopy(held = existing.metadata, incoming = incoming.metadata)
+    val mergedMetadata =
+        mergeReactiveV2ActionCardMetadata(
+            existing = existing,
+            incoming = incoming,
+            v2Card = incomingV2ActionCard,
+            incomingIsOlderActionCard = incomingIsOlderActionCard,
+        )
+    // When `applyActionCardUpdated` updates V2's card to terminal before V2's `fact.content` receives
+    // the server's answered summary line, or when V2 emits an older pre-answer card snapshot, keep the
+    // non-blank answered summary already rendered on screen.
+    val preserveAnsweredCardBody =
+        incomingIsOlderActionCard ||
+            (
+                incomingV2ActionCard != null &&
+                    incoming.body.isBlank() &&
+                    existing.body.isNotBlank() &&
+                    incoming.editedAt.isNullOrBlank() &&
+                    existing.threadActionCard()?.isTerminalState == true
+            )
+
     // Priority 2: authoritative bodyRevision comparison.
     val existingRev = existing.bodyRevision
     val incomingRev = incoming.bodyRevision
     val shouldAdoptIncoming =
-        when {
-            existingRev != null && incomingRev != null ->
-                when {
-                    incomingRev < existingRev -> false
-                    incomingRev > existingRev -> true
-                    else ->
-                        existing.activityPreviewSeed ||
-                            incoming.body != existing.body ||
-                            incoming.editedAt != existing.editedAt
-                }
-            incomingRev != null -> true
-            existing.activityPreviewSeed -> true
-            !incoming.editedAt.isNullOrBlank() && incoming.editedAt != existing.editedAt ->
-                existing.editedAt.isNullOrBlank() || incoming.editedAt > existing.editedAt
-            incoming.body != existing.body -> true
-            else -> false
+        if (preserveAnsweredCardBody && !existing.activityPreviewSeed) {
+            false
+        } else {
+            when {
+                existingRev != null && incomingRev != null ->
+                    when {
+                        incomingRev < existingRev -> false
+                        incomingRev > existingRev -> true
+                        else ->
+                            existing.activityPreviewSeed ||
+                                incoming.body != existing.body ||
+                                incoming.editedAt != existing.editedAt
+                    }
+                incomingRev != null -> true
+                existing.activityPreviewSeed -> true
+                !incoming.editedAt.isNullOrBlank() && incoming.editedAt != existing.editedAt ->
+                    existing.editedAt.isNullOrBlank() || incoming.editedAt > existing.editedAt
+                incoming.body != existing.body -> true
+                else -> false
+            }
         }
 
     val mergedInlineReplies = mergeMonotonicInlineReplies(existing.inlineReplies, incoming.inlineReplies)
@@ -349,14 +425,16 @@ private fun mergeReactiveCanonicalMessage(
     val mergedFirstUnread = incoming.firstUnreadReplyMessageId ?: existing.firstUnreadReplyMessageId
 
     if (!shouldAdoptIncoming) {
-        val replyMetadataAdvanced =
-            mergedReplyCount != existing.replyCount ||
+        val replyOrMetadataAdvanced =
+            mergedMetadata != existing.metadata ||
+                mergedReplyCount != existing.replyCount ||
                 mergedUnreadReplyCount != existing.unreadReplyCount ||
                 mergedThreadChannelId != existing.threadChannelId ||
                 mergedFirstUnread != existing.firstUnreadReplyMessageId ||
                 mergedInlineReplies != existing.inlineReplies
-        if (!replyMetadataAdvanced) return existing
+        if (!replyOrMetadataAdvanced) return existing
         return existing.copy(
+            metadata = mergedMetadata,
             replyCount = mergedReplyCount,
             unreadReplyCount = mergedUnreadReplyCount,
             firstUnreadReplyMessageId = mergedFirstUnread,
@@ -366,8 +444,9 @@ private fun mergeReactiveCanonicalMessage(
         )
     }
 
-    // Preserve monotonic reply counts and inline reply chips when applying a canonical message update.
+    // Preserve monotonic reply counts, inline reply chips, and V2-unprojected question-card keys.
     return incoming.copy(
+        metadata = mergedMetadata,
         replyCount = mergedReplyCount,
         unreadReplyCount = mergedUnreadReplyCount,
         firstUnreadReplyMessageId = mergedFirstUnread,
@@ -378,4 +457,58 @@ private fun mergeReactiveCanonicalMessage(
         activityPreviewSeed = false,
         activityPreviewTruncated = false,
     )
+}
+
+private fun mergeReactiveV2ActionCardMetadata(
+    existing: RaftThreadMessageItem,
+    incoming: RaftThreadMessageItem,
+    v2Card: CanonicalActionMetadataV2.ActionCard?,
+    incomingIsOlderActionCard: Boolean,
+): Map<String, String> {
+    if (v2Card == null || !messageMetadataHasActionCard(incoming.metadata) || !messageMetadataHasActionCard(existing.metadata)) {
+        return incoming.metadata
+    }
+    if (incomingIsOlderActionCard) {
+        return incoming.metadata.withHeldActionCardKeys(existing.metadata)
+    }
+    if (
+        !v2Card.action.type.equals(QuestionAskActionCardType, ignoreCase = true) ||
+        !existing.metadata["actionCard.type"].equals(QuestionAskActionCardType, ignoreCase = true)
+    ) {
+        return incoming.metadata
+    }
+    // A re-prepared / reopened card with a different confirmationVersion, or a legacy versionless card
+    // (`confirmationVersion == null`), cannot prove the server's definition stayed identical; only
+    // backfill V2-unprojected question keys when both sides carry the exact same non-null version.
+    val heldConfirmationVersion = existing.metadata["actionCard.confirmationVersion"]?.takeIf { it.isNotBlank() }
+    val incomingConfirmationVersion = incoming.metadata["actionCard.confirmationVersion"]?.takeIf { it.isNotBlank() }
+    val sameNonNullConfirmationVersion =
+        heldConfirmationVersion != null && heldConfirmationVersion == incomingConfirmationVersion
+    val reopened =
+        existing.threadActionCard()?.isTerminalState == true &&
+            incoming.threadActionCard()?.isTerminalState != true
+    if (!sameNonNullConfirmationVersion || reopened) {
+        return incoming.metadata
+    }
+    var backfilled: LinkedHashMap<String, String>? = null
+    for (key in CANONICAL_V2_UNPROJECTED_QUESTION_CARD_METADATA_KEYS) {
+        // Every key in CANONICAL_V2_UNPROJECTED_QUESTION_CARD_METADATA_KEYS is absent from
+        // CanonicalActionCardActionV2 by schema; if a future V2 schema projects any of them
+        // (including `questionAsksAnyone`), never overwrite or mix addressee variants.
+        if (key in incoming.metadata) continue
+        if (
+            (key == "actionCard.questionAddresseeUserId" || key == "actionCard.questionAddresseeHandle") &&
+            incoming.metadata["actionCard.questionAsksAnyone"] == "true"
+        ) {
+            continue
+        }
+        val heldValue = existing.metadata[key]
+        if (!heldValue.isNullOrBlank()) {
+            val map = backfilled ?: LinkedHashMap<String, String>(4).also { backfilled = it }
+            map[key] = heldValue
+        }
+    }
+    val additions = backfilled ?: return incoming.metadata
+    val merged = incoming.metadata + additions
+    return if (merged == existing.metadata) existing.metadata else merged
 }

@@ -31,8 +31,10 @@ import build.raft.app.strictProjectionDiagnosticsLogger
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 private val canonicalV2ThreadProjectionJson = Json {
     encodeDefaults = true
+    explicitNulls = false
 }
 
 /** Reads the stored presentation object the way the REST card decode reads it. */
@@ -143,6 +145,23 @@ private fun CanonicalAttachmentV2.toAttachmentItem(index: Int): RaftThreadAttach
         width = width,
         height = height,
         hasThumbnail = hasThumbnail,
+    )
+
+/**
+ * `ThreadActionCard` metadata keys for `question:ask` that [CanonicalActionCardActionV2] does not
+ * persist or project at all (`questions`, `pages`, `addressee`, `expiresInMinutes`). Only a merge
+ * whose incoming side is proven to come from [CanonicalMessageEnvelopeV2.toThreadMessageItem] at
+ * the same `confirmationVersion` may fill these from the held screen item (Hands 4c92a239); full
+ * wire paths (REST / realtime WS) project every present field and never backfill omitted keys.
+ */
+internal val CANONICAL_V2_UNPROJECTED_QUESTION_CARD_METADATA_KEYS: Set<String> =
+    setOf(
+        "actionCard.questions",
+        "actionCard.questionHasPages",
+        "actionCard.questionAsksAnyone",
+        "actionCard.questionAddresseeUserId",
+        "actionCard.questionAddresseeHandle",
+        "actionCard.questionExpiresInMinutes",
     )
 
 /**
