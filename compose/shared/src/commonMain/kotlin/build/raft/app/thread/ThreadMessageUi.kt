@@ -21,9 +21,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -33,12 +31,15 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -49,6 +50,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -57,10 +59,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -68,11 +71,12 @@ import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import build.raft.app.RaftCoreInternalApi
 import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
@@ -91,6 +95,7 @@ import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.ValidatedMessageUiNode
 import build.raft.app.data.hasMessageUiMetadata
 import build.raft.app.data.messageUiChartDomain
+import build.raft.app.data.peekResolvedMessageUiFromMetadata
 import build.raft.app.data.resolveMessageUiFromMetadata
 import build.raft.app.model.ServerId
 import build.raft.app.raftArgbHex
@@ -98,20 +103,32 @@ import build.raft.app.resources.*
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
+import build.raft.designsystem.components.RaftCheckbox
 import build.raft.designsystem.components.RaftCodeBlock
 import build.raft.designsystem.components.RaftDialog
 import build.raft.designsystem.components.RaftDialogSize
 import build.raft.designsystem.components.RaftMessageEmbed
 import build.raft.designsystem.components.RaftMessageEmbedContent
 import build.raft.designsystem.components.RaftMessageEmbedDefaults
+import build.raft.designsystem.components.RaftMeter
+import build.raft.designsystem.components.RaftMeterSize
+import build.raft.designsystem.components.RaftProgressBar
+import build.raft.designsystem.components.RaftProgressBarSize
+import build.raft.designsystem.components.RaftRadio
+import build.raft.designsystem.components.RaftSelectTrigger
 import build.raft.designsystem.components.RaftSeparator
+import build.raft.designsystem.components.RaftTextField
+import build.raft.designsystem.components.RaftTextFieldSize
+import build.raft.designsystem.components.RaftTextarea
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.raftScrollbar
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.theme.RaftTypography
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
 import build.raft.designsystem.tokens.RaftUiPalette
+import build.raft.designsystem.tokens.RaftUiThemeColors
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -119,6 +136,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal const val MessageUiFrameTestTag = "thread_message_ui_frame"
 internal const val MessageUiViewBoxTestTag = "thread_message_ui_view_box"
@@ -132,7 +151,12 @@ internal const val MessageUiChartInvalidTestTag = "thread_message_ui_chart_inval
 internal const val MessageUiChartLegendTestTag = "thread_message_ui_chart_legend"
 internal const val MessageUiChartTruncatedTestTag = "thread_message_ui_chart_truncated"
 
+internal fun messageUiTableCellTestTag(row: Int, col: Int): String =
+    "thread_message_ui_table_cell_${row}_$col"
+
 private val MessageUiMaxViewHeight: Dp = 420.dp
+private val MessageUiStaticProgressWidth: Dp = 140.dp
+private val MessageUiStaticInputWidth: Dp = 160.dp
 
 /**
  * Server-scoped feature gate (`message_gen_ui_v0`, `#wg-mobile-sync:#524`,
@@ -160,8 +184,10 @@ internal fun rememberThreadMessageGenUiEnabled(
 /**
  * Generated view slot drawn under a message's normal Markdown text (web `MessageUiSlot.tsx`).
  *
- * When [LocalThreadMessageGenUiEnabled] is `false`, returns immediately without reading metadata or
- * emitting any layout nodes; flipping the flag off dynamically tears down any mounted view.
+ * - When [LocalThreadMessageGenUiEnabled] is `false`, returns immediately without reading metadata
+ *   or emitting any layout nodes; flipping the flag off dynamically tears down any mounted view.
+ * - Warm cache hits ([peekResolvedMessageUiFromMetadata]) render on frame 0 without flicker during
+ *   scrolling; cold-cache misses parse and L5-validate on `Dispatchers.Default` off the UI thread.
  */
 @OptIn(RaftCoreInternalApi::class)
 @Composable
@@ -173,7 +199,14 @@ internal fun ThreadMessageUiSlot(
     modifier: Modifier = Modifier,
 ) {
     if (!LocalThreadMessageGenUiEnabled.current) return
-    val resolved = remember(metadata) { resolveMessageUiFromMetadata(metadata) } ?: return
+    if (!hasMessageUiMetadata(metadata)) return
+    val cached = remember(metadata) { peekResolvedMessageUiFromMetadata(metadata) }
+    val asyncResolved by produceState<ResolvedMessageUi?>(initialValue = cached, key1 = metadata) {
+        if (value == null) {
+            value = withContext(Dispatchers.Default) { resolveMessageUiFromMetadata(metadata) }
+        }
+    }
+    val resolved = cached ?: asyncResolved ?: return
     when (resolved) {
         ResolvedMessageUi.Unsupported ->
             MessageUiNotice(
@@ -185,7 +218,8 @@ internal fun ThreadMessageUiSlot(
                 kind = MessageUiNoticeKind.Failed,
                 modifier = modifier.threadMessageInlineControl(role = "message_ui"),
             )
-        is ResolvedMessageUi.Ready ->
+        is ResolvedMessageUi.Ready -> {
+            val rootNode = resolved.tree.root
             key("$messageId:${resolved.metadata.sourceHash}") {
                 MessageUiFrame(
                     agentName = agentName,
@@ -194,11 +228,12 @@ internal fun ThreadMessageUiSlot(
                     modifier = modifier.threadMessageInlineControl(role = "message_ui"),
                 ) {
                     MessageUiSnapshotView(
-                        root = resolved.tree.root,
+                        root = rootNode,
                         onOpenUrl = onOpenUrl,
                     )
                 }
             }
+        }
     }
 }
 
@@ -393,8 +428,10 @@ private fun MessageUiNodeView(
         is ValidatedMessageUiNode.Element -> {
             if (node.style.display == MessageUiLayoutDisplay.None) return
             val styledBase = applySafeTextStyle(baseStyle, node.style)
+            val paddingDp = node.style.paddingDp
             val padModifier =
-                node.style.paddingDp?.takeIf { it > 0f }?.let { Modifier.padding(it.dp) } ?: Modifier
+                if (paddingDp != null && paddingDp > 0f) Modifier.padding(paddingDp.dp) else Modifier
+            val controlProps = node.controlProps
             when (node.tag) {
                 MessageUiHtmlTag.Hr -> RaftSeparator(modifier = padModifier)
                 MessageUiHtmlTag.Br -> Spacer(Modifier.height(4.dp))
@@ -423,6 +460,7 @@ private fun MessageUiNodeView(
                 }
                 MessageUiHtmlTag.Blockquote -> {
                     val colors = RaftTheme.colors
+                    val gapDp = node.style.gapDp ?: 6f
                     Row(
                         modifier = padModifier.fillMaxWidth().height(IntrinsicSize.Min),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -435,7 +473,7 @@ private fun MessageUiNodeView(
                         )
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy((node.style.gapDp ?: 6f).dp),
+                            verticalArrangement = Arrangement.spacedBy(gapDp.dp),
                         ) {
                             MessageUiChildrenLayout(
                                 children = node.children,
@@ -461,9 +499,10 @@ private fun MessageUiNodeView(
                     )
                 }
                 MessageUiHtmlTag.Dl -> {
+                    val gapDp = node.style.gapDp ?: 4f
                     Column(
                         modifier = padModifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy((node.style.gapDp ?: 4f).dp),
+                        verticalArrangement = Arrangement.spacedBy(gapDp.dp),
                     ) {
                         node.children.forEach { child ->
                             if (child is ValidatedMessageUiNode.Element && child.tag == MessageUiHtmlTag.Dt) {
@@ -501,19 +540,39 @@ private fun MessageUiNodeView(
                     )
                 }
                 MessageUiHtmlTag.A -> {
-                    MessageUiAnchorView(
-                        anchor = node,
-                        baseStyle = styledBase,
-                        baseColor = baseColor,
-                        onOpenUrl = onOpenUrl,
-                        modifier = padModifier,
-                    )
+                    if (node.children.all(::isPureInlineNode)) {
+                        MessageUiInlineGroupView(
+                            nodes = listOf(node),
+                            baseStyle = styledBase,
+                            baseColor = baseColor,
+                            onOpenUrl = onOpenUrl,
+                            modifier = padModifier,
+                        )
+                    } else {
+                        val href = node.safeHttpsHref
+                        val blockModifier =
+                            if (href != null) {
+                                padModifier.raftClickable(role = Role.Button, onClick = { onOpenUrl(href) })
+                            } else {
+                                padModifier
+                            }
+                        Box(modifier = blockModifier) {
+                            MessageUiChildrenLayout(
+                                children = node.children,
+                                style = node.style,
+                                defaultGapDp = 4f,
+                                baseStyle = styledBase,
+                                baseColor = if (href != null) RaftTheme.colors.foregroundLink else baseColor,
+                                onOpenUrl = onOpenUrl,
+                            )
+                        }
+                    }
                 }
                 MessageUiHtmlTag.Button -> {
                     MessageUiStaticButtonView(node, modifier = padModifier)
                 }
                 MessageUiHtmlTag.Input -> {
-                    MessageUiStaticInputView(node.controlProps, modifier = padModifier)
+                    MessageUiStaticInputView(controlProps, modifier = padModifier)
                 }
                 MessageUiHtmlTag.Textarea -> {
                     MessageUiStaticTextareaView(node, modifier = padModifier)
@@ -521,10 +580,13 @@ private fun MessageUiNodeView(
                 MessageUiHtmlTag.Select -> {
                     MessageUiStaticSelectView(node, modifier = padModifier)
                 }
-                MessageUiHtmlTag.Progress,
-                MessageUiHtmlTag.Meter,
-                -> {
-                    MessageUiStaticProgressView(node.controlProps?.progressFraction ?: 0f, modifier = padModifier)
+                MessageUiHtmlTag.Progress -> {
+                    val fraction = controlProps?.progressFraction ?: 0f
+                    MessageUiStaticProgressView(fraction = fraction, modifier = padModifier)
+                }
+                MessageUiHtmlTag.Meter -> {
+                    val fraction = controlProps?.progressFraction ?: 0f
+                    MessageUiStaticMeterView(fraction = fraction, modifier = padModifier)
                 }
                 else -> {
                     if (node.tag.isInline && node.children.all(::isPureInlineNode)) {
@@ -564,9 +626,10 @@ private fun MessageUiChildrenLayout(
     onOpenUrl: (String) -> Unit,
 ) {
     if (children.isEmpty()) return
+    val flexDir = style.flexDirection
     val isHorizontalFlex =
         style.display == MessageUiLayoutDisplay.Flex &&
-            style.flexDirection != MessageUiFlexDirection.Column
+            flexDir != MessageUiFlexDirection.Column
     val gap = (style.gapDp ?: defaultGapDp).dp
 
     if (isHorizontalFlex) {
@@ -587,7 +650,8 @@ private fun MessageUiChildrenLayout(
         return
     }
 
-    // Group consecutive inline children into rich inline runs while placing block children in a Column.
+    // Group consecutive inline children into ONE AnnotatedString + ONE RaftText so sentences
+    // containing `<a>`, `<code>`, `<strong>`, `<em>`, etc. wrap naturally without mid-line breaks.
     if (children.all(::isPureInlineNode)) {
         MessageUiInlineGroupView(
             nodes = children,
@@ -651,25 +715,17 @@ private fun hasVisibleInlineContent(node: ValidatedMessageUiNode): Boolean =
                 (node.tag == MessageUiHtmlTag.Br || node.children.any(::hasVisibleInlineContent))
     }
 
+/**
+ * Renders a contiguous inline run (`text`, `span`, `strong`/`b`, `em`/`i`, `code`, `kbd`, `s`/`del`,
+ * `u`, `mark`, `small`, `sub`, `sup`, `q`, `abbr`, `time`, `br`, and `<a>`) as a SINGLE
+ * [AnnotatedString] in a SINGLE [RaftText].
+ *
+ * - Rule C (`https`-only links): valid `https://` `<a>` elements attach a [LinkAnnotation.Clickable]
+ *   with [TextLinkStyles] (`colors.foregroundLink` + underline) invoking [onOpenUrl]; non-`https`
+ *   `<a>` elements (`javascript:`, `data:`, `http://`, relative, missing `href`) have
+ *   `safeHttpsHref == null` and append plain literal text with NO [LinkAnnotation].
+ */
 @OptIn(RaftCoreInternalApi::class)
-private fun containsAnchorElement(nodes: List<ValidatedMessageUiNode>): Boolean =
-    nodes.any { node ->
-        when (node) {
-            is ValidatedMessageUiNode.Element ->
-                node.tag == MessageUiHtmlTag.A || containsAnchorElement(node.children)
-            else -> false
-        }
-    }
-
-private sealed interface InlineSegment {
-    data class RichText(val text: AnnotatedString) : InlineSegment
-    data class Anchor(
-        val text: AnnotatedString,
-        val safeHttpsHref: String?,
-    ) : InlineSegment
-}
-
-@OptIn(RaftCoreInternalApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun MessageUiInlineGroupView(
     nodes: List<ValidatedMessageUiNode>,
@@ -679,188 +735,24 @@ private fun MessageUiInlineGroupView(
     modifier: Modifier = Modifier,
 ) {
     val colors = RaftTheme.colors
-    val monoFamily = RaftTheme.typography.monoCode.fontFamily
-    if (!containsAnchorElement(nodes)) {
-        val annotated =
-            remember(nodes, colors.layerCode, monoFamily) {
-                buildAnnotatedString {
-                    nodes.forEach { appendInlineNode(it, colors.layerCode, monoFamily) }
-                }
-            }
-        if (annotated.text.isNotEmpty()) {
-            RaftText(
-                text = annotated,
-                style = baseStyle,
-                color = baseColor,
-                modifier = modifier,
-            )
-        }
-        return
-    }
-
-    val segments =
-        remember(nodes, colors.layerCode, monoFamily) {
-            val out = mutableListOf<InlineSegment>()
-            var currentBuilder: AnnotatedString.Builder? = null
-            fun flushBuilder() {
-                val built = currentBuilder?.toAnnotatedString()
-                currentBuilder = null
-                if (built != null && built.text.isNotEmpty()) {
-                    out += InlineSegment.RichText(built)
-                }
-            }
-            fun collectSegments(list: List<ValidatedMessageUiNode>, inheritedStyle: SpanStyle?) {
-                for (node in list) {
-                    when (node) {
-                        is ValidatedMessageUiNode.Text -> {
-                            if (node.text.isNotEmpty()) {
-                                val b = currentBuilder ?: AnnotatedString.Builder().also { currentBuilder = it }
-                                if (inheritedStyle != null) {
-                                    b.withStyle(inheritedStyle) { append(node.text) }
-                                } else {
-                                    b.append(node.text)
-                                }
-                            }
-                        }
-                        is ValidatedMessageUiNode.Chart -> Unit
-                        is ValidatedMessageUiNode.Element -> {
-                            if (node.style.display == MessageUiLayoutDisplay.None) continue
-                            if (node.tag == MessageUiHtmlTag.A) {
-                                flushBuilder()
-                                val anchorText =
-                                    buildAnnotatedString {
-                                        val span = spanStyleForInlineTag(node, colors.layerCode, monoFamily)
-                                        val merged = inheritedStyle?.merge(span) ?: span
-                                        if (merged != null) {
-                                            withStyle(merged) {
-                                                node.children.forEach { appendInlineNode(it, colors.layerCode, monoFamily) }
-                                            }
-                                        } else {
-                                            node.children.forEach { appendInlineNode(it, colors.layerCode, monoFamily) }
-                                        }
-                                    }
-                                if (anchorText.text.isNotEmpty()) {
-                                    out += InlineSegment.Anchor(anchorText, node.safeHttpsHref)
-                                }
-                            } else if (node.tag == MessageUiHtmlTag.Br) {
-                                val b = currentBuilder ?: AnnotatedString.Builder().also { currentBuilder = it }
-                                b.append("\n")
-                            } else {
-                                val span = spanStyleForInlineTag(node, colors.layerCode, monoFamily)
-                                val merged =
-                                    when {
-                                        inheritedStyle != null && span != null -> inheritedStyle.merge(span)
-                                        else -> inheritedStyle ?: span
-                                    }
-                                collectSegments(node.children, merged)
-                            }
-                        }
-                    }
-                }
-            }
-            collectSegments(nodes, null)
-            flushBuilder()
-            out
-        }
-
-    if (segments.isEmpty()) return
-    if (segments.size == 1 && segments[0] is InlineSegment.Anchor) {
-        val anchor = segments[0] as InlineSegment.Anchor
-        MessageUiAnchorText(
-            text = anchor.text,
-            safeHttpsHref = anchor.safeHttpsHref,
-            baseStyle = baseStyle,
-            baseColor = baseColor,
-            onOpenUrl = onOpenUrl,
-            modifier = modifier,
-        )
-        return
-    }
-    FlowRow(
-        modifier = modifier,
-        itemVerticalAlignment = Alignment.CenterVertically,
-    ) {
-        segments.forEach { segment ->
-            when (segment) {
-                is InlineSegment.RichText ->
-                    RaftText(text = segment.text, style = baseStyle, color = baseColor)
-                is InlineSegment.Anchor ->
-                    MessageUiAnchorText(
-                        text = segment.text,
-                        safeHttpsHref = segment.safeHttpsHref,
-                        baseStyle = baseStyle,
-                        baseColor = baseColor,
-                        onOpenUrl = onOpenUrl,
-                    )
-            }
-        }
-    }
-}
-
-@OptIn(RaftCoreInternalApi::class)
-@Composable
-private fun MessageUiAnchorView(
-    anchor: ValidatedMessageUiNode.Element,
-    baseStyle: TextStyle,
-    baseColor: Color,
-    onOpenUrl: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = RaftTheme.colors
-    val monoFamily = RaftTheme.typography.monoCode.fontFamily
-    val label =
-        remember(anchor, colors.layerCode, monoFamily) {
+    val typography = RaftTheme.typography
+    val currentOnOpenUrl by rememberUpdatedState(onOpenUrl)
+    val annotated =
+        remember(nodes, colors, typography) {
             buildAnnotatedString {
-                anchor.children.forEach { appendInlineNode(it, colors.layerCode, monoFamily) }
+                nodes.forEach { node ->
+                    appendInlineNode(
+                        node = node,
+                        typography = typography,
+                        colors = colors,
+                        openUrl = { url -> currentOnOpenUrl(url) },
+                    )
+                }
             }
         }
-    val textToShow =
-        if (label.text.isNotEmpty()) {
-            label
-        } else {
-            AnnotatedString(remember(anchor) { collectPlainText(anchor) })
-        }
-    if (textToShow.text.isEmpty()) return
-    MessageUiAnchorText(
-        text = textToShow,
-        safeHttpsHref = anchor.safeHttpsHref,
-        baseStyle = baseStyle,
-        baseColor = baseColor,
-        onOpenUrl = onOpenUrl,
-        modifier = modifier,
-    )
-}
-
-/**
- * Rule C (`https`-only links):
- * - Valid `https://` links render in `foregroundLink` with underline and invoke [onOpenUrl].
- * - Invalid or non-`https` links (`javascript:`, `data:`, `http://`, relative, missing `href`)
- *   have `safeHttpsHref == null` and render as plain literal text with NO click handler.
- */
-@Composable
-private fun MessageUiAnchorText(
-    text: AnnotatedString,
-    safeHttpsHref: String?,
-    baseStyle: TextStyle,
-    baseColor: Color,
-    onOpenUrl: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    if (safeHttpsHref != null) {
-        val linkColor = RaftTheme.colors.foregroundLink
+    if (annotated.text.isNotEmpty()) {
         RaftText(
-            text = text,
-            style = baseStyle.copy(textDecoration = TextDecoration.Underline),
-            color = linkColor,
-            modifier =
-                modifier.raftClickable(
-                    role = Role.Button,
-                    onClick = { onOpenUrl(safeHttpsHref) },
-                ),
-        )
-    } else {
-        RaftText(
-            text = text,
+            text = annotated,
             style = baseStyle,
             color = baseColor,
             modifier = modifier,
@@ -871,8 +763,9 @@ private fun MessageUiAnchorText(
 @OptIn(RaftCoreInternalApi::class)
 private fun AnnotatedString.Builder.appendInlineNode(
     node: ValidatedMessageUiNode,
-    codeBackground: Color,
-    monoFamily: FontFamily?,
+    typography: RaftTypography,
+    colors: RaftUiThemeColors,
+    openUrl: (String) -> Unit,
 ) {
     when (node) {
         is ValidatedMessageUiNode.Text -> append(node.text)
@@ -883,13 +776,51 @@ private fun AnnotatedString.Builder.appendInlineNode(
                 append("\n")
                 return
             }
-            val span = spanStyleForInlineTag(node, codeBackground, monoFamily)
+            if (node.tag == MessageUiHtmlTag.A) {
+                val href = node.safeHttpsHref
+                val extraSpan = spanStyleForInlineTag(node, typography, colors)
+                val appendChildren: AnnotatedString.Builder.() -> Unit = {
+                    if (node.children.isEmpty()) {
+                        val fallbackText = collectPlainText(node)
+                        if (fallbackText.isNotEmpty()) append(fallbackText)
+                    } else {
+                        node.children.forEach { appendInlineNode(it, typography, colors, openUrl) }
+                    }
+                }
+                if (href != null) {
+                    val linkSpan =
+                        SpanStyle(
+                            color = colors.foregroundLink,
+                            textDecoration = TextDecoration.Underline,
+                        ).let { base -> if (extraSpan != null) base.merge(extraSpan) else base }
+                    withLink(
+                        LinkAnnotation.Clickable(
+                            tag = href,
+                            styles = TextLinkStyles(style = linkSpan),
+                            linkInteractionListener = { openUrl(href) },
+                        ),
+                    ) {
+                        appendChildren()
+                    }
+                } else if (extraSpan != null) {
+                    withStyle(extraSpan) { appendChildren() }
+                } else {
+                    appendChildren()
+                }
+                return
+            }
+            val isInlineQuote = node.tag == MessageUiHtmlTag.Q
+            val span = spanStyleForInlineTag(node, typography, colors)
             if (span != null) {
                 withStyle(span) {
-                    node.children.forEach { appendInlineNode(it, codeBackground, monoFamily) }
+                    if (isInlineQuote) append("“")
+                    node.children.forEach { appendInlineNode(it, typography, colors, openUrl) }
+                    if (isInlineQuote) append("”")
                 }
             } else {
-                node.children.forEach { appendInlineNode(it, codeBackground, monoFamily) }
+                if (isInlineQuote) append("“")
+                node.children.forEach { appendInlineNode(it, typography, colors, openUrl) }
+                if (isInlineQuote) append("”")
             }
         }
     }
@@ -898,10 +829,11 @@ private fun AnnotatedString.Builder.appendInlineNode(
 @OptIn(RaftCoreInternalApi::class)
 private fun spanStyleForInlineTag(
     element: ValidatedMessageUiNode.Element,
-    codeBackground: Color,
-    monoFamily: FontFamily?,
+    typography: RaftTypography,
+    colors: RaftUiThemeColors,
 ): SpanStyle? {
     val style = element.style
+    val monoFamily = typography.monoCode.fontFamily
     return when (element.tag) {
         MessageUiHtmlTag.Strong, MessageUiHtmlTag.B ->
             SpanStyle(
@@ -922,15 +854,20 @@ private fun spanStyleForInlineTag(
         MessageUiHtmlTag.Code, MessageUiHtmlTag.Kbd ->
             SpanStyle(
                 fontFamily = monoFamily,
-                fontSize = 12.5.sp,
-                background = codeBackground,
+                fontSize = typography.monoCode.fontSize,
+                background = colors.fillMuted,
+            )
+        MessageUiHtmlTag.Mark ->
+            SpanStyle(
+                background = colors.selection,
+                color = colors.selectionForeground,
             )
         MessageUiHtmlTag.Small ->
-            SpanStyle(fontSize = 12.sp)
+            SpanStyle(fontSize = typography.caption.fontSize)
         MessageUiHtmlTag.Sub ->
-            SpanStyle(fontSize = 11.sp, baselineShift = BaselineShift.Subscript)
+            SpanStyle(fontSize = typography.label.fontSize, baselineShift = BaselineShift.Subscript)
         MessageUiHtmlTag.Sup ->
-            SpanStyle(fontSize = 11.sp, baselineShift = BaselineShift.Superscript)
+            SpanStyle(fontSize = typography.label.fontSize, baselineShift = BaselineShift.Superscript)
         else ->
             if (style.bold || style.italic || style.monospace) {
                 SpanStyle(
@@ -986,9 +923,10 @@ private fun MessageUiListView(
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
+    val gapDp = element.style.gapDp ?: 4f
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy((element.style.gapDp ?: 4f).dp),
+        verticalArrangement = Arrangement.spacedBy(gapDp.dp),
     ) {
         var itemIndex = 0
         element.children.forEach { child ->
@@ -1028,6 +966,19 @@ private data class ParsedTableRow(
     val isHeader: Boolean,
 )
 
+private class TableGridGeometry {
+    var colWidths: IntArray = IntArray(0)
+    var rowHeights: IntArray = IntArray(0)
+    var hairlinePx: Int = 1
+}
+
+/**
+ * Shared-column-width table layout (`<table>` / `<thead>` / `<tbody>` / `<tfoot>` / `<tr>` / `<th>` / `<td>`):
+ * - Measures shared column widths across ALL rows first (clamped to `[72.dp, 240.dp]`, expanding
+ *   proportionally when narrower than the container, scrolling horizontally when wider).
+ * - Places every row's cells at the exact same column X offsets and draws continuous row fills and
+ *   vertical/horizontal hairlines so columns never drift across rows.
+ */
 @OptIn(RaftCoreInternalApi::class)
 @Composable
 private fun MessageUiTableView(
@@ -1090,34 +1041,80 @@ private fun MessageUiTableView(
                 onOpenUrl = onOpenUrl,
             )
         }
-        if (columnCount > 0) {
+        if (columnCount > 0 && rows.isNotEmpty()) {
+            val rowCount = rows.size
+            val geometry = remember(rows, columnCount) { TableGridGeometry() }
+            val headerFill = colors.fillSubtle
+            val bodyFill = colors.layerCard
+            val hairlineColor = colors.lineHairline
+
             Box(
                 modifier =
                     Modifier
                         .fillMaxWidth()
+                        .raftScrollbar(horizontalScroll)
                         .horizontalScroll(horizontalScroll),
+                propagateMinConstraints = true,
             ) {
-                Column(
+                Layout(
                     modifier =
                         Modifier
                             .clip(shape)
-                            .border(RaftStroke.Hairline, colors.lineHairline, shape),
-                ) {
-                    rows.forEachIndexed { rowIndex, row ->
-                        Row(
-                            modifier =
-                                Modifier
-                                    .height(IntrinsicSize.Min)
-                                    .background(if (row.isHeader) colors.fillSubtle else colors.layerCard),
-                        ) {
+                            .border(RaftStroke.Hairline, hairlineColor, shape),
+                    content = {
+                        // Index 0: full-table background & continuous row/column hairline layer.
+                        Box(
+                            Modifier.drawBehind {
+                                val colWidths = geometry.colWidths
+                                val rowHeights = geometry.rowHeights
+                                val strokePx = geometry.hairlinePx.toFloat()
+                                if (colWidths.isEmpty() || rowHeights.isEmpty()) return@drawBehind
+
+                                var y = 0f
+                                for (r in rowHeights.indices) {
+                                    val h = rowHeights[r].toFloat()
+                                    val isHeaderRow = rows.getOrNull(r)?.isHeader == true
+                                    drawRect(
+                                        color = if (isHeaderRow) headerFill else bodyFill,
+                                        topLeft = Offset(0f, y),
+                                        size = Size(size.width, h),
+                                    )
+                                    y += h
+                                    if (r < rowHeights.lastIndex) {
+                                        drawRect(
+                                            color = hairlineColor,
+                                            topLeft = Offset(0f, y),
+                                            size = Size(size.width, strokePx),
+                                        )
+                                        y += strokePx
+                                    }
+                                }
+
+                                var x = 0f
+                                for (c in 0 until colWidths.lastIndex) {
+                                    x += colWidths[c].toFloat()
+                                    drawRect(
+                                        color = hairlineColor,
+                                        topLeft = Offset(x, 0f),
+                                        size = Size(strokePx, size.height),
+                                    )
+                                    x += strokePx
+                                }
+                            },
+                        )
+
+                        // Indices 1 .. rowCount * columnCount: cells in row-major order.
+                        for (rowIndex in 0 until rowCount) {
+                            val row = rows[rowIndex]
                             for (colIndex in 0 until columnCount) {
                                 val cell = row.cells.getOrNull(colIndex)
                                 val isHeaderCell = row.isHeader || cell?.tag == MessageUiHtmlTag.Th
                                 Box(
                                     modifier =
                                         Modifier
-                                            .widthIn(min = 72.dp, max = 240.dp)
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                            .testTag(messageUiTableCellTestTag(rowIndex, colIndex)),
                                 ) {
                                     if (cell != null) {
                                         MessageUiChildrenLayout(
@@ -1138,18 +1135,77 @@ private fun MessageUiTableView(
                                         )
                                     }
                                 }
-                                if (colIndex < columnCount - 1) {
-                                    Box(
-                                        Modifier
-                                            .width(RaftStroke.Hairline)
-                                            .fillMaxHeight()
-                                            .background(colors.lineHairline),
-                                    )
-                                }
                             }
                         }
-                        if (rowIndex < rows.lastIndex) {
-                            RaftSeparator()
+                    },
+                ) { measurables, constraints ->
+                    val backgroundMeasurable = measurables[0]
+                    val cellMeasurables = measurables.subList(1, measurables.size)
+                    val minColPx = 72.dp.roundToPx()
+                    val maxColPx = 240.dp.roundToPx()
+                    val hairlinePx = max(1, RaftStroke.Hairline.roundToPx())
+
+                    val baseWidths =
+                        IntArray(columnCount) { col ->
+                            var widest = minColPx
+                            for (row in 0 until rowCount) {
+                                val m = cellMeasurables[row * columnCount + col]
+                                val intrinsic =
+                                    runCatching { m.maxIntrinsicWidth(Constraints.Infinity) }
+                                        .getOrDefault(maxColPx)
+                                if (intrinsic > widest) widest = intrinsic
+                            }
+                            widest.coerceIn(minColPx, maxColPx)
+                        }
+
+                    val totalDividersPx = hairlinePx * (columnCount - 1).coerceAtLeast(0)
+                    val minContentTargetPx = (constraints.minWidth - totalDividersPx).coerceAtLeast(0)
+                    val baseSum = baseWidths.sum()
+                    val colWidths =
+                        if (baseSum in 1 until minContentTargetPx) {
+                            var runningExact = 0.0
+                            var prevEdge = 0
+                            IntArray(columnCount) { col ->
+                                runningExact += baseWidths[col].toDouble() * minContentTargetPx.toDouble() / baseSum.toDouble()
+                                val nextEdge = (runningExact + 0.5).toInt()
+                                (nextEdge - prevEdge).also { prevEdge = nextEdge }
+                            }
+                        } else {
+                            baseWidths
+                        }
+
+                    val cellPlaceables =
+                        cellMeasurables.mapIndexed { index, measurable ->
+                            val col = index % columnCount
+                            measurable.measure(Constraints.fixedWidth(colWidths[col]))
+                        }
+                    val rowHeights =
+                        IntArray(rowCount) { row ->
+                            var tallest = 0
+                            for (col in 0 until columnCount) {
+                                val h = cellPlaceables[row * columnCount + col].height
+                                if (h > tallest) tallest = h
+                            }
+                            tallest
+                        }
+
+                    val tableWidth = colWidths.sum() + totalDividersPx
+                    val tableHeight = rowHeights.sum() + hairlinePx * (rowCount - 1).coerceAtLeast(0)
+                    geometry.colWidths = colWidths
+                    geometry.rowHeights = rowHeights
+                    geometry.hairlinePx = hairlinePx
+
+                    val backgroundPlaceable = backgroundMeasurable.measure(Constraints.fixed(tableWidth, tableHeight))
+                    layout(tableWidth, tableHeight) {
+                        backgroundPlaceable.placeRelative(0, 0)
+                        var y = 0
+                        for (row in 0 until rowCount) {
+                            var x = 0
+                            for (col in 0 until columnCount) {
+                                cellPlaceables[row * columnCount + col].placeRelative(x, y)
+                                x += colWidths[col] + hairlinePx
+                            }
+                            y += rowHeights[row] + hairlinePx
                         }
                     }
                 }
@@ -1158,33 +1214,25 @@ private fun MessageUiTableView(
     }
 }
 
+// ============================================================================
+// Design System First-Frame Static Controls (`RaftButton`, `RaftCheckbox`, `RaftRadio`, etc.)
+// ============================================================================
+
 @OptIn(RaftCoreInternalApi::class)
 @Composable
 private fun MessageUiStaticButtonView(
     button: ValidatedMessageUiNode.Element,
     modifier: Modifier = Modifier,
 ) {
-    val colors = RaftTheme.colors
-    val typography = RaftTheme.typography
-    val disabled = button.controlProps?.disabled == true
     val label = remember(button) { collectPlainText(button).trim() }
-    val shape = RoundedCornerShape(RaftRadius.Control)
-    Box(
-        modifier =
-            modifier
-                .background(colors.layerCard, shape)
-                .border(RaftStroke.Hairline, if (disabled) colors.lineHairline else colors.lineStrong, shape)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        RaftText(
-            text = label,
-            style = typography.control.copy(fontWeight = FontWeight.SemiBold),
-            color = if (disabled) colors.foregroundDisabled else colors.foreground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+    RaftButton(
+        text = label,
+        onClick = {},
+        variant = RaftButtonVariant.Default,
+        size = RaftButtonSize.Md,
+        enabled = false,
+        modifier = modifier,
+    )
 }
 
 @OptIn(RaftCoreInternalApi::class)
@@ -1193,93 +1241,54 @@ private fun MessageUiStaticInputView(
     props: MessageUiControlProps?,
     modifier: Modifier = Modifier,
 ) {
-    val colors = RaftTheme.colors
-    val typography = RaftTheme.typography
     val type = props?.inputType.orEmpty()
     if (type == "hidden") return
+    val checked = props?.checked == true
+    val value = props?.value
+    val placeholder = props?.placeholder
     when (type) {
         "checkbox" -> {
-            val checked = props?.checked == true
-            val shape = RoundedCornerShape(RaftRadius.Sticker)
-            Box(
-                modifier =
-                    modifier
-                        .size(16.dp)
-                        .background(if (checked) colors.foreground else colors.layerCard, shape)
-                        .border(RaftStroke.Hairline, if (checked) colors.foreground else colors.lineStrong, shape),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (checked) {
-                    RaftText(
-                        text = "✓",
-                        style = typography.label,
-                        color = colors.layerCard,
-                    )
-                }
-            }
+            RaftCheckbox(
+                checked = checked,
+                onCheckedChange = null,
+                enabled = false,
+                modifier = modifier,
+            )
         }
         "radio" -> {
-            val checked = props?.checked == true
-            Box(
-                modifier =
-                    modifier
-                        .size(16.dp)
-                        .background(colors.layerCard, CircleShape)
-                        .border(RaftStroke.Hairline, if (checked) colors.foreground else colors.lineStrong, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (checked) {
-                    Box(Modifier.size(8.dp).background(colors.foreground, CircleShape))
-                }
-            }
+            RaftRadio(
+                selected = checked,
+                onClick = null,
+                enabled = false,
+                modifier = modifier,
+            )
         }
         "range" -> {
+            val fraction = props?.progressFraction ?: 0.5f
             MessageUiStaticProgressView(
-                fraction = props?.progressFraction ?: 0.5f,
+                fraction = fraction,
                 modifier = modifier,
             )
         }
         "button", "submit", "reset" -> {
-            val label = props?.value.orEmpty()
-            val shape = RoundedCornerShape(RaftRadius.Control)
-            Box(
-                modifier =
-                    modifier
-                        .background(colors.layerCard, shape)
-                        .border(RaftStroke.Hairline, colors.lineStrong, shape)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-            ) {
-                RaftText(
-                    text = label,
-                    style = typography.control.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.foreground,
-                    maxLines = 1,
-                )
-            }
+            RaftButton(
+                text = value.orEmpty(),
+                onClick = {},
+                variant = RaftButtonVariant.Default,
+                size = RaftButtonSize.Md,
+                enabled = false,
+                modifier = modifier,
+            )
         }
         else -> {
-            val value = props?.value
-            val placeholder = props?.placeholder
-            val text = if (!value.isNullOrEmpty()) value else placeholder.orEmpty()
-            val isPlaceholder = value.isNullOrEmpty() && !placeholder.isNullOrEmpty()
-            val shape = RoundedCornerShape(RaftRadius.Control)
-            Box(
-                modifier =
-                    modifier
-                        .widthIn(min = 96.dp)
-                        .background(colors.fillMuted, shape)
-                        .border(RaftStroke.Hairline, colors.lineHairline, shape)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                RaftText(
-                    text = text,
-                    style = typography.callout,
-                    color = if (isPlaceholder) colors.foregroundHint else colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            RaftTextField(
+                value = value.orEmpty(),
+                onValueChange = {},
+                placeholder = placeholder,
+                enabled = false,
+                size = RaftTextFieldSize.Md,
+                modifier = modifier.width(MessageUiStaticInputWidth),
+            )
         }
     }
 }
@@ -1290,28 +1299,19 @@ private fun MessageUiStaticTextareaView(
     textarea: ValidatedMessageUiNode.Element,
     modifier: Modifier = Modifier,
 ) {
-    val colors = RaftTheme.colors
-    val typography = RaftTheme.typography
-    val value = textarea.controlProps?.value ?: remember(textarea) { collectPlainText(textarea) }.takeIf { it.isNotEmpty() }
-    val placeholder = textarea.controlProps?.placeholder
-    val text = value ?: placeholder.orEmpty()
-    val isPlaceholder = value == null && !placeholder.isNullOrEmpty()
-    val shape = RoundedCornerShape(RaftRadius.Control)
-    Box(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .background(colors.fillMuted, shape)
-                .border(RaftStroke.Hairline, colors.lineHairline, shape)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-    ) {
-        RaftText(
-            text = text,
-            style = typography.callout,
-            color = if (isPlaceholder) colors.foregroundHint else colors.foreground,
-        )
-    }
+    val cp = textarea.controlProps
+    val propValue = cp?.value
+    val childText = remember(textarea) { collectPlainText(textarea) }.takeIf { it.isNotEmpty() }
+    val resolvedValue = propValue ?: childText
+    val placeholder = cp?.placeholder
+    RaftTextarea(
+        value = resolvedValue.orEmpty(),
+        onValueChange = {},
+        placeholder = placeholder,
+        enabled = false,
+        minHeight = 64.dp,
+        modifier = modifier,
+    )
 }
 
 @OptIn(RaftCoreInternalApi::class)
@@ -1320,48 +1320,33 @@ private fun MessageUiStaticSelectView(
     select: ValidatedMessageUiNode.Element,
     modifier: Modifier = Modifier,
 ) {
-    val colors = RaftTheme.colors
-    val typography = RaftTheme.typography
-    val selectedLabel =
+    val (selectedLabel, optionLabels) =
         remember(select) {
             val options =
                 select.children.filterIsInstance<ValidatedMessageUiNode.Element>()
                     .filter { it.tag == MessageUiHtmlTag.Option }
+            val labels = options.map { collectPlainText(it).trim() }.filter { it.isNotEmpty() }
             val desiredValue = select.controlProps?.value
             val chosen =
                 options.firstOrNull { it.controlProps?.selected == true }
                     ?: desiredValue?.let { target ->
                         options.firstOrNull { opt ->
-                            (opt.controlProps?.value ?: collectPlainText(opt).trim()) == target
+                            val optVal = opt.controlProps?.value ?: collectPlainText(opt).trim()
+                            optVal == target
                         }
                     }
                     ?: options.firstOrNull()
-            chosen?.let { collectPlainText(it).trim() }.orEmpty()
+            val chosenText = chosen?.let { collectPlainText(it).trim() }.orEmpty()
+            chosenText to labels
         }
-    val shape = RoundedCornerShape(RaftRadius.Control)
-    Row(
-        modifier =
-            modifier
-                .background(colors.fillMuted, shape)
-                .border(RaftStroke.Hairline, colors.lineHairline, shape)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RaftText(
-            text = selectedLabel,
-            style = typography.callout,
-            color = colors.foreground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        RaftText(
-            text = "▾",
-            style = typography.caption,
-            color = colors.foregroundMuted,
-            modifier = Modifier.clearAndSetSemantics {},
-        )
-    }
+    RaftSelectTrigger(
+        value = selectedLabel.takeIf { it.isNotEmpty() },
+        onClick = {},
+        enabled = false,
+        fit = true,
+        fitLabels = optionLabels,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -1369,25 +1354,28 @@ private fun MessageUiStaticProgressView(
     fraction: Float,
     modifier: Modifier = Modifier,
 ) {
-    val colors = RaftTheme.colors
+    RaftProgressBar(
+        value = fraction.coerceIn(0f, 1f),
+        size = RaftProgressBarSize.Md,
+        animated = false,
+        modifier = modifier.width(MessageUiStaticProgressWidth),
+    )
+}
+
+@Composable
+private fun MessageUiStaticMeterView(
+    fraction: Float,
+    modifier: Modifier = Modifier,
+) {
     val clamped = fraction.coerceIn(0f, 1f)
-    val shape = RoundedCornerShape(RaftRadius.Chip)
-    Box(
-        modifier =
-            modifier
-                .widthIn(min = 96.dp)
-                .fillMaxWidth()
-                .height(8.dp)
-                .clip(shape)
-                .background(colors.fillMuted, shape),
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth(clamped)
-                .fillMaxHeight()
-                .background(colors.infoStrong, shape),
-        )
-    }
+    RaftMeter(
+        used = clamped * 100f,
+        max = 100f,
+        valueText = "${(clamped * 100f).roundToInt()}%",
+        showValue = false,
+        size = RaftMeterSize.Md,
+        modifier = modifier.width(MessageUiStaticProgressWidth),
+    )
 }
 
 @OptIn(RaftCoreInternalApi::class)
@@ -1414,6 +1402,13 @@ private fun collectPlainText(node: ValidatedMessageUiNode): String =
 // Native Compose `<Chart>` (`line` / `bar` / `area`) — `MessageUiChart.tsx`
 // ============================================================================
 
+/**
+ * Series hues matching web `MessageUiChart.tsx` `SERIES_COLORS` (`--palette-lavender-600`,
+ * `--palette-orange-600`, `--palette-pink-500`, `--palette-yellow-600`, `--palette-cyan-500`,
+ * `--palette-red-500`), verified in `tools/design-tokens/chrome-oracle.json` as theme-invariant
+ * palette steps selected by the data-viz contrast & color-vision check (>= 3:1 against dark
+ * `layer-card` `#242422` and protan/deutan-separable, paired with a multi-series legend).
+ */
 private val MessageUiChartSeriesColors: List<Color> =
     listOf(
         RaftUiPalette.paletteLavender600,
@@ -1439,6 +1434,8 @@ internal fun MessageUiChartView(
 ) {
     when (chartRead) {
         is MessageUiChartRead.Invalid -> {
+            // Matches web `MessageUiChart.tsx:286` & `chartContract.ts:78-79`: interpolates the
+            // author-facing diagnostic `reason` into `message.messageUi.chart.invalid` (`{reason}`).
             RaftText(
                 text = stringResource(Res.string.message_ui_chart_invalid, chartRead.reason),
                 style = RaftTheme.typography.caption,
@@ -1466,8 +1463,8 @@ private fun MessageUiChartPlot(
 
     val domain = remember(spec) { messageUiChartDomain(spec) }
     val tickLabels = remember(domain.ticks, spec.format) { domain.ticks.map { formatChartValue(it, spec.format) } }
-    val tickStyle = typography.monoMeta.copy(fontSize = 11.sp, lineHeight = 14.sp)
-    val xLabelStyle = typography.caption.copy(fontSize = 11.sp, lineHeight = 14.sp)
+    val tickStyle = typography.monoMeta
+    val xLabelStyle = typography.caption
 
     val leftGutterDp =
         remember(tickLabels, tickStyle, density, measurer) {
@@ -1497,24 +1494,26 @@ private fun MessageUiChartPlot(
             seriesNames,
             rows,
         )
-    val a11yDescription = if (spec.title != null) "${spec.title}. $summary" else summary
+    val title = spec.title
+    val yLabel = spec.yLabel
+    val a11yDescription = if (title != null) "$title. $summary" else summary
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (spec.title != null) {
+        if (title != null) {
             RaftText(
-                text = spec.title,
+                text = title,
                 style = typography.callout.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.foreground,
             )
         }
-        if (spec.yLabel != null) {
+        if (yLabel != null) {
             RaftText(
-                text = spec.yLabel,
+                text = yLabel,
                 style = typography.caption,
-                color = colors.foregroundMuted,
+                color = colors.foreground,
             )
         }
 
@@ -1531,7 +1530,7 @@ private fun MessageUiChartPlot(
             val leftDp = leftGutterDp.value
             val plotWidthDp = (totalWidthDp - leftDp - CHART_RIGHT_DP).coerceAtLeast(40f)
             val plotHeightDp = (totalHeightDp - CHART_TOP_DP - CHART_BOTTOM_DP).coerceAtLeast(40f)
-            val span = (domain.high - domain.low).takeIf { it > 0.0 } ?: 1.0
+            val span = (domain.high - domain.low).takeIf { it.isFinite() && it > 0.0 } ?: 1.0
 
             fun yDpOf(value: Double): Float =
                 CHART_TOP_DP + plotHeightDp * (1.0 - (value - domain.low) / span).toFloat()
@@ -1585,7 +1584,7 @@ private fun MessageUiChartPlot(
                     for (row in 0 until rows) {
                         var stackedTo = 0.0
                         spec.series.forEachIndexed { seriesIndex, one ->
-                            val value = one.values[row] ?: return@forEachIndexed
+                            val value = one.values.getOrNull(row) ?: return@forEachIndexed
                             val color = MessageUiChartSeriesColors[seriesIndex % MessageUiChartSeriesColors.size]
                             val x = xPxOf(row) - groupPx / 2f + if (spec.stacked) 0f else seriesIndex * (barWidthPx + gapPx)
                             val from = if (spec.stacked) yPxOf(stackedTo) else baselinePx
@@ -1636,7 +1635,7 @@ private fun MessageUiChartPlot(
                         val color = MessageUiChartSeriesColors[seriesIndex % MessageUiChartSeriesColors.size]
                         val points: List<Offset?> =
                             List(rows) { row ->
-                                val v = one.values[row]
+                                val v = one.values.getOrNull(row)
                                 if (spec.stacked) {
                                     Offset(xPxOf(row), yPxOf(floors[row] + (v ?: 0.0)))
                                 } else if (v == null) {
@@ -1649,27 +1648,29 @@ private fun MessageUiChartPlot(
                         if (spec.type == MessageUiChartType.Area) {
                             val runRows = ArrayList<Int>()
                             fun flushAreaRun() {
-                                if (runRows.isNotEmpty()) {
-                                    val areaPath =
-                                        Path().apply {
-                                            val firstRow = runRows.first()
-                                            val firstPt = points[firstRow]!!
-                                            moveTo(firstPt.x, firstPt.y)
-                                            for (i in 1 until runRows.size) {
-                                                val pt = points[runRows[i]]!!
-                                                lineTo(pt.x, pt.y)
+                                val firstRow = runRows.firstOrNull()
+                                if (firstRow != null) {
+                                    val firstPt = points[firstRow]
+                                    if (firstPt != null) {
+                                        val areaPath =
+                                            Path().apply {
+                                                moveTo(firstPt.x, firstPt.y)
+                                                for (i in 1 until runRows.size) {
+                                                    val pt = points[runRows[i]] ?: continue
+                                                    lineTo(pt.x, pt.y)
+                                                }
+                                                for (i in runRows.indices.reversed()) {
+                                                    val r = runRows[i]
+                                                    val baseY = if (spec.stacked) yPxOf(floors[r]) else baselinePx
+                                                    lineTo(xPxOf(r), baseY)
+                                                }
+                                                close()
                                             }
-                                            for (i in runRows.indices.reversed()) {
-                                                val r = runRows[i]
-                                                val baseY = if (spec.stacked) yPxOf(floors[r]) else baselinePx
-                                                lineTo(xPxOf(r), baseY)
-                                            }
-                                            close()
-                                        }
-                                    drawPath(
-                                        path = areaPath,
-                                        color = color.copy(alpha = if (spec.stacked) 0.45f else 0.18f),
-                                    )
+                                        drawPath(
+                                            path = areaPath,
+                                            color = color.copy(alpha = if (spec.stacked) 0.45f else 0.18f),
+                                        )
+                                    }
                                     runRows.clear()
                                 }
                             }
@@ -1698,7 +1699,7 @@ private fun MessageUiChartPlot(
                         if (rows <= CHART_MARKERS_UP_TO_ROWS) {
                             for (row in 0 until rows) {
                                 val pt = points[row] ?: continue
-                                if (one.values[row] == null) continue
+                                if (one.values.getOrNull(row) == null) continue
                                 drawCircle(color = cardSurfaceColor, radius = pointRadiusPx + pointRingPx / 2f, center = pt)
                                 drawCircle(color = color, radius = pointRadiusPx, center = pt)
                             }
@@ -1706,16 +1707,16 @@ private fun MessageUiChartPlot(
 
                         if (spec.stacked) {
                             for (row in 0 until rows) {
-                                floors[row] += one.values[row] ?: 0.0
+                                floors[row] += one.values.getOrNull(row) ?: 0.0
                             }
                         }
                     }
                 }
             }
 
-            // Y-axis tick labels aligned to each grid line.
+            // Y-axis tick labels aligned to each grid line (`fill-foreground` in web `MessageUiChart.tsx`).
             domain.ticks.forEachIndexed { index, tick ->
-                val yDp = (yDpOf(tick) - 7f).coerceAtLeast(0f)
+                val yDp = (yDpOf(tick) - 8f).coerceAtLeast(0f)
                 Box(
                     modifier =
                         Modifier
@@ -1725,16 +1726,16 @@ private fun MessageUiChartPlot(
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     RaftText(
-                        text = tickLabels[index],
+                        text = tickLabels.getOrElse(index) { "" },
                         style = tickStyle,
-                        color = colors.foregroundMuted,
+                        color = colors.foreground,
                         maxLines = 1,
                         softWrap = false,
                     )
                 }
             }
 
-            // X-axis sampled category labels along the bottom strip.
+            // X-axis sampled category labels along the bottom strip (`fill-foreground` in web `MessageUiChart.tsx`).
             val maxSlots = max(1, floor(plotWidthDp / CHART_X_LABEL_SLOT_DP).toInt())
             val labelEvery = max(1, ceil(rows.toDouble() / maxSlots.toDouble()).toInt())
             val labelSlotWidthDp = min(bandDp * labelEvery, 72f).coerceAtLeast(24f)
@@ -1753,7 +1754,7 @@ private fun MessageUiChartPlot(
                         RaftText(
                             text = shortLabel,
                             style = xLabelStyle,
-                            color = colors.foregroundMuted,
+                            color = colors.foreground,
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -1826,6 +1827,7 @@ private fun formatCompactNumber(value: Double): String {
 }
 
 private fun formatFixedDecimal(value: Double, maxDecimals: Int): String {
+    if (!value.isFinite() || abs(value) >= 1e16) return value.toString()
     val clean = if (abs(value) < 1e-9) 0.0 else value
     val scale = if (maxDecimals == 1) 10L else 100L
     val scaled = (clean * scale).roundToLong()
@@ -1845,17 +1847,18 @@ private fun formatFixedDecimal(value: Double, maxDecimals: Int): String {
 private fun formatChartSeriesList(keys: List<String>, localeTag: String): String {
     if (keys.isEmpty()) return ""
     if (keys.size == 1) return keys[0]
+    val tail = keys.lastOrNull().orEmpty()
     val lang = localeTag.lowercase()
     return when {
         lang.startsWith("zh") || lang.startsWith("ja") -> keys.joinToString("、")
         lang.startsWith("es") ->
-            if (keys.size == 2) "${keys[0]} y ${keys[1]}" else "${keys.dropLast(1).joinToString(", ")} y ${keys.last()}"
+            if (keys.size == 2) "${keys[0]} y ${keys[1]}" else "${keys.dropLast(1).joinToString(", ")} y $tail"
         lang.startsWith("pt") ->
-            if (keys.size == 2) "${keys[0]} e ${keys[1]}" else "${keys.dropLast(1).joinToString(", ")} e ${keys.last()}"
+            if (keys.size == 2) "${keys[0]} e ${keys[1]}" else "${keys.dropLast(1).joinToString(", ")} e $tail"
         lang.startsWith("ru") ->
-            if (keys.size == 2) "${keys[0]} и ${keys[1]}" else "${keys.dropLast(1).joinToString(", ")} и ${keys.last()}"
+            if (keys.size == 2) "${keys[0]} и ${keys[1]}" else "${keys.dropLast(1).joinToString(", ")} и $tail"
         lang.startsWith("ko") -> keys.joinToString(", ")
         else ->
-            if (keys.size == 2) "${keys[0]} and ${keys[1]}" else "${keys.dropLast(1).joinToString(", ")}, and ${keys.last()}"
+            if (keys.size == 2) "${keys[0]} and ${keys[1]}" else "${keys.dropLast(1).joinToString(", ")}, and $tail"
     }
 }

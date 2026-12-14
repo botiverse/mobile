@@ -58,13 +58,19 @@ import kotlinx.serialization.json.booleanOrNull
 /** Hard L5 traversal bound on snapshot element nesting depth (root is depth 0). */
 @RaftCoreInternalApi const val MAX_SNAPSHOT_DEPTH: Int = 32
 
+/** Hard L5 iterative bound on full JSON container depth across `snapshot` (including `props`, `slots`, `events`, `Chart` `data`). */
+@RaftCoreInternalApi const val MAX_SNAPSHOT_JSON_DEPTH: Int = 64
+
 /** Hard L5 traversal bound on total snapshot element nodes visited. */
 @RaftCoreInternalApi const val MAX_SNAPSHOT_NODES: Int = 2_000
 
-/** Hard L5 traversal bound on accumulated text characters across the snapshot. */
+/** Hard L5 traversal bound on accumulated text characters across the snapshot (including `<Chart>` labels/titles). */
 @RaftCoreInternalApi const val MAX_SNAPSHOT_TEXT_CHARS: Int = 32_768
 
-private const val MAX_SNAPSHOT_RAW_JSON_CHARS: Int = 1024 * 1024
+/** Maximum `<Chart>` host components allowed in a single generated view snapshot. */
+@RaftCoreInternalApi const val MAX_SNAPSHOT_CHARTS: Int = 8
+
+private const val MAX_ENVELOPE_UTF8_BYTES: Int = MESSAGE_UI_MAX_SOURCE_BYTES + MESSAGE_UI_MAX_SNAPSHOT_BYTES + 16 * 1024
 private const val MessageUiMetadataKey: String = "messageUi.json"
 private const val MESSAGE_UI_CACHE_SIZE: Int = 64
 private val SOURCE_HASH_REGEX = Regex("^[0-9a-f]{64}$")
@@ -77,23 +83,80 @@ private val SOURCE_HASH_REGEX = Regex("^[0-9a-f]{64}$")
     MessageUiMetadataKey in metadata
 
 /**
+ * Iteratively (explicit [ArrayDeque], zero recursion) checks that [root]'s JSON nesting depth
+ * across all [JsonObject] and [JsonArray] containers does not exceed [maxDepth], and that its
+ * serialized UTF-8 byte length does not exceed [maxUtf8Bytes].
+ */
+@RaftCoreInternalApi fun isJsonDepthAndUtf8WithinBounds(
+    root: JsonElement,
+    maxDepth: Int = MAX_SNAPSHOT_JSON_DEPTH,
+    maxUtf8Bytes: Int = MESSAGE_UI_MAX_SNAPSHOT_BYTES,
+): Boolean {
+    class Frame(val element: JsonElement, val depth: Int, val parentIsObject: Boolean)
+    val stack = ArrayDeque<Frame>()
+    stack.addLast(Frame(root, depth = 1, parentIsObject = false))
+    while (stack.isNotEmpty()) {
+        val current = stack.removeLast()
+        if (current.depth > maxDepth) return false
+        when (val el = current.element) {
+            is JsonObject -> {
+                val nextDepth = current.depth + 1
+                for (value in el.values) {
+                    if (value is JsonObject || value is JsonArray) {
+                        stack.addLast(Frame(value, depth = nextDepth, parentIsObject = true))
+                    }
+                }
+            }
+            is JsonArray -> {
+                val itemDepth = if (current.parentIsObject) current.depth else current.depth + 1
+                if (itemDepth > maxDepth) return false
+                for (item in el) {
+                    if (item is JsonObject || item is JsonArray) {
+                        stack.addLast(Frame(item, depth = itemDepth, parentIsObject = false))
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+    val serialized = runCatching { root.toString() }.getOrNull() ?: return false
+    return serialized.encodeToByteArray().size <= maxUtf8Bytes
+}
+
+/**
  * Projects a wire `actionMetadata` with `kind == "message-ui"` onto `Message.metadata` so both
  * live and SQLite-cached messages retain the full generated view envelope (readable or unsupported).
+ *
+ * Checks [snapshot] iteratively via [isJsonDepthAndUtf8WithinBounds] BEFORE calling `toString()` so
+ * hostile deeply-nested or >256 KiB JSON degrades to an `"invalid"` sentinel instead of throwing
+ * `StackOverflowError` or bloating `Message.metadata`.
  */
 @RaftCoreInternalApi fun WireActionCardMetadata.messageUiMetadata(): Map<String, String> {
     if (kind != MESSAGE_UI_KIND) return emptyMap()
+    val safeSource =
+        source?.takeIf { src ->
+            src is JsonPrimitive &&
+                (!src.isString || src.content.encodeToByteArray().size <= MESSAGE_UI_MAX_SOURCE_BYTES + 1024)
+        }
+    val safeSnapshot =
+        snapshot?.let { snap ->
+            if (isJsonDepthAndUtf8WithinBounds(snap)) snap else JsonPrimitive("invalid")
+        }
     val raw =
         JsonObject(
             buildMap {
                 put("kind", JsonPrimitive(MESSAGE_UI_KIND))
                 version?.let { put("version", JsonPrimitive(it)) }
-                source?.let { put("source", it) }
-                sourceHash?.let { put("sourceHash", it) }
-                registryVersion?.let { put("registryVersion", it) }
-                snapshot?.let { put("snapshot", it) }
+                safeSource?.let { put("source", it) }
+                (sourceHash as? JsonPrimitive)?.let { put("sourceHash", it) }
+                (registryVersion as? JsonPrimitive)?.let { put("registryVersion", it) }
+                safeSnapshot?.let { put("snapshot", it) }
             },
         )
-    return mapOf(MessageUiMetadataKey to raw.toString())
+    val encoded =
+        runCatching { raw.toString() }.getOrNull()
+            ?: """{"kind":"$MESSAGE_UI_KIND","version":1,"snapshot":"invalid"}"""
+    return mapOf(MessageUiMetadataKey to encoded)
 }
 
 /** Stored `snapshot` envelope of a generated view (`MessageUiSnapshot`). */
@@ -170,6 +233,9 @@ private val SOURCE_HASH_REGEX = Regex("^[0-9a-f]{64}$")
     val sourceHash = obj.strictString("sourceHash")
     if (sourceHash == null || !SOURCE_HASH_REGEX.matches(sourceHash)) return ReadMessageUi.Unsupported
     val snapshotObj = obj["snapshot"] as? JsonObject ?: return ReadMessageUi.Unsupported
+    if (!isJsonDepthAndUtf8WithinBounds(snapshotObj, MAX_SNAPSHOT_JSON_DEPTH, MESSAGE_UI_MAX_SNAPSHOT_BYTES)) {
+        return ReadMessageUi.Unsupported
+    }
     val protocolVersion = snapshotObj.strictInt("protocolVersion")
     if (protocolVersion != MESSAGE_UI_SNAPSHOT_PROTOCOL_VERSION) return ReadMessageUi.Unsupported
     val root = snapshotObj["root"]
@@ -217,10 +283,10 @@ private val messageUiCache = atomic(LinkedHashMap<String, CachedMessageUiEntry>(
 
 private fun readCachedMessageUi(metadata: Map<String, String>): CachedMessageUiEntry? {
     val raw = metadata[MessageUiMetadataKey] ?: return null
-    if (raw.length > MAX_SNAPSHOT_RAW_JSON_CHARS) {
+    if (raw.length > MAX_ENVELOPE_UTF8_BYTES || raw.encodeToByteArray().size > MAX_ENVELOPE_UTF8_BYTES) {
         return CachedMessageUiEntry(
             read = ReadMessageUi.Unsupported,
-            resolved = ResolvedMessageUi.Failed,
+            resolved = ResolvedMessageUi.Unsupported,
         )
     }
     val current = messageUiCache.value
@@ -240,10 +306,23 @@ private fun readCachedMessageUi(metadata: Map<String, String>): CachedMessageUiE
     messageUiCache.update { existing ->
         LinkedHashMap(existing).apply {
             put(raw, entry)
-            while (size > MESSAGE_UI_CACHE_SIZE) remove(keys.first())
+            while (size > MESSAGE_UI_CACHE_SIZE) {
+                val oldestKey = keys.firstOrNull() ?: break
+                remove(oldestKey)
+            }
         }
     }
     return entry
+}
+
+/**
+ * Fast O(1) non-blocking cache lookup for an already-parsed [ResolvedMessageUi]. Returns `null` on a
+ * cold-cache miss (or when [metadata] has no `message-ui` payload) so UI composition can resolve
+ * cold payloads on `Dispatchers.Default` while drawing warm payloads on frame 0 without flicker.
+ */
+@RaftCoreInternalApi fun peekResolvedMessageUiFromMetadata(metadata: Map<String, String>): ResolvedMessageUi? {
+    val raw = metadata[MessageUiMetadataKey] ?: return null
+    return messageUiCache.value[raw]?.resolved
 }
 
 /**
@@ -314,6 +393,7 @@ private fun readCachedMessageUi(metadata: Map<String, String>): CachedMessageUiE
     Sup("sup"),
     Kbd("kbd"),
     Mark("mark"),
+    Q("q"),
     Abbr("abbr"),
     Time("time"),
     A("a"),
@@ -331,7 +411,7 @@ private fun readCachedMessageUi(metadata: Map<String, String>): CachedMessageUiE
     val isInline: Boolean
         get() =
             when (this) {
-                Span, Strong, B, Em, I, U, S, Del, Code, Small, Sub, Sup, Kbd, Mark, Abbr, Time, A, Label, Output, Br -> true
+                Span, Strong, B, Em, I, U, S, Del, Code, Small, Sub, Sup, Kbd, Mark, Q, Abbr, Time, A, Label, Output, Br -> true
                 else -> false
             }
 
@@ -420,15 +500,28 @@ private const val HOST_CHART_TAG: String = "Chart"
 /**
  * Validates a URL for `<a href="...">` inside a generated view (Rule C + web `messageUiLinkHref`):
  * - Trims leading/trailing whitespace.
- * - Rejects empty strings, control characters, internal whitespace, backslashes in authority, and
- *   userinfo credentials (`user:pw@`).
- * - Requires exact `https://` scheme with a non-empty valid host (rejects `http://`, `javascript:`,
- *   `data:`, `vbscript:`, `file:`, `intent:`, `raft:`, protocol-relative `//`, and relative paths).
+ * - Rejects empty strings, control characters (`Cc`), Unicode format/bidi-override characters
+ *   (`Cf`, e.g. `U+202E` RLO, zero-width chars), surrogates (`Cs`), internal whitespace,
+ *   backslashes in authority, and userinfo credentials (`user:pw@`).
+ * - Requires exact `https://` scheme with a non-empty strict ASCII hostname (`[A-Za-z0-9-]` labels
+ *   separated by ASCII `.`; punycode `xn--...` stays valid while fullwidth dots and raw Unicode
+ *   homograph/bidi hosts are rejected).
  */
 @RaftCoreInternalApi fun messageUiLinkHref(raw: String?): String? {
     val trimmed = raw?.trim() ?: return null
     if (trimmed.isEmpty() || trimmed.length > 2048) return null
-    if (trimmed.any { ch -> ch.code <= 0x1F || ch.code == 0x7F || ch.isWhitespace() }) return null
+    if (
+        trimmed.any { ch ->
+            ch.code <= 0x1F ||
+                ch.code == 0x7F ||
+                ch.isWhitespace() ||
+                ch.category == CharCategory.FORMAT ||
+                ch.category == CharCategory.CONTROL ||
+                ch.category == CharCategory.SURROGATE
+        }
+    ) {
+        return null
+    }
     if (!trimmed.startsWith("https://", ignoreCase = true)) return null
     val afterScheme = trimmed.substring("https://".length)
     val authorityEnd = afterScheme.indexOfAny(charArrayOf('/', '?', '#')).let { if (it < 0) afterScheme.length else it }
@@ -447,7 +540,7 @@ private fun isValidHttpsAuthorityHostAndPort(authority: String): Boolean {
         val closeBracket = authority.indexOf(']')
         if (closeBracket <= 1) return false
         host = authority.substring(1, closeBracket)
-        if (!host.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }) return false
+        if (!host.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }) return false
         val rest = authority.substring(closeBracket + 1)
         portText =
             when {
@@ -465,12 +558,17 @@ private fun isValidHttpsAuthorityHostAndPort(authority: String): Boolean {
             host = authority
             portText = null
         }
-        if (host.isEmpty() || host.startsWith('.') || host.startsWith('-') || host.endsWith('-')) return false
-        if (".." in host) return false
-        if (!host.all { ch -> ch.isLetterOrDigit() || ch == '-' || ch == '.' || ch.code > 0x7F }) return false
+        if (host.isEmpty() || host.length > 253) return false
+        if (host.startsWith('.') || host.endsWith('.') || ".." in host) return false
+        val labels = host.split('.')
+        for (label in labels) {
+            if (label.isEmpty() || label.length > 63) return false
+            if (label.startsWith('-') || label.endsWith('-')) return false
+            if (!label.all { ch -> ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '-' }) return false
+        }
     }
     if (portText != null) {
-        if (portText.isEmpty() || portText.length > 5 || !portText.all(Char::isDigit)) return false
+        if (portText.isEmpty() || portText.length > 5 || !portText.all { it in '0'..'9' }) return false
         val port = portText.toIntOrNull() ?: return false
         if (port !in 1..65535) return false
     }
@@ -483,9 +581,12 @@ private fun isValidHttpsAuthorityHostAndPort(authority: String): Boolean {
  */
 @RaftCoreInternalApi fun snapshotLinks(root: JsonElement?): List<String> {
     val rootObj = root as? JsonObject ?: return emptyList()
+    if (!isJsonDepthAndUtf8WithinBounds(rootObj, MAX_SNAPSHOT_JSON_DEPTH, MESSAGE_UI_MAX_SNAPSHOT_BYTES)) {
+        return emptyList()
+    }
     val links = mutableListOf<String>()
     fun visit(node: JsonObject, depth: Int) {
-        if (depth > 64) return
+        if (depth > MAX_SNAPSHOT_DEPTH) return
         val tag = node.strictString("tag") ?: return
         if (tag.isEmpty() || tag[0] in 'A'..'Z') return
         if (tag == "a") {
@@ -516,8 +617,12 @@ private class SnapshotBoundsExceededException : RuntimeException()
         return ValidatedMessageUiSnapshot.Failed
     }
     val rootObj = snapshot.root as? JsonObject ?: return ValidatedMessageUiSnapshot.Failed
+    if (!isJsonDepthAndUtf8WithinBounds(rootObj, MAX_SNAPSHOT_JSON_DEPTH, MESSAGE_UI_MAX_SNAPSHOT_BYTES)) {
+        return ValidatedMessageUiSnapshot.Failed
+    }
     var nodeCount = 0
     var textChars = 0
+    var chartCount = 0
     var hasInteractiveEvents = false
 
     fun chargeText(length: Int) {
@@ -530,6 +635,10 @@ private class SnapshotBoundsExceededException : RuntimeException()
         if (depth > MAX_SNAPSHOT_DEPTH) throw SnapshotBoundsExceededException()
         nodeCount += 1
         if (nodeCount > MAX_SNAPSHOT_NODES) throw SnapshotBoundsExceededException()
+        if (obj.strictString("tag") == HOST_CHART_TAG) {
+            chartCount += 1
+            if (chartCount > MAX_SNAPSHOT_CHARTS) throw SnapshotBoundsExceededException()
+        }
         val childrenField = obj["children"]
         if (childrenField != null && childrenField !is JsonNull) {
             val arr = childrenField as? JsonArray ?: throw SnapshotBoundsExceededException()
@@ -593,6 +702,8 @@ private class SnapshotBoundsExceededException : RuntimeException()
 
         // Host component allowlist: only `Chart` in Phase 1 (`MESSAGE_UI_COMPONENT_POLICY`).
         if (tag == HOST_CHART_TAG) {
+            chartCount += 1
+            if (chartCount > MAX_SNAPSHOT_CHARTS) throw SnapshotBoundsExceededException()
             // `Chart` draws its own marks and never renders children; still bound any stray children.
             rawChildren?.forEach { child ->
                 when (child) {
@@ -601,7 +712,18 @@ private class SnapshotBoundsExceededException : RuntimeException()
                     else -> throw SnapshotBoundsExceededException()
                 }
             }
-            return ValidatedMessageUiNode.Chart(readChartProps(props))
+            val chartRead = readChartProps(props)
+            when (chartRead) {
+                is MessageUiChartRead.Valid -> {
+                    val spec = chartRead.spec
+                    spec.title?.let { chargeText(it.length) }
+                    spec.yLabel?.let { chargeText(it.length) }
+                    for (label in spec.labels) chargeText(label.length)
+                    for (s in spec.series) chargeText(s.key.length)
+                }
+                is MessageUiChartRead.Invalid -> chargeText(chartRead.reason.length)
+            }
+            return ValidatedMessageUiNode.Chart(chartRead)
         }
 
         // Rule A: Strict HTML tag allowlist. Unknown/disallowed tags are silently skipped
@@ -826,6 +948,7 @@ private fun extractControlProps(
 @RaftCoreInternalApi const val CHART_MAX_HEIGHT: Int = 360
 @RaftCoreInternalApi const val CHART_DEFAULT_HEIGHT: Int = 220
 @RaftCoreInternalApi const val CHART_MAX_LABEL_LENGTH: Int = 120
+@RaftCoreInternalApi const val CHART_MAX_ABS_VALUE: Double = 1e15
 
 @RaftCoreInternalApi val CHART_SIGNATURE: String =
     listOf(
@@ -936,13 +1059,23 @@ private fun extractControlProps(
         return MessageUiChartRead.Invalid("y names a key twice")
     }
 
-    val series =
-        keys.map { rawKey ->
-            MessageUiChartSeries(
-                key = rawKey.take(CHART_MAX_LABEL_LENGTH),
-                values = rows.map { row -> if (rawKey in row) chartNumberOf(row[rawKey]) else null },
-            )
+    val series = ArrayList<MessageUiChartSeries>(keys.size)
+    for (rawKey in keys) {
+        val values = ArrayList<Double?>(rows.size)
+        for (row in rows) {
+            if (rawKey !in row) {
+                values += null
+            } else {
+                when (val parsed = parseChartCellValue(row[rawKey])) {
+                    ChartCellParse.Missing -> values += null
+                    ChartCellParse.OutOfRange ->
+                        return MessageUiChartRead.Invalid("values must be finite numbers within ±1e15")
+                    is ChartCellParse.Number -> values += parsed.value
+                }
+            }
         }
+        series += MessageUiChartSeries(key = rawKey.take(CHART_MAX_LABEL_LENGTH), values = values)
+    }
     val emptySeries = series.firstOrNull { one -> one.values.all { it == null } }
     if (emptySeries != null) {
         return MessageUiChartRead.Invalid("""no row has a number under "${emptySeries.key}"""")
@@ -951,6 +1084,33 @@ private fun extractControlProps(
     val stacked = obj.strictBoolean("stacked") == true && type != MessageUiChartType.Line && series.size > 1
     if (stacked && series.any { one -> one.values.any { value -> value != null && value < 0.0 } }) {
         return MessageUiChartRead.Invalid("a stacked chart takes no negative values")
+    }
+    if (stacked) {
+        for (rowIdx in rows.indices) {
+            val rowSum = series.sumOf { one -> one.values[rowIdx] ?: 0.0 }
+            if (!rowSum.isFinite() || abs(rowSum) > CHART_MAX_ABS_VALUE) {
+                return MessageUiChartRead.Invalid("stacked row total exceeds 1e15")
+            }
+        }
+    }
+
+    val domainValues = ArrayList<Double>()
+    if (stacked) {
+        for (rowIdx in rows.indices) {
+            domainValues += series.sumOf { one -> one.values[rowIdx] ?: 0.0 }
+        }
+    } else {
+        for (one in series) {
+            for (v in one.values) {
+                if (v != null) domainValues += v
+            }
+        }
+    }
+    val minVal = domainValues.minOrNull() ?: 0.0
+    val maxVal = domainValues.maxOrNull() ?: 0.0
+    val rawSpan = maxVal - minVal
+    if (!minVal.isFinite() || !maxVal.isFinite() || !rawSpan.isFinite() || rawSpan < 0.0 || (maxVal != minVal && rawSpan <= 0.0)) {
+        return MessageUiChartRead.Invalid("value range cannot be represented on an axis")
     }
 
     val height =
@@ -989,25 +1149,45 @@ private fun extractControlProps(
     )
 }
 
-/** Round axis values covering [min] to [max], about [count] of them (1:1 port of web `chartTicks`). */
+/**
+ * Round axis values covering [min] to [max], about [count] of them (1:1 port of web `chartTicks`,
+ * hardened against non-finite bounds, subnormal step underflow, overflow, and `ulp` stalls — never
+ * returns an empty list).
+ */
 @RaftCoreInternalApi fun chartTicks(min: Double, max: Double, count: Int = 4): List<Double> {
+    if (!min.isFinite() || !max.isFinite()) return listOf(0.0, 1.0)
+    if (min == max) return listOf(min)
+    fun fallback(): List<Double> =
+        if (min <= max) listOf(min, max).distinct() else listOf(max, min).distinct()
     if (!(max > min)) return listOf(min)
-    val raw = (max - min) / count.coerceAtLeast(1)
+    val span = max - min
+    if (!span.isFinite() || span <= 0.0) return fallback()
+    val raw = span / count.coerceAtLeast(1)
+    if (!raw.isFinite() || raw <= 0.0) return fallback()
     val magnitude = 10.0.pow(floor(log10(raw)))
+    if (!magnitude.isFinite() || magnitude <= 0.0) return fallback()
     val step =
         listOf(1.0, 2.0, 2.5, 5.0, 10.0)
             .map { factor -> factor * magnitude }
-            .firstOrNull { candidate -> candidate >= raw }
+            .firstOrNull { candidate -> candidate.isFinite() && candidate >= raw }
             ?: raw
-    val first = floor(min / step) * step
+    if (!step.isFinite() || step <= 0.0) return fallback()
+    val ratio = min / step
+    if (!ratio.isFinite()) return fallback()
+    val first = floor(ratio) * step
+    val limit = max + step - step * 1e-9
+    if (!first.isFinite() || !limit.isFinite()) return fallback()
     val ticks = ArrayList<Double>(12)
     var tick = first
-    val limit = max + step - step * 1e-9
     while (tick < limit && ticks.size < 12) {
-        ticks += roundToPrecision12(tick)
-        tick += step
+        val rounded = roundToPrecision12(tick)
+        if (!rounded.isFinite()) return fallback()
+        ticks += rounded
+        val next = tick + step
+        if (!next.isFinite() || next <= tick) break
+        tick = next
     }
-    return ticks
+    return if (ticks.isEmpty()) fallback() else ticks
 }
 
 /** Value axis domain (`ticks`, `low`, `high`) matching web `MessageUiChart.tsx` `valueDomain`. */
@@ -1021,17 +1201,21 @@ private fun extractControlProps(
     val values = ArrayList<Double>()
     if (spec.stacked) {
         for (row in spec.labels.indices) {
-            values += spec.series.sumOf { one -> one.values[row] ?: 0.0 }
+            val sum = spec.series.sumOf { one -> one.values.getOrNull(row) ?: 0.0 }
+            if (sum.isFinite()) values += sum
         }
     } else {
         for (one in spec.series) {
             for (value in one.values) {
-                if (value != null) values += value
+                if (value != null && value.isFinite()) values += value
             }
         }
     }
     var low = values.minOrNull() ?: 0.0
     var high = values.maxOrNull() ?: 1.0
+    if (!low.isFinite() || !high.isFinite() || !(high - low).isFinite()) {
+        return MessageUiChartDomain(ticks = listOf(0.0, 1.0), low = 0.0, high = 1.0)
+    }
     if (spec.type != MessageUiChartType.Line || (low >= 0.0 && low < high * 0.6) || (high <= 0.0 && high > low * 0.6)) {
         low = minOf(0.0, low)
         high = maxOf(0.0, high)
@@ -1044,10 +1228,12 @@ private fun extractControlProps(
         }
     }
     val ticks = chartTicks(low, high)
+    val tickFirst = ticks.firstOrNull() ?: low
+    val tickLast = ticks.lastOrNull() ?: high
     return MessageUiChartDomain(
         ticks = ticks,
-        low = minOf(low, ticks.first()),
-        high = maxOf(high, ticks.last()),
+        low = minOf(low, tickFirst),
+        high = maxOf(high, tickLast),
     )
 }
 
@@ -1069,17 +1255,38 @@ private fun chartCleanLabel(value: JsonElement?): String? {
     return if (trimmed.isNotEmpty()) trimmed.take(CHART_MAX_LABEL_LENGTH) else null
 }
 
-private fun chartNumberOf(value: JsonElement?): Double? {
-    val prim = value as? JsonPrimitive ?: return null
-    if (prim is JsonNull) return null
+private sealed interface ChartCellParse {
+    data object Missing : ChartCellParse
+    data object OutOfRange : ChartCellParse
+    data class Number(val value: Double) : ChartCellParse
+}
+
+private fun parseChartCellValue(value: JsonElement?): ChartCellParse {
+    val prim = value as? JsonPrimitive ?: return ChartCellParse.Missing
+    if (prim is JsonNull) return ChartCellParse.Missing
     if (!prim.isString) {
-        if (prim.booleanOrNull != null) return null
-        return prim.content.toDoubleOrNull()?.takeIf { it.isFinite() }
+        if (prim.booleanOrNull != null) return ChartCellParse.Missing
+        val raw = prim.content.trim()
+        val parsed = raw.toDoubleOrNull() ?: return ChartCellParse.Missing
+        if (!parsed.isFinite() || abs(parsed) > CHART_MAX_ABS_VALUE) return ChartCellParse.OutOfRange
+        return ChartCellParse.Number(parsed)
     }
     val trimmed = prim.content.trim()
-    if (trimmed.isEmpty()) return null
-    if (trimmed.endsWith('f', ignoreCase = true) || trimmed.endsWith('d', ignoreCase = true)) return null
-    return trimmed.toDoubleOrNull()?.takeIf { it.isFinite() }
+    if (trimmed.isEmpty()) return ChartCellParse.Missing
+    if (
+        trimmed.equals("Infinity", ignoreCase = true) ||
+            trimmed.equals("+Infinity", ignoreCase = true) ||
+            trimmed.equals("-Infinity", ignoreCase = true) ||
+            trimmed.equals("NaN", ignoreCase = true)
+    ) {
+        return ChartCellParse.Missing
+    }
+    if (trimmed.endsWith('f', ignoreCase = true) || trimmed.endsWith('d', ignoreCase = true)) {
+        return ChartCellParse.Missing
+    }
+    val parsed = trimmed.toDoubleOrNull() ?: return ChartCellParse.Missing
+    if (!parsed.isFinite() || abs(parsed) > CHART_MAX_ABS_VALUE) return ChartCellParse.OutOfRange
+    return ChartCellParse.Number(parsed)
 }
 
 private fun JsonObject.strictString(key: String): String? =

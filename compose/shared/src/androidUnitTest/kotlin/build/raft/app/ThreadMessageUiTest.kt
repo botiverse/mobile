@@ -12,17 +12,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertContentDescriptionEquals
-import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import build.raft.app.base.BridgeModule
 import build.raft.app.compat.json.JSONObject
@@ -45,6 +50,8 @@ import build.raft.app.data.RaftAndroidSqlDatabaseContext
 import build.raft.app.data.RaftFeatureFlagsApi
 import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.WireActionCardMetadata
+import build.raft.app.data.peekResolvedMessageUiFromMetadata
+import build.raft.app.data.resolveMessageUiFromMetadata
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.data.toMessageItemMetadata
 import build.raft.app.model.ServerId
@@ -62,13 +69,16 @@ import build.raft.app.thread.MessageUiUnsupportedNoticeTestTag
 import build.raft.app.thread.MessageUiViewSourceButtonTestTag
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.ThreadMessageCard
+import build.raft.app.thread.messageUiTableCellTestTag
 import build.raft.app.thread.raftMessageBodyTextStyle
 import build.raft.app.thread.rememberThreadMessageGenUiEnabled
+import kotlin.math.abs
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -78,6 +88,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.Rule
 import org.junit.runner.RunWith
@@ -88,12 +99,13 @@ import org.robolectric.annotation.Config
 /**
  * Behavioral Robolectric Compose UI tests for inline generative UI (`#wg-mobile-sync:#524`,
  * `docs/contracts/message-gen-ui.md`, botiverse/slock #18954 / #18957 / #18981):
- * - Server feature flag `message_gen_ui_v0` off vs on and dynamic kill-switch teardown
+ * - Server feature flag `message_gen_ui_v0` off vs on, cold `Dispatchers.Default` hydration, and dynamic kill-switch teardown
  * - Markdown message text always drawn above the generated view slot
- * - All 4 mandatory L5 untrusted-input security defenses on `snapshot`
+ * - All 4 mandatory L5 untrusted-input security defenses on `snapshot` (including single-`RaftText` mid-sentence `LinkAnnotation.Clickable`)
+ * - Shared column widths across `<table>` header and body rows with unequal cell text lengths
  * - `View source` modal dialog opening `metadata.source` and closing
  * - Interactive `events` hint across locales (`en`, `zh-CN`, `ja`) and omission when static
- * - Native Compose `<Chart>` (`line`, `bar`, `area`, invalid reason, `> 500` rows truncation) in light & dark themes
+ * - Native Compose `<Chart>` (`line`, `bar`, `area`, invalid reason, `> 500` rows truncation) & DS static controls in light & dark themes
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w390dp-h900dp")
@@ -124,20 +136,29 @@ class ThreadMessageUiTest {
         PagerManager.unregister(livePager)
     }
 
-    private fun projectedMetadata(actionMetadataJson: String): Map<String, String> =
-        wireJson.decodeFromString(WireActionCardMetadata.serializer(), actionMetadataJson).toMessageItemMetadata()
+    private fun projectedMetadata(
+        actionMetadataJson: String,
+        warmCache: Boolean = true,
+    ): Map<String, String> =
+        wireJson
+            .decodeFromString(WireActionCardMetadata.serializer(), actionMetadataJson)
+            .toMessageItemMetadata()
+            .also { metadata ->
+                if (warmCache) resolveMessageUiFromMetadata(metadata)
+            }
 
     private fun messageUiWireJson(
         root: JsonElement,
         source: String = "export default function View() { return <div />; }\n",
         version: Int = 1,
         registryVersion: String = "raft-message-ui@1",
+        sourceHash: String = MESSAGE_UI_FIXTURE_SOURCE_HASH,
     ): String =
         buildJsonObject {
             put("kind", "message-ui")
             put("version", version)
             put("source", source)
-            put("sourceHash", MESSAGE_UI_FIXTURE_SOURCE_HASH)
+            put("sourceHash", sourceHash)
             put("registryVersion", registryVersion)
             put(
                 "snapshot",
@@ -202,13 +223,30 @@ class ThreadMessageUiTest {
         waitForIdle()
     }
 
-    private fun ComposeUiTest.shownTexts(): List<String> =
-        onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true)
-            .fetchSemanticsNodes()
-            .flatMap { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } }
+    private fun ComposeUiTest.shownTexts(): List<String> {
+        val textNodes =
+            onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .flatMap { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } }
+        val editableNodes =
+            onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText), useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .mapNotNull { node -> node.config.getOrNull(SemanticsProperties.EditableText)?.text }
+        return textNodes + editableNodes
+    }
+
+    private fun ComposeUiTest.textLayoutFor(exactText: String): TextLayoutResult {
+        val layouts = mutableListOf<TextLayoutResult>()
+        onNode(hasText(exactText), useUnmergedTree = true)
+            .fetchSemanticsNode()
+            .config[SemanticsActions.GetTextLayoutResult]
+            .action
+            ?.invoke(layouts)
+        return layouts.single()
+    }
 
     @Test
-    fun featureFlagOffRendersMarkdownTextOnlyAndDynamicToggleMountsAndTearsDownGeneratedView() =
+    fun featureFlagOffRendersMarkdownTextOnlyAndDynamicToggleMountsColdViewAndTearsDown() =
         runRobolectricComposeUiTest {
             RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
             val serverId = ServerId("s1")
@@ -224,7 +262,16 @@ class ThreadMessageUiTest {
                             )
                     },
                 )
-            val item = messageItem(metadata = projectedMetadata(MESSAGE_UI_FIXTURE_JSON))
+            // Use a fresh uncached sourceHash to exercise cold-cache Dispatchers.Default produceState hydration.
+            val coldFixtureJson =
+                JsonObject(
+                    Json.parseToJsonElement(MESSAGE_UI_FIXTURE_JSON).jsonObject.toMutableMap().apply {
+                        put("sourceHash", JsonPrimitive("b".repeat(64)))
+                    },
+                ).toString()
+            val coldMetadata = projectedMetadata(coldFixtureJson, warmCache = false)
+            assertNull(peekResolvedMessageUiFromMetadata(coldMetadata))
+            val item = messageItem(metadata = coldMetadata)
 
             setContent {
                 val enabled = rememberThreadMessageGenUiEnabled(flags = flags, serverId = serverId)
@@ -262,9 +309,14 @@ class ThreadMessageUiTest {
             onNodeWithTag(MessageUiFailedNoticeTestTag, useUnmergedTree = true).assertDoesNotExist()
             assertFalse(shownTexts().any { it == "Generated view" })
 
-            // 2. Server enables `message_gen_ui_v0`: Markdown text stays above and generated view mounts under it.
+            // 2. Server enables `message_gen_ui_v0`: cold payload resolves off-UI-thread and mounts under Markdown text.
             flagEnabledOnServer = true
             runBlocking { flags.prefetch(serverId, forceRefresh = true) }
+            waitUntil(timeoutMillis = 5_000) {
+                onAllNodes(hasTestTag(MessageUiFrameTestTag), useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
             waitForIdle()
 
             onNodeWithTag(MessageUiFrameTestTag, useUnmergedTree = true).assertExists()
@@ -302,7 +354,7 @@ class ThreadMessageUiTest {
         }
 
     @Test
-    fun unsupportedMessageUiRendersOneLineUnsupportedNoticeUnderMarkdownText() =
+    fun unsupportedMessageUiRendersOneLineMobileUpdateNoticeUnderMarkdownText() =
         runRobolectricComposeUiTest {
             val unsupportedJson =
                 messageUiWireJson(
@@ -319,10 +371,14 @@ class ThreadMessageUiTest {
             onNodeWithTag(MessageUiFrameTestTag, useUnmergedTree = true).assertDoesNotExist()
             onNodeWithTag(MessageUiUnsupportedNoticeTestTag, useUnmergedTree = true).assertExists()
             assertTrue(
-                texts.any { it == "This view needs a newer version of Raft. Reload to see it." },
-                "renders unsupported 1-line notice: $texts",
+                texts.any { it == "This view uses a newer format. Update the app to see it." },
+                "renders mobile unsupported 1-line notice: $texts",
             )
             assertFalse(texts.any { "Future view" in it })
+
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            waitForIdle()
+            assertTrue(shownTexts().any { it == "此视图使用了较新的格式，升级应用后即可查看。" })
         }
 
     @Test
@@ -397,19 +453,39 @@ class ThreadMessageUiTest {
         }
 
     @Test
-    fun l5DefenseHttpsOnlyLinksInvokeUnifiedCallbackWhileUnsafeLinksDoNotOpen() =
+    fun l5DefenseHttpsOnlyMidSentenceLinksRenderInSingleTextAndInvokeUnifiedCallbackWhileUnsafeLinksDoNotOpen() =
         runRobolectricComposeUiTest {
             val openedUrls = mutableListOf<String>()
             var threadOpenedCount = 0
+            val safeSentence = "Read the docs and raft.yaml for details"
+            val unsafeSentence = "Unsafe js, data, and http links"
             val root =
                 Json.parseToJsonElement(
                     """{
                       "tag": "div",
                       "children": [
-                        {"tag": "div", "children": [{"tag": "a", "props": {"href": "javascript:alert(1)"}, "children": ["Js link"]}]},
-                        {"tag": "div", "children": [{"tag": "a", "props": {"href": "data:text/html,<script>alert(1)</script>"}, "children": ["Data link"]}]},
-                        {"tag": "div", "children": [{"tag": "a", "props": {"href": "http://example.com"}, "children": ["Http link"]}]},
-                        {"tag": "div", "children": [{"tag": "a", "props": {"href": "https://raft.build/docs"}, "children": ["Raft docs"]}]}
+                        {
+                          "tag": "p",
+                          "children": [
+                            "Read the ",
+                            {"tag": "a", "props": {"href": "https://raft.build/docs"}, "children": ["docs"]},
+                            " and ",
+                            {"tag": "code", "children": ["raft.yaml"]},
+                            " for details"
+                          ]
+                        },
+                        {
+                          "tag": "p",
+                          "children": [
+                            "Unsafe ",
+                            {"tag": "a", "props": {"href": "javascript:alert(1)"}, "children": ["js"]},
+                            ", ",
+                            {"tag": "a", "props": {"href": "data:text/html,<script>alert(1)</script>"}, "children": ["data"]},
+                            ", and ",
+                            {"tag": "a", "props": {"href": "http://example.com"}, "children": ["http"]},
+                            " links"
+                          ]
+                        }
                       ]
                     }""",
                 )
@@ -419,21 +495,105 @@ class ThreadMessageUiTest {
                 onOpenThread = { threadOpenedCount += 1 },
             )
 
-            // Unsafe schemes render their text plainly with NO click handler.
-            for (unsafeLabel in listOf("Js link", "Data link", "Http link")) {
-                onNodeWithText(unsafeLabel, useUnmergedTree = true).assertExists()
-                onNode(hasText(unsafeLabel) and hasClickAction(), useUnmergedTree = true).assertDoesNotExist()
-                onNodeWithText(unsafeLabel, useUnmergedTree = true).performClick()
+            // Both sentences render as single unfragmented RaftText paragraphs (zero FlowRow split around <a> or <code>).
+            onNodeWithText(safeSentence, useUnmergedTree = true).assertExists()
+            onNodeWithText(unsafeSentence, useUnmergedTree = true).assertExists()
+
+            // Unsafe links carry zero LinkAnnotations and clicking their glyph centers opens nothing.
+            val unsafeLayout = textLayoutFor(unsafeSentence)
+            val unsafeAnnotated = unsafeLayout.layoutInput.text
+            assertTrue(
+                unsafeAnnotated.getLinkAnnotations(0, unsafeAnnotated.length).isEmpty(),
+                "javascript:, data:, and http:// anchors must carry zero LinkAnnotations",
+            )
+            for (word in listOf("js", "data", "http")) {
+                val idx = unsafeAnnotated.text.indexOf(word)
+                assertTrue(idx >= 0)
+                val center = unsafeLayout.getBoundingBox(idx + 1).center
+                onNode(hasText(unsafeSentence), useUnmergedTree = true).performTouchInput { click(center) }
                 waitForIdle()
             }
             assertEquals(emptyList(), openedUrls, "unsafe links must never invoke onOpenUrl")
 
-            // Valid https:// link has a click action and invokes the unified URL callback without opening the reply thread.
-            onNode(hasText("Raft docs") and hasClickAction(), useUnmergedTree = true).assertExists()
-            onNodeWithText("Raft docs", useUnmergedTree = true).performClick()
+            // Safe https:// mid-sentence link carries LinkAnnotation.Clickable("https://raft.build/docs") and opens on tap.
+            val safeLayout = textLayoutFor(safeSentence)
+            val safeAnnotated = safeLayout.layoutInput.text
+            val linkRanges = safeAnnotated.getLinkAnnotations(0, safeAnnotated.length)
+            assertEquals(1, linkRanges.size)
+            val clickable = linkRanges.single().item as LinkAnnotation.Clickable
+            assertEquals("https://raft.build/docs", clickable.tag)
+            assertEquals("docs", safeAnnotated.text.substring(linkRanges.single().start, linkRanges.single().end))
+
+            val docsCharIndex = safeAnnotated.text.indexOf("docs") + 1
+            val docsCenter = safeLayout.getBoundingBox(docsCharIndex).center
+            onNode(hasText(safeSentence), useUnmergedTree = true).performTouchInput { click(docsCenter) }
             waitForIdle()
+
             assertEquals(listOf("https://raft.build/docs"), openedUrls)
             assertEquals(0, threadOpenedCount, "tapping inside MessageUiFrame must not trigger row-level thread open")
+        }
+
+    @Test
+    fun tableSharesColumnWidthsAcrossHeaderAndBodyRowsWithUnequalCellLengths() =
+        runRobolectricComposeUiTest {
+            val root =
+                Json.parseToJsonElement(
+                    """{
+                      "tag": "table",
+                      "children": [
+                        {
+                          "tag": "thead",
+                          "children": [
+                            {
+                              "tag": "tr",
+                              "children": [
+                                {"tag": "th", "children": ["ID"]},
+                                {"tag": "th", "children": ["Deployment Environment Configuration"]}
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "tag": "tbody",
+                          "children": [
+                            {
+                              "tag": "tr",
+                              "children": [
+                                {"tag": "td", "children": ["deployment-production-eu-central-cluster-01"]},
+                                {"tag": "td", "children": ["OK"]}
+                              ]
+                            },
+                            {
+                              "tag": "tr",
+                              "children": [
+                                {"tag": "td", "children": ["srv-2"]},
+                                {"tag": "td", "children": ["Degraded — retrying health check"]}
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }""",
+                )
+            showMessageRow(messageItem(projectedMetadata(messageUiWireJson(root))))
+
+            fun bounds(row: Int, col: Int) =
+                onNodeWithTag(messageUiTableCellTestTag(row, col), useUnmergedTree = true)
+                    .fetchSemanticsNode()
+                    .boundsInRoot
+
+            val r0c0 = bounds(0, 0)
+            val r1c0 = bounds(1, 0)
+            val r2c0 = bounds(2, 0)
+            assertTrue(abs(r0c0.left - r1c0.left) <= 0.5f && abs(r1c0.left - r2c0.left) <= 0.5f, "col 0 left aligned: $r0c0 / $r1c0 / $r2c0")
+            assertTrue(abs(r0c0.right - r1c0.right) <= 0.5f && abs(r1c0.right - r2c0.right) <= 0.5f, "col 0 right aligned: $r0c0 / $r1c0 / $r2c0")
+
+            val r0c1 = bounds(0, 1)
+            val r1c1 = bounds(1, 1)
+            val r2c1 = bounds(2, 1)
+            assertTrue(abs(r0c1.left - r1c1.left) <= 0.5f && abs(r1c1.left - r2c1.left) <= 0.5f, "col 1 left aligned: $r0c1 / $r1c1 / $r2c1")
+            assertTrue(abs(r0c1.right - r1c1.right) <= 0.5f && abs(r1c1.right - r2c1.right) <= 0.5f, "col 1 right aligned: $r0c1 / $r1c1 / $r2c1")
+            assertTrue(r0c1.left >= r0c0.right, "col 1 starts after col 0 vertical hairline: $r0c0 vs $r0c1")
         }
 
     @Test
@@ -527,7 +687,8 @@ class ThreadMessageUiTest {
                 onNodeWithTag(MessageUiFrameTestTag, useUnmergedTree = true).assertDoesNotExist()
                 onNodeWithTag(MessageUiFailedNoticeTestTag, useUnmergedTree = true).assertExists()
                 val texts = shownTexts()
-                assertTrue(texts.any { item.body in it }, "$label keeps message body above: $texts")
+                val expectedBody = item.body
+                assertTrue(texts.any { expectedBody in it }, "$label keeps message body above: $texts")
                 assertTrue(texts.any { it == "This view could not be shown." }, "$label shows failed notice: $texts")
             }
         }

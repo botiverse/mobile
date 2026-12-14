@@ -8435,7 +8435,7 @@
     <string name="message_ui_view_source">Ver código fuente</string>
     <string name="message_ui_source_title">Código fuente de la vista de %1$s</string>
     <string name="message_ui_source_label">Código fuente</string>
-    <string name="message_ui_unsupported">Esta vista necesita una versión más reciente de Raft. Recarga para verla.</string>
+    <string name="message_ui_unsupported">Esta vista usa un formato más reciente. Actualiza la aplicación para verla.</string>
     <string name="message_ui_failed">No se pudo mostrar esta vista.</string>
     <string name="message_ui_interactive_hint">Interactivo en la aplicación web o de escritorio.</string>
     <string name="message_ui_chart_invalid">No se puede dibujar el gráfico: %1$s</string>

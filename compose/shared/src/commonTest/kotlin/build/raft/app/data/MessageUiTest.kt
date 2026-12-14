@@ -661,6 +661,294 @@ class MessageUiTest {
         }
     }
 
+    @Test
+    fun chartExtremeFloatValuesNeverCrashAndRejectOutOfRangeOrOverflow() {
+        // 1. Subnormal Double.MIN_VALUE (5e-324) and [5e-324, 1e-323] never underflow step to empty ticks.
+        val subnormalSingle =
+            assertIs<MessageUiChartRead.Valid>(
+                readChartProps(
+                    parseElement("""{"type":"bar","data":[{"d":"Mon","v":5e-324}],"x":"d","y":"v"}"""),
+                ),
+            ).spec
+        val subnormalDomain = messageUiChartDomain(subnormalSingle)
+        assertTrue(subnormalDomain.ticks.isNotEmpty() && subnormalDomain.ticks.all(Double::isFinite))
+        assertTrue(subnormalDomain.low.isFinite() && subnormalDomain.high.isFinite())
+
+        val subnormalPairTicks = chartTicks(Double.MIN_VALUE, 1e-323)
+        assertTrue(subnormalPairTicks.isNotEmpty() && subnormalPairTicks.all(Double::isFinite))
+
+        // 2. Line chart with [-1e308, 1e308] (max - min = Infinity) is rejected by readChartProps,
+        //    and direct chartTicks / messageUiChartDomain calls also never throw or return empty ticks.
+        assertIs<MessageUiChartRead.Invalid>(
+            readChartProps(
+                parseElement("""{"type":"line","data":[{"d":"Mon","v":-1e308},{"d":"Tue","v":1e308}],"x":"d","y":"v"}"""),
+            ),
+        )
+        val overflowTicks = chartTicks(-1e308, 1e308)
+        assertTrue(overflowTicks.isNotEmpty() && overflowTicks.all(Double::isFinite))
+        val overflowSpec =
+            MessageUiChartSpec(
+                type = MessageUiChartType.Line,
+                labels = listOf("Mon", "Tue"),
+                series = listOf(MessageUiChartSeries("v", listOf(-1e308, 1e308))),
+                title = null,
+                yLabel = null,
+                height = 220,
+                stacked = false,
+                format = MessageUiChartFormat.Number,
+                totalRows = 2,
+            )
+        val overflowDomain = messageUiChartDomain(overflowSpec)
+        assertTrue(overflowDomain.ticks.isNotEmpty() && overflowDomain.low.isFinite() && overflowDomain.high.isFinite())
+
+        // 3. Stacked chart with [1e308, 1e308] (sum = Infinity) and [8e14, 8e14] (sum = 1.6e15 > CHART_MAX_ABS_VALUE) are rejected.
+        assertIs<MessageUiChartRead.Invalid>(
+            readChartProps(
+                parseElement("""{"type":"bar","stacked":true,"data":[{"d":"Mon","a":1e308,"b":1e308}],"x":"d","y":["a","b"]}"""),
+            ),
+        )
+        assertIs<MessageUiChartRead.Invalid>(
+            readChartProps(
+                parseElement("""{"type":"area","stacked":true,"data":[{"d":"Mon","a":8e14,"b":8e14}],"x":"d","y":["a","b"]}"""),
+            ),
+        )
+        val rawStackedOverflowDomain =
+            messageUiChartDomain(
+                MessageUiChartSpec(
+                    type = MessageUiChartType.Bar,
+                    labels = listOf("Mon"),
+                    series = listOf(MessageUiChartSeries("a", listOf(1e308)), MessageUiChartSeries("b", listOf(1e308))),
+                    title = null,
+                    yLabel = null,
+                    height = 220,
+                    stacked = true,
+                    format = MessageUiChartFormat.Number,
+                    totalRows = 1,
+                ),
+            )
+        assertTrue(rawStackedOverflowDomain.ticks.isNotEmpty())
+
+        // 4. Values exceeding ±CHART_MAX_ABS_VALUE (±1e15), such as 1.1e15, are rejected even alongside normal rows.
+        assertIs<MessageUiChartRead.Invalid>(
+            readChartProps(
+                parseElement("""{"type":"line","data":[{"d":"Mon","v":10},{"d":"Tue","v":1.1e15}],"x":"d","y":"v"}"""),
+            ),
+        )
+        assertIs<MessageUiChartRead.Invalid>(
+            readChartProps(
+                parseElement("""{"type":"line","data":[{"d":"Mon","v":"-1.1e15"}],"x":"d","y":"v"}"""),
+            ),
+        )
+        assertIs<MessageUiChartRead.Valid>(
+            readChartProps(
+                parseElement("""{"type":"line","data":[{"d":"Mon","v":1e15}],"x":"d","y":"v"}"""),
+            ),
+        )
+
+        // 5. Non-finite chartTicks inputs never return an empty list.
+        assertEquals(listOf(0.0, 1.0), chartTicks(Double.NaN, 5.0))
+        assertEquals(listOf(0.0, 1.0), chartTicks(0.0, Double.POSITIVE_INFINITY))
+        assertEquals(listOf(5.0), chartTicks(5.0, 2.0))
+    }
+
+    @Test
+    fun snapshotExceeding256KiBUtf8BytesReturnsUnsupported() {
+        // Multi-byte UTF-8 CJK props payload: ~90,000 chars (< 262,144 chars, > 262,144 UTF-8 bytes).
+        val cjkChunk = "你".repeat(9_000) // 27,000 UTF-8 bytes per key
+        val oversizeSnapshot =
+            buildJsonObject {
+                put("protocolVersion", 2)
+                put("stateSeq", 0)
+                put(
+                    "root",
+                    buildJsonObject {
+                        put("tag", "div")
+                        put(
+                            "props",
+                            buildJsonObject {
+                                repeat(11) { idx -> put("p$idx", cjkChunk) } // 11 * 27,000 = 297,000 UTF-8 bytes > 256 KiB
+                            },
+                        )
+                        put("children", buildJsonArray { add(JsonPrimitive("ok")) })
+                    },
+                )
+            }
+        assertTrue(oversizeSnapshot.toString().encodeToByteArray().size > MESSAGE_UI_MAX_SNAPSHOT_BYTES)
+        assertFalse(isJsonDepthAndUtf8WithinBounds(oversizeSnapshot))
+
+        val oversizeActionMetadata =
+            buildJsonObject {
+                put("kind", "message-ui")
+                put("version", 1)
+                put("source", "export default () => <div>ok</div>")
+                put("sourceHash", MESSAGE_UI_FIXTURE_SOURCE_HASH)
+                put("registryVersion", "raft-message-ui@1")
+                put("snapshot", oversizeSnapshot)
+            }
+
+        assertEquals(ReadMessageUi.Unsupported, readMessageUi(oversizeActionMetadata))
+        val projected = metadataOf(oversizeActionMetadata.toString())
+        assertEquals(ReadMessageUi.Unsupported, readMessageUiFromMetadata(projected))
+        assertEquals(ResolvedMessageUi.Unsupported, resolveMessageUiFromMetadata(projected))
+    }
+
+    @Test
+    fun deeplyNested120LevelPropsJsonDegradesSafelyWithoutStackOverflow() {
+        var deepProps: JsonObject = buildJsonObject { put("leaf", 1) }
+        repeat(120) {
+            val child = deepProps
+            deepProps = buildJsonObject { put("nested", child) }
+        }
+        val deepRoot =
+            buildJsonObject {
+                put("tag", "div")
+                put("props", deepProps)
+            }
+        val deepSnapshot =
+            buildJsonObject {
+                put("protocolVersion", 2)
+                put("stateSeq", 0)
+                put("root", deepRoot)
+            }
+
+        assertFalse(isJsonDepthAndUtf8WithinBounds(deepSnapshot))
+        assertEquals(
+            ValidatedMessageUiSnapshot.Failed,
+            validateMessageUiSnapshot(MessageUiSnapshot(protocolVersion = 2, stateSeq = 0, root = deepRoot)),
+        )
+
+        val wire =
+            WireActionCardMetadata(
+                kind = MESSAGE_UI_KIND,
+                version = MESSAGE_UI_VERSION,
+                source = JsonPrimitive("export default () => <div/>"),
+                sourceHash = JsonPrimitive(MESSAGE_UI_FIXTURE_SOURCE_HASH),
+                registryVersion = JsonPrimitive(MESSAGE_UI_REGISTRY_VERSION),
+                snapshot = deepSnapshot,
+            )
+        val projected = wire.toMessageItemMetadata()
+        assertTrue(hasMessageUiMetadata(projected))
+        assertEquals(ReadMessageUi.Unsupported, readMessageUiFromMetadata(projected))
+        assertEquals(ResolvedMessageUi.Unsupported, resolveMessageUiFromMetadata(projected))
+
+        // Deeply nested JsonArrays in props also fail iteratively without recursion.
+        var deepArray: JsonElement = JsonArray(listOf(JsonPrimitive(1)))
+        repeat(120) {
+            val child = deepArray
+            deepArray = JsonArray(listOf(child))
+        }
+        val deepArrayRoot =
+            buildJsonObject {
+                put("tag", "div")
+                put("props", buildJsonObject { put("arr", deepArray) })
+            }
+        assertFalse(isJsonDepthAndUtf8WithinBounds(deepArrayRoot))
+        assertEquals(
+            ValidatedMessageUiSnapshot.Failed,
+            validateMessageUiSnapshot(MessageUiSnapshot(protocolVersion = 2, stateSeq = 0, root = deepArrayRoot)),
+        )
+    }
+
+    @Test
+    fun chartCountCapAndChartTextBudgetDegradeToFailed() {
+        val oneChart =
+            parseElement(
+                """{"tag":"Chart","props":{"type":"line","x":"d","y":"v","data":[{"d":"Mon","v":1}]}}""",
+            )
+        fun rootWithCharts(count: Int): JsonObject =
+            buildJsonObject {
+                put("tag", "div")
+                put("children", JsonArray(List(count) { oneChart }))
+            }
+
+        assertIs<ValidatedMessageUiSnapshot.Ok>(
+            validateMessageUiSnapshot(MessageUiSnapshot(2, 0, rootWithCharts(MAX_SNAPSHOT_CHARTS))),
+        )
+        assertEquals(
+            ValidatedMessageUiSnapshot.Failed,
+            validateMessageUiSnapshot(MessageUiSnapshot(2, 0, rootWithCharts(MAX_SNAPSHOT_CHARTS + 1))),
+        )
+
+        // Chart labels count toward MAX_SNAPSHOT_TEXT_CHARS (32,768): 350 rows * 100-char label = 35,000 > 32,768.
+        val longLabel = "L".repeat(100)
+        val heavyChartRows =
+            JsonArray(
+                List(350) { idx ->
+                    buildJsonObject {
+                        put("d", "$longLabel$idx")
+                        put("v", idx)
+                    }
+                },
+            )
+        val heavyChartRoot =
+            buildJsonObject {
+                put("tag", "div")
+                put(
+                    "children",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("tag", "Chart")
+                                put(
+                                    "props",
+                                    buildJsonObject {
+                                        put("type", "bar")
+                                        put("x", "d")
+                                        put("y", "v")
+                                        put("data", heavyChartRows)
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+            }
+        assertEquals(
+            ValidatedMessageUiSnapshot.Failed,
+            validateMessageUiSnapshot(MessageUiSnapshot(2, 0, heavyChartRoot)),
+        )
+    }
+
+    @Test
+    fun linkValidationRejectsUnicodeFormatBidiCharsAndNonAsciiHostsWhileAllowingPunycode() {
+        // Unicode Format (`Cf`: RLO U+202E, ZWSP U+200B, LRM U+200E, BOM U+FEFF) rejected anywhere in URL.
+        assertNull(messageUiLinkHref("https://evil.com\u202Egpj.exe/a"))
+        assertNull(messageUiLinkHref("https://example.com/\u200Bhidden"))
+        assertNull(messageUiLinkHref("https://example.com/\u200Epath"))
+        assertNull(messageUiLinkHref("https://example.com/\uFEFFpath"))
+
+        // Fullwidth dots and raw Unicode homograph hosts rejected.
+        assertNull(messageUiLinkHref("https://evil\uFF0Ecom/"))
+        assertNull(messageUiLinkHref("https://evil\u3002com/"))
+        assertNull(messageUiLinkHref("https://evil\uFF61com/"))
+        assertNull(messageUiLinkHref("https://\u0430pple.com/")) // Cyrillic 'а'
+
+        // Valid ASCII punycode and case-insensitive HTTPS:// scheme normalization succeed.
+        assertEquals("https://xn--bcher-kva.example/ok", messageUiLinkHref("https://xn--bcher-kva.example/ok"))
+        assertEquals("https://raft.build/docs", messageUiLinkHref("HTTPS://raft.build/docs"))
+    }
+
+    @Test
+    fun peekResolvedMessageUiFromMetadataReturnsNullWhenColdAndHitWhenWarm() {
+        val uniqueHash = "a".repeat(63) + "f"
+        val coldWireJson =
+            buildJsonObject {
+                put("kind", "message-ui")
+                put("version", 1)
+                put("source", "export default () => <p>cold cache check</p>")
+                put("sourceHash", uniqueHash)
+                put("registryVersion", "raft-message-ui@1")
+                put(
+                    "snapshot",
+                    parseElement("""{"protocolVersion":2,"stateSeq":0,"root":{"tag":"p","children":["cold"]}}"""),
+                )
+            }.toString()
+        val metadata = metadataOf(coldWireJson)
+        assertNull(peekResolvedMessageUiFromMetadata(metadata), "cold payload is not in memory cache yet")
+        val resolved = assertIs<ResolvedMessageUi.Ready>(resolveMessageUiFromMetadata(metadata))
+        assertSame(resolved, peekResolvedMessageUiFromMetadata(metadata), "warm payload hits cache on frame 0")
+    }
+
     companion object {
         const val MESSAGE_UI_FIXTURE_SOURCE_HASH =
             "2d7a6a2a2cb6d8fc3e73313321e55ac252d9551602ba3461daa3fb69cc4fa729"

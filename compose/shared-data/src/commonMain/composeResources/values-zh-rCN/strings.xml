@@ -8436,7 +8436,7 @@
     <string name="message_ui_view_source">查看源代码</string>
     <string name="message_ui_source_title">%1$s 的视图源代码</string>
     <string name="message_ui_source_label">源代码</string>
-    <string name="message_ui_unsupported">这个视图需要更新版本的 Raft。重新加载后即可查看。</string>
+    <string name="message_ui_unsupported">此视图使用了较新的格式，升级应用后即可查看。</string>
     <string name="message_ui_failed">这个视图无法显示。</string>
     <string name="message_ui_interactive_hint">可在网页或桌面端交互。</string>
     <string name="message_ui_chart_invalid">无法绘制图表：%1$s</string>
