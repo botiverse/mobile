@@ -36,6 +36,7 @@ import build.raft.app.thread.SharedThreadStore
 import build.raft.app.thread.ThreadHeldFactsMerge
 import build.raft.app.thread.ThreadTransientLocalSendIdPrefix
 import build.raft.app.thread.preserveStableTimelineFrom
+import build.raft.app.thread.resolveThreadRouteIdentity
 import build.raft.app.thread.threadActionCard
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -490,7 +491,9 @@ class ThreadRefreshSyncCoreMergeTest {
         assertTrue("m5" in cachedIds, "cached payload has older page: $cachedIds")
         assertTrue("m10" in cachedIds, "cached payload has existing row: $cachedIds")
         assertTrue("m11" in cachedIds, "cached payload has live row that landed during suspension: $cachedIds")
-        assertTrue(localSendId in cachedIds, "cached payload has local send that landed during suspension: $cachedIds")
+        // Transient sending rows are stripped from the memory cache by design (`withoutTransientLocalSendingMessages`),
+        // while staying on screen.
+        assertTrue(localSendId in store.state.value.payload.messages.map { it.id })
         scope.cancel()
     }
 
@@ -533,8 +536,8 @@ class ThreadRefreshSyncCoreMergeTest {
         val cached = requireNotNull(dataSource.cachedPayload("channel-1")) { "rebased mutation must update memory cache" }
         val cachedIds = cached.messages.map { it.id }
         assertTrue("m11" in cachedIds, "cached payload has live row: $cachedIds")
-        assertTrue(localSendId in cachedIds, "cached payload has local send: $cachedIds")
         assertEquals(listOf("🔥"), cached.messages.first { it.id == "m10" }.reactions.map { it.emoji })
+        assertTrue(localSendId in store.state.value.payload.messages.map { it.id })
         scope.cancel()
     }
 
@@ -566,19 +569,26 @@ class ThreadRefreshSyncCoreMergeTest {
         gate.reached.await()
 
         store.startLocalSendForCurrentOwner(dataSource, localPendingMessage(localSendId, "just sent"))
-        val liveJob =
-            launch {
-                store.accept(SharedThreadIntent.ApplyRealtimeEvent(MessageNew(message(id = "m13", seq = 13, body = "live"))))
-            }
+        // Mark the local send failed so it is retained by `cachePayload` (which strips transient
+        // `sending` rows), proving `runRealtimeGapRecovery`'s rebased `cacheCanonicalPayload`
+        // wrote the rebased timeline without relying on any subsequent realtime event.
+        store.accept(
+            SharedThreadIntent.ApplyLocalSendFailure(
+                messageId = localSendId,
+                errorCode = "network",
+                errorMessage = "offline",
+                expectedProvenance = requireNotNull(dataSource.currentReplyCacheProvenance()),
+                expectedRoute = store.state.value.payload.resolveThreadRouteIdentity(),
+            ),
+        )
         gate.release.complete(Unit)
         catchUpJob.join()
         gapCatchUps.joinAll()
-        liveJob.join()
 
         val cached = requireNotNull(dataSource.cachedPayload("channel-1")) { "rebased gap catch-up must update memory cache" }
         val cachedIds = cached.messages.map { it.id }
         assertTrue("x10" in cachedIds && "m12" in cachedIds, "cached payload has latest page: $cachedIds")
-        assertTrue(localSendId in cachedIds, "cached payload has local send: $cachedIds")
+        assertTrue(localSendId in cachedIds, "cached payload has failed local send that landed during suspension: $cachedIds")
         scope.cancel()
     }
 
