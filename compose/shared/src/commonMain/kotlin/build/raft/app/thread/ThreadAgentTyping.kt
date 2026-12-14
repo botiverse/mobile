@@ -555,7 +555,11 @@ internal fun ThreadAgentTypingLine(typing: ThreadAgentTypingUi, modifier: Modifi
     val typingSentence = formatAgentTypingSentence(agentTypingSentenceTemplates(), typing.agents.map { it.name })
     val workingNow = typing.workingNow
     Box(
-        modifier = modifier.fillMaxWidth().height(ThreadAgentTypingLineHeight),
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .height(ThreadAgentTypingLineHeight)
+                .threadAgentStatusOccupiesAboveComposer(),
         contentAlignment = Alignment.BottomStart,
     ) {
         if (typingSentence.isNotEmpty()) {

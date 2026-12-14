@@ -4,11 +4,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -17,6 +19,7 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
@@ -26,7 +29,23 @@ import build.raft.app.data.AppLocale
 import build.raft.app.data.RaftAndroidSqlDatabaseContext
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.resources.StringDesc
+import build.raft.app.thread.ThreadAgentTypingLine
+import build.raft.app.thread.ThreadAgentTypingUi
 import build.raft.app.thread.ThreadComposerDock
+import build.raft.app.thread.ThreadTypingAgent
+import build.raft.app.thread.ThreadWorkerConversationLine
+import build.raft.app.thread.ThreadWorkerConversationRow
+import build.raft.app.thread.ThreadWorkerConversationUi
+import build.raft.app.thread.WorkerLineParts
+import build.raft.app.thread.WorkerLineScope
+import build.raft.app.thread.WorkerLineTone
+import build.raft.designsystem.components.LocalRaftToastAvoidanceActive
+import build.raft.designsystem.components.LocalRaftToastHostState
+import build.raft.designsystem.components.RaftMessageListJumpControls
+import build.raft.designsystem.components.RaftMessageListJumpPill
+import build.raft.designsystem.components.RaftToastHost
+import build.raft.designsystem.components.RaftToastHostState
+import build.raft.designsystem.components.RaftToastViewportOffset
 import build.raft.designsystem.theme.RaftAppearance
 import build.raft.designsystem.theme.RaftTheme
 import kotlin.test.AfterTest
@@ -138,11 +157,182 @@ class ThreadMentionCardFloatUiTest {
             onNodeWithTag(PendingMentionActionRowTargetTestTag, useUnmergedTree = true).assertIsDisplayed()
         }
 
+    @Test
+    fun typingLineAndWorkerLineStackBelowTheFloatingMentionCard() =
+        runRobolectricComposeUiTest {
+            val floatStack = ThreadComposerFloatStack()
+            var mode by mutableStateOf(0) // 0 = none, 1 = typing line, 2 = worker line
+            setContent {
+                Page(
+                    showCard = true,
+                    floatStack = floatStack,
+                    listOverlay = {
+                        when (mode) {
+                            1 ->
+                                ThreadAgentTypingLine(
+                                    typing =
+                                        ThreadAgentTypingUi(
+                                            serverId = "srv-1",
+                                            agents = listOf(ThreadTypingAgent("a-1", "Kirby", null)),
+                                        ),
+                                    modifier = Modifier.align(Alignment.BottomCenter).testTag(TypingLineTag),
+                                )
+                            2 ->
+                                ThreadWorkerConversationLine(
+                                    workerLine =
+                                        ThreadWorkerConversationUi(
+                                            serverId = "srv-1",
+                                            rows =
+                                                listOf(
+                                                    ThreadWorkerConversationRow(
+                                                        agentId = "a-1",
+                                                        agentName = "Kirby",
+                                                        named = true,
+                                                        avatarWireValue = null,
+                                                        worker = "w1",
+                                                        parts =
+                                                            WorkerLineParts(
+                                                                who = "Kirby",
+                                                                tail = "running tests",
+                                                                tone = WorkerLineTone.Default,
+                                                                scope = WorkerLineScope.Tail,
+                                                                urgency = 0L,
+                                                                heldMs = 0L,
+                                                            ),
+                                                    )
+                                                ),
+                                            line =
+                                                WorkerLineParts(
+                                                    who = "Kirby",
+                                                    tail = "running tests",
+                                                    tone = WorkerLineTone.Default,
+                                                    scope = WorkerLineScope.Tail,
+                                                    urgency = 0L,
+                                                    heldMs = 0L,
+                                                ),
+                                            popoverTitle = "Workers",
+                                        ),
+                                    modifier = Modifier.align(Alignment.BottomCenter),
+                                )
+                        }
+                    },
+                )
+            }
+
+            val cardAlone = onNodeWithTag(ThreadComposerFloatingMentionCardTestTag).getBoundsInRoot()
+
+            mode = 1
+            waitForIdle()
+            val typingBounds = onNodeWithTag(TypingLineTag).getBoundsInRoot()
+            val cardOverTyping = onNodeWithTag(ThreadComposerFloatingMentionCardTestTag).getBoundsInRoot()
+            assertNear(typingBounds.top - ThreadComposerFloatingCardGap, cardOverTyping.bottom, "card did not sit 6dp above typing line")
+            assertTrue(cardOverTyping.bottom < cardAlone.bottom, "card did not lift above typing line")
+
+            mode = 2
+            waitForIdle()
+            val workerBounds = onNodeWithTag("worker-conversation-line").getBoundsInRoot()
+            val cardOverWorker = onNodeWithTag(ThreadComposerFloatingMentionCardTestTag).getBoundsInRoot()
+            assertNear(workerBounds.top - ThreadComposerFloatingCardGap, cardOverWorker.bottom, "card did not sit 6dp above worker line")
+
+            mode = 0
+            waitForIdle()
+            val cardAfterClear = onNodeWithTag(ThreadComposerFloatingMentionCardTestTag).getBoundsInRoot()
+            assertNear(cardAlone.bottom, cardAfterClear.bottom, "card did not return after status line cleared")
+        }
+
+    @Test
+    fun jumpControlsAndToastsStayAboveTheFloatingMentionCardAndStatusLine() =
+        runRobolectricComposeUiTest {
+            val floatStack = ThreadComposerFloatStack()
+            val toastHostState = RaftToastHostState()
+            var showCard by mutableStateOf(false)
+            var showTyping by mutableStateOf(false)
+            setContent {
+                RaftTheme(appearance = RaftAppearance.Light) {
+                    Box(Modifier.fillMaxSize()) {
+                        CompositionLocalProvider(
+                            LocalRaftToastHostState provides toastHostState,
+                            LocalRaftToastAvoidanceActive provides true,
+                        ) {
+                            Page(
+                                showCard = showCard,
+                                floatStack = floatStack,
+                                listOverlay = {
+                                    if (showTyping) {
+                                        ThreadAgentTypingLine(
+                                            typing =
+                                                ThreadAgentTypingUi(
+                                                    serverId = "srv-1",
+                                                    agents = listOf(ThreadTypingAgent("a-1", "Kirby", null)),
+                                                ),
+                                            modifier = Modifier.align(Alignment.BottomCenter).testTag(TypingLineTag),
+                                        )
+                                    }
+                                    RaftMessageListJumpControls(
+                                        modifier =
+                                            Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .padding(bottom = floatStack.jumpControlsBottomInset),
+                                    ) {
+                                        RaftMessageListJumpPill(
+                                            text = "Back to bottom",
+                                            onClick = {},
+                                            modifier = Modifier.testTag(JumpPillTag),
+                                        )
+                                    }
+                                },
+                            )
+                            RaftToastHost(toastHostState)
+                        }
+                    }
+                }
+            }
+
+            val pillAtRest = onNodeWithTag(JumpPillTag).getBoundsInRoot()
+            assertEquals(0.dp, floatStack.jumpControlsBottomInset)
+
+            // Mention card alone lifts both jump pill and toast cleanly above the card.
+            showCard = true
+            runOnIdle { toastHostState.show("Copied link") }
+            waitForIdle()
+            val cardAlone = onNodeWithTag(ThreadComposerFloatingMentionCardTestTag).getBoundsInRoot()
+            val pillOverCard = onNodeWithTag(JumpPillTag).getBoundsInRoot()
+            val toastOverCard = onNodeWithText("Copied link").getBoundsInRoot()
+            assertTrue(pillOverCard.bottom < cardAlone.top, "jump pill $pillOverCard overlapped mention card $cardAlone")
+            assertTrue(pillOverCard.bottom < pillAtRest.bottom, "jump pill did not lift above mention card")
+            assertTrue(
+                toastOverCard.bottom <= cardAlone.top - RaftToastViewportOffset + 1.dp,
+                "toast $toastOverCard did not clear mention card $cardAlone by $RaftToastViewportOffset",
+            )
+
+            // Status line underneath pushes mention card, jump pill, and toast up together in order.
+            showTyping = true
+            waitForIdle()
+            val typingBounds = onNodeWithTag(TypingLineTag).getBoundsInRoot()
+            val cardStacked = onNodeWithTag(ThreadComposerFloatingMentionCardTestTag).getBoundsInRoot()
+            val pillStacked = onNodeWithTag(JumpPillTag).getBoundsInRoot()
+            val toastStacked = onNodeWithText("Copied link").getBoundsInRoot()
+            assertTrue(cardStacked.bottom < typingBounds.top, "card $cardStacked overlapped typing line $typingBounds")
+            assertTrue(pillStacked.bottom < cardStacked.top, "jump pill $pillStacked overlapped stacked card $cardStacked")
+            assertTrue(
+                toastStacked.bottom <= cardStacked.top - RaftToastViewportOffset + 1.dp,
+                "toast $toastStacked did not clear stacked mention card $cardStacked",
+            )
+
+            // Clearing card drops jump controls back down to typing line clearance.
+            showCard = false
+            waitForIdle()
+            val pillOverTyping = onNodeWithTag(JumpPillTag).getBoundsInRoot()
+            assertTrue(pillOverTyping.bottom < typingBounds.top, "jump pill $pillOverTyping overlapped typing line $typingBounds")
+            assertTrue(pillOverTyping.bottom > pillStacked.bottom, "jump pill did not drop after mention card cleared")
+        }
+
     @androidx.compose.runtime.Composable
     private fun Page(
         showCard: Boolean,
         floatStack: ThreadComposerFloatStack? = null,
         onEvent: (String, String?) -> Unit = { _, _ -> },
+        listOverlay: @androidx.compose.runtime.Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {},
     ) {
         RaftTheme(appearance = RaftAppearance.Light) {
             val portal = remember { ThreadComposerSuggestionPortalState() }
@@ -152,7 +342,9 @@ class ThreadMentionCardFloatUiTest {
             ) {
                 // As ThreadRouteScaffold: the list's box over the composer dock.
                 Column(Modifier.fillMaxSize()) {
-                    Box(Modifier.weight(1f).fillMaxWidth().testTag(ListTag))
+                    Box(Modifier.weight(1f).fillMaxWidth().testTag(ListTag)) {
+                        listOverlay()
+                    }
                     ThreadComposerDock {
                         ThreadComposerContent(
                             payload =
@@ -175,6 +367,8 @@ class ThreadMentionCardFloatUiTest {
 
     private companion object {
         const val ListTag = "float-test-list"
+        const val TypingLineTag = "float-test-typing-line"
+        const val JumpPillTag = "float-test-jump-pill"
 
         val voltaNotInChannel =
             RaftPendingMentionActionItem(

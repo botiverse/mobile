@@ -56,12 +56,15 @@ import build.raft.app.members.originLabel
 import build.raft.app.raftComposerImagePickerIsStrictImage
 import build.raft.app.shell.raftWindowWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -84,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.ComposerFocusOnOpen
 import build.raft.app.members.LocalRaftChannelJointServers
 import build.raft.app.LocalThreadComposerExpandState
+import build.raft.app.LocalThreadComposerFloatStack
 import build.raft.app.PendingMentionTargetMap
 import build.raft.app.RAFT_FILE_PREVIEW_IMAGE_COMPRESSION_ERROR_CODE
 import build.raft.app.RaftAgentStatusResolver
@@ -1347,6 +1351,21 @@ internal fun ThreadComposerDock(
     composer: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
+    val floatStack = LocalThreadComposerFloatStack.current
+    val dockTopPadding = if (expanded) 12.dp else 8.dp
+    val latestKeyboardLiftPx by rememberUpdatedState(keyboardLiftPx)
+    if (floatStack != null) {
+        SideEffect {
+            floatStack.dockTopPadding = dockTopPadding
+            floatStack.composerKeyboardLiftPx = { with(density) { latestKeyboardLiftPx() } }
+        }
+        DisposableEffect(floatStack) {
+            onDispose {
+                floatStack.dockTopPadding = 0.dp
+                floatStack.composerKeyboardLiftPx = { 0f }
+            }
+        }
+    }
     Column(
         modifier =
             modifier
@@ -1366,7 +1385,7 @@ internal fun ThreadComposerDock(
                     .raftSafeAreaHorizontalPadding()
                     .padding(
                         start = edgePadding,
-                        top = if (expanded) 12.dp else 8.dp,
+                        top = dockTopPadding,
                         end = edgePadding,
                     )
                     .then(composerModifier)
