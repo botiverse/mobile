@@ -4322,6 +4322,166 @@ NSString *const RaftBridgeCallbackKey = @"callback";
     NSLog(@"[SlockPerfScene] action=%@ scene=%@", action, sceneName);
 }
 
+static NSString *RaftPerfMarkerSafeToken(NSString *raw, NSString *fallback) {
+    if (raw.length == 0 || raw.length > 64) {
+        return fallback;
+    }
+    for (NSUInteger i = 0; i < raw.length; i++) {
+        unichar c = [raw characterAtIndex:i];
+        BOOL allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                       (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+        if (!allowed) {
+            return fallback;
+        }
+    }
+    return raw;
+}
+
+static BOOL RaftPerfMarkerIsShortHexHash(NSString *value) {
+    if (value.length == 0 || value.length > 8) {
+        return NO;
+    }
+    for (NSUInteger i = 0; i < value.length; i++) {
+        unichar c = [value characterAtIndex:i];
+        BOOL isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        if (!isHex) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+static BOOL RaftPerfMarkerIsNonNegativeInt(NSString *value) {
+    if (value.length == 0 || value.length > 12) {
+        return NO;
+    }
+    for (NSUInteger i = 0; i < value.length; i++) {
+        unichar c = [value characterAtIndex:i];
+        if (c < '0' || c > '9') {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+static NSString *RaftPerfMarkerSanitizeThreadHash(NSString *raw) {
+    NSString *lower = raw.lowercaseString;
+    if ([lower isEqualToString:@"unknown"] || [lower isEqualToString:@"none"] ||
+        RaftPerfMarkerIsShortHexHash(lower)) {
+        return lower;
+    }
+    return @"unknown";
+}
+
+static NSString *RaftPerfMarkerSanitizeSceneId(NSString *rawSceneId, NSString *safeRoute) {
+    if (rawSceneId.length == 0 || [rawSceneId isEqualToString:safeRoute]) {
+        return safeRoute;
+    }
+    NSString *prefix = [safeRoute stringByAppendingString:@":"];
+    if ([rawSceneId hasPrefix:prefix]) {
+        NSString *suffix = [rawSceneId substringFromIndex:prefix.length];
+        if ([suffix isEqualToString:@"unknown"] || [suffix isEqualToString:@"none"] ||
+            RaftPerfMarkerIsShortHexHash(suffix)) {
+            return rawSceneId;
+        }
+    }
+    return safeRoute;
+}
+
+static BOOL RaftPerfMarkerIsScriptPerfPhase(NSString *phase) {
+    static NSSet<NSString *> *phases = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        phases = [NSSet setWithArray:@[
+            @"thread_open",
+            @"channel_switch",
+            @"composer_first_char",
+            @"webview_open",
+            @"foreground_resume",
+            @"thread_reply_ime_toggle",
+            @"tasks_tab_open_and_filter",
+            @"server_drawer_swipe",
+            @"activity_scroll_and_swipe",
+            @"global_search_typeahead",
+            @"members_directory_and_detail_push",
+            @"ds_list_scroll"
+        ]];
+    });
+    return [phases containsObject:phase];
+}
+
+static NSString *RaftPerfMarkerSanitizeMetadataValue(NSString *key, id rawValue) {
+    static NSSet<NSString *> *numericKeys = nil;
+    static NSSet<NSString *> *booleanKeys = nil;
+    static NSDictionary<NSString *, NSSet<NSString *> *> *closedSets = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        numericKeys = [NSSet setWithArray:@[
+            @"network_ms", @"recompose_layout_ms", @"queryLen", @"messages", @"attempt",
+            @"tasks", @"channels", @"attachments", @"bodyLength", @"httpCode", @"errorBytes",
+            @"generation", @"reconcileGeneration", @"width", @"height",
+            @"budgetMs", @"layoutBudgetMs", @"drawBudgetMs"
+        ]];
+        booleanKeys = [NSSet setWithArray:@[
+            @"refresh", @"anchor", @"primaryTab", @"visitedBefore", @"hasSnapshot",
+            @"refreshing", @"activeThread", @"asTask", @"hasText",
+            @"withinBudget", @"layoutWithinBudget", @"drawWithinBudget"
+        ]];
+        NSSet<NSString *> *tabValues = [NSSet setWithArray:@[
+            @"home", @"tasks", @"activity", @"agents", @"settings", @"search", @"members",
+            @"more", @"dm", @"inbox", @"channels", @"discover", @"profile", @"workspace",
+            @"notes", @"artifacts"
+        ]];
+        closedSets = @{
+            @"result" : [NSSet setWithArray:@[
+                @"ok", @"empty", @"error", @"success", @"failure", @"failed", @"exception",
+                @"cancelled", @"timeout", @"aborted", @"retry", @"skipped", @"cached", @"network"
+            ]],
+            @"status" : [NSSet setWithArray:@[
+                @"ready", @"loading", @"empty", @"error", @"failed", @"idle", @"unknown",
+                @"cached", @"stale", @"offline", @"rendered"
+            ]],
+            @"kind" : [NSSet setWithArray:@[
+                @"channel", @"dm", @"thread", @"task", @"agent_dm", @"group_dm"
+            ]],
+            @"tab" : tabValues,
+            @"from" : tabValues,
+            @"to" : tabValues
+        };
+    });
+
+    if ([numericKeys containsObject:key]) {
+        if ([rawValue isKindOfClass:NSNumber.class]) {
+            if (CFGetTypeID((__bridge CFTypeRef)rawValue) == CFBooleanGetTypeID()) {
+                return nil;
+            }
+            long long numVal = [(NSNumber *)rawValue longLongValue];
+            return numVal >= 0 ? [NSString stringWithFormat:@"%lld", numVal] : nil;
+        }
+        NSString *strVal = RaftBridgeString(rawValue);
+        return RaftPerfMarkerIsNonNegativeInt(strVal) ? strVal : nil;
+    }
+
+    if ([booleanKeys containsObject:key]) {
+        if ([rawValue isKindOfClass:NSNumber.class] &&
+            CFGetTypeID((__bridge CFTypeRef)rawValue) == CFBooleanGetTypeID()) {
+            return [(NSNumber *)rawValue boolValue] ? @"true" : @"false";
+        }
+        NSString *lower = RaftBridgeString(rawValue).lowercaseString;
+        if ([lower isEqualToString:@"true"] || [lower isEqualToString:@"false"]) {
+            return lower;
+        }
+        return nil;
+    }
+
+    NSSet<NSString *> *allowed = closedSets[key];
+    if (allowed != nil) {
+        NSString *lower = RaftBridgeString(rawValue).lowercaseString;
+        return [allowed containsObject:lower] ? lower : nil;
+    }
+    return nil;
+}
+
 - (void)performanceMarker:(NSDictionary *)args {
     NSDictionary *params = RaftBridgeParams(args);
     NSString *routeName = RaftBridgeString(params[@"routeName"]);
@@ -4330,17 +4490,67 @@ NSString *const RaftBridgeCallbackKey = @"callback";
         return;
     }
     [RaftIosDisplayLinkJankTracker notePerformanceMarkerWithRoute:routeName phase:phase];
-    NSString *sceneId = RaftBridgeString(params[@"sceneId"]);
-    NSString *event = RaftBridgeString(params[@"event"]);
-    NSString *threadHash = RaftBridgeString(params[@"threadHash"]);
-    NSString *duration = params[@"durationMs"] ? [NSString stringWithFormat:@" durationMs=%@", params[@"durationMs"]] : @"";
-    NSLog(@"[SlockPerfMarker] sceneId=%@ route=%@ phase=%@ event=%@ threadHash=%@%@",
-          sceneId.length > 0 ? sceneId : @"unknown",
-          routeName.length > 0 ? routeName : @"unknown",
-          phase.length > 0 ? phase : @"unknown",
-          event.length > 0 ? event : @"instant",
-          threadHash.length > 0 ? threadHash : @"unknown",
-          duration);
+    NSString *sanitizedRoute = RaftPerfMarkerSafeToken(routeName, @"unknown");
+    NSString *sanitizedPhase = RaftPerfMarkerSafeToken(phase, @"marker");
+    NSString *sanitizedEvent = RaftPerfMarkerSafeToken(RaftBridgeString(params[@"event"]), @"instant");
+    NSString *sanitizedThreadHash = RaftPerfMarkerSanitizeThreadHash(RaftBridgeString(params[@"threadHash"]));
+    NSString *sanitizedSceneId = RaftPerfMarkerSanitizeSceneId(RaftBridgeString(params[@"sceneId"]), sanitizedRoute);
+    id rawDuration = params[@"durationMs"];
+    NSNumber *durationNum =
+        ([rawDuration isKindOfClass:NSNumber.class] &&
+         CFGetTypeID((__bridge CFTypeRef)rawDuration) != CFBooleanGetTypeID())
+            ? (NSNumber *)rawDuration
+            : nil;
+    BOOL hasDuration = durationNum != nil && durationNum.longLongValue >= 0;
+    NSString *duration = hasDuration ? [NSString stringWithFormat:@" durationMs=%lld", durationNum.longLongValue] : @"";
+    NSString *metadataPart = @"";
+    id rawMetadata = params[@"metadata"];
+    if ([rawMetadata isKindOfClass:NSDictionary.class]) {
+        NSDictionary *metaDict = (NSDictionary *)rawMetadata;
+        NSArray<NSString *> *sortedKeys = [[metaDict allKeys] sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+            return [[a description] compare:[b description]];
+        }];
+        NSMutableArray<NSString *> *pairs = [NSMutableArray arrayWithCapacity:sortedKeys.count];
+        for (id keyObj in sortedKeys) {
+            NSString *k = RaftBridgeString(keyObj);
+            if (k.length == 0) {
+                continue;
+            }
+            NSString *sanitizedVal = RaftPerfMarkerSanitizeMetadataValue(k, metaDict[keyObj]);
+            if (sanitizedVal.length == 0) {
+                continue;
+            }
+            [pairs addObject:[NSString stringWithFormat:@"%@:%@", k, sanitizedVal]];
+        }
+        if (pairs.count > 0) {
+            metadataPart = [NSString stringWithFormat:@" metadata=%@", [pairs componentsJoinedByString:@","]];
+        }
+    }
+    // Persist marker lines to raft-diagnostics.jsonl ONLY when performance tracing is explicitly
+    // enabled AND the phase is one of the scenario phases read by scripts/mobile_perf, so normal
+    // Release launches incur zero diagnostics-file volume overhead and arbitrary keys never land
+    // on disk.
+    if ([RaftIosDisplayLinkJankTracker isPerformanceTraceEnabled] &&
+        RaftPerfMarkerIsScriptPerfPhase(sanitizedPhase)) {
+        NSString *diagMessage = [NSString stringWithFormat:
+            @"marker route=%@ operation=%@ phase=%@ event=%@ sceneId=%@%@%@",
+            sanitizedRoute,
+            sanitizedPhase,
+            sanitizedPhase,
+            sanitizedEvent,
+            sanitizedSceneId,
+            duration,
+            metadataPart];
+        RaftIosDiagnosticsRecord(@"info", @"SlockPerf", diagMessage);
+    }
+    NSLog(@"[SlockPerfMarker] sceneId=%@ route=%@ phase=%@ event=%@ threadHash=%@%@%@",
+          sanitizedSceneId,
+          sanitizedRoute,
+          sanitizedPhase,
+          sanitizedEvent,
+          sanitizedThreadHash,
+          duration,
+          metadataPart);
 }
 
 - (void)kuiklyPerformanceSnapshot:(NSDictionary *)args {

@@ -144,29 +144,33 @@ internal class BridgeModule : Module() {
         metadata: Map<String, String> = emptyMap()
     ) {
         val cleanPhase = phase.trim().takeIf { it.isNotBlank() } ?: return
-        val cleanRouteName = routeName.trim().takeIf { it.isNotBlank() } ?: "unknown"
-        val cleanEvent = event.trim().takeIf { it.isNotBlank() } ?: "instant"
-        val threadHash = threadId.stableShortHash()
+        val safePhase = RaftPerformanceMarkerContract.sanitizeToken(cleanPhase, fallback = "marker")
+        val cleanRouteName = RaftPerformanceMarkerContract.sanitizeToken(routeName, fallback = "unknown")
+        val cleanEvent = RaftPerformanceMarkerContract.sanitizeToken(event, fallback = "instant")
+        val threadHash = RaftPerformanceMarkerContract.sanitizeThreadHash(threadId.stableShortHash())
+        val defaultSceneId = "$cleanRouteName:$threadHash"
         val cleanSceneId =
-            sceneId?.trim()?.takeIf { it.isNotBlank() }
-                ?: "$cleanRouteName:$threadHash"
+            RaftPerformanceMarkerContract.sanitizeSceneId(
+                rawSceneId = sceneId,
+                safeRoute = cleanRouteName,
+                fallbackSceneId = defaultSceneId,
+            )
+        val sanitizedMetadata = RaftPerformanceMarkerContract.sanitizeMetadata(metadata)
         val methodArgs =
             JSONObject().apply {
                 put("sceneId", cleanSceneId)
                 put("routeName", cleanRouteName)
-                put("phase", cleanPhase)
+                put("phase", safePhase)
                 put("event", cleanEvent)
                 put("threadHash", threadHash)
                 durationMs?.takeIf { it >= 0L }?.let { put("durationMs", it) }
-                if (metadata.isNotEmpty()) {
+                if (sanitizedMetadata.isNotEmpty()) {
                     put(
                         "metadata",
                         JSONObject().apply {
-                            metadata
-                                .filterKeys { key -> key.isNotBlank() }
-                                .forEach { (key, value) ->
-                                    put(key.take(40), value.take(120))
-                                }
+                            sanitizedMetadata.forEach { (key, value) ->
+                                put(key, value)
+                            }
                         }
                     )
                 }

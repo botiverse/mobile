@@ -1387,6 +1387,13 @@ struct iOSApp: App {
             managedImages: nil,
             unhandledExceptions: RaftIosUnhandledExceptionRecorder()
         )
+        #if DEBUG
+        // Debug builds only (#wg-mobile-sync:#532): install the RaftStoreThreading violation
+        // handler (`SlockKuiklyVerify` -> `store_write_off_dispatcher` /
+        // `blocking_call_on_store_dispatcher`), matching Android's `BuildConfig.DEBUG` guard.
+        // Never installed in Release builds so production keeps zero overhead.
+        RaftIosHostHooks.shared.installDebugStoreThreadingVerification(debugBuild: true)
+        #endif
         // #proj-mobile:#294: one-time off-main-thread cleanup of the retired durable avatar directory
         // (Application Support/Raft/AvatarDurableV1) left on disk by earlier builds.
         DispatchQueue.global(qos: .utility).async {

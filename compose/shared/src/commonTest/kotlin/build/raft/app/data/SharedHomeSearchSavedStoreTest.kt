@@ -23,6 +23,9 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 class SharedHomeSearchSavedStoreTest {
     @Test
@@ -1096,6 +1099,40 @@ class SharedHomeSearchSavedStoreTest {
             )
 
         assertEquals(MessageId("canonical-reply"), savedReply.savedMessageIdOrNull())
+    }
+
+    @Test
+    fun searchEmitsZeroPiiGlobalSearchTypeaheadPerfLineAndRecordsMeasurement() = runBlocking {
+        val search = DeferredSearchRepository()
+        val perfLines = mutableListOf<String>()
+        val store =
+            SharedHomeSearchSavedStore(
+                authStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                savedRepository = FakeSavedRepository(),
+                searchRepository = search,
+                scope = this,
+                searchDebounceMillis = 0L,
+                perfLogger = { perfLines += it },
+            )
+
+        store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("secret-query"))
+        yield()
+        search.complete("secret-query", "message-1")
+        yield()
+
+        val perf = store.state.value.search.lastSearchPerf
+        assertNotNull(perf)
+        assertEquals(1L, perf.generation)
+        assertEquals(true, perf.refresh)
+        assertEquals("ok", perf.result)
+        assertEquals("secret-query".length, perf.queryLength)
+        assertTrue(perf.durationMs >= 0L)
+        assertTrue(perf.networkMs >= 0L)
+        assertEquals(1, perfLines.size)
+        assertTrue(perfLines[0].startsWith("global_search_typeahead route=kuikly_home_search phase=global_search_typeahead "))
+        assertTrue("durationMs=" in perfLines[0] && "duration_ms=" in perfLines[0] && "network_ms=" in perfLines[0])
+        assertFalse("secret-query" in perfLines[0], "must never log raw search query text")
+        store.clear()
     }
 }
 

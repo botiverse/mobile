@@ -278,6 +278,9 @@ internal abstract class BasePager : ComposeContainer() {
      */
     private fun configureStoreThreadVerification() {
         if (!pageData.params.optBoolean(KEY_VERIFY_THREAD, false)) return
+        // Avoid replacing an already-installed startup/test violation handler or repeating the
+        // `store_verify_enabled` banner on every pushed page.
+        if (RaftStoreThreading.violationHandler != null) return
         // Debug thread verification also reports process-wide store writes made outside the
         // store dispatcher (logged, not thrown: see RaftStoreThreading for the known gaps).
         RaftStoreThreading.installViolationHandler { violation -> raftLogError(TAG_VERIFY, violation.toString()) }

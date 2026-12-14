@@ -444,13 +444,14 @@ class RaftDiagnosticsVolumePolicy(
                 "anr", "diagnostics_", "settings_", "feedback", "background_transition", "shared_activity", "open_trace_",
                 "foreground_reconcile", "activity_keep_top_pin", "sync_changes", "realtime_authority",
                 "reconnect", "rebaseline", "socket", "push", "notification",
+                "first_char_latency", "global_search_typeahead", "ds_nodes", "ds_node",
             )
 
         @RaftCoreInternalApi val KeptTags: Set<String> =
             setOf(
                 "SlockWebView", "SlockArtifactViewer", "SlockSharedAuth", "SlockNavTransitionFrames",
                 "SlockAndroidDiagnostics", "SlockMemoryTelemetry", "SlockAuthCritical", "RaftTextInput",
-                "RaftVoiceDictation", "SlockHandsUpdate",
+                "RaftVoiceDictation", "SlockHandsUpdate", "SlockKuiklyVerify",
             )
 
         private val RoutineNetworkLine =

@@ -943,6 +943,28 @@ def _extract_markers_from_text_lines(lines: Sequence[str]) -> dict[str, Any]:
 
             if isinstance(kv.get("duration_ms"), (int, float)) and not isinstance(kv.get("duration_ms"), bool) and float(kv["duration_ms"]) > 0 and duration_ms is None:
                 duration_ms = float(kv["duration_ms"])
+            elif isinstance(kv.get("durationMs"), (int, float)) and not isinstance(kv.get("durationMs"), bool) and float(kv["durationMs"]) > 0 and duration_ms is None:
+                phase = str(kv.get("phase") or kv.get("operation") or "")
+                if (
+                    phase
+                    in (
+                        "thread_open",
+                        "channel_switch",
+                        "composer_first_char",
+                        "webview_open",
+                        "foreground_resume",
+                        "thread_reply_ime_toggle",
+                        "tasks_tab_open_and_filter",
+                        "server_drawer_swipe",
+                        "activity_scroll_and_swipe",
+                        "global_search_typeahead",
+                        "members_directory_and_detail_push",
+                        "ds_list_scroll",
+                    )
+                    or "operation_finish" in line
+                    or "operation_slow" in line
+                ):
+                    duration_ms = float(kv["durationMs"])
             if isinstance(kv.get("ttfd_ms"), (int, float)) and not isinstance(kv.get("ttfd_ms"), bool) and float(kv["ttfd_ms"]) > 0:
                 ttfd_ms = float(kv["ttfd_ms"])
             if isinstance(kv.get("mem_peak_mb"), (int, float)) and not isinstance(kv.get("mem_peak_mb"), bool) and float(kv["mem_peak_mb"]) > 0:

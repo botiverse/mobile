@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.raftLogInfo
 import build.raft.app.data.realtime.RaftRealtimeConnectionCauses
 
 import build.raft.app.withKnownLatestDelegatedLabelsFrom
@@ -48,6 +49,7 @@ private const val SearchDebounceMillis = 250L
     private val readReceiptCoordinator: ReadReceiptCoordinator? = null,
     private val readReceiptOwnerFactory: ((String, String) -> ReadReceiptOwner)? = null,
     private val diagnosticsLogger: (String) -> Unit = {},
+    private val perfLogger: (String) -> Unit = { line -> raftLogInfo(GLOBAL_SEARCH_PERF_TAG, line) },
     private val personalizationRepository: SearchPersonalizationRepository? = null,
     private val nowMillis: () -> Long = ::defaultNowMillis,
     private val freshness: Flow<RaftFreshnessEvent> = RaftFreshnessSignal.events,
@@ -71,6 +73,7 @@ private const val SearchDebounceMillis = 250L
     private var personalizationWriteJob: Job? = null
     private var savedRequestToken: Long = 0L
     private var searchRequestToken: Long = 0L
+    private var searchPerfGeneration: Long = 0L
     private var senderFiltersRequestToken: Long = 0L
     private var personalizationRequestToken: Long = 0L
     private var senderFiltersOwner: SenderFiltersOwner? = null
@@ -1011,6 +1014,7 @@ private const val SearchDebounceMillis = 250L
                             cursor = page.cursor
                         )
                     }
+                    val networkStartedAt = TimeSource.Monotonic.markNow()
                     val result =
                         if (refresh) {
                             loadSearchSnapshotToDepth(
@@ -1026,6 +1030,7 @@ private const val SearchDebounceMillis = 250L
                         } else {
                             fetchPage(previous.nextSearchPage(), HomeSearchPageSize)
                         }
+                    val networkMs = networkStartedAt.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
                     val latestOwner = SearchServerOwner.from(authStore.readSession())
                     if (latestOwner != owner) {
                         // A response for a server the user has left: never show it.
@@ -1035,14 +1040,36 @@ private const val SearchDebounceMillis = 250L
                         )
                         adoptSearchServerOwner(latestOwner, reload = true)
                     } else if (isActiveSearchRequest(requestToken)) {
+                        val trimmedQuery = previous.query.trim()
+                        val durationMs = startedAt.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
+                        val perfResult = normalizeGlobalSearchPerfResult(result.searchDiagnosticsResult())
+                        val perfMeasurement =
+                            GlobalSearchPerfMeasurement(
+                                generation = ++searchPerfGeneration,
+                                durationMs = durationMs,
+                                networkMs = networkMs,
+                                refresh = refresh,
+                                result = perfResult,
+                                queryLength = trimmedQuery.length,
+                            )
                         applySearchResult(
                             result = result,
                             append = !refresh,
-                            resultQuery = previous.query.trim(),
+                            resultQuery = trimmedQuery,
+                            perfMeasurement = perfMeasurement,
                         )
                         diagnosticsLogger(
                             "store_load domain=search ${previous.query.searchQueryDiagnostics()} refresh=$refresh append=${!refresh} " +
-                                "result=${result.searchDiagnosticsResult()} durationMs=${startedAt.elapsedNow().inWholeMilliseconds}"
+                                "result=${result.searchDiagnosticsResult()} durationMs=$durationMs"
+                        )
+                        perfLogger(
+                            formatGlobalSearchPerfLogLine(
+                                durationMs = durationMs,
+                                networkMs = networkMs,
+                                refresh = refresh,
+                                result = perfResult,
+                                queryLength = trimmedQuery.length,
+                            )
                         )
                     } else {
                         diagnosticsLogger(
@@ -1053,10 +1080,20 @@ private const val SearchDebounceMillis = 250L
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (_: Throwable) {
+                    val durationMs = startedAt.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
                     setSearchErrorIfActive(requestToken, "search_network")
                     diagnosticsLogger(
                         "store_load domain=search refresh=$refresh append=${!refresh} result=exception code=search_network " +
-                            "durationMs=${startedAt.elapsedNow().inWholeMilliseconds}"
+                            "durationMs=$durationMs"
+                    )
+                    perfLogger(
+                        formatGlobalSearchPerfLogLine(
+                            durationMs = durationMs,
+                            networkMs = durationMs,
+                            refresh = refresh,
+                            result = "exception",
+                            queryLength = previous.query.trim().length,
+                        )
                     )
                 }
             }
@@ -1434,82 +1471,89 @@ private const val SearchDebounceMillis = 250L
         result: DataResult<SearchSnapshot>,
         append: Boolean,
         resultQuery: String,
+        perfMeasurement: GlobalSearchPerfMeasurement? = null,
     ) {
         val current = _state.value.search
+        val updated =
+            when (result) {
+                is DataResult.Content -> {
+                    val pageItems: List<InboxItem> = result.data.items
+                    val items =
+                        if (append) {
+                            (current.items + pageItems).distinctBy { item: InboxItem -> item.key }
+                        } else {
+                            // RFC 077: a re-run hit without `delegatedBy` keeps the known label.
+                            pageItems.withKnownLatestDelegatedLabelsFrom(current.items)
+                        }
+                    current.copy(
+                        items = items,
+                        totalCount = result.data.totalCount,
+                        hasMore = result.data.hasMore,
+                        nextOffset = result.data.nextOffset,
+                        nextCursor = result.data.nextCursor,
+                        tooBroad = result.data.tooBroad,
+                        relevanceFallback = result.data.relevanceFallback,
+                        searchIncomplete = result.data.incomplete,
+                        searchedThrough = result.data.searchedThrough,
+                        searched = true,
+                        empty = items.isEmpty(),
+                        loading = false,
+                        refreshing = false,
+                        loadingMore = false,
+                        querySearchPending = false,
+                        resultQuery = resultQuery,
+                        errorCode = null,
+                        noPermissionCode = null
+                    )
+                }
+                is DataResult.Empty ->
+                    current.copy(
+                        items = if (append) current.items else emptyList(),
+                        searched = true,
+                        empty = !append,
+                        hasMore = false,
+                        nextOffset = null,
+                        nextCursor = null,
+                        tooBroad = false,
+                        relevanceFallback = false,
+                        searchIncomplete = false,
+                        searchedThrough = null,
+                        loading = false,
+                        refreshing = false,
+                        loadingMore = false,
+                        querySearchPending = false,
+                        resultQuery = resultQuery,
+                        errorCode = null,
+                        noPermissionCode = null
+                    )
+                is DataResult.Error ->
+                    current.copy(
+                        searched = true,
+                        loading = false,
+                        refreshing = false,
+                        loadingMore = false,
+                        querySearchPending = false,
+                        errorCode = result.error.code,
+                        noPermissionCode = null
+                    )
+                is DataResult.NoPermission ->
+                    current.copy(
+                        searched = true,
+                        loading = false,
+                        refreshing = false,
+                        loadingMore = false,
+                        querySearchPending = false,
+                        errorCode = null,
+                        noPermissionCode = result.blocker.code
+                    )
+            }
         _state.value =
             _state.value.copy(
                 search =
-                    when (result) {
-                        is DataResult.Content -> {
-                            val pageItems: List<InboxItem> = result.data.items
-                            val items =
-                                if (append) {
-                                    (current.items + pageItems).distinctBy { item: InboxItem -> item.key }
-                                } else {
-                                    // RFC 077: a re-run hit without `delegatedBy` keeps the known label.
-                                    pageItems.withKnownLatestDelegatedLabelsFrom(current.items)
-                                }
-                            current.copy(
-                                items = items,
-                                totalCount = result.data.totalCount,
-                                hasMore = result.data.hasMore,
-                                nextOffset = result.data.nextOffset,
-                                nextCursor = result.data.nextCursor,
-                                tooBroad = result.data.tooBroad,
-                                relevanceFallback = result.data.relevanceFallback,
-                                searchIncomplete = result.data.incomplete,
-                                searchedThrough = result.data.searchedThrough,
-                                searched = true,
-                                empty = items.isEmpty(),
-                                loading = false,
-                                refreshing = false,
-                                loadingMore = false,
-                                querySearchPending = false,
-                                resultQuery = resultQuery,
-                                errorCode = null,
-                                noPermissionCode = null
-                            )
-                        }
-                        is DataResult.Empty ->
-                            current.copy(
-                                items = if (append) current.items else emptyList(),
-                                searched = true,
-                                empty = !append,
-                                hasMore = false,
-                                nextOffset = null,
-                                nextCursor = null,
-                                tooBroad = false,
-                                relevanceFallback = false,
-                                searchIncomplete = false,
-                                searchedThrough = null,
-                                loading = false,
-                                refreshing = false,
-                                loadingMore = false,
-                                querySearchPending = false,
-                                resultQuery = resultQuery,
-                                errorCode = null,
-                                noPermissionCode = null
-                            )
-                        is DataResult.Error ->
-                            current.copy(
-                                searched = true,
-                                loading = false,
-                                refreshing = false,
-                                loadingMore = false,
-                                querySearchPending = false,
-                                errorCode = result.error.code,
-                                noPermissionCode = null
-                            )
-                        is DataResult.NoPermission ->
-                            current.copy(
-                                searched = true,
-                                loading = false,
-                                refreshing = false,
-                                loadingMore = false,
-                                querySearchPending = false,
-                                errorCode = null,
-                                noPermissionCode = result.blocker.code
-                            )
+                    if (perfMeasurement != null) {
+                        updated.copy(lastSearchPerf = perfMeasurement)
+                    } else {
+                        updated
                     }
             )
     }
@@ -2028,6 +2072,7 @@ data class SharedHomeSearchPanelState(
     val personalizationLoaded: Boolean = false,
     val history: List<String> = emptyList(),
     val frequentEntityRanks: Map<SearchPersonalizationEntityKey, SearchFrequentEntityRank> = emptyMap(),
+    val lastSearchPerf: GlobalSearchPerfMeasurement? = null,
 )
 
 @RaftCoreInternalApi fun SharedHomeSearchPanelState.hasMessageSearchIntent(): Boolean =
