@@ -266,7 +266,7 @@ class ThreadSystemNoticeLanguageUiTest {
                 ThreadActionCardNameLookup { kind, id ->
                     when {
                         kind == ThreadActionCardEntityKind.Agent && id == h.otter.id -> "Otter 新名字"
-                        kind == ThreadActionCardEntityKind.User && id == namelessPrev.id -> "名册用户"
+                        kind == ThreadActionCardEntityKind.Human && id == namelessPrev.id -> "名册用户"
                         else -> null
                     }
                 }
