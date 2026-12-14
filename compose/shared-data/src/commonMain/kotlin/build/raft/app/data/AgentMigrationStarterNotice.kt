@@ -25,6 +25,9 @@ val AGENT_MIGRATION_STARTER_NOTICE_SUBTYPES: Set<String> =
 /** The third line's fixed start (server `supportLine`). */
 const val AGENT_MIGRATION_SUPPORT_REF_PREFIX: String = "Migration support ref / "
 
+/** The separator before the support ref on the third line (web `legacyMigrationNotice.ts`). */
+const val AGENT_MIGRATION_SUPPORT_REF_SEPARATOR: String = ": "
+
 /** A starter notice split into its parts. */
 data class AgentMigrationStarterNotice(
     /** The English sentence (line 1). */
@@ -45,24 +48,33 @@ fun isChineseDisplayLocale(displayLocale: String): Boolean {
 }
 
 /**
- * The starter notice in [body], or null (show [body] as stored) unless all hold: [systemSubtype]
- * is one of [AGENT_MIGRATION_STARTER_NOTICE_SUBTYPES]; the body is exactly three `\n`-separated
- * lines; the first two are not blank; the third starts with [AGENT_MIGRATION_SUPPORT_REF_PREFIX]
- * and has a non-blank ref after its `: `.
+ * The legacy starter notice in [body], or null (show [body] as stored) unless all hold
+ * (botiverse/slock #19078 `legacyMigrationNotice.ts`):
+ * - [metadata] is empty (no `system-notice` or other structured metadata);
+ * - when [systemSubtype] is present, it is one of [AGENT_MIGRATION_STARTER_NOTICE_SUBTYPES];
+ * - [body] is exactly three `\n`-separated lines (no trailing newline, no 2- or 4-line body);
+ * - lines 1 and 2 are non-blank;
+ * - line 3 starts with [AGENT_MIGRATION_SUPPORT_REF_PREFIX] and has a non-blank ref after its last
+ *   [AGENT_MIGRATION_SUPPORT_REF_SEPARATOR] (`": "`) at or after that prefix.
  */
-fun readAgentMigrationStarterNotice(systemSubtype: String?, body: String?): AgentMigrationStarterNotice? {
-    if (systemSubtype == null || systemSubtype !in AGENT_MIGRATION_STARTER_NOTICE_SUBTYPES) return null
+fun readAgentMigrationStarterNotice(
+    systemSubtype: String?,
+    body: String?,
+    metadata: Map<String, String> = emptyMap(),
+): AgentMigrationStarterNotice? {
     if (body == null) return null
+    if (metadata.isNotEmpty()) return null
+    if (systemSubtype != null && systemSubtype !in AGENT_MIGRATION_STARTER_NOTICE_SUBTYPES) return null
     val lines = body.split('\n')
     if (lines.size != 3) return null
-    val english = lines[0].trim()
-    val chinese = lines[1].trim()
-    val supportLine = lines[2].trim()
-    if (english.isEmpty() || chinese.isEmpty()) return null
+    val english = lines[0]
+    val chinese = lines[1]
+    val supportLine = lines[2]
+    if (english.isBlank() || chinese.isBlank()) return null
     if (!supportLine.startsWith(AGENT_MIGRATION_SUPPORT_REF_PREFIX)) return null
-    val labelEnd = supportLine.indexOf(": ", startIndex = AGENT_MIGRATION_SUPPORT_REF_PREFIX.length)
-    if (labelEnd < 0) return null
-    val ref = supportLine.substring(labelEnd + 2).trim()
+    val labelEnd = supportLine.lastIndexOf(AGENT_MIGRATION_SUPPORT_REF_SEPARATOR)
+    if (labelEnd < AGENT_MIGRATION_SUPPORT_REF_PREFIX.length) return null
+    val ref = supportLine.substring(labelEnd + AGENT_MIGRATION_SUPPORT_REF_SEPARATOR.length).trim()
     if (ref.isEmpty()) return null
     return AgentMigrationStarterNotice(english = english, chinese = chinese, supportRef = ref)
 }

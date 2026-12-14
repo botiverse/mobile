@@ -20,11 +20,14 @@ class AgentMigrationStarterNoticeTest {
     private val body = listOf(english, chinese, support).joinToString("\n")
 
     @Test
-    fun splitsEachStarterSubtype() {
+    fun splitsEachStarterSubtypeAndAbsentSubtypeWithEmptyMetadata() {
         for (subtype in AGENT_MIGRATION_STARTER_NOTICE_SUBTYPES) {
             val notice = readAgentMigrationStarterNotice(subtype, body)
             assertEquals(AgentMigrationStarterNotice(english, chinese, "mig_7f3a"), notice, subtype)
         }
+        // Rows without a systemSubtype (or with empty metadata) also match the exact 3-line shape.
+        assertEquals(AgentMigrationStarterNotice(english, chinese, "mig_7f3a"), readAgentMigrationStarterNotice(null, body))
+        assertEquals(AgentMigrationStarterNotice(english, chinese, "mig_7f3a"), readAgentMigrationStarterNotice(null, body, emptyMap()))
         assertEquals(
             setOf(
                 "agent.migration_completed_starter_notice",
@@ -49,35 +52,50 @@ class AgentMigrationStarterNoticeTest {
     }
 
     @Test
-    fun aFailedNoticeWithReasonAndRetryKeepsItsWholeSentences() {
+    fun aFailedNoticeWithReasonAndRetryKeepsItsWholeSentencesAndTakesRefAfterLastSeparator() {
         val failedEnglish =
             "Migration failed: Otter's move from laptop to Raft Cloud did not complete. Reason: the computer went offline (machine_offline). It is still on laptop."
         val failedChinese = "迁移失败：Otter 从 laptop 到 Raft Cloud 的迁移没有完成。原因：计算机离线（machine_offline）。它仍在 laptop 上。"
         val notice =
             readAgentMigrationStarterNotice(
                 "agent.migration_failed_starter_notice",
-                "$failedEnglish\n$failedChinese\nMigration support ref / 迁移支持编号: mig_9: x",
+                "$failedEnglish\n$failedChinese\nMigration support ref / 迁移支持编号: mig_9",
             )
-        assertEquals(AgentMigrationStarterNotice(failedEnglish, failedChinese, "mig_9: x"), notice)
+        assertEquals(AgentMigrationStarterNotice(failedEnglish, failedChinese, "mig_9"), notice)
+        // Matches web `legacyMigrationNotice.ts` `lastIndexOf(": ")`: ref is what follows the last ": ".
+        val lastSepNotice =
+            readAgentMigrationStarterNotice(
+                "agent.migration_failed_starter_notice",
+                "$failedEnglish\n$failedChinese\nMigration support ref / 迁移支持编号: extra: mig_9",
+            )
+        assertEquals(AgentMigrationStarterNotice(failedEnglish, failedChinese, "mig_9"), lastSepNotice)
     }
 
     @Test
     fun anythingElseStaysAsStored() {
-        // Not a starter notice.
-        assertNull(readAgentMigrationStarterNotice(null, body))
+        // Non-starter subtype (empty or another kind).
+        assertNull(readAgentMigrationStarterNotice("", body))
+        assertNull(readAgentMigrationStarterNotice("agent.migration_completed_receipt", body))
         assertNull(readAgentMigrationStarterNotice("agent.migration_receipt", body))
         assertNull(readAgentMigrationStarterNotice("task.lifecycle_thread", body))
+        // Non-empty metadata (system-notice or any other metadata).
+        assertNull(readAgentMigrationStarterNotice(completed, body, mapOf("kind" to "system-notice", "version" to "1")))
+        assertNull(readAgentMigrationStarterNotice(null, body, mapOf("systemNotice.lines" to "[]")))
+        assertNull(readAgentMigrationStarterNotice(completed, body, mapOf("ref" to "mig_7f3a")))
         // Wrong number of lines.
         assertNull(readAgentMigrationStarterNotice(completed, null))
         assertNull(readAgentMigrationStarterNotice(completed, ""))
         assertNull(readAgentMigrationStarterNotice(completed, english))
+        assertNull(readAgentMigrationStarterNotice(completed, "$english\n$support"))
         assertNull(readAgentMigrationStarterNotice(completed, "$english\n$chinese"))
         assertNull(readAgentMigrationStarterNotice(completed, "$english\n$chinese\n$support\nextra"))
         assertNull(readAgentMigrationStarterNotice(completed, "$body\n"))
         // Third line is not the support ref.
         assertNull(readAgentMigrationStarterNotice(completed, "$english\n$chinese\nSupport ref: mig_7f3a"))
+        assertNull(readAgentMigrationStarterNotice(completed, "$english\n$chinese\n $support"))
         assertNull(readAgentMigrationStarterNotice(completed, "$english\n$support\n$chinese"))
         assertNull(readAgentMigrationStarterNotice(completed, "$english\n$chinese\nMigration support ref / 迁移支持编号"))
+        assertNull(readAgentMigrationStarterNotice(completed, "$english\n$chinese\nMigration support ref / 迁移支持编号:"))
         assertNull(readAgentMigrationStarterNotice(completed, "$english\n$chinese\nMigration support ref / 迁移支持编号: "))
         // A blank sentence.
         assertNull(readAgentMigrationStarterNotice(completed, "\n$chinese\n$support"))

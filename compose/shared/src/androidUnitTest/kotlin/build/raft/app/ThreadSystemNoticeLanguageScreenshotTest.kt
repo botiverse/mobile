@@ -24,10 +24,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * System lines in the reader's language (#proj-mobile:#644), English and Chinese: a completed and
- * a failed migration starter notice (one sentence, then the support ref under its label), then a
- * task claim, a claim from someone, an unassign and an unassign of someone else. CJK goldens are
- * recorded by CI ([RaftRobolectricScreenshot]).
+ * System lines in the reader's language (#proj-mobile:#644, botiverse/slock #19078), English and
+ * Chinese: a completed and a failed legacy migration starter notice (one sentence, then the
+ * support ref under its label), then a task claim, a claim from someone, a release, and an
+ * unassign. CJK goldens are recorded by CI ([RaftRobolectricScreenshot]).
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)

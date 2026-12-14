@@ -167,6 +167,11 @@ internal fun ThreadSystemMessageRow(
     // A task's title/description edit line, in the reader's language (web MessageItem `taskAmendNoticeLine`).
     val taskAmendNotice = remember(message.metadata) { taskAmendNoticeOf(message.metadata) }
     val taskAmendLine = taskAmendNotice?.let { taskAmendNoticeLine(it) }
+    // A task claim, release, or unassign line, in the reader's language from its structure
+    // (its text is the English record; hand-offs are cards above; falls back to stored content
+    // when title, previousAssignee, or a required party name is unavailable). #proj-mobile:#644.
+    val taskAssignmentLine = remember(message.metadata, message.messageType) { message.taskClaimOrUnassignLine() }
+    val taskAssignmentText = taskAssignmentLine?.let { taskAssignmentLineText(it) }
     // A task's status line, in the reader's language from its structure (botiverse/slock #19041,
     // web MessageItem `taskStatusNoticeLine`); its stored text is the English record.
     val taskStatusNotice = remember(message.metadata, message.messageType) { message.taskStatusNotice() }
@@ -175,28 +180,28 @@ internal fun ThreadSystemMessageRow(
     // (its stored text is the English UTC record; web MessageItem `deliveryHoldNoticeLine`).
     val deliveryHoldNotice = remember(message.metadata) { deliveryHoldNoticeOf(message.metadata) }
     val deliveryHoldLine = deliveryHoldNotice?.let { deliveryHoldNoticeLine(it) }
-    // A task claim or unassign line, in the reader's language from its structure (its text is the
-    // English record; hand-offs are cards above). #proj-mobile:#644.
-    val taskAssignmentLine = remember(message.metadata, message.messageType) { message.taskClaimOrUnassignLine() }
-    val taskAssignmentText = taskAssignmentLine?.let { taskAssignmentLineText(it, message.body) }
     // A generic system notice (botiverse/slock #19029), in the reader's language from its lines;
     // its stored text is the English record, shown when the notice doesn't read (SystemNotice.kt).
     val systemNotice = remember(message.metadata, message.messageType) { message.systemNotice() }
     val systemNoticeLines = systemNotice?.let { systemNoticeText(it) }
-    // A migration starter notice stored in English and Chinese (rows written before #19029): only
-    // the reader's language, then its support ref. Anything not in that shape stays as stored.
-    val starterNotice = remember(message.body, message.systemSubtype, message.messageType) { message.agentMigrationStarterNotice() }
+    // A legacy migration starter notice stored in English and Chinese (rows written before #19029,
+    // with no metadata): only the reader's language, then its support ref. Anything not in that
+    // exact three-line shape stays as stored.
+    val starterNotice =
+        remember(message.body, message.systemSubtype, message.messageType, message.metadata, systemNotice) {
+            if (systemNotice != null) null else message.agentMigrationStarterNotice()
+        }
     val starterNoticeText = starterNotice?.let { agentMigrationStarterNoticeText(it) }
     val systemBody =
-        remember(message.body, message.metadata, message.systemEventType, expanded, announcementLine, taskAmendLine, taskStatusText, deliveryHoldLine, taskAssignmentText, systemNoticeLines, starterNoticeText) {
+        remember(message.body, message.metadata, message.systemEventType, expanded, announcementLine, taskAmendLine, taskAssignmentText, taskStatusText, deliveryHoldLine, systemNoticeLines, starterNoticeText) {
             when {
                 announcementLine != null -> announcementLine
                 taskAmendLine != null -> taskAmendLine
+                taskAssignmentText != null -> taskAssignmentText
                 taskStatusText != null && expanded ->
                     listOf(taskStatusText, message.expandedSystemDetails()).filter { it.isNotBlank() }.joinToString("\n")
                 taskStatusText != null -> taskStatusText
                 deliveryHoldLine != null -> deliveryHoldLine
-                taskAssignmentText != null -> taskAssignmentText
                 systemNoticeLines != null && expanded ->
                     listOf(systemNoticeLines, message.expandedSystemDetails()).filter { it.isNotBlank() }.joinToString("\n")
                 systemNoticeLines != null -> systemNoticeLines

@@ -6872,9 +6872,9 @@
     <string name="task_amend_notice_description">✏️ %1$s editou a descrição de #%2$d “%3$s”</string>
     <string name="task_assignment_notice_task_titled">#%1$d “%2$s”</string>
     <string name="task_assignment_notice_took">📌 %1$s assumiu %2$s</string>
-    <string name="task_assignment_notice_took_from">📌 %1$s assumiu %2$s no lugar de %3$s</string>
-    <string name="task_assignment_notice_unassigned">🔓 %1$s removeu a atribuição de %2$s</string>
-    <string name="task_assignment_notice_unassigned_from">🔓 %1$s removeu %3$s de %2$s</string>
+    <string name="task_assignment_notice_took_from">📌 %1$s assumiu %2$s de %3$s</string>
+    <string name="task_assignment_notice_released">🔓 %1$s liberou %2$s</string>
+    <string name="task_assignment_notice_unassigned">🔓 %1$s removeu o responsável de %2$s</string>
     <string name="task_status_notice_moved">%1$s moveu #%2$s “%3$s” para %4$s</string>
     <string name="task_status_notice_backlog">%1$s moveu #%2$s para %3$s</string>
     <string name="task_status_notice_backlog_reason">%1$s moveu #%2$s para %3$s: %4$s</string>

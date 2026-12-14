@@ -251,60 +251,55 @@ fun taskAssignmentNoticeOf(metadata: Map<String, String>): TaskAssignmentNotice?
 }
 
 /**
- * What a claim or unassign line says (the one-line notices [isTaskHandoff] leaves out). The App
- * draws it in the reader's language from the line's structure instead of its English text
- * (`taskConversationNotice.ts` `buildTaskAssignmentNotice`, `buildTaskReleaseNoticeMetadata`).
+ * What a claim, release, or unassign line says (the one-line notices [isTaskHandoff] leaves out).
+ * The App draws it in the reader's language from the line's structure instead of its English text
+ * (botiverse/slock #19078 `taskAssignmentNotice.ts`).
  */
 enum class TaskAssignmentLineKind {
-    /** "📌 Otter took #51": the actor took the task, nobody else held it. */
+    /** "📌 Otter took #51 \"…\"": the actor took the task, nobody else held it. */
     Took,
 
-    /** "📌 Otter took #51 from Bob": the actor took it from [TaskAssignmentLine.other]. */
+    /** "📌 Otter took #51 \"…\" from Bob": the actor took it from [TaskAssignmentLine.other]. */
     TookFrom,
 
-    /** "🔓 Otter unassigned #51": the assignee was cleared (also a release of one's own task). */
-    Unassigned,
+    /** "🔓 Otter released #51 \"…\"": the actor cleared a task they held themselves. */
+    Released,
 
-    /** "🔓 Otter removed Bob from #51": the actor cleared someone else, [TaskAssignmentLine.other]. */
-    UnassignedFrom,
+    /** "🔓 Otter unassigned #51 \"…\"": the actor cleared a task held by someone else (or nobody). */
+    Unassigned,
 }
 
-/** A claim or unassign line's parts. */
+/** A claim, release, or unassign line's parts. */
 data class TaskAssignmentLine(
     val kind: TaskAssignmentLineKind,
     val taskNumber: Int,
     val actor: TaskAssignmentNoticeParty,
-    /** Who held the task before, for [TaskAssignmentLineKind.TookFrom] and [TaskAssignmentLineKind.UnassignedFrom]. */
+    /** Who held the task before, for [TaskAssignmentLineKind.TookFrom]. */
     val other: TaskAssignmentNoticeParty? = null,
 )
 
-/** The claim or unassign line this notice is; null for a hand-off to someone else (drawn as a card). */
+/**
+ * The claim, release, or unassign line this notice is; null for a hand-off to someone else (drawn
+ * as a card) or a line written before `previousAssignee` was recorded ([previousAssigneeRecorded]
+ * is false, so release cannot be distinguished from unassign and the previous holder is unknown;
+ * the row keeps its stored English text).
+ */
 fun TaskAssignmentNotice.claimOrUnassignLine(): TaskAssignmentLine? {
     if (isTaskHandoff) return null
+    if (!previousAssigneeRecorded) return null
+    if (assignee == null) {
+        val kind =
+            if (previousAssignee?.sameParty(actor) == true) {
+                TaskAssignmentLineKind.Released
+            } else {
+                TaskAssignmentLineKind.Unassigned
+            }
+        return TaskAssignmentLine(kind, taskNumber, actor)
+    }
     val previous = previousAssignee?.takeIf { !it.sameParty(actor) }
-    return if (assignee == null) {
-        if (previous != null) {
-            TaskAssignmentLine(TaskAssignmentLineKind.UnassignedFrom, taskNumber, actor, previous)
-        } else {
-            TaskAssignmentLine(TaskAssignmentLineKind.Unassigned, taskNumber, actor)
-        }
-    } else if (previous != null) {
+    return if (previous != null) {
         TaskAssignmentLine(TaskAssignmentLineKind.TookFrom, taskNumber, actor, previous)
     } else {
         TaskAssignmentLine(TaskAssignmentLineKind.Took, taskNumber, actor)
     }
-}
-
-/**
- * The quoted title in an assignment line's stored English text (`📌 Otter took #51 "Ship it" from
- * @bob`, `🔓 Otter unassigned #51 "Ship it"`): what follows `#<taskNumber> "` up to the line's last
- * `"` (handles carry no quote). Null when the text has no such quote, or it is empty. A fallback for
- * when the conversation does not know the task's title.
- */
-fun taskTitleInAssignmentLineText(text: String, taskNumber: Int): String? {
-    val marker = "#$taskNumber \""
-    val start = text.indexOf(marker).takeIf { it >= 0 }?.plus(marker.length) ?: return null
-    val end = text.lastIndexOf('"')
-    if (end <= start) return null
-    return text.substring(start, end).trim().takeIf { it.isNotEmpty() }
 }

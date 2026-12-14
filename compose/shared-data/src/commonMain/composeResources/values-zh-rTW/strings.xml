@@ -6872,9 +6872,9 @@
     <string name="task_amend_notice_description">✏️ %1$s 改了 #%2$d「%3$s」的描述</string>
     <string name="task_assignment_notice_task_titled">#%1$d「%2$s」</string>
     <string name="task_assignment_notice_took">📌 %1$s 認領了 %2$s</string>
-    <string name="task_assignment_notice_took_from">📌 %1$s 從 %3$s 手中認領了 %2$s</string>
+    <string name="task_assignment_notice_took_from">📌 %1$s 從 %3$s 那裡認領了 %2$s</string>
+    <string name="task_assignment_notice_released">🔓 %1$s 取消認領了 %2$s</string>
     <string name="task_assignment_notice_unassigned">🔓 %1$s 取消了 %2$s的指派</string>
-    <string name="task_assignment_notice_unassigned_from">🔓 %1$s 取消了 %3$s 在 %2$s上的指派</string>
     <string name="task_status_notice_moved">%1$s 把 #%2$s「%3$s」的狀態改為%4$s</string>
     <string name="task_status_notice_backlog">%1$s 把 #%2$s 的狀態改為%3$s</string>
     <string name="task_status_notice_backlog_reason">%1$s 把 #%2$s 的狀態改為%3$s：%4$s</string>
