@@ -51,6 +51,7 @@ import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * Compose UI tests for tapping an Artifact author name across [ArtifactMetaLine],
@@ -64,6 +65,7 @@ import org.robolectric.annotation.Config
  * - Layout dimensions at rest match plain non-interactive `ArtifactMetaLine`.
  */
 @OptIn(ExperimentalTestApi::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w390dp-h900dp")
 class ArtifactActorProfileOpenUiTest {
@@ -173,7 +175,10 @@ class ArtifactActorProfileOpenUiTest {
         onNodeWithText("Ottie for you", useUnmergedTree = true).assertExists()
         val fullBounds = onNodeWithTag(ArtifactMetaAuthorTestTag, useUnmergedTree = true).getBoundsInRoot()
         val linkBounds = onNodeWithTag(ArtifactMetaAuthorLinkTestTag).getBoundsInRoot()
-        assertTrue(linkBounds.right < fullBounds.right - 12.dp, "link target covers only 'Ottie', not ' for you'")
+        assertTrue(
+            linkBounds.right > linkBounds.left && linkBounds.right < fullBounds.right - 12.dp,
+            "link target covers only 'Ottie', not ' for you' (link=$linkBounds, full=$fullBounds)",
+        )
         onNodeWithTag(ArtifactMetaAuthorLinkTestTag).performClick()
         waitForIdle()
         assertEquals(listOf("agent:a_lagoon", "user:$readerId", "agent:a_ottie"), openedActors)
