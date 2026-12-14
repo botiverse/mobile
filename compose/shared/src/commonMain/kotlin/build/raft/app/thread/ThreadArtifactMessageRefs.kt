@@ -2,6 +2,7 @@ package build.raft.app.thread
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.raftClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,8 +37,13 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -56,7 +62,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -85,6 +95,7 @@ import build.raft.app.data.ArtifactScreenshotReader
 import build.raft.app.data.ArtifactSettled
 import build.raft.app.data.ArtifactSummary
 import build.raft.app.data.ArtifactSummaryAnswer
+import build.raft.app.data.ArtifactsHomeActor
 import build.raft.app.data.ArtifactsHomeLoad
 import build.raft.app.data.artifactCoverExpectedMimeType
 import build.raft.app.data.artifactCoverFileKey
@@ -92,6 +103,7 @@ import build.raft.app.data.artifactFollowKey
 import build.raft.app.data.artifactScreenshotFile
 import build.raft.app.data.artifactWebUrl
 import build.raft.app.data.canToggleFollow
+import build.raft.app.data.isOpenableArtifactActor
 import build.raft.app.fill
 import build.raft.app.localized
 import build.raft.app.members.localized
@@ -124,6 +136,9 @@ import build.raft.designsystem.components.RaftToastIntent
 import build.raft.designsystem.components.RaftTooltip
 import build.raft.designsystem.components.raftGrayscale
 import build.raft.designsystem.components.raftMaskFadeY
+import build.raft.designsystem.components.collectIsHoveredAsStateDirect
+import build.raft.designsystem.components.collectIsPressedAsStateDirect
+import build.raft.designsystem.components.rememberRaftInteractionSource
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
@@ -374,6 +389,7 @@ internal fun ThreadArtifactMessageRefs(
                     host.copyText(artifactWebUrl(webBaseUrl, summary.openTarget()))
                     host.toastWithIntent(linkCopiedMessage, RaftToastIntent.Success)
                 },
+                onOpenAuthor = artifacts.onOpenActorProfile,
                 modifier = modifier,
                 readerId = artifacts.readerId,
                 contextMenuEnabled = contextMenuEnabled,
@@ -399,6 +415,7 @@ internal fun ThreadArtifactMessageRefsContent(
     readerId: String? = null,
     onCopyLink: (ArtifactSummary) -> Unit = {},
     onOpenComments: ((ArtifactSummary) -> Unit)? = null,
+    onOpenAuthor: ((ArtifactsHomeActor) -> Unit)? = null,
     contextMenuEnabled: Boolean = true,
     followingOf: (ArtifactSummary) -> Boolean? = { it.following },
     followPendingOf: (ArtifactSummary) -> Boolean = { false },
@@ -422,6 +439,7 @@ internal fun ThreadArtifactMessageRefsContent(
                                     readerId = readerId,
                                     onCopyLink = { onCopyLink(ref.summary) },
                                     onOpenComments = onOpenComments?.let { cb -> { cb(ref.summary) } },
+                                    onOpenAuthor = onOpenAuthor,
                                     contextMenuEnabled = contextMenuEnabled,
                                     followingOverride = followingOf(ref.summary),
                                     followPending = followPendingOf(ref.summary),
@@ -832,6 +850,8 @@ internal fun ArtifactMetaLine(
     newComments: Int = 0,
     onOpenComments: (() -> Unit)? = null,
     versionBehind: Pair<Int, Int>? = null,
+    authorBehalf: String? = null,
+    onOpenAuthor: (() -> Unit)? = null,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -845,6 +865,23 @@ internal fun ArtifactMetaLine(
         val lineHeight = with(density) { typography.caption.lineHeight.toDp() }
         val text: @Composable (String, Modifier) -> Unit = { words, textModifier ->
             RaftText(words, modifier = textModifier, style = typography.caption, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        val authorPart: @Composable (Modifier) -> Unit = { authorModifier ->
+            val cleanAuthor = author!!
+            if (onOpenAuthor != null) {
+                ArtifactMetaAuthorText(
+                    name = cleanAuthor,
+                    behalf = authorBehalf,
+                    onOpenAuthor = onOpenAuthor,
+                    style = typography.caption,
+                    color = ink,
+                    activeColor = colors.foreground,
+                    modifier = authorModifier,
+                )
+            } else {
+                val fullAuthor = if (!authorBehalf.isNullOrBlank()) "$cleanAuthor $authorBehalf" else cleanAuthor
+                text(fullAuthor, authorModifier.testTag(ArtifactMetaAuthorTestTag))
+            }
         }
         val dot: @Composable () -> Unit = { text("·", Modifier.clearAndSetSemantics {}) }
         val shownPlace = place?.takeIf { it.shown }
@@ -861,14 +898,14 @@ internal fun ArtifactMetaLine(
         when {
             shownPlace != null && author != null ->
                 ArtifactMetaAuthorPlace(
-                    author = { text(author, Modifier.testTag(ArtifactMetaAuthorTestTag)) },
+                    author = { authorPart(Modifier) },
                     dot = dot,
                     place = { placePart(Modifier) },
                     modifier = Modifier.weight(1f, fill = false),
                 )
             shownPlace != null -> placePart(Modifier.weight(1f, fill = false))
             // The author gives way first; the rest keep their words.
-            author != null -> text(author, Modifier.weight(1f, fill = false).testTag(ArtifactMetaAuthorTestTag))
+            author != null -> authorPart(Modifier.weight(1f, fill = false))
         }
         val lead = author != null || shownPlace != null
         time?.let {
@@ -988,6 +1025,136 @@ private fun ArtifactMetaAuthorPlace(
 /** web's `artifact-meta-author`. */
 internal const val ArtifactMetaAuthorTestTag = "artifact-meta-author"
 
+/** web's `artifact-meta-author-link` (`ArtifactMetaLine.tsx`, botiverse/slock #19069). */
+internal const val ArtifactMetaAuthorLinkTestTag = "artifact-meta-author-link"
+
+/**
+ * Visible ink bounds of the clickable [nameLength] prefix inside a single-line [ArtifactMetaLine]
+ * author run (excluding any trailing `" for you"` / `" for <person>"` behalf suffix).
+ */
+internal fun artifactMetaAuthorNameBounds(
+    layout: TextLayoutResult,
+    nameLength: Int,
+): Rect? {
+    if (nameLength <= 0 || layout.lineCount <= 0) return null
+    val text = layout.layoutInput.text.text
+    val clampedNameEnd = nameLength.coerceAtMost(text.length)
+    val lineVisibleEnd = layout.getLineEnd(0, visibleEnd = true).coerceAtMost(text.length)
+    var end = minOf(clampedNameEnd, lineVisibleEnd)
+    while (end > 0 && text[end - 1].isWhitespace()) {
+        end--
+    }
+    if (end <= 0) return null
+    var minLeft = Float.POSITIVE_INFINITY
+    var maxRight = Float.NEGATIVE_INFINITY
+    for (offset in 0 until end) {
+        val box = layout.getBoundingBox(offset)
+        if (box.left < minLeft) minLeft = box.left
+        if (box.right > maxRight) maxRight = box.right
+    }
+    if (layout.isLineEllipsized(0) && lineVisibleEnd <= clampedNameEnd) {
+        maxRight = maxOf(maxRight, layout.getLineRight(0))
+    }
+    if (!minLeft.isFinite() || !maxRight.isFinite() || maxRight <= minLeft) return null
+    return Rect(
+        left = minLeft.coerceAtLeast(0f),
+        top = layout.getLineTop(0),
+        right = maxRight,
+        bottom = layout.getLineBottom(0),
+    )
+}
+
+/**
+ * Inline author text matching web `ArtifactActorInlineLink` inside `ArtifactMetaLine.tsx`:
+ * - One continuous text run (`"$name $behalf"` or `name`) so ellipsis truncates cleanly at the end
+ *   of the run without leaving gaps before the dot.
+ * - Identical typography, font weight, color, and pixels at rest (no permanent underline, no weight
+ *   shift); on pointer hover or press, only the [name] prefix turns [activeColor] with a 1.5dp
+ *   underline 3dp below the baseline.
+ * - Click target covers only the [name] prefix (`0 until name.length`), consuming taps so opening
+ *   the profile never triggers the enclosing card, tile, or list row.
+ */
+@Composable
+private fun ArtifactMetaAuthorText(
+    name: String,
+    behalf: String?,
+    onOpenAuthor: () -> Unit,
+    style: TextStyle,
+    color: Color,
+    activeColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val fullText = if (!behalf.isNullOrBlank()) "$name $behalf" else name
+    val interaction = rememberRaftInteractionSource()
+    val pressed by interaction.collectIsPressedAsStateDirect()
+    val hovered by interaction.collectIsHoveredAsStateDirect()
+    val active = pressed || hovered
+    var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val displayText =
+        remember(fullText, name.length, active, activeColor) {
+            buildAnnotatedString {
+                append(fullText)
+                if (active) {
+                    addStyle(SpanStyle(color = activeColor), 0, name.length.coerceAtMost(fullText.length))
+                }
+            }
+        }
+    Layout(
+        modifier = modifier,
+        content = {
+            RaftText(
+                text = displayText,
+                modifier =
+                    Modifier
+                        .testTag(ArtifactMetaAuthorTestTag)
+                        .drawBehind {
+                            if (!active) return@drawBehind
+                            val drawn = layoutResult ?: return@drawBehind
+                            val bounds = artifactMetaAuthorNameBounds(drawn, name.length) ?: return@drawBehind
+                            val thickness = 1.5.dp.toPx()
+                            val baselineOffset = 3.dp.toPx()
+                            val underlineTop = drawn.getLineBaseline(0) + baselineOffset
+                            drawRect(
+                                color = activeColor,
+                                topLeft = Offset(bounds.left, underlineTop),
+                                size = Size(bounds.width, thickness),
+                            )
+                        },
+                style = style,
+                color = color,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                onTextLayout = { layoutResult = it },
+            )
+            Box(
+                Modifier
+                    .testTag(ArtifactMetaAuthorLinkTestTag)
+                    .semantics { contentDescription = name }
+                    .raftClickable(
+                        onClick = onOpenAuthor,
+                        role = Role.Button,
+                        onClickLabel = name,
+                        shape = RoundedCornerShape(4.dp),
+                        tier = RaftHoverTier.None,
+                        interactionSource = interaction,
+                        touchTargetOptOut = "inline author prefix inside clickable Artifact card; trailing 'for you' passes through",
+                    ),
+            )
+        },
+    ) { measurables, constraints ->
+        val textPlaceable = measurables[0].measure(constraints)
+        val bounds = layoutResult?.let { artifactMetaAuthorNameBounds(it, name.length) }
+        val targetLeft = bounds?.left?.roundToInt()?.coerceIn(0, textPlaceable.width) ?: 0
+        val targetWidth =
+            bounds?.width?.roundToInt()?.coerceIn(0, (textPlaceable.width - targetLeft).coerceAtLeast(0)) ?: 0
+        val overlayPlaceable = measurables[1].measure(Constraints.fixed(targetWidth, textPlaceable.height))
+        layout(textPlaceable.width, textPlaceable.height) {
+            overlayPlaceable.place(targetLeft, 0)
+            textPlaceable.place(0, 0)
+        }
+    }
+}
+
 /** web's `artifact-meta-location`. */
 internal const val ArtifactMetaPlaceTestTag = "artifact-meta-location"
 
@@ -1038,6 +1205,7 @@ internal fun ArtifactMessageCard(
     readerId: String? = null,
     onCopyLink: () -> Unit = {},
     onOpenComments: (() -> Unit)? = null,
+    onOpenAuthor: ((ArtifactsHomeActor) -> Unit)? = null,
     contextMenuEnabled: Boolean = true,
     preview: Boolean = false,
     followingOverride: Boolean? = null,
@@ -1182,8 +1350,23 @@ internal fun ArtifactMessageCard(
             // what is new to the reader drawn into it (web `ArtifactMetaLine` `news`, artin via Kirby,
             // #proj-mobile:#444): "Updated" right after the time, the comment count as "💬 5 · 2 new".
             val unseenMarks = artifactMessageCardUnseenMarks(summary, preview)
+            val authorActor = summary.author
+            val (authorName, authorBehalf) =
+                if (authorActor != null) {
+                    artifactsHomeAuthorText(authorActor, readerId)
+                } else {
+                    summary.authorName.takeIf { it.isNotBlank() } to null
+                }
+            val openAuthorAction =
+                if (!preview && onOpenAuthor != null && authorActor != null && isOpenableArtifactActor(authorActor)) {
+                    { onOpenAuthor(authorActor) }
+                } else {
+                    null
+                }
             ArtifactMetaLine(
-                author = summary.authorName.takeIf { it.isNotBlank() },
+                author = authorName,
+                authorBehalf = authorBehalf,
+                onOpenAuthor = openAuthorAction,
                 modifier = Modifier.padding(start = RaftMessageEmbedDefaults.Inset, end = RaftMessageEmbedDefaults.Inset, top = 8.dp, bottom = RaftMessageEmbedDefaults.Inset),
                 time = time,
                 newerVersion = unseenMarks.newerVersion,

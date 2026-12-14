@@ -77,6 +77,7 @@ import build.raft.app.data.ArtifactsHomeStatusFilter
 import build.raft.app.data.ArtifactsHomeView
 import build.raft.app.data.artifactDateTimestamp
 import build.raft.app.data.canToggleFollow
+import build.raft.app.data.isOpenableArtifactActor
 import build.raft.app.markdown.lucideIcon
 import build.raft.app.model.civilDateFromEpochDay
 import build.raft.app.model.floorMod
@@ -332,6 +333,7 @@ internal fun ArtifactsHomeTile(
     unfollowed: Boolean = false,
     followingPending: Boolean = false,
     onSetFollowing: ((Boolean) -> Unit)? = null,
+    onOpenAuthor: (() -> Unit)? = null,
     fillHeight: Boolean = false,
     modifier: Modifier = Modifier,
     cover: @Composable (ArtifactsHomeRow, Boolean, (@Composable () -> Unit)?) -> Unit,
@@ -443,8 +445,11 @@ internal fun ArtifactsHomeTile(
                 // web `ArtifactMetaLine location time={false} comments={false} version={false}`: the author and
                 // where it lives (the home page mixes places); no time (the date group says it), no version
                 // (the home page lists the latest), no count (the cover's badge says it with what is new).
+                val (authorName, authorBehalf) = artifactsHomeAuthorText(row.author, readerId)
                 ArtifactMetaLine(
-                    author = artifactsHomeAuthorWords(row.author, readerId),
+                    author = authorName,
+                    authorBehalf = authorBehalf,
+                    onOpenAuthor = onOpenAuthor?.takeIf { isOpenableArtifactActor(row.author) },
                     place = ArtifactMetaPlace(row.summary.home, row.fromAnotherServer, serverName),
                     modifier = Modifier.testTag(ArtifactsHomeTags.TileMeta),
                 )
@@ -498,6 +503,7 @@ internal fun ArtifactsHomeListRow(
     unfollowed: Boolean = false,
     followingPending: Boolean = false,
     onSetFollowing: ((Boolean) -> Unit)? = null,
+    onOpenAuthor: (() -> Unit)? = null,
     thumbnail: @Composable (ArtifactsHomeRow, Boolean) -> Unit,
 ) {
     val colors = RaftTheme.colors
@@ -564,8 +570,11 @@ internal fun ArtifactsHomeListRow(
                     // web `ArtifactMetaLine location time comments={false} version={false}`: the author, where it
                     // lives (the home page mixes places) and when (changed, or opened when sorted so); no
                     // version (the home page lists the latest); the count is the badge with what is new.
+                    val (authorName, authorBehalf) = artifactsHomeAuthorText(row.author, readerId)
                     ArtifactMetaLine(
-                        author = artifactsHomeAuthorWords(row.author, readerId),
+                        author = authorName,
+                        authorBehalf = authorBehalf,
+                        onOpenAuthor = onOpenAuthor?.takeIf { isOpenableArtifactActor(row.author) },
                         place = ArtifactMetaPlace(row.summary.home, row.fromAnotherServer, serverName),
                         time = time.takeIf { it.isNotBlank() },
                         modifier = Modifier.testTag(ArtifactsHomeTags.ListMeta),

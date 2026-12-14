@@ -42,6 +42,7 @@ import build.raft.app.data.AppLinkResult
 import build.raft.app.data.ArtifactLinkTarget
 import build.raft.app.data.ArtifactSummary
 import build.raft.app.data.ArtifactSummaryAnswer
+import build.raft.app.data.ArtifactsHomeActor
 import build.raft.app.data.SharedArtifactAttachmentSavesStore
 import build.raft.app.data.SharedArtifactFollowStore
 import build.raft.app.data.SharedArtifactScreenshotStore
@@ -143,6 +144,8 @@ internal data class ThreadArtifactLinkHost(
     val isPageVisible: () -> Boolean = { true },
     /** Batched lookup and Save as Artifact store for message attachments (Parity #8); null in fixtures. */
     val attachmentSaves: SharedArtifactAttachmentSavesStore? = null,
+    /** Opens an Artifact author's native Agent or Human profile card (#proj-workspace:#523); null in fixtures. */
+    val onOpenActorProfile: ((ArtifactsHomeActor) -> Unit)? = null,
 )
 
 /** One message's Artifact links answered `ok`, and the hosts they were split on. */

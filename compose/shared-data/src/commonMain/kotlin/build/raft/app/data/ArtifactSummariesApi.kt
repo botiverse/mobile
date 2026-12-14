@@ -387,6 +387,12 @@ data class ArtifactSummary(
     val following: Boolean? = null,
     /** Another server's public Artifact read as an outsider (web `readsAsOutsider`). */
     val fromAnotherServer: Boolean = false,
+    /**
+     * Structured author/publisher actor (`ArtifactCard.author`, botiverse/slock #19069): a pinned
+     * card's version's publisher, else the Artifact's author. Null in legacy fixtures/constructors
+     * that supply only [authorName].
+     */
+    val author: ArtifactsHomeActor? = null,
 )
 
 /** web `readsInOwnServer` (`artifactOwnServer.ts`): false for an outsider reading another server's public link. */
@@ -588,6 +594,7 @@ private fun JsonElement.toArtifactSummaryOrNull(): ArtifactSummary? {
         settledShown = card.settled.isPresent,
         following = card.following,
         fromAnotherServer = card.fromAnotherServer == true,
+        author = card.author.toArtifactsHomeActor(),
     )
 }
 

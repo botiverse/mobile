@@ -31,7 +31,7 @@ import kotlinx.serialization.json.JsonObject
 class RaftArtifactViewerEmbedTest {
     private val web = "https://raft-app-staging.botiverse.dev"
     private val id = "pt_c82e597f-5434-4741-909b-d1c8a7a531c8"
-    private val embed = "embed=raft-settings-v1&shell=host&back=host&hostMenu=desktop-mode,copy-link,share-link,float-window&hostOpen=message"
+    private val embed = "embed=raft-settings-v1&shell=host&back=host&hostMenu=desktop-mode,copy-link,share-link,float-window&hostOpen=message,person"
 
     @Test
     fun theViewerOpensThePageUnderTheAppTitleBar() {
