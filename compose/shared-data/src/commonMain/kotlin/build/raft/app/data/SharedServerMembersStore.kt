@@ -5074,7 +5074,7 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                     localServerId = serverKey,
                     inMentionChannel = true
                 )
-            ) + externalMembers.toExternalMemberMentionSuggestions(serverId = serverKey)
+            ) + externalMembers.toExternalMemberMentionSuggestions(localServerId = serverKey)
         }
     }
 
