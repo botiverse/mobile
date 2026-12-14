@@ -123,7 +123,6 @@ class ThreadRefreshSyncCoreMergeTest {
         canLoadMoreBefore: Boolean = false,
         origin: RaftThreadMessageItem? = null,
     ) = RaftThreadScreenPayload(
-        threadId = "channel-1",
         sourceThreadId = "channel-1",
         status = "content",
         canLoadMoreBefore = canLoadMoreBefore,
