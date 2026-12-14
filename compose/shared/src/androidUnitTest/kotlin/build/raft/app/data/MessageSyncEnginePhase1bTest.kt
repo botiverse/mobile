@@ -1774,35 +1774,255 @@ class MessageSyncEnginePhase1bTest {
         assertNull(repreparedCard.questionAddresseeUserId)
         assertNull(repreparedCard.questionAddresseeHandle)
 
-        // 5b. Versionless cards (`confirmationVersion == null` on both sides) also refuse backfilling
-        // because equality of two nulls cannot prove the server's definition stayed unchanged.
-        val versionlessHeldCard =
+        // 5b. Real served `question:ask` cards omit `confirmationVersion` (`null`) until a
+        // re-confirmation / channel conversion bumps it (slock #18809; Hands 4c92a239). When both
+        // sides share the same card identity and `confirmationVersion == null`, reactive V2
+        // emissions preserve `actionCard.questions` (`ButtonRow`) and open addressee metadata.
+        val nullVersionOpenCard =
             openCard.copy(
                 confirmationVersion = null,
-                questionAddresseeUserId = "u-maya",
-                questionAddresseeHandle = "maya",
+                sourceServerId = serverA,
+                questionAddresseeUserId = userA,
+                questionAddresseeHandle = "artin",
             )
-        val versionlessPayload =
-            livePayload.copy(messages = listOf(answeredOnScreen.copy(body = "", metadata = versionlessHeldCard.toMessageMetadata())))
-        val versionlessV2Envelope =
-            repreparedV2Envelope.copy(
+        val nullVersionAnsweredCard =
+            answeredCard.copy(
+                confirmationVersion = null,
+                sourceServerId = serverA,
+            )
+        val nullVersionAnsweredOnScreen =
+            answeredOnScreen.copy(
+                metadata = nullVersionAnsweredCard.toMessageMetadata(),
+            )
+        val nullVersionLivePayload = livePayload.copy(messages = listOf(nullVersionAnsweredOnScreen))
+        fun nullVersionV2Envelope(
+            state: String,
+            content: String,
+            presentationCardJson: String,
+            executedAt: String? = null,
+            bodyRevision: String? = null,
+            confirmationVersion: Int? = null,
+            sourceServerId: String? = serverA,
+            replyCount: Int = 0,
+        ): CanonicalMessageEnvelopeV2 {
+            val base =
+                v2Envelope(
+                    state = state,
+                    content = content,
+                    presentationCardJson = presentationCardJson,
+                    executedAt = executedAt,
+                    bodyRevision = bodyRevision,
+                )
+            val baseCard = base.fact.actionMetadata as build.raft.app.network.sync.CanonicalActionMetadataV2.ActionCard
+            return base.copy(
                 fact =
-                    repreparedV2Envelope.fact.copy(
+                    base.fact.copy(
+                        replyCount = replyCount,
                         actionMetadata =
-                            (repreparedV2Envelope.fact.actionMetadata as build.raft.app.network.sync.CanonicalActionMetadataV2.ActionCard)
-                                .copy(confirmationVersion = null),
+                            baseCard.copy(
+                                confirmationVersion = confirmationVersion,
+                                sourceServerId = sourceServerId,
+                            ),
                     ),
             )
-        val versionlessProjected =
+        }
+        // (i) Local `ActionCardUpdated` V2 write (`executed`, blank `fact.content`, `confirmationVersion == null`):
+        // must stay a strict no-op keeping `ButtonRow` and `answeredSummary`.
+        val nullVersionAfterLocalWrite =
             applyUnifiedScopeProjectionToPayload(
-                currentPayload = versionlessPayload,
-                projection = UnifiedScopeProjection(scope = threadScope, canonicalEnvelopes = listOf(versionlessV2Envelope), coverageSummary = coverage),
+                currentPayload = nullVersionLivePayload,
+                projection =
+                    UnifiedScopeProjection(
+                        scope = threadScope,
+                        canonicalEnvelopes =
+                            listOf(
+                                nullVersionV2Envelope(
+                                    state = "executed",
+                                    content = "",
+                                    presentationCardJson = answeredPresentationJson,
+                                    executedAt = "2026-12-14T09:37:35.098Z",
+                                ),
+                            ),
+                        coverageSummary = coverage,
+                    ),
                 currentUserId = userA,
             )
-        val versionlessCard = kotlin.test.assertNotNull(versionlessProjected.messages.single().threadActionCard())
-        assertNull(versionlessCard.confirmationVersion)
-        assertNull(versionlessCard.questionAddresseeUserId)
-        assertNull(versionlessCard.questionAddresseeHandle)
+        kotlin.test.assertSame(nullVersionLivePayload, nullVersionAfterLocalWrite)
+        // (ii) `canonical_v2_latest_page` (`bodyRevision = "1"`, `confirmationVersion == null`, V2 omitting `questions`):
+        // must adopt `bodyRevision = 1` while backfilling `actionCard.questions` so layout stays `ButtonRow`.
+        val nullVersionAfterLatestPage =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = nullVersionLivePayload,
+                projection =
+                    UnifiedScopeProjection(
+                        scope = threadScope,
+                        canonicalEnvelopes =
+                            listOf(
+                                nullVersionV2Envelope(
+                                    state = "executed",
+                                    content = answeredSummary,
+                                    presentationCardJson = answeredPresentationJson,
+                                    executedAt = "2026-12-14T09:37:35.098Z",
+                                    bodyRevision = "1",
+                                    replyCount = 1,
+                                ),
+                            ),
+                        coverageSummary = coverage,
+                    ),
+                currentUserId = userA,
+            )
+        val nullVersionMergedRow = nullVersionAfterLatestPage.messages.single()
+        assertEquals(answeredSummary, nullVersionMergedRow.body)
+        assertEquals(1L, nullVersionMergedRow.bodyRevision)
+        assertEquals(1, nullVersionMergedRow.replyCount)
+        val nullVersionMergedCard = kotlin.test.assertNotNull(nullVersionMergedRow.threadActionCard())
+        assertNull(nullVersionMergedCard.confirmationVersion)
+        assertEquals("executed", nullVersionMergedCard.state)
+        assertEquals(singleChoiceQuestions, nullVersionMergedCard.questions)
+        val nullVersionMergedSpec =
+            kotlin.test.assertNotNull(nullVersionMergedCard.actionCardSpecToRender(capabilities = RAFT_APP_ACTION_CARD_CAPABILITIES))
+        assertEquals(QuestionCardLayout.ButtonRow, nullVersionMergedCard.questionCardLayout(nullVersionMergedSpec))
+        // (iii) Open `prepared` card with `confirmationVersion == null` updated by V2 (`replyCount = 1`)
+        // preserves both `questions` and addressee keys so the addressed viewer can still answer.
+        val nullVersionOpenPayload =
+            livePayload.copy(messages = listOf(answeredOnScreen.copy(body = "", metadata = nullVersionOpenCard.toMessageMetadata())))
+        val nullVersionOpenUpdated =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = nullVersionOpenPayload,
+                projection =
+                    UnifiedScopeProjection(
+                        scope = threadScope,
+                        canonicalEnvelopes =
+                            listOf(
+                                nullVersionV2Envelope(
+                                    state = "prepared",
+                                    content = "",
+                                    presentationCardJson = askedPresentationJson,
+                                    replyCount = 1,
+                                ),
+                            ),
+                        coverageSummary = coverage,
+                    ),
+                currentUserId = userA,
+            )
+        val nullVersionOpenCardAfter = kotlin.test.assertNotNull(nullVersionOpenUpdated.messages.single().threadActionCard())
+        assertEquals(singleChoiceQuestions, nullVersionOpenCardAfter.questions)
+        assertEquals(userA, nullVersionOpenCardAfter.questionAddresseeUserId)
+        assertEquals("artin", nullVersionOpenCardAfter.questionAddresseeHandle)
+
+        // 5c. Version transitions (`null -> 2` on channel conversion / re-confirmation, or `1 -> null`)
+        // refuse backfilling V2-unprojected keys.
+        val nullToV2Projected =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = nullVersionOpenPayload,
+                projection =
+                    UnifiedScopeProjection(
+                        scope = threadScope,
+                        canonicalEnvelopes =
+                            listOf(
+                                nullVersionV2Envelope(
+                                    state = "prepared",
+                                    content = "",
+                                    presentationCardJson = askedPresentationJson,
+                                    bodyRevision = "2",
+                                    confirmationVersion = 2,
+                                ),
+                            ),
+                        coverageSummary = coverage,
+                    ),
+                currentUserId = userA,
+            )
+        val nullToV2Card = kotlin.test.assertNotNull(nullToV2Projected.messages.single().threadActionCard())
+        assertEquals(2, nullToV2Card.confirmationVersion)
+        assertNull(nullToV2Card.questionAddresseeUserId)
+        assertNull(nullToV2Card.questionAddresseeHandle)
+        assertTrue(nullToV2Card.questions.isEmpty())
+
+        val v1ToNullProjected =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = addressedPayload,
+                projection =
+                    UnifiedScopeProjection(
+                        scope = threadScope,
+                        canonicalEnvelopes =
+                            listOf(
+                                nullVersionV2Envelope(
+                                    state = "prepared",
+                                    content = "",
+                                    presentationCardJson = askedPresentationJson,
+                                    bodyRevision = "2",
+                                    confirmationVersion = null,
+                                    sourceServerId = null,
+                                ),
+                            ),
+                        coverageSummary = coverage,
+                    ),
+                currentUserId = userA,
+            )
+        val v1ToNullCard = kotlin.test.assertNotNull(v1ToNullProjected.messages.single().threadActionCard())
+        assertNull(v1ToNullCard.confirmationVersion)
+        assertNull(v1ToNullCard.questionAddresseeUserId)
+        assertNull(v1ToNullCard.questionAddresseeHandle)
+        assertTrue(v1ToNullCard.questions.isEmpty())
+
+        // 5d. Card identity conflict (`sourceServerId` differs) refuses backfilling even when
+        // `confirmationVersion` matches (`null == null`), and a terminal -> non-terminal reopen
+        // (`executed` v1 -> `prepared` v2) likewise refuses backfilling.
+        val conflictingServerProjected =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = nullVersionOpenPayload,
+                projection =
+                    UnifiedScopeProjection(
+                        scope = threadScope,
+                        canonicalEnvelopes =
+                            listOf(
+                                nullVersionV2Envelope(
+                                    state = "executed",
+                                    content = answeredSummary,
+                                    presentationCardJson = answeredPresentationJson,
+                                    executedAt = "2026-12-14T09:37:35.098Z",
+                                    bodyRevision = "2",
+                                    confirmationVersion = null,
+                                    sourceServerId = "server-other",
+                                ),
+                            ),
+                        coverageSummary = coverage,
+                    ),
+                currentUserId = userA,
+            )
+        val conflictingServerCard = kotlin.test.assertNotNull(conflictingServerProjected.messages.single().threadActionCard())
+        assertNull(conflictingServerCard.questionAddresseeUserId)
+        assertTrue(conflictingServerCard.questions.isEmpty())
+
+        val reopenedProjected =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload =
+                    livePayload.copy(
+                        messages =
+                            listOf(
+                                answeredOnScreen.copy(
+                                    metadata =
+                                        answeredCard.copy(
+                                            confirmationVersion = 1,
+                                            questionAddresseeUserId = "u-maya",
+                                            questionAddresseeHandle = "maya",
+                                        ).toMessageMetadata(),
+                                ),
+                            ),
+                    ),
+                projection =
+                    UnifiedScopeProjection(
+                        scope = threadScope,
+                        canonicalEnvelopes = listOf(repreparedV2Envelope),
+                        coverageSummary = coverage,
+                    ),
+                currentUserId = userA,
+            )
+        val reopenedCard = kotlin.test.assertNotNull(reopenedProjected.messages.single().threadActionCard())
+        assertEquals("prepared", reopenedCard.state)
+        assertEquals(2, reopenedCard.confirmationVersion)
+        assertNull(reopenedCard.questionAddresseeUserId)
+        assertTrue(reopenedCard.questions.isEmpty())
 
         // 6. Deletion safety: when a V2 canonical update removes actionMetadata, attachments, or metadata keys,
         // reactive projection never resurrects removed cards, metadata keys, or attachments.
