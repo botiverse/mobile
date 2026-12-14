@@ -93,6 +93,7 @@
     <string name="common_loading">Загрузка…</string>
     <string name="common_refreshing">Обновление</string>
     <string name="common_copied">Скопировано</string>
+    <string name="markdown_code_block_wrap_lines">Переносить строки</string>
     <string name="common_copy">Копировать</string>
     <string name="common_more_actions">Другие действия</string>
     <string name="common_remove_value">Убрать «%1$s»</string>

@@ -41,6 +41,7 @@ class ProcessWideSnapshotStateIsolationTest {
             RaftDisplayPreferenceRuntime.showAgentModelName
             RaftDisplayPreferenceRuntime.showSenderDescription
             RaftDisplayPreferenceRuntime.hideEmptySidebarSections
+            RaftDisplayPreferenceRuntime.codeBlockWrap
         }
     }
 

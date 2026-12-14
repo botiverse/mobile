@@ -93,6 +93,7 @@
     <string name="common_loading">Cargando…</string>
     <string name="common_refreshing">Actualizando</string>
     <string name="common_copied">Copiado</string>
+    <string name="markdown_code_block_wrap_lines">Ajustar líneas</string>
     <string name="common_copy">Copiar</string>
     <string name="common_more_actions">Más acciones</string>
     <string name="common_remove_value">Quitar %1$s</string>
