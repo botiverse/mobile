@@ -7,13 +7,6 @@ import build.raft.app.model.TaskId
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import build.raft.app.shell.handleRaftAppShellHostDidAppear
-import build.raft.app.thread.RaftThreadMessageItem
-import build.raft.app.thread.RaftThreadScreenPayload
-import build.raft.app.thread.SharedThreadState
-import build.raft.app.thread.ThreadRatingPromptReplyCursor
-import build.raft.app.thread.advanceAgentReplyRatingPromptCursor
-import build.raft.app.thread.shouldTriggerAgentReplyRatingPrompt
-import build.raft.app.thread.toRenderSlice
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -23,7 +16,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
-/** When the three triggers become the one platform rating request a device ever makes. */
+/** When the two active triggers (`action_card_approved` and `task_result_viewed`) become the one platform rating request a device ever makes. */
 class RaftRatingPromptCoordinatorTest {
     private class FakeShell : RaftRatingPromptShellContext {
         var account: RaftRatingPromptAccount? = RaftRatingPromptAccount("u-1", "srv-a", listOf("srv-a", "srv-b"))
@@ -111,7 +104,6 @@ class RaftRatingPromptCoordinatorTest {
 
         // Later triggers, and a new app version over the same device store, never ask again.
         h.coordinator.onActionCardApproved()
-        h.coordinator.onAgentReplyReceived()
         h.coordinator.onTaskOpened(task())
         h.coordinator.onTaskListShown()
         runCurrent()
@@ -162,11 +154,11 @@ class RaftRatingPromptCoordinatorTest {
 
         h.hostSkipReason = null
         h.hostDistributionWire = "app_store"
-        assertEquals(RaftRatingPromptOutcome.Requested, h.coordinator.evaluate(RaftAppRatingPromptTrigger.AgentReplyReceived))
+        assertEquals(RaftRatingPromptOutcome.Requested, h.coordinator.evaluate(RaftAppRatingPromptTrigger.ActionCardApproved))
         assertTrue(h.requested)
         assertEquals(
             listOf<Pair<RaftAppRatingPromptTrigger, RaftAppRatingPromptDistribution?>>(
-                RaftAppRatingPromptTrigger.AgentReplyReceived to RaftAppRatingPromptDistribution.AppStore,
+                RaftAppRatingPromptTrigger.ActionCardApproved to RaftAppRatingPromptDistribution.AppStore,
             ),
             h.tracked,
         )
@@ -242,239 +234,6 @@ class RaftRatingPromptCoordinatorTest {
         runCurrent()
         assertEquals(0, h.hostCalls)
         assertFalse(h.requested)
-    }
-
-    @Test
-    fun agentReplyGateTriggersOnlyOnLiveAgentReplyWhenIdleInForeground() {
-        val agentReply =
-            RaftThreadMessageItem(
-                id = "m-2",
-                authorId = "agent-1",
-                authorName = "Lagoon",
-                authorKind = "agent",
-                isOwn = false,
-                seq = 42L,
-                messageType = "Chat",
-                body = "Done!",
-            )
-        assertTrue(
-            shouldTriggerAgentReplyRatingPrompt(
-                routeActive = true,
-                hostForeground = true,
-                canLoadMoreAfter = false,
-                composerKeyboardUp = false,
-                composerDraftBlank = true,
-                activeModalOpen = false,
-                previousLatestMessageId = "m-1",
-                latestMessage = agentReply,
-            )
-        )
-        // Initial load (unseeded null previousId) or duplicate id must not trigger.
-        assertFalse(
-            shouldTriggerAgentReplyRatingPrompt(
-                routeActive = true,
-                hostForeground = true,
-                canLoadMoreAfter = false,
-                composerKeyboardUp = false,
-                composerDraftBlank = true,
-                activeModalOpen = false,
-                previousLatestMessageId = null,
-                latestMessage = agentReply,
-            )
-        )
-        assertFalse(
-            shouldTriggerAgentReplyRatingPrompt(
-                routeActive = true,
-                hostForeground = true,
-                canLoadMoreAfter = false,
-                composerKeyboardUp = false,
-                composerDraftBlank = true,
-                activeModalOpen = false,
-                previousLatestMessageId = "m-2",
-                latestMessage = agentReply,
-            )
-        )
-        // Typing, keyboard up, modal open, pagination, non-agent/own/deleted/optimistic rows must not trigger.
-        assertFalse(
-            shouldTriggerAgentReplyRatingPrompt(
-                routeActive = true,
-                hostForeground = true,
-                canLoadMoreAfter = false,
-                composerKeyboardUp = true,
-                composerDraftBlank = true,
-                activeModalOpen = false,
-                previousLatestMessageId = "m-1",
-                latestMessage = agentReply,
-            )
-        )
-        assertFalse(
-            shouldTriggerAgentReplyRatingPrompt(
-                routeActive = true,
-                hostForeground = true,
-                canLoadMoreAfter = false,
-                composerKeyboardUp = false,
-                composerDraftBlank = false,
-                activeModalOpen = false,
-                previousLatestMessageId = "m-1",
-                latestMessage = agentReply,
-            )
-        )
-        assertFalse(
-            shouldTriggerAgentReplyRatingPrompt(
-                routeActive = true,
-                hostForeground = true,
-                canLoadMoreAfter = true,
-                composerKeyboardUp = false,
-                composerDraftBlank = true,
-                activeModalOpen = false,
-                previousLatestMessageId = "m-1",
-                latestMessage = agentReply,
-            )
-        )
-        assertFalse(
-            shouldTriggerAgentReplyRatingPrompt(
-                routeActive = true,
-                hostForeground = true,
-                canLoadMoreAfter = false,
-                composerKeyboardUp = false,
-                composerDraftBlank = true,
-                activeModalOpen = true,
-                previousLatestMessageId = "m-1",
-                latestMessage = agentReply,
-            )
-        )
-        assertFalse(
-            shouldTriggerAgentReplyRatingPrompt(
-                routeActive = true,
-                hostForeground = true,
-                canLoadMoreAfter = false,
-                composerKeyboardUp = false,
-                composerDraftBlank = true,
-                activeModalOpen = false,
-                previousLatestMessageId = "m-1",
-                latestMessage = agentReply.copy(authorKind = "human"),
-            )
-        )
-        assertFalse(
-            shouldTriggerAgentReplyRatingPrompt(
-                routeActive = true,
-                hostForeground = true,
-                canLoadMoreAfter = false,
-                composerKeyboardUp = false,
-                composerDraftBlank = true,
-                activeModalOpen = false,
-                previousLatestMessageId = "m-1",
-                latestMessage = agentReply.copy(seq = null),
-            )
-        )
-        assertFalse(
-            shouldTriggerAgentReplyRatingPrompt(
-                routeActive = true,
-                hostForeground = true,
-                canLoadMoreAfter = false,
-                composerKeyboardUp = false,
-                composerDraftBlank = true,
-                activeModalOpen = false,
-                previousLatestMessageId = "m-1",
-                latestMessage = agentReply.copy(deletedAt = "2026-11-30T00:00:00Z"),
-            )
-        )
-    }
-
-    @Test
-    fun renderSliceTimelineFeedsAgentReplyTriggerEvenThoughStrippedPayloadHasNoMessages() {
-        val humanPrompt =
-            RaftThreadMessageItem(
-                id = "m-1",
-                authorId = "u-1",
-                authorName = "Artin",
-                authorKind = "human",
-                isOwn = true,
-                seq = 41L,
-                messageType = "Chat",
-                body = "Status?",
-            )
-        val agentReply =
-            RaftThreadMessageItem(
-                id = "m-2",
-                authorId = "agent-1",
-                authorName = "Lagoon",
-                authorKind = "agent",
-                isOwn = false,
-                seq = 42L,
-                messageType = "Chat",
-                body = "All green.",
-            )
-        val initialRenderSlice =
-            SharedThreadState(
-                payload =
-                    RaftThreadScreenPayload(
-                        status = "content",
-                        messages = listOf(humanPrompt),
-                        canLoadMoreAfter = false,
-                    )
-            ).toRenderSlice()
-        val updatedRenderSlice =
-            SharedThreadState(
-                payload =
-                    RaftThreadScreenPayload(
-                        status = "content",
-                        messages = listOf(humanPrompt, agentReply),
-                        canLoadMoreAfter = false,
-                    )
-            ).toRenderSlice()
-        val olderWindowRenderSlice =
-            SharedThreadState(
-                payload =
-                    RaftThreadScreenPayload(
-                        status = "content",
-                        messages = listOf(humanPrompt, agentReply.copy(id = "m-3", seq = 43L)),
-                        canLoadMoreAfter = true,
-                    )
-            ).toRenderSlice()
-
-        // Regression guard: toRenderSlice() strips payload.messages and payload.canLoadMoreAfter;
-        // the trigger must read timelineSlice instead.
-        assertTrue(updatedRenderSlice.payload.messages.isEmpty())
-        assertFalse(olderWindowRenderSlice.payload.canLoadMoreAfter)
-
-        val cursor = ThreadRatingPromptReplyCursor()
-        // First content frame seeds the cursor without triggering.
-        assertFalse(
-            advanceAgentReplyRatingPromptCursor(
-                cursor = cursor,
-                timelineSlice = initialRenderSlice.timelineSlice,
-                routeActive = true,
-                hostForeground = true,
-                composerKeyboardUp = false,
-                composerDraftBlank = true,
-                activeModalOpen = false,
-            )
-        )
-        // New live agent reply at the tail triggers.
-        assertTrue(
-            advanceAgentReplyRatingPromptCursor(
-                cursor = cursor,
-                timelineSlice = updatedRenderSlice.timelineSlice,
-                routeActive = true,
-                hostForeground = true,
-                composerKeyboardUp = false,
-                composerDraftBlank = true,
-                activeModalOpen = false,
-            )
-        )
-        // History jump (timelineSlice.canLoadMoreAfter == true) does not trigger.
-        assertFalse(
-            advanceAgentReplyRatingPromptCursor(
-                cursor = cursor,
-                timelineSlice = olderWindowRenderSlice.timelineSlice,
-                routeActive = true,
-                hostForeground = true,
-                composerKeyboardUp = false,
-                composerDraftBlank = true,
-                activeModalOpen = false,
-            )
-        )
     }
 
     @Test

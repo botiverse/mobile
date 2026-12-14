@@ -31,7 +31,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  *  - only when this device first opened the app at least 2 local days ago, the app was active on
  *    at least 3 distinct local days (so 3 consecutive calendar days qualify), and the current
  *    server has at least one Computer;
- *  - only after one of three triggers ([RaftAppRatingPromptTrigger]), never right after a failed
+ *  - only after one of the active triggers (`action_card_approved` or `task_result_viewed`;
+ *    `agent_reply_received` was retired in 1.41.0), never right after a failed
  *    server request, while typing, or at launch.
  * No custom dialog, no "rate us" link, no Settings entry.
  */
@@ -286,11 +287,6 @@ class RaftRatingPromptCoordinator(
         launchEvaluation(RaftAppRatingPromptTrigger.ActionCardApproved) { true }
     }
 
-    /** A live agent reply arrived in the active conversation while the person was not typing (#proj-seo:#1). */
-    fun onAgentReplyReceived() {
-        launchEvaluation(RaftAppRatingPromptTrigger.AgentReplyReceived) { true }
-    }
-
     private fun canEverAsk(): Boolean =
         requester() != null && repository()?.let { runCatching { it.read().requested }.getOrDefault(true) } == false
 
@@ -428,10 +424,6 @@ object RaftRatingPrompt {
 
     fun onActionCardApproved() {
         coordinator.onActionCardApproved()
-    }
-
-    fun onAgentReplyReceived() {
-        coordinator.onAgentReplyReceived()
     }
 }
 
