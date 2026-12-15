@@ -2042,6 +2042,49 @@ def check_client_default_on_feature_flags_guard(shared_flags_source: str) -> Non
         )
 
 
+_IOS_WEBKIT_MEDIA_NULL_COMPLETION_RE = re.compile(
+    r"(?:"
+    r"(?:closeAllMediaPresentationsWithCompletionHandler|pauseAllMediaPlaybackWithCompletionHandler)"
+    r"\s*\(\s*(?:completionHandler\s*=\s*)?null\b"
+    r"|"
+    r"setAllMediaPlaybackSuspended\s*\([^)]*,\s*(?:completionHandler\s*=\s*)?null\b"
+    r")",
+    re.S,
+)
+
+
+def check_no_null_ios_webkit_media_completion(ios_kotlin_sources: dict[str, str]) -> None:
+    """Incident: 1.40.0 (14000004) iOS 18.2 SIGSEGV (#proj-mobile:#672, Hands b8b1588b & 34fa6163).
+
+    WebKit on iOS 18.2 invokes the completion block inside `CallbackAggregator`'s destructor in
+    `-[WKWebView closeAllMediaPresentationsWithCompletionHandler:]` without a `nil` guard (newer
+    iOS 27 WebKit checks `if (completionHandler)`, so iOS 27 simulators and devices do not crash).
+    Every `iosMain` call to `closeAllMediaPresentationsWithCompletionHandler`,
+    `pauseAllMediaPlaybackWithCompletionHandler`, and `setAllMediaPlaybackSuspended` must pass a
+    non-null completion block.
+    """
+    if not ios_kotlin_sources:
+        raise Violation("iOS WebKit media completion guard: no iosMain sources scanned (fail-closed)")
+    saw_api = False
+    for name, text in ios_kotlin_sources.items():
+        stripped = _strip_kotlin_comments_and_strings(text)
+        if "closeAllMediaPresentationsWithCompletionHandler" in stripped:
+            saw_api = True
+        match = _IOS_WEBKIT_MEDIA_NULL_COMPLETION_RE.search(stripped)
+        if match:
+            line = text.count("\n", 0, match.start()) + 1
+            raise Violation(
+                f"null iOS WebKit media completionHandler: {name}:{line} passes `null` to an "
+                "iOS 15+ WKWebView media API (SIGSEGV on iOS 18.2 WebKit); pass a non-null "
+                "completion handler such as NoOpWebKitMediaCompletion / {}"
+            )
+    if not saw_api:
+        raise Violation(
+            "iOS WebKit media completion guard: scan never reached "
+            "closeAllMediaPresentationsWithCompletionHandler (fail-closed)"
+        )
+
+
 def run(root: Path) -> None:
     def read(rel: str) -> str:
         path = root / rel
@@ -2075,6 +2118,9 @@ def run(root: Path) -> None:
         ios_kotlin_sources={
             name: text for name, text in prod_kotlin.items() if "/src/iosMain/" in name
         },
+    )
+    check_no_null_ios_webkit_media_completion(
+        {name: text for name, text in prod_kotlin.items() if "/src/iosMain/" in name}
     )
     common_main_kotlin = {
         name: text for name, text in prod_kotlin.items() if "/src/commonMain/" in name
@@ -3183,6 +3229,62 @@ com.apple.SignInWithApple = {
                 f"self-test: compose perf guardrail accepted {bad_perf_sources!r}"
             )
 
+    # Self-test #proj-mobile:#672 iOS WebKit media null completionHandler guard.
+    check_no_null_ios_webkit_media_completion(
+        {
+            "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/WebMediaSilencerIos.kt": (
+                "// Comment mentioning closeAllMediaPresentationsWithCompletionHandler(null) is ignored.\n"
+                "private val NoOp: () -> Unit = {}\n"
+                "fun f(w: WKWebView) {\n"
+                "    w.setAllMediaPlaybackSuspended(true, NoOp)\n"
+                "    w.pauseAllMediaPlaybackWithCompletionHandler(NoOp)\n"
+                "    w.closeAllMediaPresentationsWithCompletionHandler(NoOp)\n"
+                "    w.setAllMediaPlaybackSuspended(false) {}\n"
+                "}\n"
+            )
+        }
+    )
+    for bad_webkit_sources in (
+        {},
+        {
+            "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/Empty.kt": "fun f() = Unit\n"
+        },
+        {
+            "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/BadClose.kt": (
+                "fun f(w: WKWebView) { w.closeAllMediaPresentationsWithCompletionHandler(null) }\n"
+            )
+        },
+        {
+            "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/BadCloseNamed.kt": (
+                "fun f(w: WKWebView) { w.closeAllMediaPresentationsWithCompletionHandler(completionHandler = null) }\n"
+            )
+        },
+        {
+            "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/BadPause.kt": (
+                "fun f(w: WKWebView) {\n"
+                "    w.pauseAllMediaPlaybackWithCompletionHandler(null)\n"
+                "    w.closeAllMediaPresentationsWithCompletionHandler {}\n"
+                "}\n"
+            )
+        },
+        {
+            "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/BadSuspend.kt": (
+                "fun f(w: WKWebView) {\n"
+                "    w.setAllMediaPlaybackSuspended(true, null)\n"
+                "    w.closeAllMediaPresentationsWithCompletionHandler {}\n"
+                "}\n"
+            )
+        },
+    ):
+        try:
+            check_no_null_ios_webkit_media_completion(bad_webkit_sources)
+        except Violation:
+            pass
+        else:
+            raise SystemExit(
+                f"self-test: iOS WebKit media completion guard accepted {bad_webkit_sources!r}"
+            )
+
     print("check_source_constraints self-test passed")
 
 
@@ -3208,7 +3310,8 @@ def main(argv: list[str]) -> int:
         "dm:@artin:#6 web-container security & module boundary invariants, "
         "#wg-mobile-feedback:#308 iOS WebView media capture TCC guard, "
         "#proj-mobile:#388 no middle timeline gap rows, #proj-mobile:#386 no alpha-zero loading row & pull-refresh loading guards, "
-        "#proj-mobile:#548 Compose perf guardrails (no new Modifier.composed / unkeyed Lazy items))"
+        "#proj-mobile:#548 Compose perf guardrails (no new Modifier.composed / unkeyed Lazy items), "
+        "#proj-mobile:#672 iOS WebKit media non-null completion handlers)"
     )
     return 0
 
