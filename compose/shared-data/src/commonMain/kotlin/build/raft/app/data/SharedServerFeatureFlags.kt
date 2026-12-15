@@ -547,6 +547,9 @@ const val MOBILE_SYNC_CORE_PREFETCH_V0_FEATURE_FLAG_KEY: String = "mobile_sync_c
  */
 const val AGENT_STATUS_CHIPS_V0_FEATURE_FLAG_KEY: String = "agent_status_chips_v0"
 
+/** Per-server sticker picker and presentation. Missing or unresolved means ordinary images. */
+const val MOBILE_STICKERS_V0_FEATURE_FLAG_KEY: String = "mobile_stickers_v0"
+
 /**
  * Inline generative UI in a message (`#wg-mobile-sync:#524`, botiverse/slock #18954 / #18957 / #18981,
  * `docs/contracts/message-gen-ui.md`, `MESSAGE_GEN_UI_FEATURE_FLAG_KEY`): per server, default OFF
@@ -692,6 +695,7 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MOBILE_SYNC_CORE_PREFETCH_V0_FEATURE_FLAG_KEY,
     // Agent status chips above the composer (#proj-mobile:#640, default OFF; on for internal servers).
     AGENT_STATUS_CHIPS_V0_FEATURE_FLAG_KEY,
+    MOBILE_STICKERS_V0_FEATURE_FLAG_KEY,
     // Minimum supported build (RaftMinBuildGate): the threshold is the flag's variant.
     MOBILE_MIN_BUILD_ANDROID_V1_FEATURE_FLAG_KEY,
     MOBILE_MIN_BUILD_IOS_V1_FEATURE_FLAG_KEY,

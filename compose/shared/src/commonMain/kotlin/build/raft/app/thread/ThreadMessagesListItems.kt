@@ -839,7 +839,7 @@ internal fun LazyListScope.threadMessageItems(
                             taskStatusActionsEnabled = renderPayload.showTaskStatusActions && isRichContentEnabled,
                             isMarkdownTagValid = isMarkdownTagValid,
                             onShowActions = { anchor ->
-                                if (!message.hasLocalSendState() || message.isFailedLocalSend() || message.isSendingLocalSend()) {
+                                if (message.canShowRaftMessageMenu()) {
                                     menuState.actionMenuAnchor = anchor
                                     menuState.actionMessageId = message.id
                                     menuState.classicMenuOverrideMessageId = null

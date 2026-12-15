@@ -8452,4 +8452,13 @@
     <string name="message_ui_chart_mark">%1$s, %2$s: %3$s</string>
     <string name="message_ui_chart_category">Категория</string>
     <string name="message_ui_chart_truncated">Показаны первые %1$d из %2$d строк.</string>
+    <string name="thread_otter_title">Стикеры</string>
+    <string name="thread_otter_star">В избранное</string>
+    <string name="thread_otter_unstar">Убрать</string>
+    <string name="thread_otter_caption">Подпись (необязательно)</string>
+    <string name="thread_otter_hint">Касание — отправить, удержание — изменить</string>
+    <string name="thread_otter_edit">Добавить текст</string>
+    <string name="thread_otter_pose">Выдра %1$d</string>
+    <string name="thread_otter_original">Открыть изображение</string>
+    <string name="thread_otter_saved">Избранное</string>
 </resources>

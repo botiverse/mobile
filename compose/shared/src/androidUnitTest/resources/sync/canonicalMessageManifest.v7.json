@@ -326,6 +326,12 @@
         "nullable": false
       },
       {
+        "name": "presentation",
+        "wireType": "string-union-raw",
+        "nullable": false,
+        "optionalKey": true
+      },
+      {
         "name": "sizeBytes",
         "wireType": "number",
         "nullable": false

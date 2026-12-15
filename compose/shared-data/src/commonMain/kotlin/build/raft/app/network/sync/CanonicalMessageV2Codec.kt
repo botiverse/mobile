@@ -278,7 +278,7 @@ private val CANONICAL_ATTACHMENT_BASE_KEYS = setOf(
     "id", "filename", "mimeType", "sizeBytes", "width", "height", "thumbnailUrl",
 )
 private val CANONICAL_ATTACHMENT_OPTIONAL_KEYS = setOf(
-    "hasThumbnail",
+    "hasThumbnail", "presentation",
 )
 
 private val CANONICAL_ACTION_CARD_KEYS = setOf(

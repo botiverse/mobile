@@ -8452,4 +8452,13 @@
     <string name="message_ui_chart_mark">%1$s, %2$s: %3$s</string>
     <string name="message_ui_chart_category">카테고리</string>
     <string name="message_ui_chart_truncated">%2$d행 중 처음 %1$d행을 표시합니다.</string>
+    <string name="thread_otter_title">스티커</string>
+    <string name="thread_otter_star">즐겨찾기</string>
+    <string name="thread_otter_unstar">즐겨찾기 해제</string>
+    <string name="thread_otter_caption">문구 추가 (선택)</string>
+    <string name="thread_otter_hint">탭하여 전송 · 길게 눌러 편집</string>
+    <string name="thread_otter_edit">글자 추가</string>
+    <string name="thread_otter_pose">해달 %1$d</string>
+    <string name="thread_otter_original">원본 보기</string>
+    <string name="thread_otter_saved">즐겨찾는 표정</string>
 </resources>

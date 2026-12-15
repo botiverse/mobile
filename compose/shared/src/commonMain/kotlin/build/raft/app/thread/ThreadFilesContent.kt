@@ -154,6 +154,7 @@ internal data class RaftThreadFileItem(
     val thumbnailUrl: String? = null,
     val rasterPreviewUrl: String? = null,
     val hasThumbnail: Boolean? = null,
+    val presentation: String? = null,
 )
 
 internal fun threadFileCreatedAtValue(value: String?): String = value.orEmpty()

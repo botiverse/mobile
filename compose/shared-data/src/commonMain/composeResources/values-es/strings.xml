@@ -8452,4 +8452,13 @@
     <string name="message_ui_chart_mark">%1$s, %2$s: %3$s</string>
     <string name="message_ui_chart_category">Categoría</string>
     <string name="message_ui_chart_truncated">Se muestran las primeras %1$d de %2$d filas.</string>
+    <string name="thread_otter_title">Stickers</string>
+    <string name="thread_otter_star">Guardar</string>
+    <string name="thread_otter_unstar">Quitar</string>
+    <string name="thread_otter_caption">Añade texto (opcional)</string>
+    <string name="thread_otter_hint">Toca para enviar · Mantén pulsado para editar</string>
+    <string name="thread_otter_edit">Añadir texto</string>
+    <string name="thread_otter_pose">Nutria %1$d</string>
+    <string name="thread_otter_original">Ver imagen</string>
+    <string name="thread_otter_saved">Favoritos</string>
 </resources>
