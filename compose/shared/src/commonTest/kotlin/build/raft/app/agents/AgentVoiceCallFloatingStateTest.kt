@@ -281,4 +281,104 @@ class AgentVoiceCallFloatingStateTest {
         assertEquals<RaftFloatingPillEdge>(RaftFloatingPillEdge.Right, holder.state.value.pillEdge)
         assertNear(1f, holder.state.value.pillYFraction)
     }
+
+    @Test
+    fun midCallMicLostAndProblemBlockCollapseAndAutoExpandCollapsedCard() {
+        val holder = AgentVoiceCallFloatingStateHolder()
+        val live = liveCall(callId = "call-mic", phase = AgentVoiceCallPhase.Live)
+        assertTrue(canCollapseAgentVoiceCallToPill(live))
+
+        holder.collapseToPill(live)
+        assertEquals<AgentVoiceCallPresentationMode>(AgentVoiceCallPresentationMode.EdgePill, holder.state.value.mode)
+
+        // Losing microphone mid-call auto-expands so the warning banner is immediately visible.
+        val micBlocked = live.copy(micLost = true)
+        assertFalse(canCollapseAgentVoiceCallToPill(micBlocked))
+        holder.syncWithCall(micBlocked)
+        assertEquals<AgentVoiceCallPresentationMode>(AgentVoiceCallPresentationMode.Card, holder.state.value.mode)
+        holder.collapseToPill(micBlocked)
+        assertEquals<AgentVoiceCallPresentationMode>(AgentVoiceCallPresentationMode.Card, holder.state.value.mode)
+
+        // Once mic recovers, collapsing is permitted again.
+        holder.syncWithCall(live)
+        holder.collapseToPill(live)
+        assertEquals<AgentVoiceCallPresentationMode>(AgentVoiceCallPresentationMode.EdgePill, holder.state.value.mode)
+
+        // Any surfaced call problem also auto-expands and prevents collapsing.
+        val withProblem = live.copy(problem = AgentVoiceCallProblem.Failed)
+        assertFalse(canCollapseAgentVoiceCallToPill(withProblem))
+        holder.syncWithCall(withProblem)
+        assertEquals<AgentVoiceCallPresentationMode>(AgentVoiceCallPresentationMode.Card, holder.state.value.mode)
+    }
+
+    @Test
+    fun captionFollowStateMachinePausesOnScrollUpAndResumesAtBottomOrJump() {
+        var state = AgentVoiceCaptionFollowState()
+        assertTrue(state.following)
+        assertFalse(state.showJumpToBottom)
+
+        // Scrolling away from bottom pauses auto-follow and surfaces Back to bottom.
+        state = reduceAgentVoiceCaptionFollowState(state, AgentVoiceCaptionFollowEvent.UserScrollAwayFromBottom)
+        assertFalse(state.following)
+        assertTrue(state.showJumpToBottom)
+
+        // Scrolling manually back to bottom resumes auto-follow and hides Back to bottom.
+        state = reduceAgentVoiceCaptionFollowState(state, AgentVoiceCaptionFollowEvent.UserScrollToBottom)
+        assertTrue(state.following)
+        assertFalse(state.showJumpToBottom)
+
+        // Scrolling up again and tapping Back to bottom re-pins immediately.
+        state = reduceAgentVoiceCaptionFollowState(state, AgentVoiceCaptionFollowEvent.UserScrollAwayFromBottom)
+        assertTrue(state.showJumpToBottom)
+        state = reduceAgentVoiceCaptionFollowState(state, AgentVoiceCaptionFollowEvent.JumpToBottom)
+        assertTrue(state.following)
+        assertFalse(state.showJumpToBottom)
+
+        // Reset (call cleared / ended) always returns to following.
+        state = reduceAgentVoiceCaptionFollowState(state, AgentVoiceCaptionFollowEvent.UserScrollAwayFromBottom)
+        state = reduceAgentVoiceCaptionFollowState(state, AgentVoiceCaptionFollowEvent.Reset)
+        assertTrue(state.following)
+
+        // Bottom-proximity predicate honors 24px threshold, empty list, and non-overflowing lists.
+        assertTrue(
+            isAgentVoiceCallCaptionListAtBottom(
+                totalItemsCount = 0,
+                lastVisibleItemIndex = null,
+                lastVisibleItemEndPx = null,
+                viewportEndPx = 300,
+                canScrollForward = false,
+                thresholdPx = 24,
+            ),
+        )
+        assertTrue(
+            isAgentVoiceCallCaptionListAtBottom(
+                totalItemsCount = 10,
+                lastVisibleItemIndex = 9,
+                lastVisibleItemEndPx = 320,
+                viewportEndPx = 300,
+                canScrollForward = true,
+                thresholdPx = 24,
+            ),
+        )
+        assertFalse(
+            isAgentVoiceCallCaptionListAtBottom(
+                totalItemsCount = 10,
+                lastVisibleItemIndex = 9,
+                lastVisibleItemEndPx = 325,
+                viewportEndPx = 300,
+                canScrollForward = true,
+                thresholdPx = 24,
+            ),
+        )
+        assertFalse(
+            isAgentVoiceCallCaptionListAtBottom(
+                totalItemsCount = 10,
+                lastVisibleItemIndex = 7,
+                lastVisibleItemEndPx = 280,
+                viewportEndPx = 300,
+                canScrollForward = true,
+                thresholdPx = 24,
+            ),
+        )
+    }
 }
