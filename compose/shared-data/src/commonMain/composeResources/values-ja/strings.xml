@@ -949,6 +949,7 @@
     <string name="thread_composer_mention_notified_chip">送信済み</string>
     <string name="thread_composer_mention_notifying_chip">通知中</string>
     <string name="thread_composer_mention_notify_chip">通知</string>
+    <string name="thread_composer_mention_ignore_chip">無視</string>
     <string name="thread_composer_mention_batch_summary_one">1 人が %1$s に参加していません</string>
     <string name="thread_composer_mention_batch_summary_many">%1$s 人が %2$s に参加していません</string>
     <string name="thread_composer_mention_batch_row_status">%1$s に未参加</string>

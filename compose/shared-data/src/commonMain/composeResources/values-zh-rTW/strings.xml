@@ -949,6 +949,7 @@
     <string name="thread_composer_mention_notified_chip">已傳送</string>
     <string name="thread_composer_mention_notifying_chip">通知中</string>
     <string name="thread_composer_mention_notify_chip">通知</string>
+    <string name="thread_composer_mention_ignore_chip">忽略</string>
     <string name="thread_composer_mention_batch_summary_one">1 位成員不在 %1$s 中</string>
     <string name="thread_composer_mention_batch_summary_many">%1$s 位成員不在 %2$s 中</string>
     <string name="thread_composer_mention_batch_row_status">不在 %1$s 中</string>

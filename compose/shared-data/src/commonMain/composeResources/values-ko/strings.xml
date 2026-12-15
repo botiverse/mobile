@@ -949,6 +949,7 @@
     <string name="thread_composer_mention_notified_chip">보냄</string>
     <string name="thread_composer_mention_notifying_chip">알림 보내는 중</string>
     <string name="thread_composer_mention_notify_chip">알림 보내기</string>
+    <string name="thread_composer_mention_ignore_chip">무시</string>
     <string name="thread_composer_mention_batch_summary_one">1명이 %1$s에 참여하지 않았어요</string>
     <string name="thread_composer_mention_batch_summary_many">%1$s명이 %2$s에 참여하지 않았어요</string>
     <string name="thread_composer_mention_batch_row_status">%1$s에 참여하지 않음</string>
