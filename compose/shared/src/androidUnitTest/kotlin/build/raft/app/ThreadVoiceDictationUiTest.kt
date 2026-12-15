@@ -257,6 +257,10 @@ class ThreadVoiceDictationUiTest {
             waitForIdle()
             onNodeWithContentDescription("Add").assertIsDisplayed()
             onNodeWithContentDescription("Add image").assertIsDisplayed()
+            check(
+                onNodeWithContentDescription("Add image").fetchSemanticsNode().boundsInRoot.right <=
+                    onNodeWithContentDescription("Add").fetchSemanticsNode().boundsInRoot.left
+            )
             onNodeWithContentDescription("Voice dictation").assertIsDisplayed()
             onNodeWithContentDescription("Send").assertIsDisplayed().performTouchInput { click() }
             waitForIdle()

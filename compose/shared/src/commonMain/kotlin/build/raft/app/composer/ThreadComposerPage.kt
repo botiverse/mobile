@@ -5193,8 +5193,8 @@ private fun RaftComposerToolbarLayout(
             }
         }
         val start = buildList {
-            if (compact) add(measureSlot("more") { compactMenu(visible) })
             addAll(files.take(visible))
+            if (compact) add(measureSlot("more") { compactMenu(visible) })
         }
         val preferred = used + (start.size - 1).coerceAtLeast(0) * fileGap +
             (right.size + if (start.isEmpty()) 0 else 1) * preferredGap
