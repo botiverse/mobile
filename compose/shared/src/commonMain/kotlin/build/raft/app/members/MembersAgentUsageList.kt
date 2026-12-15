@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +22,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -390,6 +393,7 @@ internal fun MembersAgentUsageBody(
     memberAvatarResolver: RaftMemberAvatarResolver,
     bottomContentPadding: Dp,
     modifier: Modifier = Modifier,
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val table = width >= MembersUsageTableMinWidth
     val shown =
@@ -399,6 +403,11 @@ internal fun MembersAgentUsageBody(
     val skeleton = rememberRaftSkeletonDelayPassed(loading = loadState is AgentUsageLoadState.Loading)
     val tableLabel = stringResource(Res.string.members_usage_table_label)
     LazyColumn(
+        state = listState,
+        // Keep bottom clearance in contentPadding rather than a keyed footer spacer item so the
+        // initial skeleton-delay frame (figures == null && !skeleton) never anchors LazyListState
+        // on a trailing key and teleports to the bottom once a multi-screen agent list loads.
+        contentPadding = PaddingValues(bottom = bottomContentPadding.coerceAtLeast(0.dp)),
         modifier =
             modifier
                 .widthIn(max = MembersUsageContentMaxWidth)
@@ -484,7 +493,6 @@ internal fun MembersAgentUsageBody(
                 }
             }
         }
-        item(key = "usage_bottom_spacer") { Spacer(Modifier.height(bottomContentPadding)) }
     }
 }
 
