@@ -395,11 +395,52 @@ class SyncResumeRefreshCoordinator(
 }
 
 /**
+ * Minimal primitive-only socket host bridge exported to iOS (`RaftIosRealtimeHost.swift`) so the
+ * ObjC/Swift framework surface stays tiny (no domain models pulled into `objc-entry-points.txt`).
+ */
+object RealtimeSyncResumeRefreshSocketBridge {
+    @kotlin.concurrent.Volatile
+    internal var onSocketConnectedHandler: (String) -> Unit = {}
+
+    @kotlin.concurrent.Volatile
+    internal var prepareResumeHandler: (String, Boolean) -> List<String> = { _, _ -> emptyList() }
+
+    @kotlin.concurrent.Volatile
+    internal var clearPendingHandler: (String) -> Unit = {}
+
+    @kotlin.concurrent.Volatile
+    internal var resetServerHandler: (String) -> Unit = {}
+
+    @kotlin.concurrent.Volatile
+    internal var resetAllHandler: () -> Unit = {}
+
+    fun onSocketConnected(serverId: String) = onSocketConnectedHandler(serverId)
+
+    fun prepareResume(serverId: String, withHorizon: Boolean): List<String> =
+        prepareResumeHandler(serverId, withHorizon)
+
+    fun clearPending(serverId: String) = clearPendingHandler(serverId)
+
+    fun resetServer(serverId: String) = resetServerHandler(serverId)
+
+    fun resetAll() = resetAllHandler()
+}
+
+/**
  * Process-wide `sync:resume` refresh coordinator shared by Android/Desktop (`SocketIoRealtimeClient`),
- * iOS (`RaftIosRealtimeHost.swift`), and `SharedRealtimeDomainEventOwner`.
+ * iOS (`RaftIosRealtimeHost.swift` via [RealtimeSyncResumeRefreshSocketBridge]), and
+ * `SharedRealtimeDomainEventOwner`.
  */
 object RealtimeSyncResumeRefresh {
     val coordinator: SyncResumeRefreshCoordinator = SyncResumeRefreshCoordinator()
+
+    init {
+        RealtimeSyncResumeRefreshSocketBridge.onSocketConnectedHandler = coordinator::onSocketConnected
+        RealtimeSyncResumeRefreshSocketBridge.prepareResumeHandler = coordinator::prepareResume
+        RealtimeSyncResumeRefreshSocketBridge.clearPendingHandler = coordinator::clearPending
+        RealtimeSyncResumeRefreshSocketBridge.resetServerHandler = coordinator::resetServer
+        RealtimeSyncResumeRefreshSocketBridge.resetAllHandler = coordinator::resetAll
+    }
 
     fun installHost(host: SyncResumeRefreshHost?) = coordinator.installHost(host)
 

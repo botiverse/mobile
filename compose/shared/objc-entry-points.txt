@@ -331,6 +331,8 @@ callable build.raft.app.data.realtime.RealtimeBaselineHistoryRequests.Companion.
 callable build.raft.app.data.realtime.RealtimeConnectionState.Companion.*
 callable build.raft.app.data.realtime.RealtimeSyncHorizon.*
 callable build.raft.app.data.realtime.RealtimeSyncHorizon.Companion.*
+callable build.raft.app.data.realtime.RealtimeSyncResumeRefreshSocketBridge.*
+callable build.raft.app.data.realtime.RealtimeSyncResumeRefreshSocketBridge.Companion.*
 callable build.raft.app.downloads.RaftShareFileName.*
 callable build.raft.app.downloads.RaftShareFileName.Companion.*
 callable build.raft.app.model.ChannelId.*

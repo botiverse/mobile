@@ -346,7 +346,7 @@ final class RaftIosRealtimeHost: NSObject {
                 "presenceEpoch=\(runtime.presenceTransportEpoch)"
         )
         postPresenceTransportConnected(runtime: runtime)
-        RealtimeSyncResumeRefresh.shared.onSocketConnected(serverId: runtime.serverId)
+        RealtimeSyncResumeRefreshSocketBridge.shared.onSocketConnected(serverId: runtime.serverId)
         requestStartingHorizon(runtime: runtime, generation: generation)
         rejoinChannels(runtime: runtime, reason: "connect")
         runtime.lastEmittedHeartbeatScopeChannelIds = nil
@@ -495,7 +495,7 @@ final class RaftIosRealtimeHost: NSObject {
             guard let self, let runtime = self.currentRuntime(serverId: serverId, generation: generation) else { return }
             runtime.state = .disconnected
             runtime.lastEmittedHeartbeatScopeChannelIds = nil
-            RealtimeSyncResumeRefresh.shared.clearPending(serverId: serverId)
+            RealtimeSyncResumeRefreshSocketBridge.shared.clearPending(serverId: serverId)
             self.record("warn", "kmp_socket_disconnected serverId=\(serverId) generation=\(generation) reason=\(reason)")
             self.updatePresenceTimerLocked()
         }
@@ -550,7 +550,7 @@ final class RaftIosRealtimeHost: NSObject {
                 if let horizon = runtime.horizon {
                     payload[Self.syncSinceHorizonKey] = horizon
                 }
-                let refreshIds = RealtimeSyncResumeRefresh.shared.prepareResume(
+                let refreshIds = RealtimeSyncResumeRefreshSocketBridge.shared.prepareResume(
                     serverId: runtime.serverId,
                     withHorizon: runtime.horizon != nil
                 )
@@ -876,7 +876,7 @@ final class RaftIosRealtimeHost: NSObject {
             disconnectRuntimeLocked(runtime, reason: reason, keepSession: false)
         }
         runtimes.removeAll()
-        RealtimeSyncResumeRefresh.shared.resetAll()
+        RealtimeSyncResumeRefreshSocketBridge.shared.resetAll()
     }
 
     private func removeRuntimeLocked(serverId: String, reason: String) {
@@ -899,9 +899,9 @@ final class RaftIosRealtimeHost: NSObject {
             runtime.joinedChannels.removeAll()
             runtime.heartbeatScopeChannelIds = nil
             runtime.roomEngine.resetRoomStateForHost()
-            RealtimeSyncResumeRefresh.shared.resetServer(serverId: runtime.serverId)
+            RealtimeSyncResumeRefreshSocketBridge.shared.resetServer(serverId: runtime.serverId)
         } else {
-            RealtimeSyncResumeRefresh.shared.clearPending(serverId: runtime.serverId)
+            RealtimeSyncResumeRefreshSocketBridge.shared.clearPending(serverId: runtime.serverId)
         }
         record("info", "disconnect serverId=\(runtime.serverId) reason=\(reason) keepSession=\(keepSession)")
         updatePresenceTimerLocked()
