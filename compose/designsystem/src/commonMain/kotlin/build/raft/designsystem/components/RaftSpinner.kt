@@ -4,11 +4,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -24,6 +25,9 @@ import build.raft.designsystem.theme.LocalRaftStrings
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /** raft-ui Spinner `size`: a 2x2 grid of [pixel] squares [gap] apart (`--spinner-pixel` / `--spinner-gap`). */
 enum class RaftSpinnerSize(val pixel: Dp, val gap: Dp) {
@@ -92,19 +96,9 @@ fun RaftSpinner(
         }
     val localStillStep = LocalRaftSpinnerStillStep.current
     val still = stillStep ?: localStillStep
-    var animatedStep by remember { mutableIntStateOf(0) }
-    if (still == null) {
-        LaunchedEffect(Unit) {
-            // Sleep between steps instead of waiting on every frame, so the frame clock
-            // is only woken 4 times a second.
-            while (true) {
-                delay(RaftSpinnerStepMillis.toLong())
-                animatedStep = (animatedStep + 1) % 4
-            }
-        }
-    }
+    val animatedStepState = rememberRaftSpinnerStepState(still)
     Canvas(modifier.size(size.extent).semantics { this.contentDescription = contentDescription }) {
-        val lit = raftSpinnerLitCell(still ?: animatedStep)
+        val lit = raftSpinnerLitCell(still ?: animatedStepState.value)
         val pixel = size.pixel.toPx()
         val pitch = pixel + size.gap.toPx()
         val radius = CornerRadius(RaftRadius.Pixel.toPx())
@@ -117,4 +111,31 @@ fun RaftSpinner(
             )
         }
     }
+}
+
+@Composable
+internal fun rememberRaftSpinnerStepState(stillStep: Int?): State<Int> {
+    val animatedStep = remember { mutableIntStateOf(0) }
+    if (stillStep == null) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(lifecycle) {
+            // Pause while lifecycle is below STARTED (ON_STOP / covered page) so delay()
+            // never wakes the main thread in cached background; sleep between steps while
+            // STARTED so the frame clock is only woken 4 times a second. Observe
+            // currentStateFlow directly (rather than repeatOnLifecycle, which switches to
+            // Dispatchers.Main.immediate) so standalone :designsystem desktop tests without
+            // a Swing Main dispatcher stay safe while ON_STOP still cancels immediately.
+            lifecycle.currentStateFlow
+                .map { state -> state.isAtLeast(Lifecycle.State.STARTED) }
+                .distinctUntilChanged()
+                .collectLatest { started ->
+                    if (!started) return@collectLatest
+                    while (true) {
+                        delay(RaftSpinnerStepMillis.toLong())
+                        animatedStep.intValue = (animatedStep.intValue + 1) % 4
+                    }
+                }
+        }
+    }
+    return animatedStep
 }

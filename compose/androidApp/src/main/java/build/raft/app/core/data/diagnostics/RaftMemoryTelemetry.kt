@@ -427,6 +427,8 @@ internal object RaftMemoryTelemetry {
         if (foreground) {
             sample(trim = false)
             handler.postDelayed(sampler, SampleIntervalMillis)
+        } else {
+            RaftGeneralLogRing.onAppHidden()
         }
         persist(MemoryTelemetryWriteGate.Cause.ForegroundChange)
     }

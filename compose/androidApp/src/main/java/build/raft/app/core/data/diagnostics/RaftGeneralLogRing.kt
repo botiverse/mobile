@@ -1,7 +1,9 @@
 package build.raft.app.core.data.diagnostics
 
 import android.content.Context
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.ArrayDeque
@@ -26,6 +28,9 @@ object RaftGeneralLogRing {
     private const val LogMaxSessions = 5
     private const val LogMaxTotalBytes = DiagnosticsLogMaxTotalMiB * 1024L * 1024L
     private const val LogExportMaxFiles = LogMaxFiles
+    private const val WriterBufferBytes = 8 * 1024
+    internal const val FlushEveryLines = 16
+    private const val FlushIntervalMillis = 1_000L
     // The full-detail ring behind `recent-memory.jsonl`: every line of the last few minutes,
     // including the ones the volume policy summarized out of the persistent log (1.25).
     private const val MemoryEntryLimit = 1_536
@@ -66,6 +71,22 @@ object RaftGeneralLogRing {
 
     private var initializedRoot: File? = null
 
+    // Guarded by fileLock.
+    private var activeFile: File? = null
+    private var activeWriter: BufferedOutputStream? = null
+    private var activeBytesWritten: Long = 0L
+    private var unflushedLines: Int = 0
+    private var lastFlushMillis: Long = 0L
+
+    @Volatile
+    internal var maxFileBytesForTests: Long = LogMaxBytes
+
+    @Volatile
+    internal var writerOpenCountForTests: Int = 0
+
+    @Volatile
+    internal var writerFlushCountForTests: Int = 0
+
     @Volatile
     internal var onInitTaskExecutedForTests: ((threadName: String) -> Unit)? = null
 
@@ -101,8 +122,12 @@ object RaftGeneralLogRing {
     internal fun resetForTests() {
         flush()
         synchronized(fileLock) {
+            closeWriterLocked()
             currentSessionDir = null
             initializedRoot = null
+            maxFileBytesForTests = LogMaxBytes
+            writerOpenCountForTests = 0
+            writerFlushCountForTests = 0
         }
         synchronized(memoryLock) {
             memoryEntries.clear()
@@ -142,12 +167,17 @@ object RaftGeneralLogRing {
     }
 
     fun hasFiles(context: Context): Boolean =
-        logFiles(context.applicationContext).any { it.isFile && it.length() > 0L }
+        synchronized(fileLock) {
+            activeFile?.let { active ->
+                activeBytesWritten > 0L && active.parentFile?.parentFile == logDir(context.applicationContext)
+            } == true
+        } || logFiles(context.applicationContext).any { it.isFile && it.length() > 0L }
 
     fun clearFiles(context: Context) {
         flush()
         runCatching {
             synchronized(fileLock) {
+                closeWriterLocked()
                 logDir(context.applicationContext).walkBottomUp()
                     .filter { it.isFile && isDiagnosticsLogFile(it) }
                     .forEach { it.delete() }
@@ -157,9 +187,45 @@ object RaftGeneralLogRing {
 
     internal fun droppedEntryCount(): Long = droppedEntries.get()
 
+    /** Flushes any buffered log lines asynchronously when the app leaves foreground. */
+    fun onAppHidden() {
+        executor.execute {
+            runCatching {
+                synchronized(fileLock) {
+                    flushWriterLocked(System.currentTimeMillis())
+                }
+            }
+        }
+    }
+
+    /**
+     * Direct synchronous flush on the crashing thread without going through [executor].
+     * Acquires [fileLock] directly and calls [flushWriterLocked] so buffered lines written just
+     * before an uncaught exception reach disk ahead of crash handlers even if [executor] is busy.
+     */
+    fun flushForCrashDirect() {
+        runCatching {
+            synchronized(fileLock) {
+                flushWriterLocked(System.currentTimeMillis())
+            }
+        }
+    }
+
+    internal fun awaitWriterQueueForTests() {
+        executor.submit {}.get(2L, TimeUnit.SECONDS)
+    }
+
+    internal fun runOnWriterExecutorForTests(block: () -> Unit) {
+        executor.execute(block)
+    }
+
     fun flush(): Boolean =
         try {
-            executor.submit { }.get(2L, TimeUnit.SECONDS)
+            executor.submit {
+                synchronized(fileLock) {
+                    flushWriterLocked(System.currentTimeMillis())
+                }
+            }.get(2L, TimeUnit.SECONDS)
             true
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
@@ -281,8 +347,29 @@ object RaftGeneralLogRing {
                             currentSessionDir = this
                         }
                 val active = File(dir, LogFileName)
-                val rotated = rotateLogsIfNeeded(active)
-                active.appendText(entry.toJsonLine() + "\n", StandardCharsets.UTF_8)
+                val lineBytes = (entry.toJsonLine() + "\n").toByteArray(StandardCharsets.UTF_8)
+                var writer = ensureWriterLocked(active)
+                val rotated =
+                    if (activeBytesWritten >= maxFileBytesForTests) {
+                        closeWriterLocked()
+                        val didRotate = rotateLogsIfNeeded(active)
+                        writer = ensureWriterLocked(active)
+                        didRotate
+                    } else {
+                        false
+                    }
+                try {
+                    writer.write(lineBytes)
+                    activeBytesWritten += lineBytes.size
+                    unflushedLines += 1
+                    val now = System.currentTimeMillis()
+                    if (unflushedLines >= FlushEveryLines || now - lastFlushMillis >= FlushIntervalMillis) {
+                        flushWriterLocked(now)
+                    }
+                } catch (ioError: Throwable) {
+                    closeWriterLocked()
+                    throw ioError
+                }
                 if (rotated) pruneTotalBytes(root, active)
             }
         }.onFailure {
@@ -290,8 +377,51 @@ object RaftGeneralLogRing {
         }
     }
 
+    private fun ensureWriterLocked(active: File): BufferedOutputStream {
+        val existing = activeWriter
+        if (existing != null && activeFile == active) return existing
+        if (existing != null) closeWriterLocked()
+        active.parentFile?.mkdirs()
+        activeBytesWritten = if (active.isFile) active.length() else 0L
+        val created = BufferedOutputStream(FileOutputStream(active, true), WriterBufferBytes)
+        activeFile = active
+        activeWriter = created
+        unflushedLines = 0
+        lastFlushMillis = System.currentTimeMillis()
+        writerOpenCountForTests += 1
+        return created
+    }
+
+    private fun flushWriterLocked(nowMillis: Long) {
+        val writer = activeWriter ?: return
+        if (unflushedLines == 0) return
+        writer.flush()
+        unflushedLines = 0
+        lastFlushMillis = nowMillis
+        writerFlushCountForTests += 1
+    }
+
+    private fun closeWriterLocked() {
+        val writer = activeWriter
+        activeWriter = null
+        activeFile = null
+        activeBytesWritten = 0L
+        val hadUnflushed = unflushedLines > 0
+        unflushedLines = 0
+        lastFlushMillis = 0L
+        if (writer != null) {
+            if (hadUnflushed) {
+                runCatching {
+                    writer.flush()
+                    writerFlushCountForTests += 1
+                }
+            }
+            runCatching { writer.close() }
+        }
+    }
+
     private fun rotateLogsIfNeeded(active: File): Boolean {
-        if (!active.exists() || active.length() < LogMaxBytes) return false
+        if (!active.exists() || active.length() < maxFileBytesForTests) return false
         val dir = active.parentFile ?: return false
         for (index in LogMaxFiles - 1 downTo 1) {
             val source = File(dir, "$LogFileName.$index")

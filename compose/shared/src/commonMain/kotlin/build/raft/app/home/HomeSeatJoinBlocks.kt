@@ -5,9 +5,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import build.raft.app.data.PRO_SEAT_ADD_FEATURE_FLAG_KEY
 import build.raft.app.data.RaftFreshnessSignal
 import build.raft.app.data.RaftFreshnessTrigger
+import build.raft.app.data.RaftProcessForegroundGate
 import build.raft.app.data.SEAT_JOIN_BLOCKS_POLL_MS
 import build.raft.app.data.SeatJoinBlock
 import build.raft.app.data.SeatJoinSeatUsage
@@ -16,6 +20,7 @@ import build.raft.app.data.SharedSeatJoinBlocksIntent
 import build.raft.app.data.SharedSeatJoinBlocksState
 import build.raft.app.data.SharedSeatJoinBlocksStore
 import build.raft.app.data.SharedServerFeatureFlags
+import build.raft.app.data.repeatWhileProcessForeground
 import build.raft.app.data.seatJoinBlockedHomeNotificationId
 import build.raft.app.data.serverRoleCanReadSeatJoinBlocks
 import build.raft.app.model.ServerId
@@ -25,7 +30,6 @@ import build.raft.app.settings.toHomeNotificationItem
 import build.raft.app.thread.dispatch
 import build.raft.app.thread.icon
 import build.raft.app.toHomeNotificationItem
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 
 internal class HomeSeatJoinBlocksUi(
@@ -163,13 +167,17 @@ internal fun rememberHomeSeatJoinBlocks(
             )
         )
     }
-    LaunchedEffect(store, active, serverId, canRead) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(store, active, serverId, canRead, lifecycleOwner) {
         if (store == null || !active || serverId == null || !canRead) return@LaunchedEffect
-        store.dispatch(SharedSeatJoinBlocksIntent.RefreshIfStale)
-        while (true) {
-            delay(SEAT_JOIN_BLOCKS_POLL_MS)
-            if (build.raft.app.data.realtime.ProcessRaftSocketDowntime.shouldReread(serverId)) {
-                store.dispatch(SharedSeatJoinBlocksIntent.Refresh)
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (RaftProcessForegroundGate.foreground.value) {
+                store.dispatch(SharedSeatJoinBlocksIntent.RefreshIfStale)
+            }
+            repeatWhileProcessForeground(intervalMillis = SEAT_JOIN_BLOCKS_POLL_MS) {
+                if (build.raft.app.data.realtime.ProcessRaftSocketDowntime.shouldReread(serverId)) {
+                    store.dispatch(SharedSeatJoinBlocksIntent.Refresh)
+                }
             }
         }
     }

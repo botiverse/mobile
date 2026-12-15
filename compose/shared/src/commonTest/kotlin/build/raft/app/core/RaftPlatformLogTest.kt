@@ -148,4 +148,51 @@ class RaftPlatformLogTest {
         queue.flush()
         assertEquals(listOf("rejected token <jwt-redacted>."), messages)
     }
+
+    @Test
+    fun raftLogDebugShortCircuitsWhenVerboseDiagnosticsAreOff() = runBlocking {
+        val entries = mutableListOf<Triple<String, String, String>>()
+        val previousVerbose = RaftVerboseDiagnostics.enabled
+        RaftVerboseDiagnostics.setEnabled(false)
+        installRaftPlatformLogSink { level, tag, message ->
+            entries += Triple(level, tag, message)
+        }
+        try {
+            raftLogDebug("SlockDebugTest", "dropped_when_verbose_off")
+            raftLogger("SlockDebugTest", prefix = "pref", level = RaftLogLevel.Debug)("also_dropped")
+            flushRaftPlatformLogsForTest()
+            assertTrue(
+                entries.none { it.third.contains("dropped_when_verbose_off") || it.third.contains("also_dropped") },
+                "debug logs must short-circuit when verbose diagnostics are off: $entries",
+            )
+
+            RaftVerboseDiagnostics.setEnabled(true)
+            raftLogDebug("SlockDebugTest", "kept_when_verbose_on")
+            raftLogger("SlockDebugTest", prefix = "pref", level = RaftLogLevel.Debug)("also_kept")
+            flushRaftPlatformLogsForTest()
+            assertTrue(entries.any { it.first == "debug" && it.third == "kept_when_verbose_on" }, "$entries")
+            assertTrue(entries.any { it.first == "debug" && it.third == "pref also_kept" }, "$entries")
+        } finally {
+            installRaftPlatformLogSink(null)
+            RaftVerboseDiagnostics.setEnabled(previousVerbose)
+        }
+    }
+
+    @Test
+    fun raftRedactLogMessageCoversAllSensitiveFieldsWithoutAlteringRoutineLines() {
+        val routine = "shared_home home_parse_result channels=12 dms=5 durationMs=4"
+        assertEquals(routine, raftRedactLogMessage(routine))
+
+        val sensitive =
+            "authorization: Bearer tok_123 accessToken=acc_secret refresh_token=ref_secret " +
+                "password=hunter2 user=artin@slock.ai raw body: {\"secret\":\"x\"}"
+        val redacted = raftRedactLogMessage(sensitive)
+        assertFalse(redacted.contains("tok_123"), redacted)
+        assertFalse(redacted.contains("acc_secret"), redacted)
+        assertFalse(redacted.contains("ref_secret"), redacted)
+        assertFalse(redacted.contains("hunter2"), redacted)
+        assertFalse(redacted.contains("artin@slock.ai"), redacted)
+        assertFalse(redacted.contains("\"secret\""), redacted)
+        assertTrue(redacted.contains("<redacted>"), redacted)
+    }
 }

@@ -51,6 +51,29 @@ object RaftAndroidLocalDiagnostics {
     private val dispatchQueue =
         RaftDiagnosticsDispatchQueue(processor = ::processPendingLog)
 
+    @Volatile
+    internal var isDebugBuildForTests: (() -> Boolean)? = null
+
+    @Volatile
+    internal var onSanitizerInvokedForTests: (() -> Unit)? = null
+
+    @Volatile
+    internal var onPendingLogDispatchedForTests: ((tag: String, message: String) -> Unit)? = null
+
+    internal fun resetTestHooksForTests() {
+        isDebugBuildForTests = null
+        onSanitizerInvokedForTests = null
+        onPendingLogDispatchedForTests = null
+    }
+
+    internal fun shouldDispatchDroppedSharedLog(
+        debugBuild: Boolean = isDebugBuildForTests?.invoke() ?: BuildConfig.DEBUG,
+        verboseDiagnostics: Boolean = RaftVerboseDiagnostics.enabled,
+    ): Boolean = debugBuild || verboseDiagnostics
+
+    internal fun unfinishedInFlightRequestsForTests(nowMillis: Long = System.currentTimeMillis()): RaftInFlightRequests.Unfinished =
+        inFlightRequests.unfinished(nowMillis)
+
     fun init(context: Context) {
         RaftGeneralLogRing.init(context.applicationContext)
         RaftAuthCriticalJournal.init(context.applicationContext)
@@ -96,6 +119,15 @@ object RaftAndroidLocalDiagnostics {
      * [recent] (a summarized line) still puts it in the in-memory ring of the last minutes.
      */
     fun recordSharedLog(level: String, tag: String, message: String, persist: Boolean, recent: Boolean = persist) {
+        if (!persist && !recent && !shouldDispatchDroppedSharedLog()) {
+            // Verbose-gated shared line in a release build: never persisted and never added to
+            // recent-memory.jsonl. Still track slock_http_*_start/finish for unfinished-request
+            // export reporting, and skip SlockDiagnosticsDispatch + logcat completely.
+            if (message.contains("slock_http_")) {
+                inFlightRequests.observe(message, System.currentTimeMillis())
+            }
+            return
+        }
         enqueueLog(
             level,
             tag,
@@ -162,7 +194,16 @@ object RaftAndroidLocalDiagnostics {
 
     private fun processPendingLog(entry: PendingDiagnosticLog, droppedBeforeDispatch: Long) {
         val cleanTag = entry.tag.valueOrNull() ?: return
-        val cleanMessage = DiagnosticsSanitizer.sanitize(entry.message).takeIf { it.isNotBlank() } ?: return
+        val rawOrSanitized =
+            if (entry.volumeAdmitted) {
+                // Already redacted by RaftPlatformLogQueue.safeRaftLogMessage().
+                entry.message
+            } else {
+                onSanitizerInvokedForTests?.invoke()
+                DiagnosticsSanitizer.sanitize(entry.message)
+            }
+        val cleanMessage = rawOrSanitized.takeIf { it.isNotBlank() } ?: return
+        onPendingLogDispatchedForTests?.invoke(cleanTag, cleanMessage)
         val sanitized =
             SanitizedDiagnosticLog(
                 level = entry.level,
@@ -381,6 +422,40 @@ object RaftAndroidLocalDiagnostics {
         dispatchQueue.flush() &&
             RaftGeneralLogRing.flush() &&
             RaftAuthCriticalJournal.flush()
+
+    /**
+     * Chains an uncaught-exception handler ahead of the current default handler (such as
+     * HandsCrash) so buffered diagnostic lines are flushed synchronously to disk via
+     * [RaftGeneralLogRing.flushForCrashDirect] before crash reporting runs, then delegates to the
+     * previous handler. Idempotent.
+     */
+    fun installUncaughtExceptionFlushHandler() {
+        installUncaughtExceptionFlushHandler(
+            getDefault = { Thread.getDefaultUncaughtExceptionHandler() },
+            setDefault = { handler -> Thread.setDefaultUncaughtExceptionHandler(handler) },
+        )
+    }
+
+    internal fun installUncaughtExceptionFlushHandler(
+        getDefault: () -> Thread.UncaughtExceptionHandler?,
+        setDefault: (Thread.UncaughtExceptionHandler?) -> Unit,
+    ) {
+        val current = getDefault()
+        if (current is DiagnosticsCrashFlushExceptionHandler) return
+        setDefault(DiagnosticsCrashFlushExceptionHandler(previous = current))
+    }
+
+    private class DiagnosticsCrashFlushExceptionHandler(
+        private val previous: Thread.UncaughtExceptionHandler?,
+    ) : Thread.UncaughtExceptionHandler {
+        override fun uncaughtException(thread: Thread, throwable: Throwable) {
+            try {
+                RaftGeneralLogRing.flushForCrashDirect()
+            } finally {
+                previous?.uncaughtException(thread, throwable)
+            }
+        }
+    }
 
     // ---- Reporting hooks retained as no-ops (External crash reporting moved) -----------------
 

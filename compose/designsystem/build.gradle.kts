@@ -46,6 +46,7 @@ kotlin {
             // everything else is drawn from raft-ui tokens, not Material.
             implementation(libs.cmp.material3)
             implementation(libs.cmp.components.resources)
+            implementation(libs.cmp.lifecycle.runtime.compose)
         }
         // RaftDialogWindowPolicy's Android actual: the dialog window's system bars.
         androidMain.dependencies {

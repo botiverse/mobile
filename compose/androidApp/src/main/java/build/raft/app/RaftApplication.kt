@@ -219,6 +219,9 @@ class RaftApplication : Application() {
                 RaftAndroidLocalDiagnostics.exportRecentDiagnosticsText(this)
             }
         )
+        // Chain ahead of HandsCrash's default uncaught-exception handler so buffered diagnostic
+        // log lines reach disk synchronously before HandsCrash collects crash context.
+        RaftAndroidLocalDiagnostics.installUncaughtExceptionFlushHandler()
         RaftHandsLaunchUploads.start(
             context = this,
             baseUrl = BuildConfig.HANDS_BASE_URL,
