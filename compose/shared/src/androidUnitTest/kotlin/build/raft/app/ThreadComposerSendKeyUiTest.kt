@@ -2,6 +2,16 @@ package build.raft.app
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.requiredWidthIn
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.Dp
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -16,6 +26,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.unit.dp
+import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.RaftAndroidSqlDatabaseContext
 import build.raft.app.data.RaftComposerSendKey
 import kotlin.test.Test
@@ -32,7 +43,7 @@ import org.robolectric.annotation.Config
  * [ThreadComposerContent]:
  * - In [RaftComposerSendKey.Enter] mode: Enter sends, Shift+Enter inserts a newline, no send hint.
  * - In [RaftComposerSendKey.ModEnter] mode: plain Enter inserts a newline, Ctrl+Enter sends, and
- *   the quiet send-key hint renders while composing.
+ *   the shortcut works without a toolbar hint.
  * - On touch-only mobile without a hardware keyboard (`hardwareKeyboardConnected = false`,
  *   `composerSendKeyEnabled = false`): plain Enter does not send and no send-key hint renders.
  */
@@ -68,7 +79,7 @@ class ThreadComposerSendKeyUiTest {
         }
 
     @Test
-    fun hardwareKeyboardModEnterModeNewlinesOnEnterSendsOnCtrlEnterAndShowsHint() =
+    fun hardwareKeyboardModEnterModeNewlinesOnEnterSendsOnCtrlEnterWithoutHint() =
         runRobolectricComposeUiTest {
             val events =
                 showComposer(
@@ -82,8 +93,8 @@ class ThreadComposerSendKeyUiTest {
 
             editor.performTextInput("hello")
             waitForIdle()
-            // Composing in ModEnter mode shows the quiet send-key hint.
-            onNodeWithTag(ThreadComposerSendKeyHintTestTag, useUnmergedTree = true).assertExists()
+            // The shortcut works without a visible hint.
+            onNodeWithTag(ThreadComposerSendKeyHintTestTag, useUnmergedTree = true).assertDoesNotExist()
 
             // Plain Enter inserts a newline instead of sending.
             editor.performKeyInput { pressKey(Key.Enter) }
@@ -117,55 +128,84 @@ class ThreadComposerSendKeyUiTest {
         }
 
     @Test
-    fun suppressedSendKeyHintHidesLabelWhileKeepingModEnterShortcutWorking() =
+    @Config(sdk = [34], qualifiers = "w900dp-h700dp-xhdpi-keysexposed-qwerty")
+    fun narrowPaneInWideWindowKeepsTouchSendWhenShortcutDoesNotFit() =
         runRobolectricComposeUiTest {
-            val events =
-                showComposer(
-                    composerSendKey = RaftComposerSendKey.ModEnter,
-                    hardwareKeyboardConnected = true,
-                    composerSendKeyEnabled = false,
-                    showSendKeyHint = false,
-                )
-            val editor = onNode(hasSetTextAction())
-            editor.performTextInput("prompt text")
+            val events = showComposer(
+                composerSendKey = RaftComposerSendKey.ModEnter,
+                hardwareKeyboardConnected = true,
+                composerSendKeyEnabled = false,
+                paneWidth = 200.dp,
+            )
+            onNode(hasSetTextAction()).performTextInput("send from split view")
             waitForIdle()
-
             onNodeWithTag(ThreadComposerSendKeyHintTestTag, useUnmergedTree = true).assertDoesNotExist()
-            editor.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.Enter) } }
+            onNodeWithContentDescription("Add").assertIsDisplayed().performTouchInput { click() }
             waitForIdle()
-            assertEquals(1, events.count { it.first == "send" }, "Ctrl+Enter must still send when hint is hidden: $events")
+            onNodeWithText("Expand").assertIsDisplayed()
+            onNode(hasText("As task") and !hasTestTag("composer-as-task-toggle")).performTouchInput { click() }
+            waitForIdle()
+            assertEquals(1, events.count { it.first == "toggleAsTask" })
+            onNodeWithContentDescription("As task").assertIsDisplayed()
+            onNodeWithContentDescription("Send").assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
+            waitForIdle()
+            assertEquals(1, events.count { it.first == "send" })
+        }
+
+    @Test
+    fun veryNarrowPaneKeepsAttachmentsAndTouchSend() =
+        runRobolectricComposeUiTest {
+            val events = showComposer(
+                composerSendKey = RaftComposerSendKey.ModEnter,
+                hardwareKeyboardConnected = true,
+                composerSendKeyEnabled = false,
+                paneWidth = 140.dp,
+            )
+            onNode(hasSetTextAction()).performTextInput("hello")
+            waitForIdle()
+            onNodeWithContentDescription("Add").assertIsDisplayed().performTouchInput { click() }
+            waitForIdle()
+            onNodeWithText("Attach file").assertIsDisplayed().performTouchInput { click() }
+            waitForIdle()
+            assertEquals(1, events.count { it.first == "attachFile" })
+            onNodeWithContentDescription("Send").assertIsDisplayed().performTouchInput { click() }
+            waitForIdle()
+            assertEquals(1, events.count { it.first == "send" })
         }
 
     private fun ComposeUiTest.showComposer(
         composerSendKey: RaftComposerSendKey,
         hardwareKeyboardConnected: Boolean,
         composerSendKeyEnabled: Boolean,
-        showSendKeyHint: Boolean = true,
+        paneWidth: Dp = Dp.Infinity,
     ): List<Pair<String, String?>> {
         RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
         val events = mutableListOf<Pair<String, String?>>()
         setContent {
-            val portal = remember { ThreadComposerSuggestionPortalState() }
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                CompositionLocalProvider(
-                    LocalThreadComposerSuggestionPortal provides portal,
-                    LocalThreadComposerShowSendKeyHint provides showSendKeyHint,
-                ) {
-                    ThreadComposerContent(
-                        surface = ThreadComposerSurface(channelId = "c1"),
-                        state = ThreadComposerUiState(instanceId = "send-key-test"),
-                        onEvent = { action, value, _, _ -> events += action to value },
-                        onKeyboardHeightChange = {},
-                        contentPaddingTop = 0.dp,
-                        contentPaddingBottom = 0.dp,
-                        composerSendKeyEnabled = composerSendKeyEnabled,
-                        attachmentPreviewEnabled = true,
-                        composerSendKey = composerSendKey,
-                        hardwareKeyboardConnected = hardwareKeyboardConnected,
-                    )
+            RaftDesignSystemTheme {
+                val portal = remember { ThreadComposerSuggestionPortalState() }
+                val expand = remember { ThreadComposerExpandState() }
+                Box(Modifier.requiredWidthIn(max = paneWidth).fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                    CompositionLocalProvider(
+                        LocalThreadComposerSuggestionPortal provides portal,
+                        LocalThreadComposerExpandState provides expand,
+                    ) {
+                        ThreadComposerContent(
+                            surface = ThreadComposerSurface(channelId = "c1"),
+                            state = ThreadComposerUiState(instanceId = "send-key-test"),
+                            onEvent = { action, value, _, _ -> events += action to value },
+                            onKeyboardHeightChange = {},
+                            contentPaddingTop = 0.dp,
+                            contentPaddingBottom = 0.dp,
+                            composerSendKeyEnabled = composerSendKeyEnabled,
+                            attachmentPreviewEnabled = true,
+                            composerSendKey = composerSendKey,
+                            hardwareKeyboardConnected = hardwareKeyboardConnected,
+                        )
+                    }
                 }
+                ThreadComposerSuggestionPortalHost(portal)
             }
-            ThreadComposerSuggestionPortalHost(portal)
         }
         return events
     }
