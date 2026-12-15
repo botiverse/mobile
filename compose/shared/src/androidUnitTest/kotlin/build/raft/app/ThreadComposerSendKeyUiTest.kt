@@ -135,7 +135,7 @@ class ThreadComposerSendKeyUiTest {
                 composerSendKey = RaftComposerSendKey.ModEnter,
                 hardwareKeyboardConnected = true,
                 composerSendKeyEnabled = false,
-                paneWidth = 240.dp,
+                paneWidth = 200.dp,
             )
             onNode(hasSetTextAction()).performTextInput("send from split view")
             waitForIdle()

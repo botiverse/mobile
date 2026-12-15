@@ -5025,7 +5025,6 @@ private fun RaftComposerToolbarLayout(
         },
     ) { children, constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val gap = ThreadComposerRightActionGroupSpacing.roundToPx()
         val submit = children[4].measure(loose)
         val mic = children[5].measure(loose)
         val files = children[0].measure(loose)
@@ -5034,11 +5033,17 @@ private fun RaftComposerToolbarLayout(
         val toggle = children[3].measure(loose)
         val selectedTask = children[6].measure(loose)
         val count = children[7].measure(loose)
+        // A split pane can fit every control with less whitespace. Reduce only
+        // gaps, never the measured touch targets. Count gaps only for visible slots.
+        val preferredGap = ThreadComposerRightActionGroupSpacing.roundToPx()
+        val minGap = RaftAppSpacing.Xs.roundToPx()
+        val contentWidth = submit.width + mic.width + files.width + taskLabel.width + toggle.width + count.width
+        val gaps = listOf(mic, files, taskLabel, toggle, count).count { it.width > 0 }
+        val fullWidth = contentWidth + preferredGap * gaps
+        val compact = contentWidth + minGap * gaps > constraints.maxWidth
+        val gap = if (compact || gaps == 0) preferredGap
+            else minOf(preferredGap, (constraints.maxWidth - contentWidth) / gaps)
         fun Placeable.space() = if (width > 0) width + gap else 0
-        // Measure real controls at this locale and font scale. Voice and Send
-        // are never overflow actions. Only a pane that cannot fit the full bar folds.
-        val fullWidth = submit.width + mic.space() + files.space() + taskLabel.space() + toggle.space() + count.space()
-        val compact = fullWidth > constraints.maxWidth
         val start = if (compact) add else files
         val taskControl = if (compact) selectedTask else taskLabel
         val width = constraints.constrainWidth(fullWidth)
