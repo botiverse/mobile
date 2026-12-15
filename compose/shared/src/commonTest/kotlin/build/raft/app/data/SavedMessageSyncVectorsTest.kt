@@ -15,7 +15,7 @@ import kotlin.test.assertEquals
 /**
  * Replays botiverse/slock's cross-platform `saved_message` sync golden vectors
  * (`packages/shared/src/testVectors/savedMessageSync.vectors.json`, `#raft-architecture:#84`,
- * `botiverse/slock#19179` @ `a34861e7bbb8`) against [SavedMessageSyncReducer] on every target.
+ * `botiverse/slock#19179` @ `766c735f3cac`) against [SavedMessageSyncReducer] on every target.
  * Byte-exact parity with the vendored resource file is enforced by `SavedMessageSyncVectorCopyTest`.
  */
 class SavedMessageSyncVectorsTest {

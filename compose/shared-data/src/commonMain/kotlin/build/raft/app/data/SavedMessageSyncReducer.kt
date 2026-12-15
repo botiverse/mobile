@@ -10,7 +10,7 @@ import kotlin.time.Instant
  */
 
 /** The `botiverse/slock` commit this reducer ports (`#19179`). */
-const val SAVED_MESSAGE_SYNC_SLOCK_SHA: String = "a34861e7bbb812301a04fdfcf513580903a4e6db"
+const val SAVED_MESSAGE_SYNC_SLOCK_SHA: String = "766c735f3cacfa99f9def16d21cef2f193dcce8b"
 
 data class SavedMessageSyncState(
     /** Relation rows keyed by `messageId`. */
