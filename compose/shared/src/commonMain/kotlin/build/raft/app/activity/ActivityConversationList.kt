@@ -2196,13 +2196,14 @@ private fun ActivityConversationMarks(
         when {
             model.muted -> {
                 RaftLucideIcon(RaftLucideIconName.BellOff, Modifier.size(14.dp), color = raftArgbHex(colors.foregroundHint))
-                model.mutedUnreadCount?.let { RaftMutedCount(it) }
+                model.mutedUnreadCount?.let { RaftMutedCount(it, capped = false) }
             }
             model.showUnreadCount ->
                 RaftUnreadCount(
                     model.unreadCount,
                     contentDescription =
                         stringResource(Res.string.activity_list_unread_count_description, model.unreadCount),
+                    capped = false,
                 )
             model.showMarkedUnreadDot ->
                 RaftQuietUnreadDot(contentDescription = stringResource(Res.string.home_sidebar_marked_unread))
@@ -2210,9 +2211,9 @@ private fun ActivityConversationMarks(
     }
 }
 
-/** The count as raft-ui writes it (`99+` above 99); null when the row shows no count. */
+/** The exact unread count as Activity rows write it (web `InboxRow` / `ObjectInboxRow`, uncapped); null when the row shows no count. */
 internal fun ActivityConversationRowModel.unreadCountLabel(): String? =
-    if (showUnreadCount) raftUnreadCountText(unreadCount) else null
+    if (showUnreadCount) raftUnreadCountText(unreadCount, capped = false) else null
 
 
 /**
