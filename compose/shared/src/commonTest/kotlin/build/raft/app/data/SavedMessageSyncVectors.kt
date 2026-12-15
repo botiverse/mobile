@@ -5,7 +5,7 @@ package build.raft.app.data
 // embedded here to run on every target (Android/JVM, Desktop, and iOS).
 
 /** The slock commit the vectors were copied at (`SOURCE_SHA`). */
-internal const val SAVED_MESSAGE_SYNC_VECTORS_SHA: String = "a34861e7bbb812301a04fdfcf513580903a4e6db"
+internal const val SAVED_MESSAGE_SYNC_VECTORS_SHA: String = "766c735f3cacfa99f9def16d21cef2f193dcce8b"
 
 /** `savedMessageSync.vectors.json` as vendored. */
 internal const val SAVED_MESSAGE_SYNC_VECTORS_JSON: String = """{

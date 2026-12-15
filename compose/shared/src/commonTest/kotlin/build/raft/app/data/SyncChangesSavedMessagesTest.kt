@@ -376,7 +376,7 @@ class SyncChangesSavedMessagesTest {
     fun parseSharedSavedItemsByIdsFlagsLegacyPaginatedListResponses() {
         val modern =
             parseSharedSavedItemsByIds(
-                """{"saved":[{"messageId":"m-1","channelId":"ch-1","channelName":"general","channelType":"public","content":"hi","createdAt":"2026-12-15T10:00:00Z","savedAt":"2026-12-15T10:01:00Z"}]}"""
+                """{"saved":[{"messageId":"m-1","channelId":"ch-1","channelName":"general","channelType":"public","content":"hi","senderType":"user","senderId":"u-1","senderName":"Alice","createdAt":"2026-12-15T10:00:00Z","savedAt":"2026-12-15T10:01:00Z"}]}"""
             )
         assertNotNull(modern)
         assertFalse(modern.isLegacyListFallback)
@@ -384,7 +384,7 @@ class SyncChangesSavedMessagesTest {
 
         val legacy =
             parseSharedSavedItemsByIds(
-                """{"saved":[{"messageId":"m-1","channelId":"ch-1","channelName":"general","channelType":"public","content":"hi","createdAt":"2026-12-15T10:00:00Z","savedAt":"2026-12-15T10:01:00Z"}],"hasMore":false,"total":1}"""
+                """{"saved":[{"messageId":"m-1","channelId":"ch-1","channelName":"general","channelType":"public","content":"hi","senderType":"user","senderId":"u-1","senderName":"Alice","createdAt":"2026-12-15T10:00:00Z","savedAt":"2026-12-15T10:01:00Z"}],"hasMore":false,"total":1}"""
             )
         assertNotNull(legacy)
         assertTrue(legacy.isLegacyListFallback)
