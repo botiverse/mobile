@@ -19,6 +19,7 @@ import build.raft.app.messages
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.normalizeThreadAttachmentUploadDraftKey
+import build.raft.app.RaftProcessInlineVideoHandoff
 import build.raft.app.openRaftFilePreviewPage
 import build.raft.app.raftAttachmentHostMessageForLog
 import build.raft.app.raftAttachmentOpenDiagnosticErrorKind
@@ -1004,12 +1005,17 @@ internal class ThreadRouteAttachmentActions(
         if (attachment.id.isBlank()) return false
         // A tap never downloads in the conversation: previewable files open their preview, any
         // other file its file page, where Download shows progress (task #75).
-        return pager.openRaftFilePreviewPage(
-            attachment.toThreadAttachmentLazyPreviewPayload(
-                kind = attachment.threadAttachmentOpenRoute().requestedPreviewKind,
-                attachmentCommentsEnabled = attachmentCommentsEnabled
+        val opened =
+            pager.openRaftFilePreviewPage(
+                attachment.toThreadAttachmentLazyPreviewPayload(
+                    kind = attachment.threadAttachmentOpenRoute().requestedPreviewKind,
+                    attachmentCommentsEnabled = attachmentCommentsEnabled
+                )
             )
-        )
+        if (!opened) {
+            RaftProcessInlineVideoHandoff.dropHandoff(attachment.id)
+        }
+        return opened
     }
 
     fun requestInlineAudioPreview(attachmentId: String, force: Boolean = false) {

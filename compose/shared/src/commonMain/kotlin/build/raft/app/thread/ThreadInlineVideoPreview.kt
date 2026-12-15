@@ -37,13 +37,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import build.raft.app.LocalRaftInlineVideoHandoff
 import build.raft.app.LocalRaftVideoPlaybackEngine
 import build.raft.app.LocalRaftVideoPlayerRole
 import build.raft.app.RaftFilePreviewKuiklyVideo
+import build.raft.app.RaftFilePreviewVideoSeekRequest
 import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftMediaPlayerRole
 import build.raft.app.RaftVideoPlaybackEngine
+import build.raft.app.nextVideoSeekRequest
 import build.raft.app.compat.ui.LocalRaftPageActive
 import build.raft.app.compat.ui.PlayState
 import build.raft.app.compat.ui.VideoPlayControl
@@ -134,20 +137,22 @@ internal typealias ThreadInlineVideoPlayer =
     @Composable (
         source: String,
         playControl: VideoPlayControl,
+        seekRequest: RaftFilePreviewVideoSeekRequest?,
         onPlayStateChanged: (PlayState) -> Unit,
+        onPlayTimeChanged: (currentMs: Int, totalMs: Int) -> Unit,
         onFirstFrame: () -> Unit,
         modifier: Modifier
     ) -> Unit
 
 internal val LocalThreadInlineVideoPlayer =
     staticCompositionLocalOf<ThreadInlineVideoPlayer> {
-        { source, playControl, onPlayStateChanged, onFirstFrame, modifier ->
+        { source, playControl, seekRequest, onPlayStateChanged, onPlayTimeChanged, onFirstFrame, modifier ->
             RaftFilePreviewKuiklyVideo(
                 source = source,
                 playControl = playControl,
-                seekRequest = null,
+                seekRequest = seekRequest,
                 onPlayStateChanged = onPlayStateChanged,
-                onPlayTimeChanged = { _, _ -> },
+                onPlayTimeChanged = onPlayTimeChanged,
                 onFirstFrame = onFirstFrame,
                 modifier = modifier
             )
@@ -216,6 +221,43 @@ internal fun ThreadInlineVideoAttachmentCard(
             onScreen = onScreen,
             shareCaptureActive = shareCaptureActive,
         )
+    val handoffCoordinator = LocalRaftInlineVideoHandoff.current
+    val source = previewState?.url.orEmpty()
+    val renderMode = previewState.renderMode()
+    val mountPlayer = renderMode == ThreadInlineVideoRenderMode.Ready && playerActive
+    var playControl by remember(source) { mutableStateOf(VideoPlayControl.PREPLAY) }
+    var playState by remember(source) { mutableStateOf(PlayState.NONE) }
+    var firstFrameVisible by remember(source) { mutableStateOf(false) }
+    var currentTimeMs by remember(attachment.id) { mutableStateOf(0) }
+    var seekRequest by remember(source) { mutableStateOf<RaftFilePreviewVideoSeekRequest?>(null) }
+    var awaitingReturnedSeek by remember(source) { mutableStateOf(false) }
+    val nativeController = raftPlatformUsesNativeVideoController()
+
+    DisposableEffect(attachment.id, source, mountPlayer, handoffCoordinator) {
+        val unregisterReturn =
+            if (mountPlayer) {
+                handoffCoordinator.registerInlineReturnListener(attachment.id) { returnedMs ->
+                    currentTimeMs = returnedMs
+                    awaitingReturnedSeek = returnedMs > INLINE_VIDEO_PREPLAY_NUDGE_MS
+                    seekRequest = seekRequest.nextVideoSeekRequest(returnedMs)
+                    if (playControl == VideoPlayControl.PLAY) {
+                        playControl = VideoPlayControl.PAUSE
+                    }
+                }
+            } else {
+                null
+            }
+        onDispose {
+            unregisterReturn?.invoke()
+            if (mountPlayer) {
+                playControl = VideoPlayControl.PREPLAY
+                playState = PlayState.NONE
+                firstFrameVisible = false
+                seekRequest = null
+                awaitingReturnedSeek = false
+            }
+        }
+    }
 
     val name = attachment.name.ifBlank { stringResource(Res.string.thread_video_attachment_fallback_name) }
     RaftDesignSystemTheme {
@@ -248,9 +290,41 @@ internal fun ThreadInlineVideoAttachmentCard(
             ) {
                 ThreadInlineVideoSurface(
                     attachment = attachment,
-                    previewState = previewState,
+                    source = source,
+                    renderMode = renderMode,
+                    mountPlayer = mountPlayer,
+                    playControl = playControl,
+                    playState = playState,
+                    firstFrameVisible = firstFrameVisible,
+                    seekRequest = seekRequest,
+                    nativeController = nativeController,
                     previewEnabled = host != null,
-                    playerActive = playerActive,
+                    onPlayControlChange = { playControl = it },
+                    onPlayStateChange = { nextState ->
+                        val previousState = playState
+                        playState = nextState
+                        if (nextState == PlayState.PLAYING) {
+                            playControl = VideoPlayControl.PLAY
+                        } else if (
+                            nextState == PlayState.PAUSED &&
+                                playControl == VideoPlayControl.PLAY &&
+                                (previousState == PlayState.PLAYING || previousState == PlayState.BUFFERING)
+                        ) {
+                            playControl = VideoPlayControl.PAUSE
+                        } else if (nextState == PlayState.PLAY_END && playControl == VideoPlayControl.PLAY && !nativeController) {
+                            playControl = VideoPlayControl.PAUSE
+                        }
+                    },
+                    onPlayTimeChange = { current, _ ->
+                        val safeCurrent = current.coerceAtLeast(0)
+                        if (!awaitingReturnedSeek || safeCurrent > INLINE_VIDEO_PREPLAY_NUDGE_MS) {
+                            if (awaitingReturnedSeek && safeCurrent > INLINE_VIDEO_PREPLAY_NUDGE_MS) {
+                                awaitingReturnedSeek = false
+                            }
+                            currentTimeMs = safeCurrent
+                        }
+                    },
+                    onFirstFrame = { firstFrameVisible = true },
                     onRetry = { host?.requestPreview?.invoke(attachment.id, true) },
                     onDownload = onDownload
                 )
@@ -276,7 +350,27 @@ internal fun ThreadInlineVideoAttachmentCard(
                         )
                         if (onOpenPreview != null) {
                             RaftIconButton(
-                                onClick = onOpenPreview,
+                                onClick = {
+                                    if (mountPlayer) {
+                                        val wasPlaying =
+                                            playState == PlayState.PLAYING ||
+                                                (playState == PlayState.BUFFERING && playControl == VideoPlayControl.PLAY)
+                                        // Treat iOS's 40ms unplayed PREPLAY first-frame nudge as 0ms.
+                                        val handoffPositionMs =
+                                            if (!wasPlaying && currentTimeMs <= INLINE_VIDEO_PREPLAY_NUDGE_MS) {
+                                                0
+                                            } else {
+                                                currentTimeMs
+                                            }
+                                        handoffCoordinator.handOff(
+                                            attachmentId = attachment.id,
+                                            positionMs = handoffPositionMs,
+                                            wasPlaying = wasPlaying,
+                                        )
+                                        playControl = VideoPlayControl.PAUSE
+                                    }
+                                    onOpenPreview()
+                                },
                                 tooltip = stringResource(Res.string.thread_video_open_in_preview, name)
                             ) { RaftSlotIcon(RaftLucideIconName.Eye, size = 16.dp) }
                         }
@@ -286,6 +380,8 @@ internal fun ThreadInlineVideoAttachmentCard(
         }
     }
 }
+
+private const val INLINE_VIDEO_PREPLAY_NUDGE_MS = 40
 
 private val ThreadInlineVideoMaxWidth = 360.dp
 
@@ -302,31 +398,22 @@ private val ThreadInlineVideoMutedInk = RaftUiPalette.white.copy(alpha = 0.75f)
 @Composable
 private fun BoxScope.ThreadInlineVideoSurface(
     attachment: RaftThreadAttachmentItem,
-    previewState: ThreadInlineVideoPreviewUiState?,
+    source: String,
+    renderMode: ThreadInlineVideoRenderMode,
+    mountPlayer: Boolean,
+    playControl: VideoPlayControl,
+    playState: PlayState,
+    firstFrameVisible: Boolean,
+    seekRequest: RaftFilePreviewVideoSeekRequest?,
+    nativeController: Boolean,
     previewEnabled: Boolean,
-    playerActive: Boolean,
+    onPlayControlChange: (VideoPlayControl) -> Unit,
+    onPlayStateChange: (PlayState) -> Unit,
+    onPlayTimeChange: (currentMs: Int, totalMs: Int) -> Unit,
+    onFirstFrame: () -> Unit,
     onRetry: () -> Unit,
     onDownload: () -> Unit
 ) {
-    val source = previewState?.url.orEmpty()
-    val renderMode = previewState.renderMode()
-    val mountPlayer = renderMode == ThreadInlineVideoRenderMode.Ready && playerActive
-    var playControl by remember(source) { mutableStateOf(VideoPlayControl.PREPLAY) }
-    var playState by remember(source) { mutableStateOf(PlayState.NONE) }
-    var firstFrameVisible by remember(source) { mutableStateOf(false) }
-    val nativeController = raftPlatformUsesNativeVideoController()
-    // Releasing the native decoder when the page becomes inactive or the row scrolls off screen
-    // resets local playback state deterministically on unmount (even across rapid same-frame
-    // toggles) without firing on Frame 1 before a player has mounted.
-    DisposableEffect(source, mountPlayer) {
-        onDispose {
-            if (mountPlayer) {
-                playControl = VideoPlayControl.PREPLAY
-                playState = PlayState.NONE
-                firstFrameVisible = false
-            }
-        }
-    }
     // Like the web client: a media error right after a link was issued refreshes the link once
     // before showing "playback failed".
     var playbackAutoRefreshed by remember(attachment.id) { mutableStateOf(false) }
@@ -341,8 +428,10 @@ private fun BoxScope.ThreadInlineVideoSurface(
         LocalThreadInlineVideoPlayer.current(
             source,
             playControl,
-            { playState = it },
-            { firstFrameVisible = true },
+            seekRequest,
+            onPlayStateChange,
+            onPlayTimeChange,
+            onFirstFrame,
             Modifier.fillMaxSize()
         )
     }
@@ -388,7 +477,7 @@ private fun BoxScope.ThreadInlineVideoSurface(
             RaftEmbeddedControls {
                 val playing = playState == PlayState.PLAYING
                 RaftIconButton(
-                    onClick = { playControl = if (playing) VideoPlayControl.PAUSE else VideoPlayControl.PLAY },
+                    onClick = { onPlayControlChange(if (playing) VideoPlayControl.PAUSE else VideoPlayControl.PLAY) },
                     tooltip = stringResource(if (playing) Res.string.common_pause else Res.string.common_play),
                     modifier = Modifier.align(Alignment.BottomEnd).padding(ThreadInlineVideoControlInset)
                 ) { RaftSlotIcon(if (playing) RaftLucideIconName.Pause else RaftLucideIconName.Play, size = 16.dp) }

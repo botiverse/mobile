@@ -74,11 +74,14 @@ data class RaftDesktopVideoSnapshot(
 class RaftDesktopVideoController(
     private val source: String,
     private val engine: RaftDesktopVideoEngine,
+    private val playbackCoordinator: RaftActiveMediaPlaybackCoordinator? = null,
 ) {
+    private val playbackToken: Long = playbackCoordinator?.newToken() ?: 0L
     private var opened = false
     private var released = false
     private var appliedPlayControl: VideoPlayControl? = null
     private var appliedSeekRequestId: Int? = null
+    private var pendingSeekMs: Int? = null
     private var hostMuted = false
     private var firstFrameReported = false
     private var playRequested = false
@@ -181,6 +184,7 @@ class RaftDesktopVideoController(
 
     fun seekToFraction(fraction: Float) {
         if (released || engine.durationSeconds <= 0.0) return
+        pendingSeekMs = null
         val clamped = fraction.coerceIn(0f, 1f)
         if (warmUp != RaftDesktopVideoWarmUp.Off) {
             // The warm-up ends there instead of at the start.
@@ -195,9 +199,14 @@ class RaftDesktopVideoController(
     }
 
     fun seekToMs(timeMs: Int) {
+        val clamped = timeMs.coerceAtLeast(0)
         val total = durationMs
-        if (total <= 0) return
-        seekToFraction(timeMs.toFloat() / total)
+        if (total <= 0) {
+            pendingSeekMs = clamped
+            return
+        }
+        pendingSeekMs = null
+        seekToFraction(clamped.toFloat() / total)
     }
 
     fun toggleMuted() {
@@ -221,12 +230,30 @@ class RaftDesktopVideoController(
     /** The player reached the end (called from the player's thread). */
     fun onEnded() {
         markEnded(true)
+        playbackCoordinator?.release(playbackToken)
     }
 
-    /** One tick of the host: moves the first-frame warm-up along, then reads the player. */
+    /** One tick of the host: applies any deferred initial seek once duration is known, moves warm-up along, then reads the player. */
     fun poll(): RaftDesktopVideoSnapshot {
+        flushPendingSeekIfReady()
+        if (!released && warmUp == RaftDesktopVideoWarmUp.Off && !playRequested && opened && engine.isPlaying) {
+            engine.pause()
+        }
         advanceWarmUp()
-        return snapshot()
+        val snap = snapshot()
+        if (snap.state == PlayState.ERROR || snap.state == PlayState.PLAY_END) {
+            playbackCoordinator?.release(playbackToken)
+        }
+        return snap
+    }
+
+    private fun flushPendingSeekIfReady() {
+        val targetMs = pendingSeekMs ?: return
+        if (released || engine.failed || !engine.hasMedia) return
+        val total = durationMs
+        if (total <= 0) return
+        pendingSeekMs = null
+        seekToFraction(targetMs.toFloat() / total)
     }
 
     fun snapshot(): RaftDesktopVideoSnapshot {
@@ -263,6 +290,8 @@ class RaftDesktopVideoController(
     fun release() {
         if (released) return
         released = true
+        pendingSeekMs = null
+        playbackCoordinator?.release(playbackToken)
         engine.release()
     }
 
@@ -315,6 +344,7 @@ class RaftDesktopVideoController(
     private fun play() {
         if (released) return
         playRequested = true
+        playbackCoordinator?.acquire(playbackToken, ::pauseFromCoordinator)
         if (!opened) {
             openIfNeeded(autoplay = true)
             return
@@ -344,9 +374,19 @@ class RaftDesktopVideoController(
         engine.play()
     }
 
+    private fun pauseFromCoordinator() {
+        if (released) return
+        playRequested = false
+        if (warmUp != RaftDesktopVideoWarmUp.Off) return
+        if (opened) {
+            engine.pause()
+        }
+    }
+
     private fun pause() {
         if (released) return
         playRequested = false
+        playbackCoordinator?.release(playbackToken)
         // The warm-up is silent and ends paused by itself.
         if (warmUp != RaftDesktopVideoWarmUp.Off) return
         if (opened) engine.pause()
@@ -354,7 +394,9 @@ class RaftDesktopVideoController(
 
     private fun stop() {
         playRequested = false
+        pendingSeekMs = null
         markEnded(false)
+        playbackCoordinator?.release(playbackToken)
         // A stop during the warm-up leaves the player silenced; the next open sets the volume again.
         warmUp = RaftDesktopVideoWarmUp.Off
         pinnedFraction = null
@@ -365,12 +407,14 @@ class RaftDesktopVideoController(
 
     private fun retry() {
         engine.clearError()
+        pendingSeekMs = null
         markEnded(false)
         warmUp = RaftDesktopVideoWarmUp.Off
         pinnedFraction = null
         opened = false
         engine.stop()
         playRequested = true
+        playbackCoordinator?.acquire(playbackToken, ::pauseFromCoordinator)
         openIfNeeded(autoplay = true)
     }
 

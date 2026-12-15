@@ -77,7 +77,7 @@ private val videoHost =
     )
 
 /** A still "first frame" in place of ExoPlayer: reports it at once, as a prepared player does. */
-private val StillFramePlayer: ThreadInlineVideoPlayer = { _, _, onPlayStateChanged, onFirstFrame, modifier ->
+private val StillFramePlayer: ThreadInlineVideoPlayer = { _, _, _, onPlayStateChanged, _, onFirstFrame, modifier ->
     LaunchedEffect(Unit) {
         onPlayStateChanged(PlayState.PAUSED)
         onFirstFrame()

@@ -275,11 +275,19 @@ internal actual fun RaftPlatformVideoPlayer(
                         update = {
                             controller.setMuted(muted)
                             controller.setRate(rate)
-                            controller.applyPlayControl(effectivePlayControl)
+                            val pauseOrStop =
+                                effectivePlayControl == VideoPlayControl.PAUSE ||
+                                    effectivePlayControl == VideoPlayControl.STOP
+                            if (pauseOrStop) {
+                                controller.applyPlayControl(effectivePlayControl)
+                            }
                             if (seekRequestId != null && seekRequestId != lastConsumedSeekRequestId) {
                                 if (controller.applySeekRequest(seekRequestId, seekTimeMs.toLong())) {
                                     lastConsumedSeekRequestId = seekRequestId
                                 }
+                            }
+                            if (!pauseOrStop) {
+                                controller.applyPlayControl(effectivePlayControl)
                             }
                         },
                     )
@@ -385,8 +393,10 @@ private class RaftIosVideoController(
     private val onFirstFrame: () -> Unit,
     private val onDormantEvicted: (positionMs: Long, preserveTerminalState: Boolean, isError: Boolean) -> Unit,
     private val budget: RaftMediaPlayerBudget = RaftProcessMediaPlayerBudget,
+    private val playbackCoordinator: RaftActiveMediaPlaybackCoordinator = RaftProcessActiveMediaPlaybackCoordinator,
 ) : RememberObserver {
     private val budgetToken: Long
+    private val playbackToken: Long = playbackCoordinator.newToken()
     private val item: AVPlayerItem?
     private val player: AVPlayer
     private val fullscreenDelegate: RaftIosAvPlayerFullscreenDelegate
@@ -403,6 +413,8 @@ private class RaftIosVideoController(
     private var appliedSeekRequestId: Int? = null
     private var preferredRate: Float = speedMemory.pickedRate ?: 1f
     private var lastKnownPositionMs: Long = initialSeekMs.coerceAtLeast(0L)
+    private var pendingSeekMs: Long? = null
+    private var pendingPlayAfterSeek: Boolean = false
     private val systemSpeedMenu: Boolean = raftIosOsMajorVersionForVideo() >= 16L
     private var lastSeenDefaultRate: Float = 0f
     private var longPressHandler: RaftIosVideoLongPressHandler? = null
@@ -490,7 +502,7 @@ private class RaftIosVideoController(
                 NSOperationQueue.mainQueue,
             ) { _ ->
                 if (!released) {
-                    if (player.rate > 0f) pause()
+                    if (player.rate > 0f || pendingPlayAfterSeek) pause()
                     if (role != RaftMediaPlayerRole.FilePreview && !fullscreen) {
                         evictToDormantOnMain(unregisterFromBudget = true)
                     }
@@ -505,11 +517,13 @@ private class RaftIosVideoController(
                     // a playing rate.
                     endLongPressSpeed()
                     lastKnownPositionMs = 0L
+                    playbackCoordinator.release(playbackToken)
                     budget.markActivity(budgetToken, playing = false, touch = false)
                     reportState(PlayState.PLAY_END)
                 }
             observers +=
                 center.addObserverForName(AVPlayerItemFailedToPlayToEndTimeNotification, item, NSOperationQueue.mainQueue) { _ ->
+                    playbackCoordinator.release(playbackToken)
                     budget.markActivity(budgetToken, playing = false, touch = false)
                     reportState(PlayState.ERROR)
                 }
@@ -520,6 +534,9 @@ private class RaftIosVideoController(
         }
         if (initialSeekMs > 0L) {
             seekTo(initialSeekMs)
+        }
+        if (initialPlaying) {
+            playbackCoordinator.acquire(playbackToken, ::schedulePauseForOtherMedia)
         }
     }
 
@@ -569,31 +586,56 @@ private class RaftIosVideoController(
         val currentItem = player.currentItem ?: return
         when (currentItem.status) {
             AVPlayerItemStatusReadyToPlay -> {
+                val deferredSeek = pendingSeekMs
+                if (deferredSeek != null) {
+                    pendingSeekMs = null
+                    seekToImmediate(deferredSeek)
+                }
+                val startedDeferredPlay = pendingPlayAfterSeek
+                if (startedDeferredPlay) {
+                    pendingPlayAfterSeek = false
+                    startNativePlayback()
+                }
                 if (!readyReported) {
                     readyReported = true
                     reportFirstFrameIfNeeded()
                 }
-                if (!ended) {
+                if (!ended && !startedDeferredPlay) {
                     when (player.timeControlStatus) {
                         AVPlayerTimeControlStatusPlaying -> {
+                            playbackCoordinator.acquire(playbackToken, ::schedulePauseForOtherMedia)
                             budget.markActivity(budgetToken, playing = true, touch = true)
                             reportState(PlayState.PLAYING)
                         }
-                        AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate -> reportState(PlayState.BUFFERING)
+                        AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate -> {
+                            playbackCoordinator.acquire(playbackToken, ::schedulePauseForOtherMedia)
+                            budget.markActivity(budgetToken, playing = true, touch = true)
+                            reportState(PlayState.BUFFERING)
+                        }
                         AVPlayerTimeControlStatusPaused -> {
                             endLongPressSpeed()
+                            playbackCoordinator.release(playbackToken)
                             budget.markActivity(budgetToken, playing = false, touch = false)
                             reportState(PlayState.PAUSED)
                         }
                         else -> Unit
                     }
+                } else if (!ended) {
+                    reportState(PlayState.PLAYING)
                 }
                 val current = millis(CMTimeGetSeconds(player.currentTime()))
                 val total = millis(CMTimeGetSeconds(currentItem.duration))
-                if (!ended && current > 0) lastKnownPositionMs = current.toLong()
-                if (!releaseDeferred) onTime(current, total)
+                if (deferredSeek == null) {
+                    if (!ended && current > 0) lastKnownPositionMs = current.toLong()
+                    if (!releaseDeferred) onTime(current, total)
+                } else if (!releaseDeferred) {
+                    onTime(deferredSeek.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(), total)
+                }
             }
             AVPlayerItemStatusFailed -> {
+                pendingSeekMs = null
+                pendingPlayAfterSeek = false
+                playbackCoordinator.release(playbackToken)
                 budget.markActivity(budgetToken, playing = false, touch = false)
                 reportState(PlayState.ERROR)
             }
@@ -605,7 +647,7 @@ private class RaftIosVideoController(
         if (released || control == appliedPlayControl) return
         appliedPlayControl = control
         when (control) {
-            VideoPlayControl.PREPLAY -> if (lastKnownPositionMs == 0L) seekTo(40L)
+            VideoPlayControl.PREPLAY -> if (lastKnownPositionMs == 0L && pendingSeekMs == null) seekTo(40L, rememberPosition = false)
             VideoPlayControl.PLAY -> play()
             VideoPlayControl.PAUSE -> pause()
             VideoPlayControl.STOP -> release()
@@ -670,33 +712,91 @@ private class RaftIosVideoController(
 
     private fun play() {
         if (released) return
-        if (ended) {
+        val wasEnded = ended
+        if (wasEnded) {
             ended = false
             lastKnownPositionMs = 0L
             seekTo(0L)
         }
+        playbackCoordinator.acquire(playbackToken, ::schedulePauseForOtherMedia)
         budget.markActivity(budgetToken, playing = true, touch = true)
+        if (pendingSeekMs != null && player.currentItem?.status != AVPlayerItemStatusReadyToPlay) {
+            // Defer starting AVPlayer until the queued initial/handoff seek is issued once the
+            // item becomes ReadyToPlay so remote streams do not start at 0:00 and drop the seek.
+            pendingPlayAfterSeek = true
+            reportState(PlayState.BUFFERING)
+            return
+        }
+        pendingPlayAfterSeek = false
+        if (wasEnded || player.rate == 0f) {
+            startNativePlayback()
+        }
+        reportState(PlayState.PLAYING)
+    }
+
+    private fun startNativePlayback() {
         val rate = sessionRate()
         if (rate > 0f) player.playImmediatelyAtRate(rate) else player.play()
-        reportState(PlayState.PLAYING)
     }
 
     private fun pause() {
         if (released) return
         endLongPressSpeed()
+        pendingPlayAfterSeek = false
+        playbackCoordinator.release(playbackToken)
         player.pause()
         budget.markActivity(budgetToken, playing = false, touch = false)
         reportState(PlayState.PAUSED)
     }
 
-    private fun seekTo(timeMs: Long) {
+    private fun schedulePauseForOtherMedia() {
+        if (NSThread.isMainThread) {
+            pauseForOtherMediaOnMain()
+        } else {
+            NSOperationQueue.mainQueue.addOperationWithBlock {
+                pauseForOtherMediaOnMain()
+            }
+        }
+    }
+
+    private fun pauseForOtherMediaOnMain() {
+        if (released) return
+        val wasPendingPlay = pendingPlayAfterSeek
+        pendingPlayAfterSeek = false
+        if (wasPendingPlay || player.rate > 0f || player.timeControlStatus != AVPlayerTimeControlStatusPaused) {
+            endLongPressSpeed()
+            player.pause()
+            budget.markActivity(budgetToken, playing = false, touch = false)
+            if (!ended && lastReportedState != PlayState.ERROR) {
+                reportState(PlayState.PAUSED)
+            }
+        }
+    }
+
+    private fun seekTo(timeMs: Long, rememberPosition: Boolean = true) {
         if (released) return
         ended = false
         val clamped = timeMs.coerceAtLeast(0L)
-        if (clamped > 40L) lastKnownPositionMs = clamped
+        if (rememberPosition) lastKnownPositionMs = clamped
+        val currentItem = player.currentItem
+        if (currentItem != null && currentItem.status != AVPlayerItemStatusReadyToPlay) {
+            // AVFoundation can drop seeks issued before AVPlayerItemStatusReadyToPlay on remote URLs;
+            // queue and apply as soon as tick() sees ReadyToPlay.
+            if (rememberPosition) {
+                pendingSeekMs = clamped
+            } else if (pendingSeekMs == null) {
+                seekToImmediate(clamped)
+            }
+            return
+        }
+        pendingSeekMs = null
+        seekToImmediate(clamped)
+    }
+
+    private fun seekToImmediate(clampedMs: Long) {
         val zero = CMTimeMake(value = 0, timescale = 1)
         player.seekToTime(
-            CMTimeMake(value = clamped, timescale = 1000),
+            CMTimeMake(value = clampedMs, timescale = 1000),
             toleranceBefore = zero,
             toleranceAfter = zero,
         )
@@ -740,6 +840,7 @@ private class RaftIosVideoController(
         if (released) return
         endLongPressSpeed()
         released = true
+        playbackCoordinator.release(playbackToken)
         if (unregisterFromBudget) budget.unregister(budgetToken)
         val center = NSNotificationCenter.defaultCenter
         observers.forEach { center.removeObserver(it) }
@@ -1071,11 +1172,19 @@ private fun RaftIosVlcVideoSurface(
                     update = {
                         controller.setMuted(muted)
                         controller.setRate(rate)
-                        controller.applyPlayControl(effectivePlayControl)
+                        val pauseOrStop =
+                            effectivePlayControl == VideoPlayControl.PAUSE ||
+                                effectivePlayControl == VideoPlayControl.STOP
+                        if (pauseOrStop) {
+                            controller.applyPlayControl(effectivePlayControl)
+                        }
                         if (seekRequestId != null && seekRequestId != lastConsumedSeekRequestId) {
                             if (controller.applySeekRequest(seekRequestId, seekTimeMs.toLong())) {
                                 lastConsumedSeekRequestId = seekRequestId
                             }
+                        }
+                        if (!pauseOrStop) {
+                            controller.applyPlayControl(effectivePlayControl)
                         }
                     },
                 )
@@ -1104,14 +1213,18 @@ private class RaftIosVlcVideoController(
     private val firstFrameSink: () -> Unit,
     private val onDormantEvicted: (positionMs: Long, preserveTerminalState: Boolean, isError: Boolean) -> Unit,
     private val budget: RaftMediaPlayerBudget = RaftProcessMediaPlayerBudget,
+    private val playbackCoordinator: RaftActiveMediaPlaybackCoordinator = RaftProcessActiveMediaPlaybackCoordinator,
 ) : RaftIosVlcVideoEvents, RememberObserver {
     private val budgetToken: Long
+    private val playbackToken: Long = playbackCoordinator.newToken()
     private val player: RaftIosVlcVideoPlayer
     val view: UIView
     private var released = false
     private var fullscreen = false
     private var releaseDeferred = false
     private var playing = false
+    private var playRequested = initialPlaying
+    private var pendingCoordinatorPause = false
     private var ended = false
     private var firstFrameReported = false
     private var lastReportedState: PlayState? = null
@@ -1149,7 +1262,12 @@ private class RaftIosVlcVideoController(
                 NSOperationQueue.mainQueue,
             ) { _ ->
                 if (!released) {
-                    if (playing) player.pause()
+                    if (playing || playRequested) {
+                        playRequested = false
+                        pendingCoordinatorPause = true
+                        playbackCoordinator.release(playbackToken)
+                        player.pause()
+                    }
                     if (role != RaftMediaPlayerRole.FilePreview && !fullscreen) {
                         evictToDormantOnMain(unregisterFromBudget = true)
                     }
@@ -1157,6 +1275,9 @@ private class RaftIosVlcVideoController(
             }
         if (initialSeekMs > 0L) {
             player.seekTo(initialSeekMs)
+        }
+        if (initialPlaying) {
+            playbackCoordinator.acquire(playbackToken, ::schedulePauseForOtherMedia)
         }
     }
 
@@ -1176,15 +1297,24 @@ private class RaftIosVlcVideoController(
         when (control) {
             VideoPlayControl.PREPLAY -> player.prepare()
             VideoPlayControl.PLAY -> {
-                if (ended) {
+                val wasEnded = ended
+                if (wasEnded) {
                     ended = false
                     lastKnownPositionMs = 0L
                     player.seekTo(0L)
                 }
+                playRequested = true
+                pendingCoordinatorPause = false
+                playbackCoordinator.acquire(playbackToken, ::schedulePauseForOtherMedia)
                 budget.markActivity(budgetToken, playing = true, touch = true)
-                player.play()
+                if (wasEnded || !playing) {
+                    player.play()
+                }
             }
             VideoPlayControl.PAUSE -> {
+                playRequested = false
+                pendingCoordinatorPause = false
+                playbackCoordinator.release(playbackToken)
                 budget.markActivity(budgetToken, playing = false, touch = false)
                 player.pause()
             }
@@ -1250,9 +1380,36 @@ private class RaftIosVlcVideoController(
         releaseInternal(unregisterFromBudget = true)
     }
 
+    private fun schedulePauseForOtherMedia() {
+        if (NSThread.isMainThread) {
+            pauseForOtherMediaOnMain()
+        } else {
+            NSOperationQueue.mainQueue.addOperationWithBlock {
+                pauseForOtherMediaOnMain()
+            }
+        }
+    }
+
+    private fun pauseForOtherMediaOnMain() {
+        if (released) return
+        if (playing || playRequested || lastReportedState == PlayState.PLAYING || lastReportedState == PlayState.BUFFERING) {
+            playRequested = false
+            pendingCoordinatorPause = true
+            playing = false
+            player.pause()
+            budget.markActivity(budgetToken, playing = false, touch = false)
+            if (!ended && lastReportedState != PlayState.ERROR) {
+                reportState(PlayState.PAUSED)
+            }
+        }
+    }
+
     private fun releaseInternal(unregisterFromBudget: Boolean) {
         if (released) return
         released = true
+        playRequested = false
+        pendingCoordinatorPause = false
+        playbackCoordinator.release(playbackToken)
         if (unregisterFromBudget) budget.unregister(budgetToken)
         NSNotificationCenter.defaultCenter.removeObserver(backgroundObserver)
         player.listen(null)
@@ -1261,13 +1418,29 @@ private class RaftIosVlcVideoController(
 
     override fun onReady(durationMs: Long) {
         if (released) return
-        if (!releaseDeferred) timeSink(0, durationMs.toPlayerMillis())
+        if (!releaseDeferred) timeSink(lastKnownPositionMs.toPlayerMillis(), durationMs.toPlayerMillis())
         reportFirstFrameIfNeeded()
     }
 
     override fun onPlaying() {
+        if (released) return
+        if (pendingCoordinatorPause) {
+            // Another media player displaced this VLC player while libVLC was still opening or
+            // buffering (when native pause was a no-op): pause immediately instead of stealing focus.
+            pendingCoordinatorPause = false
+            playRequested = false
+            playing = false
+            player.pause()
+            budget.markActivity(budgetToken, playing = false, touch = false)
+            if (!ended && lastReportedState != PlayState.ERROR) {
+                reportState(PlayState.PAUSED)
+            }
+            return
+        }
         playing = true
+        playRequested = true
         ended = false
+        playbackCoordinator.acquire(playbackToken, ::schedulePauseForOtherMedia)
         budget.markActivity(budgetToken, playing = true, touch = true)
         reportFirstFrameIfNeeded()
         reportState(PlayState.PLAYING)
@@ -1275,6 +1448,9 @@ private class RaftIosVlcVideoController(
 
     override fun onPaused() {
         playing = false
+        playRequested = false
+        pendingCoordinatorPause = false
+        playbackCoordinator.release(playbackToken)
         budget.markActivity(budgetToken, playing = false, touch = false)
         reportState(PlayState.PAUSED)
     }
@@ -1285,14 +1461,20 @@ private class RaftIosVlcVideoController(
 
     override fun onEnded() {
         playing = false
+        playRequested = false
+        pendingCoordinatorPause = false
         ended = true
         lastKnownPositionMs = 0L
+        playbackCoordinator.release(playbackToken)
         budget.markActivity(budgetToken, playing = false, touch = false)
         reportState(PlayState.PLAY_END)
     }
 
     override fun onFailed() {
         playing = false
+        playRequested = false
+        pendingCoordinatorPause = false
+        playbackCoordinator.release(playbackToken)
         budget.markActivity(budgetToken, playing = false, touch = false)
         NSLog("[RaftMedia] vlc playback failed")
         reportState(PlayState.ERROR)

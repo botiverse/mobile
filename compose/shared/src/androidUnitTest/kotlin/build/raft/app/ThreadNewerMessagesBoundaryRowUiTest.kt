@@ -384,7 +384,7 @@ class ThreadNewerMessagesBoundaryRowUiTest {
                             requestPreview = { _, _ -> videoRequests += 1 },
                             peekCachedUrl = { id -> if (id == "vid-warm") "https://r2.example/vid-warm.mp4" else null },
                         ),
-                    LocalThreadInlineVideoPlayer provides { source, _, _, _, _ ->
+                    LocalThreadInlineVideoPlayer provides { source, _, _, _, _, _, _ ->
                         videoPlayerSource = source
                     },
                 ) {
