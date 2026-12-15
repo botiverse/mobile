@@ -30,10 +30,18 @@ internal fun syncChangesBody(
     reset: String = "null",
     inboxReset: String? = null,
     retryAfterMs: Long? = null,
+    savedReset: String? = null,
 ): String =
     """{"cursor":"$cursor","hasMore":$hasMore,"changes":[${changes.joinToString(",")}],"reset":$reset""" +
         (inboxReset?.let { ""","inboxReset":$it""" } ?: "") +
-        (retryAfterMs?.let { ""","retryAfterMs":$it""" } ?: "") + "}"
+        (retryAfterMs?.let { ""","retryAfterMs":$it""" } ?: "") +
+        (savedReset?.let { ""","savedReset":$it""" } ?: "") + "}"
+
+internal fun syncSavedMessageUpsert(seq: Long, messageId: String, channelId: String, savedAt: String): String =
+    """{"seq":$seq,"entity":"saved_message","id":"$messageId","op":"upsert","row":{"messageId":"$messageId","channelId":"$channelId","savedAt":"$savedAt"}}"""
+
+internal fun syncSavedMessageDelete(seq: Long, messageId: String): String =
+    """{"seq":$seq,"entity":"saved_message","id":"$messageId","op":"delete"}"""
 
 /** An `inbox_row` upsert (slock #15312 `SyncInboxRowChange`): [row] is the raw `?ids=` row JSON. */
 internal fun syncInboxRowUpsert(seq: Long, id: String, row: String, source: String = "message"): String =

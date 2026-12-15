@@ -1693,7 +1693,8 @@ private fun RaftAppShellReadyContent(
                 readReceiptCoordinator = sharedStores.processReadReceiptCoordinator(),
                 readReceiptOwnerFactory = sharedStores::readReceiptOwner,
                 timeRangeBoundsProvider = { range -> currentHostThreadTimeContextProvider.value.current.toSearchIsoBounds(range) },
-                diagnosticsLogger = raftLogger("SlockHomeSearchSaved", "shared_home_search_saved")
+                diagnosticsLogger = raftLogger("SlockHomeSearchSaved", "shared_home_search_saved"),
+                onStoreReady = { store -> sharedStores.registerHomeSearchSavedStore(storeScope, store) },
             )
         }
     val homeShellStore =

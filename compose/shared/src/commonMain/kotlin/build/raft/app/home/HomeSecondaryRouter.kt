@@ -97,6 +97,7 @@ import build.raft.app.data.GLOBAL_SEARCH_PERF_ROUTE
 import build.raft.app.data.GLOBAL_SEARCH_PERF_TAG
 import build.raft.app.data.formatGlobalSearchUiCommitLogLine
 import build.raft.app.data.SharedHomeSearchSavedIntent
+import build.raft.app.data.SharedHomeSearchSavedStore
 import build.raft.app.data.SharedHomeSearchSavedViewModel
 import build.raft.app.data.SharedHomeShellDestinationActivity
 import build.raft.app.data.SharedHomeShellDestinationSaved
@@ -178,6 +179,7 @@ private data class HomeSecondaryRouteEnvironment(
     val tasksDataStore: SharedTasksDataStore,
     val settingsCapabilities: BridgeSettingsPlatformCapabilities,
     val homeSavedStateCache: SharedHomeSavedStateCache,
+    val registerHomeSearchSavedStore: (SharedHomeSearchSavedStore) -> () -> Unit = { {} },
     val timeContextProvider: RaftTimeContextProvider,
     val timeContext: AppShellThreadTimeContext?,
     val alignOwnMessagesRight: Boolean,
@@ -338,6 +340,7 @@ private fun rememberHomeSecondaryRouteEnvironment(
             tasksDataStore = sharedStores.tasksDataStore,
             settingsCapabilities = settingsCapabilities,
             homeSavedStateCache = sharedStores.homeSavedStateCache,
+            registerHomeSearchSavedStore = { store -> sharedStores.registerHomeSearchSavedStore(storeScope, store) },
             timeContextProvider = timeContextProvider,
             timeContext = timeContext,
             alignOwnMessagesRight = myMessageAlignment == MyMessageAlignmentPreference.Right,
@@ -1838,7 +1841,8 @@ private fun rememberHomeSearchSavedViewModel(
             savedStateCache = environment.homeSavedStateCache,
             readReceiptCoordinator = environment.readReceiptCoordinator,
             readReceiptOwnerFactory = environment.readReceiptOwnerFactory,
-            timeRangeBoundsProvider = { range -> currentTimeContext.value.toSearchIsoBounds(range) }
+            timeRangeBoundsProvider = { range -> currentTimeContext.value.toSearchIsoBounds(range) },
+            onStoreReady = environment.registerHomeSearchSavedStore,
         )
     }
 }

@@ -122,19 +122,31 @@ import kotlin.time.TimeSource
     val taskChanges: List<RaftSyncTaskChange> = emptyList(),
     /** Channels whose task lists need a full re-read (`task` `op: "resnapshot"`). */
     val taskResnapshotChannelIds: Set<String> = emptySet(),
+    /**
+     * `saved_message` changes (`saved_message` capability), in seq order, coalesced by message
+     * `id` (the later change wins).
+     */
+    val savedMessageChanges: List<RaftSyncSavedMessageChange> = emptyList(),
+    /** Optional top-level `savedReset` carried on the same page (`access_lost`). */
+    val savedReset: RaftSyncSavedReset? = null,
+    /** Whether an unknown `saved_message` op requested a Saved snapshot reload. */
+    val savedResnapshotRequested: Boolean = false,
 ) {
     val isEmpty: Boolean
         get() =
             upserts.isEmpty() && deletes.isEmpty() && staleConversations.isEmpty() && snapshots.isEmpty() &&
                 addedChannelIds.isEmpty() && removedScopes.isEmpty() && inboxRows.isEmpty() &&
-                taskChanges.isEmpty() && taskResnapshotChannelIds.isEmpty()
+                taskChanges.isEmpty() && taskResnapshotChannelIds.isEmpty() &&
+                savedMessageChanges.isEmpty() && savedReset == null && !savedResnapshotRequested
 
     fun upsertsOf(entity: RaftSyncRowEntity): Map<String, JsonObject> = upserts[entity].orEmpty()
 
     fun deletesOf(entity: RaftSyncRowEntity): Set<String> = deletes[entity].orEmpty()
 }
 
-@RaftCoreInternalApi fun List<RaftSyncChange>.toSyncApplyPlan(): RaftSyncApplyPlan {
+@RaftCoreInternalApi fun List<RaftSyncChange>.toSyncApplyPlan(
+    savedReset: RaftSyncSavedReset? = null,
+): RaftSyncApplyPlan {
     // entity -> id -> row (upsert) or null (delete), newest last.
     val rows = LinkedHashMap<RaftSyncRowEntity, LinkedHashMap<String, JsonObject?>>()
     val stale = LinkedHashMap<String, Long?>()
@@ -147,6 +159,9 @@ import kotlin.time.TimeSource
     // delete and new-channel upsert (matching slock services/syncChanges.ts `coalesce`).
     val taskRows = LinkedHashMap<Pair<String, String?>, RaftSyncTaskChange>()
     val taskResnapshotChannels = LinkedHashSet<String>()
+    val savedMessageRows = LinkedHashMap<String, RaftSyncSavedMessageChange>()
+    var savedResnapshotRequested = false
+    var serverScopeRemoved = false
     for (change in this) {
         when (change) {
             is RaftSyncChange.Upsert -> rows.getOrPut(change.entity) { LinkedHashMap() }.apply {
@@ -198,6 +213,7 @@ import kotlin.time.TimeSource
                     }
                     // The whole server left: nothing collected so far may be applied.
                     RaftSyncScopeKind.Server -> {
+                        serverScopeRemoved = true
                         rows.clear()
                         stale.clear()
                         states.clear()
@@ -206,6 +222,8 @@ import kotlin.time.TimeSource
                         inboxRows.clear()
                         taskRows.clear()
                         taskResnapshotChannels.clear()
+                        savedMessageRows.clear()
+                        savedResnapshotRequested = false
                     }
                 }
             }
@@ -239,7 +257,17 @@ import kotlin.time.TimeSource
                     snapshots += RaftSyncSnapshot.Tasks
                 }
             }
-            is RaftSyncChange.Resnapshot -> snapshots += change.snapshots
+            is RaftSyncSavedMessageChange -> savedMessageRows.apply {
+                remove(change.id)
+                put(change.id, change)
+            }
+            is RaftSyncChange.Resnapshot -> {
+                if (change.entity == "saved_message") {
+                    savedResnapshotRequested = true
+                } else {
+                    snapshots += change.snapshots
+                }
+            }
         }
     }
     val upserts = LinkedHashMap<RaftSyncRowEntity, Map<String, JsonObject>>()
@@ -263,6 +291,9 @@ import kotlin.time.TimeSource
         inboxRows = inboxRows.values.sortedBy { it.seq },
         taskChanges = taskRows.values.sortedBy { it.seq },
         taskResnapshotChannelIds = taskResnapshotChannels,
+        savedMessageChanges = savedMessageRows.values.sortedBy { it.seq },
+        savedReset = if (serverScopeRemoved) null else savedReset,
+        savedResnapshotRequested = savedResnapshotRequested,
     )
 }
 
@@ -289,6 +320,12 @@ import kotlin.time.TimeSource
      * `inbox_reset_<reason>`. Not awaited, like any Activity reload; the page's changes were applied first.
      */
     suspend fun reloadInbox(scope: RaftSyncScope, reason: String) {}
+
+    /**
+     * Full stream `reset` (`too_old` / `too_many` / `forced`): mark local saved state as needing a
+     * fresh snapshot and reload Saved if active for this scope.
+     */
+    suspend fun onSavedFullReset(scope: RaftSyncScope, reason: String) {}
 
     /**
      * Reads again what an earlier pull's reloads failed to read ([RaftSyncReloadLedger]), at the
@@ -323,6 +360,8 @@ import kotlin.time.TimeSource
         val ignoredEntities: Map<String, Int> = emptyMap(),
         /** Number of `inbox_row` changes applied to Activity over the pull's pages. */
         val inboxRowsApplied: Int = 0,
+        /** The last `savedReset` reason of the pull, for diagnostics. */
+        val savedResetReason: String? = null,
     ) : RaftSyncPullResult {
         /**
          * Go on in a follow-up pull: stopped at the page cap with more waiting, and the cursor moved.
@@ -888,6 +927,7 @@ import kotlin.time.TimeSource
                         "reset=${result.resetReason ?: "none"} truncated=${result.truncated} " +
                         "cursorAdvanced=${result.cursorAdvanced}" +
                         (result.inboxResetReason?.let { " inboxReset=$it" } ?: "") +
+                        (result.savedResetReason?.let { " savedReset=$it" } ?: "") +
                         (result.retryAfterMillis?.let { " retryAfterMs=$it" } ?: "") +
                         (result.inboxReloadAfterMillis?.let { " inboxReloadAfterMs=$it" } ?: "") +
                         // `ignored=task:3`: one count per pull instead of a line per row.
@@ -951,6 +991,7 @@ import kotlin.time.TimeSource
         var retryAfter: Long? = null
         var inboxReloadAfter: Long? = null
         var inboxResetReason: String? = null
+        var savedResetReason: String? = null
         // Changes of the entities this client does not read (`task`), per entity, over the pages.
         val ignored = LinkedHashMap<String, Int>()
         // The cursor on disk. Pages advance only [cursor] (in memory) and it is stored once the whole
@@ -977,6 +1018,7 @@ import kotlin.time.TimeSource
                 inboxResetReason = inboxResetReason,
                 ignoredEntities = ignored.toMap(),
                 inboxRowsApplied = inboxRowsApplied,
+                savedResetReason = savedResetReason,
             )
         }
 
@@ -1078,10 +1120,13 @@ import kotlin.time.TimeSource
                 if (!sink.reloadSnapshots(scope, reset.snapshots, reason = "reset_${reset.reason}")) {
                     return RaftSyncPullResult.Failed("snapshot_failed")
                 }
+                if (!isCurrent(scope)) return RaftSyncPullResult.Failed("scope_retired")
+                sink.onSavedFullReset(scope, reason = "reset_${reset.reason}")
             } else {
                 changes += page.changes.size
                 page.ignoredEntities.forEach { (entity, count) -> ignored[entity] = (ignored[entity] ?: 0) + count }
-                val plan = page.changes.toSyncApplyPlan()
+                page.savedReset?.let { savedResetReason = it.reason }
+                val plan = page.changes.toSyncApplyPlan(savedReset = page.savedReset)
                 if (!plan.isEmpty) inboxRowsApplied += sink.applyPage(scope, plan)
                 // inboxReset: the changes above still apply (unlike `reset`); then the inbox snapshot, at
                 // once or, with `retryAfterMs`, after it (the caller schedules that one).

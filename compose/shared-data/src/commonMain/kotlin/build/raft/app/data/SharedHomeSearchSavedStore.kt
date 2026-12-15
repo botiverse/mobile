@@ -30,9 +30,12 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
+import kotlin.time.Instant
 import kotlin.time.TimeSource
 
 private const val HomeSavedPageSize = 100
+private val LegacySavedHydrationFallbackCodes =
+    setOf("saved_by_ids_unsupported", "http_400", "http_404", "http_405", "http_422", "http_501")
 private const val HomeSearchPageSize = 30
 private const val SearchDebounceMillis = 250L
 
@@ -66,6 +69,8 @@ private const val SearchDebounceMillis = 250L
 
     private var savedJob: Job? = null
     private var savedJobIsRefresh: Boolean = false
+    private var savedHydrationJob: Job? = null
+    private var savedHydrationToken: Long = 0L
     private var searchJob: Job? = null
     private var searchDebounceJob: Job? = null
     private var senderFiltersJob: Job? = null
@@ -81,6 +86,11 @@ private const val SearchDebounceMillis = 250L
     private var personalizationPrewarmedOwner: SearchPersonalizationOwner? = null
     private var readPredictionRevisions: Map<ChannelId, Long> = emptyMap()
     private var savedOwner: SavedStateOwner? = null
+    // Local saved relation state (`saved_message` sync, #raft-architecture:#84), keyed by
+    // messageId and kept separate from per-channel message windows.
+    private var savedSyncOwner: SavedStateOwner? = null
+    private var savedSyncState: SavedMessageSyncState = createSavedMessageSyncState()
+    private var savedSyncCompleteSnapshot: Boolean = false
     // Server-scoped Search state (message rows, sender filters, channel/sender selections) belongs
     // to this owner. The Search tab outlives a server switch, so a change of owner drops all of it.
     private var searchServerOwner: SearchServerOwner? = null
@@ -205,7 +215,7 @@ private const val SearchDebounceMillis = 250L
      * server's list. Content loaded for [serverScope] itself (or nothing loaded yet) is left alone.
      */
     private fun followSavedServerScope(serverScope: RaftServerScopeKey?) {
-        val loadedFor = savedOwner ?: return
+        val loadedFor = savedOwner ?: savedSyncOwner ?: return
         val serverId = serverScope?.serverId
         if (serverScope != null && serverId != null && loadedFor == SavedStateOwner(ServerId(serverId), serverScope.accountId)) return
         diagnosticsLogger(
@@ -460,10 +470,16 @@ private const val SearchDebounceMillis = 250L
     private fun clearSavedSummary() {
         savedJob?.cancel()
         savedJob = null
+        savedHydrationJob?.cancel()
+        savedHydrationJob = null
         savedRequestToken++
+        savedHydrationToken++
         pendingSavedUnsaves.clear()
         clearSavedOrderRanks()
         savedOwner = null
+        savedSyncOwner = null
+        savedSyncState = createSavedMessageSyncState()
+        savedSyncCompleteSnapshot = false
         activeSavedFreshnessToken = null
         savedFreshnessGate.reset()
         _state.value = _state.value.copy(saved = SharedHomeSavedPanelState())
@@ -471,6 +487,7 @@ private const val SearchDebounceMillis = 250L
 
     fun clear() {
         savedJob?.cancel()
+        savedHydrationJob?.cancel()
         searchJob?.cancel()
         searchDebounceJob?.cancel()
         senderFiltersJob?.cancel()
@@ -490,12 +507,14 @@ private const val SearchDebounceMillis = 250L
         initialServerOwnerJob?.cancel()
         initialServerOwnerJob = null
         savedJob = null
+        savedHydrationJob = null
         searchJob = null
         searchDebounceJob = null
         senderFiltersJob = null
         personalizationJob = null
         personalizationWriteJob = null
         savedRequestToken++
+        savedHydrationToken++
         searchRequestToken++
         senderFiltersRequestToken++
         personalizationRequestToken++
@@ -505,6 +524,390 @@ private const val SearchDebounceMillis = 250L
         pendingSavedUnsaves.clear()
         clearSavedOrderRanks()
         savedOwner = null
+        savedSyncOwner = null
+        savedSyncState = createSavedMessageSyncState()
+        savedSyncCompleteSnapshot = false
+    }
+
+    /**
+     * Local saved message ids for `(serverId, userId)` when a complete Saved snapshot has been
+     * loaded and no reset is pending (`!needsSnapshot`). Returns null before a complete snapshot
+     * lands, while `hasMore` is true, after a reset / `savedReset`, or for another server/account
+     * so callers fall back to `POST channels/saved/check`.
+     */
+    fun localSavedMessageIdsOrNull(serverId: ServerId, userId: String): Set<String>? {
+        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return null
+        val cleanUserId = userId.trim().takeIf { it.isNotEmpty() } ?: return null
+        if (savedSyncOwner != SavedStateOwner(ServerId(cleanServerId), cleanUserId)) return null
+        if (!savedSyncCompleteSnapshot || savedSyncState.needsSnapshot) return null
+        return savedSyncState.entries.keys
+            .filterTo(LinkedHashSet()) { MessageId(it) !in pendingSavedUnsaves }
+    }
+
+    /** Current local saved-sync relation state for `(serverId, userId)`, or null when owned by another scope. */
+    fun savedSyncStateOrNull(serverId: ServerId, userId: String): SavedMessageSyncState? {
+        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return null
+        val cleanUserId = userId.trim().takeIf { it.isNotEmpty() } ?: return null
+        return savedSyncState.takeIf { savedSyncOwner == SavedStateOwner(ServerId(cleanServerId), cleanUserId) }
+    }
+
+    /** Optimistically records a local save in the saved relation state (reconciled by incoming `saved_message` changes). */
+    fun recordLocalSaveOptimistic(
+        serverId: ServerId,
+        userId: String,
+        messageId: MessageId,
+        channelId: ChannelId,
+        savedAt: String? = null,
+    ) {
+        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanUserId = userId.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanMessageId = messageId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val owner = SavedStateOwner(ServerId(cleanServerId), cleanUserId)
+        if (savedSyncOwner != null && savedSyncOwner != owner) return
+        if (savedSyncOwner == null) {
+            savedSyncOwner = owner
+            savedSyncState = createSavedMessageSyncState(needsSnapshot = true)
+            savedSyncCompleteSnapshot = false
+        }
+        val resolvedSavedAt =
+            savedAt?.trim()?.takeIf { it.isNotEmpty() }
+                ?: Instant.fromEpochMilliseconds(nowMillis()).toString()
+        val row = RaftSyncSavedMessageRow(messageId = cleanMessageId, channelId = cleanChannelId, savedAt = resolvedSavedAt)
+        savedSyncState = savedSyncState.copy(entries = savedSyncState.entries + (cleanMessageId to row))
+    }
+
+    /** Optimistically records a local unsave in the saved relation state and panel list (reconciled by incoming `saved_message` changes). */
+    fun recordLocalUnsaveOptimistic(
+        serverId: ServerId,
+        userId: String,
+        messageId: MessageId,
+    ) {
+        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanUserId = userId.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanMessageId = messageId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val owner = SavedStateOwner(ServerId(cleanServerId), cleanUserId)
+        if (savedSyncOwner == owner && cleanMessageId in savedSyncState.entries) {
+            savedSyncState = savedSyncState.copy(entries = savedSyncState.entries - cleanMessageId)
+        }
+        val current = _state.value.saved
+        if (savedOwner == owner && (current.loaded || current.items.isNotEmpty())) {
+            val remaining = current.items.filterNot { it.savedMessageIdOrNull()?.value == cleanMessageId }
+            if (remaining.size != current.items.size) {
+                val removedCount = current.items.size - remaining.size
+                val nextTotalCount =
+                    if (savedSyncCompleteSnapshot && !current.hasMore) {
+                        savedSyncState.entries.keys.count { MessageId(it) !in pendingSavedUnsaves }
+                    } else {
+                        (current.totalCount - removedCount).coerceAtLeast(remaining.size)
+                    }
+                val nextState =
+                    current.copy(
+                        items = remaining,
+                        totalCount = nextTotalCount,
+                        empty = remaining.isEmpty() && !current.hasMore,
+                    )
+                _state.value = _state.value.copy(saved = nextState)
+                synchronizeSavedOrderRanks(remaining, replace = true)
+                writeSavedStateCache()
+            }
+        }
+    }
+
+    /**
+     * Applies incremental `saved_message` changes and optional `savedReset` from `GET /api/sync/changes`
+     * (`#raft-architecture:#84`).
+     */
+    suspend fun applySavedSyncChanges(
+        serverId: String,
+        changes: List<RaftSyncSavedMessageChange>,
+        savedReset: RaftSyncSavedReset?,
+    ) {
+        if (changes.isEmpty() && savedReset == null) return
+        val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return
+        val session = runCatching { authStore.readSession() }.getOrNull() ?: return
+        val activeServerId = session.currentServerId?.trim()
+        if (activeServerId != cleanServerId && savedOwner?.serverId?.value != cleanServerId) return
+        val owner = SavedStateOwner(ServerId(cleanServerId), session.user.id)
+        if (savedSyncOwner != owner) {
+            savedHydrationJob?.cancel()
+            savedHydrationJob = null
+            savedHydrationToken++
+            savedSyncOwner = owner
+            savedSyncState = createSavedMessageSyncState(needsSnapshot = true)
+            savedSyncCompleteSnapshot = false
+        }
+        val pullResult =
+            applySavedMessageSyncPull(
+                state = savedSyncState,
+                pull = SavedMessageSyncPullInput(
+                    reset = null,
+                    savedReset = savedReset,
+                    changes = changes,
+                ),
+            )
+        savedSyncState = pullResult.state
+        if (pullResult.state.needsSnapshot) {
+            savedSyncCompleteSnapshot = false
+        }
+
+        val deletedIds =
+            changes
+                .filterIsInstance<RaftSyncChange.SavedMessageDelete>()
+                .map { it.id }
+                .filterTo(LinkedHashSet()) { it !in savedSyncState.entries }
+        val upsertedById =
+            changes
+                .filterIsInstance<RaftSyncChange.SavedMessageUpsert>()
+                .associate { it.row.messageId to it.row }
+                .filterKeys { it in savedSyncState.entries }
+
+        val currentSaved = _state.value.saved
+        val panelActiveForOwner = savedOwner == owner && (currentSaved.loaded || currentSaved.items.isNotEmpty())
+        if (panelActiveForOwner) {
+            deletedIds.forEach { id -> pendingSavedUnsaves.remove(MessageId(id)) }
+            var itemsMutated = false
+            var needsCanonicalResort = false
+            var removedCount = 0
+            val updatedItems = ArrayList<InboxItem>(currentSaved.items.size)
+            for (item in currentSaved.items) {
+                val msgId = item.savedMessageIdOrNull()?.value
+                if (msgId != null && msgId in deletedIds) {
+                    itemsMutated = true
+                    removedCount += 1
+                    continue
+                }
+                val upsert = msgId?.let(upsertedById::get)
+                if (upsert != null && item.savedAt != upsert.savedAt) {
+                    updatedItems += item.copy(savedAt = upsert.savedAt)
+                    itemsMutated = true
+                    needsCanonicalResort = true
+                } else {
+                    updatedItems += item
+                }
+            }
+            if (itemsMutated) {
+                val finalItems =
+                    if (needsCanonicalResort) {
+                        updatedItems.sortedCanonicalSaved(savedSyncState.entries)
+                    } else {
+                        updatedItems
+                    }
+                val nextTotalCount =
+                    if (savedSyncCompleteSnapshot && !currentSaved.hasMore) {
+                        savedSyncState.entries.keys.count { MessageId(it) !in pendingSavedUnsaves }
+                    } else {
+                        (currentSaved.totalCount - removedCount).coerceAtLeast(finalItems.size)
+                    }
+                val nextSavedState =
+                    currentSaved.copy(
+                        items = finalItems,
+                        totalCount = nextTotalCount,
+                        empty = finalItems.isEmpty() && !currentSaved.hasMore,
+                    )
+                _state.value = _state.value.copy(saved = nextSavedState)
+                synchronizeSavedOrderRanks(finalItems, replace = true)
+                writeSavedStateCache()
+                if (deletedIds.isNotEmpty()) {
+                    savedStateCache?.savedList?.let { resource ->
+                        resource.key(owner.userId, owner.serverId.value, Unit)?.let { key ->
+                            resource.update(key) { record ->
+                                deletedIds.fold(record) { acc, id -> acc.withoutMessage(MessageId(id)) }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (deletedIds.isNotEmpty()) {
+            deletedIds.forEach { id ->
+                savedStateCache?.recordMessageUnsaved(owner.serverId.value, owner.userId, MessageId(id))
+            }
+        }
+
+        if (pullResult.action == SavedMessageSyncPullAction.Resnapshot) {
+            savedHydrationJob?.cancel()
+            savedHydrationJob = null
+            savedHydrationToken++
+            if (savedFollowed || panelActiveForOwner) {
+                loadSaved(refresh = true, pullRefresh = false, silent = true, force = true)
+            }
+            return
+        }
+
+        val shouldHydratePanel = panelActiveForOwner || (savedFollowed && savedOwner == owner)
+        if (shouldHydratePanel && upsertedById.isNotEmpty()) {
+            val heldIds = LinkedHashSet<String>()
+            _state.value.saved.items.mapNotNullTo(heldIds) { it.savedMessageIdOrNull()?.value }
+            pendingSavedUnsaves.keys.mapTo(heldIds) { it.value }
+            val missingIds = missingSavedHydrationIds(savedSyncState, heldIds, SAVED_MESSAGE_IDS_MAX)
+            if (missingIds.isNotEmpty()) {
+                hydrateMissingSavedMessages(owner, missingIds)
+            }
+        }
+    }
+
+    /**
+     * Handles a full stream `reset` (`too_old` / `too_many` / `forced`) from `GET /api/sync/changes`:
+     * marks local saved state as needing a snapshot while preserving held UI rows, and reloads
+     * `GET /api/channels/saved` when Saved is followed or loaded for [serverId].
+     */
+    suspend fun onSavedFullReset(serverId: String) {
+        val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return
+        val session = runCatching { authStore.readSession() }.getOrNull() ?: return
+        val activeServerId = session.currentServerId?.trim()
+        if (activeServerId != cleanServerId && savedOwner?.serverId?.value != cleanServerId) return
+        val owner = SavedStateOwner(ServerId(cleanServerId), session.user.id)
+        savedHydrationJob?.cancel()
+        savedHydrationJob = null
+        savedHydrationToken++
+        if (savedSyncOwner == owner) {
+            savedSyncState =
+                applySavedMessageSyncPull(
+                    state = savedSyncState,
+                    pull = SavedMessageSyncPullInput(
+                        reset = RaftSyncReset(reason = "full_reset", snapshots = emptySet()),
+                        savedReset = null,
+                        changes = emptyList(),
+                    ),
+                ).state
+        } else {
+            savedSyncOwner = owner
+            savedSyncState = createSavedMessageSyncState(needsSnapshot = true)
+        }
+        savedSyncCompleteSnapshot = false
+        val panelActiveForOwner = savedOwner == owner && (_state.value.saved.loaded || _state.value.saved.items.isNotEmpty())
+        if (savedFollowed || panelActiveForOwner) {
+            loadSaved(refresh = true, pullRefresh = false, silent = true, force = true)
+        }
+    }
+
+    private fun hydrateMissingSavedMessages(
+        owner: SavedStateOwner,
+        requestedIds: List<String>,
+    ) {
+        if (requestedIds.isEmpty()) return
+        savedHydrationJob?.cancel()
+        val token = ++savedHydrationToken
+        savedHydrationJob =
+            scope.launch {
+                try {
+                    when (val result = savedRepository.loadByIds(owner.serverId, requestedIds)) {
+                        is DataResult.Content,
+                        is DataResult.Empty -> {
+                            if (token != savedHydrationToken || savedSyncOwner != owner) return@launch
+                            val returnedItems = (result as? DataResult.Content)?.data.orEmpty()
+                            val returnedById =
+                                returnedItems
+                                    .mapNotNull { item -> item.savedMessageIdOrNull()?.value?.let { it to item } }
+                                    .toMap()
+                            savedSyncState =
+                                applySavedHydrationResult(
+                                    state = savedSyncState,
+                                    requestedIds = requestedIds,
+                                    returnedIds = returnedById.keys,
+                                )
+                            // Keep authoritative savedAt / channelId from hydrated rows still present in state.
+                            if (returnedById.isNotEmpty()) {
+                                val refreshedEntries = LinkedHashMap(savedSyncState.entries)
+                                var updated = false
+                                for ((id, item) in returnedById) {
+                                    if (id in refreshedEntries) {
+                                        val row = item.toSyncSavedRowOrNull()
+                                        if (row != null && row.savedAt.isNotEmpty() && refreshedEntries[id] != row) {
+                                            refreshedEntries[id] = row
+                                            updated = true
+                                        }
+                                    }
+                                }
+                                if (updated) {
+                                    savedSyncState = savedSyncState.copy(entries = refreshedEntries)
+                                }
+                            }
+                            val omittedIds = requestedIds.filterTo(LinkedHashSet()) { it !in returnedById }
+                            val current = _state.value.saved
+                            val panelActiveForOwner =
+                                savedOwner == owner && (current.loaded || current.items.isNotEmpty() || savedFollowed)
+                            if (panelActiveForOwner) {
+                                val mergedById = LinkedHashMap<String, InboxItem>()
+                                for (item in current.items) {
+                                    val id = item.savedMessageIdOrNull()?.value ?: item.key
+                                    if (id in omittedIds) continue
+                                    if (MessageId(id) in pendingSavedUnsaves) continue
+                                    mergedById[id] = item
+                                }
+                                for ((id, item) in returnedById) {
+                                    if (id !in savedSyncState.entries) continue
+                                    if (MessageId(id) in pendingSavedUnsaves) continue
+                                    val rowSavedAt = savedSyncState.entries[id]?.savedAt
+                                    val hydratedItem =
+                                        if (item.savedAt.isNullOrBlank() && !rowSavedAt.isNullOrBlank()) {
+                                            item.copy(savedAt = rowSavedAt)
+                                        } else {
+                                            item
+                                        }
+                                    mergedById[id] = hydratedItem
+                                }
+                                val mergedItems = mergedById.values.toList().sortedCanonicalSaved(savedSyncState.entries)
+                                val nextTotalCount =
+                                    if (savedSyncCompleteSnapshot && !current.hasMore) {
+                                        savedSyncState.entries.keys.count { MessageId(it) !in pendingSavedUnsaves }
+                                    } else {
+                                        (current.totalCount + (mergedItems.size - current.items.size))
+                                            .coerceAtLeast(mergedItems.size)
+                                    }
+                                val nextSavedState =
+                                    current.copy(
+                                        items = mergedItems,
+                                        totalCount = nextTotalCount,
+                                        loaded = true,
+                                        empty = mergedItems.isEmpty() && !current.hasMore,
+                                    )
+                                _state.value = _state.value.copy(saved = nextSavedState)
+                                synchronizeSavedOrderRanks(mergedItems, replace = true)
+                                writeSavedStateCache()
+                                savedStateCache?.savedList?.let { resource ->
+                                    resource.key(owner.userId, owner.serverId.value, Unit)?.let { key ->
+                                        resource.update(key) {
+                                            SavedListRecord(
+                                                items = mergedItems,
+                                                totalCount = nextTotalCount,
+                                                hasMore = current.hasMore,
+                                                nextOffset = current.nextOffset,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        is DataResult.Error -> {
+                            val legacyFallback =
+                                result.error.code in LegacySavedHydrationFallbackCodes
+                            diagnosticsLogger(
+                                "saved_sync_hydrate_failed serverId=${owner.serverId.value} count=${requestedIds.size} code=${result.error.code} fallbackSnapshot=$legacyFallback"
+                            )
+                            if (legacyFallback && token == savedHydrationToken && savedSyncOwner == owner) {
+                                val current = _state.value.saved
+                                val panelActiveForOwner =
+                                    savedOwner == owner && (current.loaded || current.items.isNotEmpty() || savedFollowed)
+                                if (panelActiveForOwner) {
+                                    loadSaved(refresh = true, pullRefresh = false, silent = true, force = true)
+                                }
+                            }
+                        }
+                        is DataResult.NoPermission -> {
+                            diagnosticsLogger(
+                                "saved_sync_hydrate_failed serverId=${owner.serverId.value} count=${requestedIds.size} code=${result.blocker.code}"
+                            )
+                        }
+                    }
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (error: Throwable) {
+                    diagnosticsLogger(
+                        "saved_sync_hydrate_failed serverId=${owner.serverId.value} count=${requestedIds.size} exception=${error::class.simpleName ?: "unknown"}"
+                    )
+                }
+            }
     }
 
     private suspend fun applyReadReceiptPrediction(prediction: ReadReceiptPrediction) {
@@ -710,6 +1113,7 @@ private const val SearchDebounceMillis = 250L
         silent: Boolean = false,
         priority: DataRequestPriority = DataRequestPriority.Visible,
         forFreshness: Boolean = false,
+        force: Boolean = false,
     ) {
         val current = _state.value.saved
         if (forFreshness) {
@@ -721,11 +1125,16 @@ private const val SearchDebounceMillis = 250L
                 savedFreshnessGate.onCatchUpCompleted(succeeded = false, visible = false)
                 return
             }
-        } else if (refresh && (current.loading || current.refreshing)) {
+        } else if (!force && refresh && (current.loading || current.refreshing)) {
             return
         }
         if (!refresh && (current.loadingMore || !current.hasMore)) return
         savedJob?.cancel()
+        if (refresh) {
+            savedHydrationJob?.cancel()
+            savedHydrationJob = null
+            savedHydrationToken++
+        }
         if (refresh && current.loadingMore) {
             _state.value = _state.value.copy(saved = current.copy(loadingMore = false))
         }
@@ -1316,7 +1725,16 @@ private const val SearchDebounceMillis = 250L
         if (removedIndex < 0) return
         val canonicalItem = previous.items[removedIndex]
         synchronizeSavedOrderRanks(previous.items, replace = false)
-        pendingSavedUnsaves[messageId] = PendingSavedUnsave(canonicalItem, owner)
+        val previousSyncRow =
+            if (savedSyncOwner == owner) {
+                savedSyncState.entries[messageId.value] ?: canonicalItem.toSyncSavedRowOrNull()
+            } else {
+                null
+            }
+        if (savedSyncOwner == owner && messageId.value in savedSyncState.entries) {
+            savedSyncState = savedSyncState.copy(entries = savedSyncState.entries - messageId.value)
+        }
+        pendingSavedUnsaves[messageId] = PendingSavedUnsave(canonicalItem, owner, previousSyncRow)
         _state.value =
             _state.value.copy(
                 saved =
@@ -1423,6 +1841,7 @@ private const val SearchDebounceMillis = 250L
                                     errorCode = null,
                                     noPermissionCode = null
                                 )
+                            seedSavedSyncStateFromLoad(owner = owner, items = items, append = append, hasMore = result.data.hasMore)
                             savedStateCache?.write(owner.serverId.value, owner.userId, nextState)
                             nextState
                         }
@@ -1441,6 +1860,12 @@ private const val SearchDebounceMillis = 250L
                                 noPermissionCode = null
                             ).also { nextState ->
                                 if (!append && pendingSavedUnsaves.isEmpty()) clearSavedOrderRanks()
+                                seedSavedSyncStateFromLoad(
+                                    owner = owner,
+                                    items = nextState.items,
+                                    append = append,
+                                    hasMore = false,
+                                )
                                 savedStateCache?.write(owner.serverId.value, owner.userId, nextState)
                             }
                         is DataResult.Error ->
@@ -1658,6 +2083,38 @@ private const val SearchDebounceMillis = 250L
             clearSavedOrderRanks()
             savedOwner = owner
         }
+        if (savedSyncOwner != owner) {
+            savedHydrationJob?.cancel()
+            savedHydrationJob = null
+            savedHydrationToken++
+            savedSyncOwner = owner
+            savedSyncState = createSavedMessageSyncState(needsSnapshot = true)
+            savedSyncCompleteSnapshot = false
+        }
+    }
+
+    private fun seedSavedSyncStateFromLoad(
+        owner: SavedStateOwner,
+        items: List<InboxItem>,
+        append: Boolean,
+        hasMore: Boolean,
+    ) {
+        savedSyncOwner = owner
+        val rows = items.mapNotNull { it.toSyncSavedRowOrNull() }
+        if (!hasMore) {
+            savedSyncState = applySavedMessageSnapshot(savedSyncState, rows)
+            savedSyncCompleteSnapshot = true
+        } else if (!append) {
+            savedSyncState = createSavedMessageSyncState(initialEntries = rows, needsSnapshot = true)
+            savedSyncCompleteSnapshot = false
+        } else {
+            val merged = LinkedHashMap(savedSyncState.entries)
+            for (row in rows) {
+                merged[row.messageId] = row
+            }
+            savedSyncState = SavedMessageSyncState(entries = merged, needsSnapshot = true)
+            savedSyncCompleteSnapshot = false
+        }
     }
 
     private fun completeSavedUnsave(messageId: MessageId) {
@@ -1670,6 +2127,9 @@ private const val SearchDebounceMillis = 250L
     private fun rollbackSavedUnsave(messageId: MessageId, code: String) {
         val mutation = pendingSavedUnsaves.remove(messageId) ?: return
         if (savedOwner != mutation.owner) return
+        if (savedSyncOwner == mutation.owner && mutation.syncRow != null) {
+            savedSyncState = savedSyncState.copy(entries = savedSyncState.entries + (mutation.syncRow.messageId to mutation.syncRow))
+        }
         savedRequestToken++
         savedJob?.cancel()
         savedJob = null
@@ -1766,8 +2226,31 @@ private data class SearchServerOwner(
 
 private data class PendingSavedUnsave(
     val item: InboxItem,
-    val owner: SavedStateOwner
+    val owner: SavedStateOwner,
+    val syncRow: RaftSyncSavedMessageRow? = null,
 )
+
+private fun InboxItem.toSyncSavedRowOrNull(): RaftSyncSavedMessageRow? {
+    val msgId = savedMessageIdOrNull()?.value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val chId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return null
+    val savedAtValue = savedAt?.trim()?.takeIf { it.isNotEmpty() } ?: lastMessageAt?.trim().orEmpty()
+    return RaftSyncSavedMessageRow(
+        messageId = msgId,
+        channelId = chId,
+        savedAt = savedAtValue,
+    )
+}
+
+private fun List<InboxItem>.sortedCanonicalSaved(
+    syncEntries: Map<String, RaftSyncSavedMessageRow>,
+): List<InboxItem> =
+    sortedWith { a, b ->
+        val aId = a.savedMessageIdOrNull()?.value.orEmpty()
+        val bId = b.savedMessageIdOrNull()?.value.orEmpty()
+        val aRow = syncEntries[aId] ?: RaftSyncSavedMessageRow(aId, a.channelId.value, a.savedAt ?: a.lastMessageAt.orEmpty())
+        val bRow = syncEntries[bId] ?: RaftSyncSavedMessageRow(bId, b.channelId.value, b.savedAt ?: b.lastMessageAt.orEmpty())
+        compareSavedMessageRows(aRow, bRow)
+    }
 
 private fun List<InboxItem>.withoutSavedMessages(messageIds: Set<MessageId>): List<InboxItem> =
     if (messageIds.isEmpty()) this else filterNot { it.savedMessageIdOrNull() in messageIds }
@@ -1973,7 +2456,9 @@ class SharedHomeSearchSavedViewModel(
     readReceiptCoordinator: ReadReceiptCoordinator? = null,
     readReceiptOwnerFactory: ((String, String) -> ReadReceiptOwner)? = null,
     diagnosticsLogger: (String) -> Unit = {},
+    private val onStoreReady: ((SharedHomeSearchSavedStore) -> () -> Unit)? = null,
 ) : ViewModel() {
+    private var unregisterStore: (() -> Unit)? = null
     private val storeDelegate =
         lazy {
             SharedHomeSearchSavedStore(
@@ -1990,7 +2475,9 @@ class SharedHomeSearchSavedViewModel(
                 diagnosticsLogger = diagnosticsLogger,
                 personalizationRepository =
                     PersistentSearchPersonalizationRepository(raftSharedPreferenceStore()),
-            )
+            ).also { created ->
+                unregisterStore = onStoreReady?.invoke(created)
+            }
         }
     private val store: SharedHomeSearchSavedStore by storeDelegate
     val state: StateFlow<SharedHomeSearchSavedState>
@@ -2001,6 +2488,8 @@ class SharedHomeSearchSavedViewModel(
     }
 
     override fun onCleared() {
+        unregisterStore?.invoke()
+        unregisterStore = null
         if (storeDelegate.isInitialized()) {
             store.clear()
         }

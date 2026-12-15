@@ -1045,8 +1045,7 @@ internal class ThreadRouteEventHandler(
                     threadViewModel.dispatch(SharedThreadIntent.ApplyMessageSaved(itemId, nextSaved))
                     val savedOwnerSession = currentSession
                     coroutineScope.launch {
-                        val unsaveOwnerSession =
-                            if (!nextSaved) savedOwnerSession ?: dataSource.readSession() else null
+                        val ownerSession = savedOwnerSession ?: dataSource.readSession()
                         val result =
                             if (nextSaved) {
                                 dataSource.saveMessage(itemId)
@@ -1057,15 +1056,34 @@ internal class ThreadRouteEventHandler(
                             is DataResult.Content -> {
                                 // Activity's Saved filter reloads on an accepted save or unsave.
                                 sharedStores.homeSavedStateCache.recordSavedWrite()
-                                // A confirmed unsave leaves the Saved list's stored copy (a save shows up
-                                // with the list's next refresh: the row needs the server's saved entry).
-                                if (!nextSaved) {
-                                    val savedServerId =
-                                        unsaveOwnerSession?.currentServerId?.trim()?.takeIf { it.isNotBlank() }
-                                    if (unsaveOwnerSession != null && savedServerId != null) {
+                                val savedServerId =
+                                    ownerSession?.currentServerId?.trim()?.takeIf { it.isNotBlank() }
+                                if (ownerSession != null && savedServerId != null) {
+                                    if (nextSaved) {
+                                        val savedChannelId =
+                                            renderedTimelineSlice.historyChannelId
+                                                ?.trim()
+                                                ?.takeIf { it.isNotEmpty() }
+                                                ?.let(::ChannelId)
+                                                ?: threadMembersChannelId
+                                        if (savedChannelId != null) {
+                                            sharedStores.recordLocalMessageSaved(
+                                                serverId = savedServerId,
+                                                userId = ownerSession.user.id,
+                                                messageId = MessageId(itemId),
+                                                channelId = savedChannelId,
+                                            )
+                                        }
+                                    } else {
+                                        // A confirmed unsave leaves the Saved list's stored copy and local saved state.
                                         sharedStores.homeSavedStateCache.recordMessageUnsaved(
                                             serverId = savedServerId,
-                                            userId = unsaveOwnerSession.user.id,
+                                            userId = ownerSession.user.id,
+                                            messageId = MessageId(itemId),
+                                        )
+                                        sharedStores.recordLocalMessageUnsaved(
+                                            serverId = savedServerId,
+                                            userId = ownerSession.user.id,
                                             messageId = MessageId(itemId),
                                         )
                                     }
