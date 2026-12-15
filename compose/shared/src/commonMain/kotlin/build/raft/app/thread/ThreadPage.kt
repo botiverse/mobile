@@ -507,6 +507,7 @@ internal fun buildThreadPendingSendMessage(
         attachments =
             context.attachments.map { attachment ->
                 RaftThreadAttachmentItem(
+                    presentation = if (context.stickerSourceKey != null) "sticker" else null,
                     id = attachment.id,
                     name = attachment.fileName,
                     mimeType = attachment.mimeType.orEmpty(),

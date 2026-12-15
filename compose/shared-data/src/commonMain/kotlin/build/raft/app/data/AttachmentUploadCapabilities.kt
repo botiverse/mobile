@@ -35,7 +35,11 @@ private val ISO_INSTANT_PATTERN = Regex(
 ) : IllegalArgumentException("direct upload create response is invalid", cause)
 
 @Serializable
+@RaftCoreInternalApi data class StickerLimits(val maxBytes: Long, val maxEdgePx: Int, val mimeTypes: List<String>)
+
+@Serializable
 private data class AttachmentUploadCapabilitiesDto(
+    val stickers: StickerLimits? = null,
     val directUploadEnabled: Boolean = false,
     val directUploadThresholdBytes: Long? = null,
     val maxBytes: Long = 0L,
@@ -110,6 +114,7 @@ private data class AttachmentUploadSessionCompleteDto(
         directUploadEnabled = dto.directUploadEnabled,
         directUploadThresholdBytes = dto.directUploadThresholdBytes,
         sessionExpiresInSeconds = dto.sessionExpiresInSeconds,
+        stickers = dto.stickers,
     )
 }
 

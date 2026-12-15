@@ -1100,6 +1100,7 @@ data class AttachmentUploadCapabilities(
     val directUploadThresholdBytes: Long? = null,
     /** Optional session lifetime hint, in seconds. */
     val sessionExpiresInSeconds: Int? = null,
+    val stickers: StickerLimits? = null,
 )
 
 /** Input for the authenticated direct attachment-session create operation. */

@@ -1174,6 +1174,9 @@ private fun JsonObject.optNullableBoolean(key: String): Boolean? =
     suspend fun gapCatchUpChannelMessages(threadId: String, limit: Int): HomeNetworkResponse =
         channelMessages(threadId = threadId, limit = limit)
     suspend fun messageContext(messageId: String, channelId: String? = null): HomeNetworkResponse
+    suspend fun sendSticker(channelId: String, body: String, id: String, randomId: String): HomeNetworkResponse =
+        sendMessage(channelId, body, false, listOf(id), randomId)
+
     suspend fun sendMessage(
         channelId: String,
         body: String,

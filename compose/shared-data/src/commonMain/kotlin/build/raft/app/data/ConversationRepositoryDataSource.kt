@@ -1540,6 +1540,22 @@ class RealConversationRepository private constructor(
             networkClient.markThreadUndone(DataRequestPriority.Foreground, threadChannelId.toThreadActionBody())
         }
 
+    // Called on a repository bound to the captured account, server and environment.
+    @RaftCoreInternalApi suspend fun reuseSticker(source: String, channel: String, requestId: String): DataResult<AttachmentUploadResult>? {
+        if (directSessionAuthority == null || !source.matches(Regex("[a-fA-F0-9-]{36}"))) return null
+        val response = networkClient.request(
+            priority = DataRequestPriority.Foreground,
+            path = "attachments/$source/reuse",
+            method = "POST",
+            bodyText = kotlinx.serialization.json.Json.encodeToString(StickerReuseBody.serializer(), StickerReuseBody(channel, requestId)),
+        )
+        if (response.code == 404) return null
+        if (response.code != 201) return DataResult.Error(ScreenError("sticker_reuse_failed", retryable = response.code >= 500))
+        val dto = stickerReuseJson.decodeFromString(StickerReuseResponse.serializer(), requireNotNull(response.bodyText))
+        require(dto.attachment.id.isNotBlank() && dto.attachment.id != source)
+        return DataResult.Content(AttachmentUploadResult(listOf(dto.attachment.toDomainAttachment())))
+    }
+
     override suspend fun uploadAttachments(request: AttachmentUploadRequest): DataResult<AttachmentUploadResult> =
         uploadAttachmentsInternal(request, onProgress = null)
 
@@ -3085,3 +3101,10 @@ private fun directSessionAuthorityRequired(): DataResult.Error =
             traceId = null,
         )
     )
+
+// POST attachments/{id}/reuse, slock ad70fdaa packages/server/src/routes/attachments.ts
+private val stickerReuseJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+@kotlinx.serialization.Serializable
+private data class StickerReuseBody(val channelId: String, val clientRequestId: String)
+@kotlinx.serialization.Serializable
+private data class StickerReuseResponse(val attachment: WireAttachment)

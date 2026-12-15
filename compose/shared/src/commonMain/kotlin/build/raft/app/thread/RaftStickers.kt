@@ -97,7 +97,18 @@ private suspend fun ThreadRouteComposerActions.sendSticker(
     if (!valid()) return false
     val expected = dataSource.captureExternalShareSendAuthority() ?: return false
     if (expected.accountId != currentSession?.user?.id || expected.serverId != currentServerId || !valid()) return false
-    val result = dataSource.uploadSticker(channel, file, expected)
+    val operation = dataSource.captureDirectAttachmentUploadOperation()?.takeIf { it.authority == expected } ?: return false
+    val limits = (dataSource.attachmentUploadCapabilities(operation) as? DataResult.Content)?.data?.stickers
+    if (!valid()) return false
+    val key = limits?.let {
+        if (it.maxBytes < file.bytes.size || it.maxEdgePx < 512 || file.mimeType !in it.mimeTypes) return false
+        val scope = build.raft.app.raftSha256Hex(
+            "${expected.environmentId}|${expected.serverId}|${expected.accountId}".encodeToByteArray()
+        )
+        "raft.sticker.source.$scope.${build.raft.app.raftSha256Hex(file.bytes)}"
+    }
+    val source = key?.let { raftSharedPreferenceStore().getString(it) }
+    val result = dataSource.uploadSticker(channel, file, source, expected)
     if (result !is DataResult.Content) return false
     val item = result.data.attachments.singleOrNull() ?: return false
     val id = item.id.value
@@ -108,6 +119,7 @@ private suspend fun ThreadRouteComposerActions.sendSticker(
             channelId = channel,
             body = threadComposerMessageBodyForSend("", 1),
             attachmentIds = listOf(id),
+            stickerSourceKey = key,
             attachments = listOf(RaftPendingAttachmentItem(
                 id = id, fileName = item.name, sizeBytes = item.sizeBytes, mimeType = item.mimeType
             )),
@@ -147,14 +159,14 @@ internal fun RaftStickerButton(enabled: Boolean) {
 @Composable
 internal fun RaftStickerMessage(
     attachment: RaftThreadAttachmentItem,
-    pose: Int,
+    pose: Int?,
     pending: Boolean,
     view: () -> Unit,
 ) {
     val open = LocalPick.current
     Box(
         Modifier.size(132.dp)
-            .raftClickable(enabled = !pending, onClick = { if (open != null) open(pose, view) else view() })
+            .raftClickable(enabled = !pending, onClick = { if (open != null && pose != null) open(pose, view) else view() })
     ) {
         ThreadImageAttachmentContent(attachment, RaftMessageImageFit.Contain)
     }

@@ -199,7 +199,7 @@ internal fun ThreadMessageAttachments(
     ) {
         val sticker = imageAttachments.singleOrNull()
         val pose = sticker?.let { raftStickerPose(it.name, it.mimeType) }
-        if (sticker != null && pose != null && attachments.size == 1) {
+        if (sticker != null && sticker.presentation == "sticker" && attachments.size == 1) {
             RaftStickerMessage(sticker, pose, pending) { onOpenAttachment(sticker.id) }
         } else if (imageAttachments.isNotEmpty()) {
             val imageDimensions =

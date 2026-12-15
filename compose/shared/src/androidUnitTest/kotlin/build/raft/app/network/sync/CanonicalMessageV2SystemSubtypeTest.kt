@@ -39,6 +39,18 @@ class CanonicalMessageV2SystemSubtypeTest {
     )
 
     @Test
+    fun optionalStickerMarkerRoundTripsThroughSync() {
+        val plain = CanonicalAttachmentV2("a", "wave.webp", "image/webp", 76012)
+        for (marker in listOf(null, "sticker")) {
+            val node = fact(1).copy(attachments = listOf(plain.copy(presentation = marker)))
+            val bytes = encodeCanonicalMessageV2(envelope(node), "server-a")
+            assertEquals(marker != null, "\"presentation\"" in bytes)
+            val decoded = assertIs<CanonicalMessageV2DecodeResult.Accepted>(decodeCanonicalMessageV2(bytes, "server-a"))
+            assertEquals(marker, decoded.envelope.fact.attachments.single().presentation)
+        }
+    }
+
+    @Test
     fun systemSubtypeRoundTripsAndNullOmitsKey() {
         val withSubtypeBytes = encodeCanonicalMessageV2(envelope(fact(1, WORKER_ENDED_RECORD_SUBTYPE)), "server-a")
         assertTrue(withSubtypeBytes.contains(""""systemSubtype":"worker.ended""""))

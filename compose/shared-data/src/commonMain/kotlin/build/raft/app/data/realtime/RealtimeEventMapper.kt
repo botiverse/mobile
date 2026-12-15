@@ -935,6 +935,7 @@ private data class AttachmentWireDto(
     val commentCount: Int = 0,
     val rasterPreviewUrl: String? = null,
     val hasThumbnail: Boolean? = null,
+    val presentation: String? = null,
 )
 
 @Serializable
@@ -2047,6 +2048,7 @@ private fun AttachmentWireDto.toDomain(): Attachment = Attachment(
     commentCount = commentCount.coerceAtLeast(0),
     rasterPreviewUrl = rasterPreviewUrl,
     hasThumbnail = hasThumbnail,
+    presentation = presentation,
 )
 
 private fun CommentRefWireDto.toDomain(): MessageCommentRef? {

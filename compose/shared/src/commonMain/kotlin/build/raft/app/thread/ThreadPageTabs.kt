@@ -146,6 +146,7 @@ private fun RaftThreadFilesPayload.findThreadImageAttachmentGroup(attachmentId: 
                     thumbnailUrl = item.thumbnailUrl,
                     rasterPreviewUrl = item.rasterPreviewUrl,
                     hasThumbnail = item.hasThumbnail,
+                    presentation = item.presentation,
                 )
             }
     val currentIndex = images.indexOfFirst { it.id == attachmentId }
@@ -163,6 +164,7 @@ private fun RaftThreadFilesPayload.findThreadAttachment(attachmentId: String): R
             thumbnailUrl = item.thumbnailUrl,
             rasterPreviewUrl = item.rasterPreviewUrl,
             hasThumbnail = item.hasThumbnail,
+            presentation = item.presentation,
         )
     }
 
