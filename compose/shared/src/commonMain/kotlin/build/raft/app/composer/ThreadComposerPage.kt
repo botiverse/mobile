@@ -4995,85 +4995,72 @@ private fun ThreadComposerToolbarRow(
     onEvent: (action: String, value: String?, asTask: Boolean?, attachmentId: String?) -> Unit,
 ) {
     RaftEmbeddedControls {
-        Row(
-            modifier =
-                Modifier
-                    .raftSlot("composer-toolbar")
-                    .composerToolbarBleed()
-                    .fillMaxWidth()
-                    .heightIn(min = ThreadComposerToolbarMinHeight),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                modifier =
-                    Modifier
-                        .raftSlot("composer-actions")
-                        .heightIn(min = ThreadComposerToolbarMinHeight),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ThreadComposerLeftActionGroupSpacing)
-            ) {
-                if (state.attachmentActionsEnabled) {
-                    val cameraAvailable = remember { raftComposerCameraAvailable() }
-                    // Gallery / camera / file, in that order (artin, task #1096). Camera
-                    // used to exist only as this button's long-press, which meant nobody
-                    // found it; the long-press stays so existing muscle memory keeps
-                    // working, and the dedicated button is what makes it discoverable.
-                    ComposerIconButton(
-                        icon = RaftLucideIconName.ImagePlus,
-                        enabled = composerEnabled,
-                        contentDescription = stringResource(Res.string.composer_add_image),
-                        longClickLabel = if (cameraAvailable) stringResource(Res.string.composer_take_photo) else null,
-                        onLongClick = if (cameraAvailable) {
-                            { onEvent(threadComposerImageAction(longPress = true), null, null, null) }
-                        } else {
-                            null
-                        },
-                        onClick = {
-                            onEvent(threadComposerImageAction(longPress = false), null, null, null)
-                        }
-                    )
-                    if (cameraAvailable) {
+        val composingForChrome = hasReplyTextForSend || state.pendingAttachments.isNotEmpty()
+        val modEnterKeyLabel = raftComposerModEnterKeyLabel(raftPlatformShortcutsUseCommand())
+        RaftComposerToolbarLayout(
+            attachments = {
+                Row(
+                    modifier =
+                        Modifier
+                            .raftSlot("composer-actions")
+                            .heightIn(min = ThreadComposerToolbarMinHeight),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(ThreadComposerLeftActionGroupSpacing)
+                ) {
+                    if (state.attachmentActionsEnabled) {
+                        val cameraAvailable = remember { raftComposerCameraAvailable() }
+                        // Gallery / camera / file, in that order (artin, task #1096). Camera
+                        // used to exist only as this button's long-press, which meant nobody
+                        // found it; the long-press stays so existing muscle memory keeps
+                        // working, and the dedicated button is what makes it discoverable.
                         ComposerIconButton(
-                            icon = RaftLucideIconName.Camera,
+                            icon = RaftLucideIconName.ImagePlus,
                             enabled = composerEnabled,
-                            contentDescription = stringResource(Res.string.composer_take_photo),
+                            contentDescription = stringResource(Res.string.composer_add_image),
+                            longClickLabel = if (cameraAvailable) stringResource(Res.string.composer_take_photo) else null,
+                            onLongClick = if (cameraAvailable) {
+                                { onEvent(threadComposerImageAction(longPress = true), null, null, null) }
+                            } else {
+                                null
+                            },
                             onClick = {
-                                // longPress = true is what makes this the camera: it emits
-                                // captureImage, so capture keeps its existing confirm/cancel
-                                // editor step and nothing reaches the pending tray until the
-                                // user confirms. Flipping it to false silently turns this
-                                // button into a second gallery entry.
-                                //
-                                // No test covers this call site. commonTest cannot drive
-                                // Compose and the composer has no visual host, so nothing in
-                                // the repo can reach ComposerIconButton. The helper's mapping
-                                // is tested (ThreadPayloadTest), but the argument passed here
-                                // is not -- do not read that test as guarding this line.
-                                onEvent(threadComposerImageAction(longPress = true), null, null, null)
+                                onEvent(threadComposerImageAction(longPress = false), null, null, null)
                             }
                         )
-                    }
-                    ComposerIconButton(
-                        icon = RaftLucideIconName.Paperclip,
-                        enabled = composerEnabled,
-                        contentDescription = stringResource(Res.string.composer_attach_file),
-                        onClick = { onEvent("attachFile", null, null, null) }
-                    )
-                    if (state.attachmentReorderEnabled) {
-                        build.raft.app.thread.RaftStickerButton(composerEnabled)
+                        if (cameraAvailable) {
+                            ComposerIconButton(
+                                icon = RaftLucideIconName.Camera,
+                                enabled = composerEnabled,
+                                contentDescription = stringResource(Res.string.composer_take_photo),
+                                onClick = {
+                                    // longPress = true is what makes this the camera: it emits
+                                    // captureImage, so capture keeps its existing confirm/cancel
+                                    // editor step and nothing reaches the pending tray until the
+                                    // user confirms. Flipping it to false silently turns this
+                                    // button into a second gallery entry.
+                                    //
+                                    // No test covers this call site. commonTest cannot drive
+                                    // Compose and the composer has no visual host, so nothing in
+                                    // the repo can reach ComposerIconButton. The helper's mapping
+                                    // is tested (ThreadPayloadTest), but the argument passed here
+                                    // is not -- do not read that test as guarding this line.
+                                    onEvent(threadComposerImageAction(longPress = true), null, null, null)
+                                }
+                            )
+                        }
+                        ComposerIconButton(
+                            icon = RaftLucideIconName.Paperclip,
+                            enabled = composerEnabled,
+                            contentDescription = stringResource(Res.string.composer_attach_file),
+                            onClick = { onEvent("attachFile", null, null, null) }
+                        )
+                        if (state.attachmentReorderEnabled) {
+                            build.raft.app.thread.RaftStickerButton(composerEnabled)
+                        }
                     }
                 }
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ThreadComposerRightActionGroupSpacing)
-            ) {
-                if (isSegmentedQuoteComposer) {
-                    ThreadComposerQuoteCountBadge(count = quoteCount)
-                }
-                val composingForChrome = hasReplyTextForSend || state.pendingAttachments.isNotEmpty()
-                val modEnterKeyLabel = raftComposerModEnterKeyLabel(raftPlatformShortcutsUseCommand())
+            },
+            hint = {
                 if (
                     threadComposerShowsSendKeyHint(
                         showSendKeyHint = LocalThreadComposerShowSendKeyHint.current,
@@ -5095,36 +5082,51 @@ private fun ThreadComposerToolbarRow(
                         maxLines = 1,
                     )
                 }
-                if (surface.showTaskButton) {
-                    Row(
-                        modifier = Modifier
-                            .testTag("composer-as-task-toggle")
-                            // The whole label row is the checkbox (one target, checkbox role).
-                            .toggleable(value = asTask, enabled = composerEnabled, role = Role.Checkbox, onValueChange = onToggleAsTask)
-                            .heightIn(min = 18.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(ThreadComposerToolbarLabelSpacing)
-                    ) {
-                        RaftCheckboxIndicator(checked = asTask, enabled = composerEnabled)
-                        // raft-ui `ComposerToolbarLabel`: text-callout (14/20) semibold on
-                        // foreground, foreground-disabled when the composer is off.
-                        val labelColor = if (composerEnabled) RaftColor.TextBlack else RaftColor.ForegroundDisabled
-                        Text(
-                            text = stringResource(Res.string.thread_composer_as_task),
-                            style =
-                                RaftType.Caption
-                                    .withRaftFontWeight(FontWeight.SemiBold)
-                                    .copy(fontSize = 14.sp, lineHeight = 20.sp, color = labelColor),
-                            color = labelColor
-                        )
+            },
+            controls = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(ThreadComposerRightActionGroupSpacing)
+                ) {
+                    if (isSegmentedQuoteComposer) {
+                        ThreadComposerQuoteCountBadge(count = quoteCount)
                     }
+                    if (surface.showTaskButton) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .testTag("composer-as-task-toggle")
+                                // The whole label row is the checkbox (one target, checkbox role).
+                                .toggleable(value = asTask, enabled = composerEnabled, role = Role.Checkbox, onValueChange = onToggleAsTask)
+                                .heightIn(min = 18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(ThreadComposerToolbarLabelSpacing)
+                        ) {
+                            RaftCheckboxIndicator(checked = asTask, enabled = composerEnabled)
+                            // raft-ui `ComposerToolbarLabel`: text-callout (14/20) semibold on
+                            // foreground, foreground-disabled when the composer is off.
+                            val labelColor = if (composerEnabled) RaftColor.TextBlack else RaftColor.ForegroundDisabled
+                            Text(
+                                text = stringResource(Res.string.thread_composer_as_task),
+                                style =
+                                    RaftType.Caption
+                                        .withRaftFontWeight(FontWeight.SemiBold)
+                                        .copy(fontSize = 14.sp, lineHeight = 20.sp, color = labelColor),
+                                color = labelColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    ThreadVoiceDictationToolbarButton(
+                        host = voiceDictationHost,
+                        composerEditable = composerEnabled,
+                        onStart = onStartVoiceDictation,
+                        modifier = Modifier.threadComposerSuggestionKeepsEditorFocus(),
+                    )
                 }
-                ThreadVoiceDictationToolbarButton(
-                    host = voiceDictationHost,
-                    composerEditable = composerEnabled,
-                    onStart = onStartVoiceDictation,
-                    modifier = Modifier.threadComposerSuggestionKeepsEditorFocus(),
-                )
+            },
+            expand = {
                 if (canExpandComposer && !composerExpanded) {
                     // Web ComposerExpandButton (slock #16670 / #16767): last before
                     // Send while collapsed; once expanded, Collapse sits at the end
@@ -5140,6 +5142,8 @@ private fun ThreadComposerToolbarRow(
                         onClick = onExpandToggle,
                     )
                 }
+            },
+            send = {
                 ComposerSendButton(
                     enabled = canSend,
                     sending =
@@ -5155,6 +5159,70 @@ private fun ThreadComposerToolbarRow(
                         },
                     onClick = onSend,
                 )
+            },
+        )
+    }
+}
+
+// Use the composer pane, not the window width. A tablet with a hardware keyboard
+// can show a phone-sized pane alongside navigation and a software keyboard.
+@Composable
+private fun RaftComposerToolbarLayout(
+    attachments: @Composable () -> Unit,
+    hint: @Composable () -> Unit,
+    controls: @Composable () -> Unit,
+    expand: @Composable () -> Unit,
+    send: @Composable () -> Unit,
+) {
+    Layout(
+        modifier = Modifier.raftSlot("composer-toolbar").composerToolbarBleed()
+            .fillMaxWidth().heightIn(min = ThreadComposerToolbarMinHeight),
+        content = {
+            Box { attachments() }
+            Box { hint() }
+            Box { controls() }
+            Box { expand() }
+            Box { send() }
+        },
+    ) { children, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val gap = ThreadComposerRightActionGroupSpacing.roundToPx()
+        val submit = children[4].measure(loose)
+        val remaining = if (constraints.hasBoundedWidth) (constraints.maxWidth - submit.width - gap).coerceAtLeast(0) else Constraints.Infinity
+        val actions = children[2].measure(loose.copy(maxWidth = remaining))
+        val files = children[0].measure(loose)
+        val toggle = children[3].measure(loose)
+        val shortcut = children[1].measure(loose.copy(maxWidth = Constraints.Infinity))
+        val endWidth = submit.width + if (actions.width > 0) actions.width + gap else 0
+        val startWidth = if (files.width > 0) files.width + gap else 0
+        val free = constraints.maxWidth - endWidth - startWidth
+        val wrap = free < 0
+        val showExpand = toggle.width > 0 && free >= toggle.width + gap
+        val expandWidth = if (showExpand) toggle.width + gap else 0
+        val showHint = shortcut.width > 0 && free - expandWidth >= shortcut.width + gap
+        val bottomHeight = maxOf(
+            submit.height, actions.height, if (showExpand) toggle.height else 0,
+            if (showHint) shortcut.height else 0, if (wrap) 0 else files.height,
+        )
+        val height = constraints.constrainHeight(bottomHeight + if (wrap) files.height else 0)
+        val width = constraints.constrainWidth(
+            if (constraints.hasBoundedWidth) constraints.maxWidth
+            else startWidth + endWidth + expandWidth + if (showHint) shortcut.width + gap else 0
+        )
+        layout(width, height) {
+            var end = width
+            fun placeEnd(item: Placeable) {
+                end -= item.width
+                item.placeRelative(end, height - bottomHeight + (bottomHeight - item.height) / 2)
+                end -= gap
+            }
+            placeEnd(submit)
+            if (showExpand) placeEnd(toggle)
+            if (actions.width > 0) placeEnd(actions)
+            if (showHint) placeEnd(shortcut)
+            // Never overlap tap targets if the host cannot accommodate even two lines.
+            if (!wrap || height >= bottomHeight + files.height) {
+                files.placeRelative(0, if (wrap) 0 else (height - files.height) / 2)
             }
         }
     }
