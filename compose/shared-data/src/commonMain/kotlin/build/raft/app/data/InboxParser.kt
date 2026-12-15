@@ -718,6 +718,31 @@ data class SharedSavedItems(
     val rawResultCount: Int = items.size,
 )
 
+data class SharedSavedByIdsResult(
+    val items: List<InboxItem>,
+    /**
+     * True when an older server ignored `?ids=` and returned a normal paginated list payload
+     * containing `hasMore`, `total`, `globalTotal`, or `totalCount`. Callers must treat this as an
+     * older-server fallback rather than passing omitted IDs to [applySavedHydrationResult].
+     */
+    val isLegacyListFallback: Boolean,
+)
+
+fun parseSharedSavedItemsByIds(
+    bodyText: String,
+    diagnostics: (String) -> Unit = strictProjectionDiagnosticsLogger,
+): SharedSavedByIdsResult? = runCatching {
+    val root = inboxJson.parseToJsonElement(bodyText) as? JsonObject ?: return null
+    val isLegacyListFallback =
+        root.containsKey("hasMore") ||
+            root.containsKey("total") ||
+            root.containsKey("globalTotal") ||
+            root.containsKey("totalCount")
+    val decoded = inboxJson.decodeFromJsonElement(WireSavedResponse.serializer(), root)
+    val items = decoded.saved.mapNotNull { it.toInboxItem(diagnostics) }.distinctBy { it.key }
+    SharedSavedByIdsResult(items = items, isLegacyListFallback = isLegacyListFallback)
+}.getOrNull()
+
 fun parseSharedSavedItems(
     bodyText: String,
     diagnostics: (String) -> Unit = strictProjectionDiagnosticsLogger,

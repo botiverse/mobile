@@ -15,6 +15,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -371,6 +372,69 @@ class SyncChangesSavedMessagesTest {
         store.clear()
     }
 
+    @Test
+    fun parseSharedSavedItemsByIdsFlagsLegacyPaginatedListResponses() {
+        val modern =
+            parseSharedSavedItemsByIds(
+                """{"saved":[{"messageId":"m-1","channelId":"ch-1","channelName":"general","channelType":"public","content":"hi","createdAt":"2026-12-15T10:00:00Z","savedAt":"2026-12-15T10:01:00Z"}]}"""
+            )
+        assertNotNull(modern)
+        assertFalse(modern.isLegacyListFallback)
+        assertEquals(listOf("saved:m-1"), modern.items.map { it.key })
+
+        val legacy =
+            parseSharedSavedItemsByIds(
+                """{"saved":[{"messageId":"m-1","channelId":"ch-1","channelName":"general","channelType":"public","content":"hi","createdAt":"2026-12-15T10:00:00Z","savedAt":"2026-12-15T10:01:00Z"}],"hasMore":false,"total":1}"""
+            )
+        assertNotNull(legacy)
+        assertTrue(legacy.isLegacyListFallback)
+    }
+
+    @Test
+    fun savedStoreHydrationLegacyUnsupportedFallsBackToSnapshotWithoutDroppingId() = runTest {
+        val m1 = savedRowWithTime("m-1", "ch-1", "2026-12-15T10:00:00Z", "first")
+        val m2 = savedRowWithTime("m-2", "ch-2", "2026-12-15T10:05:00Z", "second")
+        val repo =
+            ScriptedHydratingSavedRepository(
+                initialSnapshots = ArrayDeque(listOf(listOf(m1), listOf(m2, m1))),
+            ).apply {
+                loadByIdsError = ScreenError(code = "saved_by_ids_unsupported", retryable = false)
+            }
+        val auth = InMemoryRaftAuthSessionStore(testSession())
+        val store =
+            SharedHomeSearchSavedStore(
+                savedRepository = repo,
+                searchRepository = FakeSearchRepository(),
+                authStore = auth,
+                scope = backgroundScope,
+            )
+
+        store.loadSaved(refresh = true)
+        advanceUntilIdle()
+        assertEquals(1, repo.loadInitialCalls)
+
+        store.applySavedSyncChanges(
+            serverId = "server-1",
+            changes =
+                listOf(
+                    RaftSyncChange.SavedMessageUpsert(
+                        seq = 10L,
+                        id = "m-2",
+                        row = RaftSyncSavedMessageRow("m-2", "ch-2", "2026-12-15T10:05:00Z"),
+                    )
+                ),
+            savedReset = null,
+        )
+        advanceUntilIdle()
+
+        assertEquals(listOf(listOf("m-2")), repo.loadByIdsCalls)
+        assertEquals(2, repo.loadInitialCalls)
+        assertEquals(listOf("saved:m-2", "saved:m-1"), store.state.value.saved.items.map { it.key })
+        assertEquals(setOf("m-1", "m-2"), store.localSavedMessageIdsOrNull(ServerId("server-1"), "user-1"))
+
+        store.clear()
+    }
+
     // ---- Test doubles ---------------------------------------------------------------------------
 
     private class EventfulSavedAuthStore(
@@ -425,6 +489,7 @@ class SyncChangesSavedMessagesTest {
         var loadInitialCalls: Int = 0
         val loadByIdsCalls = mutableListOf<List<String>>()
         val byIdResponses = mutableMapOf<String, InboxItem>()
+        var loadByIdsError: ScreenError? = null
 
         override suspend fun loadInitial(serverId: ServerId, limit: Int): DataResult<SavedSnapshot> {
             loadInitialCalls += 1
@@ -449,6 +514,7 @@ class SyncChangesSavedMessagesTest {
             priority: DataRequestPriority,
         ): DataResult<List<InboxItem>> {
             loadByIdsCalls += messageIds
+            loadByIdsError?.let { return DataResult.Error(it) }
             val found = messageIds.mapNotNull { byIdResponses[it] }
             return DataResult.Content(found)
         }

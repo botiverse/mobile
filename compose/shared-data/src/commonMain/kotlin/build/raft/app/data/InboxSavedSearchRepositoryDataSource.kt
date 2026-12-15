@@ -467,18 +467,39 @@ class RealSavedRepository(
                 .distinct()
                 .take(SAVED_MESSAGE_IDS_MAX)
         if (normalizedIds.isEmpty()) return DataResult.Content(emptyList())
-        return executeInboxLike(
-            emptyReason = EmptyReason.NoInboxItems,
-            block = { networkClient.savedByIds(priority, normalizedIds, serverId) },
-            errorTextDecoder = HomeNetworkResponse::savedRouteErrorTextOrNull,
-            source = "saved_by_ids",
-            warningLogger = warningLogger,
-            mapper = { bodyText ->
-                val parsed = parseSharedSavedItems(bodyText)
-                    ?: throw IllegalStateException("Saved by ids response missing saved list")
-                parsed.items
-            },
-        )
+        var lastResponseCode: Int? = null
+        val rawResult =
+            executeInboxLike(
+                emptyReason = EmptyReason.NoInboxItems,
+                block = {
+                    networkClient.savedByIds(priority, normalizedIds, serverId).also {
+                        lastResponseCode = it.code
+                    }
+                },
+                errorTextDecoder = HomeNetworkResponse::savedRouteErrorTextOrNull,
+                source = "saved_by_ids",
+                warningLogger = warningLogger,
+                mapper = { bodyText ->
+                    parseSharedSavedItemsByIds(bodyText)
+                        ?: throw IllegalStateException("Saved by ids response missing saved list")
+                },
+            )
+        return when (rawResult) {
+            is DataResult.Content ->
+                if (rawResult.data.isLegacyListFallback) {
+                    DataResult.Error(ScreenError(code = "saved_by_ids_unsupported", retryable = false))
+                } else {
+                    DataResult.Content(rawResult.data.items)
+                }
+            is DataResult.Empty -> DataResult.Empty(rawResult.reason)
+            is DataResult.Error ->
+                if (lastResponseCode == 501) {
+                    DataResult.Error(ScreenError(code = "saved_by_ids_unsupported", retryable = false))
+                } else {
+                    rawResult
+                }
+            is DataResult.NoPermission -> rawResult
+        }
     }
 
     override suspend fun saveMessage(

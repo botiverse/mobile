@@ -34,6 +34,8 @@ import kotlin.time.Instant
 import kotlin.time.TimeSource
 
 private const val HomeSavedPageSize = 100
+private val LegacySavedHydrationFallbackCodes =
+    setOf("saved_by_ids_unsupported", "http_400", "http_404", "http_405", "http_422", "http_501")
 private const val HomeSearchPageSize = 30
 private const val SearchDebounceMillis = 250L
 
@@ -878,9 +880,19 @@ private const val SearchDebounceMillis = 250L
                             }
                         }
                         is DataResult.Error -> {
+                            val legacyFallback =
+                                result.error.code in LegacySavedHydrationFallbackCodes
                             diagnosticsLogger(
-                                "saved_sync_hydrate_failed serverId=${owner.serverId.value} count=${requestedIds.size} code=${result.error.code}"
+                                "saved_sync_hydrate_failed serverId=${owner.serverId.value} count=${requestedIds.size} code=${result.error.code} fallbackSnapshot=$legacyFallback"
                             )
+                            if (legacyFallback && token == savedHydrationToken && savedSyncOwner == owner) {
+                                val current = _state.value.saved
+                                val panelActiveForOwner =
+                                    savedOwner == owner && (current.loaded || current.items.isNotEmpty() || savedFollowed)
+                                if (panelActiveForOwner) {
+                                    loadSaved(refresh = true, pullRefresh = false, silent = true, force = true)
+                                }
+                            }
                         }
                         is DataResult.NoPermission -> {
                             diagnosticsLogger(
