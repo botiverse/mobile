@@ -49,4 +49,6 @@
 # in GetStaticMethodID) during Runtime.nativeLoad on the first call in minified release builds (Hands eb3872a7).
 -keep class org.webrtc.** { *; }
 -keep class org.jni_zero.** { *; }
+# org.jni_zero.JniZero.setJniClassLoader references optional Chromium-generated JniZeroJni not bundled in the WebRTC AAR.
+-dontwarn org.jni_zero.JniZeroJni
 -dontwarn org.chromium.build.**
