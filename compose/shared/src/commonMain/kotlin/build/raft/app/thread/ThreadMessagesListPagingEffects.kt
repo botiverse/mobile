@@ -34,6 +34,7 @@ internal fun ThreadMessagesListPagingEffects(
     shareSelectionCaptureActive: Boolean,
     newerPageCycleActive: Boolean,
     agentTypingLineShown: Boolean,
+    bottomSpacerHeightPx: Int,
     sparseTopAnchored: Boolean,
     imeProgrammaticViewportPolicy: ThreadImeProgrammaticViewportPolicy,
     firstViewportProbe: ThreadFirstViewportProbe,
@@ -260,6 +261,7 @@ internal fun ThreadMessagesListPagingEffects(
     ThreadTypingLineEndEffect(
         threadInstanceKey = threadInstanceKey,
         lineShown = agentTypingLineShown,
+        bottomSpacerHeightPx = bottomSpacerHeightPx,
         listState = listState,
         controllerState = currentViewportControllerState,
         placementSettled = readingAnchorPlacementSettledState,
@@ -418,30 +420,27 @@ internal fun ThreadMessagesListPagingEffects(
     }
 }
 
-/** Whether the typing line showed in the last applied composition (written only from its SideEffect). */
+/** Bottom overlay clearance state seen in the last applied composition (written only from its SideEffect). */
 private class ThreadTypingLineEndSeen(
-    var shown: Boolean
+    var shown: Boolean,
+    var spacerHeightPx: Int,
 )
 
 /**
- * The typing / working line came or went ([lineShown] flipped; #proj-mobile:#271, web
- * AgentTypingListEnd): the layout after this composition grows or shrinks the list's end by the
- * line's slot ([threadBottomSpacerAndAnchorTrailingHeight]).
+ * Floating overlays above the composer came, went, or changed height (`dm:@artin:#234`, Option A,
+ * #proj-mobile:#271, web AgentTypingListEnd): the layout after this composition grows or shrinks
+ * the list's end spacer ([threadBottomSpacerAndAnchorTrailingHeight]).
  *
- * The bottom-up list keeps a reader resting on the end there by itself (the rows ride with it) and
- * one scrolled into the history never sees the end change, so nothing scrolls for either. A reader
- * at the end under another intent (opened on the newest message, a focused tail, a drag let go
- * just above the end) is retired to FollowingLatest here, after the composition and before that
- * layout, as the keyboard correction retires a parked tail: the reading anchor keeper owns only
- * while not following, so it does not put the old position back under the line, and later replays
- * of the intent pin the end instead of an offset taken before it changed.
+ * - A reader following the bottom rides cleanly up/down with the spacer in one layout pass.
+ * - A reader scrolled past the bottom spacer (`rawFirstIndex > 0`) never sees the spacer change
+ *   (0 px movement natively).
+ * - A reader parked at the end under another intent (opened focused on the newest message, or
+ *   resting within tolerance) is retired to [LazyViewportIntent.FollowingLatest] before layout so
+ *   the reading anchor keeper does not pull the newest message back under the overlay.
+ * - A reader scrolled slightly up into history while still overlapping the bottom spacer
+ *   (`rawFirstIndex == 0 && rawFirstOffset > 0`) compensates `rawFirstOffset` by `+deltaPx` via
+ *   `requestScrollToItem` before layout so every visible message stays stationary at 0 px movement.
  *
- * Owner: the end the reader is at. Fence ([threadTypingLineEndFollowsLatest]), from the last
- * layout: the end row in view when the line comes ([listEndInView]), resting on the end when it
- * goes ([restsOnListEnd]); no scroll in progress, a settled placement, the live tail loaded, never
- * over a drag. Decided synchronously once per change of the line, no delayed job; the Latest
- * command it emits goes through the controller's executor and closes what is left of the gap to
- * the end (nothing when the reader rested on it).
  * Non-restartable, like [ThreadMessagesListOverlays]: it runs whenever the list's content runs.
  */
 @Composable
@@ -449,6 +448,7 @@ private class ThreadTypingLineEndSeen(
 private fun ThreadTypingLineEndEffect(
     threadInstanceKey: String,
     lineShown: Boolean,
+    bottomSpacerHeightPx: Int,
     listState: ThreadListViewport,
     controllerState: State<LazyViewportControllerState>,
     placementSettled: State<Boolean>,
@@ -457,18 +457,31 @@ private fun ThreadTypingLineEndEffect(
     dispatchViewportEvent: (LazyViewportEvent) -> Unit,
     diagnosticsLogger: (String) -> Unit,
 ) {
-    val seen = remember(threadInstanceKey) { ThreadTypingLineEndSeen(lineShown) }
+    val seen = remember(threadInstanceKey) { ThreadTypingLineEndSeen(shown = lineShown, spacerHeightPx = bottomSpacerHeightPx) }
     SideEffect {
-        if (seen.shown != lineShown) {
+        if (seen.shown != lineShown || seen.spacerHeightPx != bottomSpacerHeightPx) {
+            val prevShown = seen.shown
+            val prevSpacerHeightPx = seen.spacerHeightPx
             seen.shown = lineShown
+            seen.spacerHeightPx = bottomSpacerHeightPx
+            val rawInfo = listState.raw.layoutInfo
+            val rawFirstIndex = listState.raw.firstVisibleItemIndex
+            val rawFirstOffset = listState.raw.firstVisibleItemScrollOffset
+            val rawFirstKey = rawInfo.visibleItemsInfo.firstOrNull { it.index == rawFirstIndex }?.key
             val endInView = listState.listEndInView()
             val restsOnEnd = listState.restsOnListEnd(allowSparseTopFit = allowSparseTopFit)
             val intent = controllerState.value.intent
-            val follow =
-                threadTypingLineEndFollowsLatest(
+            val action =
+                resolveThreadBottomClearanceViewportAction(
                     reverseLayout = listState.reverse,
-                    lineShown = lineShown,
+                    prevOverlayShown = prevShown,
+                    nextOverlayShown = lineShown,
+                    prevSpacerHeightPx = prevSpacerHeightPx,
+                    nextSpacerHeightPx = bottomSpacerHeightPx,
                     intent = intent,
+                    rawFirstVisibleItemIndex = rawFirstIndex,
+                    rawFirstVisibleItemScrollOffset = rawFirstOffset,
+                    rawFirstVisibleItemKey = rawFirstKey,
                     listEndInView = endInView,
                     restsOnListEnd = restsOnEnd,
                     scrollInProgress = listState.isScrollInProgress,
@@ -476,12 +489,22 @@ private fun ThreadTypingLineEndEffect(
                     newerPagePending = newerPagePending,
                 )
             diagnosticsLogger(
-                "thread_typing_line_end key=$threadInstanceKey shown=$lineShown endInView=$endInView " +
-                    "restsOnEnd=$restsOnEnd intent=${intent.logTag()} action=${if (follow) "follow_latest" else "none"}"
+                "thread_typing_line_end key=$threadInstanceKey shown=$lineShown " +
+                    "spacerPx=$prevSpacerHeightPx->$bottomSpacerHeightPx endInView=$endInView " +
+                    "restsOnEnd=$restsOnEnd intent=${intent.logTag()} action=$action"
             )
-            if (follow) {
-                listState.noteDispatchOwner(ThreadViewportOwnerTag.TypingLineEnd)
-                dispatchViewportEvent(LazyViewportEvent.FollowLatest(canOverrideUserDragging = false))
+            when (action) {
+                ThreadBottomClearanceViewportAction.None -> Unit
+                ThreadBottomClearanceViewportAction.FollowLatest -> {
+                    listState.noteDispatchOwner(ThreadViewportOwnerTag.TypingLineEnd)
+                    dispatchViewportEvent(LazyViewportEvent.FollowLatest(canOverrideUserDragging = false))
+                }
+                is ThreadBottomClearanceViewportAction.CompensateRawOffset -> {
+                    if (!listState.isRetired && rawInfo.totalItemsCount > 0) {
+                        listState.noteRawViewportWrite(ThreadViewportOwnerTag.TypingLineEnd)
+                        listState.raw.requestScrollToItem(0, action.rawScrollOffset)
+                    }
+                }
             }
         }
     }

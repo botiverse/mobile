@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.LocalThreadComposerFloatStack
+import build.raft.app.ThreadComposerFloatingCardGap
 import build.raft.app.RaftLiveRootAnchorRef
 import build.raft.app.RaftPopoverAnchorResolver
 import build.raft.app.RaftPopoverLocalPoint
@@ -81,9 +82,11 @@ internal val LocalThreadAgentStatusChips = compositionLocalOf { false }
 
 /**
  * The chips' row (web `AgentTypingLine` status row, raft-design working-agents "Status row"): 32, the
- * 28 chips' taps reaching 44 past it. The row floats over the list's end without adding any reserved
- * bottom spacer ([threadListEndLine]), so idle conversations keep the normal 16dp bottom padding and
- * chips coming, going or growing never move the list or the composer.
+ * 28 chips' taps reaching 44 past it. The row floats over the list's end, and the list's bottom
+ * spacer grows dynamically only while any floating overlay (status chips, typing/worker/failed
+ * line, or floating mention card) is active ([threadListEndLine]), so idle conversations keep the
+ * normal 16dp bottom padding, the newest message stays scrollable clear above all overlays, and
+ * reading history stays stationary.
  */
 internal val ThreadAgentStatusRowHeight = 32.dp
 
@@ -161,13 +164,35 @@ internal fun threadBottomLine(
 internal data class ThreadListEndLine(val shown: Boolean, val height: Dp)
 
 /**
- * Off, the end grows by the line's slot only while a line shows ([lineShown], [lineHeight]), as
- * before. With [chipsEnabled] the line floats purely over the list's end without reserving layout
- * room (artin, #proj-mobile:7ebe2479 & dm:@artin:#229): the list keeps its normal 16dp bottom
- * padding at rest (no permanent 38dp blank gap) and never jumps when chips appear or disappear.
+ * Option A (`dm:@artin:#234`): the list's end keeps its normal idle 16dp spacer when no floating
+ * overlay is active (zero permanent reserve regardless of [chipsEnabled]). Whenever any floating
+ * overlay above the composer is visible — whether status chips (`agent_status_chips_v0`), typing /
+ * worker / failed-turn line, a floating mention prompt card ([mentionCardHeight]), or both stacked
+ * together — the list's scrollable bottom clearance dynamically includes the full active overlay
+ * height above the list's bottom edge so the newest message can always rest cleanly above it.
  */
-internal fun threadListEndLine(chipsEnabled: Boolean, lineShown: Boolean, lineHeight: Dp): ThreadListEndLine =
-    if (chipsEnabled) ThreadListEndLine(shown = false, height = 0.dp) else ThreadListEndLine(lineShown, lineHeight)
+internal fun threadListEndLine(
+    chipsEnabled: Boolean,
+    lineShown: Boolean,
+    lineHeight: Dp,
+    mentionCardHeight: Dp = 0.dp,
+    dockTopPadding: Dp = 0.dp,
+): ThreadListEndLine {
+    val statusHeight = if (lineShown) lineHeight.coerceAtLeast(0.dp) else 0.dp
+    val cardHeight = mentionCardHeight.coerceAtLeast(0.dp)
+    val totalHeight =
+        if (cardHeight > 0.dp) {
+            if (statusHeight > 0.dp) {
+                statusHeight + ThreadComposerFloatingCardGap + cardHeight
+            } else {
+                (ThreadComposerFloatingCardGap + cardHeight - dockTopPadding.coerceAtLeast(0.dp))
+                    .coerceAtLeast(0.dp)
+            }
+        } else {
+            statusHeight
+        }
+    return ThreadListEndLine(shown = totalHeight > 0.dp, height = totalHeight)
+}
 
 /** How the working chip says it (option C): the full sentence, the short summary, or faces + count. */
 internal enum class ThreadAgentStatusWorkingStep { Full, Short, Count }

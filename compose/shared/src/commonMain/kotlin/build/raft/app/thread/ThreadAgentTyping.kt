@@ -480,6 +480,79 @@ internal fun threadTypingLineEndFollowsLatest(
         intent != LazyViewportIntent.FollowingLatest &&
         intent != LazyViewportIntent.UserDragging
 
+/**
+ * Viewport reaction when the list's bottom clearance spacer changes height (Option A,
+ * `dm:@artin:#234`):
+ * - [None]: already following the bottom (the reversed list rides up/down natively in one frame),
+ *   scrolled past the bottom spacer (`rawFirstVisibleItemIndex > 0`, 0 px movement natively), or
+ *   another owner (user drag / initial placement) owns the viewport.
+ * - [FollowLatest]: a reader parked at the list's end under another intent (opened focused on the
+ *   newest message, or resting within tolerance) retires to [LazyViewportIntent.FollowingLatest]
+ *   so the newest message rides clear above the overlay instead of being pulled back under it.
+ * - [CompensateRawOffset]: a reader scrolled slightly up into history whose viewport still overlaps
+ *   the bottom spacer (`rawFirstVisibleItemIndex == 0 && rawFirstVisibleItemScrollOffset > 0`)
+ *   compensates its raw scroll offset by `+deltaPx` (clamped at 0) so every visible message stays
+ *   stationary at 0 px movement even when the spacer grows or shrinks past the current offset.
+ */
+internal sealed interface ThreadBottomClearanceViewportAction {
+    data object None : ThreadBottomClearanceViewportAction
+
+    data object FollowLatest : ThreadBottomClearanceViewportAction
+
+    data class CompensateRawOffset(val rawScrollOffset: Int) : ThreadBottomClearanceViewportAction
+}
+
+internal fun resolveThreadBottomClearanceViewportAction(
+    reverseLayout: Boolean,
+    prevOverlayShown: Boolean,
+    nextOverlayShown: Boolean,
+    prevSpacerHeightPx: Int,
+    nextSpacerHeightPx: Int,
+    intent: LazyViewportIntent,
+    rawFirstVisibleItemIndex: Int,
+    rawFirstVisibleItemScrollOffset: Int,
+    rawFirstVisibleItemKey: Any?,
+    listEndInView: Boolean,
+    restsOnListEnd: Boolean,
+    scrollInProgress: Boolean,
+    placementSettled: Boolean,
+    newerPagePending: Boolean,
+): ThreadBottomClearanceViewportAction {
+    val deltaPx = nextSpacerHeightPx - prevSpacerHeightPx
+    if (!reverseLayout || deltaPx == 0 || scrollInProgress || !placementSettled) {
+        return ThreadBottomClearanceViewportAction.None
+    }
+    if (intent == LazyViewportIntent.FollowingLatest || intent == LazyViewportIntent.UserDragging) {
+        return ThreadBottomClearanceViewportAction.None
+    }
+    val idleToActive = !prevOverlayShown && nextOverlayShown && deltaPx > 0
+    val shouldFollow =
+        threadTypingLineEndFollowsLatest(
+            reverseLayout = true,
+            lineShown = idleToActive,
+            intent = intent,
+            listEndInView = listEndInView,
+            restsOnListEnd = restsOnListEnd,
+            scrollInProgress = false,
+            placementSettled = true,
+            newerPagePending = newerPagePending,
+        )
+    if (shouldFollow) {
+        return ThreadBottomClearanceViewportAction.FollowLatest
+    }
+    if (
+        rawFirstVisibleItemIndex == 0 &&
+            rawFirstVisibleItemScrollOffset > 0 &&
+            rawFirstVisibleItemKey == ThreadBottomScrollPaddingListItemKey
+    ) {
+        val compensated = (rawFirstVisibleItemScrollOffset + deltaPx).coerceAtLeast(0)
+        if (compensated != rawFirstVisibleItemScrollOffset) {
+            return ThreadBottomClearanceViewportAction.CompensateRawOffset(compensated)
+        }
+    }
+    return ThreadBottomClearanceViewportAction.None
+}
+
 private const val ThreadAgentTypingMaxFaces = 3
 
 @Composable

@@ -1,10 +1,13 @@
 package build.raft.app
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
@@ -14,11 +17,14 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import build.raft.app.base.BridgeModule
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.IModuleCreator
@@ -47,8 +53,10 @@ import build.raft.app.thread.LocalThreadAgentTyping
 import build.raft.app.thread.LocalThreadReverseLayout
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadScreenPayload
+import build.raft.app.thread.ThreadAgentStatusRowHeight
 import build.raft.app.thread.ThreadAgentTypingLineHeight
 import build.raft.app.thread.ThreadAgentTypingUi
+import build.raft.app.thread.ThreadComposerDock
 import build.raft.app.thread.ThreadEventHandler
 import build.raft.app.thread.ThreadLatestJumpOutcome
 import build.raft.app.thread.ThreadLinkedTasksProjection
@@ -145,42 +153,75 @@ class ThreadAgentTypingLineLayoutUiTest {
 
         /** agent_status_chips_v0 for this server. */
         var chips by mutableStateOf(false)
+
+        /** Whether to mount a real ThreadComposerDock + floating mention card beneath the list. */
+        var mountComposerDock by mutableStateOf(false)
+
+        /** Whether the floating external mention card is currently shown above the composer. */
+        var showMentionCard by mutableStateOf(false)
+
+        val floatStack = ThreadComposerFloatStack()
         val log = java.util.concurrent.CopyOnWriteArrayList<String>()
     }
 
     private fun ComposeUiTest.host(harness: Harness) {
         setContent {
+            val portal = remember { ThreadComposerSuggestionPortalState() }
             CompositionLocalProvider(
                 LocalActivity provides RaftPageActivity(livePager),
                 // As production: the thread list is always bottom-up (ThreadPage threadReverseLayoutEnabled).
                 LocalThreadReverseLayout provides true,
                 LocalThreadAgentTyping provides harness.typing,
                 LocalThreadAgentStatusChips provides harness.chips,
+                LocalThreadComposerFloatStack provides harness.floatStack,
+                LocalThreadComposerSuggestionPortal provides portal,
             ) {
                 RaftDesignSystemTheme {
-                    Box(Modifier.fillMaxSize()) {
-                        val payload = harness.payload
-                        ThreadMessagesList(
-                            threadInstanceKey = payload.instanceId,
-                            routeActive = true,
-                            hostForeground = true,
-                            renderConfig = payload.toThreadTimelineRenderConfig(),
-                            messageBodyTextStyle = TextStyle.Default,
-                            timelineSlice = payload.toThreadTimelineSlice(),
-                            replyMetadataByParentId = emptyMap(),
-                            activeReplyDraftParentMessageIds = emptySet(),
-                            composerKeyboardInsetDp = 0f,
-                            linkedTasksProjection = ThreadLinkedTasksProjection(authoritative = true, lookup = emptyMap()),
-                            highlightedMentions = emptySet(),
-                            onThreadEvent = ThreadEventHandler { _, _, _, _, _, _ -> },
-                            onLoadNewer = { ThreadNewerPageLoadOutcome.Empty },
-                            onJumpToLatest = { ThreadLatestJumpOutcome.Landed },
-                            onOpenMember = {},
-                            onMentionAuthor = {},
-                            onOpenMarkdownTag = { _, _ -> },
-                            onOpenMarkdownUrl = {},
-                            diagnosticsLogger = { line -> harness.log += line },
-                        )
+                    Column(Modifier.fillMaxSize()) {
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            val payload = harness.payload
+                            ThreadMessagesList(
+                                threadInstanceKey = payload.instanceId,
+                                routeActive = true,
+                                hostForeground = true,
+                                renderConfig = payload.toThreadTimelineRenderConfig(),
+                                messageBodyTextStyle = TextStyle.Default,
+                                timelineSlice = payload.toThreadTimelineSlice(),
+                                replyMetadataByParentId = emptyMap(),
+                                activeReplyDraftParentMessageIds = emptySet(),
+                                composerKeyboardInsetDp = 0f,
+                                linkedTasksProjection = ThreadLinkedTasksProjection(authoritative = true, lookup = emptyMap()),
+                                highlightedMentions = emptySet(),
+                                onThreadEvent = ThreadEventHandler { _, _, _, _, _, _ -> },
+                                onLoadNewer = { ThreadNewerPageLoadOutcome.Empty },
+                                onJumpToLatest = { ThreadLatestJumpOutcome.Landed },
+                                onOpenMember = {},
+                                onMentionAuthor = {},
+                                onOpenMarkdownTag = { _, _ -> },
+                                onOpenMarkdownUrl = {},
+                                diagnosticsLogger = { line -> harness.log += line },
+                            )
+                        }
+                        if (harness.mountComposerDock) {
+                            ThreadComposerDock {
+                                ThreadComposerContent(
+                                    payload =
+                                        RaftThreadComposerPayload(
+                                            instanceId = "float-clearance",
+                                            placeholder = "Message #general",
+                                            pendingMentionActions =
+                                                if (harness.showMentionCard) listOf(voltaNotInChannel) else emptyList(),
+                                        ),
+                                    onEvent = { _, _, _, _ -> },
+                                    contentPaddingTop = 0.dp,
+                                    contentPaddingBottom = 0.dp,
+                                    attachmentPreviewEnabled = false,
+                                )
+                            }
+                        }
+                    }
+                    if (harness.mountComposerDock) {
+                        ThreadComposerSuggestionPortalHost(portal)
                     }
                 }
             }
@@ -216,6 +257,14 @@ class ThreadAgentTypingLineLayoutUiTest {
     private fun ComposeUiTest.line(): Rect? =
         onAllNodes(hasContentDescription(TypingSentence)).fetchSemanticsNodes().map { it.boundsInRoot }.maxByOrNull { it.height }
 
+    /** The status chip row box (`agent-status-row`). */
+    private fun ComposeUiTest.chipRow(): Rect? =
+        onAllNodes(hasTestTag("agent-status-row")).fetchSemanticsNodes().map { it.boundsInRoot }.maxByOrNull { it.height }
+
+    /** The floating external mention card box. */
+    private fun ComposeUiTest.mentionCard(): Rect? =
+        onAllNodes(hasTestTag(ThreadComposerFloatingMentionCardTestTag)).fetchSemanticsNodes().map { it.boundsInRoot }.maxByOrNull { it.height }
+
     /** Every earlier message on screen, by its body, and where it is. */
     private fun ComposeUiTest.messagesOnScreen(): Map<String, Rect> =
         onAllNodesWithText(EarlierBody, substring = true).fetchSemanticsNodes()
@@ -232,9 +281,9 @@ class ThreadAgentTypingLineLayoutUiTest {
     private fun Rect.sameAs(other: Rect): Boolean =
         kotlin.math.abs(top - other.top) <= 0.5f && kotlin.math.abs(bottom - other.bottom) <= 0.5f
 
-    /** How far the list's end grows while the line shows: the line's slot, in pixels. */
-    private fun ComposeUiTest.slotPx(): Float {
-        val shown = with(density) { threadBottomSpacerAndAnchorTrailingHeight(typingLineShown = true).roundToPx() }
+    /** How far the list's end grows while a line of [lineHeight] shows: the line's slot, in pixels. */
+    private fun ComposeUiTest.slotPx(lineHeight: Dp = ThreadAgentTypingLineHeight): Float {
+        val shown = with(density) { threadBottomSpacerAndAnchorTrailingHeight(typingLineShown = true, lineHeight = lineHeight).roundToPx() }
         val idle = with(density) { threadBottomSpacerAndAnchorTrailingHeight(typingLineShown = false).roundToPx() }
         return (shown - idle).toFloat()
     }
@@ -244,9 +293,9 @@ class ThreadAgentTypingLineLayoutUiTest {
      * the room above the line (the shown end minus the line): its text ends at least that far
      * above the line.
      */
-    private fun ComposeUiTest.clearOfTheLine(newest: Rect, line: Rect): Boolean =
+    private fun ComposeUiTest.clearOfTheLine(newest: Rect, line: Rect, lineHeight: Dp = ThreadAgentTypingLineHeight): Boolean =
         line.top - newest.bottom >=
-            (threadBottomSpacerAndAnchorTrailingHeight(typingLineShown = true) - ThreadAgentTypingLineHeight).value *
+            (threadBottomSpacerAndAnchorTrailingHeight(typingLineShown = true, lineHeight = lineHeight) - lineHeight).value *
             density.density - 0.5f
 
     private fun ComposeUiTest.assertTheReaderAtTheNewestMessageStaysAtTheBottom(focusNewest: Boolean) {
@@ -331,11 +380,14 @@ class ThreadAgentTypingLineLayoutUiTest {
         }
 
     /**
-     * agent_status_chips_v0 (artin, #proj-mobile:7ebe2479 & dm:@artin:#229): the chips float purely
-     * over the list's end and reserve no permanent bottom slot. Idle conversations keep the exact same
-     * 16dp bottom padding as flag-off, and chips appearing or disappearing move no message.
+     * Option A (`dm:@artin:#234`) under `agent_status_chips_v0`:
+     * - Idle conversations keep the exact same 16dp bottom padding as flag-OFF (zero permanent gap).
+     * - While working chips show, the list's end dynamically grows by the chip row's slot so the
+     *   newest message rests cleanly above the chips (`chipRow.top >= newest.bottom`).
+     * - Changing the working agent count while the chip row stays visible moves nothing (0 px).
+     * - When chips clear, the newest message returns cleanly to the idle 16dp position.
      */
-    private fun ComposeUiTest.assertTheListDoesNotMoveAsChipsComeAndGo(focusNewest: Boolean) {
+    private fun ComposeUiTest.assertChipsFollowOptionAAtBottom(focusNewest: Boolean) {
         val harness = Harness(threadPayload(focusedMessageId = NewestId.takeIf { focusNewest }))
         host(harness)
         val flagOffIdle = newestMessage() ?: error("the page did not open at the newest message: ${state(harness)}")
@@ -343,29 +395,235 @@ class ThreadAgentTypingLineLayoutUiTest {
         oneFrame { harness.chips = true }
         val opened = newestMessage() ?: error("the newest message left the screen when chips flag enabled: ${state(harness)}")
         assertTrue(opened.sameAs(flagOffIdle), "enabling agent_status_chips_v0 added extra idle bottom padding: flagOff=$flagOffIdle flagOn=$opened ${state(harness)}")
-        assertTrue(line() == null, "the chips show before anybody works: ${state(harness)}")
+        assertTrue(chipRow() == null, "the chips show before anybody works: ${state(harness)}")
+        val risen = opened.translate(0f, -slotPx(ThreadAgentStatusRowHeight))
 
         oneFrame { harness.typing = nikoWorking() }
-        assertTrue(line() != null, "the chips did not show: ${state(harness)}")
+        val chipBox = chipRow() ?: error("the chips did not show: ${state(harness)}")
         val withChips = newestMessage() ?: error("the newest message left the screen when the chips showed: ${state(harness)}")
-        assertTrue(withChips.sameAs(opened), "the newest message moved when the chips showed: was $opened ${state(harness)}")
+        assertTrue(clearOfTheLine(withChips, chipBox, ThreadAgentStatusRowHeight), "the chips cover the newest message: chip=$chipBox newest=$withChips ${state(harness)}")
+        assertTrue(withChips.sameAs(risen), "the newest message did not rise by the chip row's slot: was $opened expected $risen actual $withChips ${state(harness)}")
         settle()
-        assertTrue(newestMessage()?.sameAs(opened) == true, "the newest message moved after the chips showed: was $opened ${state(harness)}")
+        assertTrue(newestMessage()?.sameAs(risen) == true, "the newest message moved after the chips showed: was $risen ${state(harness)}")
+
+        // Working agent count changes while chip row stays 32dp -> 0 px movement.
+        oneFrame { harness.typing = twoAgentsWorking() }
+        val afterSecondAgent = newestMessage() ?: error("the newest message left the screen when agent count changed: ${state(harness)}")
+        assertTrue(afterSecondAgent.sameAs(risen), "changing working agent count moved the list: was $risen now $afterSecondAgent ${state(harness)}")
+        settle()
+        assertTrue(newestMessage()?.sameAs(risen) == true, "changing working agent count moved the list after settle: was $risen ${state(harness)}")
 
         oneFrame { harness.typing = null }
-        assertTrue(line() == null, "the chips still show: ${state(harness)}")
-        assertTrue(newestMessage()?.sameAs(opened) == true, "the newest message moved when the chips hid: was $opened ${state(harness)}")
+        assertTrue(chipRow() == null, "the chips still show: ${state(harness)}")
+        val withoutChips = newestMessage() ?: error("the newest message left the screen when the chips hid: ${state(harness)}")
+        assertTrue(withoutChips.sameAs(opened), "the newest message did not return to idle 16dp: was $opened now $withoutChips ${state(harness)}")
         settle()
         assertTrue(newestMessage()?.sameAs(opened) == true, "the newest message moved after the chips hid: was $opened ${state(harness)}")
     }
 
     @Test
-    fun followingTheLatestMessageTheListDoesNotMoveWhenChipsAppearOrDisappear() =
-        runRobolectricComposeUiTest { assertTheListDoesNotMoveAsChipsComeAndGo(focusNewest = false) }
+    fun followingTheLatestMessageClearsAboveStatusChipsAndReturnsToIdle16dp() =
+        runRobolectricComposeUiTest { assertChipsFollowOptionAAtBottom(focusNewest = false) }
 
     @Test
-    fun openedOnTheNewestMessageTheListDoesNotMoveWhenChipsAppearOrDisappear() =
-        runRobolectricComposeUiTest { assertTheListDoesNotMoveAsChipsComeAndGo(focusNewest = true) }
+    fun openedOnTheNewestMessageClearsAboveStatusChipsAndReturnsToIdle16dp() =
+        runRobolectricComposeUiTest { assertChipsFollowOptionAAtBottom(focusNewest = true) }
+
+    @Test
+    fun openingChannelWithActiveStatusChipsPlacesNewestMessageAboveChips() =
+        runRobolectricComposeUiTest {
+            val harness =
+                Harness(threadPayload(focusedMessageId = null)).apply {
+                    chips = true
+                    typing = nikoWorking()
+                }
+            host(harness)
+            val chipBox = chipRow() ?: error("the chips did not show on open: ${state(harness)}")
+            val newest = newestMessage() ?: error("the newest message did not show on open: ${state(harness)}")
+            assertTrue(
+                clearOfTheLine(newest, chipBox, ThreadAgentStatusRowHeight),
+                "opening channel with active chips covered newest message: chip=$chipBox newest=$newest ${state(harness)}",
+            )
+        }
+
+    @Test
+    fun aReaderScrolledUpIntoHistoryKeepsZeroJumpWhenStatusChipsAppearAndDisappear() =
+        runRobolectricComposeUiTest {
+            val harness = Harness(threadPayload(focusedMessageId = null)).apply { chips = true }
+            host(harness)
+            onRoot().performTouchInput { swipeDown(startY = top + 10f, endY = bottom - 10f, durationMillis = 1_000) }
+            settle()
+            assertTrue(newestMessage() == null, "the drag did not leave the newest message: ${state(harness)}")
+            val reading = messagesOnScreen()
+            assertTrue(reading.isNotEmpty(), "no message on screen after the drag: ${state(harness)}")
+
+            fun assertInPlace(moment: String) {
+                val now = messagesOnScreen()
+                assertEquals(reading.keys, now.keys, "the messages on screen changed $moment: ${state(harness)}")
+                reading.forEach { (text, was) ->
+                    assertTrue(now.getValue(text).sameAs(was), "\"$text\" moved $moment: was $was, now ${now[text]} ${state(harness)}")
+                }
+            }
+
+            oneFrame { harness.typing = nikoWorking() }
+            assertTrue(chipRow() != null, "the chips did not show: ${state(harness)}")
+            assertInPlace("in the frame the chips showed")
+            settle()
+            assertInPlace("after the chips showed")
+
+            oneFrame { harness.typing = null }
+            assertTrue(chipRow() == null, "the chips still show: ${state(harness)}")
+            assertInPlace("in the frame the chips hid")
+            settle()
+            assertInPlace("after the chips hid")
+        }
+
+    /**
+     * Subtle trap: scrolled slightly up so the bottom spacer item (raw index 0) is STILL partially
+     * visible (`rawFirstIndex == 0 && rawFirstOffset > 24px`). Shrinking and re-growing the active
+     * overlay stack compensates `rawFirstOffset` by `+deltaPx`, keeping every visible message at 0 px.
+     */
+    @Test
+    fun aReaderScrolledSlightlyOverlappingBottomSpacerKeepsZeroJumpWhenOverlayChanges() =
+        runRobolectricComposeUiTest {
+            val harness =
+                Harness(threadPayload(focusedMessageId = null)).apply {
+                    chips = true
+                    typing = nikoWorking()
+                    mountComposerDock = true
+                    showMentionCard = true
+                }
+            host(harness)
+            assertTrue(chipRow() != null && mentionCard() != null, "expected stacked chips + mention card: ${state(harness)}")
+            val beforeDragNewest = newestMessage() ?: error("newest message missing: ${state(harness)}")
+
+            // Drag down 92dp (after touch slop, lands ~74-84dp: < ~125dp stacked spacer so raw
+            // index 0 stays partially visible, and > 40dp + 24px so even after hiding StatusChips
+            // the compensated offset remains > 24px tolerance and never snaps back to bottom).
+            onRoot().performTouchInput {
+                swipeDown(startY = centerY, endY = centerY + 92.dp.toPx(), durationMillis = 800)
+            }
+            settle()
+            val afterDragNewest = newestMessage() ?: error("small drag moved newest message off screen: ${state(harness)}")
+            assertTrue(afterDragNewest.bottom > beforeDragNewest.bottom + 24f, "small drag did not move past end tolerance: before=$beforeDragNewest after=$afterDragNewest")
+            val reading = messagesOnScreen()
+            assertTrue(reading.isNotEmpty(), "no earlier messages on screen after small drag")
+
+            fun assertStationary(moment: String) {
+                val nowNewest = newestMessage() ?: error("newest message disappeared $moment")
+                assertTrue(nowNewest.sameAs(afterDragNewest), "newest message jumped $moment: was $afterDragNewest now $nowNewest ${state(harness)}")
+                val now = messagesOnScreen()
+                reading.forEach { (text, was) ->
+                    assertTrue(now[text]?.sameAs(was) == true, "\"$text\" jumped $moment: was $was now ${now[text]} ${state(harness)}")
+                }
+            }
+
+            // Hide StatusChips while MentionCard stays: spacer shrinks by ~40dp, offset compensates by -40dp -> 0 px movement.
+            runOnIdle { harness.typing = null }
+            settle()
+            assertTrue(chipRow() == null && mentionCard() != null, "expected mention card alone after clearing chips")
+            assertStationary("after clearing status chips while overlapping bottom spacer")
+
+            // Show StatusChips again while MentionCard stays: spacer grows by ~40dp, offset compensates by +40dp -> 0 px movement.
+            runOnIdle { harness.typing = nikoWorking() }
+            settle()
+            assertTrue(chipRow() != null && mentionCard() != null, "expected stacked chips + mention card again")
+            assertStationary("after restoring status chips while overlapping bottom spacer")
+        }
+
+    /**
+     * ExternalMentionCard (alone and stacked with StatusChips):
+     * - Idle = exact 16dp.
+     * - Mention card alone -> newest message rests cleanly above the mention card (`card.top >= newest.bottom`).
+     * - Mention card + StatusChips stacked -> card sits above chips, newest message rests cleanly above the card.
+     * - Scrolled up reading history -> showing/hiding mention card moves visible messages 0 px.
+     */
+    @Test
+    fun externalMentionCardAloneAndStackedWithStatusChipsClearsNewestMessageAndKeepsHistoryStationary() =
+        runRobolectricComposeUiTest {
+            val harness =
+                Harness(threadPayload(focusedMessageId = null)).apply {
+                    chips = true
+                    mountComposerDock = true
+                }
+            host(harness)
+            val idleNewest = newestMessage() ?: error("the page did not open at newest message: ${state(harness)}")
+            assertTrue(mentionCard() == null && chipRow() == null, "unexpected overlay at rest")
+
+            // 1. ExternalMentionCard alone: newest message rises cleanly above the card.
+            runOnIdle { harness.showMentionCard = true }
+            settle()
+            val cardAlone = mentionCard() ?: error("mention card did not appear")
+            val newestAboveCard = newestMessage() ?: error("newest message missing with mention card alone")
+            assertTrue(
+                cardAlone.top >= newestAboveCard.bottom - 0.5f,
+                "mention card alone covered newest message: card=$cardAlone newest=$newestAboveCard",
+            )
+            assertTrue(newestAboveCard.bottom < idleNewest.bottom, "newest message did not rise for mention card")
+
+            // 2. Stack StatusChips underneath ExternalMentionCard: card lifts above chips, newest clears above stacked card.
+            runOnIdle { harness.typing = nikoWorking() }
+            settle()
+            val chipBox = chipRow() ?: error("status chips did not appear")
+            val cardStacked = mentionCard() ?: error("mention card disappeared when chips showed")
+            val newestAboveStacked = newestMessage() ?: error("newest message missing with stacked overlays")
+            assertTrue(cardStacked.bottom < chipBox.top, "mention card did not stack above chips: card=$cardStacked chips=$chipBox")
+            assertTrue(
+                cardStacked.top >= newestAboveStacked.bottom - 0.5f,
+                "stacked mention card covered newest message: card=$cardStacked newest=$newestAboveStacked",
+            )
+            assertTrue(newestAboveStacked.bottom < newestAboveCard.bottom, "newest message did not rise further when stacked")
+
+            // 3. Dismiss MentionCard while StatusChips stays: newest message sits cleanly above chips.
+            runOnIdle { harness.showMentionCard = false }
+            settle()
+            assertTrue(mentionCard() == null, "mention card still shown after dismiss")
+            val newestAboveChips = newestMessage() ?: error("newest message missing after dismissing mention card")
+            val chipAfterDismiss = chipRow() ?: error("status chips missing after dismissing mention card")
+            assertTrue(
+                clearOfTheLine(newestAboveChips, chipAfterDismiss, ThreadAgentStatusRowHeight),
+                "status chips covered newest message after mention card dismissed: chips=$chipAfterDismiss newest=$newestAboveChips",
+            )
+
+            // 4. Clear StatusChips: returns to exact idle 16dp position.
+            runOnIdle { harness.typing = null }
+            settle()
+            val backToIdle = newestMessage() ?: error("newest message missing after clearing all overlays")
+            assertTrue(backToIdle.sameAs(idleNewest), "did not return to idle 16dp: idle=$idleNewest now=$backToIdle")
+
+            // 5. Scrolled up reading history: showing & hiding mention card + chips moves historical messages 0 px.
+            onRoot().performTouchInput { swipeDown(startY = top + 10f, endY = bottom - 120.dp.toPx(), durationMillis = 1_000) }
+            settle()
+            assertTrue(newestMessage() == null, "drag did not leave newest message")
+            val reading = messagesOnScreen()
+            assertTrue(reading.isNotEmpty(), "no messages on screen after drag")
+
+            fun assertHistoryInPlace(moment: String) {
+                val now = messagesOnScreen()
+                assertEquals(reading.keys, now.keys, "messages on screen changed $moment")
+                reading.forEach { (text, was) ->
+                    assertTrue(now.getValue(text).sameAs(was), "\"$text\" moved $moment: was $was now ${now[text]}")
+                }
+            }
+
+            runOnIdle { harness.showMentionCard = true }
+            settle()
+            assertTrue(mentionCard() != null, "mention card did not appear while reading history")
+            assertHistoryInPlace("when mention card appeared")
+
+            runOnIdle { harness.typing = nikoWorking() }
+            settle()
+            assertTrue(chipRow() != null && mentionCard() != null, "stacked overlays did not appear while reading history")
+            assertHistoryInPlace("when status chips stacked under mention card")
+
+            runOnIdle {
+                harness.showMentionCard = false
+                harness.typing = null
+            }
+            settle()
+            assertTrue(chipRow() == null && mentionCard() == null, "overlays did not clear while reading history")
+            assertHistoryInPlace("when all overlays cleared")
+        }
 
     private companion object {
         const val NewestId = "m70"
@@ -391,6 +649,35 @@ class ThreadAgentTypingLineLayoutUiTest {
                         subscriptions = null,
                         onOpenAgent = {},
                     ),
+            )
+
+        /** Two agents working in the same channel (chip row stays 32dp tall -> 0 px list movement). */
+        fun twoAgentsWorking() =
+            ThreadAgentTypingUi(
+                serverId = "srv-1",
+                agents =
+                    listOf(
+                        ThreadTypingAgent("agent-niko", "Niko", null),
+                        ThreadTypingAgent("agent-kirby", "Kirby", null),
+                    ),
+                working = emptyList(),
+                workingNow =
+                    RaftWorkingNowSource(
+                        serverId = "srv-1",
+                        items = kotlinx.coroutines.flow.MutableStateFlow(emptyList()),
+                        agentStatusResolver = EmptyRaftAgentStatusResolver,
+                        subscriptions = null,
+                        onOpenAgent = {},
+                    ),
+            )
+
+        val voltaNotInChannel =
+            RaftPendingMentionActionItem(
+                resolutionId = "res-volta",
+                channelName = "proj-security",
+                targetType = "agent",
+                targetHandle = "Volta",
+                availableActions = listOf("add", "notify_only"),
             )
 
         fun message(seq: Int, body: String) =

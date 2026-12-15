@@ -4,10 +4,17 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.data.AGENT_STATUS_CHIPS_V0_FEATURE_FLAG_KEY
 import build.raft.app.data.REGISTERED_SERVER_FEATURE_FLAG_KEYS
 import build.raft.app.data.SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS
+import build.raft.app.thread.LazyViewportAnchorFallback
+import build.raft.app.thread.LazyViewportAnchorPlacement
+import build.raft.app.thread.LazyViewportAnchorTarget
+import build.raft.app.thread.LazyViewportIntent
 import build.raft.app.thread.ThreadAgentStatusRowHeight
 import build.raft.app.thread.ThreadAgentStatusWorkingStep
+import build.raft.app.thread.ThreadBottomClearanceViewportAction
 import build.raft.app.thread.ThreadBottomLine
+import build.raft.app.thread.ThreadBottomScrollPaddingListItemKey
 import build.raft.app.thread.ThreadListEndLine
+import build.raft.app.thread.resolveThreadBottomClearanceViewportAction
 import build.raft.app.thread.threadListEndLine
 import build.raft.app.thread.threadAgentStatusSentenceLabel
 import build.raft.app.thread.threadAgentStatusWorkingStep
@@ -50,17 +57,145 @@ class ThreadAgentStatusRowTest {
     }
 
     @Test
-    fun withChipsTheListEndKeepsNormalIdleSpacerWithoutPermanentReserve() {
-        // Chips float purely over the list: normal 16dp spacer at all times (no permanent 38dp reserve, no list jump).
-        val slots =
-            listOf(false to 24.dp, true to 24.dp, true to ThreadAgentStatusRowHeight).map { (shown, height) ->
-                val line = threadListEndLine(chipsEnabled = true, lineShown = shown, lineHeight = height)
-                threadBottomSpacerAndAnchorTrailingHeight(line.shown, line.height)
-            }
-        assertEquals(setOf(16.dp), slots.toSet())
-        // Off: the end grows only while a line shows, as before.
-        assertEquals(ThreadListEndLine(false, 24.dp), threadListEndLine(chipsEnabled = false, lineShown = false, lineHeight = 24.dp))
-        assertEquals(ThreadListEndLine(true, 24.dp), threadListEndLine(chipsEnabled = false, lineShown = true, lineHeight = 24.dp))
+    fun optionABottomClearanceIsIdle16dpAtRestAndCoversAllActiveOverlays() {
+        // Idle (no status line, no mention card): strictly 16dp whether chips flag is ON or OFF.
+        val idleOn = threadListEndLine(chipsEnabled = true, lineShown = false, lineHeight = ThreadAgentStatusRowHeight)
+        val idleOff = threadListEndLine(chipsEnabled = false, lineShown = false, lineHeight = 24.dp)
+        assertEquals(ThreadListEndLine(shown = false, height = 0.dp), idleOn)
+        assertEquals(ThreadListEndLine(shown = false, height = 0.dp), idleOff)
+        assertEquals(16.dp, threadBottomSpacerAndAnchorTrailingHeight(idleOn.shown, idleOn.height))
+        assertEquals(16.dp, threadBottomSpacerAndAnchorTrailingHeight(idleOff.shown, idleOff.height))
+
+        // Active StatusChips (32dp): 16 + 32 + 6 = 54dp.
+        val activeChips = threadListEndLine(chipsEnabled = true, lineShown = true, lineHeight = ThreadAgentStatusRowHeight)
+        assertEquals(ThreadListEndLine(shown = true, height = ThreadAgentStatusRowHeight), activeChips)
+        assertEquals(54.dp, threadBottomSpacerAndAnchorTrailingHeight(activeChips.shown, activeChips.height))
+
+        // Active TypingLine / WorkerLine (24dp, flag-off or flag-on): 16 + 24 + 6 = 46dp.
+        val activeTyping = threadListEndLine(chipsEnabled = false, lineShown = true, lineHeight = 24.dp)
+        assertEquals(ThreadListEndLine(shown = true, height = 24.dp), activeTyping)
+        assertEquals(46.dp, threadBottomSpacerAndAnchorTrailingHeight(activeTyping.shown, activeTyping.height))
+
+        // ExternalMentionCard alone (56dp) with 8dp dock top padding: card top sits (6 + 56 - 8) = 54dp above list bottom.
+        val mentionAlone =
+            threadListEndLine(
+                chipsEnabled = true,
+                lineShown = false,
+                lineHeight = 0.dp,
+                mentionCardHeight = 56.dp,
+                dockTopPadding = 8.dp,
+            )
+        assertEquals(ThreadListEndLine(shown = true, height = 54.dp), mentionAlone)
+        assertEquals(76.dp, threadBottomSpacerAndAnchorTrailingHeight(mentionAlone.shown, mentionAlone.height))
+
+        // ExternalMentionCard alone without dock top padding: (6 + 56) = 62dp above list bottom.
+        val mentionNoDock =
+            threadListEndLine(
+                chipsEnabled = true,
+                lineShown = false,
+                lineHeight = 0.dp,
+                mentionCardHeight = 56.dp,
+                dockTopPadding = 0.dp,
+            )
+        assertEquals(ThreadListEndLine(shown = true, height = 62.dp), mentionNoDock)
+        assertEquals(84.dp, threadBottomSpacerAndAnchorTrailingHeight(mentionNoDock.shown, mentionNoDock.height))
+
+        // Stacked StatusChips (32dp) + ExternalMentionCard (56dp): (32 + 6 + 56) = 94dp above list bottom.
+        val stacked =
+            threadListEndLine(
+                chipsEnabled = true,
+                lineShown = true,
+                lineHeight = ThreadAgentStatusRowHeight,
+                mentionCardHeight = 56.dp,
+                dockTopPadding = 8.dp,
+            )
+        assertEquals(ThreadListEndLine(shown = true, height = 94.dp), stacked)
+        assertEquals(116.dp, threadBottomSpacerAndAnchorTrailingHeight(stacked.shown, stacked.height))
+    }
+
+    @Test
+    fun bottomClearanceViewportActionKeepsHistoryStationaryAndFollowsOnlyAtEnd() {
+        val anchored =
+            LazyViewportIntent.Anchored(
+                target = LazyViewportAnchorTarget.Message("m40"),
+                offset = 0,
+                layoutGeneration = 0L,
+                placement = LazyViewportAnchorPlacement.Focused,
+                fallback = LazyViewportAnchorFallback.Free,
+            )
+
+        fun resolve(
+            reverseLayout: Boolean = true,
+            prevShown: Boolean = true,
+            nextShown: Boolean = true,
+            prevPx: Int = 54,
+            nextPx: Int = 116,
+            intent: LazyViewportIntent = anchored,
+            rawFirstIndex: Int = 0,
+            rawFirstOffset: Int = 0,
+            rawFirstKey: Any? = ThreadBottomScrollPaddingListItemKey,
+            listEndInView: Boolean = true,
+            restsOnListEnd: Boolean = false,
+            scrollInProgress: Boolean = false,
+            placementSettled: Boolean = true,
+            newerPagePending: Boolean = false,
+        ) =
+            resolveThreadBottomClearanceViewportAction(
+                reverseLayout = reverseLayout,
+                prevOverlayShown = prevShown,
+                nextOverlayShown = nextShown,
+                prevSpacerHeightPx = prevPx,
+                nextSpacerHeightPx = nextPx,
+                intent = intent,
+                rawFirstVisibleItemIndex = rawFirstIndex,
+                rawFirstVisibleItemScrollOffset = rawFirstOffset,
+                rawFirstVisibleItemKey = rawFirstKey,
+                listEndInView = listEndInView,
+                restsOnListEnd = restsOnListEnd,
+                scrollInProgress = scrollInProgress,
+                placementSettled = placementSettled,
+                newerPagePending = newerPagePending,
+            )
+
+        // FollowingLatest rides natively in one frame.
+        assertEquals(ThreadBottomClearanceViewportAction.None, resolve(intent = LazyViewportIntent.FollowingLatest))
+        // Scrolled deep into history (rawFirstIndex > 0): 0 px movement natively.
+        assertEquals(
+            ThreadBottomClearanceViewportAction.None,
+            resolve(rawFirstIndex = 2, rawFirstOffset = 30, rawFirstKey = "m68", listEndInView = false),
+        )
+        // Parked at bottom under Anchored intent: retire to FollowingLatest when growing or shrinking.
+        assertEquals(
+            ThreadBottomClearanceViewportAction.FollowLatest,
+            resolve(prevShown = false, nextShown = true, prevPx = 16, nextPx = 54, restsOnListEnd = true),
+        )
+        assertEquals(
+            ThreadBottomClearanceViewportAction.FollowLatest,
+            resolve(prevShown = true, nextShown = false, prevPx = 54, nextPx = 16, restsOnListEnd = true),
+        )
+        // Overlapping bottom spacer (rawFirstIndex == 0 && rawFirstOffset > 0, !restsOnListEnd):
+        // growing from an already-active overlay compensates offset by +deltaPx (0 px movement).
+        assertEquals(
+            ThreadBottomClearanceViewportAction.CompensateRawOffset(102),
+            resolve(prevShown = true, nextShown = true, prevPx = 54, nextPx = 116, rawFirstOffset = 40),
+        )
+        // Shrinking partially compensates offset by -|deltaPx| (0 px movement).
+        assertEquals(
+            ThreadBottomClearanceViewportAction.CompensateRawOffset(20),
+            resolve(prevShown = true, nextShown = true, prevPx = 116, nextPx = 76, rawFirstOffset = 60),
+        )
+        // Shrinking past 0 clamps cleanly to 0 instead of letting item 0 get evicted.
+        assertEquals(
+            ThreadBottomClearanceViewportAction.CompensateRawOffset(0),
+            resolve(prevShown = true, nextShown = false, prevPx = 116, nextPx = 16, rawFirstOffset = 40),
+        )
+        // Zero height change (e.g. working agent count changes while chip row stays 32dp): no-op.
+        assertEquals(ThreadBottomClearanceViewportAction.None, resolve(prevPx = 54, nextPx = 54, rawFirstOffset = 40))
+        // Forward layout, dragging, or unsettled placement: no-op.
+        assertEquals(ThreadBottomClearanceViewportAction.None, resolve(reverseLayout = false, rawFirstOffset = 40))
+        assertEquals(ThreadBottomClearanceViewportAction.None, resolve(scrollInProgress = true, rawFirstOffset = 40))
+        assertEquals(ThreadBottomClearanceViewportAction.None, resolve(intent = LazyViewportIntent.UserDragging, rawFirstOffset = 40))
+        assertEquals(ThreadBottomClearanceViewportAction.None, resolve(placementSettled = false, rawFirstOffset = 40))
     }
 
     @Test
