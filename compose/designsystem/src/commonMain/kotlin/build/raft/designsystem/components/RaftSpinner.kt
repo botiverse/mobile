@@ -10,7 +10,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -26,6 +25,9 @@ import build.raft.designsystem.theme.LocalRaftStrings
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /** raft-ui Spinner `size`: a 2x2 grid of [pixel] squares [gap] apart (`--spinner-pixel` / `--spinner-gap`). */
 enum class RaftSpinnerSize(val pixel: Dp, val gap: Dp) {
@@ -115,17 +117,24 @@ fun RaftSpinner(
 internal fun rememberRaftSpinnerStepState(stillStep: Int?): State<Int> {
     val animatedStep = remember { mutableIntStateOf(0) }
     if (stillStep == null) {
-        val lifecycleOwner = LocalLifecycleOwner.current
-        LaunchedEffect(lifecycleOwner) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(lifecycle) {
             // Pause while lifecycle is below STARTED (ON_STOP / covered page) so delay()
             // never wakes the main thread in cached background; sleep between steps while
-            // STARTED so the frame clock is only woken 4 times a second.
-            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                while (true) {
-                    delay(RaftSpinnerStepMillis.toLong())
-                    animatedStep.intValue = (animatedStep.intValue + 1) % 4
+            // STARTED so the frame clock is only woken 4 times a second. Observe
+            // currentStateFlow directly (rather than repeatOnLifecycle, which switches to
+            // Dispatchers.Main.immediate) so standalone :designsystem desktop tests without
+            // a Swing Main dispatcher stay safe while ON_STOP still cancels immediately.
+            lifecycle.currentStateFlow
+                .map { state -> state.isAtLeast(Lifecycle.State.STARTED) }
+                .distinctUntilChanged()
+                .collectLatest { started ->
+                    if (!started) return@collectLatest
+                    while (true) {
+                        delay(RaftSpinnerStepMillis.toLong())
+                        animatedStep.intValue = (animatedStep.intValue + 1) % 4
+                    }
                 }
-            }
         }
     }
     return animatedStep
