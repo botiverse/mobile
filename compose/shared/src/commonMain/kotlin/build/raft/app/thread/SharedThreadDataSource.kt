@@ -1864,6 +1864,16 @@ internal class SharedThreadDataSource(
     ): ThreadApiResult<List<PendingMentionActionExecuteResult>> =
         api.executePendingMentionActions(action = action, resolutionIds = resolutionIds)
 
+    internal suspend fun uploadSticker(
+        channel: String,
+        file: PlatformFile,
+        expected: RaftExpectedAuthBinding,
+    ): DataResult<AttachmentUploadResult>? {
+        val repository = conversationRepository as? build.raft.app.data.RealConversationRepository ?: return null
+        val request = build.raft.app.data.AttachmentUploadRequest(build.raft.app.model.ChannelId(channel), listOf(file))
+        return repository.boundTo(expected)?.uploadAttachments(request)
+    }
+
     suspend fun uploadAttachments(
         channelId: String,
         files: List<PlatformFile>,
