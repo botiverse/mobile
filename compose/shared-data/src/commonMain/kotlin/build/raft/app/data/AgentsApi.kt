@@ -12,6 +12,7 @@ import build.raft.app.model.AgentWakeCrashLoop
 import build.raft.app.model.MemberId
 import build.raft.app.model.RUNTIME_CONFIG_VERSION
 import build.raft.app.model.ServerId
+import build.raft.app.model.decodeBrandIcon
 import build.raft.app.data.realtime.CredentialHoldDto
 import build.raft.app.data.realtime.ToolStuckDto
 import build.raft.app.data.realtime.toAgentCredentialHold
@@ -810,13 +811,14 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
             diagnosticsLogger = diagnosticsLogger
         ) { wire ->
             HostedAgentModelView(
-                models = wire.models.map { HostedRuntimeModelOption(it.id, it.label) },
+                models = wire.models.map { HostedRuntimeModelOption(it.id, it.label, decodeBrandIcon(it.icon)) },
                 defaultLabel = wire.defaultLabel?.takeIf { it.isNotBlank() },
                 model = wire.model?.takeIf { it.isNotBlank() },
                 label = wire.label?.takeIf { it.isNotBlank() },
                 source = wire.source,
                 locked = wire.locked,
-                picker = wire.picker
+                picker = wire.picker,
+                icon = decodeBrandIcon(wire.icon)
             )
         }
 
@@ -1496,7 +1498,11 @@ private data class ExternalAgentStatusWireDto(
 )
 
 @Serializable
-private data class HostedAgentModelOptionWireDto(val id: String, val label: String)
+private data class HostedAgentModelOptionWireDto(
+    val id: String,
+    val label: String,
+    val icon: JsonElement? = null
+)
 
 /** Web shared `HostedAgentModelView`. */
 @Serializable
@@ -1507,7 +1513,8 @@ private data class HostedAgentModelWireDto(
     val label: String? = null,
     val source: String? = null,
     val locked: Boolean = false,
-    val picker: Boolean? = null
+    val picker: Boolean? = null,
+    val icon: JsonElement? = null
 )
 
 @Serializable

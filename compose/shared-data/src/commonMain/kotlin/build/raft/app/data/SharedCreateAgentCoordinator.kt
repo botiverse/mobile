@@ -187,7 +187,8 @@ import build.raft.app.model.canonicalizeRuntimeModelPresentation
                             label = model.label.takeIf { it.isNotBlank() } ?: fallback?.label ?: model.id,
                             verified = model.verified ?: fallback?.verified,
                             supportedReasoningEfforts = reasoning.supportedReasoningEfforts,
-                            defaultReasoningEffort = reasoning.defaultReasoningEffort
+                            defaultReasoningEffort = reasoning.defaultReasoningEffort,
+                            icon = model.icon ?: fallback?.icon
                         )
                     }
                 DataResult.Content(

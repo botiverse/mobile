@@ -3,6 +3,7 @@
 // Enumerated strings stay String so an unknown value never fails decoding.
 package build.raft.app.data.runtimeform.v2
 
+import build.raft.app.model.BrandIcon
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -181,6 +182,8 @@ data class RuntimeFormV2Option(
     val unavailable: Boolean? = null,
     /** capability `provider.saved_connection`. Localized-safe reason key for `unavailable` (e.g. disabled, missing_credential, retired, not_found). v2 only. */
     val unavailableReason: String? = null,
+    /** Additive (`#oar-raft:#136`): server-served model/provider brand icon. */
+    val icon: BrandIcon? = null,
 )
 
 /** An option shown greyed in a select (OptionSource.unavailableOptions), never selectable as a new pick. */
@@ -198,6 +201,8 @@ data class RuntimeFormV2UnavailableOption(
     val group: String? = null,
     /** v3: as Option.providerKind. */
     val providerKind: String? = null,
+    /** Additive (`#oar-raft:#136`): server-served model/provider brand icon. */
+    val icon: BrandIcon? = null,
 )
 
 @Serializable

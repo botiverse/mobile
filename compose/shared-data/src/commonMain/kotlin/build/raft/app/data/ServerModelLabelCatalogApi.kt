@@ -7,7 +7,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import build.raft.app.model.BrandIcon
 import build.raft.app.model.ServerId
+import build.raft.app.model.decodeBrandIcon
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
@@ -63,7 +65,8 @@ private const val MODEL_LABEL_CATALOG_MAX_LABEL_LENGTH = 200
  * Pure display names reported by each machine's daemon.
  */
 @RaftCoreInternalApi data class ServerModelLabelCatalog(
-    val machines: Map<String, Map<String, Map<String, String>>> = emptyMap()
+    val machines: Map<String, Map<String, Map<String, String>>> = emptyMap(),
+    val icons: Map<String, Map<String, Map<String, BrandIcon>>> = emptyMap()
 ) {
     /** Web `modelLabelFromCatalog`: null when the catalog has no entry for this (machine, runtime, model). */
     fun label(machineId: String?, runtimeId: String?, modelId: String?): String? {
@@ -71,6 +74,14 @@ private const val MODEL_LABEL_CATALOG_MAX_LABEL_LENGTH = 200
         val runtime = runtimeId?.trim()?.takeIf { it.isNotBlank() } ?: return null
         val model = modelId?.trim()?.takeIf { it.isNotBlank() } ?: return null
         return machines[machine]?.get(runtime)?.get(model)
+    }
+
+    /** Server-served brand icon (`#oar-raft:#136`) for this (machine, runtime, model), or null when omitted. */
+    fun icon(machineId: String?, runtimeId: String?, modelId: String?): BrandIcon? {
+        val machine = machineId?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val runtime = runtimeId?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val model = modelId?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        return icons[machine]?.get(runtime)?.get(model)
     }
 }
 
@@ -90,12 +101,14 @@ private const val MODEL_LABEL_CATALOG_MAX_LABEL_LENGTH = 200
         } as? JsonObject ?: return null
     val rawMachines = root["machines"] as? JsonObject ?: return null
     val machines = LinkedHashMap<String, Map<String, Map<String, String>>>()
+    val machineIcons = LinkedHashMap<String, Map<String, Map<String, BrandIcon>>>()
     for ((machineId, machineElement) in rawMachines) {
         val machineObj = machineElement as? JsonObject ?: return null
         val rawRuntimes = machineObj["runtimes"] as? JsonObject ?: return null
         val cleanMachineId = machineId.trim()
         if (cleanMachineId.isBlank()) continue
         val runtimes = LinkedHashMap<String, Map<String, String>>()
+        val runtimeIcons = LinkedHashMap<String, Map<String, BrandIcon>>()
         for ((runtimeId, runtimeElement) in rawRuntimes) {
             val runtimeObj = runtimeElement as? JsonObject ?: continue
             val cleanRuntimeId = runtimeId.trim()
@@ -103,6 +116,7 @@ private const val MODEL_LABEL_CATALOG_MAX_LABEL_LENGTH = 200
             val rawModels = runtimeObj["models"] as? JsonArray ?: continue
             if (rawModels.size > MODEL_LABEL_CATALOG_MAX_ENTRIES) continue
             val byId = LinkedHashMap<String, String>()
+            val iconsById = LinkedHashMap<String, BrandIcon>()
             for (modelElement in rawModels) {
                 val modelObj = modelElement as? JsonObject ?: continue
                 val id = (modelObj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim().orEmpty()
@@ -111,12 +125,15 @@ private const val MODEL_LABEL_CATALOG_MAX_LABEL_LENGTH = 200
                 val label = rawLabel.replace(ModelLabelControlCharRegex, "").trim()
                 if (label.isEmpty() || label.length > MODEL_LABEL_CATALOG_MAX_LABEL_LENGTH) continue
                 byId[id] = label
+                decodeBrandIcon(modelObj["icon"])?.let { iconsById[id] = it }
             }
             if (byId.isNotEmpty()) runtimes[cleanRuntimeId] = byId
+            if (iconsById.isNotEmpty()) runtimeIcons[cleanRuntimeId] = iconsById
         }
         if (runtimes.isNotEmpty()) machines[cleanMachineId] = runtimes
+        if (runtimeIcons.isNotEmpty()) machineIcons[cleanMachineId] = runtimeIcons
     }
-    return ServerModelLabelCatalog(machines = machines)
+    return ServerModelLabelCatalog(machines = machines, icons = machineIcons)
 }
 
 /**
@@ -160,6 +177,10 @@ private const val MODEL_LABEL_CATALOG_MAX_LABEL_LENGTH = 200
     fun label(serverId: String?, machineId: String?, runtimeId: String?, modelId: String?): String? =
         currentCatalog(serverId)?.label(machineId, runtimeId, modelId)
 
+    /** Snapshot-free brand icon lookup for `(serverId, machineId, runtimeId, modelId)`. */
+    fun icon(serverId: String?, machineId: String?, runtimeId: String?, modelId: String?): BrandIcon? =
+        currentCatalog(serverId)?.icon(machineId, runtimeId, modelId)
+
     /** Reactive flow of [serverId]'s catalog for store-driven resolvers (message author rows). */
     fun catalogFlow(serverId: String): Flow<ServerModelLabelCatalog?> {
         val key = serverId.trim()
@@ -180,6 +201,11 @@ private const val MODEL_LABEL_CATALOG_MAX_LABEL_LENGTH = 200
     @Composable
     fun observeLabel(serverId: String?, machineId: String?, runtimeId: String?, modelId: String?): String? =
         observeCatalog(serverId)?.label(machineId, runtimeId, modelId)
+
+    /** Composition-safe reactive brand icon lookup for `(serverId, machineId, runtimeId, modelId)`. */
+    @Composable
+    fun observeIcon(serverId: String?, machineId: String?, runtimeId: String?, modelId: String?): BrandIcon? =
+        observeCatalog(serverId)?.icon(machineId, runtimeId, modelId)
 }
 
 /** The process-wide registry every model-label surface reads. */

@@ -1,5 +1,6 @@
 package build.raft.app
 
+import build.raft.app.model.BrandIcon
 import build.raft.app.model.isExternalAgentRuntime
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,7 +54,9 @@ internal data class RuntimePickerRow(
      * Per-Computer / server-resolved capabilities (slock #16178); null on older servers, where
      * [guidance] falls back to [RuntimeRaftCapabilityTable].
      */
-    val raftCapabilities: ResolvedRuntimeRaftCapabilities? = null
+    val raftCapabilities: ResolvedRuntimeRaftCapabilities? = null,
+    /** Server-served runtime brand icon (`#oar-raft:#136`), from runtime-options or runtime catalog. */
+    val icon: BrandIcon? = null
 ) {
     /** Recommended / Limited and the capability hint ([runtimePickerGuidance]); a deprecated row has none. */
     val guidance: RuntimePickerGuidance
@@ -178,7 +181,8 @@ private fun serverRowPickerRows(
                 enabled = group == RuntimePickerGroup.Current || group == RuntimePickerGroup.Ready,
                 suffix = suffix,
                 deprecated = deprecated,
-                raftCapabilities = row.raftCapabilities
+                raftCapabilities = row.raftCapabilities,
+                icon = row.icon ?: entry?.icon
             )
         }
     if (current == null || rows.any { it.id == current }) return rows
@@ -235,7 +239,8 @@ private fun catalogPickerRows(
             enabled = group == RuntimePickerGroup.Current || group == RuntimePickerGroup.Ready,
             suffix = suffix,
             deprecated = isRuntimeDeprecatedOnServer(entry.id, catalog),
-            raftCapabilities = entry.raftCapabilities
+            raftCapabilities = entry.raftCapabilities,
+            icon = entry.icon
         )
     }
 }

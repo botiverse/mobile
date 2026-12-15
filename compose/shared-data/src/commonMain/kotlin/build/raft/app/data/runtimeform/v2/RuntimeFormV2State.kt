@@ -1,6 +1,8 @@
 package build.raft.app.data.runtimeform.v2
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.model.BrandIcon
+import build.raft.app.model.decodeBrandIcon
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -28,7 +30,9 @@ import kotlinx.serialization.json.booleanOrNull
     val label: String,
     val attributes: JsonObject = JsonObject(emptyMap()),
     /** `choice.labels`: only ever from FieldCopy.choices, never from the option itself. */
-    val description: String? = null
+    val description: String? = null,
+    /** Server-served brand icon (`#oar-raft:#136`), decoded leniently from `option.icon`. */
+    val icon: BrandIcon? = decodeBrandIcon(attributes["icon"])
 ) {
     /** `provider.saved_connection`: non-null marks a saved provider connection (value is `connection:<id>`). */
     val connectionId: String? get() = attributes["connectionId"].stringOrNull()?.takeIf { it.isNotEmpty() }
@@ -102,7 +106,9 @@ private fun RuntimeFormV2Choice.labelledFor(field: RuntimeFormV2Field): RuntimeF
     val label: String,
     val reason: String? = null,
     val connectionId: String? = null,
-    val group: String? = null
+    val group: String? = null,
+    /** Server-served brand icon (`#oar-raft:#136`), decoded leniently from `option.icon`. */
+    val icon: BrandIcon? = null
 )
 
 /** A source that is not live (`option_source.status`). */
@@ -162,7 +168,12 @@ private fun RuntimeFormV2Choice.labelledFor(field: RuntimeFormV2Field): RuntimeF
         (list as? JsonArray)?.mapNotNull { option ->
             val obj = option as? JsonObject ?: return@mapNotNull null
             val optionValue = obj["value"].stringOrNull() ?: return@mapNotNull null
-            RuntimeFormV2Choice(optionValue, obj["label"].stringOrNull() ?: optionValue, obj)
+            RuntimeFormV2Choice(
+                value = optionValue,
+                label = obj["label"].stringOrNull() ?: optionValue,
+                attributes = obj,
+                icon = decodeBrandIcon(obj["icon"])
+            )
         }
     }
     return RuntimeFormV2Source(
@@ -194,7 +205,8 @@ private fun RuntimeFormV2Choice.labelledFor(field: RuntimeFormV2Field): RuntimeF
                 label = obj["label"].stringOrNull()?.takeIf { it.isNotEmpty() } ?: optionValue,
                 reason = obj["reason"].stringOrNull()?.takeIf { it.isNotBlank() },
                 connectionId = obj["connectionId"].stringOrNull()?.takeIf { it.isNotEmpty() },
-                group = obj["group"].stringOrNull()
+                group = obj["group"].stringOrNull(),
+                icon = decodeBrandIcon(obj["icon"])
             )
         }.orEmpty()
     )

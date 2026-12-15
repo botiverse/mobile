@@ -1,5 +1,6 @@
 package build.raft.app.members
 
+import build.raft.app.RaftModelBrandIcon
 import build.raft.app.deprecatedRuntimeWarningResource
 import build.raft.app.resources.*
 import build.raft.app.runtimeLabelWithStatus
@@ -767,17 +768,24 @@ internal fun MembersAgentRuntimeConfigRows(
         return
     }
     build.raft.app.data.EnsureServerModelLabelCatalog(serverId)
-    build.raft.app.data.RaftModelLabelCatalogs.observeCatalog(serverId)
-    build.raft.app.data.RaftRuntimeCatalogNames.observeCatalog(serverId)
+    val modelLabelCatalog = build.raft.app.data.RaftModelLabelCatalogs.observeCatalog(serverId)
+    val runtimeCatalog = build.raft.app.data.RaftRuntimeCatalogNames.observeCatalog(serverId)
     val runtimeId = runtimeConfig.runtime
+    val modelId = runtimeConfig.toMembersRuntimeModelValue()
     val modelLabel =
         membersAgentRuntimeModelDisplayLabel(
             runtimeId = runtimeId,
-            modelId = runtimeConfig.toMembersRuntimeModelValue(),
+            modelId = modelId,
             runtimeModelsCatalog = runtimeModelsCatalog,
             serverId = serverId,
             machineId = machineId
         )
+    val modelIcon =
+        modelId.trim().takeIf { it.isNotEmpty() }?.let { cleanModelId ->
+            runtimeModelsCatalog?.models?.firstOrNull { it.id == cleanModelId }?.icon
+                ?: modelLabelCatalog?.icon(machineId, runtimeId, cleanModelId)
+                ?: runtimeCatalog?.entry(runtimeId)?.models?.firstOrNull { it.id == cleanModelId }?.icon
+        }
     // The label below brings [serverId]'s catalog in; this follows it when it lands.
     val deprecated = runtimeDeprecated ?: runtimeCatalogIsDeprecated(runtimeId, serverId)
     // Web: the same DescriptionList as Info.
@@ -808,7 +816,15 @@ internal fun MembersAgentRuntimeConfigRows(
         if (modelLabel != null) {
             MembersAgentInfoField(stringResource(Res.string.member_label_model), copyText = modelLabel) {
                 // Web `<span className="min-w-0 break-all font-mono">`: plain machine text, no chip.
-                RaftText(text = modelLabel, style = membersInfoValueStyle(mono = true), color = RaftTheme.colors.foreground)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RaftModelBrandIcon(
+                        icon = modelIcon,
+                        color = RaftTheme.colors.foregroundMuted,
+                        size = 14.dp,
+                        trailingGap = 6.dp,
+                    )
+                    RaftText(text = modelLabel, style = membersInfoValueStyle(mono = true), color = RaftTheme.colors.foreground)
+                }
             }
         }
         // Web AgentProfileInfo `reasoningLabel` (botiverse/slock #15691, #18001): show live applied

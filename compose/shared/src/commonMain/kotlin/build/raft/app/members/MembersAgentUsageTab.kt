@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.RaftContentLucideIcon
 import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
+import build.raft.app.RaftModelBrandIcon
 import build.raft.app.action
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.format.RaftFormatLocale
@@ -929,29 +930,45 @@ private fun AgentUsageModelsSection(figures: AgentUsageFigures) {
         return
     }
     val modelsTotal = figures.models.sumOf { it.tokens ?: 0L }
+    val loadedCatalogs = build.raft.app.data.RaftRuntimeCatalogNames.observeCatalogs()
     Column(
         modifier = Modifier.fillMaxWidth().testTag(AgentUsageTestTags.Models),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         figures.models.forEach { model ->
+            val modelIcon =
+                model.icon
+                    ?: model.runtime?.let { rt ->
+                        loadedCatalogs.values.firstNotNullOfOrNull { catalog ->
+                            catalog.entry(rt)?.models?.firstOrNull { it.id == model.model }?.icon
+                        }
+                    }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    RaftText(
-                        text =
-                            if (model.model.isNotBlank()) {
-                                getModelLabel(runtimeId = model.runtime.orEmpty(), modelId = model.model)
-                            } else {
-                                stringResource(Res.string.agent_usage_unknown_model)
-                            },
-                        style = typography.callout.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RaftModelBrandIcon(
+                            icon = modelIcon,
+                            color = colors.foregroundMuted,
+                            size = 16.dp,
+                            trailingGap = 6.dp,
+                        )
+                        RaftText(
+                            text =
+                                if (model.model.isNotBlank()) {
+                                    getModelLabel(runtimeId = model.runtime.orEmpty(), modelId = model.model)
+                                } else {
+                                    stringResource(Res.string.agent_usage_unknown_model)
+                                },
+                            style = typography.callout.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     RaftText(
                         text = model.runtime?.let { observeAgentRuntimeDisplayName(it) } ?: dash,
                         style = typography.monoMeta,
