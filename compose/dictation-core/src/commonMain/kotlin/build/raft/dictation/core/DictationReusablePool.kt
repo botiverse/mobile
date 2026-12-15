@@ -87,6 +87,7 @@ class DictationReusablePool(
         var warmSlot: WarmSlot? = null
         var inFlightMint: CompletableDeferred<DictationPermitResult>? = null
         var inFlightWarmJob: Job? = null
+        var inFlightWarmDial: CompletableDeferred<Boolean>? = null
     }
 
     private val lock = SynchronizedObject()
@@ -226,6 +227,7 @@ class DictationReusablePool(
                 val existing = entry.warmSlot
                 if (existing != null && (now - existing.stream.openedAtMs) < warmMaxAgeMs) return
                 if (entry.inFlightWarmJob?.isActive == true) return
+                if (entry.inFlightWarmDial?.isCompleted == false) return
                 WarmDialSnapshot(cached, entry.generation, globalGeneration, entry.warmGeneration, globalWarmGeneration)
             }
         val job =
@@ -428,6 +430,7 @@ class DictationReusablePool(
             entry.disabledUntilMs = clock.nowMs() + disabledCooldownMs
             entry.inFlightWarmJob?.cancel()
             entry.inFlightWarmJob = null
+            entry.inFlightWarmDial = null
             entry.warmSlot?.let { slot ->
                 slot.recycleJob?.cancel()
                 socketsToClose += slot.stream.socket
@@ -451,6 +454,7 @@ class DictationReusablePool(
             entry.disabledUntilMs = null
             entry.inFlightWarmJob?.cancel()
             entry.inFlightWarmJob = null
+            entry.inFlightWarmDial = null
             entry.inFlightMint = null
             entry.warmSlot?.let { slot ->
                 slot.recycleJob?.cancel()
@@ -473,6 +477,7 @@ class DictationReusablePool(
                 entry.warmGeneration += 1L
                 entry.inFlightWarmJob?.cancel()
                 entry.inFlightWarmJob = null
+                entry.inFlightWarmDial = null
                 entry.warmSlot?.let { slot ->
                     slot.recycleJob?.cancel()
                     socketsToClose += slot.stream.socket
@@ -499,6 +504,7 @@ class DictationReusablePool(
                 entry.disabledUntilMs = null
                 entry.inFlightWarmJob?.cancel()
                 entry.inFlightWarmJob = null
+                entry.inFlightWarmDial = null
                 entry.inFlightMint = null
                 entry.warmSlot?.let { slot ->
                     slot.recycleJob?.cancel()
@@ -516,26 +522,77 @@ class DictationReusablePool(
         permit: DictationPermit,
         streamTransport: DictationStreamTransport,
     ): Boolean {
-        val snapshot =
-            synchronized(lock) {
-                val entry = scopes[scopeKey] ?: return false
-                val now = clock.nowMs()
-                if (!isPermitUsableLocked(permit, now) || isDisabledLocked(entry, now)) return false
-                val existing = entry.warmSlot
-                if (existing != null && (now - existing.stream.openedAtMs) < warmMaxAgeMs) {
-                    return true
-                }
-                WarmDialSnapshot(permit, entry.generation, globalGeneration, entry.warmGeneration, globalWarmGeneration)
+        var existingDeferred: CompletableDeferred<Boolean>? = null
+        var ownedDeferred: CompletableDeferred<Boolean>? = null
+        var snapshot: WarmDialSnapshot? = null
+        synchronized(lock) {
+            val entry = scopes[scopeKey] ?: return false
+            val now = clock.nowMs()
+            if (!isPermitUsableLocked(permit, now) || isDisabledLocked(entry, now)) return false
+            val existing = entry.warmSlot
+            if (existing != null && (now - existing.stream.openedAtMs) < warmMaxAgeMs) {
+                return true
             }
-        return dialAndStoreWarmSocket(
-            scopeKey = scopeKey,
-            permit = snapshot.permit,
-            expectedScopeGen = snapshot.scopeGen,
-            expectedGlobalGen = snapshot.globalGen,
-            expectedWarmGen = snapshot.warmGen,
-            expectedGlobalWarmGen = snapshot.globalWarmGen,
-            streamTransport = streamTransport,
-        )
+            val inFlight = entry.inFlightWarmDial
+            if (inFlight != null && !inFlight.isCompleted) {
+                existingDeferred = inFlight
+            } else {
+                val created = CompletableDeferred<Boolean>()
+                entry.inFlightWarmDial = created
+                ownedDeferred = created
+                snapshot =
+                    WarmDialSnapshot(
+                        permit = permit,
+                        scopeGen = entry.generation,
+                        globalGen = globalGeneration,
+                        warmGen = entry.warmGeneration,
+                        globalWarmGen = globalWarmGeneration,
+                    )
+            }
+        }
+        val toAwait = existingDeferred
+        if (toAwait != null) {
+            return try {
+                toAwait.await()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                false
+            }
+        }
+        val owned = ownedDeferred!!
+        val dialSnapshot = snapshot!!
+        val opened =
+            try {
+                dialAndStoreWarmSocket(
+                    scopeKey = scopeKey,
+                    permit = dialSnapshot.permit,
+                    expectedScopeGen = dialSnapshot.scopeGen,
+                    expectedGlobalGen = dialSnapshot.globalGen,
+                    expectedWarmGen = dialSnapshot.warmGen,
+                    expectedGlobalWarmGen = dialSnapshot.globalWarmGen,
+                    streamTransport = streamTransport,
+                )
+            } catch (cancelled: CancellationException) {
+                synchronized(lock) {
+                    val entry = scopes[scopeKey]
+                    if (entry != null && entry.inFlightWarmDial === owned) {
+                        entry.inFlightWarmDial = null
+                    }
+                }
+                owned.complete(false)
+                throw cancelled
+            } catch (_: Throwable) {
+                false
+            }
+        synchronized(lock) {
+            val entry = scopes[scopeKey]
+            if (entry != null && entry.inFlightWarmDial === owned) {
+                entry.inFlightWarmDial = null
+            }
+        }
+        owned.complete(opened)
+        return opened
     }
 
     private suspend fun dialAndStoreWarmSocket(

@@ -8,9 +8,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
@@ -43,6 +48,7 @@ import build.raft.app.data.VoiceDictationV2Quota
 import build.raft.app.data.VoiceDictationV2StreamConnection
 import build.raft.app.data.VoiceDictationV2StreamConnector
 import build.raft.app.data.VoiceDictationV2StreamEvent
+import build.raft.app.data.buildVoiceDictationReusableScopeKey
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.format.RaftFormat
 import build.raft.app.model.ServerId
@@ -56,10 +62,13 @@ import build.raft.app.thread.ThreadVoiceDictationButtonTestTag
 import build.raft.app.thread.ThreadVoiceDictationHost
 import build.raft.app.thread.rememberComposerVoiceDictationHost
 import build.raft.dictation.core.DICTATION_DEFAULT_SAMPLE_RATE_HZ
+import build.raft.dictation.core.DICTATION_REUSABLE_WARM_MAX_AGE_MS
 import build.raft.dictation.core.DictationAudioSource
 import build.raft.dictation.core.DictationAudioStartResult
+import build.raft.dictation.core.DictationReusablePool
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -70,8 +79,13 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import org.junit.Rule
 import org.junit.runner.RunWith
@@ -350,6 +364,344 @@ class VoiceDictationPrewarmGateUiTest {
             assertNull(kvStore.getString(VOICE_DICTATION_USED_STORAGE_KEY))
         }
 
+    @Test
+    fun neverUsedDeviceSkipsPrewarmOnComposerFocusAndForegroundReturn() =
+        runRobolectricComposeUiTest {
+            val serverId = "srv-prewarm-never-focus-fg"
+            val kvStore = ThreadSafeTestPreferenceStore()
+            val usageMarker = VoiceDictationUsageMarkerRepository(storeProvider = { kvStore })
+            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true, reusableEnabled = true))
+            val permitApi = RecordingPermitApi()
+            val streamConnector = RecordingStreamConnector()
+            val audioSource = FakeAudioSource(preAuthorized = true)
+            val session = sampleSession(serverId = serverId)
+            val foregroundFlow = MutableStateFlow(true)
+            val poolScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val reusablePool = DictationReusablePool(scope = poolScope)
+            var focusManager: FocusManager? = null
+
+            try {
+                setContent {
+                    HostShell {
+                        focusManager = LocalFocusManager.current
+                        val host =
+                            rememberComposerVoiceDictationHost(
+                                serverFeatureFlags = flags,
+                                permitApi = permitApi,
+                                active = true,
+                                currentSession = session,
+                                serverId = serverId,
+                                prefetchIfUnresolved = true,
+                                streamConnector = streamConnector,
+                                audioSourceProvider = { audioSource },
+                                usageMarker = usageMarker,
+                                reusablePool = reusablePool,
+                                appForegroundFlow = foregroundFlow,
+                            )
+                        CompositionLocalProvider(LocalThreadVoiceDictationHost provides host) {
+                            ComposerSurface(instanceId = "prewarm-never-focus-fg")
+                        }
+                    }
+                }
+
+                waitUntil(timeoutMillis = 5_000L) {
+                    onAllNodesWithTag(ThreadVoiceDictationButtonTestTag, useUnmergedTree = true)
+                        .fetchSemanticsNodes()
+                        .isNotEmpty()
+                }
+                waitForIdle()
+
+                // Focusing the composer input on a never-used device must mint 0 permits and open 0 sockets.
+                onNode(hasSetTextAction(), useUnmergedTree = true).performClick()
+                waitForIdle()
+                onNode(hasSetTextAction(), useUnmergedTree = true).assertIsFocused()
+                mainClock.advanceTimeBy(250L)
+                waitForIdle()
+
+                assertEquals(0, permitApi.reusableCalls.get(), "never-used focus must mint 0 reusable permits")
+                assertEquals(0, permitApi.singleUseCalls.get(), "never-used focus must mint 0 single-use permits")
+                assertEquals(0, streamConnector.connections.size, "never-used focus must open 0 warm sockets")
+
+                // Blur and focus again: still 0 permits and 0 sockets.
+                runOnIdle { assertNotNull(focusManager).clearFocus(force = true) }
+                waitForIdle()
+                onNode(hasSetTextAction(), useUnmergedTree = true).assertIsNotFocused()
+                onNode(hasSetTextAction(), useUnmergedTree = true).performClick()
+                waitForIdle()
+                mainClock.advanceTimeBy(250L)
+                waitForIdle()
+
+                // App background -> foreground return on a never-used device: still 0 permits and 0 sockets.
+                foregroundFlow.value = false
+                waitForIdle()
+                foregroundFlow.value = true
+                waitForIdle()
+                mainClock.advanceTimeBy(250L)
+                waitForIdle()
+
+                assertEquals(0, permitApi.reusableCalls.get(), "never-used foreground return must mint 0 reusable permits")
+                assertEquals(0, permitApi.singleUseCalls.get(), "never-used foreground return must mint 0 single-use permits")
+                assertEquals(0, streamConnector.connections.size, "never-used foreground return must open 0 warm sockets")
+                assertFalse(usageMarker.hasUsedCached())
+                assertNull(kvStore.getString(VOICE_DICTATION_USED_STORAGE_KEY))
+            } finally {
+                reusablePool.clearAll("test_cleanup")
+                poolScope.cancel()
+            }
+        }
+
+    @Test
+    fun previouslyUsedDeviceFocusPrewarmsDedupesWhenReadyRePrewarmsAfter50sExpiryAndHasNoRenewalLoop() =
+        runRobolectricComposeUiTest {
+            val serverId = "srv-prewarm-focus-expiry"
+            val kvStore = ThreadSafeTestPreferenceStore(mapOf(VOICE_DICTATION_USED_STORAGE_KEY to "1"))
+            val usageMarker = VoiceDictationUsageMarkerRepository(storeProvider = { kvStore })
+            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true, reusableEnabled = true))
+            val fakeNowMs = AtomicLong(Clock.System.now().toEpochMilliseconds())
+            val permitApi = RecordingPermitApi(nowMsProvider = { fakeNowMs.get() })
+            val streamConnector = RecordingStreamConnector()
+            val audioSource = FakeAudioSource(preAuthorized = true)
+            val session = sampleSession(serverId = serverId)
+            val scopeKey = buildVoiceDictationReusableScopeKey(serverId, session.user.id)
+            val foregroundFlow = MutableStateFlow(true)
+            val poolScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val reusablePool = DictationReusablePool(clock = { fakeNowMs.get() }, scope = poolScope)
+            var focusManager: FocusManager? = null
+
+            try {
+                setContent {
+                    HostShell {
+                        focusManager = LocalFocusManager.current
+                        val host =
+                            rememberComposerVoiceDictationHost(
+                                serverFeatureFlags = flags,
+                                permitApi = permitApi,
+                                active = true,
+                                currentSession = session,
+                                serverId = serverId,
+                                prefetchIfUnresolved = true,
+                                streamConnector = streamConnector,
+                                audioSourceProvider = { audioSource },
+                                usageMarker = usageMarker,
+                                reusablePool = reusablePool,
+                                appForegroundFlow = foregroundFlow,
+                            )
+                        CompositionLocalProvider(LocalThreadVoiceDictationHost provides host) {
+                            ComposerSurface(instanceId = "prewarm-focus-expiry")
+                        }
+                    }
+                }
+
+                // Initial passive mount prewarms once for previously-used devices.
+                waitUntil(timeoutMillis = 5_000L) {
+                    streamConnector.connections.size == 1 && reusablePool.hasWarmStream(scopeKey)
+                }
+                assertEquals(1, permitApi.reusableCalls.get())
+                assertFalse(streamConnector.connections[0].startSent, "warm WS must never send start before mic press")
+
+                // Focusing composer while a valid warm stream is already ready must be deduped (0 new sockets).
+                onNode(hasSetTextAction(), useUnmergedTree = true).performClick()
+                waitForIdle()
+                onNode(hasSetTextAction(), useUnmergedTree = true).assertIsFocused()
+                mainClock.advanceTimeBy(250L)
+                waitForIdle()
+                assertEquals(1, permitApi.reusableCalls.get(), "focus with ready warm stream must not mint again")
+                assertEquals(1, streamConnector.connections.size, "focus with ready warm stream must not open duplicate WS")
+
+                // While focus stays held past 50 s idle expiry, NO renewal timer/loop may fire.
+                fakeNowMs.addAndGet(DICTATION_REUSABLE_WARM_MAX_AGE_MS + 1L)
+                assertFalse(reusablePool.hasWarmStream(scopeKey), "warm stream must expire after 50 s")
+                mainClock.advanceTimeBy(5_000L)
+                waitForIdle()
+                onNode(hasSetTextAction(), useUnmergedTree = true).assertIsFocused()
+                assertEquals(1, streamConnector.connections.size, "held focus must not run a renewal loop")
+                assertEquals(1, permitApi.reusableCalls.get())
+
+                // Blur and focus again after 50 s expiry: re-prewarms 1 fresh Raft-only WS reusing cached 1h permit.
+                runOnIdle { assertNotNull(focusManager).clearFocus(force = true) }
+                waitForIdle()
+                onNode(hasSetTextAction(), useUnmergedTree = true).assertIsNotFocused()
+
+                onNode(hasSetTextAction(), useUnmergedTree = true).performClick()
+                waitUntil(timeoutMillis = 5_000L) {
+                    streamConnector.connections.size == 2 && reusablePool.hasWarmStream(scopeKey)
+                }
+                waitForIdle()
+                assertEquals(1, permitApi.reusableCalls.get(), "re-prewarm after 50 s reuses cached 1h permit")
+                assertFalse(streamConnector.connections[1].startSent, "re-prewarmed WS must stay idle until mic press")
+                waitUntil(timeoutMillis = 5_000L) { streamConnector.connections[0].closed }
+            } finally {
+                reusablePool.clearAll("test_cleanup")
+                poolScope.cancel()
+            }
+        }
+
+    @Test
+    fun previouslyUsedDeviceBackgroundClosesWarmSocketAndForegroundReturnPrewarmsOnce() =
+        runRobolectricComposeUiTest {
+            val serverId = "srv-prewarm-fg-return"
+            val kvStore = ThreadSafeTestPreferenceStore(mapOf(VOICE_DICTATION_USED_STORAGE_KEY to "1"))
+            val usageMarker = VoiceDictationUsageMarkerRepository(storeProvider = { kvStore })
+            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true, reusableEnabled = true))
+            val permitApi = RecordingPermitApi()
+            val streamConnector = RecordingStreamConnector()
+            val audioSource = FakeAudioSource(preAuthorized = true)
+            val session = sampleSession(serverId = serverId)
+            val scopeKey = buildVoiceDictationReusableScopeKey(serverId, session.user.id)
+            val foregroundFlow = MutableStateFlow(true)
+            val poolScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val reusablePool = DictationReusablePool(scope = poolScope)
+
+            try {
+                setContent {
+                    HostShell {
+                        val host =
+                            rememberComposerVoiceDictationHost(
+                                serverFeatureFlags = flags,
+                                permitApi = permitApi,
+                                active = true,
+                                currentSession = session,
+                                serverId = serverId,
+                                prefetchIfUnresolved = true,
+                                streamConnector = streamConnector,
+                                audioSourceProvider = { audioSource },
+                                usageMarker = usageMarker,
+                                reusablePool = reusablePool,
+                                appForegroundFlow = foregroundFlow,
+                            )
+                        CompositionLocalProvider(LocalThreadVoiceDictationHost provides host) {
+                            ComposerSurface(instanceId = "prewarm-fg-return")
+                        }
+                    }
+                }
+
+                waitUntil(timeoutMillis = 5_000L) {
+                    streamConnector.connections.size == 1 && reusablePool.hasWarmStream(scopeKey)
+                }
+                assertEquals(1, permitApi.reusableCalls.get())
+                assertFalse(streamConnector.connections[0].startSent)
+
+                // Moving to background closes idle warm sockets while preserving the cached 1h permit.
+                foregroundFlow.value = false
+                waitUntil(timeoutMillis = 5_000L) { streamConnector.connections[0].closed }
+                assertFalse(reusablePool.hasWarmStream(scopeKey))
+                assertTrue(reusablePool.hasCachedPermit(scopeKey))
+
+                // Returning to foreground prewarms 1 fresh Raft-only WS using the cached 1h permit.
+                foregroundFlow.value = true
+                waitUntil(timeoutMillis = 5_000L) {
+                    streamConnector.connections.size == 2 && reusablePool.hasWarmStream(scopeKey)
+                }
+                waitForIdle()
+                assertEquals(1, permitApi.reusableCalls.get(), "foreground return reuses cached 1h permit")
+                assertFalse(streamConnector.connections[1].startSent, "foreground warm WS must never start Soniox early")
+            } finally {
+                reusablePool.clearAll("test_cleanup")
+                poolScope.cancel()
+            }
+        }
+
+    @Test
+    fun foregroundReturnSkipsPrewarmWhenHostInactiveUneditableOrRecording() =
+        runRobolectricComposeUiTest {
+            val serverId = "srv-prewarm-fg-skip"
+            val kvStore = ThreadSafeTestPreferenceStore(mapOf(VOICE_DICTATION_USED_STORAGE_KEY to "1"))
+            val usageMarker = VoiceDictationUsageMarkerRepository(storeProvider = { kvStore })
+            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true, reusableEnabled = true))
+            val permitApi = RecordingPermitApi()
+            val streamConnector = RecordingStreamConnector()
+            val audioSource = FakeAudioSource(preAuthorized = true)
+            val session = sampleSession(serverId = serverId)
+            val scopeKey = buildVoiceDictationReusableScopeKey(serverId, session.user.id)
+            val foregroundFlow = MutableStateFlow(true)
+            val poolScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val reusablePool = DictationReusablePool(scope = poolScope)
+            var activeState by mutableStateOf(true)
+            var editableState by mutableStateOf(true)
+            var capturedHost: ThreadVoiceDictationHost? = null
+
+            try {
+                setContent {
+                    HostShell {
+                        val host =
+                            rememberComposerVoiceDictationHost(
+                                serverFeatureFlags = flags,
+                                permitApi = permitApi,
+                                active = activeState,
+                                currentSession = session,
+                                serverId = serverId,
+                                surfaceEditable = editableState,
+                                prefetchIfUnresolved = true,
+                                streamConnector = streamConnector,
+                                audioSourceProvider = { audioSource },
+                                usageMarker = usageMarker,
+                                reusablePool = reusablePool,
+                                appForegroundFlow = foregroundFlow,
+                            )
+                        capturedHost = host
+                        CompositionLocalProvider(LocalThreadVoiceDictationHost provides host) {
+                            ComposerSurface(instanceId = "prewarm-fg-skip")
+                        }
+                    }
+                }
+
+                waitUntil(timeoutMillis = 5_000L) {
+                    streamConnector.connections.size == 1 && reusablePool.hasWarmStream(scopeKey)
+                }
+
+                // 1. Inactive composer host skips foreground-return prewarm.
+                foregroundFlow.value = false
+                waitUntil(timeoutMillis = 5_000L) { streamConnector.connections[0].closed }
+                runOnIdle { activeState = false }
+                waitForIdle()
+                foregroundFlow.value = true
+                waitForIdle()
+                mainClock.advanceTimeBy(250L)
+                waitForIdle()
+                assertEquals(1, streamConnector.connections.size, "inactive host must skip foreground prewarm")
+
+                // 2. Non-editable surface skips foreground-return prewarm.
+                runOnIdle {
+                    editableState = false
+                    activeState = true
+                }
+                waitForIdle()
+                foregroundFlow.value = false
+                waitForIdle()
+                foregroundFlow.value = true
+                waitForIdle()
+                mainClock.advanceTimeBy(250L)
+                waitForIdle()
+                assertEquals(1, streamConnector.connections.size, "non-editable surface must skip foreground prewarm")
+
+                // 3. Active recording skips foreground-return prewarm.
+                runOnIdle { editableState = true }
+                waitUntil(timeoutMillis = 5_000L) {
+                    streamConnector.connections.size == 2 && reusablePool.hasWarmStream(scopeKey)
+                }
+                onNodeWithContentDescription("Voice dictation").performClick()
+                waitUntil(timeoutMillis = 5_000L) {
+                    assertNotNull(capturedHost).controller.state.value.isActive &&
+                        streamConnector.connections[1].startSent &&
+                        streamConnector.connections.size == 3
+                }
+                // Background closes only the idle standby refill socket (connections[2]); recording stays active.
+                foregroundFlow.value = false
+                waitUntil(timeoutMillis = 5_000L) { streamConnector.connections[2].closed }
+                assertTrue(assertNotNull(capturedHost).controller.state.value.isActive)
+
+                foregroundFlow.value = true
+                waitForIdle()
+                mainClock.advanceTimeBy(250L)
+                waitForIdle()
+                assertEquals(3, streamConnector.connections.size, "active recording must skip foreground prewarm")
+            } finally {
+                capturedHost?.controller?.cancel()
+                reusablePool.clearAll("test_cleanup")
+                poolScope.cancel()
+            }
+        }
+
     @Composable
     private fun HostShell(content: @Composable () -> Unit) {
         val pager =
@@ -400,8 +752,7 @@ class VoiceDictationPrewarmGateUiTest {
             servers = listOf(StoredAuthServer(id = serverId, name = "Test Server", role = "member")),
         )
 
-    private fun sampleReusablePermit(): VoiceDictationV2Permit {
-        val nowMs = Clock.System.now().toEpochMilliseconds()
+    private fun sampleReusablePermit(nowMs: Long = Clock.System.now().toEpochMilliseconds()): VoiceDictationV2Permit {
         return VoiceDictationV2Permit(
             permit = "hv2.kid.reusable_prewarm_body.sig",
             url = "wss://live.holt.botiverse.build/v1/stream",
@@ -454,7 +805,9 @@ class VoiceDictationPrewarmGateUiTest {
         }
     }
 
-    private inner class RecordingPermitApi : VoiceDictationV2PermitApi {
+    private inner class RecordingPermitApi(
+        private val nowMsProvider: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    ) : VoiceDictationV2PermitApi {
         val singleUseCalls = AtomicInteger(0)
         val reusableCalls = AtomicInteger(0)
 
@@ -464,12 +817,14 @@ class VoiceDictationPrewarmGateUiTest {
             channelId: String?,
         ): VoiceDictationV2PermitOutcome {
             singleUseCalls.incrementAndGet()
-            return VoiceDictationV2PermitOutcome.Issued(sampleReusablePermit().copy(reusable = false, ttlMs = null))
+            return VoiceDictationV2PermitOutcome.Issued(
+                sampleReusablePermit(nowMs = nowMsProvider()).copy(reusable = false, ttlMs = null),
+            )
         }
 
         override suspend fun requestReusablePermit(serverId: String): VoiceDictationV2PermitOutcome {
             reusableCalls.incrementAndGet()
-            return VoiceDictationV2PermitOutcome.Issued(sampleReusablePermit())
+            return VoiceDictationV2PermitOutcome.Issued(sampleReusablePermit(nowMs = nowMsProvider()))
         }
     }
 

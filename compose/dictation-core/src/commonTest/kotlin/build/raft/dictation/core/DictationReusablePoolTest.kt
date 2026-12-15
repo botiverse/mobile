@@ -662,4 +662,60 @@ class DictationReusablePoolTest {
         runCurrent()
         engine.dispose()
     }
+
+    @Test
+    fun concurrentPrewarmCallsDeduplicateWarmSocketDialAndReprewarmAfter50sExpiry() = runTest {
+        val pool =
+            DictationReusablePool(
+                clock = { testScheduler.currentTime },
+                scope = backgroundScope,
+            )
+        var permitCalls = 0
+        val dialGate = CompletableDeferred<Unit>()
+        val sockets = mutableListOf<FakeSocket>()
+        val permitProvider =
+            DictationPermitProvider {
+                permitCalls += 1
+                DictationPermitResult.Issued(reusablePermit(nowMs = testScheduler.currentTime))
+            }
+        val transport =
+            DictationStreamTransport { _, _ ->
+                if (sockets.isEmpty()) {
+                    dialGate.await()
+                }
+                FakeSocket().also { sockets += it }
+            }
+
+        // Two concurrent prewarm calls for the same scope (e.g. wide-screen main + side thread
+        // returning to foreground together) share a single permit mint AND a single WS dial.
+        val first = async { pool.prewarm("srv-1:u-1", "srv-1", permitProvider, transport, openWarmStream = true) }
+        val second = async { pool.prewarm("srv-1:u-1", "srv-1", permitProvider, transport, openWarmStream = true) }
+        runCurrent()
+        dialGate.complete(Unit)
+        assertTrue(first.await())
+        assertTrue(second.await())
+        assertEquals(1, permitCalls)
+        assertEquals(1, sockets.size)
+        assertTrue(sockets[0].sentTexts.isEmpty(), "prewarm must only open Raft WS and never send start")
+        assertTrue(pool.hasWarmStream("srv-1:u-1"))
+
+        // Calling prewarm again while the warm stream is still valid is a no-op.
+        assertTrue(pool.prewarm("srv-1:u-1", "srv-1", permitProvider, transport, openWarmStream = true))
+        assertEquals(1, permitCalls)
+        assertEquals(1, sockets.size)
+
+        // After 50 s idle expiry, the warm socket auto-closes with zero renewal churn; a subsequent
+        // explicit prewarm opens 1 fresh Raft WS reusing the cached 1h permit.
+        advanceTimeBy(DICTATION_REUSABLE_WARM_MAX_AGE_MS + 1L)
+        runCurrent()
+        assertTrue(sockets[0].closed)
+        assertFalse(pool.hasWarmStream("srv-1:u-1"))
+        assertEquals(1, sockets.size, "no background renewal loop after 50 s recycle")
+
+        assertTrue(pool.prewarm("srv-1:u-1", "srv-1", permitProvider, transport, openWarmStream = true))
+        assertEquals(1, permitCalls, "re-prewarm reuses cached 1h permit")
+        assertEquals(2, sockets.size)
+        assertTrue(sockets[1].sentTexts.isEmpty())
+        assertTrue(pool.hasWarmStream("srv-1:u-1"))
+    }
 }

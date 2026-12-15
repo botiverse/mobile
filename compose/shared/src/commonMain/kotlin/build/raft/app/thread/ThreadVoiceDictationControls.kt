@@ -81,6 +81,7 @@ import build.raft.app.data.KtorVoiceDictationCodecCapabilityProbe
 import build.raft.app.data.KtorVoiceDictationHttpUploader
 import build.raft.app.data.LocalVoiceDictationPlatformPorts
 import build.raft.app.data.RaftClientTraceEvents
+import build.raft.app.data.RaftProcessForegroundGate
 import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.RaftTelemetryPrivacy
@@ -169,6 +170,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -490,13 +492,14 @@ internal class ThreadVoiceDictationLowQuotaDismissState {
 
 /**
  * Single-flight coordinator for [VoiceDictationV2Controller.prewarmReusable] within a composer
- * host so passive mount, hover/focus, and first-time mic tap never dial overlapping warm streams
- * for the same `(serverId, userId)` scope.
+ * host so passive mount, composer focus, foreground return, mic hover/focus, and first-time mic
+ * tap never dial overlapping warm streams for the same `(serverId, userId)` scope.
  */
 private class VoiceDictationReusablePrewarmCoordinator(
     private val scope: CoroutineScope,
 ) {
     private var activeTarget: Pair<String, String>? = null
+    private var activeGated: Boolean = false
     private var activeJob: Job? = null
 
     fun launchIfNeeded(
@@ -504,14 +507,26 @@ private class VoiceDictationReusablePrewarmCoordinator(
         serverId: String,
         userId: String,
         openWarmStream: Boolean = true,
+        requireUsageMarker: VoiceDictationUsageMarkerRepository? = null,
+        hasReadyWarmStream: (() -> Boolean)? = null,
+        isStillEligible: (() -> Boolean)? = null,
     ) {
+        if (isStillEligible?.invoke() == false) return
+        if (hasReadyWarmStream?.invoke() == true) return
         val target = serverId to userId
-        if (activeTarget == target && activeJob?.isActive == true) return
+        val gated = requireUsageMarker != null
+        if (activeTarget == target && activeJob?.isActive == true && (gated || !activeGated)) return
         activeJob?.cancel()
         activeTarget = target
+        activeGated = gated
         activeJob =
             scope.launch {
                 runCatchingPreservingCancellation {
+                    if (requireUsageMarker != null && !requireUsageMarker.ensureLoaded()) {
+                        return@runCatchingPreservingCancellation
+                    }
+                    if (isStillEligible?.invoke() == false) return@runCatchingPreservingCancellation
+                    if (hasReadyWarmStream?.invoke() == true) return@runCatchingPreservingCancellation
                     controller.prewarmReusable(
                         serverId = serverId,
                         userId = userId,
@@ -523,6 +538,7 @@ private class VoiceDictationReusablePrewarmCoordinator(
 
     fun cancel() {
         activeTarget = null
+        activeGated = false
         activeJob?.cancel()
         activeJob = null
     }
@@ -549,6 +565,7 @@ internal class ThreadVoiceDictationHost(
     val reusableScopeKey: String? = null,
     val onDictationInitiated: () -> Unit = {},
     val onMicPrewarmInteraction: () -> Unit = {},
+    val onComposerFocusPrewarm: () -> Unit = {},
 ) {
     fun canShow(composerEditable: Boolean): Boolean =
         canShowComposerVoiceDictation(
@@ -593,6 +610,8 @@ internal fun rememberComposerVoiceDictationHost(
     opusEncoderFactoryProvider: (() -> DictationOpusEncoderFactory?)? = null,
     usageMarker: VoiceDictationUsageMarkerRepository = VoiceDictationUsageMarker.repository,
     onUserDictationStart: (() -> Unit)? = null,
+    reusablePool: DictationReusablePool? = null,
+    appForegroundFlow: StateFlow<Boolean> = RaftProcessForegroundGate.foreground,
 ): ThreadVoiceDictationHost {
     val latestOnUserDictationStart by rememberUpdatedState(onUserDictationStart)
     val flagRevision = rememberServerFeatureFlagRevision(serverFeatureFlags)
@@ -667,9 +686,21 @@ internal fun rememberComposerVoiceDictationHost(
                 )
         }
     val useProcessWarmup = streamConnector === SharedVoiceDictationStreamConnector
-    val isolatedTestReusablePool = remember(useProcessWarmup) { if (useProcessWarmup) null else DictationReusablePool() }
-    val resolvedReusablePool = if (useProcessWarmup) VoiceDictationReusablePoolRegistry.pool else isolatedTestReusablePool
+    val isolatedTestReusablePool =
+        remember(useProcessWarmup, reusablePool) {
+            if (reusablePool != null || useProcessWarmup) null else DictationReusablePool()
+        }
+    val resolvedReusablePool =
+        reusablePool ?: if (useProcessWarmup) VoiceDictationReusablePoolRegistry.pool else isolatedTestReusablePool
+    val currentActive by rememberUpdatedState(active)
+    val currentSurfaceEditable by rememberUpdatedState(surfaceEditable)
+    val currentFlagEnabled by rememberUpdatedState(flagEnabled)
+    val currentReusableFlagEnabled by rememberUpdatedState(reusableFlagEnabled)
+    val currentViewerIsGuest by rememberUpdatedState(viewerIsGuest)
+    val currentRecorderAvailable by rememberUpdatedState(recorderAvailable)
+    val currentEffectiveServerId by rememberUpdatedState(effectiveServerId)
     val currentSignedInUserId by rememberUpdatedState(signedInUserId)
+    val currentUsageMarker by rememberUpdatedState(usageMarker)
     val controller =
         remember(
             permitApi,
@@ -777,6 +808,60 @@ internal fun rememberComposerVoiceDictationHost(
         }
     }
 
+    // #wg-live:#79: close idle warm sockets on app background and prewarm once on foreground
+    // return while this composer host is active & editable (strictly gated by `usageMarker`;
+    // never starts a renewal timer/loop).
+    LaunchedEffect(controller, reusablePrewarmCoordinator, appForegroundFlow, resolvedReusablePool) {
+        var wasForeground = appForegroundFlow.value
+        appForegroundFlow.collect { foreground ->
+            if (!foreground) {
+                if (wasForeground) {
+                    reusablePrewarmCoordinator.cancel()
+                    resolvedReusablePool?.closeWarmStreams("app_background")
+                }
+                wasForeground = false
+                return@collect
+            }
+            val returnedFromBackground = !wasForeground
+            wasForeground = true
+            if (!returnedFromBackground) return@collect
+            val targetServerId = currentEffectiveServerId ?: return@collect
+            val targetUserId = currentSignedInUserId ?: return@collect
+            if (
+                !currentActive ||
+                !currentSurfaceEditable ||
+                !currentFlagEnabled ||
+                !currentReusableFlagEnabled ||
+                currentViewerIsGuest ||
+                !currentRecorderAvailable ||
+                controller.state.value.isActive
+            ) {
+                return@collect
+            }
+            val scopeKey = buildVoiceDictationReusableScopeKey(targetServerId, targetUserId)
+            reusablePrewarmCoordinator.launchIfNeeded(
+                controller = controller,
+                serverId = targetServerId,
+                userId = targetUserId,
+                openWarmStream = true,
+                requireUsageMarker = currentUsageMarker,
+                hasReadyWarmStream = { resolvedReusablePool?.hasWarmStream(scopeKey) == true },
+                isStillEligible = {
+                    appForegroundFlow.value &&
+                        currentActive &&
+                        currentSurfaceEditable &&
+                        currentFlagEnabled &&
+                        currentReusableFlagEnabled &&
+                        !currentViewerIsGuest &&
+                        currentRecorderAvailable &&
+                        currentEffectiveServerId == targetServerId &&
+                        currentSignedInUserId == targetUserId &&
+                        !controller.state.value.isActive
+                },
+            )
+        }
+    }
+
     ThreadAfterMotionEffect(
         controller,
         active,
@@ -789,8 +874,18 @@ internal fun rememberComposerVoiceDictationHost(
         signedInUserId,
         useProcessWarmup,
         usageMarker,
+        appForegroundFlow,
+        resolvedReusablePool,
     ) {
-        if (!active || !flagEnabled || viewerIsGuest || !recorderAvailable || !surfaceEditable || signedInUserId == null) {
+        if (
+            !active ||
+            !flagEnabled ||
+            viewerIsGuest ||
+            !recorderAvailable ||
+            !surfaceEditable ||
+            signedInUserId == null ||
+            !appForegroundFlow.value
+        ) {
             return@ThreadAfterMotionEffect
         }
         runCatchingPreservingCancellation {
@@ -814,14 +909,29 @@ internal fun rememberComposerVoiceDictationHost(
             if (
                 reusableFlagEnabled &&
                 effectiveServerId != null &&
+                appForegroundFlow.value &&
                 usageMarker.ensureLoaded() &&
                 !controller.state.value.isActive
             ) {
+                val scopeKey = buildVoiceDictationReusableScopeKey(effectiveServerId, signedInUserId)
                 reusablePrewarmCoordinator.launchIfNeeded(
                     controller = controller,
                     serverId = effectiveServerId,
                     userId = signedInUserId,
                     openWarmStream = true,
+                    hasReadyWarmStream = { resolvedReusablePool?.hasWarmStream(scopeKey) == true },
+                    isStillEligible = {
+                        appForegroundFlow.value &&
+                            currentActive &&
+                            currentSurfaceEditable &&
+                            currentFlagEnabled &&
+                            currentReusableFlagEnabled &&
+                            !currentViewerIsGuest &&
+                            currentRecorderAvailable &&
+                            currentEffectiveServerId == effectiveServerId &&
+                            currentSignedInUserId == signedInUserId &&
+                            !controller.state.value.isActive
+                    },
                 )
             }
         }
@@ -847,6 +957,7 @@ internal fun rememberComposerVoiceDictationHost(
         usageMarker,
         reusablePrewarmCoordinator,
         resolvedReusablePool,
+        appForegroundFlow,
     ) {
         val dictationEligible = flagEnabled && surfaceEditable && effectiveServerId != null && signedInUserId != null
         val reusableEligible = dictationEligible && reusableFlagEnabled
@@ -891,6 +1002,43 @@ internal fun rememberComposerVoiceDictationHost(
                             serverId = effectiveServerId,
                             userId = signedInUserId,
                             openWarmStream = true,
+                            hasReadyWarmStream = {
+                                reusableScopeKey != null && resolvedReusablePool?.hasWarmStream(reusableScopeKey) == true
+                            },
+                        )
+                    }
+                }
+            } else {
+                {}
+            }
+        val onComposerFocusPrewarm: () -> Unit =
+            if (reusableEligible && !viewerIsGuest && recorderAvailable && reusableScopeKey != null) {
+                {
+                    if (
+                        currentActive &&
+                        currentSurfaceEditable &&
+                        appForegroundFlow.value &&
+                        !controller.state.value.isActive
+                    ) {
+                        reusablePrewarmCoordinator.launchIfNeeded(
+                            controller = controller,
+                            serverId = effectiveServerId,
+                            userId = signedInUserId,
+                            openWarmStream = true,
+                            requireUsageMarker = usageMarker,
+                            hasReadyWarmStream = { resolvedReusablePool?.hasWarmStream(reusableScopeKey) == true },
+                            isStillEligible = {
+                                appForegroundFlow.value &&
+                                    currentActive &&
+                                    currentSurfaceEditable &&
+                                    currentFlagEnabled &&
+                                    currentReusableFlagEnabled &&
+                                    !currentViewerIsGuest &&
+                                    currentRecorderAvailable &&
+                                    currentEffectiveServerId == effectiveServerId &&
+                                    currentSignedInUserId == signedInUserId &&
+                                    !controller.state.value.isActive
+                            },
                         )
                     }
                 }
@@ -914,6 +1062,7 @@ internal fun rememberComposerVoiceDictationHost(
             reusableScopeKey = reusableScopeKey,
             onDictationInitiated = onDictationInitiated,
             onMicPrewarmInteraction = onMicPrewarmInteraction,
+            onComposerFocusPrewarm = onComposerFocusPrewarm,
         )
     }
 }
