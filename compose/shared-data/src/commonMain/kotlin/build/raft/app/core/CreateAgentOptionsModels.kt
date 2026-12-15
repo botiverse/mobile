@@ -33,7 +33,9 @@ package build.raft.app
     val verified: String? = null,
     /** Null: not reported; empty: the model takes no reasoning effort ([build.raft.app.data.RuntimeModelInfo]). */
     val supportedReasoningEfforts: List<String>? = null,
-    val defaultReasoningEffort: String? = null
+    val defaultReasoningEffort: String? = null,
+    /** Server-served model brand icon (`#oar-raft:#136`), if provided. */
+    val icon: build.raft.app.model.BrandIcon? = null
 )
 
 @RaftCoreInternalApi data class SharedCreateAgentRuntimeModelCatalog(

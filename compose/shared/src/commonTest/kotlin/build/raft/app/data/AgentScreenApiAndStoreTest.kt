@@ -144,17 +144,17 @@ class AgentScreenApiAndStoreTest {
     }
 
     @Test
-    fun devinRuntimeFlagIsRegisteredAndDefaultOffAndExcludedFromBundledCatalog() {
+    fun devinRuntimeFlagIsRegisteredAndIncludedInBundledCatalog() {
         assertEquals("agent_runtime_oar_devin", AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY)
         assertTrue(AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
         assertFalse(AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
         assertFalse(AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
-        assertNull(BundledRuntimeCatalog.entry("devin"))
-        val devinBundled = bundledRuntimeEntry("devin")
+        val devinBundled = BundledRuntimeCatalog.entry("devin")
         assertEquals("Devin CLI", devinBundled?.displayName)
         assertEquals("DV", devinBundled?.abbreviation)
         assertTrue(devinBundled?.oarOnly == true)
         assertTrue(devinBundled?.experimental == true)
+        assertEquals(devinBundled, bundledRuntimeEntry("devin"))
     }
 
     @Test

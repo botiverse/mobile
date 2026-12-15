@@ -35,6 +35,7 @@ import build.raft.designsystem.components.RaftTextField
 import build.raft.designsystem.components.RaftTextarea
 import build.raft.designsystem.components.appendRaftTextLink
 import build.raft.designsystem.text.RaftText
+import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.RowScope
@@ -1225,12 +1226,21 @@ private fun CreateAgentHostedModelField(
             is CreateAgentHostedModels.Ready -> {
                 val view = models.models
                 if (view.locked) {
+                    val lockedIcon = view.models.firstOrNull { it.id == view.defaultModel }?.icon
                     Column {
-                        Text(
-                            text = view.defaultLabel ?: view.defaultModel.orEmpty(),
-                            style = RaftType.Body,
-                            color = RaftColor.TextBlack
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RaftModelBrandIcon(
+                                icon = lockedIcon,
+                                color = RaftTheme.colors.foregroundMuted,
+                                size = 16.dp,
+                                trailingGap = 6.dp,
+                            )
+                            Text(
+                                text = view.defaultLabel ?: view.defaultModel.orEmpty(),
+                                style = RaftType.Body,
+                                color = RaftColor.TextBlack
+                            )
+                        }
                         Text(
                             text = stringResource(Res.string.agent_create_hosted_model_locked),
                             style = RaftType.Caption,
@@ -1242,6 +1252,24 @@ private fun CreateAgentHostedModelField(
                         view.defaultLabel?.let { stringResource(Res.string.agent_create_hosted_model_default, it) }
                             ?: stringResource(Res.string.agent_create_hosted_model_default_unnamed)
                     val noMatches = stringResource(Res.string.runtime_picker_no_matches, "\u0001")
+                    val hostedIconsById =
+                        remember(view.models) {
+                            view.models.mapNotNull { model -> model.icon?.let { model.id to it } }.toMap()
+                        }
+                    val hostedOptionLeading: (@Composable (RaftComboboxOption<String>) -> Unit)? =
+                        if (hostedIconsById.isNotEmpty()) {
+                            { option ->
+                                hostedIconsById[option.value]?.let { icon ->
+                                    RaftModelBrandIcon(
+                                        icon = icon,
+                                        color = LocalRaftContentColor.current,
+                                        size = 16.dp,
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        }
                     CompositionLocalProvider(LocalRaftFieldState provides RaftFieldState(enabled = enabled, label = label, inField = true)) {
                         RaftCombobox(
                             value = pick.orEmpty(),
@@ -1252,7 +1280,8 @@ private fun CreateAgentHostedModelField(
                             title = label,
                             searchPlaceholder = stringResource(Res.string.runtime_picker_search),
                             enabled = enabled,
-                            label = label
+                            label = label,
+                            optionLeading = hostedOptionLeading
                         )
                     }
                 }

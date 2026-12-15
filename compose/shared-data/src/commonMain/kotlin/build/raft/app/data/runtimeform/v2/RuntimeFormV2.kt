@@ -1,4 +1,4 @@
-// Generated from packages/runtime-form/contract/runtime-form-v2.contract.json (sha256 6c5557d2bb7ac919). Do not edit.
+// Generated from packages/runtime-form/contract/runtime-form-v2.contract.json (sha256 49e3ab73fab189c5). Do not edit.
 // Decode with Json { ignoreUnknownKeys = true }: every type is open.
 // Enumerated strings stay String so an unknown value never fails decoding.
 package build.raft.app.data.runtimeform.v2
@@ -181,6 +181,8 @@ data class RuntimeFormV2Option(
     val unavailable: Boolean? = null,
     /** capability `provider.saved_connection`. Localized-safe reason key for `unavailable` (e.g. disabled, missing_credential, retired, not_found). v2 only. */
     val unavailableReason: String? = null,
+    /** Additive (#oar-raft:#136); no requiredClientCapabilities entry. Server-served brand icon for model and provider options; omitted when unrecognized. */
+    val icon: RuntimeFormV2BrandIcon? = null,
 )
 
 /** An option shown greyed in a select (OptionSource.unavailableOptions), never selectable as a new pick. */
@@ -198,6 +200,21 @@ data class RuntimeFormV2UnavailableOption(
     val group: String? = null,
     /** v3: as Option.providerKind. */
     val providerKind: String? = null,
+    /** Additive (#oar-raft:#136); no requiredClientCapabilities entry. Server-served brand icon for unavailable model/provider options; omitted when unrecognized. */
+    val icon: RuntimeFormV2BrandIcon? = null,
+)
+
+/** Server-served static SVG brand icon (#oar-raft:#136). Relative to the API origin, public and immutable. */
+@Serializable
+data class RuntimeFormV2BrandIcon(
+    /** Relative API path to the light-surface static SVG (e.g. /api/brand-icons/cognition/<version>/light.svg). */
+    val lightUrl: String,
+    /** Relative API path to the dark-surface static SVG (e.g. /api/brand-icons/cognition/<version>/dark.svg). */
+    val darkUrl: String,
+    /** 12-hex sha256 content hash used for client cache keys; matches the URL segment. */
+    val version: String,
+    /** True for monochrome silhouette SVGs that clients may tint to inline foreground/muted/disabled colors; false for fixed-color brand SVGs. */
+    val tintable: Boolean,
 )
 
 @Serializable

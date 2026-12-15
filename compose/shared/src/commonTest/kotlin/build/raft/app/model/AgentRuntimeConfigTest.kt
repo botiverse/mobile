@@ -60,7 +60,7 @@ class AgentRuntimeConfigTest {
         )
         assertEquals(setOf("kimi", "gemini", "copilot", "pi-sdk"), RUNTIMES.filter { it.deprecated }.map { it.id }.toSet())
         assertEquals(setOf("antigravity", "qwen", "qoder", "dsh", "bottega", "muse", "devin", "minimax-code"), RUNTIMES.filter { it.experimental }.map { it.id }.toSet())
-        assertEquals(setOf("bottega", "muse", "devin", "minimax-code"), RUNTIMES.filter { it.flagGated }.map { it.id }.toSet())
+        assertEquals(setOf("bottega", "muse", "minimax-code"), RUNTIMES.filter { it.flagGated }.map { it.id }.toSet())
         assertEquals(listOf("qwen", "qoder", "dsh", "bottega", "muse", "devin", "minimax-code"), OAR_ONLY_RUNTIME_IDS)
         assertEquals("DeepSeek Harness", getRuntimeDisplayName("dsh"))
         assertEquals("Bottega", getRuntimeDisplayName("bottega"))

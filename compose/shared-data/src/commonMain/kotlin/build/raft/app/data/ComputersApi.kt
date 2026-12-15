@@ -3,6 +3,7 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.model.ServerId
+import build.raft.app.model.decodeBrandIcon
 import build.raft.app.reportUnknownTypeDropped
 import build.raft.app.model.RuntimeModelInfo
 import kotlinx.coroutines.CancellationException
@@ -48,7 +49,11 @@ private val runtimeFormListJson = Json {
 private data class AgentRuntimeProviderAvailabilityDto(val available: Boolean = false)
 
 @Serializable
-private data class HostedRuntimeModelOptionDto(val id: String, val label: String)
+private data class HostedRuntimeModelOptionDto(
+    val id: String,
+    val label: String,
+    val icon: JsonElement? = null
+)
 
 /** `picker` is absent from older servers: they may pick. */
 @Serializable
@@ -1056,7 +1061,7 @@ interface RaftComputersApi {
             runtimeFormListJson
         ) { wire ->
             HostedRuntimeModels(
-                models = wire.models.map { HostedRuntimeModelOption(it.id, it.label) },
+                models = wire.models.map { HostedRuntimeModelOption(it.id, it.label, decodeBrandIcon(it.icon)) },
                 defaultLabel = wire.defaultLabel?.takeIf { it.isNotBlank() },
                 defaultModel = wire.default?.takeIf { it.isNotBlank() },
                 locked = wire.locked,
@@ -2279,12 +2284,14 @@ private fun JsonElement.toRuntimeModelInfo(): RuntimeModelInfo? {
             ?.distinct()
     val defaultReasoningEffort =
         obj["defaultReasoningEffort"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+    val icon = decodeBrandIcon(obj["icon"])
     return RuntimeModelInfo(
         id = id,
         label = label,
         verified = verified,
         supportedReasoningEfforts = supportedReasoningEfforts,
-        defaultReasoningEffort = defaultReasoningEffort
+        defaultReasoningEffort = defaultReasoningEffort,
+        icon = icon
     )
 }
 
@@ -2310,7 +2317,9 @@ private data class ComputerRuntimeSelectionOptionDto(
     val runtimeFormV2: RuntimeFormV2MarkerDto? = null,
     // Kept raw and decoded leniently ([decodeResolvedRuntimeRaftCapabilities]) so an unexpected
     // shape inside `raftCapabilities` falls back to bundled defaults instead of dropping the row.
-    val raftCapabilities: JsonElement? = null
+    val raftCapabilities: JsonElement? = null,
+    // Additive (`#oar-raft:#136`): server-served runtime brand icon; decoded leniently.
+    val icon: JsonElement? = null
 )
 
 @Serializable
@@ -2429,7 +2438,8 @@ private fun ComputerRuntimeSelectionOptionDto.toDomain(): SharedCreateAgentRunti
         manageableForCurrentAgent = manageableForCurrentAgent,
         canSelectInThisContext = canSelectInThisContext,
         runtimeFormV2 = runtimeFormV2?.protocolVersion == 2,
-        raftCapabilities = decodeResolvedRuntimeRaftCapabilities(raftCapabilities)
+        raftCapabilities = decodeResolvedRuntimeRaftCapabilities(raftCapabilities),
+        icon = decodeBrandIcon(icon)
     )
 }
 

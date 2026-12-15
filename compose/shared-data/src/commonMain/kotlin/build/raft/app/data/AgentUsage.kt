@@ -3,8 +3,10 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 import build.raft.app.format.RaftFormatLocale
 
+import build.raft.app.model.BrandIcon
 import build.raft.app.model.MillisPerDay
 import build.raft.app.model.civilDateFromEpochDay
+import build.raft.app.model.decodeBrandIcon
 import build.raft.app.model.floorDiv
 import build.raft.app.model.floorMod
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
@@ -76,6 +78,8 @@ import kotlinx.serialization.json.booleanOrNull
     val output: Long?,
     val reasoningOutput: Long?,
     val turns: Long,
+    /** Server-served brand icon (`#oar-raft:#136`) for this usage model row, if provided. */
+    val icon: BrandIcon? = null,
 )
 
 @RaftCoreInternalApi data class AgentUsageContextEntry(
@@ -124,6 +128,8 @@ import kotlinx.serialization.json.booleanOrNull
     val runtime: String?,
     val model: String,
     val tokens: Long?,
+    /** Server-served brand icon (`#oar-raft:#136`) for this model, if provided. */
+    val icon: BrandIcon? = null,
 )
 
 @RaftCoreInternalApi data class AgentUsageContextReading(
@@ -331,6 +337,7 @@ private fun modelsOf(rows: List<AgentUsageRow>, withCacheReads: Boolean): List<A
                 runtime = group.first().runtime,
                 model = group.first().model,
                 tokens = chartAgentUsageTokens(sumAgentUsageRows(group), withCacheReads),
+                icon = group.firstNotNullOfOrNull { it.icon },
             )
         }
         .sortedByDescending { it.tokens ?: 0L }
@@ -507,6 +514,8 @@ private data class AgentUsageRowDto(
     val output: Long? = null,
     val reasoning_output: Long? = null,
     val turns: Long = 0L,
+    val model_icon: JsonElement? = null,
+    val icon: JsonElement? = null,
 ) {
     fun toDomain(): AgentUsageRow =
         AgentUsageRow(
@@ -520,6 +529,7 @@ private data class AgentUsageRowDto(
             output = output,
             reasoningOutput = reasoning_output,
             turns = turns,
+            icon = decodeBrandIcon(model_icon ?: icon),
         )
 }
 

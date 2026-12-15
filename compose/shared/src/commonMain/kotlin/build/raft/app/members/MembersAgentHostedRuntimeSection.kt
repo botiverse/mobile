@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -14,12 +15,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import build.raft.app.RaftAppSpacing
+import build.raft.app.RaftModelBrandIcon
 import build.raft.app.RaftNameTruncatingOutlineButton
 import build.raft.app.canRetry
 import build.raft.app.data.AgentDetailSummary
@@ -281,8 +284,17 @@ private fun MembersAgentHostedRuntimeModel(agentId: MemberId, agentsApiClient: R
                 label.defaultLabel?.let { stringResource(Res.string.agent_create_hosted_model_default, it) }
                     ?: stringResource(Res.string.agent_create_hosted_model_default_unnamed)
         }
+    val modelIcon = view?.icon ?: view?.models?.firstOrNull { it.id == view?.model }?.icon
     MembersProfileSection(title = stringResource(Res.string.member_label_model)) {
-        RaftText(text = text, style = RaftTheme.typography.callout, color = RaftTheme.colors.foreground)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RaftModelBrandIcon(
+                icon = modelIcon,
+                color = RaftTheme.colors.foregroundMuted,
+                size = 14.dp,
+                trailingGap = 6.dp,
+            )
+            RaftText(text = text, style = RaftTheme.typography.callout, color = RaftTheme.colors.foreground)
+        }
         if (view?.locked == true) {
             RaftText(
                 stringResource(Res.string.agent_create_hosted_model_locked),

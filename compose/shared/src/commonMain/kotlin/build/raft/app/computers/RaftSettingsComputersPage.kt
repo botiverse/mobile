@@ -2052,7 +2052,11 @@ private fun RaftComputerRackLabeledCells(
         own.usage.filter { !usageLoads[it.provider].unsupportedRead }.map { column ->
             @Composable {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    RaftRackCellLabel(raftRackRuntimeShortName(column.runtimeId, runtimeCatalog), column.runtimeId)
+                    RaftRackCellLabel(
+                        name = raftRackRuntimeShortName(column.runtimeId, runtimeCatalog),
+                        runtimeId = column.runtimeId,
+                        icon = runtimeCatalog.entry(column.runtimeId)?.icon,
+                    )
                     val line = raftRackUsageLine(raftRackUsageCell(column, usageLoads[column.provider]), runtimeCatalog, row.canViewRuntimeUsage, onOpenUsage, row.id, nowMillis, raftRackLoginStep(row.runtimes, row.loginSteps, column.provider))
                     val card = line.usageCard
                     if (card != null) card { click -> RaftRackUsageCellContent(line, click = click) } else RaftRackUsageCellContent(line, click = line.onClick)
@@ -2070,7 +2074,13 @@ private fun RaftComputerRackLabeledCells(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                others.forEach { RaftRuntimeMark(it, color = RaftTheme.colors.foregroundHint) }
+                                others.forEach {
+                                    RaftRuntimeMark(
+                                        runtimeId = it,
+                                        color = RaftTheme.colors.foregroundHint,
+                                        icon = runtimeCatalog.entry(it)?.icon,
+                                    )
+                                }
                             }
                         }
                     }
@@ -2089,7 +2099,11 @@ private fun RaftComputerRackLabeledCells(
 
 /** A labeled cell's name: the runtime's mark (none for Other) and its short name, as the runtime cells' own line has them. */
 @Composable
-private fun RaftRackCellLabel(name: String, runtimeId: String?) {
+private fun RaftRackCellLabel(
+    name: String,
+    runtimeId: String?,
+    icon: build.raft.app.model.BrandIcon? = null,
+) {
     val muted = RaftTheme.colors.foregroundMuted
     // The cell under it already names its runtime to a screen reader; the label is for the eye only.
     Row(
@@ -2097,7 +2111,7 @@ private fun RaftRackCellLabel(name: String, runtimeId: String?) {
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (runtimeId != null) RaftRuntimeMark(runtimeId, color = muted)
+        if (runtimeId != null) RaftRuntimeMark(runtimeId, color = muted, icon = icon)
         RaftText(
             name,
             style = RaftTheme.typography.monoMeta,
@@ -2813,7 +2827,7 @@ private fun RaftComputerRackOtherRuntimes(runtimeIds: List<String>, runtimeCatal
             val name = entry?.displayName ?: raftAgentRuntimeDisplayName(runtimeId)
             val suffix = if (isRuntimeDeprecatedOnServer(runtimeId, runtimeCatalog)) deprecated else ""
             Row(item, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                RaftRuntimeMark(runtimeId, color = hint)
+                RaftRuntimeMark(runtimeId, color = hint, icon = entry?.icon)
                 RaftText(name + suffix, style = RaftTheme.typography.footnote, color = hint, maxLines = 1)
             }
         }

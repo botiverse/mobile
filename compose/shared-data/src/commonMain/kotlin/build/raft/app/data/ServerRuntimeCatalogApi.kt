@@ -7,12 +7,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import build.raft.app.ResolvedRuntimeRaftCapabilities
+import build.raft.app.model.BrandIcon
 import build.raft.app.model.OAR_ONLY_RUNTIME_IDS
 import build.raft.app.model.RUNTIMES
 import build.raft.app.model.RUNTIME_MODELS
 import build.raft.app.model.RuntimeInfo
 import build.raft.app.model.RuntimeModelInfo
 import build.raft.app.model.ServerId
+import build.raft.app.model.decodeBrandIcon
 import build.raft.app.model.isRuntimeDeprecated
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -87,11 +89,17 @@ private data class ServerRuntimeCatalogEntryWire(
     val modelsSource: String? = null,
     val forms: List<JsonElement> = emptyList(),
     // Additive in catalogVersion >= 2 (slock #16178): server-default Raft capabilities (`source: "default"`).
-    val raftCapabilities: JsonElement? = null
+    val raftCapabilities: JsonElement? = null,
+    // Additive (`#oar-raft:#136`): server-served runtime brand icon; decoded leniently.
+    val icon: JsonElement? = null
 )
 
 @Serializable
-private data class ServerRuntimeCatalogModelWire(val id: String, val label: String = "")
+private data class ServerRuntimeCatalogModelWire(
+    val id: String,
+    val label: String = "",
+    val icon: JsonElement? = null
+)
 
 @Serializable
 private data class ServerRuntimeCatalogFormWire(val kind: String, val schemaVersion: String? = null)
@@ -136,7 +144,9 @@ private data class ServerRuntimeCatalogFormWire(val kind: String, val schemaVers
      * (`GET /api/servers/:id/runtimes`, catalogVersion >= 2, `source: "default"`, slock #16178);
      * null on older servers (`catalogVersion == 1`) or the bundled table.
      */
-    val raftCapabilities: ResolvedRuntimeRaftCapabilities? = null
+    val raftCapabilities: ResolvedRuntimeRaftCapabilities? = null,
+    /** Server-served runtime brand icon (`#oar-raft:#136`); null on older servers or unrecognized runtimes. */
+    val icon: BrandIcon? = null
 )
 
 /** Where a [ServerRuntimeCatalog] came from: the server now, its last answer on disk, or the bundled table. */
@@ -198,7 +208,7 @@ private fun ServerRuntimeCatalogEntryWire.toDomain(): RuntimeCatalogEntry {
             models
                 .mapNotNull { it.decodeOrNull(ServerRuntimeCatalogModelWire.serializer()) }
                 .filter { it.id.isNotBlank() }
-                .map { RuntimeModelInfo(id = it.id, label = it.label.ifBlank { it.id }) },
+                .map { RuntimeModelInfo(id = it.id, label = it.label.ifBlank { it.id }, icon = decodeBrandIcon(it.icon)) },
         modelsSource =
             when (modelsSource) {
                 "static" -> RuntimeCatalogModelsSource.Static
@@ -206,7 +216,8 @@ private fun ServerRuntimeCatalogEntryWire.toDomain(): RuntimeCatalogEntry {
                 else -> RuntimeCatalogModelsSource.Unknown
             },
         forms = forms.mapNotNull { it.decodeOrNull(ServerRuntimeCatalogFormWire.serializer())?.toDomain() },
-        raftCapabilities = decodeResolvedRuntimeRaftCapabilities(raftCapabilities)
+        raftCapabilities = decodeResolvedRuntimeRaftCapabilities(raftCapabilities),
+        icon = decodeBrandIcon(icon)
     )
 }
 
@@ -263,10 +274,9 @@ private fun ServerRuntimeCatalogFormWire.toDomain(): RuntimeCatalogForm =
 // ── The bundled fallback ──
 
 /**
- * Shared `FLAG_GATED_RUNTIME_IDS` (slock #17417, #18622, #18803, #18945 `runtimeAdmissionService.ts` /
+ * Shared `FLAG_GATED_RUNTIME_IDS` (slock #17417, #18622, #18945 `runtimeAdmissionService.ts` /
  * `RuntimeInfo.flagGated`): runtimes gated behind a default-off server feature flag
- * (`agent_runtime_oar_bottega`, `agent_runtime_oar_muse`, `agent_runtime_oar_devin`,
- * `agent_runtime_oar_minimax_code`). Omitted from
+ * (`agent_runtime_oar_bottega`, `agent_runtime_oar_muse`, `agent_runtime_oar_minimax_code`). Omitted from
  * [BundledRuntimeCatalog] so offline/cold fallback fails closed until the server catalog or
  * `runtime-options` admits them; [bundledRuntimeEntry] still resolves their metadata for
  * grandfathered agents and server-admitted rows.
@@ -362,6 +372,15 @@ private fun RuntimeInfo.toBundledEntry(): RuntimeCatalogEntry =
     fun displayNameEntry(runtimeId: String, serverId: String? = null): RuntimeCatalogEntry? =
         entry(runtimeId, serverId) ?: runtimeId.trim().let { id -> catalogsFlow.value.values.firstNotNullOfOrNull { it.entry(id) } }
 
+    /** Server-served brand icon for [runtimeId] from [serverId]'s catalog, or any loaded catalog when [serverId] is null. */
+    fun icon(runtimeId: String, serverId: String? = null): BrandIcon? {
+        val id = runtimeId.trim()
+        if (id.isEmpty()) return null
+        val server = serverId?.trim()?.takeIf { it.isNotBlank() }
+        if (server != null) return catalogsFlow.value[server]?.entry(id)?.icon
+        return catalogsFlow.value.values.firstNotNullOfOrNull { it.entry(id)?.icon }
+    }
+
     fun catalog(serverId: String?): ServerRuntimeCatalog? = serverId?.trim()?.let { catalogsFlow.value[it] }
 
     /** Reactive flow of [serverId]'s catalog. */
@@ -403,6 +422,19 @@ private fun RuntimeInfo.toBundledEntry(): RuntimeCatalogEntry =
             ?: bundledRuntimeEntry(id)
             ?: catalogs.values.firstNotNullOfOrNull { it.entry(id) }
     return resolved?.displayName ?: runtimeId
+}
+
+/** Composition-reactive server brand icon for [runtimeId]: [serverId]'s catalog, or any loaded catalog when [serverId] is null. */
+@Composable
+@RaftCoreInternalApi fun observeRuntimeCatalogIcon(runtimeId: String, serverId: String? = null): BrandIcon? {
+    val id = runtimeId.trim()
+    if (id.isEmpty()) return null
+    val server = serverId?.trim()?.takeIf { it.isNotBlank() }
+    if (server != null) {
+        return RaftRuntimeCatalogNames.observeCatalog(server)?.entry(id)?.icon
+    }
+    val catalogs = RaftRuntimeCatalogNames.observeCatalogs()
+    return catalogs.values.firstNotNullOfOrNull { it.entry(id)?.icon }
 }
 
 /**

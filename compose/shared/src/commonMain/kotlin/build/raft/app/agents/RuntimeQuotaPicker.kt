@@ -23,9 +23,11 @@ import build.raft.designsystem.components.RaftCombobox
 import build.raft.designsystem.components.RaftFieldState
 import build.raft.designsystem.components.LocalRaftFieldState
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.unit.dp
 import build.raft.designsystem.components.RaftComboboxListAction
 import build.raft.designsystem.components.RaftComboboxOption
 import build.raft.designsystem.components.RaftSelectTrigger
+import build.raft.designsystem.theme.LocalRaftContentColor
 import kotlinx.coroutines.launch
 
 /**
@@ -204,6 +206,7 @@ internal fun RuntimePickerChoice(
     placeholder: String,
     enabled: Boolean,
     emptyLabel: String? = null,
+    optionLeading: (@Composable (RaftComboboxOption<String>) -> Unit)? = null,
     listAction: RaftComboboxListAction? = null
 ) {
     if (options.isEmpty() && listAction == null) {
@@ -226,6 +229,7 @@ internal fun RuntimePickerChoice(
             searchPlaceholder = stringResource(Res.string.runtime_picker_search),
             enabled = enabled,
             label = title,
+            optionLeading = optionLeading,
             listAction = listAction
         )
     }
@@ -257,6 +261,7 @@ internal fun RuntimeSelectChoice(
         )
     val copy = rememberRuntimePickerCopy()
     val options = runtimePickerOptions(rows.rows, copy, quotaLines)
+    val iconsById = remember(rows) { rows.rows.mapNotNull { row -> row.icon?.let { row.id to it } }.toMap() }
     val showAllLabel = stringResource(Res.string.runtime_picker_show_all_supported)
     val installedOnlyLabel = stringResource(Res.string.runtime_picker_show_installed_only)
     RuntimePickerChoice(
@@ -267,6 +272,14 @@ internal fun RuntimeSelectChoice(
         placeholder = stringResource(Res.string.agent_create_placeholder_select_runtime),
         enabled = enabled,
         emptyLabel = emptyLabel,
+        optionLeading = { option ->
+            RaftRuntimeMark(
+                runtimeId = option.value,
+                color = LocalRaftContentColor.current,
+                size = 16.dp,
+                icon = iconsById[option.value],
+            )
+        },
         listAction =
             if (rows.canToggle) {
                 RaftComboboxListAction(if (showAll) installedOnlyLabel else showAllLabel) { onShowAllChange(!showAll) }

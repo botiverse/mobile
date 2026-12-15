@@ -4,6 +4,7 @@ import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.ResolvedRuntimeRaftCapabilities
 import build.raft.app.RuntimeCapabilitySource
+import build.raft.app.model.BrandIcon
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -15,7 +16,11 @@ import kotlinx.serialization.json.contentOrNull
 /** The cloud agents' provider: an API value only, copy says "cloud agent" (slock cloudAgentWording). */
 @RaftCoreInternalApi const val CREATE_AGENT_HOSTED_PROVIDER = "antiproton"
 
-@RaftCoreInternalApi data class HostedRuntimeModelOption(val id: String, val label: String)
+@RaftCoreInternalApi data class HostedRuntimeModelOption(
+    val id: String,
+    val label: String,
+    val icon: BrandIcon? = null
+)
 
 /** Web `HostedRuntimeModelsView`. */
 @RaftCoreInternalApi data class HostedRuntimeModels(
@@ -40,7 +45,9 @@ import kotlinx.serialization.json.contentOrNull
     val label: String?,
     val source: String?,
     val locked: Boolean = false,
-    val picker: Boolean? = null
+    val picker: Boolean? = null,
+    /** Server-served brand icon for the active hosted model (`#oar-raft:#136`), if provided. */
+    val icon: BrandIcon? = null
 )
 
 @RaftCoreInternalApi data class SharedCreateAgentRuntimeCatalog(
@@ -64,7 +71,9 @@ import kotlinx.serialization.json.contentOrNull
      * returned when the request sends `X-Raft-Client-Capabilities: runtime-options-capabilities@1`;
      * null on older servers (pickers fall back to the bundled table).
      */
-    val raftCapabilities: ResolvedRuntimeRaftCapabilities? = null
+    val raftCapabilities: ResolvedRuntimeRaftCapabilities? = null,
+    /** Server-served runtime brand icon (`#oar-raft:#136`); null on older servers or unrecognized runtimes. */
+    val icon: BrandIcon? = null
 ) {
     val selectable: Boolean
         get() =

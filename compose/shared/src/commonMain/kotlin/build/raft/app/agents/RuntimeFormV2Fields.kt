@@ -90,6 +90,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.text.style.TextAlign
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
@@ -671,6 +672,33 @@ private fun RuntimeFormV2FieldRow(
                                 )
                             }
                     }
+                    val optionIconsByValue =
+                        remember(choices.options, unavailableChoices) {
+                            buildMap {
+                                choices.options.forEach { option ->
+                                    option.icon?.let { put(option.value, it) }
+                                }
+                                unavailableChoices.forEach { entry ->
+                                    entry.icon?.let { icon ->
+                                        if (entry.value !in this) put(entry.value, icon)
+                                    }
+                                }
+                            }
+                        }
+                    val optionLeading: (@Composable (RaftComboboxOption<String>) -> Unit)? =
+                        if (optionIconsByValue.isNotEmpty()) {
+                            { option ->
+                                optionIconsByValue[option.value]?.let { icon ->
+                                    RaftModelBrandIcon(
+                                        icon = icon,
+                                        color = LocalRaftContentColor.current,
+                                        size = 16.dp,
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        }
                     // `option_source.status`: a source that is not live says why.
                     val sourceStatus = runtimeFormV2SourceStatus(field, loaded.sources)
                     val modelUpgradeHint =
@@ -767,7 +795,8 @@ private fun RuntimeFormV2FieldRow(
                                     enabled = fieldEnabled,
                                     // A typed-value list is web's RuntimeChoiceCombobox: no red edge on error.
                                     invalid = false,
-                                    label = field.label
+                                    label = field.label,
+                                    optionLeading = optionLeading
                                 )
                             } else {
                                 // raft-ui ComboboxSelect without `create`: the list under the trigger up to
@@ -803,7 +832,8 @@ private fun RuntimeFormV2FieldRow(
                                     // Web RuntimeChoiceCombobox draws its own field edge, which a field error leaves ink (the
                                     // message row says it); a plain select's edge turns red (RuntimeSelectControl).
                                     invalid = !showsIdentifiers && !error.isNullOrBlank(),
-                                    label = field.label
+                                    label = field.label,
+                                    optionLeading = optionLeading
                                 )
                             }
                             // A stored value the list does not offer (not a typed custom one) says so, also when it

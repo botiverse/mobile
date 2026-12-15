@@ -14,6 +14,8 @@ import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import build.raft.app.data.observeRuntimeCatalogIcon
+import build.raft.app.model.BrandIcon
 import build.raft.designsystem.theme.LocalRaftContentColor
 
 /**
@@ -387,11 +389,30 @@ internal object RaftRuntimeMarks {
 }
 
 /**
- * A runtime's mark, [size] square, in [color]; web shows lucide
- * `SquareTerminal` for a runtime with no mark, and so does this.
+ * A runtime's mark, [size] square, in [color]: prefers the server-served [BrandIcon]
+ * ([icon], or observed from [build.raft.app.data.RaftRuntimeCatalogNames] for [serverId]),
+ * smoothly falling back to the local [RaftRuntimeMarks] vector or lucide `SquareTerminal`
+ * while loading, offline, or when no server icon is provided.
  */
 @Composable
-internal fun RaftRuntimeMark(runtimeId: String, color: Color, size: Dp = 12.dp) {
+internal fun RaftRuntimeMark(
+    runtimeId: String,
+    color: Color,
+    size: Dp = 12.dp,
+    icon: BrandIcon? = null,
+    serverId: String? = null,
+) {
+    val resolvedIcon = icon ?: observeRuntimeCatalogIcon(runtimeId = runtimeId, serverId = serverId)
+    RaftServerBrandIcon(
+        icon = resolvedIcon,
+        color = color,
+        size = size,
+        fallback = { RaftLocalRuntimeMark(runtimeId = runtimeId, color = color, size = size) },
+    )
+}
+
+@Composable
+internal fun RaftLocalRuntimeMark(runtimeId: String, color: Color, size: Dp = 12.dp) {
     val vector = RaftRuntimeMarks.vector(runtimeId)
     if (vector == null) {
         CompositionLocalProvider(LocalRaftContentColor provides color) {
