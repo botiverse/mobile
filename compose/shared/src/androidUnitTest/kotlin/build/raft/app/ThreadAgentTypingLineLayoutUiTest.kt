@@ -501,7 +501,7 @@ class ThreadAgentTypingLineLayoutUiTest {
             // index 0 stays partially visible, and > 40dp + 24px so even after hiding StatusChips
             // the compensated offset remains > 24px tolerance and never snaps back to bottom).
             onRoot().performTouchInput {
-                swipeDown(startY = centerY, endY = centerY + 92f * density.density, durationMillis = 800)
+                swipeDown(startY = centerY, endY = centerY + 92.dp.toPx(), durationMillis = 800)
             }
             settle()
             val afterDragNewest = newestMessage() ?: error("small drag moved newest message off screen: ${state(harness)}")
@@ -592,7 +592,7 @@ class ThreadAgentTypingLineLayoutUiTest {
             assertTrue(backToIdle.sameAs(idleNewest), "did not return to idle 16dp: idle=$idleNewest now=$backToIdle")
 
             // 5. Scrolled up reading history: showing & hiding mention card + chips moves historical messages 0 px.
-            onRoot().performTouchInput { swipeDown(startY = top + 10f, endY = bottom - 120f * density.density, durationMillis = 1_000) }
+            onRoot().performTouchInput { swipeDown(startY = top + 10f, endY = bottom - 120.dp.toPx(), durationMillis = 1_000) }
             settle()
             assertTrue(newestMessage() == null, "drag did not leave newest message")
             val reading = messagesOnScreen()
