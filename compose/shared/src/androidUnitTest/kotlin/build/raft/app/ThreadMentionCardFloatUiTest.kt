@@ -120,7 +120,7 @@ class ThreadMentionCardFloatUiTest {
             val events = mutableListOf<Pair<String, String?>>()
             setContent { Page(showCard = true, onEvent = { action, value -> events += action to value }) }
 
-            onNode(hasText("Dismiss") and hasClickAction()).assertIsDisplayed().performClick()
+            onNode(hasText("Ignore") and hasClickAction()).assertIsDisplayed().performClick()
             onNode(hasText("Add") and hasClickAction()).performClick()
             waitForIdle()
             assertEquals<List<Pair<String, String?>>>(listOf("dismissMention" to "res-volta", "inviteMention" to "res-volta"), events)

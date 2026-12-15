@@ -2025,6 +2025,12 @@ internal fun ThreadComposerScreen() {
                     }
                 }
             }
+            if (visualFixture == ThreadComposerMentionFloatVisualFixture) {
+                // Web PendingMentionFloatCases.tsx `components.thread.composer.pending-mention-actions`
+                // (slock#19076): after Send, the card floats over a stand-in list's end, 6dp above the
+                // composer, as on a conversation page.
+                ThreadComposerMentionFloatVisualCase(payload = payload, suggestionPortal = suggestionPortal)
+            } else
             // No list above this standalone composer: its mention card stays stacked inside.
             CompositionLocalProvider(
                 LocalThreadComposerSuggestionPortal provides suggestionPortal,
@@ -2088,6 +2094,67 @@ internal fun ThreadComposerScreen() {
                 }
             }
             ThreadComposerSuggestionPortalHost(suggestionPortal)
+        }
+    }
+}
+
+private const val ThreadComposerMentionFloatVisualFixture = "pending_mention_actions"
+private val ThreadComposerMentionFloatVisualHeight = 290.dp
+private val ThreadComposerMentionFloatVisualLines =
+    listOf(
+        "Release checklist is up. Ping me if a step is unclear.",
+        "The visual diff for the composer is in the artifacts channel.",
+        "@Android-Developer-4 please review the visual diff",
+    )
+
+@Composable
+private fun ThreadComposerMentionFloatVisualCase(
+    payload: RaftThreadComposerPayload,
+    suggestionPortal: ThreadComposerSuggestionPortalState,
+) {
+    val floatStack = remember(payload.instanceId) { ThreadComposerFloatStack() }
+    CompositionLocalProvider(
+        LocalThreadComposerSuggestionPortal provides suggestionPortal,
+        LocalThreadComposerFloatStack provides floatStack,
+        LocalThreadComposerMentionCardFloats provides true,
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .width(ThreadComposerVisualComponentWidth)
+                    .height(ThreadComposerMentionFloatVisualHeight)
+                    .background(RaftColor.Canvas)
+        ) {
+            // The list's end: messages resting on its normal 16dp bottom padding.
+            Column(
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)
+            ) {
+                ThreadComposerMentionFloatVisualLines.forEach { line ->
+                    Text(text = line, style = RaftType.Body, color = RaftColor.TextBlack)
+                }
+            }
+            // Drawn after the list, so the floating card paints over its end.
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Box(modifier = Modifier.width(ThreadComposerVisualInputWidth)) {
+                    ThreadComposerContent(
+                        payload = payload,
+                        initialMentionActionDetailsVisible = false,
+                        attachmentPreviewEnabled = false,
+                        agentStatusResolver = ThreadComposerVisualAgentStatusResolver,
+                        onEvent = { _, _, _, _ -> },
+                        contentPaddingTop = 0.dp,
+                        contentPaddingBottom = ThreadComposerStandaloneBottomPadding
+                    )
+                }
+            }
         }
     }
 }
@@ -2285,7 +2352,7 @@ private fun threadComposerVisualFixture(
     return when (fixture) {
         "empty" -> base.copy(seedText = "")
         "as_task_selected" -> base.copy(seedAsTask = true)
-        "pending_mention_actions" ->
+        ThreadComposerMentionFloatVisualFixture ->
             base.copy(
                 seedText = "",
                 pendingMentionActions =
@@ -6303,7 +6370,7 @@ private fun PendingMentionActionBatchSummary(
                     } else {
                         stringResource(Res.string.thread_composer_mention_batch_add_all)
                     },
-                variant = ComposerTextChipVariant.Pink,
+                variant = ComposerTextChipVariant.White,
                 enabled = !batchExecuting,
                 loading = batchExecuting,
                 leadingIcon = RaftLucideIconName.UserPlus,
@@ -6509,7 +6576,7 @@ private fun PendingMentionActionCompactRow(
                     } else {
                         stringResource(Res.string.thread_composer_mention_add_chip)
                     },
-                    variant = ComposerTextChipVariant.Pink,
+                    variant = ComposerTextChipVariant.White,
                     enabled = !executing,
                     loading = executingState == "added",
                     leadingIcon = RaftLucideIconName.UserPlus,
@@ -6539,7 +6606,7 @@ private fun PendingMentionActionCompactRow(
                 )
             }
             ComposerTextChip(
-                stringResource(Res.string.common_dismiss),
+                stringResource(Res.string.thread_composer_mention_ignore_chip),
                 variant = ComposerTextChipVariant.MutedText,
                 enabled = !executing,
                 onClick = onDismiss
@@ -6581,25 +6648,21 @@ private fun PendingMentionActionRow(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // Web PendingMentionActionStripRow: `items-center gap-2`, a 14px UserX in hint ink, a 20px avatar.
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box(
-                modifier = Modifier.size(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                RaftLucideIcon(
-                    RaftLucideIconName.UserPlus,
-                    modifier = Modifier.size(16.dp),
-                    color = if (removing) "#777777" else RaftColor.TextMutedGrayArgb
-                )
-            }
+            RaftLucideIcon(
+                RaftLucideIconName.UserX,
+                modifier = Modifier.size(14.dp),
+                color = raftArgbHex(RaftTheme.colors.foregroundHint.let { if (removing) it.copy(alpha = it.alpha * 0.45f) else it })
+            )
             RaftMemberAvatar(
                 identity = action.targetAvatarIdentity(resolvedTarget),
                 label = targetAvatarLabel,
-                avatarSize = 24.dp,
+                avatarSize = 20.dp,
                 carriedAvatarWireValue = targetAvatarWireValue,
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -6642,7 +6705,7 @@ private fun PendingMentionActionRow(
                     } else {
                         stringResource(Res.string.thread_composer_mention_add_chip)
                     },
-                    variant = ComposerTextChipVariant.Pink,
+                    variant = ComposerTextChipVariant.White,
                     enabled = !executing,
                     loading = executingState == "added",
                     leadingIcon = RaftLucideIconName.UserPlus,
@@ -6672,7 +6735,7 @@ private fun PendingMentionActionRow(
                 )
             }
             ComposerTextChip(
-                stringResource(Res.string.common_dismiss),
+                stringResource(Res.string.thread_composer_mention_ignore_chip),
                 variant = ComposerTextChipVariant.MutedText,
                 enabled = !executing,
                 onClick = onDismiss
@@ -7172,7 +7235,7 @@ internal fun threadComposerIconButtonSizeDp(): Float = ThreadComposerIconButtonS
 internal fun threadComposerIconSizeDp(): Float = ThreadComposerIconSize.value
 
 private enum class ComposerTextChipVariant {
-    Pink,
+    /** Web PendingMentionActionStripRow / Strip: Add, Notify and Add all are raft-ui `Button variant="outline"`. */
     White,
     Disabled,
     MutedText
@@ -7237,7 +7300,7 @@ private fun ComposerTextChip(
     RaftButton(
         text = text,
         onClick = onClick,
-        variant = if (variant == ComposerTextChipVariant.Pink) RaftButtonVariant.Primary else RaftButtonVariant.Default,
+        variant = RaftButtonVariant.Default,
         size = RaftButtonSize.Md,
         enabled = enabled,
         loading = loading,

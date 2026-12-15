@@ -949,6 +949,7 @@
     <string name="thread_composer_mention_notified_chip">Отправлено</string>
     <string name="thread_composer_mention_notifying_chip">Отправка…</string>
     <string name="thread_composer_mention_notify_chip">Уведомить</string>
+    <string name="thread_composer_mention_ignore_chip">Пропустить</string>
     <string name="thread_composer_mention_batch_summary_one">1 человек не добавлен в %1$s</string>
     <string name="thread_composer_mention_batch_summary_many">Не добавлены в %2$s: %1$s</string>
     <string name="thread_composer_mention_batch_row_status">Не добавлено в %1$s</string>

@@ -949,6 +949,7 @@
     <string name="thread_composer_mention_notified_chip">Sent</string>
     <string name="thread_composer_mention_notifying_chip">Notifying</string>
     <string name="thread_composer_mention_notify_chip">Notify</string>
+    <string name="thread_composer_mention_ignore_chip">Ignore</string>
     <string name="thread_composer_mention_batch_summary_one">1 person isn’t in %1$s</string>
     <string name="thread_composer_mention_batch_summary_many">%1$s people aren’t in %2$s</string>
     <string name="thread_composer_mention_batch_row_status">Not in %1$s</string>
