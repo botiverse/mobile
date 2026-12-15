@@ -18,12 +18,12 @@ import build.raft.app.model.AttachmentId
 import build.raft.app.model.ExternalMentionSpan
 import build.raft.app.model.ForwardMessageBundle
 import build.raft.app.model.ForwardMessageItem
-import build.raft.app.model.MessageCommentRef
 import build.raft.app.model.MessageDelegatedBy
 import build.raft.app.model.MessageNew
 import build.raft.app.model.MessageReaction
 import build.raft.app.network.sync.CANONICAL_V2_UNPROJECTED_QUESTION_CARD_METADATA_KEYS
 import build.raft.app.thread.RaftThreadAttachmentItem
+import build.raft.app.thread.RaftThreadMessageCommentRef
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadPendingSendContext
 import build.raft.app.thread.RaftThreadReactionItem
@@ -125,8 +125,8 @@ class ThreadGapCatchUpSyncCoreMergeTest {
                 ),
         )
     private val commentRef =
-        MessageCommentRef(
-            attachmentId = AttachmentId("att-1"),
+        RaftThreadMessageCommentRef(
+            attachmentId = "att-1",
             filename = "spec.pdf",
         )
 
@@ -160,7 +160,7 @@ class ThreadGapCatchUpSyncCoreMergeTest {
         reactions: List<RaftThreadReactionItem> = emptyList(),
         attachments: List<RaftThreadAttachmentItem> = emptyList(),
         forwardBundle: ForwardMessageBundle? = null,
-        commentRef: MessageCommentRef? = null,
+        commentRef: RaftThreadMessageCommentRef? = null,
         randomId: String? = null,
         isOwn: Boolean = false,
     ) = RaftThreadMessageItem(
