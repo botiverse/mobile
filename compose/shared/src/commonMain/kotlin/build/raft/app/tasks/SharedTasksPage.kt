@@ -1606,12 +1606,13 @@ private fun SharedTasksLoadedBodyContent(
                             val shownBoardColumns =
                                 if (query != null && queryState != null) {
                                     queryBoardColumns.map { column ->
+                                        val columnTotal = column.total
                                         val pendingModeSwitch =
                                             queryState.query.viewMode != TasksViewMode.Board &&
-                                                (column.total == null || column.total > 0)
+                                                (columnTotal == null || columnTotal > 0)
                                         SharedTasksBoardColumnDisplay(
                                             status = column.status,
-                                            totalCount = column.total ?: column.rows.size,
+                                            totalCount = columnTotal ?: column.rows.size,
                                             tasks = column.rows,
                                             loading =
                                                 column.rows.isEmpty() &&
