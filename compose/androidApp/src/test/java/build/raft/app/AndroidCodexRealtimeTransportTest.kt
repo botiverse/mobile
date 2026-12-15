@@ -193,12 +193,70 @@ class AndroidCodexRealtimeTransportTest {
         }
     }
 
+    @Test
+    fun proguardRulesKeepEveryWebRtcAarJniPackage() {
+        val rules = proguardRules()
+        val keptRoots =
+            Regex("""(?m)^\s*-keep\s+class\s+([A-Za-z0-9_.]+)\.\*\*\s*\{\s*\*\s*;\s*\}""")
+                .findAll(rules)
+                .map { it.groupValues[1] }
+                .toSet()
+
+        // WebRTC M150 (`io.github.webrtc-sdk:android`) looks up both `org.webrtc.WebRtcClassLoader`
+        // and `org.jni_zero.JniZero` during `libjingle_peerconnection_so.so` `JNI_OnLoad` and ships
+        // no consumer ProGuard rules. Inspect the actual WebRTC jar on the test classpath (via
+        // resource lookup so Robolectric's SandboxClassLoader works too) so any newly introduced
+        // package in a future SDK upgrade fails CI before release (Hands eb3872a7).
+        val classUrl =
+            org.webrtc.PeerConnectionFactory::class.java.classLoader
+                ?.getResource("org/webrtc/PeerConnectionFactory.class")
+                ?: error("Could not resolve org/webrtc/PeerConnectionFactory.class on classpath")
+        val jarConnection =
+            classUrl.openConnection() as? java.net.JarURLConnection
+                ?: error("Expected JarURLConnection for WebRTC class resource, got $classUrl")
+        val aarPackages =
+            jarConnection.jarFile.use { jar ->
+                jar.entries().asSequence()
+                    .map { it.name }
+                    .filter { it.endsWith(".class") && '/' in it }
+                    .map { it.substringBeforeLast('/').replace('/', '.') }
+                    .toSet()
+            }
+        assertTrue(
+            "Expected org.webrtc package in WebRTC jar",
+            aarPackages.any { it == "org.webrtc" || it.startsWith("org.webrtc.") },
+        )
+        assertTrue(
+            "Expected org.jni_zero package in WebRTC jar",
+            aarPackages.any { it == "org.jni_zero" || it.startsWith("org.jni_zero.") },
+        )
+
+        val uncovered =
+            aarPackages.filterNot { pkg ->
+                keptRoots.any { root -> pkg == root || pkg.startsWith("$root.") }
+            }
+        assertTrue(
+            "compose/androidApp/proguard-rules.pro must -keep every WebRTC AAR package (uncovered: $uncovered, kept: $keptRoots)",
+            uncovered.isEmpty(),
+        )
+    }
+
     private fun manifest(sourceSet: String): String {
         val candidates =
             listOf(
                 File("src/$sourceSet/AndroidManifest.xml"),
                 File("androidApp/src/$sourceSet/AndroidManifest.xml"),
                 File("compose/androidApp/src/$sourceSet/AndroidManifest.xml"),
+            )
+        return candidates.first { it.isFile }.readText()
+    }
+
+    private fun proguardRules(): String {
+        val candidates =
+            listOf(
+                File("proguard-rules.pro"),
+                File("androidApp/proguard-rules.pro"),
+                File("compose/androidApp/proguard-rules.pro"),
             )
         return candidates.first { it.isFile }.readText()
     }
