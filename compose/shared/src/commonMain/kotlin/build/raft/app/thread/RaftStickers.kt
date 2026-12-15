@@ -51,6 +51,11 @@ import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import build.raft.app.data.SharedServerFeatureFlags
+import build.raft.app.data.MOBILE_STICKERS_V0_FEATURE_FLAG_KEY
+import build.raft.app.model.ServerId
 
 private const val OtterPrefix = "raft-sticker-otter-v1-"
 private val poses = 0..8
@@ -85,6 +90,8 @@ private fun ThreadRouteComposerActions.stickerAuthority() =
 private suspend fun ThreadRouteComposerActions.sendSticker(
     authority: ThreadLocalSendAuthority,
     file: PlatformFile,
+    localId: String,
+    randomId: String,
     current: () -> ThreadRouteComposerActions,
 ): Boolean {
     val channel = payload.composerSendTargetChannelId() ?: return false
@@ -127,9 +134,8 @@ private suspend fun ThreadRouteComposerActions.sendSticker(
             parentMessageId = composerSurface.parentMessageId,
             streamChannelId = composerSurface.streamChannelId,
             memberScopedMentions = payload.memberScopedMentions,
-            randomId = newThreadSendRandomId(),
+            randomId = randomId,
         )
-        val localId = ThreadLocalSendNextId.next(payload.instanceId)
         val message = buildThreadPendingSendMessage(
             localId, context, currentSession, buildThreadPendingSendTimestampLabel(bridge, payload.nowEpochMillis)
         )
@@ -172,49 +178,136 @@ internal fun RaftStickerMessage(
     }
 }
 
+// Pre-upload rows exist only in this thread. Never journal a placeholder attachment ID.
+internal data class RaftStickerUpload(
+    val message: RaftThreadMessageItem,
+    val bitmap: ImageBitmap,
+    val observedInStore: Boolean = false,
+    val retry: (() -> Unit)? = null,
+    val remove: (() -> Unit)? = null,
+)
+
+internal class RaftStickerOutbox {
+    val pending = mutableStateMapOf<String, RaftStickerUpload>()
+    val uploads = Mutex()
+}
+
+internal val LocalRaftStickerOutbox = compositionLocalOf<RaftStickerOutbox?> { null }
+
 @Composable
-internal fun RaftStickerHost(actions: ThreadRouteComposerActions?, active: Boolean, content: @Composable () -> Unit) {
-    val owner = actions?.currentSession?.user?.id
-    val server = actions?.currentServerId
-    val target = actions?.threadInstanceKey
-    val allowed = actions != null && active && actions.payload.canSend && !actions.threadLimitLocked && actions.renderSlice.writeActionsEnabled
-    var pick by remember(owner, server, target, allowed) { mutableStateOf<Pick?>(null) }
-    val open = remember(owner, server, target, allowed) {
+internal fun rememberRaftStickerOutbox(
+    flags: SharedServerFeatureFlags, server: String?, owner: String?, thread: String,
+): RaftStickerOutbox? {
+    val revision = rememberServerFeatureFlagRevision(flags)
+    val enabled = remember(flags, server, revision) {
+        flags.isEnabled(server?.takeIf { it.isNotBlank() }?.let(::ServerId), MOBILE_STICKERS_V0_FEATURE_FLAG_KEY)
+    }
+    return remember(enabled, server, owner, thread) { if (enabled) RaftStickerOutbox() else null }
+}
+
+internal fun List<RaftThreadAttachmentItem>.raftStickerOrNull(enabled: Boolean): RaftThreadAttachmentItem? =
+    if (enabled) singleOrNull()?.takeIf { it.presentation == "sticker" && it.isImageAttachment() } else null
+
+internal fun RaftThreadMessageItem.matchesRaftSticker(local: RaftThreadMessageItem): Boolean =
+    id == local.id || (local.randomId != null && randomId == local.randomId && authorId == local.authorId)
+
+@Composable
+internal fun ThreadTimelineSlice.withRaftStickerPreviews(outbox: RaftStickerOutbox?): ThreadTimelineSlice {
+    if (outbox == null || outbox.pending.isEmpty()) return this
+    val extra = mutableListOf<RaftThreadMessageItem>()
+    for ((id, upload) in outbox.pending) {
+        val actual = messages.firstOrNull { it.matchesRaftSticker(upload.message) }
+        when {
+            actual == null && !upload.observedInStore -> extra.add(upload.message)
+            actual == null || !actual.isSendingLocalSend() -> SideEffect { outbox.pending.remove(id) }
+            !upload.observedInStore -> SideEffect { outbox.pending[id] = upload.copy(observedInStore = true) }
+        }
+    }
+    if (extra.isEmpty()) return this
+    return copy(status = "content", messages = messages + extra.sortedBy { it.localSendOrder })
+}
+
+@Composable
+internal fun RaftStickerPreview(upload: RaftStickerUpload) {
+    Column {
+        androidx.compose.foundation.Image(
+            bitmap = upload.bitmap, contentDescription = stringResource(Res.string.thread_otter_title),
+            modifier = Modifier.size(132.dp), filterQuality = FilterQuality.High,
+        )
+        if (upload.retry != null && upload.remove != null) {
+            Row {
+                RaftButton(text = stringResource(Res.string.common_retry), onClick = upload.retry)
+                RaftButton(text = stringResource(Res.string.common_remove), onClick = upload.remove)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RaftStickerHost(
+    outbox: RaftStickerOutbox?, actions: ThreadRouteComposerActions?, active: Boolean, content: @Composable () -> Unit,
+) {
+    val allowed = outbox != null && actions != null && active && actions.payload.canSend &&
+        !actions.threadLimitLocked && actions.renderSlice.writeActionsEnabled
+    var pick by remember(outbox, allowed) { mutableStateOf<Pick?>(null) }
+    val open = remember(outbox, allowed) {
         { pose: Int?, original: (() -> Unit)? -> pick = Pick(pose, original) }
     }
-    CompositionLocalProvider(LocalPick provides open.takeIf { allowed }) { content() }
-    if (actions == null) return
+    CompositionLocalProvider(LocalPick provides open.takeIf { allowed }, LocalRaftStickerOutbox provides outbox) { content() }
+    if (actions == null || outbox == null) return
     val latest by rememberUpdatedState(actions)
-    key(owner, server, target, allowed) {
+    key(outbox) {
         val encoded = remember { mutableMapOf<Int, ByteArray>() }
-        val request = pick ?: return
+        // Survives closing the picker, but never crosses a route or account change.
         val scope = rememberCoroutineScope()
-        val prefs = remember(owner, server) { "raft.stickers.otter.v1.$server.$owner" }
-        var busy by remember { mutableStateOf(false) }
-        StickerSheet(
-            request, prefs, busy,
-            dismiss = { if (!busy) pick = null },
-            attach = { pose, artwork ->
-                if (!busy) {
-                    busy = true
-                    scope.launch {
-                        try {
-                            val sent = runCatchingPreservingCancellation {
-                                val authority = actions.stickerAuthority() ?: return@runCatchingPreservingCancellation false
-                                val bytes = if (artwork.plain) encoded[pose] else null
-                                val data = bytes ?: withContext(Dispatchers.Default) {
-                                    encodeOtterWebp(artwork.bitmap)
-                                }.also { if (artwork.plain) encoded[pose] = it }
-                                actions.sendSticker(authority, stickerFile(pose, data)) { latest }
-                            }.getOrDefault(false)
-                            if (sent) pick = null else actions.bridge.toast(actions.genericThreadErrorLabel)
-                        } finally {
-                            busy = false
+        val request = pick ?: return
+        val prefs = "raft.stickers.otter.v1.${actions.currentServerId}.${actions.currentSession?.user?.id}"
+        StickerSheet(request, prefs, dismiss = { pick = null }, attach = attach@{ pose, artwork ->
+            if (pick !== request) return@attach
+            val authority = actions.stickerAuthority()
+            val channel = actions.payload.composerSendTargetChannelId()
+            if (authority == null || channel == null || outbox.pending.size >= 8) {
+                actions.bridge.toast(actions.genericThreadErrorLabel)
+                return@attach
+            }
+            val localId = ThreadLocalSendNextId.next(actions.payload.instanceId)
+            val randomId = newThreadSendRandomId()
+            val context = RaftThreadPendingSendContext(
+                channelId = channel, randomId = randomId, body = threadComposerMessageBodyForSend("", 1),
+                streamChannelId = actions.composerSurface.streamChannelId,
+                attachments = listOf(RaftPendingAttachmentItem(
+                    id = localId, fileName = "$OtterPrefix$pose.webp", mimeType = "image/webp",
+                )),
+            )
+            val row = buildThreadPendingSendMessage(
+                localId, context, actions.currentSession,
+                buildThreadPendingSendTimestampLabel(actions.bridge, actions.payload.nowEpochMillis),
+            )
+            val upload = RaftStickerUpload(row, artwork.bitmap)
+            fun submit() {
+                outbox.pending[localId] = upload
+                scope.launch {
+                    val sent = runCatchingPreservingCancellation {
+                        outbox.uploads.withLock {
+                            val cached = if (artwork.plain) encoded[pose] else null
+                            val data = cached ?: withContext(Dispatchers.Default) {
+                                encodeOtterWebp(artwork.bitmap)
+                            }.also { if (artwork.plain) encoded[pose] = it }
+                            actions.sendSticker(authority, stickerFile(pose, data), localId, randomId) { latest }
                         }
+                    }.getOrDefault(false)
+                    if (!sent) {
+                        outbox.pending[localId] = upload.copy(
+                            retry = { if (outbox.pending[localId]?.retry != null) submit() },
+                            remove = { outbox.pending.remove(localId) },
+                        )
+                        actions.bridge.toast(actions.genericThreadErrorLabel)
                     }
                 }
             }
-        )
+            pick = null
+            submit()
+        })
     }
 }
 
@@ -294,7 +387,6 @@ private fun stickerArtwork(atlas: ImageBitmap, pose: Int, caption: String): Imag
 private fun StickerSheet(
     request: Pick,
     prefs: String,
-    busy: Boolean,
     dismiss: () -> Unit,
     attach: (Int, StickerArt) -> Unit,
 ) {
@@ -316,7 +408,7 @@ private fun StickerSheet(
         attach(n, StickerArt(raw, true))
     }
     RaftSheet(
-        title = stringResource(if (busy) Res.string.thread_forward_sending else Res.string.thread_otter_title),
+        title = stringResource(Res.string.thread_otter_title),
         onDismissRequest = dismiss,
         showClose = true,
         rowActions = {
@@ -325,7 +417,6 @@ private fun StickerSheet(
                     RaftButton(
                         text = stringResource(if (selected in saved) Res.string.thread_otter_unstar else Res.string.thread_otter_star),
                         modifier = Modifier.weight(1f),
-                        enabled = !busy,
                         onClick = {
                             saved = if (selected in saved) saved - selected else listOf(selected) + saved
                             store.putString(prefs, saved.joinToString(","))
@@ -335,8 +426,7 @@ private fun StickerSheet(
                         text = stringResource(Res.string.common_send),
                         modifier = Modifier.weight(1.3f),
                         variant = RaftButtonVariant.Primary,
-                        enabled = atlas.width >= 3 && !busy,
-                        loading = busy,
+                        enabled = atlas.width >= 3,
                         onClick = { attach(selected, StickerArt(preview, caption.isBlank())) }
                     )
                 }
@@ -369,14 +459,13 @@ private fun StickerSheet(
                         OtterTile(
                             atlas, n, Modifier.size(58.dp)
                                 .then(if (selected == n) Modifier.border(2.dp, RaftTheme.colors.foreground, shape) else Modifier)
-                                .raftClickable(enabled = !busy, shape = shape, onClick = { pose = n })
+                                .raftClickable(shape = shape, onClick = { pose = n })
                                 .padding(3.dp)
                         )
                     }
                 }
                 RaftTextField(
                     value = caption,
-                    enabled = !busy,
                     onValueChange = { if (it.length <= 8) caption = it.replace('\n', ' ') },
                     placeholder = stringResource(Res.string.thread_otter_caption),
                     modifier = Modifier.fillMaxWidth(),
@@ -385,26 +474,38 @@ private fun StickerSheet(
                     RaftButton(
                         text = stringResource(Res.string.thread_otter_original),
                         variant = RaftButtonVariant.Ghost,
-                        enabled = !busy,
                         onClick = { dismiss(); show() }
+                    )
+                }
+            }
+            if (selected == null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    RaftText(
+                        stringResource(Res.string.thread_otter_hint),
+                        style = RaftTheme.typography.callout,
+                        modifier = Modifier.weight(1f),
+                    )
+                    RaftButton(
+                        text = stringResource(Res.string.thread_otter_edit),
+                        onClick = { pose = saved.firstOrNull() ?: poses.first },
                     )
                 }
             }
             if (selected == null && saved.isNotEmpty()) {
                 RaftText(stringResource(Res.string.thread_otter_saved), style = RaftTheme.typography.callout)
-                StickerGrid(atlas, saved, busy, sendRaw) { pose = it }
+                StickerGrid(atlas, saved, sendRaw) { pose = it }
             }
-            if (selected == null) StickerGrid(atlas, poses.toList(), busy, sendRaw) { pose = it }
+            if (selected == null) StickerGrid(atlas, poses.toList(), sendRaw) { pose = it }
         }
     }
 }
 
 @Composable
-private fun StickerGrid(atlas: ImageBitmap, items: List<Int>, busy: Boolean, send: (Int) -> Unit, choose: (Int) -> Unit) {
+private fun StickerGrid(atlas: ImageBitmap, items: List<Int>, send: (Int) -> Unit, choose: (Int) -> Unit) {
     items.chunked(3).forEach { row ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             row.forEach { n ->
-                OtterTile(atlas, n, Modifier.size(80.dp).raftClickable(enabled = !busy, onClick = { send(n) }, onLongClick = { choose(n) }))
+                OtterTile(atlas, n, Modifier.size(80.dp).raftClickable(onClick = { send(n) }, onLongClick = { choose(n) }))
             }
         }
     }

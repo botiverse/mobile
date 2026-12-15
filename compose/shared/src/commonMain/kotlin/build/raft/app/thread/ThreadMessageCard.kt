@@ -1329,11 +1329,15 @@ private fun ThreadMessageCardContent(
             hasLocalSendState = message.hasLocalSendState(),
             isSaved = message.isSaved
         )
-    val reserveInlineTrailingSpace = richContentEnabled && message.isSendingLocalSend() && !alignOwnMessageRight
+    val stickerOutbox = LocalRaftStickerOutbox.current
+    val stickerPreview = if (message.isSendingLocalSend()) stickerOutbox?.pending?.get(message.id) else null
+    val showSending = message.isSendingLocalSend() && stickerPreview == null &&
+        (stickerOutbox == null || message.attachments.singleOrNull()?.presentation != "sticker")
+    val reserveInlineTrailingSpace = richContentEnabled && showSending && !alignOwnMessageRight
     // artin: the sending spinner (row and image overlay) only draws once a send has been in flight
     // for 5 s; its space stays reserved meanwhile, so it appears without a layout jump.
     val sendingIndicatorVisible =
-        rememberDelayedSendingVisible(localId = message.id, isSending = message.isSendingLocalSend())
+        rememberDelayedSendingVisible(localId = message.id, isSending = showSending)
     val hasPendingReaction =
         LocalThreadPendingReactionVisuals.current.any { (key, visual) ->
             key.messageId == message.id && visual.reaction.count > 0
@@ -2297,7 +2301,7 @@ private fun ThreadMessageCardContent(
                                             verticalAlignment = Alignment.Top,
                                             horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs)
                                         ) {
-                                            if (richContentEnabled && message.isSendingLocalSend()) {
+                                            if (richContentEnabled && showSending) {
                                                 ThreadMessageGeometryTintBox(geometryTints?.statusTint) {
                                                     ThreadMessageSendingIndicator(visible = sendingIndicatorVisible)
                                                 }
@@ -2405,7 +2409,9 @@ private fun ThreadMessageCardContent(
                             if (hasThreadAttachments) {
                                 Box(modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)) {
                                     ThreadMessageInlineControl(role = "attachments") {
-                                        ThreadMessageAttachments(
+                                        if (stickerPreview != null) {
+                                            RaftStickerPreview(stickerPreview)
+                                        } else ThreadMessageAttachments(
                                             attachments = message.attachments,
                                             alignEnd = alignOwnMessageRight,
                                             pending = message.isSendingLocalSend(),
@@ -2502,7 +2508,7 @@ private fun ThreadMessageCardContent(
                         }
                         if (richContentEnabled) {
                             when {
-                                message.isSendingLocalSend() && !alignOwnMessageRight -> {
+                                showSending && !alignOwnMessageRight -> {
                                     ThreadMessageSendingIndicator(
                                         visible = sendingIndicatorVisible,
                                         modifier = Modifier.align(Alignment.TopEnd)

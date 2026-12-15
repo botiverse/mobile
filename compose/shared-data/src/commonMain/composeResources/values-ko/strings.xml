@@ -8456,7 +8456,8 @@
     <string name="thread_otter_star">즐겨찾기</string>
     <string name="thread_otter_unstar">즐겨찾기 해제</string>
     <string name="thread_otter_caption">문구 추가 (선택)</string>
-    <string name="thread_otter_attach">메시지에 추가</string>
+    <string name="thread_otter_hint">탭하여 전송 · 길게 눌러 편집</string>
+    <string name="thread_otter_edit">글자 추가</string>
     <string name="thread_otter_pose">해달 %1$d</string>
     <string name="thread_otter_original">원본 보기</string>
     <string name="thread_otter_saved">즐겨찾는 표정</string>

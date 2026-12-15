@@ -2921,6 +2921,9 @@ private fun SharedThreadRouteContentContent(
     val composerSendKeyEnabled = rememberComposerSendKeyEnabled(chatLayoutPreferenceStore, eventBus)
     val composerSendKey = build.raft.app.data.RaftComposerSendKeyRuntime.observeSendKey()
     var loadingSlotsBuilder: (@Composable () -> ThreadRouteScaffoldSlots)? = null
+    val stickerOutbox = rememberRaftStickerOutbox(
+        sharedStores.serverFeatureFlags, currentSession?.currentServerId, currentSession?.user?.id, threadInstanceKey,
+    )
     var stickerActions: ThreadRouteComposerActions? = null
     var featureSlotsBuilder: (@Composable () -> ThreadRouteScaffoldSlots)? = null
     if (routeMountPlan == ThreadRouteMountPlan.LoadingShell) {
@@ -3689,6 +3692,7 @@ private fun SharedThreadRouteContentContent(
     val pendingLocalDeletes = rememberPendingLocalDeletes(messageMutationHost)
     val renderedTimelineSlice =
         timelineSlice
+            .withRaftStickerPreviews(stickerOutbox)
             .withPendingLocalDeletes(pendingLocalDeletes)
             .withThreadWriteActionsEnabled(renderSlice.writeActionsEnabled && !threadLimitLocked)
             .withThreadViewerMessageActions(
@@ -5511,7 +5515,7 @@ private fun SharedThreadRouteContentContent(
             )
         }
     }
-    RaftStickerHost(stickerActions, active && routeMountPlan != ThreadRouteMountPlan.LoadingShell) {
+    RaftStickerHost(stickerOutbox, stickerActions, active && routeMountPlan != ThreadRouteMountPlan.LoadingShell) {
         ThreadRouteScaffoldStage(
             isLoadingShell = routeMountPlan == ThreadRouteMountPlan.LoadingShell,
             loadingSlots = loadingSlotsBuilder,

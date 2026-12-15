@@ -8457,7 +8457,8 @@
     <string name="thread_otter_star">お気に入りに追加</string>
     <string name="thread_otter_unstar">お気に入りを解除</string>
     <string name="thread_otter_caption">ひと言を追加（任意）</string>
-    <string name="thread_otter_attach">メッセージに追加</string>
+    <string name="thread_otter_hint">タップで送信・長押しで編集</string>
+    <string name="thread_otter_edit">文字を入れる</string>
     <string name="thread_otter_pose">ラッコ %1$d</string>
     <string name="thread_otter_original">元の画像を表示</string>
     <string name="thread_otter_saved">お気に入りの表情</string>

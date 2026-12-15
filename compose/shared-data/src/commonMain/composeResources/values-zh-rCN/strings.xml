@@ -8457,7 +8457,8 @@
     <string name="thread_otter_star">收藏表情</string>
     <string name="thread_otter_unstar">取消收藏</string>
     <string name="thread_otter_caption">给贴纸加句话（可选）</string>
-    <string name="thread_otter_attach">放入输入框</string>
+    <string name="thread_otter_hint">轻点发送 · 长按加字</string>
+    <string name="thread_otter_edit">给贴纸加字</string>
     <string name="thread_otter_pose">小海獭 %1$d</string>
     <string name="thread_otter_original">查看原图</string>
     <string name="thread_otter_saved">收藏的表情</string>

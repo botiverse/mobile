@@ -8456,7 +8456,8 @@
     <string name="thread_otter_star">收藏表情</string>
     <string name="thread_otter_unstar">取消收藏</string>
     <string name="thread_otter_caption">加上一句話（選填）</string>
-    <string name="thread_otter_attach">放入輸入框</string>
+    <string name="thread_otter_hint">輕點傳送 · 長按加字</string>
+    <string name="thread_otter_edit">替貼圖加字</string>
     <string name="thread_otter_pose">小海獺 %1$d</string>
     <string name="thread_otter_original">檢視原圖</string>
     <string name="thread_otter_saved">收藏的表情</string>

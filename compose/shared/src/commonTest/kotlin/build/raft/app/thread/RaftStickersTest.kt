@@ -1,10 +1,42 @@
 package build.raft.app.thread
 
+import build.raft.app.data.*
+import kotlin.test.assertTrue
+import kotlin.test.assertFalse
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class RaftStickersTest {
+    @Test
+    fun stickersRequireExplicitServerOptIn() {
+        assertTrue(MOBILE_STICKERS_V0_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+        assertFalse(MOBILE_STICKERS_V0_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
+    }
+
+    @Test
+    fun stickerPreviewYieldsToLocalAdmissionAndOwnServerEchoOnly() {
+        val row = buildThreadPendingSendMessage(
+            "local-1", RaftThreadPendingSendContext(channelId = "channel", body = "", randomId = "nonce"), null,
+        )
+        assertTrue(row.copy(randomId = null).matchesRaftSticker(row))
+        assertTrue(row.copy(id = "remote").matchesRaftSticker(row))
+        assertFalse(row.copy(id = "remote", authorId = "other").matchesRaftSticker(row))
+        assertFalse(row.copy(id = "remote", randomId = "next").matchesRaftSticker(row))
+        assertFalse(row.copy(id = "remote", randomId = null).matchesRaftSticker(row.copy(randomId = null)))
+    }
+
+    @Test
+    fun onlySingleMarkedImagesUseStickerPresentation() {
+        val image = RaftThreadAttachmentItem("a", "raft-sticker-otter-v1-0.webp", "image/webp")
+        val sticker = image.copy(presentation = "sticker")
+        assertEquals(sticker, listOf(sticker).raftStickerOrNull(true))
+        assertNull(listOf(sticker).raftStickerOrNull(false))
+        assertNull(listOf(image).raftStickerOrNull(true))
+        assertNull(listOf(sticker, image).raftStickerOrNull(true))
+        assertNull(listOf(sticker.copy(name = "doc.pdf", mimeType = "application/pdf")).raftStickerOrNull(true))
+    }
+
     @Test
     fun matchesOnlySupportedOtterFiles() {
         for (pose in 0..8) {
