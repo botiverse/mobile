@@ -32,7 +32,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.rememberTextMeasurer
 import build.raft.app.data.ComputerHandoverState
 import build.raft.app.data.ComputerLoginStepAction
-import build.raft.app.data.ComputerPrivateNetworkGrant
+import build.raft.app.data.ComputerPrivateNetworkGrants
 import build.raft.app.data.ComputerProcJobSnapshot
 import build.raft.app.data.ComputerProcJobStopResult
 import build.raft.app.data.ComputerReadinessEntry
@@ -3318,7 +3318,9 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
         remember(handoverRepository, procJobsServerId, target.machineId) {
             RaftComputerHandoverController(repository = handoverRepository)
         }
-    val computerIsManaged = (model as? RaftComputerDetailModel.Content)?.snapshot?.computer?.isComputer == true
+    val computerSnapshot = (model as? RaftComputerDetailModel.Content)?.snapshot?.computer
+    val computerIsManaged = computerSnapshot?.isComputer == true
+    val computerOwnerUserId = computerSnapshot?.ownerUserId?.trim()?.takeIf { it.isNotEmpty() }
     rememberComputerHandoverEffect(
         controller = handoverController,
         serverId = procJobsServerId?.let(::ServerId),
@@ -3326,20 +3328,22 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
         enabled = computerIsManaged,
         refreshTick = procJobsRefreshTick,
     )
-    // Private network access (slock #19057, #proj-apps:#169): read-only grants in force on this
-    // server, shown for managed Computers only (hidden when empty or for raw daemons).
+    // Private network access (slock #19057, #19081, #proj-apps:#169, #proj-apps:#173): read-only
+    // grants in force on this server and whether they apply to this Computer, re-read on Owner
+    // change, shown for managed Computers only (hidden when empty or for raw daemons).
     val privateNetworkGrantsRepository =
         remember(sharedStores, environment.storeScope) {
             NetworkComputerPrivateNetworkGrantsRepository(sharedStores.networkClient(environment.storeScope))
         }
     val privateNetworkGrantsController =
-        remember(privateNetworkGrantsRepository, procJobsServerId, target.machineId) {
+        remember(privateNetworkGrantsRepository, procJobsServerId, target.machineId, computerOwnerUserId) {
             RaftComputerPrivateNetworkGrantsController(repository = privateNetworkGrantsRepository)
         }
     rememberComputerPrivateNetworkGrantsEffect(
         controller = privateNetworkGrantsController,
         serverId = procJobsServerId?.let(::ServerId),
         machineId = target.machineId,
+        ownerUserId = computerOwnerUserId,
         enabled = computerIsManaged,
         refreshTick = procJobsRefreshTick,
     )
@@ -3590,7 +3594,7 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
                 },
                 othersAgentsRepository = othersAgentsRepository,
                 workerV1Enabled = workerV1Enabled,
-                privateNetworkGrants = privateNetworkGrantsController.grants,
+                privateNetworkGrants = privateNetworkGrantsController.state,
                 onCopyCommand = environment.settingsCapabilities::tryBridgeCopyToClipboard,
             )
         }
@@ -3675,8 +3679,8 @@ internal fun RaftSettingsComputerDetailContent(
     othersAgentsRepository: ComputerOthersAgentsRepository? = null,
     /** Whether `worker_v1` is enabled for this server (`#wg-mobile-sync:#284`); gates Runtimes for Workers. */
     workerV1Enabled: Boolean = false,
-    /** Private-network grants in force on this server (`GET /api/integrations/private-network-grants`, slock #19057). */
-    privateNetworkGrants: List<ComputerPrivateNetworkGrant> = emptyList(),
+    /** Private-network grants in force on this server (`GET /api/integrations/private-network-grants?machineId=<id>`, slock #19057/#19081). */
+    privateNetworkGrants: ComputerPrivateNetworkGrants = ComputerPrivateNetworkGrants.Empty,
     /** Copies a Computer command directly and reports whether the clipboard write succeeded. */
     onCopyCommand: ((String) -> Boolean)? = null,
 ) {
@@ -3766,7 +3770,7 @@ private fun RaftComputerDetailBody(
     onRescanRuntimes: (suspend () -> ComputerRuntimeRescanResult)? = null,
     othersAgentsRepository: ComputerOthersAgentsRepository? = null,
     workerV1Enabled: Boolean = false,
-    privateNetworkGrants: List<ComputerPrivateNetworkGrant> = emptyList(),
+    privateNetworkGrants: ComputerPrivateNetworkGrants = ComputerPrivateNetworkGrants.Empty,
     onCopyCommand: ((String) -> Boolean)? = null,
 ) {
     val computer = model.computer

@@ -6236,7 +6236,8 @@
     <string name="settings_computers_owner_make_mine">Make it mine</string>
     <string name="settings_computers_owner_make_mine_failed">Couldn’t make this computer yours. Try again.</string>
     <string name="settings_computers_private_network_title">Private network access</string>
-    <string name="settings_computers_private_network_description">Agents on this server's self-hosted Computers, this one included, can reach these Apps at private addresses.</string>
+    <string name="settings_computers_private_network_description">Agents on this Computer can reach these Apps at private addresses, because its Owner is an owner or admin of this server.</string>
+    <string name="settings_computers_private_network_not_applied">Agents on this Computer can't reach these Apps at private addresses. That needs an Owner, set on this page, who is an owner or admin of this server.</string>
     <string name="settings_computers_private_network_ranges">Address ranges: %1$s</string>
     <string name="settings_computers_private_network_allowed_by">Allowed by %1$s on %2$s.</string>
     <string name="settings_computers_private_network_allowed_on">Allowed on %1$s.</string>

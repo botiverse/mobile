@@ -6235,7 +6235,8 @@
     <string name="settings_computers_owner_make_mine">设为我的</string>
     <string name="settings_computers_owner_make_mine_failed">没能把这台计算机设为你的，请重试。</string>
     <string name="settings_computers_private_network_title">私有网络访问</string>
-    <string name="settings_computers_private_network_description">本服务器自托管 Computer（包括这一台）上的 Agent 可以通过私有地址访问这些应用。</string>
+    <string name="settings_computers_private_network_description">这台 Computer 的所有者是本服务器的所有者或管理员，因此其上的 Agent 可以通过私有地址访问这些应用。</string>
+    <string name="settings_computers_private_network_not_applied">这台 Computer 上的 Agent 不能通过私有地址访问这些应用。需要它的所有者（在本页设置）是本服务器的所有者或管理员。</string>
     <string name="settings_computers_private_network_ranges">地址范围：%1$s</string>
     <string name="settings_computers_private_network_allowed_by">由 %1$s 于 %2$s允许。</string>
     <string name="settings_computers_private_network_allowed_on">%1$s允许。</string>

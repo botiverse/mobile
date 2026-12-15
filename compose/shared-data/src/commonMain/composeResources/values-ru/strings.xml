@@ -6015,7 +6015,8 @@
     <string name="settings_computers_owner_make_mine">Сделать своим</string>
     <string name="settings_computers_owner_make_mine_failed">Не удалось сделать этот компьютер вашим. Попробуйте ещё раз.</string>
     <string name="settings_computers_private_network_title">Доступ к частной сети</string>
-    <string name="settings_computers_private_network_description">Агенты на самостоятельно размещённых Computer этого сервера, включая этот, могут обращаться к этим приложениям по частным адресам.</string>
+    <string name="settings_computers_private_network_description">Агенты на этом Computer могут обращаться к этим приложениям по частным адресам, поскольку его владелец является владельцем или администратором этого сервера.</string>
+    <string name="settings_computers_private_network_not_applied">Агенты на этом Computer не могут обращаться к этим приложениям по частным адресам. Для этого требуется владелец, указанный на этой странице, который является владельцем или администратором этого сервера.</string>
     <string name="settings_computers_private_network_ranges">Диапазоны адресов: %1$s</string>
     <string name="settings_computers_private_network_allowed_by">Разрешено пользователем %1$s %2$s.</string>
     <string name="settings_computers_private_network_allowed_on">Разрешено %1$s.</string>
