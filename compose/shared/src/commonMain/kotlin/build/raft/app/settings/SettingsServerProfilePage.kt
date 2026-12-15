@@ -74,8 +74,10 @@ import build.raft.app.iconName
 import build.raft.app.localizedErrorPresentationStrings
 import build.raft.app.localizedUserFacingMessage
 import build.raft.app.data.StoredAuthSession
+import build.raft.app.data.SettingsBillingSubscriptionSnapshot
 import build.raft.app.data.SettingsServerSectionSnapshot
 import build.raft.app.data.SettingsServerSnapshot
+import kotlin.coroutines.cancellation.CancellationException
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.raftArgbHex
 import build.raft.app.raftFloatingContentClickTarget
@@ -89,6 +91,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -203,6 +206,12 @@ internal fun SharedSettingsServerContent(
      * own id; null on surfaces without a network (fixtures), which then say nothing about Computers.
      */
     leaveImpact: SettingsServerLeaveImpactBinding? = null,
+    /**
+     * Billing summary read when Delete Server's confirmation opens (web `DeleteServerConfirmDialog`
+     * `ensureBilling` -> `GET /billing/subscription`, slock #19201); null on surfaces without a
+     * network (fixtures), which then omit the paid-plan line.
+     */
+    deleteBilling: SettingsServerDeleteBillingBinding? = null,
     /** Archived channels and agents (web ArchivedChannelsSection / ArchivedAgentsSection); null on surfaces without a network. */
     archive: SettingsServerArchiveUi? = null,
     /** Orphaned joint channels (web OrphanedJointChannelsSection); null on surfaces without a network. */
@@ -277,7 +286,8 @@ internal fun SharedSettingsServerContent(
                 actionState = actionState,
                 onLeave = { onAction(SERVER_ACTION_LEAVE, null) },
                 onDelete = { typedSlug -> onAction(SERVER_ACTION_DELETE, typedSlug.trim()) },
-                leaveImpact = leaveImpact
+                leaveImpact = leaveImpact,
+                deleteBilling = deleteBilling,
             )
         }
         item { Spacer(Modifier.height(bottomContentPadding)) }
@@ -511,18 +521,24 @@ private fun SettingsServerDangerZoneCard(
     onLeave: () -> Unit,
     /** Delete Server confirmed with the slug typed in its dialog. */
     onDelete: (String) -> Unit,
-    leaveImpact: SettingsServerLeaveImpactBinding? = null
+    leaveImpact: SettingsServerLeaveImpactBinding? = null,
+    deleteBilling: SettingsServerDeleteBillingBinding? = null,
 ) {
     val normalizedRole = role.lowercase()
     val canLeave = normalizedRole == "admin" || normalizedRole == "member"
     val canDelete = normalizedRole == "owner" || dangerSection?.state?.name == "Available"
-    var showDeleteModal by remember { mutableStateOf(false) }
+    val deleteServerKey = deleteBilling?.serverId?.trim().orEmpty()
+    var showDeleteModal by remember(deleteServerKey) { mutableStateOf(false) }
     var showLeaveModal by remember { mutableStateOf(false) }
     var leaveImpactRevision by remember { mutableStateOf(0) }
     var leaveAttemptPending by remember { mutableStateOf(false) }
     var leaveErrorVisible by remember { mutableStateOf(false) }
     var leaveSubmittedActionState by remember { mutableStateOf<SharedSettingsActionState?>(null) }
-    var modalConfirmationSlug by remember { mutableStateOf("") }
+    var modalConfirmationSlug by remember(deleteServerKey) { mutableStateOf("") }
+    val currentDeleteBilling by rememberUpdatedState(deleteBilling)
+    var deleteBillingSummary by remember(deleteServerKey) {
+        mutableStateOf<SettingsBillingSubscriptionSnapshot?>(null)
+    }
     if (!canLeave && !canDelete) {
         return
     }
@@ -574,6 +590,7 @@ private fun SettingsServerDangerZoneCard(
                 buttonLabel = stringResource(Res.string.settings_server_action_delete),
                 buttonIcon = RaftLucideIconName.Trash2,
                 enabled = !deleteBusy,
+                buttonTestTag = SETTINGS_SERVER_DELETE_OPEN_TAG,
                 onClick = { showDeleteModal = true }
             )
         }
@@ -630,13 +647,29 @@ private fun SettingsServerDangerZoneCard(
             }
         )
     }
-    if (showDeleteModal) {
+    if (showDeleteModal && canDelete) {
+        LaunchedEffect(deleteServerKey) {
+            val binding = currentDeleteBilling ?: return@LaunchedEffect
+            if (deleteServerKey.isEmpty()) return@LaunchedEffect
+            val loaded =
+                try {
+                    binding.loadSummary(deleteServerKey)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Exception) {
+                    null
+                }
+            if (loaded != null) {
+                deleteBillingSummary = loaded
+            }
+        }
         SettingsServerDeleteConfirmationDialog(
             serverName = serverName,
             expectedServerSlug = expectedServerSlug,
             confirmationSlug = modalConfirmationSlug,
             deleteBusy = deleteBusy,
             deleteEnabled = deleteEnabled,
+            paidLoss = settingsServerDeletePaidLoss(deleteBillingSummary),
             errorMessage =
                 actionState
                     ?.takeIf { it.action == SERVER_ACTION_DELETE && !it.inProgress }
@@ -696,8 +729,43 @@ internal data class SettingsServerLeaveImpactBinding(
     val onOpenComputer: ((machineId: String) -> Unit)? = null,
 )
 
+/** What Delete Server's confirmation needs to check whether deleting ends a paid Pro plan (slock #19201). */
+internal data class SettingsServerDeleteBillingBinding(
+    val serverId: String?,
+    val loadSummary: suspend (serverId: String) -> SettingsBillingSubscriptionSnapshot?,
+)
+
+/**
+ * Paid Pro plan ended by deleting this server (web `DeleteServerConfirmDialog.tsx`
+ * `paidPlanEndedByDelete`, slock #19201 / #proj-commercial:#44).
+ */
+internal enum class SettingsServerDeletePaidLoss {
+    /** Active card subscription (including cancelling at period end or AppSumo + Stripe). */
+    Subscription,
+    /** Prepaid Pro time not yet in grace days. */
+    Prepaid,
+}
+
+/**
+ * What paid Pro deleting the server ends: an active card subscription, whatever the plan's source
+ * (cancelling at period end included; an AppSumo server with a Stripe subscription too), or
+ * prepaid time not yet used up (grace days are not paid time). Returns null for Free, AppSumo
+ * alone, an internal/founder plan, a past-due or ended subscription, prepaid grace days, or
+ * billing not read yet.
+ */
+internal fun settingsServerDeletePaidLoss(
+    billing: SettingsBillingSubscriptionSnapshot?,
+): SettingsServerDeletePaidLoss? =
+    when {
+        billing?.status == "active" -> SettingsServerDeletePaidLoss.Subscription
+        billing?.prepaid != null && !billing.prepaid.inGrace -> SettingsServerDeletePaidLoss.Prepaid
+        else -> null
+    }
+
 internal const val SETTINGS_SERVER_LEAVE_DIALOG_TAG = "server-leave-dialog"
 internal const val SETTINGS_SERVER_LEAVE_CONFIRM_TAG = "server-leave-confirm-button"
+internal const val SETTINGS_SERVER_DELETE_OPEN_TAG = "server-delete-open-button"
+internal const val SETTINGS_SERVER_DELETE_PAID_HINT_TAG = "server-delete-paid-hint"
 
 /**
  * Web `LeaveServerConfirmDialog` (DangerZoneSection, slock #13547, #16386, #16435): "Leave server",
@@ -771,6 +839,7 @@ private fun SettingsDangerActionCard(
     buttonLabel: String,
     buttonIcon: RaftLucideIconName,
     enabled: Boolean,
+    buttonTestTag: String? = null,
     onClick: () -> Unit
 ) {
     RaftCard(modifier = Modifier.fillMaxWidth()) {
@@ -786,6 +855,7 @@ private fun SettingsDangerActionCard(
             RaftButton(
                 text = buttonLabel,
                 onClick = onClick,
+                modifier = if (buttonTestTag != null) Modifier.testTag(buttonTestTag) else Modifier,
                 enabled = enabled,
                 variant = RaftButtonVariant.Danger,
                 size = RaftButtonSize.Md,
@@ -806,7 +876,8 @@ internal fun SettingsServerDeleteConfirmationDialog(
     onDismiss: () -> Unit,
     onConfirmationSlugChange: (String) -> Unit,
     onCancel: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    paidLoss: SettingsServerDeletePaidLoss? = null,
 ) {
     val resolvedName = serverName.ifBlank { stringResource(Res.string.settings_server_this_server) }
     val resolvedSlug = expectedServerSlug.ifBlank { "server-slug" }
@@ -872,9 +943,23 @@ internal fun SettingsServerDeleteConfirmationDialog(
                         modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 20.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        // web DeleteServerConfirmDialog: the confirmation (its label, then the slug field)
-                        // sits inside the destructive message, under the warning (`stack-y-4`, `mb-2`).
+                        // web DeleteServerConfirmDialog: the paid-plan line (if any) and confirmation
+                        // sit inside the destructive message, under the warning (`stack-y-4`, `mb-2`).
                         SettingsServerDeleteWarningBanner(serverName = resolvedName) {
+                            paidLoss?.let { loss ->
+                                RaftText(
+                                    text =
+                                        stringResource(
+                                            when (loss) {
+                                                SettingsServerDeletePaidLoss.Subscription -> Res.string.settings_server_delete_paid_subscription_hint
+                                                SettingsServerDeletePaidLoss.Prepaid -> Res.string.settings_server_delete_paid_prepaid_hint
+                                            }
+                                        ),
+                                    modifier = Modifier.padding(bottom = 16.dp).testTag(SETTINGS_SERVER_DELETE_PAID_HINT_TAG),
+                                    style = RaftTheme.typography.callout,
+                                    color = RaftTheme.colors.foreground,
+                                )
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically

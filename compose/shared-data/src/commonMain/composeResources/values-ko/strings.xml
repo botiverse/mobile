@@ -4059,6 +4059,8 @@
     <string name="settings_server_delete_confirm_suffix">을(를) 입력하세요:</string>
     <string name="settings_server_delete_warning_prefix">이 작업은&#160;</string>
     <string name="settings_server_delete_warning_suffix">&#160;서버와 에이전트, 채널, 메시지를 포함한 모든 데이터를 영구적으로 삭제해요. 되돌릴 수 없어요.</string>
+    <string name="settings_server_delete_paid_subscription_hint">서버의 Pro 구독이 바로 취소돼요.</string>
+    <string name="settings_server_delete_paid_prepaid_hint">서버의 선불 Pro 기간이 바로 끝나고, 결제했지만 사용하지 않은 기간은 환불되지 않아요.</string>
     <string name="settings_server_action_deleting">삭제 중…</string>
     <string name="settings_server_section_owners_admins">소유자 및 관리자</string>
     <string name="settings_server_invited_by">%1$s 님이 초대</string>
