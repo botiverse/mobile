@@ -215,6 +215,8 @@ internal class SharedThreadDataSource(
     private val isUnifiedMessageStoreEnabled: (serverId: String?) -> Boolean = { false },
     /** #proj-mobile:#601: per-server `mobile_thread_open_gap_hold_v0` gate (default OFF). */
     private val isThreadOpenGapHoldEnabled: (serverId: String?) -> Boolean = { false },
+    /** #wg-mobile-feedback:#378: per-server `mobile_thread_merge_sync_core_v0` gate (default OFF). */
+    private val isThreadMergeSyncCoreEnabled: (serverId: String?) -> Boolean = { false },
     /** RFC v9 §6.3 Guardrail 3: blocks cached display on same-account re-login before channel-list reconciliation. */
     private val isDurableReadBlockedByReLoginReconcile: (environmentId: String, serverId: String, principalId: String) -> Boolean = { _, _, _ -> false },
     /** Unified Message Sync Engine Phase 1b: ingests accepted channel thread summary previews off-Main. */
@@ -325,6 +327,7 @@ internal class SharedThreadDataSource(
         durableDbDispatcher: CoroutineDispatcher = RaftMessageDbDispatcher,
         isUnifiedMessageStoreEnabled: (serverId: String?) -> Boolean = { false },
         isThreadOpenGapHoldEnabled: (serverId: String?) -> Boolean = { false },
+        isThreadMergeSyncCoreEnabled: (serverId: String?) -> Boolean = { false },
         isDurableReadBlockedByReLoginReconcile: (environmentId: String, serverId: String, principalId: String) -> Boolean = { _, _, _ -> false },
         onIngestChannelSummaries: ((ReplyCacheProvenance, Collection<ThreadRepliesAcceptedProjection>) -> Unit)? = null,
         onReplyThreadMaterialized: ((ReplyCacheProvenance, oldThreadId: String, resolvedThreadId: String) -> Unit)? = null,
@@ -367,6 +370,7 @@ internal class SharedThreadDataSource(
         durableDbDispatcher = durableDbDispatcher,
         isUnifiedMessageStoreEnabled = isUnifiedMessageStoreEnabled,
         isThreadOpenGapHoldEnabled = isThreadOpenGapHoldEnabled,
+        isThreadMergeSyncCoreEnabled = isThreadMergeSyncCoreEnabled,
         isDurableReadBlockedByReLoginReconcile = isDurableReadBlockedByReLoginReconcile,
         onIngestChannelSummaries = onIngestChannelSummaries,
         onReplyThreadMaterialized = onReplyThreadMaterialized,
@@ -939,6 +943,15 @@ internal class SharedThreadDataSource(
 
     internal fun isThreadOpenGapHoldEnabledFor(serverId: String?): Boolean = isThreadOpenGapHoldEnabled(serverId)
 
+    internal fun isThreadMergeSyncCoreEnabledFor(serverId: String?): Boolean = isThreadMergeSyncCoreEnabled(serverId)
+
+    internal fun refreshHeldFactsMergeFor(serverId: String?): ThreadHeldFactsMerge =
+        if (isThreadMergeSyncCoreEnabledFor(serverId)) {
+            ThreadHeldFactsMerge.SyncCore
+        } else {
+            ThreadHeldFactsMerge.Legacy
+        }
+
     /** A canonical refresh of [threadId] landed: its local copies are current again. */
     internal fun clearStaleConversation(threadId: String, provenance: ReplyCacheProvenance) {
         val ownerScopeId = provenance.threadPayloadOwnerScopeId ?: return
@@ -1416,7 +1429,10 @@ internal class SharedThreadDataSource(
         val replaced =
             appended
                 .withoutLocalSendMessage(localMessage.id)
-                .preserveStableTimelineFrom(pendingPayload)
+                .preserveStableTimelineFrom(
+                    pendingPayload,
+                    heldFacts = refreshHeldFactsMergeFor(context.provenance.serverId),
+                )
         return cacheCanonicalPayload(replaced, ownerScopeId, expectedProvenance)
     }
 

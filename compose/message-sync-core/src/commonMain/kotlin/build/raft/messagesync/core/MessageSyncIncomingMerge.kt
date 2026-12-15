@@ -383,6 +383,10 @@ fun mergeMessageLattice(
             incomingCardFacts != null &&
             mergeActionCardFacts(storedCardFacts, incomingCardFacts).olderSameStateCopy
 
+    val incomingHasHigherConfirmationVersion =
+        storedActionConfVer != null &&
+            incomingActionConfVer != null &&
+            incomingActionConfVer > storedActionConfVer
     val incomingAdvancesCard =
         when {
             isTombstoneRejection -> false
@@ -393,7 +397,10 @@ fun mergeMessageLattice(
             cardRevCmp != null && cardRevCmp > 0 -> true
             !isTerminalActionCardState(storedActionState) && isTerminalActionCardState(incomingActionState) -> true
             effectiveVersionDecision !is MessageVersionMergeDecision.KeepStored -> true
-            keptHeldBodyForOlderRevision -> true
+            // #378 step 1 carry-over (Tenny #380): an older-body copy cannot move a card between two
+            // open states (e.g. held `frozen` -> incoming `prepared`) without a higher cardRevision or
+            // confirmationVersion.
+            keptHeldBodyForOlderRevision -> !storedHasCard || incomingHasHigherConfirmationVersion
             else -> false
         }
     val actionCardFactsMerge =
@@ -526,7 +533,7 @@ fun mergeMessageLattice(
     val effectiveSeq =
         when {
             storedKnownSeq != null -> storedKnownSeq
-            incoming.seq != null -> incoming.seq
+            incomingKnownSeq != null -> incomingKnownSeq
             else -> stored.seq
         }
     val seqConflict =

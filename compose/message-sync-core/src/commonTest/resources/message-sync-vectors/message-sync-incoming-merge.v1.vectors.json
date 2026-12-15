@@ -742,6 +742,43 @@
       }
     },
     {
+      "id": "older-body-with-open-card-keeps-held-open-card",
+      "row": "7 body revision",
+      "decision": "D3",
+      "description": "An older-body copy without a card revision or higher confirmationVersion cannot move a held open card (frozen) back to another open state (prepared), while non-body fields such as a reaction still land.",
+      "stored": {
+        "seq": 74,
+        "content": "edited text",
+        "bodyRevision": "2",
+        "editedAt": "2026-12-01T11:00:00Z",
+        "hasReactions": true,
+        "actionCard": {
+          "state": "frozen"
+        }
+      },
+      "incoming": {
+        "seq": 74,
+        "content": "original text",
+        "bodyRevision": "1",
+        "completeness": "partial_realtime",
+        "hasReactions": true,
+        "actionCard": {
+          "state": "prepared"
+        }
+      },
+      "expected": {
+        "decision": "keep_stored",
+        "keptHeldBodyForOlderRevision": true,
+        "rejectedWholeCopy": false,
+        "content": "edited text",
+        "bodyRevision": "2",
+        "actionCardOutcome": "keep_held",
+        "actionCardState": "frozen",
+        "preserveStoredActionCard": true,
+        "preserveStoredReactions": false
+      }
+    },
+    {
       "id": "seq-is-immutable-and-a-conflict-is-reported",
       "row": "8 immutable",
       "decision": "D4",
@@ -778,6 +815,42 @@
       },
       "expected": {
         "seq": 42,
+        "seqConflict": null
+      }
+    },
+    {
+      "id": "empty-held-seq-ignores-zero-incoming-seq",
+      "row": "8 immutable",
+      "decision": "D4",
+      "description": "An empty held seq is only filled by a known positive incoming seq, never 0.",
+      "stored": {
+        "content": "m"
+      },
+      "incoming": {
+        "seq": 0,
+        "content": "m",
+        "versionless": false
+      },
+      "expected": {
+        "seq": null,
+        "seqConflict": null
+      }
+    },
+    {
+      "id": "empty-held-seq-ignores-negative-incoming-seq",
+      "row": "8 immutable",
+      "decision": "D4",
+      "description": "An empty held seq is only filled by a known positive incoming seq, never a negative number.",
+      "stored": {
+        "content": "m"
+      },
+      "incoming": {
+        "seq": -5,
+        "content": "m",
+        "versionless": false
+      },
+      "expected": {
+        "seq": null,
         "seqConflict": null
       }
     },

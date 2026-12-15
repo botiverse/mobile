@@ -34,14 +34,15 @@ internal fun RaftThreadScreenPayload.preserveStableTimelineFrom(
     preserveSelectedReactions: Boolean = true,
     preserveAuxiliaryProjectionFromPrevious: Boolean = false,
     refreshObservedMessageIds: Set<String>? = null,
-    sendEchoMatchPolicy: ThreadSendEchoMatchPolicy = ThreadSendEchoMatchPolicy.LegacyCompatible
+    sendEchoMatchPolicy: ThreadSendEchoMatchPolicy = ThreadSendEchoMatchPolicy.LegacyCompatible,
+    heldFacts: ThreadHeldFactsMerge = ThreadHeldFactsMerge.Legacy,
 ): RaftThreadScreenPayload {
     val visibleWindowMessages =
         if (
             (canLoadMoreBefore || previous.canLoadMoreBefore) &&
             messages.shouldRetainExpandedTimelineWindowFrom(previous.messages)
         ) {
-            messages.mergeIntoExpandedTimelineWindow(previous.messages)
+            messages.mergeIntoExpandedTimelineWindow(previous.messages, heldFacts)
         } else {
             messages
         }
@@ -83,14 +84,28 @@ internal fun RaftThreadScreenPayload.preserveStableTimelineFrom(
                     messages
                 }
             }
-            // RFC 077: a refreshed / catch-up copy without `delegatedBy` keeps the known label.
-            .withKnownDelegatedLabelsFrom(previous.messages + listOfNotNull(previous.originMessage))
-            // slock #17299: a refreshed / cached copy without `externalMentionSpans` keeps known spans for the same body.
-            .withKnownExternalMentionSpansFrom(previous.messages + listOfNotNull(previous.originMessage))
-            // RFC 077 PR 2b: a refreshed / restored copy never un-retracts a message.
-            .withKnownRetractionsFrom(previous.messages + listOfNotNull(previous.originMessage))
-            // Hands 2d3ecca4: a refreshed / catch-up copy read before an answer never reopens the ended card.
-            .withKnownActionCardsFrom(previous.messages + listOfNotNull(previous.originMessage))
+            .let { messages ->
+                when (heldFacts) {
+                    ThreadHeldFactsMerge.SyncCore ->
+                        messages.withHeldFactsThroughSyncCore(
+                            held = previous.messages,
+                            kind = ThreadIncomingCopy.FullRead,
+                            heldOrigin = previous.originMessage,
+                        )
+                    ThreadHeldFactsMerge.Legacy -> {
+                        val previousKnown = previous.messages + listOfNotNull(previous.originMessage)
+                        messages
+                            // RFC 077: a refreshed / catch-up copy without `delegatedBy` keeps the known label.
+                            .withKnownDelegatedLabelsFrom(previousKnown)
+                            // slock #17299: a refreshed / cached copy without `externalMentionSpans` keeps known spans for the same body.
+                            .withKnownExternalMentionSpansFrom(previousKnown)
+                            // RFC 077 PR 2b: a refreshed / restored copy never un-retracts a message.
+                            .withKnownRetractionsFrom(previousKnown)
+                            // Hands 2d3ecca4: a refreshed / catch-up copy read before an answer never reopens the ended card.
+                            .withKnownActionCardsFrom(previousKnown)
+                    }
+                }
+            }
             .preserveStableItemsFrom(previous.messages) { item -> item.id }
     val stableStatus =
         if (stableMessages.any { it.hasLocalSendState() } && status == "empty") {
@@ -117,15 +132,33 @@ internal fun RaftThreadScreenPayload.preserveStableTimelineFrom(
                 }
             }
             ?.let { origin ->
-                val known = (previous.messages + listOfNotNull(previous.originMessage)).firstOrNull { it.id == origin.id }
-                // RFC 077 PR 2b: whichever copy is known retracted (the kept one, the previous
-                // one, or this refresh's) wins; a retraction is never undone.
-                origin
-                    .withKnownDelegatedByFrom(known)
-                    .withKnownExternalMentionSpansFrom(known)
-                    .withKnownRetractionFrom(known)
-                    .withKnownRetractionFrom(originMessage)
-                    .withKnownActionCardFrom(known)
+                val known =
+                    previous.messages.firstOrNull { it.id == origin.id }
+                        ?: previous.originMessage?.takeIf { it.id == origin.id }
+                when (heldFacts) {
+                    ThreadHeldFactsMerge.SyncCore -> {
+                        val merged =
+                            if (known != null) {
+                                known.mergedThroughSyncCore(origin, ThreadIncomingCopy.FullRead)
+                            } else {
+                                origin
+                            }
+                        if (originMessage != null && originMessage.id == merged.id && originMessage.isRetracted && !merged.isRetracted) {
+                            merged.mergedThroughSyncCore(originMessage, ThreadIncomingCopy.FullRead)
+                        } else {
+                            merged
+                        }
+                    }
+                    ThreadHeldFactsMerge.Legacy ->
+                        // RFC 077 PR 2b: whichever copy is known retracted (the kept one, the previous
+                        // one, or this refresh's) wins; a retraction is never undone.
+                        origin
+                            .withKnownDelegatedByFrom(known)
+                            .withKnownExternalMentionSpansFrom(known)
+                            .withKnownRetractionFrom(known)
+                            .withKnownRetractionFrom(originMessage)
+                            .withKnownActionCardFrom(known)
+                }
             }
     val stableTasks =
         tasks
@@ -580,17 +613,24 @@ private fun List<RaftThreadMessageItem>.shouldRetainExpandedTimelineWindowFrom(
 }
 
 private fun List<RaftThreadMessageItem>.mergeIntoExpandedTimelineWindow(
-    previous: List<RaftThreadMessageItem>
+    previous: List<RaftThreadMessageItem>,
+    heldFacts: ThreadHeldFactsMerge = ThreadHeldFactsMerge.Legacy,
 ): List<RaftThreadMessageItem> {
     val incomingById = associateBy { it.id }
     val previousIds = previous.mapTo(mutableSetOf()) { it.id }
     return (
         previous.map { message ->
-            incomingById[message.id]
-                ?.withKnownDelegatedByFrom(message)
-                ?.withKnownExternalMentionSpansFrom(message)
-                ?.withKnownRetractionFrom(message)
-                ?: message
+            val incoming = incomingById[message.id]
+            when {
+                incoming == null -> message
+                heldFacts == ThreadHeldFactsMerge.SyncCore ->
+                    message.mergedThroughSyncCore(incoming, ThreadIncomingCopy.FullRead)
+                else ->
+                    incoming
+                        .withKnownDelegatedByFrom(message)
+                        .withKnownExternalMentionSpansFrom(message)
+                        .withKnownRetractionFrom(message)
+            }
         } +
             filterNot { message -> message.id in previousIds }
         ).sortedByThreadTimeline()
@@ -620,6 +660,7 @@ private inline fun <T, K> List<T>.preserveStableItemsFrom(
     previous: List<T>,
     keySelector: (T) -> K
 ): List<T> {
+    if (this === previous) return previous
     if (isEmpty() || previous.isEmpty()) return this
     val previousByKey = previous.associateBy(keySelector)
     var reusedAnyReference = false

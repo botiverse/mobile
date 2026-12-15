@@ -1065,8 +1065,12 @@ internal class ThreadRealtimeGapRecovery(
                                 .withRouteContext(initial)
                                 .preserveStableTimelineFrom(currentPayload)
                         var applied = false
+                        var rebased = false
+                        var rebasedCanonicalPayload: RaftThreadScreenPayload? = null
                         reducePayloadPatch { latestPayload ->
                             applied = false
+                            rebased = false
+                            rebasedCanonicalPayload = null
                             if (
                                 !staleTokenStillCurrent(
                                     staleToken,
@@ -1087,15 +1091,32 @@ internal class ThreadRealtimeGapRecovery(
                             applied = true
                             // Rows that landed during the suspension above are on [latestPayload],
                             // not on [currentPayload]: apply the catch-up to the timeline on screen now.
-                            val rebased =
+                            val nextApplied =
                                 if (latestPayload === currentPayload) {
                                     selected
                                 } else {
-                                    nextOnto(latestPayload)
+                                    rebased = true
+                                    val rebasedNext = nextOnto(latestPayload)
+                                    rebasedCanonicalPayload = rebasedNext
+                                    rebasedNext
                                         .withRouteContext(initial)
                                         .preserveStableTimelineFrom(latestPayload)
                                 }
-                            latestPayload.withThreadContentProjectionFrom(rebased)
+                            latestPayload.withThreadContentProjectionFrom(nextApplied)
+                        }
+                        // #wg-mobile-feedback:#378 step 1 (#6755 review): behind mobile_thread_merge_sync_core_v0,
+                        // cache the canonical pre-projection rebased payload so the memory cache reflects
+                        // rows that landed during the suspension (cachePayload strips transient local sends).
+                        val rebasedPayload = rebasedCanonicalPayload
+                        if (
+                            applied &&
+                            rebased &&
+                            rebasedPayload != null &&
+                            !rebasedPayload.durableLastKnown &&
+                            dataSource.refreshHeldFactsMergeFor(dataSource.currentReplyCacheProvenance()?.serverId) ==
+                                ThreadHeldFactsMerge.SyncCore
+                        ) {
+                            dataSource.cacheCanonicalPayload(rebasedPayload, visiblePayloadOwnerScopeId)
                         }
                         val added = pageMessages.count { message -> message.id !in currentIds }
                         diagnosticsLogger?.invoke(

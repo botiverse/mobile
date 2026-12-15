@@ -524,6 +524,14 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
 const val MOBILE_THREAD_OPEN_GAP_HOLD_V0_FEATURE_FLAG_KEY: String = "mobile_thread_open_gap_hold_v0"
 
 /**
+ * Thread screen merge via `:message-sync-core` (#wg-mobile-feedback:#378, Step 1 refresh path):
+ * routes thread screen merges through [build.raft.messagesync.core.mergeMessageLattice] so per-field
+ * rules live in one place, while keeping the legacy merge path intact until Step 6. Per server,
+ * default OFF (unresolved or missing evaluates false); remotely killable without a release.
+ */
+const val MOBILE_THREAD_MERGE_SYNC_CORE_V0_FEATURE_FLAG_KEY: String = "mobile_thread_merge_sync_core_v0"
+
+/**
  * Sync Core silent background prefetch, Phase 1 (#proj-mobile:#604, RFC v2; default OFF): while a channel
  * is open, the latest page of the task conversations and reply threads in its viewport is fetched in the
  * background ([SyncCoreBackgroundPrefetchQueue], `X-Raft-Prefetch: p1`) into the stores their open reads,
@@ -665,6 +673,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     AGENT_RUNTIME_OAR_MINIMAX_CODE_FEATURE_FLAG_KEY,
     // Thread open gap hold (#proj-mobile:#601, default OFF; FFA rule for internal servers).
     MOBILE_THREAD_OPEN_GAP_HOLD_V0_FEATURE_FLAG_KEY,
+    // Thread screen merge via :message-sync-core (#wg-mobile-feedback:#378, default OFF; killable without release).
+    MOBILE_THREAD_MERGE_SYNC_CORE_V0_FEATURE_FLAG_KEY,
     // Sync Core silent background prefetch, Phase 1 (#proj-mobile:#604, default OFF).
     MOBILE_SYNC_CORE_PREFETCH_V0_FEATURE_FLAG_KEY,
     // Agent status chips above the composer (#proj-mobile:#640, default OFF; on for internal servers).
@@ -1327,6 +1337,10 @@ class SharedServerFeatureFlags(
     /** Thread open gap hold ([MOBILE_THREAD_OPEN_GAP_HOLD_V0_FEATURE_FLAG_KEY]): per server, default OFF. */
     @RaftCoreInternalApi fun isThreadOpenGapHoldEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, MOBILE_THREAD_OPEN_GAP_HOLD_V0_FEATURE_FLAG_KEY)
+
+    /** Thread screen merge via `:message-sync-core` ([MOBILE_THREAD_MERGE_SYNC_CORE_V0_FEATURE_FLAG_KEY]): per server, default OFF. */
+    @RaftCoreInternalApi fun isThreadMergeSyncCoreEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, MOBILE_THREAD_MERGE_SYNC_CORE_V0_FEATURE_FLAG_KEY)
 
     /**
      * Agent failed-turn notice & Retry gate (`#wg-mobile-sync:#420`, botiverse/slock
