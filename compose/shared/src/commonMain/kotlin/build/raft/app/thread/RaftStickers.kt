@@ -32,11 +32,15 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import build.raft.app.ComposerIconButton
 import build.raft.app.RaftLucideIconName
-import build.raft.app.RaftViewCaptureRef
+import build.raft.app.RaftPendingAttachmentItem
+import build.raft.app.data.DataResult
+import build.raft.app.data.runCatchingPreservingCancellation
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.NonCancellable
 import org.jetbrains.compose.resources.imageResource
 import build.raft.app.data.PlatformFile
 import build.raft.app.data.raftSharedPreferenceStore
-import build.raft.app.raftCaptureRef
 import build.raft.app.resources.*
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonVariant
@@ -53,10 +57,79 @@ private val poses = 0..8
 
 // A filename is a display hint only. Always render the actual attachment on receipt.
 internal fun raftStickerPose(name: String, mime: String?): Int? {
-    if (mime?.substringBefore(';')?.trim()?.lowercase() != "image/png") return null
-    return poses.firstOrNull { name == "$OtterPrefix$it.png" }
+    val ext = when (mime?.substringBefore(';')?.trim()?.lowercase()) {
+        "image/png" -> "png"
+        "image/webp" -> "webp"
+        else -> return null
+    }
+    return poses.firstOrNull { name == "$OtterPrefix$it.$ext" }
 }
 
+internal expect fun encodeOtterWebp(bitmap: ImageBitmap): ByteArray
+
+internal fun stickerFile(pose: Int, bytes: ByteArray) = PlatformFile(
+    id = newThreadSendRandomId(),
+    fileName = "$OtterPrefix$pose.webp",
+    mimeType = "image/webp",
+    sizeBytes = bytes.size.toLong(),
+    bytes = bytes,
+)
+
+private fun ThreadRouteComposerActions.stickerAuthority() =
+    if (payload.canSend && !threadLimitLocked && renderSlice.writeActionsEnabled)
+        dataSource.captureThreadLocalSendAuthority(threadViewModel.state.value, replyCacheProvenance)
+    else null
+
+// Use the same optimistic row, journal and retry as a regular send, without taking
+// ownership of the composer's draft, queued files, mentions, or task mode.
+private suspend fun ThreadRouteComposerActions.sendSticker(
+    authority: ThreadLocalSendAuthority,
+    file: PlatformFile,
+    current: () -> ThreadRouteComposerActions,
+): Boolean {
+    val channel = payload.composerSendTargetChannelId() ?: return false
+    fun valid(): Boolean {
+        val now = current()
+        return now.threadInstanceKey == threadInstanceKey && now.currentServerId == currentServerId &&
+            now.currentSession?.user?.id == currentSession?.user?.id &&
+            now.payload.composerSendTargetChannelId() == channel && now.stickerAuthority() == authority
+    }
+    if (!valid()) return false
+    val expected = dataSource.captureExternalShareSendAuthority() ?: return false
+    if (expected.accountId != currentSession?.user?.id || expected.serverId != currentServerId || !valid()) return false
+    val result = dataSource.uploadSticker(channel, file, expected)
+    if (result !is DataResult.Content) return false
+    val item = result.data.attachments.singleOrNull() ?: return false
+    val id = item.id.value
+    var admitted = false
+    try {
+        if (!valid()) return false
+        val context = RaftThreadPendingSendContext(
+            channelId = channel,
+            body = threadComposerMessageBodyForSend("", 1),
+            attachmentIds = listOf(id),
+            attachments = listOf(RaftPendingAttachmentItem(
+                id = id, fileName = item.name, sizeBytes = item.sizeBytes, mimeType = item.mimeType
+            )),
+            mentionChannelId = composerSurface.mentionScopeChannelId,
+            parentMessageId = composerSurface.parentMessageId,
+            streamChannelId = composerSurface.streamChannelId,
+            memberScopedMentions = payload.memberScopedMentions,
+            randomId = newThreadSendRandomId(),
+        )
+        val localId = ThreadLocalSendNextId.next(payload.instanceId)
+        val message = buildThreadPendingSendMessage(
+            localId, context, currentSession, buildThreadPendingSendTimestampLabel(bridge, payload.nowEpochMillis)
+        )
+        admitted = threadViewModel.admitLocalSend(message, authority.provenance, authority.route)
+        if (admitted) sendPendingLocalMessage(localId, context, startedFromComposer = false, authority = authority)
+        return admitted
+    } finally {
+        if (!admitted) withContext(NonCancellable) { dataSource.discardDraftAttachment(currentServerId, id) }
+    }
+}
+
+private data class StickerArt(val bitmap: ImageBitmap, val plain: Boolean)
 private data class Pick(val pose: Int?, val original: (() -> Unit)?)
 private val LocalPick = compositionLocalOf<((Int?, (() -> Unit)?) -> Unit)?> { null }
 
@@ -92,59 +165,37 @@ internal fun RaftStickerHost(actions: ThreadRouteComposerActions?, active: Boole
     val owner = actions?.currentSession?.user?.id
     val server = actions?.currentServerId
     val target = actions?.threadInstanceKey
-    val allowed = actions != null && active && !actions.threadLimitLocked && actions.renderSlice.writeActionsEnabled
+    val allowed = actions != null && active && actions.payload.canSend && !actions.threadLimitLocked && actions.renderSlice.writeActionsEnabled
     var pick by remember(owner, server, target, allowed) { mutableStateOf<Pick?>(null) }
     val open = remember(owner, server, target, allowed) {
         { pose: Int?, original: (() -> Unit)? -> pick = Pick(pose, original) }
     }
     CompositionLocalProvider(LocalPick provides open.takeIf { allowed }) { content() }
     if (actions == null) return
-    val request = pick ?: return
     val latest by rememberUpdatedState(actions)
-    key(owner, server, target) {
+    key(owner, server, target, allowed) {
+        val encoded = remember { mutableMapOf<Int, ByteArray>() }
+        val request = pick ?: return
         val scope = rememberCoroutineScope()
         val prefs = remember(owner, server) { "raft.stickers.otter.v1.$server.$owner" }
         var busy by remember { mutableStateOf(false) }
         StickerSheet(
             request, prefs, busy,
             dismiss = { if (!busy) pick = null },
-            attach = { pose, capture ->
-                val draft = actions.composerDraftViewModel.state.value.draftKey
-                if (!busy && !draft.isNullOrBlank()) {
+            attach = { pose, artwork ->
+                if (!busy) {
                     busy = true
                     scope.launch {
                         try {
-                            val uri = capture.captureToPngFile().fileRef
-                            if (uri == null) {
-                                actions.bridge.toast(actions.genericThreadErrorLabel)
-                                return@launch
-                            }
-                            val route = latest
-                            if (route.composerDraftViewModel.state.value.draftKey != draft ||
-                                !route.threadViewModel.state.value.writeActionsEnabled || route.threadLimitLocked ||
-                                route.threadInstanceKey != target || route.currentSession?.user?.id != owner ||
-                                route.currentServerId != server
-                            ) {
-                                actions.bridge.retireFilePreviewTemporaryFiles("sticker", listOf(uri))
-                                return@launch
-                            }
-                            val file = PlatformFile(
-                                id = uri.substringAfterLast('/').removeSuffix(".png"),
-                                fileName = "$OtterPrefix$pose.png",
-                                mimeType = "image/png",
-                                fileRef = uri,
-                                previewUri = uri,
-                                source = "composer_image_editor",
-                            )
-                            // Stage through the same admission, retries, cleanup and send button as photos.
-                            route.coroutineScope.launch {
-                                if (!route.uploadComposerAttachmentFiles(listOf(file)) &&
-                                    route.composerDraftViewModel.state.value.uploadedAttachments.none { it.fileRef == uri }
-                                ) {
-                                    route.bridge.retireFilePreviewTemporaryFiles("sticker", listOf(uri))
-                                }
-                            }
-                            pick = null
+                            val sent = runCatchingPreservingCancellation {
+                                val authority = actions.stickerAuthority() ?: return@runCatchingPreservingCancellation false
+                                val bytes = if (artwork.plain) encoded[pose] else null
+                                val data = bytes ?: withContext(Dispatchers.Default) {
+                                    encodeOtterWebp(artwork.bitmap)
+                                }.also { if (artwork.plain) encoded[pose] = it }
+                                actions.sendSticker(authority, stickerFile(pose, data)) { latest }
+                            }.getOrDefault(false)
+                            if (sent) pick = null else actions.bridge.toast(actions.genericThreadErrorLabel)
                         } finally {
                             busy = false
                         }
@@ -233,7 +284,7 @@ private fun StickerSheet(
     prefs: String,
     busy: Boolean,
     dismiss: () -> Unit,
-    attach: (Int, RaftViewCaptureRef) -> Unit,
+    attach: (Int, StickerArt) -> Unit,
 ) {
     val atlas = imageResource(Res.drawable.raft_sticker_otters)
     val store = remember { raftSharedPreferenceStore() }
@@ -242,14 +293,22 @@ private fun StickerSheet(
     }
     var pose by remember { mutableStateOf(request.pose) }
     var caption by remember { mutableStateOf("") }
-    var capture by remember { mutableStateOf<RaftViewCaptureRef?>(null) }
+
     val selected = pose
+    val preview = selected?.let { stickerArtwork(atlas, it, caption.trim()) }
+    val sendRaw: (Int) -> Unit = { n ->
+        val raw = ImageBitmap(512, 512)
+        CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, androidx.compose.ui.graphics.Canvas(raw), Size(512f, 512f)) {
+            drawOtter(atlas, n, 512)
+        }
+        attach(n, StickerArt(raw, true))
+    }
     RaftSheet(
-        title = stringResource(Res.string.thread_otter_title),
+        title = stringResource(if (busy) Res.string.thread_forward_sending else Res.string.thread_otter_title),
         onDismissRequest = dismiss,
         showClose = true,
         rowActions = {
-            if (selected != null) {
+            if (selected != null && preview != null) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     RaftButton(
                         text = stringResource(if (selected in saved) Res.string.thread_otter_unstar else Res.string.thread_otter_star),
@@ -261,12 +320,12 @@ private fun StickerSheet(
                         }
                     )
                     RaftButton(
-                        text = stringResource(Res.string.thread_otter_attach),
+                        text = stringResource(Res.string.common_send),
                         modifier = Modifier.weight(1.3f),
                         variant = RaftButtonVariant.Primary,
-                        enabled = capture != null && atlas.width >= 3 && !busy,
+                        enabled = atlas.width >= 3 && !busy,
                         loading = busy,
-                        onClick = { capture?.let { attach(selected, it) } }
+                        onClick = { attach(selected, StickerArt(preview, caption.isBlank())) }
                     )
                 }
             }
@@ -277,12 +336,12 @@ private fun StickerSheet(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (selected != null) {
-                val artwork = stickerArtwork(atlas, selected, caption.trim())
+            if (selected != null && preview != null) {
+                val artwork = preview
                 val label = stringResource(Res.string.thread_otter_pose, selected + 1)
                 Canvas(
                     Modifier.size(168.dp).semantics { contentDescription = label }
-                        .raftCaptureRef(onRef = { capture = it }, render = { artwork })
+
                 ) {
                     drawImage(
                         artwork, dstSize = IntSize(size.width.toInt(), size.height.toInt()),
@@ -305,6 +364,7 @@ private fun StickerSheet(
                 }
                 RaftTextField(
                     value = caption,
+                    enabled = !busy,
                     onValueChange = { if (it.length <= 8) caption = it.replace('\n', ' ') },
                     placeholder = stringResource(Res.string.thread_otter_caption),
                     modifier = Modifier.fillMaxWidth(),
@@ -320,19 +380,19 @@ private fun StickerSheet(
             }
             if (selected == null && saved.isNotEmpty()) {
                 RaftText(stringResource(Res.string.thread_otter_saved), style = RaftTheme.typography.callout)
-                StickerGrid(atlas, saved, busy) { pose = it }
+                StickerGrid(atlas, saved, busy, sendRaw) { pose = it }
             }
-            if (selected == null) StickerGrid(atlas, poses.toList(), busy) { pose = it }
+            if (selected == null) StickerGrid(atlas, poses.toList(), busy, sendRaw) { pose = it }
         }
     }
 }
 
 @Composable
-private fun StickerGrid(atlas: ImageBitmap, items: List<Int>, busy: Boolean, choose: (Int) -> Unit) {
+private fun StickerGrid(atlas: ImageBitmap, items: List<Int>, busy: Boolean, send: (Int) -> Unit, choose: (Int) -> Unit) {
     items.chunked(3).forEach { row ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             row.forEach { n ->
-                OtterTile(atlas, n, Modifier.size(80.dp).raftClickable(enabled = !busy, onClick = { choose(n) }))
+                OtterTile(atlas, n, Modifier.size(80.dp).raftClickable(enabled = !busy, onClick = { send(n) }, onLongClick = { choose(n) }))
             }
         }
     }
