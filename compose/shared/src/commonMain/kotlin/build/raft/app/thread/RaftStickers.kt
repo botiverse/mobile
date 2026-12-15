@@ -30,11 +30,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import build.raft.app.ComposerIconButton
 import build.raft.app.RaftAppSpacing
 import build.raft.app.ReplyCacheProvenance
 import build.raft.app.data.AttachmentUploadCapabilities
-import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftPendingAttachmentItem
 import build.raft.app.data.DataResult
 import build.raft.app.data.runCatchingPreservingCancellation
@@ -167,14 +165,9 @@ private data class Pick(val pose: Int?, val original: (() -> Unit)?)
 private val LocalPick = compositionLocalOf<((Int?, (() -> Unit)?) -> Unit)?> { null }
 
 @Composable
-internal fun RaftStickerButton(enabled: Boolean) {
-    val open = LocalPick.current ?: return
-    ComposerIconButton(
-        icon = RaftLucideIconName.SmilePlus,
-        enabled = enabled,
-        contentDescription = stringResource(Res.string.thread_otter_title),
-        onClick = { open(null, null) }
-    )
+internal fun raftStickerPickerAction(): (() -> Unit)? {
+    val open = LocalPick.current ?: return null
+    return { open(null, null) }
 }
 
 @Composable

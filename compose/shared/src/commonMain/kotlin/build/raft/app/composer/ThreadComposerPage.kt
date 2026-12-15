@@ -2,6 +2,8 @@ package build.raft.app
 
 import build.raft.app.assistant.threadComposerComposing
 import build.raft.app.resources.*
+import build.raft.designsystem.components.RaftDropdownMenu
+import build.raft.designsystem.components.RaftMenuItem
 import build.raft.app.settings.matches
 import build.raft.app.settings.raftComposerModEnterKeyLabel
 import build.raft.app.shell.raftWindowWide
@@ -197,6 +199,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
@@ -1432,22 +1435,6 @@ internal fun threadComposerActiveSendKey(
     composerSendKey: RaftComposerSendKey,
 ): RaftComposerSendKey = if (expanded) RaftComposerSendKey.ModEnter else composerSendKey
 
-/**
- * Whether the composer toolbar shows `"⌘Enter to send"` / `"Ctrl+Enter to send"` (web
- * `MessageInput.tsx`, slock #16598 / #16767): always shown while expanded (even on an empty box);
- * while collapsed, shown only in [RaftComposerSendKey.ModEnter] mode while composing.
- */
-internal fun threadComposerShowsSendKeyHint(
-    showSendKeyHint: Boolean,
-    hardwareKeyboardConnected: Boolean,
-    expanded: Boolean,
-    composerSendKey: RaftComposerSendKey,
-    composing: Boolean,
-): Boolean =
-    showSendKeyHint &&
-        hardwareKeyboardConnected &&
-        (expanded || (composerSendKey == RaftComposerSendKey.ModEnter && composing))
-
 /** Height kept for the latest messages strip above an expanded composer (web `h-30` = 120px). */
 internal val ThreadComposerExpandedMessageListStripHeight = 120.dp
 
@@ -1494,14 +1481,6 @@ internal class ThreadComposerExpandState {
  */
 internal val LocalThreadComposerExpandState =
     staticCompositionLocalOf<ThreadComposerExpandState?> { null }
-
-/**
- * Whether a composer under it renders the `"⌘Enter to send"` / `"Ctrl+Enter to send"` hint in
- * [RaftComposerSendKey.ModEnter] mode (web `ComposerSendKeyHintShownContext`, slock #16598).
- * [SendPromptDialog] sets this to `false` so its Send button stays the sole call to action while
- * the keyboard shortcut itself continues to send.
- */
-internal val LocalThreadComposerShowSendKeyHint = compositionLocalOf { true }
 
 internal fun threadComposerImeAction(composerUsesImeAction: Boolean): ImeAction =
     if (composerUsesImeAction) ImeAction.Send else ImeAction.Default
@@ -4747,10 +4726,8 @@ private fun ThreadComposerContentLeafBody(
                         composerEnabled = composerEnabled,
                         isSegmentedQuoteComposer = isSegmentedQuoteComposer,
                         quoteCount = quoteController.quoteCount,
-                        hasReplyTextForSend = hasReplyTextForSend,
                         hardwareKeyboardConnected = hardwareKeyboardConnected,
                         composerExpanded = composerExpanded,
-                        composerSendKey = composerSendKey,
                         activeComposerSendKey = activeComposerSendKey,
                         asTask = asTask,
                         onToggleAsTask = { newValue ->
@@ -4971,6 +4948,14 @@ private fun ThreadComposerPendingMentionCard(
     )
 }
 
+private class RaftComposerAttachmentAction(
+    val icon: RaftLucideIconName,
+    val label: String,
+    val longClickLabel: String? = null,
+    val onLongClick: (() -> Unit)? = null,
+    val onClick: () -> Unit,
+)
+
 @Composable
 private fun ThreadComposerToolbarRow(
     state: ThreadComposerUiState,
@@ -4978,10 +4963,8 @@ private fun ThreadComposerToolbarRow(
     composerEnabled: Boolean,
     isSegmentedQuoteComposer: Boolean,
     quoteCount: Int,
-    hasReplyTextForSend: Boolean,
     hardwareKeyboardConnected: Boolean,
     composerExpanded: Boolean,
-    composerSendKey: RaftComposerSendKey,
     activeComposerSendKey: RaftComposerSendKey,
     asTask: Boolean,
     onToggleAsTask: (Boolean) -> Unit,
@@ -4995,136 +4978,125 @@ private fun ThreadComposerToolbarRow(
     onEvent: (action: String, value: String?, asTask: Boolean?, attachmentId: String?) -> Unit,
 ) {
     RaftEmbeddedControls {
-        Row(
-            modifier =
-                Modifier
-                    .raftSlot("composer-toolbar")
-                    .composerToolbarBleed()
-                    .fillMaxWidth()
-                    .heightIn(min = ThreadComposerToolbarMinHeight),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                modifier =
-                    Modifier
-                        .raftSlot("composer-actions")
-                        .heightIn(min = ThreadComposerToolbarMinHeight),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ThreadComposerLeftActionGroupSpacing)
-            ) {
-                if (state.attachmentActionsEnabled) {
-                    val cameraAvailable = remember { raftComposerCameraAvailable() }
-                    // Gallery / camera / file, in that order (artin, task #1096). Camera
-                    // used to exist only as this button's long-press, which meant nobody
-                    // found it; the long-press stays so existing muscle memory keeps
-                    // working, and the dedicated button is what makes it discoverable.
-                    ComposerIconButton(
-                        icon = RaftLucideIconName.ImagePlus,
-                        enabled = composerEnabled,
-                        contentDescription = stringResource(Res.string.composer_add_image),
-                        longClickLabel = if (cameraAvailable) stringResource(Res.string.composer_take_photo) else null,
-                        onLongClick = if (cameraAvailable) {
-                            { onEvent(threadComposerImageAction(longPress = true), null, null, null) }
-                        } else {
-                            null
-                        },
-                        onClick = {
-                            onEvent(threadComposerImageAction(longPress = false), null, null, null)
-                        }
-                    )
-                    if (cameraAvailable) {
-                        ComposerIconButton(
-                            icon = RaftLucideIconName.Camera,
-                            enabled = composerEnabled,
-                            contentDescription = stringResource(Res.string.composer_take_photo),
-                            onClick = {
-                                // longPress = true is what makes this the camera: it emits
-                                // captureImage, so capture keeps its existing confirm/cancel
-                                // editor step and nothing reaches the pending tray until the
-                                // user confirms. Flipping it to false silently turns this
-                                // button into a second gallery entry.
-                                //
-                                // No test covers this call site. commonTest cannot drive
-                                // Compose and the composer has no visual host, so nothing in
-                                // the repo can reach ComposerIconButton. The helper's mapping
-                                // is tested (ThreadPayloadTest), but the argument passed here
-                                // is not -- do not read that test as guarding this line.
-                                onEvent(threadComposerImageAction(longPress = true), null, null, null)
-                            }
-                        )
-                    }
-                    ComposerIconButton(
-                        icon = RaftLucideIconName.Paperclip,
-                        enabled = composerEnabled,
-                        contentDescription = stringResource(Res.string.composer_attach_file),
-                        onClick = { onEvent("attachFile", null, null, null) }
-                    )
-                    if (state.attachmentReorderEnabled) {
-                        build.raft.app.thread.RaftStickerButton(composerEnabled)
-                    }
+        val modEnterKeyLabel = raftComposerModEnterKeyLabel(raftPlatformShortcutsUseCommand())
+        val cameraAvailable = remember { raftComposerCameraAvailable() }
+        // Use the same callbacks for direct buttons and overflow menu items.
+        val attachments = mutableListOf<RaftComposerAttachmentAction>()
+        if (state.attachmentActionsEnabled) {
+            val camera = if (cameraAvailable) {
+                RaftComposerAttachmentAction(RaftLucideIconName.Camera, stringResource(Res.string.composer_take_photo)) {
+                    onEvent(threadComposerImageAction(longPress = true), null, null, null)
                 }
+            } else null
+            attachments += RaftComposerAttachmentAction(
+                RaftLucideIconName.ImagePlus, stringResource(Res.string.composer_add_image),
+                longClickLabel = camera?.label, onLongClick = camera?.onClick,
+            ) { onEvent(threadComposerImageAction(longPress = false), null, null, null) }
+            if (camera != null) attachments += camera
+            attachments += RaftComposerAttachmentAction(
+                RaftLucideIconName.Paperclip, stringResource(Res.string.composer_attach_file),
+            ) { onEvent("attachFile", null, null, null) }
+            val openStickers = build.raft.app.thread.raftStickerPickerAction()
+            if (state.attachmentReorderEnabled && openStickers != null) {
+                attachments += RaftComposerAttachmentAction(
+                    RaftLucideIconName.SmilePlus, stringResource(Res.string.thread_otter_title), onClick = openStickers,
+                )
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ThreadComposerRightActionGroupSpacing)
-            ) {
-                if (isSegmentedQuoteComposer) {
-                    ThreadComposerQuoteCountBadge(count = quoteCount)
-                }
-                val composingForChrome = hasReplyTextForSend || state.pendingAttachments.isNotEmpty()
-                val modEnterKeyLabel = raftComposerModEnterKeyLabel(raftPlatformShortcutsUseCommand())
-                if (
-                    threadComposerShowsSendKeyHint(
-                        showSendKeyHint = LocalThreadComposerShowSendKeyHint.current,
-                        hardwareKeyboardConnected = hardwareKeyboardConnected,
-                        expanded = composerExpanded,
-                        composerSendKey = composerSendKey,
-                        composing = composingForChrome,
-                    )
-                ) {
-                    Text(
-                        text =
-                            stringResource(
-                                Res.string.composer_send_key_hint,
-                                modEnterKeyLabel,
-                            ),
-                        modifier = Modifier.testTag(ThreadComposerSendKeyHintTestTag),
-                        style = RaftType.Caption.copy(color = RaftColor.ForegroundHint),
-                        color = RaftColor.ForegroundHint,
-                        maxLines = 1,
-                    )
-                }
-                if (surface.showTaskButton) {
-                    Row(
-                        modifier = Modifier
-                            .testTag("composer-as-task-toggle")
-                            // The whole label row is the checkbox (one target, checkbox role).
-                            .toggleable(value = asTask, enabled = composerEnabled, role = Role.Checkbox, onValueChange = onToggleAsTask)
-                            .heightIn(min = 18.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(ThreadComposerToolbarLabelSpacing)
-                    ) {
-                        RaftCheckboxIndicator(checked = asTask, enabled = composerEnabled)
-                        // raft-ui `ComposerToolbarLabel`: text-callout (14/20) semibold on
-                        // foreground, foreground-disabled when the composer is off.
-                        val labelColor = if (composerEnabled) RaftColor.TextBlack else RaftColor.ForegroundDisabled
-                        Text(
-                            text = stringResource(Res.string.thread_composer_as_task),
-                            style =
-                                RaftType.Caption
-                                    .withRaftFontWeight(FontWeight.SemiBold)
-                                    .copy(fontSize = 14.sp, lineHeight = 20.sp, color = labelColor),
-                            color = labelColor
+        }
+        RaftComposerToolbarLayout(
+            attachments = attachments,
+            enabled = composerEnabled,
+            compactMenu = { firstHidden ->
+                if (firstHidden < attachments.size || surface.showTaskButton || (canExpandComposer && !composerExpanded)) {
+                    var open by remember(state.instanceId, composerEnabled) { mutableStateOf(false) }
+                    Box {
+                        ComposerIconButton(
+                            icon = RaftLucideIconName.Plus,
+                            enabled = composerEnabled,
+                            contentDescription = stringResource(Res.string.common_add),
+                            modifier = Modifier.threadComposerSuggestionKeepsEditorFocus(),
+                            onClick = { open = true },
                         )
+                        RaftDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                            attachments.drop(firstHidden).forEach { action ->
+                                RaftMenuItem(
+                                    text = action.label,
+                                    onClick = { open = false; action.onClick() },
+                                )
+                            }
+                            if (surface.showTaskButton) {
+                                RaftMenuItem(
+                                    text = stringResource(Res.string.thread_composer_as_task),
+                                    checked = asTask,
+                                    onClick = { open = false; onToggleAsTask(!asTask) },
+                                )
+                            }
+                            if (canExpandComposer && !composerExpanded) {
+                                RaftMenuItem(
+                                    text = stringResource(Res.string.composer_expand),
+                                    onClick = { open = false; onExpandToggle() },
+                                )
+                            }
+                        }
                     }
                 }
+            },
+            task = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(ThreadComposerRightActionGroupSpacing)
+                ) {
+                    if (surface.showTaskButton) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .testTag("composer-as-task-toggle")
+                                // The whole label row is the checkbox (one target, checkbox role).
+                                .toggleable(value = asTask, enabled = composerEnabled, role = Role.Checkbox, onValueChange = onToggleAsTask)
+                                .heightIn(min = 18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(ThreadComposerToolbarLabelSpacing)
+                        ) {
+                            RaftCheckboxIndicator(checked = asTask, enabled = composerEnabled)
+                            // raft-ui `ComposerToolbarLabel`: text-callout (14/20) semibold on
+                            // foreground, foreground-disabled when the composer is off.
+                            val labelColor = if (composerEnabled) RaftColor.TextBlack else RaftColor.ForegroundDisabled
+                            Text(
+                                text = stringResource(Res.string.thread_composer_as_task),
+                                style =
+                                    RaftType.Caption
+                                        .withRaftFontWeight(FontWeight.SemiBold)
+                                        .copy(fontSize = 14.sp, lineHeight = 20.sp, color = labelColor),
+                                color = labelColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            },
+            voice = {
                 ThreadVoiceDictationToolbarButton(
                     host = voiceDictationHost,
                     composerEditable = composerEnabled,
                     onStart = onStartVoiceDictation,
                     modifier = Modifier.threadComposerSuggestionKeepsEditorFocus(),
                 )
+            },
+            activeTask = {
+                if (surface.showTaskButton && asTask) {
+                    ComposerIconButton(
+                        icon = RaftLucideIconName.SquareCheckBig,
+                        enabled = composerEnabled,
+                        contentDescription = stringResource(Res.string.thread_composer_as_task),
+                        onClick = { onToggleAsTask(false) },
+                    )
+                }
+            },
+            quote = {
+                if (isSegmentedQuoteComposer) ThreadComposerQuoteCountBadge(count = quoteCount)
+            },
+            expand = {
                 if (canExpandComposer && !composerExpanded) {
                     // Web ComposerExpandButton (slock #16670 / #16767): last before
                     // Send while collapsed; once expanded, Collapse sits at the end
@@ -5140,6 +5112,8 @@ private fun ThreadComposerToolbarRow(
                         onClick = onExpandToggle,
                     )
                 }
+            },
+            send = {
                 ComposerSendButton(
                     enabled = canSend,
                     sending =
@@ -5155,6 +5129,98 @@ private fun ThreadComposerToolbarRow(
                         },
                     onClick = onSend,
                 )
+            },
+        )
+    }
+}
+
+// Use the composer pane, not the window width. A tablet with a hardware keyboard
+// can show a phone-sized pane alongside navigation and a software keyboard.
+@Composable
+private fun RaftComposerToolbarLayout(
+    attachments: List<RaftComposerAttachmentAction>,
+    enabled: Boolean,
+    compactMenu: @Composable (Int) -> Unit,
+    task: @Composable () -> Unit,
+    voice: @Composable () -> Unit,
+    activeTask: @Composable () -> Unit,
+    quote: @Composable () -> Unit,
+    expand: @Composable () -> Unit,
+    send: @Composable () -> Unit,
+) {
+    SubcomposeLayout(
+        modifier = Modifier.raftSlot("composer-toolbar").composerToolbarBleed()
+            .fillMaxWidth().heightIn(min = ThreadComposerToolbarMinHeight),
+    ) { constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        fun measureSlot(key: String, content: @Composable () -> Unit): Placeable =
+            subcompose(key) { Box { content() } }.single().measure(loose)
+        val submit = measureSlot("send", send)
+        val mic = measureSlot("voice", voice)
+        val taskLabel = measureSlot("task", task)
+        val toggle = measureSlot("expand", expand)
+        val count = measureSlot("quote", quote)
+        val files = attachments.map { action ->
+            measureSlot(action.icon.name) {
+                ComposerIconButton(
+                    icon = action.icon, enabled = enabled, contentDescription = action.label,
+                    longClickLabel = action.longClickLabel, onLongClick = action.onLongClick,
+                    onClick = action.onClick,
+                )
+            }
+        }
+        val preferredGap = ThreadComposerRightActionGroupSpacing.roundToPx()
+        val fileGap = ThreadComposerLeftActionGroupSpacing.roundToPx()
+        val minGap = RaftAppSpacing.Xs.roundToPx()
+        val actions = listOf(mic, taskLabel, toggle, count).filter { it.width > 0 }
+        val controlsWidth = submit.width + actions.sumOf { it.width } + files.sumOf { it.width }
+        val gaps = actions.size + files.size
+        val compact = controlsWidth + gaps * minGap > constraints.maxWidth
+        val taskControl = if (compact) measureSlot("selected", activeTask) else taskLabel
+        val right = if (compact) listOf(mic, taskControl, count).filter { it.width > 0 } else actions
+        val rightWidth = submit.width + right.sumOf { it.width }
+        // The Add trigger and Send are the same embedded icon size. Pack the
+        // highest-priority actions in order before subcomposing the remaining menu.
+        var visible = files.size
+        var used = controlsWidth
+        if (compact) {
+            visible = 0
+            used = rightWidth + submit.width
+            for (file in files) {
+                if (used + file.width + (right.size + visible + 2) * minGap > constraints.maxWidth) break
+                used += file.width
+                visible++
+            }
+        }
+        val start = buildList {
+            addAll(files.take(visible))
+            if (compact) add(measureSlot("more") { compactMenu(visible) })
+        }
+        val preferred = used + (start.size - 1).coerceAtLeast(0) * fileGap +
+            (right.size + if (start.isEmpty()) 0 else 1) * preferredGap
+        val width = constraints.constrainWidth(preferred)
+        val gap = if (preferred <= width) preferredGap else minGap
+        val height = constraints.constrainHeight(maxOf(
+            submit.height, right.maxOfOrNull { it.height } ?: 0, start.maxOfOrNull { it.height } ?: 0,
+        ))
+        layout(width, height) {
+            var end = width
+            fun placeEnd(item: Placeable) {
+                if (item.width == 0) return
+                end -= item.width
+                item.placeRelative(end, (height - item.height) / 2)
+                end -= gap
+            }
+            placeEnd(submit)
+            if (!compact) placeEnd(toggle)
+            placeEnd(mic)
+            if (taskControl.width <= end) placeEnd(taskControl)
+            if (count.width <= end) placeEnd(count)
+            var x = 0
+            for (item in start) {
+                if (x + item.width > end) break
+                item.placeRelative(x, (height - item.height) / 2)
+                x += item.width + minOf(gap, fileGap)
             }
         }
     }
