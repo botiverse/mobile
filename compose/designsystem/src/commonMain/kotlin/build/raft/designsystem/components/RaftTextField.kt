@@ -330,6 +330,59 @@ fun RaftTextField(
     addonVariant: RaftTextFieldAddonVariant = RaftTextFieldAddonVariant.Default,
     size: RaftTextFieldSize = RaftTextFieldSize.Lg,
 ) {
+    RaftTextFieldBox(
+        state = state,
+        modifier = modifier,
+        placeholder = placeholder,
+        enabled = enabled,
+        readOnly = readOnly,
+        invalid = invalid,
+        leading = leading,
+        trailing = trailing,
+        prefix = prefix,
+        suffix = suffix,
+        keyboardOptions = keyboardOptions,
+        onKeyboardAction = onKeyboardAction,
+        outputTransformation = outputTransformation,
+        interactionSource = interactionSource,
+        trailingAction = trailingAction,
+        leadingAction = leadingAction,
+        addonVariant = addonVariant,
+        size = size,
+    )
+}
+
+/**
+ * The [RaftTextField] on a [TextFieldState], with what only the design system's own controls
+ * set: [toolbar] is a field in a toolbar row among picker triggers and `md` buttons
+ * ([RaftFitToolbar]'s search). It takes their type, `text-control` (14/22 with a finger, 13/18
+ * with a mouse), not the field's 16/24, and at rest their 1dp `line-seam` outline drawn inside
+ * the box instead of the 1.5dp `line-field` border, which it takes only while it has focus
+ * (any focus, a tap included), so a resting search no longer looks focused beside them.
+ * Invalid and disabled keep the field's own border.
+ */
+@Composable
+internal fun RaftTextFieldBox(
+    state: TextFieldState,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    enabled: Boolean = LocalRaftFieldState.current.enabled,
+    readOnly: Boolean = false,
+    invalid: Boolean = LocalRaftFieldState.current.invalid,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    prefix: String? = null,
+    suffix: String? = null,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    onKeyboardAction: KeyboardActionHandler? = null,
+    outputTransformation: OutputTransformation? = null,
+    interactionSource: MutableInteractionSource? = null,
+    trailingAction: (@Composable () -> Unit)? = null,
+    leadingAction: (@Composable () -> Unit)? = null,
+    addonVariant: RaftTextFieldAddonVariant = RaftTextFieldAddonVariant.Default,
+    size: RaftTextFieldSize = RaftTextFieldSize.Lg,
+    toolbar: Boolean = false,
+) {
     val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val look = raftFieldBoxLook(enabled, invalid, RaftTheme.colors, readOnly)
     val isFocused = raftIsFocused(source)
@@ -348,7 +401,7 @@ fun RaftTextField(
         enabled = enabled,
         readOnly = readOnly,
         inputTransformation = rememberRaftTextInputTraceTransformation("RaftTextField"),
-        textStyle = raftFieldTextStyle(look.text),
+        textStyle = raftFieldTextStyle(look.text, toolbar),
         keyboardOptions = keyboardOptions,
         onKeyboardAction = onKeyboardAction,
         lineLimits = TextFieldLineLimits.SingleLine,
@@ -356,7 +409,7 @@ fun RaftTextField(
         cursorBrush = SolidColor(RaftTheme.colors.foreground),
         outputTransformation = outputTransformation,
         decorator = { inner ->
-            RaftInputBox(look, focused, state.text.isEmpty(), placeholder, leading, trailing, prefix, suffix, trailingAction, leadingAction, addonVariant, inner, size)
+            RaftInputBox(look, focused, state.text.isEmpty(), placeholder, leading, trailing, prefix, suffix, trailingAction, leadingAction, addonVariant, inner, size, toolbar)
         },
     )
 }
@@ -559,9 +612,13 @@ fun RaftTextareaCounter(count: Int, limit: Int, modifier: Modifier = Modifier, i
 /** The counter turns red past the limit (not at it) or inside an invalid field. */
 internal fun raftCounterAlarm(count: Int, limit: Int, invalid: Boolean): Boolean = count > limit || invalid
 
-/** `text-field font-field`: raft-ui `--field-*`, 16/24 regular ([RaftTypography.field]). */
+/**
+ * `text-field font-field`: raft-ui `--field-*`, 16/24 regular ([RaftTypography.field]); a
+ * [toolbar] field ([RaftTextFieldBox]) takes its neighbours' `text-control` ([RaftTypography.control]).
+ */
 @Composable
-private fun raftFieldTextStyle(color: Color): TextStyle = RaftTheme.typography.field.copy(color = color)
+private fun raftFieldTextStyle(color: Color, toolbar: Boolean = false): TextStyle =
+    (if (toolbar) RaftTheme.typography.control else RaftTheme.typography.field).copy(color = color)
 
 /**
  * The field box: focus ring outside, fill, and the 1dp `line-field` border inside. A tap
@@ -573,15 +630,25 @@ private fun raftFieldTextStyle(color: Color): TextStyle = RaftTheme.typography.f
  * `rounded-control` (8).
  */
 @Composable
-private fun Modifier.raftFieldChrome(look: RaftFieldBoxLook, focused: Boolean, radius: Dp): Modifier {
+private fun Modifier.raftFieldChrome(look: RaftFieldBoxLook, focused: Boolean, radius: Dp, toolbar: Boolean = false): Modifier {
     val shape = RoundedCornerShape(radius)
     val keyboardMode = LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val focusedPreview = LocalRaftFocusedPreview.current
     val ring = focused && (keyboardMode || focusedPreview)
+    // A toolbar field at rest wears its neighbours' 1dp `line-seam` outline (picker-trigger-button
+    // `inset-ring-line-seam`); focus, an invalid value or a disabled state keep the field's own border.
+    val colors = RaftTheme.colors
+    val resting = toolbar && !focused && look.border == colors.lineStrong
     return this
-        .raftFocusRing(ring, radius, RaftTheme.colors)
+        .raftFocusRing(ring, radius, colors)
         .background(look.fill, shape)
-        .border(RaftStroke.Field, look.border, shape)
+        .then(
+            if (resting) {
+                Modifier.border(RaftStroke.Hairline, colors.lineSeam, shape)
+            } else {
+                Modifier.border(RaftStroke.Field, look.border, shape)
+            },
+        )
 }
 
 @Composable
@@ -599,6 +666,7 @@ private fun RaftInputBox(
     addonVariant: RaftTextFieldAddonVariant,
     inner: @Composable () -> Unit,
     size: RaftTextFieldSize = RaftTextFieldSize.Lg,
+    toolbar: Boolean = false,
 ) {
     // input-group.tsx: an addon is `px-3`, trimmed to 8dp (icon) / 2dp (text) on the
     // control's side, and the control drops its own padding on that side. All of it sits
@@ -626,7 +694,7 @@ private fun RaftInputBox(
             .heightIn(min = if (size == RaftTextFieldSize.Md) RaftTheme.controls.rowHeight ?: RaftTextFieldDefaults.HeightMd else RaftTheme.controls.height)
             // A container cell runs the box's full height (`self-stretch`).
             .then(if (container) Modifier.height(IntrinsicSize.Min) else Modifier)
-            .raftFieldChrome(look, focused, radius)
+            .raftFieldChrome(look, focused, radius, toolbar)
             // Its fill stays inside the rounded corners; the ring and border are drawn outside the clip.
             .then(if (container) Modifier.clip(RoundedCornerShape(radius)) else Modifier),
         verticalAlignment = Alignment.CenterVertically,
@@ -675,7 +743,7 @@ private fun RaftInputBox(
             if (showPlaceholder && placeholder != null) {
                 RaftText(
                     placeholder,
-                    style = raftFieldTextStyle(look.placeholder),
+                    style = raftFieldTextStyle(look.placeholder, toolbar),
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,

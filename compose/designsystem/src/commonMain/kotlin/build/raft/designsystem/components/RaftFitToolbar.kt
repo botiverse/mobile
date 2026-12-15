@@ -320,7 +320,8 @@ fun RaftFitToolbar(
     val airTop = if (desktopToolbar) 5.dp else air
     val airBottom = if (desktopToolbar) 4.dp else air
     val seam = RaftTheme.colors.lineSeam
-    val placeholderStyle = RaftTheme.typography.field
+    // The search's own type: `text-control`, as the triggers beside it (RaftTextFieldBox `toolbar`).
+    val placeholderStyle = RaftTheme.typography.control
     val measurer = rememberTextMeasurer()
     // The placeholder draws with RaftText, so it is measured with its CJK/Latin gaps too.
     val autospace = LocalRaftTextAutospace.current
@@ -679,9 +680,9 @@ private fun RaftFitToolbarSearchField(
     }
     val clearLabel = search.clearLabel
     val value = search.value
-    RaftTextField(
-        value = value,
-        onValueChange = search.onValueChange,
+    // `toolbar`: the type and resting outline of the picker triggers and buttons beside it.
+    RaftTextFieldBox(
+        state = rememberRaftTextFieldState(value, search.onValueChange, traceName = "RaftFitToolbarSearch"),
         modifier =
             Modifier
                 .fillMaxWidth()
@@ -721,8 +722,9 @@ private fun RaftFitToolbarSearchField(
                 null
             },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = rememberRaftSearchKeyboardActions(search.onSearch),
+        onKeyboardAction = rememberRaftSearchKeyboardActions(search.onSearch).toRaftKeyboardActionHandler(ImeAction.Search),
         size = RaftTextFieldSize.Md,
+        toolbar = true,
     )
 }
 
