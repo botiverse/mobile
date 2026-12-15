@@ -3,6 +3,7 @@ type: fixed
 area: members
 platforms: [android, ios, desktop]
 rollout: full
+pull_request: 6899
 ---
 
 ## zh-CN
