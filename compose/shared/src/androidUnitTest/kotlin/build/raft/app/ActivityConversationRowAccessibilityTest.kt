@@ -10,9 +10,11 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import build.raft.app.data.ActivityObjectRow
 import build.raft.app.data.InboxFilter
 import build.raft.app.data.InboxItem
 import build.raft.app.data.InboxTaskConversation
+import build.raft.app.data.activityObjectRowKey
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.InboxItemKind
@@ -20,6 +22,8 @@ import build.raft.app.model.MessageId
 import build.raft.app.model.TaskId
 import build.raft.app.model.TaskStatus
 import build.raft.app.thread.key
+import build.raft.designsystem.components.RaftMutedCount
+import build.raft.designsystem.components.RaftUnreadCount
 import build.raft.designsystem.theme.RaftScale
 import build.raft.designsystem.theme.RaftTheme
 import java.time.Duration
@@ -223,6 +227,105 @@ class ActivityConversationRowAccessibilityTest {
         val wideRowNode = assertNotNull(wideNodes.firstOrNull { it.config.getOrNull(SemanticsActions.OnClick) != null }, "wide row button node")
         val wideTexts = wideRowNode.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
         assertTrue("In progress" in wideTexts, "wide row keeps status badge text ($wideTexts)")
+    }
+
+    @Test
+    fun activityRowsRenderExactUnreadCountsWithout99CapWhileDefaultsStayCapped() {
+        val unmutedChannel = channel("general", unread = 390)
+        val mutedChannel = channel("random", unread = 122)
+        val objectRow =
+            InboxItem(
+                key = activityObjectRowKey("artifact", "art-1"),
+                kind = InboxItemKind.Object,
+                channelId = ChannelId("art-1"),
+                channelName = "Release plan",
+                unreadCount = 250,
+                activityObject = ActivityObjectRow(objectKind = "artifact", objectId = "art-1", title = "Release plan"),
+            )
+        val rowContext = ActivityConversationListContext(mutedChannelIds = setOf("random"))
+        val activity = activities.launch()
+        build.raft.app.data.RaftAndroidSqlDatabaseContext.init(activity)
+        activity.setContent {
+            RaftTheme {
+                Column {
+                    ActivityConversationListRow(
+                        item = unmutedChannel,
+                        model = unmutedChannel.activityConversationRowModel(rowContext, InboxFilter.All),
+                        divider = false,
+                        selected = false,
+                        timeContext = null,
+                        agentStatusResolver = EmptyRaftAgentStatusResolver,
+                        canMarkDone = true,
+                        openGestureKey = unmutedChannel.key,
+                        captureMenuAnchor = false,
+                        onOpen = {},
+                        onOpenMenu = {},
+                    )
+                    ActivityConversationListRow(
+                        item = mutedChannel,
+                        model = mutedChannel.activityConversationRowModel(rowContext, InboxFilter.All),
+                        divider = false,
+                        selected = false,
+                        timeContext = null,
+                        agentStatusResolver = EmptyRaftAgentStatusResolver,
+                        canMarkDone = true,
+                        openGestureKey = mutedChannel.key,
+                        captureMenuAnchor = false,
+                        onOpen = {},
+                        onOpenMenu = {},
+                    )
+                    ActivityConversationListRow(
+                        item = objectRow,
+                        model = objectRow.activityObjectRowModel(InboxFilter.All),
+                        divider = false,
+                        selected = false,
+                        timeContext = null,
+                        agentStatusResolver = EmptyRaftAgentStatusResolver,
+                        canMarkDone = true,
+                        openGestureKey = objectRow.key,
+                        captureMenuAnchor = false,
+                        onOpen = {},
+                        onOpenMenu = {},
+                    )
+                }
+            }
+        }
+        settle()
+        val root = assertNotNull(findComposeRoot(activity.window.decorView), "no compose root")
+        val unmergedTexts = collectUnmergedTexts((root as ViewRootForTest).semanticsOwner.unmergedRootSemanticsNode)
+        assertTrue("390" in unmergedTexts, "channel Activity row must render exact unread count 390 ($unmergedTexts)")
+        assertTrue("122" in unmergedTexts, "muted Activity row must render exact unread count 122 ($unmergedTexts)")
+        assertTrue("250" in unmergedTexts, "object Activity row must render exact unread count 250 ($unmergedTexts)")
+        assertFalse("99+" in unmergedTexts, "Activity rows must not cap unread counts at 99+ ($unmergedTexts)")
+
+        // Non-Activity callers keep default capped = true, while explicit capped = false renders exact text.
+        val badgeActivity = activities.launch()
+        badgeActivity.setContent {
+            RaftTheme {
+                Column {
+                    RaftUnreadCount(390, contentDescription = null)
+                    RaftMutedCount(122)
+                    RaftUnreadCount(390, contentDescription = null, capped = false)
+                    RaftMutedCount(122, capped = false)
+                }
+            }
+        }
+        settle()
+        val badgeRoot = assertNotNull(findComposeRoot(badgeActivity.window.decorView), "no badge compose root")
+        val badgeTexts = collectUnmergedTexts((badgeRoot as ViewRootForTest).semanticsOwner.unmergedRootSemanticsNode)
+        assertEquals(2, badgeTexts.count { it == "99+" }, "default RaftUnreadCount/RaftMutedCount stay capped ($badgeTexts)")
+        assertTrue("390" in badgeTexts, "uncapped RaftUnreadCount renders 390 ($badgeTexts)")
+        assertTrue("122" in badgeTexts, "uncapped RaftMutedCount renders 122 ($badgeTexts)")
+    }
+
+    private fun collectUnmergedTexts(root: SemanticsNode): List<String> {
+        val texts = mutableListOf<String>()
+        fun walk(node: SemanticsNode) {
+            node.config.getOrNull(SemanticsProperties.Text)?.forEach { texts += it.text }
+            node.children.forEach(::walk)
+        }
+        walk(root)
+        return texts
     }
 
     private fun settle() {

@@ -258,6 +258,15 @@ class ActivityConversationListTest {
         assertFalse(model.showUnreadCount)
         assertNull(model.unreadCountLabel())
         assertFalse(model.strong)
+        // High unread counts on muted Activity rows preserve the exact number (not 99+).
+        assertEquals(
+            120,
+            muted.copy(unreadCount = 120).activityConversationRowModel(mutedContext, InboxFilter.All).mutedUnreadCount,
+        )
+        assertEquals(
+            390,
+            muted.copy(unreadCount = 390).activityConversationRowModel(mutedContext, InboxFilter.All).mutedUnreadCount,
+        )
         val read = muted.copy(unreadCount = 0).activityConversationRowModel(mutedContext, InboxFilter.All)
         assertTrue(read.muted)
         assertNull(read.mutedUnreadCount)
@@ -273,8 +282,20 @@ class ActivityConversationListTest {
     }
 
     @Test
-    fun unreadCountReadsAsRaftUiWritesIt() {
-        assertEquals("99+", channel("channel:a", "a", unread = 120).activityConversationRowModel(context, InboxFilter.All).unreadCountLabel())
+    fun unreadCountShowsExactNumberWithout99Cap() {
+        assertEquals("120", channel("channel:a", "a", unread = 120).activityConversationRowModel(context, InboxFilter.All).unreadCountLabel())
+        assertEquals("390", channel("channel:a", "a", unread = 390).activityConversationRowModel(context, InboxFilter.All).unreadCountLabel())
+        val objectRow =
+            InboxItem(
+                key = activityObjectRowKey("artifact", "art-1"),
+                kind = InboxItemKind.Object,
+                channelId = ChannelId("art-1"),
+                channelName = "Release plan",
+                unreadCount = 122,
+                activityObject = ActivityObjectRow(objectKind = "artifact", objectId = "art-1", title = "Release plan"),
+            )
+        assertEquals("122", objectRow.activityObjectRowModel(InboxFilter.All).unreadCountLabel())
+        assertEquals("390", objectRow.copy(unreadCount = 390).activityObjectRowModel(InboxFilter.All).unreadCountLabel())
         assertNull(channel("channel:a", "a").activityConversationRowModel(context, InboxFilter.All).unreadCountLabel())
     }
 

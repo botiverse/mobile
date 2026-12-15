@@ -31,8 +31,12 @@ import build.raft.designsystem.tokens.RaftUiPalette
 // Agent tag): the unread count, the @ marker, the muted count, the agent tag and the
 // agent state chip. They fix the variant so a screen cannot pick the wrong colour.
 
-/** The count as raft-ui writes it: the number alone, `99+` above 99. */
-fun raftUnreadCountText(count: Int): String = if (count > 99) "99+" else count.coerceAtLeast(0).toString()
+/**
+ * The count as raft-ui writes it: the number alone, capped at `99+` above 99 by default; pass
+ * `capped = false` for Activity rows matching web `InboxRow` / `ObjectInboxRow`.
+ */
+fun raftUnreadCountText(count: Int, capped: Boolean = true): String =
+    if (capped && count > 99) "99+" else count.coerceAtLeast(0).toString()
 
 /** What a screen reader says for an unread count: the full number ("120 unread", not "99+"). */
 fun raftUnreadCountDescription(count: Int): String = "${count.coerceAtLeast(0)} unread"
@@ -57,19 +61,21 @@ fun raftUnreadCountDescription(count: Int, threadCount: Int, threadLabel: String
  *
  * Screen readers read [contentDescription], by default "N unread" with the full count
  * ([raftUnreadCountDescription]); pass your own wording, or null to read the badge's
- * text as drawn.
+ * text as drawn. Counts above 99 cap at `99+` by default; pass `capped = false` for Activity
+ * rows matching web `InboxRow` / `ObjectInboxRow`.
  */
 @Composable
 fun RaftUnreadCount(
     count: Int,
     modifier: Modifier = Modifier,
     contentDescription: String? = raftUnreadCountDescription(count),
+    capped: Boolean = true,
 ) {
     if (count <= 0) return
     // raft-ui `SidebarItemCount`'s slot name, for the visual-testing component comparison.
     val slotted = modifier.raftSlot("sidebar-item-count")
     RaftBadge(
-        text = raftUnreadCountText(count),
+        text = raftUnreadCountText(count, capped = capped),
         // A number, not a picture: no image role.
         modifier = if (contentDescription != null) slotted.clearAndSetSemantics { this.contentDescription = contentDescription } else slotted,
         variant = RaftBadgeVariant.Accent,
@@ -157,13 +163,18 @@ fun RaftMentionMarker(
 
 /**
  * Unread items in a muted place: a gray number in Space Mono (`text-mono-meta`,
- * `foreground-hint`), not a badge.
+ * `foreground-hint`), not a badge. Caps at `99+` by default; pass `capped = false` for
+ * Activity rows matching web `InboxRow`.
  */
 @Composable
-fun RaftMutedCount(count: Int, modifier: Modifier = Modifier) {
+fun RaftMutedCount(
+    count: Int,
+    modifier: Modifier = Modifier,
+    capped: Boolean = true,
+) {
     if (count <= 0) return
     RaftText(
-        text = raftUnreadCountText(count),
+        text = raftUnreadCountText(count, capped = capped),
         modifier = modifier,
         style = RaftTheme.typography.monoMeta.copy(fontWeight = FontWeight.Normal, fontFeatureSettings = "tnum"),
         color = RaftTheme.colors.foregroundHint,

@@ -14,6 +14,17 @@ class RaftDisplayLooksTest {
         assertEquals("7", raftUnreadCountText(7))
         assertEquals("99", raftUnreadCountText(99))
         assertEquals("99+", raftUnreadCountText(100))
+        assertEquals("99+", raftUnreadCountText(390, capped = true))
+    }
+
+    @Test
+    fun uncappedCountsShowExactNumber() {
+        assertEquals("0", raftUnreadCountText(-3, capped = false))
+        assertEquals("0", raftUnreadCountText(0, capped = false))
+        assertEquals("99", raftUnreadCountText(99, capped = false))
+        assertEquals("100", raftUnreadCountText(100, capped = false))
+        assertEquals("120", raftUnreadCountText(120, capped = false))
+        assertEquals("390", raftUnreadCountText(390, capped = false))
     }
 
     @Test
