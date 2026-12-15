@@ -750,6 +750,7 @@ class ThreadGapCatchUpSyncCoreMergeTest {
                 )
             val (_, store) = storeWithRepository(scope, repository, syncCoreEnabled = syncCoreEnabled)
             store.accept(SharedThreadIntent.Start(basePayload().copy(canLoadMoreAfter = true)))
+            store.accept(SharedThreadIntent.SetPagingAvailability(canLoadMoreBefore = false, canLoadMoreAfter = true))
             assertEquals(ThreadNewerPageLoadOutcome.Applied(listOf("m12")), store.loadNewer())
             val row = store.state.value.payload.messages.first { it.id == "m10" }
             scope.cancel()
