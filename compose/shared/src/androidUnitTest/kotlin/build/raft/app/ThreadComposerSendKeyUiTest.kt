@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredWidthIn
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -141,7 +143,7 @@ class ThreadComposerSendKeyUiTest {
             onNodeWithContentDescription("Add").assertIsDisplayed().performTouchInput { click() }
             waitForIdle()
             onNodeWithText("Expand").assertIsDisplayed()
-            onNodeWithText("As task").performTouchInput { click() }
+            onNode(hasText("As task") and !hasTestTag("composer-as-task-toggle")).performTouchInput { click() }
             waitForIdle()
             assertEquals(1, events.count { it.first == "toggleAsTask" })
             onNodeWithContentDescription("As task").assertIsDisplayed()
