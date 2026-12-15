@@ -420,6 +420,8 @@ internal val LocalRaftPaneGridHeadBands = compositionLocalOf<RaftPaneGridHeadBan
  * laid out wider than it shows ([LocalRaftPaneGridVisibleWidth]), the head lays itself out at what shows, from the
  * pane's start, so its title ellipsizes and its buttons stay in sight; and the pane's end fade passes it by. Outside a
  * clipped pane it changes nothing. For a head the page draws itself; [RaftPaneGridColumnHead] does this already.
+ * Any chrome pinned to the pane, not only its head, wants the same: a footer dock with a send button (the thread
+ * composer) is never clipped or faded either. Put it before `fillMaxWidth()` so the fit sees the pane's full width.
  */
 @Composable
 fun Modifier.raftPaneGridFitHead(): Modifier {
