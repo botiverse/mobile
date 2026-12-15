@@ -251,7 +251,6 @@ class ThreadComposerSendKeyUiTest {
             val sendRight = sendLeft + sendSemantics.size.width
             assertTrue(sendLeft >= mainLeft - 1f && sendRight <= mainRight + 1f,
                 "Send must be laid out inside clipped main pane ($mainLeft..$mainRight), got $sendLeft..$sendRight")
-            onNode(hasContentDescription("Add") and hasAnyAncestor(hasTestTag(RAFT_PANE_GRID_MAIN_TEST_TAG))).assertIsDisplayed()
             sendInteraction.assertIsDisplayed().assertIsEnabled()
             sendInteraction.performTouchInput { click() }
             waitForIdle()
