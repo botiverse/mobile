@@ -6015,7 +6015,8 @@
     <string name="settings_computers_owner_make_mine">設為我的</string>
     <string name="settings_computers_owner_make_mine_failed">無法將這台電腦設為你的，請再試一次。</string>
     <string name="settings_computers_private_network_title">私有網路存取</string>
-    <string name="settings_computers_private_network_description">此伺服器自託管 Computer（包括這一台）上的 Agent 可以透過私有位址存取這些應用程式。</string>
+    <string name="settings_computers_private_network_description">這台 Computer 的擁有者是此伺服器的擁有者或管理員，因此其上的 Agent 可以透過私有位址存取這些應用程式。</string>
+    <string name="settings_computers_private_network_not_applied">這台 Computer 上的 Agent 無法透過私有位址存取這些應用程式。需要其擁有者（於此頁設定）為此伺服器的擁有者或管理員。</string>
     <string name="settings_computers_private_network_ranges">位址範圍：%1$s</string>
     <string name="settings_computers_private_network_allowed_by">由 %1$s 於 %2$s 允許。</string>
     <string name="settings_computers_private_network_allowed_on">於 %1$s 允許。</string>

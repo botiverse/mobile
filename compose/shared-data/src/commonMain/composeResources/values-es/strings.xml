@@ -6015,7 +6015,8 @@
     <string name="settings_computers_owner_make_mine">Hacerla mía</string>
     <string name="settings_computers_owner_make_mine_failed">No se pudo hacer tuya esta computadora. Inténtalo de nuevo.</string>
     <string name="settings_computers_private_network_title">Acceso a red privada</string>
-    <string name="settings_computers_private_network_description">Los agentes en las Computer autohospedadas de este servidor, incluida esta, pueden acceder a estas Apps en direcciones privadas.</string>
+    <string name="settings_computers_private_network_description">Los agentes en esta Computer pueden acceder a estas Apps en direcciones privadas porque su propietario es propietario o administrador de este servidor.</string>
+    <string name="settings_computers_private_network_not_applied">Los agentes en esta Computer no pueden acceder a estas Apps en direcciones privadas. Para ello se necesita un propietario, configurado en esta página, que sea propietario o administrador de este servidor.</string>
     <string name="settings_computers_private_network_ranges">Rangos de direcciones: %1$s</string>
     <string name="settings_computers_private_network_allowed_by">Permitido por %1$s el %2$s.</string>
     <string name="settings_computers_private_network_allowed_on">Permitido el %1$s.</string>

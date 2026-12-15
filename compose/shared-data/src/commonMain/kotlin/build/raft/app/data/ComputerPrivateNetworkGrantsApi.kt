@@ -7,11 +7,13 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 
 /**
- * Private network grants in force on a Server (`botiverse/slock#19057`, `#proj-apps:#169`):
- * `GET /api/integrations/private-network-grants` lists the server-private Apps that agents on
- * this server's self-hosted Computers may reach at private addresses.
+ * Private network grants in force on a Server (`botiverse/slock#19057`, `#19081`, `#proj-apps:#169`,
+ * `#proj-apps:#173`): `GET /api/integrations/private-network-grants?machineId=<id>` lists the
+ * server-private Apps allowed at private addresses and returns `appliesToComputer` — whether agents
+ * on that Computer can reach them (its Owner is currently an owner or admin of the Server).
  */
 data class ComputerPrivateNetworkGrantAuthor(
     val id: String,
@@ -28,21 +30,39 @@ data class ComputerPrivateNetworkGrant(
     val updatedBy: ComputerPrivateNetworkGrantAuthor? = null,
 )
 
+/**
+ * Grants in force on this Server and whether they apply to the asked-about Computer
+ * (web `ComputerPrivateNetworkGrants`, `usePrivateNetworkGrants.ts`, slock `#19081`).
+ */
+data class ComputerPrivateNetworkGrants(
+    val grants: List<ComputerPrivateNetworkGrant> = emptyList(),
+    val appliesToComputer: Boolean = false,
+) {
+    companion object {
+        val Empty = ComputerPrivateNetworkGrants()
+    }
+}
+
 interface ComputerPrivateNetworkGrantsRepository {
-    suspend fun listGrants(serverId: ServerId): DataResult<List<ComputerPrivateNetworkGrant>>
+    suspend fun listGrants(serverId: ServerId, machineId: String): DataResult<ComputerPrivateNetworkGrants>
 }
 
 private fun JsonObject.requiredStringOrNull(key: String): String? =
     (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
+private fun JsonObject.requiredBooleanOrNull(key: String): Boolean? =
+    (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
+
 /**
- * Decodes `GET /api/integrations/private-network-grants` matching web `readPrivateNetworkGrants`
- * (`usePrivateNetworkGrants.ts`, slock `#19057`): returns null on blank, malformed, or
- * contract-mismatched payloads so the caller fails closed to an empty list.
+ * Decodes `GET /api/integrations/private-network-grants?machineId=<id>` matching web
+ * `readPrivateNetworkGrants` (`usePrivateNetworkGrants.ts`, slock `#19057`, `#19081`): returns null
+ * on blank, malformed, or contract-mismatched payloads (including missing or non-boolean
+ * `appliesToComputer`) so the caller fails closed to [ComputerPrivateNetworkGrants.Empty].
  */
-@RaftCoreInternalApi fun parseComputerPrivateNetworkGrants(bodyText: String?): List<ComputerPrivateNetworkGrant>? {
+@RaftCoreInternalApi fun parseComputerPrivateNetworkGrants(bodyText: String?): ComputerPrivateNetworkGrants? {
     val body = bodyText?.takeIf { it.isNotBlank() } ?: return null
     val root = runCatching { Json.parseToJsonElement(body) }.getOrNull() as? JsonObject ?: return null
+    val appliesToComputer = root.requiredBooleanOrNull("appliesToComputer") ?: return null
     val rawGrants = root["grants"] as? JsonArray ?: return null
     val parsed = ArrayList<ComputerPrivateNetworkGrant>(rawGrants.size)
     for (element in rawGrants) {
@@ -79,14 +99,18 @@ private fun JsonObject.requiredStringOrNull(key: String): String? =
                 updatedBy = updatedBy,
             )
     }
-    return parsed
+    return ComputerPrivateNetworkGrants(
+        grants = parsed,
+        appliesToComputer = appliesToComputer,
+    )
 }
 
 class NetworkComputerPrivateNetworkGrantsRepository(
     private val networkClient: RaftNetworkClient,
 ) : ComputerPrivateNetworkGrantsRepository {
-    override suspend fun listGrants(serverId: ServerId): DataResult<List<ComputerPrivateNetworkGrant>> {
-        if (serverId.value.isBlank()) {
+    override suspend fun listGrants(serverId: ServerId, machineId: String): DataResult<ComputerPrivateNetworkGrants> {
+        val cleanMachineId = machineId.trim()
+        if (serverId.value.isBlank() || cleanMachineId.isEmpty()) {
             return DataResult.Error(ScreenError(code = "private_network_grants_unavailable", retryable = false, traceId = null))
         }
         val response =
@@ -95,6 +119,7 @@ class NetworkComputerPrivateNetworkGrantsRepository(
                     priority = DataRequestPriority.Visible,
                     path = "integrations/private-network-grants",
                     method = "GET",
+                    query = listOf("machineId" to cleanMachineId),
                     serverIdOverride = serverId,
                 )
             }.getOrElse {

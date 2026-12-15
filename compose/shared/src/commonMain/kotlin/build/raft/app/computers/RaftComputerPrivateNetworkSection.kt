@@ -12,7 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import build.raft.app.data.ComputerPrivateNetworkGrant
+import build.raft.app.data.ComputerPrivateNetworkGrants
 import build.raft.app.data.ComputerPrivateNetworkGrantsRepository
 import build.raft.app.data.DataResult
 import build.raft.app.members.membersLocalizedCreatedDateOrNull
@@ -30,14 +30,16 @@ import build.raft.designsystem.theme.joinList
 import kotlinx.coroutines.CancellationException
 
 /*
- * Computer detail > Private network access (botiverse/slock #19057, `#proj-apps:#169`,
- * web `MachinePrivateNetworkSection.tsx` + `usePrivateNetworkGrants.ts`):
+ * Computer detail > Private network access (botiverse/slock #19057, #19081, `#proj-apps:#169`,
+ * `#proj-apps:#173`, web `MachinePrivateNetworkSection.tsx` + `usePrivateNetworkGrants.ts`):
  * - Shown only for managed Computers (`isComputer == true`) and only when at least one grant
  *   is in force on this server; completely hidden when empty or for raw daemons.
+ * - Switches the audience sentence on the server's `appliesToComputer` answer: whether agents on
+ *   this Computer can reach the listed Apps (its Owner is an owner or admin of this server) or not.
  * - Read-only list of each App's name, allowed origin (mono), private address ranges, and who
  *   allowed it and when. Grants are added/removed in the App's settings on web.
  * - Any read failure (403 for guests, 404 on older servers, network or schema error) fails
- *   closed to an empty list so nothing renders.
+ *   closed to an empty answer so nothing renders.
  */
 
 internal const val RAFT_COMPUTER_PRIVATE_NETWORK_TAG = "computer-private-network"
@@ -47,53 +49,60 @@ internal fun raftComputerPrivateNetworkGrantTag(appId: String): String =
 
 internal fun shouldShowComputerPrivateNetworkSection(
     isComputer: Boolean,
-    grants: List<ComputerPrivateNetworkGrant>,
-): Boolean = isComputer && grants.isNotEmpty()
+    grants: ComputerPrivateNetworkGrants,
+): Boolean = isComputer && grants.grants.isNotEmpty()
 
 /**
- * Web `usePrivateNetworkGrants`: reads `GET /api/integrations/private-network-grants` once per
- * `(serverId, machineId)` for managed Computers, clearing immediately when switching servers or
- * Computers and failing closed to `emptyList()` on any error.
+ * Web `usePrivateNetworkGrants`: reads `GET /api/integrations/private-network-grants?machineId=<id>`
+ * once per `(serverId, machineId, ownerUserId)` for managed Computers, clearing immediately when
+ * switching servers, Computers, or Owners so a stale `appliesToComputer` sentence is never shown,
+ * and failing closed to [ComputerPrivateNetworkGrants.Empty] on any error.
  */
 @Stable
 internal class RaftComputerPrivateNetworkGrantsController(
     private val repository: ComputerPrivateNetworkGrantsRepository,
 ) {
-    var grants by mutableStateOf<List<ComputerPrivateNetworkGrant>>(emptyList())
+    var state by mutableStateOf(ComputerPrivateNetworkGrants.Empty)
         private set
 
     private var loadedKey: String? = null
     private var readSeq: Long = 0L
 
-    suspend fun refresh(serverId: ServerId?, machineId: String, enabled: Boolean) {
+    suspend fun refresh(
+        serverId: ServerId?,
+        machineId: String,
+        ownerUserId: String?,
+        enabled: Boolean,
+    ) {
         val seq = ++readSeq
         val cleanServerId = serverId?.value?.trim().orEmpty()
         val cleanMachineId = machineId.trim()
+        val cleanOwnerUserId = ownerUserId?.trim().orEmpty()
         val key =
             if (enabled && cleanServerId.isNotEmpty() && cleanMachineId.isNotEmpty()) {
-                "$cleanServerId:$cleanMachineId"
+                "$cleanServerId:$cleanMachineId:$cleanOwnerUserId"
             } else {
                 null
             }
         if (key == null) {
             loadedKey = null
-            grants = emptyList()
+            state = ComputerPrivateNetworkGrants.Empty
             return
         }
         if (loadedKey != key) {
             loadedKey = key
-            grants = emptyList()
+            state = ComputerPrivateNetworkGrants.Empty
         }
         val result =
             try {
-                repository.listGrants(ServerId(cleanServerId))
+                repository.listGrants(ServerId(cleanServerId), cleanMachineId)
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (_: Throwable) {
                 null
             }
         if (seq != readSeq) return
-        grants = (result as? DataResult.Content)?.data.orEmpty()
+        state = (result as? DataResult.Content)?.data ?: ComputerPrivateNetworkGrants.Empty
     }
 }
 
@@ -102,22 +111,29 @@ internal fun rememberComputerPrivateNetworkGrantsEffect(
     controller: RaftComputerPrivateNetworkGrantsController,
     serverId: ServerId?,
     machineId: String,
+    ownerUserId: String?,
     enabled: Boolean,
     refreshTick: Int,
 ) {
-    LaunchedEffect(controller, serverId, machineId, enabled, refreshTick) {
-        controller.refresh(serverId, machineId, enabled)
+    LaunchedEffect(controller, serverId, machineId, ownerUserId, enabled, refreshTick) {
+        controller.refresh(serverId, machineId, ownerUserId, enabled)
     }
 }
 
 @Composable
 internal fun RaftComputerPrivateNetworkSection(
-    grants: List<ComputerPrivateNetworkGrant>,
+    grants: ComputerPrivateNetworkGrants,
     modifier: Modifier = Modifier,
 ) {
-    if (grants.isEmpty()) return
+    if (grants.grants.isEmpty()) return
     val timeContext = currentRaftEffectiveDateTimeContext()
     val strings = LocalRaftStrings.current
+    val description =
+        if (grants.appliesToComputer) {
+            stringResource(Res.string.settings_computers_private_network_description)
+        } else {
+            stringResource(Res.string.settings_computers_private_network_not_applied)
+        }
 
     RaftSection(
         title = stringResource(Res.string.settings_computers_private_network_title),
@@ -128,12 +144,12 @@ internal fun RaftComputerPrivateNetworkSection(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             RaftText(
-                text = stringResource(Res.string.settings_computers_private_network_description),
+                text = description,
                 style = RaftTheme.typography.footnote,
                 color = RaftTheme.colors.foregroundHint,
             )
             RaftListRowGroup(Modifier.fillMaxWidth()) {
-                grants.forEachIndexed { index, grant ->
+                grants.grants.forEachIndexed { index, grant ->
                     val rangesText = strings.joinList(grant.addressRanges)
                     val formattedDate =
                         grant.updatedAt.trim().takeIf { it.isNotEmpty() }

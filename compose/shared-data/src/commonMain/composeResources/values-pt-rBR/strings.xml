@@ -6015,7 +6015,8 @@
     <string name="settings_computers_owner_make_mine">Tornar meu</string>
     <string name="settings_computers_owner_make_mine_failed">Não foi possível tornar este computador seu. Tente de novo.</string>
     <string name="settings_computers_private_network_title">Acesso à rede privada</string>
-    <string name="settings_computers_private_network_description">Os agentes nos Computers auto-hospedados deste servidor, incluindo este, podem acessar estes Apps em endereços privados.</string>
+    <string name="settings_computers_private_network_description">Os agentes neste Computer podem acessar estes Apps em endereços privados, porque seu proprietário é proprietário ou administrador deste servidor.</string>
+    <string name="settings_computers_private_network_not_applied">Os agentes neste Computer não podem acessar estes Apps em endereços privados. Isso requer um proprietário, definido nesta página, que seja proprietário ou administrador deste servidor.</string>
     <string name="settings_computers_private_network_ranges">Intervalos de endereços: %1$s</string>
     <string name="settings_computers_private_network_allowed_by">Permitido por %1$s em %2$s.</string>
     <string name="settings_computers_private_network_allowed_on">Permitido em %1$s.</string>
