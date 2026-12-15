@@ -87,6 +87,15 @@ import platform.posix.memcpy
 import kotlin.math.roundToLong
 import kotlin.time.TimeSource
 
+/**
+ * Non-null empty completion blocks for `WKWebView` / `WKDownload` async APIs (#proj-mobile:#672):
+ * WebKit headers annotate these completion blocks as `_Nullable`, yet older iOS WebKit builds can
+ * invoke wrapped ObjC blocks inside C++ `CompletionHandler` / `CallbackAggregator` paths without a
+ * `nil` guard. Always pass a non-capturing non-null block.
+ */
+private val NoOpWebEvaluateJavaScriptCompletion: (Any?, NSError?) -> Unit = { _, _ -> }
+private val NoOpWebDownloadCancelCompletion: (NSData?) -> Unit = { _ -> }
+
 @Composable
 internal actual fun RaftSandboxWebViewHost(
     config: RaftWebViewConfig,
@@ -759,7 +768,7 @@ internal class RaftIosSandboxWebView(
         if (!isNavigationSchemeAllowed(activeNsUrl)) return false
         if (!allowNavigation && !isAllowedMainDocumentURL(activeNsUrl)) return false
         if (currentLoading || lastSuccessfulURL.isBlank()) return false
-        activeWebView.evaluateJavaScript(script, completionHandler = null)
+        activeWebView.evaluateJavaScript(script, completionHandler = NoOpWebEvaluateJavaScriptCompletion)
         return true
     }
 
@@ -986,7 +995,7 @@ internal class RaftIosSandboxWebView(
             // document, which it laid out white (opaque, light): give it the canvas colour first.
             next.evaluateJavaScript(
                 raftWebViewSpareBlankCanvasScript(placeholderBackground, RaftAppThemeState.isDark),
-                completionHandler = null
+                completionHandler = NoOpWebEvaluateJavaScriptCompletion,
             )
         }
         loadCurrentSrc(restoreUrl)
@@ -1078,7 +1087,9 @@ internal class RaftIosSandboxWebView(
                 activeURL != null && isNavigationSchemeAllowed(activeURL) && isSameOriginURL(activeURL) &&
                     isOnLockedOrigin(activeURL) &&
                     (allowNavigation || isAllowedMainDocumentURL(activeURL))
-            if (sameTrustedDocument && script.isNotEmpty()) view.evaluateJavaScript(script, completionHandler = null)
+            if (sameTrustedDocument && script.isNotEmpty()) {
+                view.evaluateJavaScript(script, completionHandler = NoOpWebEvaluateJavaScriptCompletion)
+            }
             return
         }
         if (command == RaftWebViewController.COMMAND_PROBE_DOCUMENT_CONTENT) {
@@ -1369,7 +1380,7 @@ internal class RaftIosSandboxWebView(
     /** WKWebView turned a navigation into [download]: its file lands in a private temporary folder, then the host takes it. */
     internal fun didBecomeDownload(source: WKWebView, download: WKDownload) {
         if (!raftIsSameObjCObject(source, webView) || events.onDownloadRequested == null) {
-            download.cancel(null)
+            download.cancel(NoOpWebDownloadCancelCompletion)
             return
         }
         downloadCancelled = true
