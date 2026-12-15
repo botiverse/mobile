@@ -101,6 +101,15 @@ import platform.objc.object_getClass
 import platform.objc.sel_registerName
 import platform.posix.memcpy
 
+/**
+ * Non-null empty completion blocks for `WKWebView` / `WKDownload` async APIs (#proj-mobile:#672):
+ * WebKit headers annotate these completion blocks as `_Nullable`, yet older iOS WebKit builds can
+ * invoke wrapped ObjC blocks inside C++ `CompletionHandler` / `CallbackAggregator` paths without a
+ * `nil` guard. Always pass a non-capturing non-null block.
+ */
+private val NoOpWebEvaluateJavaScriptCompletion: (Any?, NSError?) -> Unit = { _, _ -> }
+private val NoOpWebDownloadCancelCompletion: (NSData?) -> Unit = { _ -> }
+
 /** Process-wide iOS keep-alive pool for parked `WKWebView` container hosts (main thread only). */
 object WebContainerIosKeepAlive {
     /** Safety ceiling for a parked background prewarm to finish loading before being aborted. */
@@ -1038,7 +1047,7 @@ internal class WebContainerIosHost(
         if (!cfg.navigationPolicy.allowNavigation && !isSameDocumentIgnoringFragment(cfg.url.trim(), activeUrl)) {
             return false
         }
-        view.evaluateJavaScript(script, completionHandler = null)
+        view.evaluateJavaScript(script, completionHandler = NoOpWebEvaluateJavaScriptCompletion)
         return true
     }
 
@@ -1435,7 +1444,7 @@ internal class WebContainerIosHost(
                 JsbBootstrapScripts.buildBlankCanvasPaintScript(cfg.backgroundArgb, cfg.isDarkTheme),
                 null,
                 WKContentWorld.defaultClientWorld,
-                null,
+                NoOpWebEvaluateJavaScriptCompletion,
             )
         }
         if (spare != null) {
@@ -1855,13 +1864,13 @@ internal class WebContainerIosHost(
                 val initialOrigin = parseWebContainerOrigin(cfg.url)
                 if (initialOrigin != null && activeOrigin != initialOrigin) return
                 if (!cfg.navigationPolicy.allowNavigation && !isSameDocumentIgnoringFragment(cfg.url.trim(), activeUrl)) return
-                view.evaluateJavaScript(command.script, completionHandler = null)
+                view.evaluateJavaScript(command.script, completionHandler = NoOpWebEvaluateJavaScriptCompletion)
             }
             WebContainerCommand.ProbeContent -> probeDocumentContent(view, loadGeneration)
             is WebContainerCommand.EmitJsbEvent -> {
                 val script = jsbDispatcher?.buildEventDispatchScript(command.name, command.payload) ?: return
                 if (cfg.allowScripts) {
-                    view.evaluateJavaScript(script, completionHandler = null)
+                    view.evaluateJavaScript(script, completionHandler = NoOpWebEvaluateJavaScriptCompletion)
                 }
             }
         }
@@ -2243,7 +2252,7 @@ internal class WebContainerIosHost(
         download: WKDownload,
     ) {
         if (disposed || !isSameObjCObject(source, webView) || events.onDownloadRequested == null) {
-            download.cancel(null)
+            download.cancel(NoOpWebDownloadCancelCompletion)
             return
         }
         downloadCancelledUrl = download.originalRequest?.URL?.absoluteString.orEmpty()
@@ -2915,7 +2924,7 @@ internal class WebContainerIosDownloadDelegate(
     fun cancelAndCleanup() {
         finished = true
         download.delegate = null
-        download.cancel(null)
+        download.cancel(NoOpWebDownloadCancelCompletion)
         cleanupTempFolder()
     }
 

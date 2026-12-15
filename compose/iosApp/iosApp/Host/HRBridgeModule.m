@@ -4136,7 +4136,11 @@ NSString *const RaftBridgeCallbackKey = @"callback";
                 [controller presentViewController:safari animated:YES completion:nil];
                 return;
             }
-            [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil];
+            [[UIApplication sharedApplication] openURL:url
+                                               options:@{}
+                                     completionHandler:^(BOOL success) {
+                (void)success;
+            }];
         });
         return;
     }
@@ -4357,7 +4361,10 @@ NSString *const RaftBridgeCallbackKey = @"callback";
     NSString *source = RaftBridgeString(params[@"source"]);
     RaftBridgeRunOnMain(^{
         if (@available(iOS 16.0, *)) {
-            [[UNUserNotificationCenter currentNotificationCenter] setBadgeCount:count withCompletionHandler:nil];
+            [[UNUserNotificationCenter currentNotificationCenter] setBadgeCount:count
+                                                          withCompletionHandler:^(NSError * _Nullable error) {
+                (void)error;
+            }];
         } else {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
