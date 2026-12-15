@@ -630,6 +630,7 @@ internal fun rememberThreadProvidedValues(
     timeContextProvider: RaftTimeContextProvider,
     plainCandidateCensusSession: RaftMarkdownPlainCandidateSession?,
     messageMutationHost: ThreadMessageMutationHost? = null,
+    voiceCallRecordViewerHost: ThreadVoiceCallRecordViewerHost? = null,
     linkNavigator: RaftLinkNavigator? = null,
     threadHeaderCatchUpFlow: kotlinx.coroutines.flow.StateFlow<Boolean>? = null,
 ): Array<ProvidedValue<*>> {
@@ -693,6 +694,7 @@ internal fun rememberThreadProvidedValues(
             LocalThreadWorkerConversation provides workerConversation,
             LocalThreadAssistantOtter provides assistantOtter,
             LocalThreadMessageMutationHost provides messageMutationHost,
+            LocalThreadVoiceCallRecordViewerHost provides voiceCallRecordViewerHost,
             // The assistant DM's receipt and WeChat notice cards. Read from values this lambda
             // already captures (see the JVM-limit note below).
             LocalThreadAssistantDmCards provides

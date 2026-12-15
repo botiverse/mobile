@@ -697,7 +697,8 @@ internal data class ThreadCompactAuthorSignature(
     val isSystemMessage: Boolean,
     val authorIdentityKey: String,
     val timestampLabel: String,
-    val delegatedGroupKey: String = ""
+    val delegatedGroupKey: String = "",
+    val isVoiceCallRecord: Boolean = false,
 )
 
 internal fun RaftThreadMessageItem.threadCompactAuthorSignature(): ThreadCompactAuthorSignature =
@@ -705,7 +706,8 @@ internal fun RaftThreadMessageItem.threadCompactAuthorSignature(): ThreadCompact
         isSystemMessage = isSystemMessage(),
         authorIdentityKey = authorIdentityKey(),
         timestampLabel = timestampLabel,
-        delegatedGroupKey = delegatedBy.delegatedGroupKey()
+        delegatedGroupKey = delegatedBy.delegatedGroupKey(),
+        isVoiceCallRecord = isVoiceCallRecordMessage(),
     )
 
 internal fun RaftThreadScreenPayload.threadActionMessage(

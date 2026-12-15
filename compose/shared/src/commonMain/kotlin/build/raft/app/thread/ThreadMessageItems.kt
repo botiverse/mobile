@@ -106,6 +106,8 @@ internal data class RaftThreadMessageItem(
      * replies. Drawn as one muted line with no author, avatar, actions or Undo.
      */
     val hiddenForMe: Boolean = false,
+    /** Server-authored Codex Realtime voice call UUID (`messages.voice_call_id`, `#wg-live:#80`). */
+    val voiceCallId: String? = null,
     val senderMembershipStatus: String? = null,
     val authorDeletedAt: String? = null,
     val timestampLabel: String = "",

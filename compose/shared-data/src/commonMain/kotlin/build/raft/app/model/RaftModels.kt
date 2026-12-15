@@ -985,6 +985,8 @@ data class Message(
      * `content: ""`). Drawn as one muted line with no author, avatar, actions or Undo.
      */
     val hiddenForMe: Boolean = false,
+    /** Server-authored Codex Realtime voice call UUID (`messages.voice_call_id`, `#wg-live:#80`). */
+    val voiceCallId: String? = null,
     val randomId: String? = null,
     /** Canonical numeric creation time used for ordering; never derived from localized display text. */
     @Transient val createdAtEpochMillis: Long? = null,

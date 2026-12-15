@@ -617,6 +617,9 @@ internal fun RaftThreadMessageItem.isCompactContinuationBefore(
     // Web messageGrouping `isSameSender`: a message the author's assistant sent for them never
     // continues their own run, and runs from different assistants stay apart.
     if (delegatedBy.delegatedGroupKey() != next.delegatedBy.delegatedGroupKey()) return false
+    // Voice call records (`#wg-live:#80` / `#wg-live:#81`) always stand with their own caller avatar,
+    // name, and timestamp so they never merge beneath adjacent messages.
+    if (isVoiceCallRecordMessage() || next.isVoiceCallRecordMessage()) return false
 
     val currentEpochMillis = parseThreadMessageEpochMillisOrNull(localOffsetMinutes)
     val nextEpochMillis = next.parseThreadMessageEpochMillisOrNull(localOffsetMinutes)

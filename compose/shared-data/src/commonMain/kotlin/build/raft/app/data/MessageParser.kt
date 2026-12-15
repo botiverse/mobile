@@ -155,6 +155,8 @@ private data class MessagesWireMessage(
     val mutableUntil: String? = null,
     /** Delete for me (slock #18123): placeholder for a hidden thread root that keeps its replies. */
     val hiddenForMe: Boolean = false,
+    /** Server-authored Codex Realtime voice call UUID (`messages.voice_call_id`, `#wg-live:#80`). */
+    val voiceCallId: String? = null,
     /** System-message subtype (`worker.ended`, etc.); null for chat or untyped system notices. */
     val systemSubtype: String? = null,
     /** Resolved mention facts (`ResolvedMentionFact[]`). */
@@ -703,6 +705,7 @@ private fun MessagesWireMessage.toDomain(
         editedAt = editedAt?.takeIf { it.isNotBlank() },
         bodyRevision = parseMessageBodyRevision(bodyRevision),
         mutableUntil = mutableUntil?.takeIf { it.isNotBlank() },
+        voiceCallId = voiceCallId?.trim()?.takeIf { it.isNotEmpty() },
         systemSubtype = systemSubtype?.trim()?.takeIf { it.isNotEmpty() },
         mentions = mentions.toMessageMentions(),
         externalMentionSpans = decodeExternalMentionSpans(externalMentionSpans, authorKind),

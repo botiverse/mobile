@@ -6,6 +6,7 @@ import build.raft.app.data.MessageEditResult
 import build.raft.app.data.MessageEditSource
 import build.raft.app.data.MessageEditSourceResult
 import build.raft.app.data.MessageMutationRefusal
+import build.raft.app.data.hasVoiceCallRecordMetadata
 import build.raft.app.matchesBodySlice
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 
@@ -67,6 +68,10 @@ internal fun RaftThreadMessageItem.mutationWindowMinutes(): Int {
 internal fun RaftThreadMessageItem.isThreadCardMessage(): Boolean =
     metadata["kind"] == MESSAGE_CARD_KIND || isThreadActionCardMessage()
 
+/** A server-assembled Codex Realtime DM voice call record (`#wg-live:#80`): never editable, always breaks grouping. */
+internal fun RaftThreadMessageItem.isVoiceCallRecordMessage(): Boolean =
+    hasVoiceCallRecordMetadata(metadata) || !voiceCallId.isNullOrBlank()
+
 /** The viewer's own message as a person (not an agent's, an external sender's or a system line). */
 internal fun RaftThreadMessageItem.isViewerOwnHumanMessage(): Boolean =
     isOwn && authorKind.equals("human", ignoreCase = true) && externalAuthor == null
@@ -103,7 +108,8 @@ internal fun threadMessageMutationAbility(
         ownChatInWindow &&
             canPost &&
             message.delegatedBy == null &&
-            message.forwardBundle == null
+            message.forwardBundle == null &&
+            !message.isVoiceCallRecordMessage()
     return ThreadMessageMutationAbility(
         edit = edit,
         deleteForEveryone = ownChatInWindow && message.delegatedBy == null,
@@ -177,6 +183,7 @@ internal fun RaftThreadMessageItem.withMessageMutationFieldsMerged(
             quoteStatuses = held.quoteStatuses,
             deletedBy = update.deletedBy ?: held.deletedBy,
             mutableUntil = update.mutableUntil ?: held.mutableUntil,
+            voiceCallId = update.voiceCallId ?: held.voiceCallId,
         )
     }
     return copy(
@@ -184,6 +191,7 @@ internal fun RaftThreadMessageItem.withMessageMutationFieldsMerged(
         editedAt = update.editedAt ?: held.editedAt,
         bodyRevision = incomingRevision ?: heldRevision,
         mutableUntil = update.mutableUntil ?: held.mutableUntil,
+        voiceCallId = update.voiceCallId ?: held.voiceCallId,
     )
 }
 

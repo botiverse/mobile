@@ -1305,7 +1305,19 @@ private fun ThreadMessageCardContent(
             threadRowTimeAccessibilityLabel(timestampLabel, compactTimestampLabel, rowTimeContext, rowMessageTime)
         }
     val messageHasAttachments = message.attachments.isNotEmpty()
-    val hasThreadAttachments = richContentEnabled && messageHasAttachments
+    // Voice call records (`#wg-live:#80` / `#wg-live:#81`): validate early so we can suppress the
+    // raw `call-transcript.txt` attachment chip under the call card.
+    val voiceCallRecordMetadata =
+        remember(message.metadata, richContentEnabled, actionCard != null, rowRetracted) {
+            resolveThreadVoiceCallRecordMetadata(
+                metadata = message.metadata,
+                richContentEnabled = richContentEnabled,
+                hasActionCard = actionCard != null,
+                isRetracted = rowRetracted,
+            )
+        }
+    val voiceCallRecordViewerHost = LocalThreadVoiceCallRecordViewerHost.current
+    val hasThreadAttachments = richContentEnabled && messageHasAttachments && voiceCallRecordMetadata == null
     // web MessageItem (botiverse/slock #17700): a message sent with attachments and no words stores a
     // placeholder ("[1 attachment]") as its content; it has no body paragraph, the attachments are it.
     val attachmentsOnlyPlaceholderBody = message.hasAttachmentsOnlyPlaceholderBody()
@@ -1695,6 +1707,7 @@ private fun ThreadMessageCardContent(
                         ) &&
                             !(richContentEnabled && actionCard != null) &&
                             messageCard == null &&
+                            voiceCallRecordMetadata == null &&
                             !(richContentEnabled && forwardBundle != null) &&
                             !rowRetracted &&
                             message.body.isNotBlank() &&
@@ -2035,6 +2048,20 @@ private fun ThreadMessageCardContent(
                                     deletedByYou = deletedByAuthor && message.isOwn,
                                     hiddenForMe = message.hiddenForMe,
                                 )
+                            } else if (voiceCallRecordMetadata != null) {
+                                ThreadVoiceCallRecordCard(
+                                    message = message,
+                                    metadata = voiceCallRecordMetadata,
+                                    readOnly = !interactive || shareCaptureActive || shareSelectionActive,
+                                    onOpen = {
+                                        tapMovementGate.rejectChildAction("voice_call_record")
+                                        voiceCallRecordViewerHost?.open(message)
+                                    },
+                                    modifier =
+                                        Modifier
+                                            .threadMessageInlineControl(role = "voice_call_record")
+                                            .threadMessageContentWidth(messageMaxWidthFraction),
+                                )
                             } else if (message.body.isNotBlank() && !attachmentsOnlyPlaceholderBody) {
                                 if (richContentEnabled) {
                                     message.commentRef?.let { commentRef ->
@@ -2371,7 +2398,7 @@ private fun ThreadMessageCardContent(
                                     ThreadMessageEditedMarker(message, RaftTheme.typography.footnote)
                                 }
                             }
-                            if (actionCard == null && messageCard == null) {
+                            if (actionCard == null && messageCard == null && voiceCallRecordMetadata == null) {
                                 // #228: the original stays in place while translating; the line
                                 // under it shows only once the wait passes 300ms.
                                 val translationIndicatorVisible =
@@ -2395,6 +2422,7 @@ private fun ThreadMessageCardContent(
                                     !shareCaptureActive &&
                                     actionCard == null &&
                                     messageCard == null &&
+                                    voiceCallRecordMetadata == null &&
                                     forwardBundle == null &&
                                     threadMessageHasUiMetadata(message.metadata)
                             ) {
