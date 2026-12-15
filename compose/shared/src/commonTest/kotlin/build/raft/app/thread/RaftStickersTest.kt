@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.app.ReplyCacheProvenance
 import build.raft.app.data.*
 import kotlin.test.assertTrue
 import kotlin.test.assertFalse
@@ -8,6 +9,35 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class RaftStickersTest {
+    @Test
+    fun retryCanRefreshCredentialsButCannotSwitchOwner() {
+        val first = ReplyCacheProvenance("prod", "me", "server", 1, authGeneration = 1)
+        val refreshed = first.copy(authGeneration = 2)
+        assertEquals(first.namespaceId, refreshed.raftStickerOwner("server", "me"))
+        assertNull(refreshed.raftStickerOwner("other", "me"))
+        assertNull(refreshed.raftStickerOwner("server", "other"))
+        assertNull(null.raftStickerOwner("server", "me"))
+        assertFalse(first.namespaceId == refreshed.copy(environmentId = "test").raftStickerOwner("server", "me"))
+    }
+
+    @Test
+    fun capabilityTimeoutIsNotLegacySuccess() {
+        val legacy = AttachmentUploadCapabilities(maxBytes = 52428800L)
+        assertNull(DataResult.Error(ScreenError("timeout")).raftStickerCapabilities())
+        assertEquals(legacy, DataResult.Content(legacy).raftStickerCapabilities())
+    }
+
+    @Test
+    fun reduceQualityOnlyWhenOverLimit() {
+        val attempts = mutableListOf<Int>()
+        raftStickerBytes { attempts.add(it); ByteArray(262144) }
+        assertEquals(listOf(95), attempts)
+        attempts.clear()
+        val bytes = raftStickerBytes { attempts.add(it); ByteArray(if (it == 95) 262145 else 200000) }
+        assertEquals(listOf(95, 80), attempts)
+        assertEquals(200000, bytes.size)
+    }
+
     @Test
     fun stickersRequireExplicitServerOptIn() {
         assertTrue(MOBILE_STICKERS_V0_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
@@ -19,6 +49,8 @@ class RaftStickersTest {
         val row = buildThreadPendingSendMessage(
             "local-1", RaftThreadPendingSendContext(channelId = "channel", body = "", randomId = "nonce"), null,
         )
+        assertFalse(row.copy(isStickerUploadPreview = true).canShowRaftMessageMenu())
+        assertTrue(row.canShowRaftMessageMenu())
         assertTrue(row.copy(randomId = null).matchesRaftSticker(row))
         assertTrue(row.copy(id = "remote").matchesRaftSticker(row))
         assertFalse(row.copy(id = "remote", authorId = "other").matchesRaftSticker(row))

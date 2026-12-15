@@ -2922,7 +2922,7 @@ private fun SharedThreadRouteContentContent(
     val composerSendKey = build.raft.app.data.RaftComposerSendKeyRuntime.observeSendKey()
     var loadingSlotsBuilder: (@Composable () -> ThreadRouteScaffoldSlots)? = null
     val stickerOutbox = rememberRaftStickerOutbox(
-        sharedStores.serverFeatureFlags, currentSession?.currentServerId, currentSession?.user?.id, threadInstanceKey,
+        sharedStores.serverFeatureFlags, replyCacheProvenance, threadInstanceKey,
     )
     var stickerActions: ThreadRouteComposerActions? = null
     var featureSlotsBuilder: (@Composable () -> ThreadRouteScaffoldSlots)? = null

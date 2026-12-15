@@ -31,6 +31,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import build.raft.app.ComposerIconButton
+import build.raft.app.RaftAppSpacing
+import build.raft.app.ReplyCacheProvenance
+import build.raft.app.data.AttachmentUploadCapabilities
 import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftPendingAttachmentItem
 import build.raft.app.data.DataResult
@@ -70,7 +73,18 @@ internal fun raftStickerPose(name: String, mime: String?): Int? {
     return poses.firstOrNull { name == "$OtterPrefix$it.$ext" }
 }
 
-internal expect fun encodeOtterWebp(bitmap: ImageBitmap): ByteArray
+internal expect fun encodeOtterWebp(bitmap: ImageBitmap, quality: Int): ByteArray
+
+internal fun raftStickerBytes(encode: (Int) -> ByteArray): ByteArray {
+    val original = encode(95)
+    return if (original.size <= 256 * 1024) original else encode(80)
+}
+
+internal fun DataResult<AttachmentUploadCapabilities>.raftStickerCapabilities(): AttachmentUploadCapabilities? =
+    (this as? DataResult.Content)?.data
+
+internal fun ReplyCacheProvenance?.raftStickerOwner(server: String?, principal: String?): String? =
+    this?.takeIf { it.serverId == server && it.principalId == principal }?.namespaceId
 
 internal fun stickerFile(pose: Int, bytes: ByteArray) = PlatformFile(
     id = newThreadSendRandomId(),
@@ -105,7 +119,8 @@ private suspend fun ThreadRouteComposerActions.sendSticker(
     val expected = dataSource.captureExternalShareSendAuthority() ?: return false
     if (expected.accountId != currentSession?.user?.id || expected.serverId != currentServerId || !valid()) return false
     val operation = dataSource.captureDirectAttachmentUploadOperation()?.takeIf { it.authority == expected } ?: return false
-    val limits = (dataSource.attachmentUploadCapabilities(operation) as? DataResult.Content)?.data?.stickers
+    val capabilities = dataSource.attachmentUploadCapabilities(operation).raftStickerCapabilities() ?: return false
+    val limits = capabilities.stickers
     if (!valid()) return false
     val key = limits?.let {
         if (it.maxBytes < file.bytes.size || it.maxEdgePx < 512 || file.mimeType !in it.mimeTypes) return false
@@ -196,11 +211,13 @@ internal val LocalRaftStickerOutbox = compositionLocalOf<RaftStickerOutbox?> { n
 
 @Composable
 internal fun rememberRaftStickerOutbox(
-    flags: SharedServerFeatureFlags, server: String?, owner: String?, thread: String,
+    flags: SharedServerFeatureFlags, provenance: ReplyCacheProvenance?, thread: String,
 ): RaftStickerOutbox? {
+    val owner = provenance?.namespaceId ?: return null
+    val server = provenance.serverId
     val revision = rememberServerFeatureFlagRevision(flags)
     val enabled = remember(flags, server, revision) {
-        flags.isEnabled(server?.takeIf { it.isNotBlank() }?.let(::ServerId), MOBILE_STICKERS_V0_FEATURE_FLAG_KEY)
+        flags.isEnabled(ServerId(server), MOBILE_STICKERS_V0_FEATURE_FLAG_KEY)
     }
     return remember(enabled, server, owner, thread) { if (enabled) RaftStickerOutbox() else null }
 }
@@ -229,13 +246,13 @@ internal fun ThreadTimelineSlice.withRaftStickerPreviews(outbox: RaftStickerOutb
 
 @Composable
 internal fun RaftStickerPreview(upload: RaftStickerUpload) {
-    Column {
+    Column(verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs)) {
         androidx.compose.foundation.Image(
             bitmap = upload.bitmap, contentDescription = stringResource(Res.string.thread_otter_title),
             modifier = Modifier.size(132.dp), filterQuality = FilterQuality.High,
         )
         if (upload.retry != null && upload.remove != null) {
-            Row {
+            Row(horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs)) {
                 RaftButton(text = stringResource(Res.string.common_retry), onClick = upload.retry)
                 RaftButton(text = stringResource(Res.string.common_remove), onClick = upload.remove)
             }
@@ -247,7 +264,8 @@ internal fun RaftStickerPreview(upload: RaftStickerUpload) {
 internal fun RaftStickerHost(
     outbox: RaftStickerOutbox?, actions: ThreadRouteComposerActions?, active: Boolean, content: @Composable () -> Unit,
 ) {
-    val allowed = outbox != null && actions != null && active && actions.payload.canSend &&
+    val owner = actions?.replyCacheProvenance.raftStickerOwner(actions?.currentServerId, actions?.currentSession?.user?.id)
+    val allowed = owner != null && outbox != null && actions != null && active && actions.payload.canSend &&
         !actions.threadLimitLocked && actions.renderSlice.writeActionsEnabled
     var pick by remember(outbox, allowed) { mutableStateOf<Pick?>(null) }
     val open = remember(outbox, allowed) {
@@ -264,9 +282,9 @@ internal fun RaftStickerHost(
         val prefs = "raft.stickers.otter.v1.${actions.currentServerId}.${actions.currentSession?.user?.id}"
         StickerSheet(request, prefs, dismiss = { pick = null }, attach = attach@{ pose, artwork ->
             if (pick !== request) return@attach
-            val authority = actions.stickerAuthority()
+            val thread = actions.threadInstanceKey
             val channel = actions.payload.composerSendTargetChannelId()
-            if (authority == null || channel == null || outbox.pending.size >= 8) {
+            if (owner == null || channel == null || actions.stickerAuthority() == null || outbox.pending.size >= 8) {
                 actions.bridge.toast(actions.genericThreadErrorLabel)
                 return@attach
             }
@@ -283,7 +301,7 @@ internal fun RaftStickerHost(
                 localId, context, actions.currentSession,
                 buildThreadPendingSendTimestampLabel(actions.bridge, actions.payload.nowEpochMillis),
             )
-            val upload = RaftStickerUpload(row, artwork.bitmap)
+            val upload = RaftStickerUpload(row.copy(isStickerUploadPreview = true), artwork.bitmap)
             fun submit() {
                 outbox.pending[localId] = upload
                 scope.launch {
@@ -291,9 +309,19 @@ internal fun RaftStickerHost(
                         outbox.uploads.withLock {
                             val cached = if (artwork.plain) encoded[pose] else null
                             val data = cached ?: withContext(Dispatchers.Default) {
-                                encodeOtterWebp(artwork.bitmap)
+                                raftStickerBytes { quality -> encodeOtterWebp(artwork.bitmap, quality) }
                             }.also { if (artwork.plain) encoded[pose] = it }
-                            actions.sendSticker(authority, stickerFile(pose, data), localId, randomId) { latest }
+                            // Recapture after waiting for other uploads and on each retry. Token
+                            // refresh is allowed, changing the destination or account is not.
+                            val current = latest
+                            if (current.threadInstanceKey != thread ||
+                                current.payload.composerSendTargetChannelId() != channel ||
+                                current.replyCacheProvenance.raftStickerOwner(
+                                    current.currentServerId, current.currentSession?.user?.id,
+                                ) != owner
+                            ) return@withLock false
+                            val authority = current.stickerAuthority() ?: return@withLock false
+                            current.sendSticker(authority, stickerFile(pose, data), localId, randomId) { latest }
                         }
                     }.getOrDefault(false)
                     if (!sent) {
@@ -301,7 +329,7 @@ internal fun RaftStickerHost(
                             retry = { if (outbox.pending[localId]?.retry != null) submit() },
                             remove = { outbox.pending.remove(localId) },
                         )
-                        actions.bridge.toast(actions.genericThreadErrorLabel)
+                        latest.bridge.toast(latest.genericThreadErrorLabel)
                     }
                 }
             }

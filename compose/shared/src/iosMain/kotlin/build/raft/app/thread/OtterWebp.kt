@@ -5,7 +5,7 @@ import androidx.compose.ui.graphics.asSkiaBitmap
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image
 
-internal actual fun encodeOtterWebp(bitmap: ImageBitmap): ByteArray {
+internal actual fun encodeOtterWebp(bitmap: ImageBitmap, quality: Int): ByteArray {
     val scaled = ImageBitmap(512, 512)
     androidx.compose.ui.graphics.Canvas(scaled).drawImageRect(
         bitmap, androidx.compose.ui.unit.IntOffset.Zero, androidx.compose.ui.unit.IntSize(bitmap.width, bitmap.height),
@@ -14,7 +14,7 @@ internal actual fun encodeOtterWebp(bitmap: ImageBitmap): ByteArray {
     )
     val image = Image.makeFromBitmap(scaled.asSkiaBitmap())
     try {
-        return checkNotNull(image.encodeToData(EncodedImageFormat.WEBP, 95)).bytes
+        return checkNotNull(image.encodeToData(EncodedImageFormat.WEBP, quality)).bytes
     } finally {
         image.close()
     }

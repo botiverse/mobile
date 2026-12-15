@@ -186,6 +186,8 @@ internal data class RaftThreadMessageItem(
     val createdAtEpochMillis: Long? = null,
     /** Stable order for same-instant optimistic sends; null for canonical server messages. */
     val localSendOrder: Long? = null,
+    // The route owns these rows until the local send journal admits a real attachment.
+    val isStickerUploadPreview: Boolean = false,
 )
 
 internal const val ThreadMessageDeliverySending = "sending"
@@ -311,6 +313,9 @@ internal fun RaftThreadMessageItem.canRetryLocalSend(): Boolean =
 
 internal fun RaftThreadMessageItem.isFailedLocalSend(): Boolean =
     deliveryState.equals(ThreadMessageDeliveryFailed, ignoreCase = true) && pendingSendContext != null
+
+internal fun RaftThreadMessageItem.canShowRaftMessageMenu(): Boolean =
+    !isStickerUploadPreview && (!hasLocalSendState() || isFailedLocalSend() || isSendingLocalSend())
 
 internal fun RaftThreadMessageItem.isSendingLocalSend(): Boolean =
     deliveryState.equals(ThreadMessageDeliverySending, ignoreCase = true) && pendingSendContext != null

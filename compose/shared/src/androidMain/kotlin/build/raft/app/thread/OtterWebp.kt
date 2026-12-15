@@ -6,10 +6,14 @@ import android.graphics.Bitmap
 import java.io.ByteArrayOutputStream
 
 @Suppress("DEPRECATION")
-internal actual fun encodeOtterWebp(bitmap: ImageBitmap): ByteArray {
+internal actual fun encodeOtterWebp(bitmap: ImageBitmap, quality: Int): ByteArray {
     val source = bitmap.asAndroidBitmap()
     val scaled = Bitmap.createScaledBitmap(source, 512, 512, true)
-    val output = ByteArrayOutputStream()
-    check(scaled.compress(Bitmap.CompressFormat.WEBP, 95, output))
-    return output.toByteArray()
+    try {
+        val output = ByteArrayOutputStream()
+        check(scaled.compress(Bitmap.CompressFormat.WEBP, quality, output))
+        return output.toByteArray()
+    } finally {
+        if (scaled !== source) scaled.recycle()
+    }
 }
