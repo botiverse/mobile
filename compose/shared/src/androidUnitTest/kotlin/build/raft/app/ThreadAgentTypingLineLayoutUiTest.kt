@@ -481,7 +481,9 @@ class ThreadAgentTypingLineLayoutUiTest {
     /**
      * Subtle trap: scrolled slightly up so the bottom spacer item (raw index 0) is STILL partially
      * visible (`rawFirstIndex == 0 && rawFirstOffset > 24px`). Shrinking and re-growing the active
-     * overlay stack compensates `rawFirstOffset` by `+deltaPx`, keeping every visible message at 0 px.
+     * status row's bottom spacer (StatusChips 54dp <-> TypingLine 46dp) compensates `rawFirstOffset`
+     * by `+deltaPx`, keeping every visible message at 0 px, and showing/hiding the mention card
+     * changes nothing (0 px).
      */
     @Test
     fun aReaderScrolledSlightlyOverlappingBottomSpacerKeepsZeroJumpWhenOverlayChanges() =
@@ -491,17 +493,17 @@ class ThreadAgentTypingLineLayoutUiTest {
                     chips = true
                     typing = nikoWorking()
                     mountComposerDock = true
-                    showMentionCard = true
                 }
             host(harness)
-            assertTrue(chipRow() != null && mentionCard() != null, "expected stacked chips + mention card: ${state(harness)}")
+            assertTrue(chipRow() != null, "expected status chips: ${state(harness)}")
             val beforeDragNewest = newestMessage() ?: error("newest message missing: ${state(harness)}")
 
-            // Drag down 92dp (after touch slop, lands ~74-84dp: < ~125dp stacked spacer so raw
-            // index 0 stays partially visible, and > 40dp + 24px so even after hiding StatusChips
-            // the compensated offset remains > 24px tolerance and never snaps back to bottom).
+            // Drag down 48dp (after touch slop, lands ~40dp: < 54dp StatusChips spacer so raw
+            // index 0 stays partially visible, and > 24px + 8dp so even after shrinking to the
+            // 46dp TypingLine spacer the compensated offset remains > 24px tolerance and never
+            // snaps back to bottom).
             onRoot().performTouchInput {
-                swipeDown(startY = centerY, endY = centerY + 92.dp.toPx(), durationMillis = 800)
+                swipeDown(startY = centerY, endY = centerY + 48.dp.toPx(), durationMillis = 800)
             }
             settle()
             val afterDragNewest = newestMessage() ?: error("small drag moved newest message off screen: ${state(harness)}")
@@ -518,28 +520,43 @@ class ThreadAgentTypingLineLayoutUiTest {
                 }
             }
 
-            // Hide StatusChips while MentionCard stays: spacer shrinks by ~40dp, offset compensates by -40dp -> 0 px movement.
-            runOnIdle { harness.typing = null }
+            // Show and dismiss MentionCard while overlapping StatusChips spacer: 0 px movement.
+            runOnIdle { harness.showMentionCard = true }
             settle()
-            assertTrue(chipRow() == null && mentionCard() != null, "expected mention card alone after clearing chips")
-            assertStationary("after clearing status chips while overlapping bottom spacer")
+            assertTrue(chipRow() == null && mentionCard() != null, "expected mention card covering chips")
+            assertStationary("after showing mention card while overlapping bottom spacer")
 
-            // Show StatusChips again while MentionCard stays: spacer grows by ~40dp, offset compensates by +40dp -> 0 px movement.
+            runOnIdle { harness.showMentionCard = false }
+            settle()
+            assertTrue(chipRow() != null && mentionCard() == null, "expected chips back after dismissing mention card")
+            assertStationary("after dismissing mention card while overlapping bottom spacer")
+
+            // Shrink StatusChips (54dp spacer) -> TypingLine (46dp spacer): offset compensates by -8dp -> 0 px movement.
+            runOnIdle { harness.typing = nikoTyping() }
+            settle()
+            assertTrue(chipRow() == null && line() != null, "expected typing line after switching from channel working")
+            assertStationary("after shrinking status chips to typing line while overlapping bottom spacer")
+
+            // Re-grow TypingLine (46dp spacer) -> StatusChips (54dp spacer): offset compensates by +8dp -> 0 px movement.
             runOnIdle { harness.typing = nikoWorking() }
             settle()
-            assertTrue(chipRow() != null && mentionCard() != null, "expected stacked chips + mention card again")
-            assertStationary("after restoring status chips while overlapping bottom spacer")
+            assertTrue(chipRow() != null, "expected status chips again")
+            assertStationary("after growing typing line back to status chips while overlapping bottom spacer")
         }
 
     /**
-     * ExternalMentionCard (alone and stacked with StatusChips):
+     * ExternalMentionCard as a pure floating overlay (#proj-mobile:#665):
      * - Idle = exact 16dp.
-     * - Mention card alone -> newest message rests cleanly above the mention card (`card.top >= newest.bottom`).
-     * - Mention card + StatusChips stacked -> card sits above chips, newest message rests cleanly above the card.
-     * - Scrolled up reading history -> showing/hiding mention card moves visible messages 0 px.
+     * - Mention card alone adds 0dp list bottom clearance and does NOT shift the list (floats over last message).
+     * - StatusChips active -> Option A clearance keeps newest message above chips.
+     * - Showing MentionCard while StatusChips is active hides the chips ("only the mention card"),
+     *   keeps the status row's Option A clearance with 0 px list jump, and pins the card directly
+     *   6dp above the composer.
+     * - Dismissing MentionCard restores StatusChips cleanly in its Option A slot with 0 px list jump.
+     * - Scrolled up reading history -> showing/hiding mention card & status chips moves visible messages 0 px.
      */
     @Test
-    fun externalMentionCardAloneAndStackedWithStatusChipsClearsNewestMessageAndKeepsHistoryStationary() =
+    fun externalMentionCardFloatsOverListAndStatusRowWithoutShiftingList() =
         runRobolectricComposeUiTest {
             val harness =
                 Harness(threadPayload(focusedMessageId = null)).apply {
@@ -550,48 +567,82 @@ class ThreadAgentTypingLineLayoutUiTest {
             val idleNewest = newestMessage() ?: error("the page did not open at newest message: ${state(harness)}")
             assertTrue(mentionCard() == null && chipRow() == null, "unexpected overlay at rest")
 
-            // 1. ExternalMentionCard alone: newest message rises cleanly above the card.
+            // 1. ExternalMentionCard alone: adds zero list clearance and does NOT shift the newest message.
             runOnIdle { harness.showMentionCard = true }
             settle()
             val cardAlone = mentionCard() ?: error("mention card did not appear")
-            val newestAboveCard = newestMessage() ?: error("newest message missing with mention card alone")
+            val newestWithCardAlone = newestMessage() ?: error("newest message missing with mention card alone")
             assertTrue(
-                cardAlone.top >= newestAboveCard.bottom - 0.5f,
-                "mention card alone covered newest message: card=$cardAlone newest=$newestAboveCard",
+                newestWithCardAlone.sameAs(idleNewest),
+                "mention card alone shifted the list: idle=$idleNewest now=$newestWithCardAlone",
             )
-            assertTrue(newestAboveCard.bottom < idleNewest.bottom, "newest message did not rise for mention card")
-
-            // 2. Stack StatusChips underneath ExternalMentionCard: card lifts above chips, newest clears above stacked card.
-            runOnIdle { harness.typing = nikoWorking() }
-            settle()
-            val chipBox = chipRow() ?: error("status chips did not appear")
-            val cardStacked = mentionCard() ?: error("mention card disappeared when chips showed")
-            val newestAboveStacked = newestMessage() ?: error("newest message missing with stacked overlays")
-            assertTrue(cardStacked.bottom < chipBox.top, "mention card did not stack above chips: card=$cardStacked chips=$chipBox")
             assertTrue(
-                cardStacked.top >= newestAboveStacked.bottom - 0.5f,
-                "stacked mention card covered newest message: card=$cardStacked newest=$newestAboveStacked",
+                cardAlone.top < newestWithCardAlone.bottom,
+                "mention card alone did not float over the last message: card=$cardAlone newest=$newestWithCardAlone",
             )
-            assertTrue(newestAboveStacked.bottom < newestAboveCard.bottom, "newest message did not rise further when stacked")
 
-            // 3. Dismiss MentionCard while StatusChips stays: newest message sits cleanly above chips.
+            // Dismissing MentionCard alone keeps the exact idle 16dp position (0 px jump).
             runOnIdle { harness.showMentionCard = false }
             settle()
             assertTrue(mentionCard() == null, "mention card still shown after dismiss")
-            val newestAboveChips = newestMessage() ?: error("newest message missing after dismissing mention card")
-            val chipAfterDismiss = chipRow() ?: error("status chips missing after dismissing mention card")
+            val backToIdleAfterCard = newestMessage() ?: error("newest message missing after dismissing mention card")
             assertTrue(
-                clearOfTheLine(newestAboveChips, chipAfterDismiss, ThreadAgentStatusRowHeight),
-                "status chips covered newest message after mention card dismissed: chips=$chipAfterDismiss newest=$newestAboveChips",
+                backToIdleAfterCard.sameAs(idleNewest),
+                "dismissing mention card alone shifted the list: idle=$idleNewest now=$backToIdleAfterCard",
             )
 
-            // 4. Clear StatusChips: returns to exact idle 16dp position.
+            // 2. Activate StatusChips: list reserves Option A clearance so newest message rests cleanly above chips.
+            runOnIdle { harness.typing = nikoWorking() }
+            settle()
+            val chipBox = chipRow() ?: error("status chips did not appear")
+            val newestAboveChips = newestMessage() ?: error("newest message missing with status chips")
+            assertTrue(
+                clearOfTheLine(newestAboveChips, chipBox, ThreadAgentStatusRowHeight),
+                "status chips covered newest message: chips=$chipBox newest=$newestAboveChips",
+            )
+            assertTrue(newestAboveChips.bottom < idleNewest.bottom, "newest message did not rise for status chips")
+
+            // 3. Show MentionCard while StatusChips is active:
+            //    - StatusChips is hidden ("only the mention card" visible);
+            //    - Card stays pinned at the exact same composer-edge height as when shown alone;
+            //    - List keeps StatusChips' Option A clearance with 0 px jump!
+            runOnIdle { harness.showMentionCard = true }
+            settle()
+            assertTrue(chipRow() == null, "status chips stayed visible while mention card was shown")
+            val cardOverChips = mentionCard() ?: error("mention card did not appear over status chips")
+            val newestWithCardOverChips = newestMessage() ?: error("newest message missing with card over chips")
+            assertTrue(
+                kotlin.math.abs(cardOverChips.bottom - cardAlone.bottom) <= 0.5f,
+                "mention card lifted instead of staying pinned directly above composer: alone=$cardAlone overChips=$cardOverChips",
+            )
+            assertTrue(
+                newestWithCardOverChips.sameAs(newestAboveChips),
+                "showing mention card over active status row shifted the list: before=$newestAboveChips now=$newestWithCardOverChips",
+            )
+
+            // 4. Dismiss MentionCard while StatusChips stays active:
+            //    - StatusChips reappears immediately in its Option A slot with 0 px jump.
+            runOnIdle { harness.showMentionCard = false }
+            settle()
+            assertTrue(mentionCard() == null, "mention card still shown after dismiss")
+            val chipAfterDismiss = chipRow() ?: error("status chips did not reappear after dismissing mention card")
+            val newestAfterDismiss = newestMessage() ?: error("newest message missing after dismissing mention card")
+            assertTrue(
+                newestAfterDismiss.sameAs(newestAboveChips),
+                "dismissing mention card over active status row shifted the list: before=$newestAboveChips now=$newestAfterDismiss",
+            )
+            assertTrue(
+                clearOfTheLine(newestAfterDismiss, chipAfterDismiss, ThreadAgentStatusRowHeight),
+                "status chips covered newest message after mention card dismissed: chips=$chipAfterDismiss newest=$newestAfterDismiss",
+            )
+
+            // 5. Clear StatusChips: returns to exact idle 16dp position.
             runOnIdle { harness.typing = null }
             settle()
             val backToIdle = newestMessage() ?: error("newest message missing after clearing all overlays")
             assertTrue(backToIdle.sameAs(idleNewest), "did not return to idle 16dp: idle=$idleNewest now=$backToIdle")
 
-            // 5. Scrolled up reading history: showing & hiding mention card + chips moves historical messages 0 px.
+            // 6. Scrolled up reading history: showing & hiding mention card + chips moves historical messages 0 px.
             onRoot().performTouchInput { swipeDown(startY = top + 10f, endY = bottom - 120.dp.toPx(), durationMillis = 1_000) }
             settle()
             assertTrue(newestMessage() == null, "drag did not leave newest message")
@@ -613,13 +664,15 @@ class ThreadAgentTypingLineLayoutUiTest {
 
             runOnIdle { harness.typing = nikoWorking() }
             settle()
-            assertTrue(chipRow() != null && mentionCard() != null, "stacked overlays did not appear while reading history")
-            assertHistoryInPlace("when status chips stacked under mention card")
+            assertTrue(chipRow() == null && mentionCard() != null, "status chips should stay hidden under mention card while reading history")
+            assertHistoryInPlace("when status chips activated under mention card")
 
-            runOnIdle {
-                harness.showMentionCard = false
-                harness.typing = null
-            }
+            runOnIdle { harness.showMentionCard = false }
+            settle()
+            assertTrue(chipRow() != null && mentionCard() == null, "status chips should appear after mention card dismissed while reading history")
+            assertHistoryInPlace("when mention card dismissed over status chips")
+
+            runOnIdle { harness.typing = null }
             settle()
             assertTrue(chipRow() == null && mentionCard() == null, "overlays did not clear while reading history")
             assertHistoryInPlace("when all overlays cleared")

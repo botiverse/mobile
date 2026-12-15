@@ -99,18 +99,19 @@ internal fun BoxScope.ThreadMessagesListOverlays(
     diagnosticsLogger: (String) -> Unit,
 ) {
     var outlineOriginJumpRequest by outlineOriginJumpRequestState
-    // The list's end fade (raft-ui MessageListEndFade), always on; while the typing line shows it
-    // grows by the line's height, solid under the line (web ChatPanel / ThreadPanel).
-    // Except while "Generate image" captures the list: the export reads the window's pixels
-    // slice by slice, so an overlay on the list would be baked into every slice that reaches
-    // the list's end (artin: a washed-out band mid-image). Same rule as the jump pills above.
-    if (!shareSelectionCaptureActive) {
-        ThreadMessageListEndFade(
-            typingLineShown = agentTypingLineShown,
-            lineHeight = bottomLineHeight,
-            modifier = Modifier.align(Alignment.BottomCenter).zIndex(ThreadMessageListEndFadeZIndex),
-        )
-    }
+    // The list's end fade (raft-ui MessageListEndFade) and the bottom status row over it
+    // (status chips / failed turn / typing / worker line). Hosted in a restartable leaf so reading
+    // LocalThreadComposerFloatStack.mentionCardHeight never recomposes ThreadMessagesListContent.
+    ThreadBottomStatusOverlay(
+        shareSelectionCaptureActive = shareSelectionCaptureActive,
+        agentTypingLineShown = agentTypingLineShown,
+        bottomLine = bottomLine,
+        bottomLineHeight = bottomLineHeight,
+        agentTyping = agentTyping,
+        failedTurns = failedTurns,
+        workerConversation = workerConversation,
+        onFailedTurnLineHeightMeasured = onFailedTurnLineHeightMeasured,
+    )
     if (renderPayload.replyThreadSurface && !shareSelectionActive && !shareSelectionCaptureActive) {
         // The thread timeline (web ConversationOutline): the rail in a wide window, the ⋯ menu's
         // Timeline sheet elsewhere; see ThreadOutline.kt.
@@ -174,37 +175,6 @@ internal fun BoxScope.ThreadMessagesListOverlays(
             modifier = Modifier.zIndex(ThreadJumpControlsZIndex),
         )
     }
-    if (agentTypingLineShown) {
-        val lineModifier = Modifier.align(Alignment.BottomCenter).zIndex(ThreadAgentTypingLineZIndex)
-        when (bottomLine) {
-            ThreadBottomLine.StatusChips ->
-                if (failedTurns != null) {
-                    ThreadFailedTurnLine(
-                        failedTurns = failedTurns,
-                        agentTyping = agentTyping,
-                        onMeasuredHeightDp = onFailedTurnLineHeightMeasured,
-                        modifier = lineModifier,
-                        chips = true,
-                    )
-                } else if (agentTyping != null) {
-                    ThreadAgentStatusWorkingRow(typing = agentTyping, modifier = lineModifier)
-                }
-            ThreadBottomLine.FailedTurnLine ->
-                if (failedTurns != null) {
-                    ThreadFailedTurnLine(
-                        failedTurns = failedTurns,
-                        agentTyping = agentTyping,
-                        onMeasuredHeightDp = onFailedTurnLineHeightMeasured,
-                        modifier = lineModifier,
-                    )
-                }
-            ThreadBottomLine.TypingLine ->
-                if (agentTyping != null) ThreadAgentTypingLine(typing = agentTyping, modifier = lineModifier)
-            ThreadBottomLine.WorkerLine ->
-                if (workerConversation != null) ThreadWorkerConversationLine(workerLine = workerConversation, modifier = lineModifier)
-            ThreadBottomLine.None -> Unit
-        }
-    }
     ThreadBottomJumpControlsOverlay(
         threadInstanceKey = threadInstanceKey,
         renderPayload = renderPayload,
@@ -254,6 +224,75 @@ internal fun BoxScope.ThreadMessagesListOverlays(
             side = RaftMessageListJumpSide.Top,
         ) {
             unreadThreadPill(earliestUnreadThread)
+        }
+    }
+}
+
+/**
+ * Restartable leaf hosting the list's end fade and the bottom status row (status chips, failed turn,
+ * typing, or worker line).
+ *
+ * When a floating mention card is shown above the composer (`mentionCardHeight > 0.dp`), it pins
+ * directly above the composer and covers the status row (#proj-mobile:#665), so the status row and
+ * its solid end-fade backing are suppressed ("only the mention card is visible", with zero peeking
+ * behind rounded corners or tap/a11y leak-through) and reappear immediately once the mention card
+ * is dismissed.
+ */
+@Composable
+internal fun BoxScope.ThreadBottomStatusOverlay(
+    shareSelectionCaptureActive: Boolean,
+    agentTypingLineShown: Boolean,
+    bottomLine: ThreadBottomLine,
+    bottomLineHeight: Dp,
+    agentTyping: ThreadAgentTypingUi?,
+    failedTurns: ThreadFailedTurnsUi?,
+    workerConversation: ThreadWorkerConversationUi?,
+    onFailedTurnLineHeightMeasured: (Dp) -> Unit = {},
+) {
+    val mentionCardCoversStatusRow =
+        agentTypingLineShown && ((LocalThreadComposerFloatStack.current?.mentionCardHeight ?: 0.dp) > 0.dp)
+    val statusRowVisible = agentTypingLineShown && !mentionCardCoversStatusRow
+    // The list's end fade (raft-ui MessageListEndFade), always on; while the status row is visible
+    // it grows by the line's height, solid under the line (web ChatPanel / ThreadPanel).
+    // Except while "Generate image" captures the list: the export reads the window's pixels
+    // slice by slice, so an overlay on the list would be baked into every slice that reaches
+    // the list's end (artin: a washed-out band mid-image). Same rule as the jump pills above.
+    if (!shareSelectionCaptureActive) {
+        ThreadMessageListEndFade(
+            typingLineShown = statusRowVisible,
+            lineHeight = bottomLineHeight,
+            modifier = Modifier.align(Alignment.BottomCenter).zIndex(ThreadMessageListEndFadeZIndex),
+        )
+    }
+    if (statusRowVisible) {
+        val lineModifier = Modifier.align(Alignment.BottomCenter).zIndex(ThreadAgentTypingLineZIndex)
+        when (bottomLine) {
+            ThreadBottomLine.StatusChips ->
+                if (failedTurns != null) {
+                    ThreadFailedTurnLine(
+                        failedTurns = failedTurns,
+                        agentTyping = agentTyping,
+                        onMeasuredHeightDp = onFailedTurnLineHeightMeasured,
+                        modifier = lineModifier,
+                        chips = true,
+                    )
+                } else if (agentTyping != null) {
+                    ThreadAgentStatusWorkingRow(typing = agentTyping, modifier = lineModifier)
+                }
+            ThreadBottomLine.FailedTurnLine ->
+                if (failedTurns != null) {
+                    ThreadFailedTurnLine(
+                        failedTurns = failedTurns,
+                        agentTyping = agentTyping,
+                        onMeasuredHeightDp = onFailedTurnLineHeightMeasured,
+                        modifier = lineModifier,
+                    )
+                }
+            ThreadBottomLine.TypingLine ->
+                if (agentTyping != null) ThreadAgentTypingLine(typing = agentTyping, modifier = lineModifier)
+            ThreadBottomLine.WorkerLine ->
+                if (workerConversation != null) ThreadWorkerConversationLine(workerLine = workerConversation, modifier = lineModifier)
+            ThreadBottomLine.None -> Unit
         }
     }
 }
@@ -360,8 +399,8 @@ private fun BoxScope.ThreadBottomJumpControlsOverlay(
         // Kuikly-era rule kept: the native dispatch capture sits on the pills' ancestor path so
         // a tap on a pill never also starts a gesture on the message row underneath.
         RaftMessageListJumpControls(
-            // Sit above the entire float stack above the composer (bottom status line + floating
-            // mention prompt card, slock#19076 / raft-design#1671 / #proj-mobile:#659) so jump
+            // Sit above whichever floats taller above the composer (bottom status row or floating
+            // mention prompt card, slock#19076 / raft-design#1671 / #proj-mobile:#665) so jump
             // pills never get covered; when neither is shown, rest on the list's edge.
             modifier = Modifier.align(Alignment.BottomCenter)
                 .raftSafeAreaHorizontalPadding()

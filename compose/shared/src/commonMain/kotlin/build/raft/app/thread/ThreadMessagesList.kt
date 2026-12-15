@@ -633,20 +633,16 @@ private fun ThreadMessagesListContent(
             ThreadBottomLine.FailedTurnLine -> measuredFailedTurnLineHeight.coerceAtLeast(ThreadAgentTypingLineHeight)
             else -> ThreadAgentTypingLineHeight
         }
-    // Option A (dm:@artin:#234): keep the normal 16dp bottom spacer at rest (zero idle blank gap),
-    // and dynamically add scrollable clearance for every active floating overlay above the composer
-    // (status chips / typing / worker / failed-turn line AND floating mention card). Read
-    // dockTopPadding / occupiedAboveComposer only while an overlay is active so idle composition
-    // stays untouched.
+    // Option A (dm:@artin:#234, #proj-mobile:#665): keep the normal 16dp bottom spacer at rest
+    // (zero idle blank gap), and dynamically add scrollable clearance ONLY for the active bottom
+    // status row (status chips / typing / worker / failed-turn line). The floating mention card
+    // floats directly above the composer and covers the status row / last message without changing
+    // list bottom clearance, so showing/hiding it never shifts the list. When a status row is
+    // active while visually hidden under the mention card, `effectiveBottomLineHeight` preserves
+    // its Option A slot height so showing/dismissing the mention card causes zero list jump.
     val composerFloatStack = LocalThreadComposerFloatStack.current
-    val activeMentionCardHeight =
-        if (!shareSelectionCaptureActive) {
-            (composerFloatStack?.mentionCardHeight ?: 0.dp).coerceAtLeast(0.dp)
-        } else {
-            0.dp
-        }
     val activeFloatStackDockTopPadding =
-        if (agentTypingLineShown || activeMentionCardHeight > 0.dp) {
+        if (agentTypingLineShown) {
             (composerFloatStack?.dockTopPadding ?: 0.dp).coerceAtLeast(0.dp)
         } else {
             0.dp
@@ -668,8 +664,6 @@ private fun ThreadMessagesListContent(
             chipsEnabled = agentStatusChipsEnabled,
             lineShown = agentTypingLineShown,
             lineHeight = resolvedBottomLineHeight,
-            mentionCardHeight = activeMentionCardHeight,
-            dockTopPadding = activeFloatStackDockTopPadding,
         )
     // Task #1125: offline stand-in chrome (top inset + tip overlay), see threadOfflineLastKnownChrome.
     val offlineLastKnownChrome =
@@ -3089,7 +3083,7 @@ private fun ThreadMessagesListContent(
                 }
             }
         val selectToHereVisibleRowMinPx = with(LocalDensity.current) { ThreadSelectToHereVisibleRowMin.roundToPx() }
-        // What covers the list's bottom: active floating overlays (status line + mention card).
+        // What covers the list's bottom: the active bottom status row.
         val selectToHereBottomOcclusionPx =
             with(LocalDensity.current) { if (listEndLine.shown) listEndLine.height.roundToPx() else 0 }
         val selectToHereVisibleIds: () -> List<String> = {

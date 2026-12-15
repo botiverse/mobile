@@ -4800,15 +4800,16 @@ private fun ThreadComposerContentLeafBody(
                 }
                 // Web MessageInput `frameEdge`: drawn on the frame's top edge, after the frame (the
                 // assistant's otter). Neither this box nor its parents clip, so it reaches up over the list.
-                // The stack and its 6dp gap to the frame, then the floating card, its gap and
-                // whatever else floats under it.
+                // The stack and its 6dp gap to the frame, plus whichever floats taller above it:
+                // the floating mention card (pinned directly 6dp above the composer, covering any
+                // status row) or the status row itself.
                 val stackedAbovePx =
                     (if (contentAboveFrame) contentAboveFrameHeight + with(density) { 6.dp.roundToPx() } else 0) +
                         if (floatingCardHeight > 0) {
-                            floatingCardHeight +
-                                with(density) {
-                                    (ThreadComposerFloatingCardGap + (floatStack?.occupiedAboveComposer ?: 0.dp)).roundToPx()
-                                }
+                            maxOf(
+                                floatingCardHeight + with(density) { ThreadComposerFloatingCardGap.roundToPx() },
+                                with(density) { (floatStack?.occupiedAboveComposer ?: 0.dp).roundToPx() },
+                            )
                         } else {
                             0
                         }

@@ -28,17 +28,20 @@ import androidx.compose.ui.zIndex
 import build.raft.designsystem.components.raftToastAvoid
 
 /**
- * What else floats on the composer's top edge, over the end of the message list (artin,
- * #proj-mobile:7ebe2479, slock#19076 / raft-design#1671: prompts above the composer float, they
- * take no layout). From bottom to top: composer → bottom status line → floating mention card →
- * bottom jump controls ("Back to bottom") / toasts.
+ * What floats on the composer's top edge, over the end of the message list (artin,
+ * #proj-mobile:7ebe2479, #proj-mobile:#665, slock#19076 / raft-design#1671):
+ * - The bottom status row (status chips, failed turn, typing, or worker line) floats at the list's
+ *   end and reserves Option A list bottom clearance via [build.raft.app.thread.threadListEndLine].
+ * - The floating mention prompt card ([ThreadComposerFloatingCard]) is a pure floating overlay
+ *   pinned directly [ThreadComposerFloatingCardGap] above the composer frame. When shown, it covers
+ *   the bottom status row (which is suppressed so only the mention card is visible) and floats over
+ *   the last message without adding any list bottom clearance; dismissing it restores the status row
+ *   immediately in its Option A slot.
+ * - Bottom jump controls ("Back to bottom", etc.) and toasts stay above whichever is taller
+ *   (status row or floating mention card) via [jumpControlsBottomInset].
  *
  * One per conversation page, shared by the list and its composer ([LocalThreadComposerFloatStack],
- * provided by ThreadRouteScaffold). Whatever bottom status line floats at the list's end
- * (status chips, failed turn, typing, or worker line) sets [occupiedAboveComposer] to how far
- * above the composer frame's top edge it reaches, and back to 0 when it goes; the mention prompt
- * card ([ThreadComposerFloatingCard]) stacks [ThreadComposerFloatingCardGap] above it and records
- * [mentionCardHeight], so bottom jump controls clear the whole stack via [jumpControlsBottomInset].
+ * provided by ThreadRouteScaffold).
  */
 @Stable
 internal class ThreadComposerFloatStack {
@@ -64,17 +67,21 @@ internal class ThreadComposerFloatStack {
 
     /**
      * Bottom clearance above the message list's bottom edge so bottom jump controls ("Back to
-     * bottom", "Select to here", "Next unread thread") stay above the entire float stack
-     * (bottom status line + floating mention card).
+     * bottom", "Select to here", "Next unread thread") stay above whichever floats taller above
+     * the composer (the bottom status row or the floating mention card, since the mention card
+     * starts directly above the composer and covers the status row rather than stacking on it).
      */
     val jumpControlsBottomInset: Dp
-        get() =
-            if (mentionCardHeight > 0.dp) {
-                (occupiedAboveComposer + ThreadComposerFloatingCardGap + mentionCardHeight - dockTopPadding)
-                    .coerceAtLeast(0.dp)
-            } else {
-                (occupiedAboveComposer - dockTopPadding).coerceAtLeast(0.dp)
-            }
+        get() {
+            val statusClearance = (occupiedAboveComposer - dockTopPadding).coerceAtLeast(0.dp)
+            val cardClearance =
+                if (mentionCardHeight > 0.dp) {
+                    (ThreadComposerFloatingCardGap + mentionCardHeight - dockTopPadding).coerceAtLeast(0.dp)
+                } else {
+                    0.dp
+                }
+            return maxOf(statusClearance, cardClearance)
+        }
 }
 
 internal val LocalThreadComposerFloatStack = staticCompositionLocalOf<ThreadComposerFloatStack?> { null }
@@ -107,10 +114,11 @@ internal fun Modifier.threadComposerFloatAbove(liftPx: () -> Int): Modifier =
 
 /**
  * A prompt card above the composer (the "@X isn't in #channel · Add / Ignore" card): floating, with
- * no height of its own, pinned [ThreadComposerFloatingCardGap] above the composer's top edge (and
- * above anything else floating there, [ThreadComposerFloatStack]), so it rides the composer when the
- * keyboard opens or closes. A soft shadow on its top separates it from the messages under it.
- * [onHeightChanged] reports its height (px), so the otter can lie on it.
+ * no height of its own, pinned directly [ThreadComposerFloatingCardGap] above the composer's top
+ * edge (covering any active bottom status row rather than stacking on top of it), so it rides the
+ * composer when the keyboard opens or closes without shifting the list. A soft shadow on its top
+ * separates it from the messages under it. [onHeightChanged] reports its height (px), so the otter
+ * can lie on it.
  */
 @Composable
 internal fun ThreadComposerFloatingCard(
@@ -138,7 +146,7 @@ internal fun ThreadComposerFloatingCard(
                 .zIndex(1f)
                 .threadComposerFloatAbove {
                     with(density) {
-                        (ThreadComposerFloatingCardGap + (floatStack?.occupiedAboveComposer ?: 0.dp)).roundToPx()
+                        ThreadComposerFloatingCardGap.roundToPx()
                     }
                 }
                 // Taps on it belong to the composer: they keep its focus and keyboard.
