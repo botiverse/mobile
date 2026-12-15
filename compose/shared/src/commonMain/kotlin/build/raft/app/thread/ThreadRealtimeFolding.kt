@@ -427,6 +427,10 @@ internal class ThreadRealtimeFolding(
                         "originParentMessageId=${currentPayload.originParentMessageId.orEmpty()} " +
                         "messagesBefore=${currentPayload.messages.size} $eventIdentity"
                 )
+                val heldFacts =
+                    dataSource.refreshHeldFactsMergeFor(
+                        dataSource.currentReplyCacheProvenance()?.serverId ?: currentSession?.currentServerId,
+                    )
                 val realtimeGapServerSeq =
                     currentPayload.realtimeNewerGapServerSeq(
                         event = event,
@@ -471,6 +475,7 @@ internal class ThreadRealtimeFolding(
                                 .preserveStableTimelineFrom(
                                     previous = currentPayload,
                                     preserveSelectedReactions = false,
+                                    heldFacts = heldFacts,
                                 )
                         val merged =
                             folded.copy(
@@ -592,6 +597,7 @@ internal class ThreadRealtimeFolding(
                     merged.preserveStableTimelineFrom(
                         previous = currentPayload,
                         preserveSelectedReactions = false,
+                        heldFacts = heldFacts,
                     )
                 // task #562 (agreed with KMP-专家/HanXin, adjusting #231's A'): the
                 // first-frame candidate is a read-only SNAPSHOT of the live store's

@@ -615,7 +615,12 @@ internal class ThreadSecondaryHydration(
             dropForOwnerChange("after_rebaseline")
             return
         }
-        val patch = replyProjectedEnriched.preserveStableTimelineFrom(latest)
+        val heldFacts = dataSource.refreshHeldFactsMergeFor(expectedProvenance.serverId)
+        val patch =
+            replyProjectedEnriched.preserveStableTimelineFrom(
+                previous = latest,
+                heldFacts = heldFacts,
+            )
         var emitted = false
         var committedPayload: RaftThreadScreenPayload? = null
         fun commitState(accepted: Map<String, ThreadRepliesAcceptedProjection>): Boolean {
