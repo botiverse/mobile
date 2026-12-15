@@ -3,6 +3,7 @@ package build.raft.app.thread
 import build.raft.app.assistant.LocalThreadAssistantOtter
 import build.raft.app.assistant.ThreadAssistantContextChip
 import build.raft.app.assistant.ThreadAssistantOtterFrameEdge
+import build.raft.designsystem.components.raftPaneGridFitHead
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.components.raftToastAvoid
 import build.raft.app.resources.*
@@ -1369,6 +1370,10 @@ internal fun ThreadComposerDock(
     Column(
         modifier =
             modifier
+                // Fit the visible width of a clipped RaftPaneGrid pane (Rule 2: panes narrower than
+                // their content minimum lay out at 360dp and clip the end) so the composer card,
+                // compact toolbar overflow, and Send button stay inside the visible pane and unfaded.
+                .raftPaneGridFitHead()
                 .fillMaxWidth()
                 // The whole dock belongs to the focused composer: its margins and the keyboard lift
                 // under the card (composerModifier) are outside the composer's own region, and a tap
