@@ -14,7 +14,6 @@ import build.raft.app.SharedThreadStoreTestFakes.FakeConversationRepository
 import build.raft.app.data.DataResult
 import build.raft.app.data.EmptyReason
 import build.raft.app.data.InboxItem
-import build.raft.app.data.InboxItemKind
 import build.raft.app.data.InMemoryRaftAuthSessionStore
 import build.raft.app.data.SavedMessageStatusSnapshot
 import build.raft.app.data.SavedStatusRepository
@@ -25,14 +24,15 @@ import build.raft.app.data.ThreadReplySummariesSnapshot
 import build.raft.app.data.toMessageMetadata
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ExternalMentionSpan
+import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MessageDelegatedBy
 import build.raft.app.model.MessageId
 import build.raft.app.model.MessageNew
 import build.raft.app.model.MessageReaction
 import build.raft.app.model.MessageUpdated
-import build.raft.app.model.ReplyPreview
 import build.raft.app.model.ServerId
 import build.raft.app.model.SyncResumeResponse
+import build.raft.app.network.sync.ReplyPreview
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.SharedThreadDataSource
