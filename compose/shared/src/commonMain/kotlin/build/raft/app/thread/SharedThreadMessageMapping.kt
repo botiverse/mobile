@@ -709,6 +709,7 @@ internal fun Message.toRaftThreadMessageItem(currentUserId: String?): RaftThread
         bodyRevision = bodyRevision,
         mutableUntil = mutableUntil,
         hiddenForMe = hiddenForMe,
+        voiceCallId = voiceCallId,
         senderMembershipStatus =
             senderMembershipStatus?.takeIf { it.isNotBlank() }
                 ?: author.membershipStatus?.takeIf { it.isNotBlank() },

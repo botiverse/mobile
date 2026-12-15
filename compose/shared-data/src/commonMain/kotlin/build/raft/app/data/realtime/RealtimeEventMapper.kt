@@ -873,6 +873,8 @@ private data class MessageWireDto(
     val mutableUntil: String? = null,
     /** Delete for me (slock #18123): placeholder for a hidden thread root that keeps its replies. */
     val hiddenForMe: Boolean = false,
+    /** Server-authored Codex Realtime voice call UUID (`messages.voice_call_id`, `#wg-live:#80`). */
+    val voiceCallId: String? = null,
     val replyCount: Int = 0,
     /** Notifications noise cut step 1a (slock #16667): `false` for history-only / skip notices; absent on older servers. */
     val countsUnread: Boolean? = null,
@@ -1961,6 +1963,7 @@ private fun MessageWireDto.toDomain(diagnostics: (String) -> Unit): Message? {
         editedAt = editedAt?.takeIf { it.isNotBlank() },
         bodyRevision = build.raft.app.data.parseMessageBodyRevision(bodyRevision),
         mutableUntil = mutableUntil?.takeIf { it.isNotBlank() },
+        voiceCallId = voiceCallId?.trim()?.takeIf { it.isNotEmpty() },
         mentions = mentions.toDomainMentions(),
         externalMentionSpans = decodeExternalMentionSpans(externalMentionSpans, authorKind),
         resolvedQuotes =

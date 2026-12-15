@@ -102,7 +102,8 @@ internal fun RaftThreadMessageItem.isTranslationEligible(settings: SharedMessage
         body.isNotBlank() &&
         // The stored attachments-only placeholder is not words: nothing to translate (web
         // translationStore `shouldSkipClientSide`, botiverse/slock #17700).
-        !hasAttachmentsOnlyPlaceholderBody()
+        !hasAttachmentsOnlyPlaceholderBody() &&
+        !isVoiceCallRecordMessage()
 
 /**
  * The messages a thread page asks to translate: a reply thread's parent shown at its top first

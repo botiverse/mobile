@@ -507,6 +507,7 @@ private fun RaftThreadMessageItem.withSparseOverlay(
         taskAssigneeId = update.taskAssigneeId ?: taskAssigneeId,
         taskAssigneeName = update.taskAssigneeName ?: taskAssigneeName,
         mutableUntil = update.mutableUntil ?: mutableUntil,
+        voiceCallId = update.voiceCallId ?: voiceCallId,
     )
 }
 

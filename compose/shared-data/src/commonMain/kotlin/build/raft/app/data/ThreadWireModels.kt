@@ -102,6 +102,8 @@ private val threadMessagesJson = Json {
     val mutableUntil: String? = null,
     /** Delete for me (slock #18123): placeholder for a hidden thread root that keeps its replies. */
     val hiddenForMe: Boolean = false,
+    /** Server-authored Codex Realtime voice call UUID (`messages.voice_call_id`, `#wg-live:#80`). */
+    val voiceCallId: String? = null,
     /** System-message subtype (`worker.ended`, etc.); null for chat or untyped system notices. */
     val systemSubtype: String? = null,
     /** Resolved mention facts; see [WireMessageMention]. */

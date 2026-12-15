@@ -3690,6 +3690,7 @@ private fun SharedThreadRouteContentContent(
             timelineSlice = timelineSlice,
         )
     val pendingLocalDeletes = rememberPendingLocalDeletes(messageMutationHost)
+    val voiceCallRecordViewerHost = rememberThreadVoiceCallRecordViewerHost(threadInstanceKey)
     val renderedTimelineSlice =
         timelineSlice
             .withRaftStickerPreviews(stickerOutbox)
@@ -5041,6 +5042,7 @@ private fun SharedThreadRouteContentContent(
                 timeContextProvider = timeContextProvider,
                 plainCandidateCensusSession = plainCandidateCensusSession,
                 messageMutationHost = messageMutationHost,
+                voiceCallRecordViewerHost = voiceCallRecordViewerHost,
                 linkNavigator = linkNavigator,
                 threadHeaderCatchUpFlow = threadViewModel.freshnessCatchUpInFlightFlow,
             )
@@ -5155,6 +5157,14 @@ private fun SharedThreadRouteContentContent(
                 // ThreadPage receives the host's live effectiveHandoff (not null).
                 val bannerHandoff = LocalRaftForegroundBannerHandoff.current
                 messageMutationHost?.let { ThreadMessageDeleteDialog(it) }
+                ThreadVoiceCallRecordViewerOverlay(
+                    host = voiceCallRecordViewerHost,
+                    timelineSlice = renderedTimelineSlice,
+                    pendingLocalDeletes = pendingLocalDeletes,
+                    networkClient = remember(sharedStores, storeScope) { sharedStores.networkClient(storeScope) },
+                    bridge = bridge,
+                    onDownloadAttachment = ::saveAttachmentExternally,
+                )
                 assistantOtter?.let { otter ->
                     ThreadRouteAssistantPanel(
                         otter = otter,

@@ -744,6 +744,24 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     val sourceHash: JsonElement? = null,
     val registryVersion: JsonElement? = null,
     val snapshot: JsonElement? = null,
+    /*
+     * A Codex Realtime DM voice call record (`kind: "voice-call-record"`, VoiceCallRecord.kt,
+     * `#wg-live:#80` / `#wg-live:#81`; reuses [version]): kept as lenient JsonElements so
+     * malformed or newer fields degrade only the card (rendering `message.content` as ordinary
+     * text), never dropping the DM message row.
+     */
+    val callId: JsonElement? = null,
+    val startedAt: JsonElement? = null,
+    val endedAt: JsonElement? = null,
+    val durationSec: JsonElement? = null,
+    val endReason: JsonElement? = null,
+    val interrupted: JsonElement? = null,
+    val hasTranscript: JsonElement? = null,
+    val transcriptLocation: JsonElement? = null,
+    val turnCount: JsonElement? = null,
+    val callerLabel: JsonElement? = null,
+    val agentLabel: JsonElement? = null,
+    val truncated: JsonElement? = null,
 )
 
 /** The generic system notice this `actionMetadata` carries, read as the shared reader reads it; null for anything else. */
@@ -897,6 +915,8 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
                         "delegatedReceipt", "delegatedReceipts", "joinedChannels", "joinedNotForwarded",
                         "notice", "computerName", "agents", "detail", "window", "model", "untilMs", "noticeAtMs", "lines",
                         "source", "sourceHash", "registryVersion", "snapshot",
+                        "callId", "startedAt", "endedAt", "durationSec", "endReason", "interrupted",
+                        "hasTranscript", "transcriptLocation", "turnCount", "callerLabel", "agentLabel", "truncated",
                         -> put(key, value)
                         // Unknown future keys are dropped here so strict Json decoders never drop the message row.
                     }

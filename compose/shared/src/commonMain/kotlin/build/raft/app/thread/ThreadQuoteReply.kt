@@ -630,6 +630,7 @@ internal fun RaftThreadMessageItem.canQuoteReply(): Boolean =
         !isRetracted &&
         !hasActivityCutBody() &&
         messageCardRevisionOf(metadata) == null &&
+        !isVoiceCallRecordMessage() &&
         body.isNotBlank()
 
 /**

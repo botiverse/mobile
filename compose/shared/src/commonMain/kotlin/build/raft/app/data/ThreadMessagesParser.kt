@@ -162,6 +162,7 @@ private fun WireMessage.toMessageItem(
         editedAt = editedAt?.takeIf { it.isNotBlank() },
         bodyRevision = parseMessageBodyRevision(bodyRevision),
         mutableUntil = mutableUntil?.takeIf { it.isNotBlank() },
+        voiceCallId = voiceCallId?.trim()?.takeIf { it.isNotEmpty() },
         senderMembershipStatus = senderMembershipStatus?.takeIf { it.isNotBlank() },
         timestampLabel = createdAt.orEmpty(),
         createdAtEpochMillis = parseRaftTimestampEpochMillisOrNull(createdAt),

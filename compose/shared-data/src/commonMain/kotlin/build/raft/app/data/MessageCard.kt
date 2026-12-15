@@ -109,6 +109,7 @@ data class RaftMessageCard(
     return meta.toThreadActionCard()?.toMessageMetadata()
         ?: meta.messageCardMetadata()
             .ifEmpty { meta.messageUiMetadata() }
+            .ifEmpty { meta.voiceCallRecordMetadata() }
             .ifEmpty { meta.channelAnnouncementNotice()?.toMessageMetadata().orEmpty() }
             .ifEmpty { meta.taskAssignmentNotice()?.toMessageMetadata().orEmpty() }
             .ifEmpty { meta.taskAmendNotice()?.toMessageMetadata().orEmpty() }
