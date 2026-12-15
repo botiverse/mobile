@@ -209,6 +209,8 @@ internal class ThreadRealtimeFolding(
 
     private suspend fun refreshLatestAfterVisibleMaxSeq() = threadRealtimeGapRecovery.refreshLatestAfterVisibleMaxSeq()
 
+    private fun launchRefreshHeldRowsInPlace() = threadRealtimeGapRecovery.launchRefreshHeldRowsInPlace()
+
     private suspend fun recoverRealtimeGapFromVisibleTail(replyCountGap: ReplyCountRealtimeGap) =
         threadRealtimeGapRecovery.recoverRealtimeGapFromVisibleTail(replyCountGap)
 
@@ -232,6 +234,8 @@ internal class ThreadRealtimeFolding(
         /** An id-only `channel:updated` named this page's channel: re-read it (archive state included). */
         val reloadForChannelUpdate: Boolean = false,
         val evictedAttachmentIds: List<String> = emptyList(),
+        /** `sync:resume` refresh arm (`slock#19146`): refresh held rows of this open conversation in place. */
+        val refreshHeldRows: Boolean = false,
     )
 
     suspend fun applyRealtimeEvent(
@@ -408,7 +412,9 @@ internal class ThreadRealtimeFolding(
                             is MessageNew -> listOf(event.message.id.value)
                             is MessageUpdated -> listOf(event.message.id.value)
                             is build.raft.app.model.MessageHidden -> listOf(event.messageId.value)
-                            is SyncResumeResponse -> event.messages.map { message -> message.id.value }
+                            is SyncResumeResponse ->
+                                event.messages.map { message -> message.id.value } +
+                                    event.updated.orEmpty().map { message -> message.id.value }
                             is ThreadUpdated -> listOfNotNull(event.latestReply?.messageId)
                             else -> emptyList()
                         },
@@ -447,6 +453,11 @@ internal class ThreadRealtimeFolding(
                             "messageId=$messageId heldSeq=${conflict.heldSeq} incomingSeq=${conflict.incomingSeq}",
                     )
                 }
+                val shouldRefreshHeldRows =
+                    event is SyncResumeResponse &&
+                        event.refreshHeldRowsConversationIds.isNotEmpty() &&
+                        currentPayload.matchesAnyConversationId(event.refreshHeldRowsConversationIds) &&
+                        (currentPayload.messages.isNotEmpty() || currentPayload.originMessage != null)
                 val realtimeGapServerSeq =
                     currentPayload.realtimeNewerGapServerSeq(
                         event = event,
@@ -522,6 +533,7 @@ internal class ThreadRealtimeFolding(
                             source = "in_flight_gap",
                             emitted = emitted,
                             messageCount = merged.messages.size,
+                            refreshHeldRows = shouldRefreshHeldRows,
                         )
                     }
                     val streamChannelId =
@@ -558,6 +570,7 @@ internal class ThreadRealtimeFolding(
                                 sinceSeq = currentPayload.messages.mapNotNull { it.seq }.maxOrNull() ?: 0L,
                                 serverSeq = realtimeGapServerSeq,
                             ),
+                        refreshHeldRows = shouldRefreshHeldRows,
                     )
                 }
 
@@ -579,6 +592,23 @@ internal class ThreadRealtimeFolding(
                                 (priorIds - nextIds).toList()
                             }
                         }
+                        is SyncResumeResponse ->
+                            event.updated.orEmpty().flatMap { updatedMessage ->
+                                val priorIds = currentPayload.attachmentIdsForMessage(updatedMessage.id.value).toSet()
+                                if (priorIds.isEmpty()) {
+                                    emptyList()
+                                } else {
+                                    val nextIds =
+                                        if (!updatedMessage.deletedAt.isNullOrBlank()) {
+                                            emptySet()
+                                        } else {
+                                            updatedMessage.attachments
+                                                .mapNotNull { it.id.value.trim().takeIf(String::isNotEmpty) }
+                                                .toSet()
+                                        }
+                                    (priorIds - nextIds).toList()
+                                }
+                            }
                         is build.raft.app.model.MessageHidden ->
                             currentPayload.attachmentIdsForMessage(event.messageId.value)
                         else -> emptyList()
@@ -611,6 +641,7 @@ internal class ThreadRealtimeFolding(
                         source = "none",
                         messageCount = currentPayload.messages.size,
                         replyCountGap = replyCountGap,
+                        refreshHeldRows = shouldRefreshHeldRows,
                     )
                 }
                 val stableSelected =
@@ -651,6 +682,7 @@ internal class ThreadRealtimeFolding(
                     messageCount = stableSelected.messages.size,
                     replyCountGap = replyCountGap,
                     evictedAttachmentIds = evictedAttachmentIds,
+                    refreshHeldRows = shouldRefreshHeldRows,
                 )
             }
 
@@ -668,6 +700,15 @@ internal class ThreadRealtimeFolding(
                     payload = currentState().payload,
                     activeReplyParentMessageId = activeReplyParentMessageId,
                 )
+            is SyncResumeResponse ->
+                event.updated.orEmpty().forEach { updatedMessage ->
+                    refreshQuotesOfChangedMessage(
+                        serverId = currentSession?.currentServerId,
+                        changedMessage = updatedMessage,
+                        payload = currentState().payload,
+                        activeReplyParentMessageId = activeReplyParentMessageId,
+                    )
+                }
             is build.raft.app.model.MessageHidden ->
                 refreshQuotesOfHiddenMessage(
                     serverId = currentSession?.currentServerId,
@@ -675,6 +716,9 @@ internal class ThreadRealtimeFolding(
                     payload = currentState().payload,
                 )
             else -> Unit
+        }
+        if (decision.refreshHeldRows) {
+            launchRefreshHeldRowsInPlace()
         }
         if (decision.reloadForChannelUpdate) {
             diagnosticsLogger?.invoke(

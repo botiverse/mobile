@@ -54,6 +54,12 @@ object RealtimeSyncHorizon {
     const val HorizonResetKey = "horizonReset"
     const val HasMoreKey = "hasMore"
 
+    /** `sync:resume` held-message refresh arm keys and cap (slock #19142 / #19146, `#triage:#853`). */
+    const val RefreshIdsKey = "refreshIds"
+    const val UpdatedKey = "updated"
+    const val RefreshUnavailableKey = "refreshUnavailable"
+    const val RefreshIdsCap = 200
+
     private const val Xid8Max = "18446744073709551615"
 
     /**

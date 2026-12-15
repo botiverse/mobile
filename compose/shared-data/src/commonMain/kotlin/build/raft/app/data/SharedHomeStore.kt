@@ -2504,12 +2504,22 @@ private data class HomeNotificationAuthority(
                 is SyncResumeResponse -> HomeRealtimeMessagePatch(messages = event.messages, incrementUnread = true)
                 else -> null
             } ?: return false
+        val updatedPatch =
+            (event as? SyncResumeResponse)
+                ?.updated
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { HomeRealtimeMessagePatch(messages = it, incrementUnread = false) }
         val activeConversationId = current.seenSelectedConversationId()
         val nextSnapshot =
-            content.snapshot.withRealtimeMessages(
-                patch = messagePatch,
-                activeConversationId = activeConversationId
-            )
+            content.snapshot
+                .withRealtimeMessages(patch = messagePatch, activeConversationId = activeConversationId)
+                .let { patched ->
+                    if (updatedPatch != null) {
+                        patched.withRealtimeMessages(patch = updatedPatch, activeConversationId = activeConversationId)
+                    } else {
+                        patched
+                    }
+                }
         if (nextSnapshot === content.snapshot || nextSnapshot == content.snapshot) {
             diagnosticsLogger(
                 "store_merge_skip domain=home source=store_realtime reason=unchanged " +
@@ -2518,10 +2528,15 @@ private data class HomeNotificationAuthority(
             return false
         }
         val nextBaseSnapshot =
-            content.baseSnapshot.withRealtimeMessages(
-                patch = messagePatch,
-                activeConversationId = activeConversationId
-            )
+            content.baseSnapshot
+                .withRealtimeMessages(patch = messagePatch, activeConversationId = activeConversationId)
+                .let { patched ->
+                    if (updatedPatch != null) {
+                        patched.withRealtimeMessages(patch = updatedPatch, activeConversationId = activeConversationId)
+                    } else {
+                        patched
+                    }
+                }
         recordRealtimeRowGuards(nextBaseSnapshot.server.id, nextBaseSnapshot.rowsWithNewerMessageThan(content.baseSnapshot))
         val nextContent =
             content.copy(

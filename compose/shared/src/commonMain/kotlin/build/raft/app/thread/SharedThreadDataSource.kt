@@ -262,7 +262,7 @@ internal class SharedThreadDataSource(
             when (event) {
                 is MessageNew -> listOf(event.message)
                 is MessageUpdated -> listOf(event.message)
-                is SyncResumeResponse -> event.messages
+                is SyncResumeResponse -> event.messages + event.updated.orEmpty()
                 else -> emptyList()
             }.map { message -> message.toRaftThreadMessageItem(currentUserId) }
         serverMembersStore?.seedThreadAuthorProfiles(
@@ -958,6 +958,14 @@ internal class SharedThreadDataSource(
     internal fun clearStaleConversation(threadId: String, provenance: ReplyCacheProvenance) {
         val ownerScopeId = provenance.threadPayloadOwnerScopeId ?: return
         payloadCache.clearConversationStale(provenance.serverId, threadId, ownerScopeId)
+    }
+
+    internal fun registerOpenConversation(token: Any, reader: () -> OpenThreadHeldSnapshot?) {
+        payloadCache.registerOpenConversation(token, reader)
+    }
+
+    internal fun unregisterOpenConversation(token: Any) {
+        payloadCache.unregisterOpenConversation(token)
     }
 
     internal suspend fun beginEnteredPageIfCurrent(

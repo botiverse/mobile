@@ -2416,10 +2416,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             is build.raft.app.model.MessageHidden -> {
                 applyHiddenForMeMessagePatch(event.messageId, intent)
             }
-            is SyncResumeResponse ->
+            is SyncResumeResponse -> {
                 _state.value.ownerServerId?.let { serverId ->
                     replyThreadFreshnessLedger.invalidateServer(serverId, cause = "activity_sync_resume")
                 }
+                event.updated?.forEach { updatedMessage ->
+                    acceptMessageUpdatedFreshness(updatedMessage)
+                    applyChannelMessageUpdatedPatch(updatedMessage, intent)
+                }
+            }
             // Only a Home refresh (catch-up, horizon reset) can mean missed messages. An Agents /
             // Machines / members / settings refresh changes no timeline; invalidating the server for
             // it superseded every thread fetch in flight on a busy server (Hands 7e198cab: a task

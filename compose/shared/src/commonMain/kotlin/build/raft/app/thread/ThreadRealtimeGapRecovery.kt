@@ -63,6 +63,9 @@ internal class ThreadRealtimeGapRecovery(
     private val getRealtimeGapRecoveryJob: () -> Job?,
     private val setRealtimeGapRecoveryJob: (Job?) -> Unit,
     private val currentOnRealtimeGapRecoveryLaunchedForTest: () -> ((Job) -> Unit)?,
+    private val getRefreshHeldRowsJob: () -> Job? = { null },
+    private val setRefreshHeldRowsJob: (Job?) -> Unit = {},
+    private val currentOnRefreshHeldRowsLaunchedForTest: () -> ((Job) -> Unit)? = { null },
     private val nowEpochMillis: () -> Long,
     reducePayloadPatch: (
         cachePayload: Boolean,
@@ -140,6 +143,115 @@ internal class ThreadRealtimeGapRecovery(
     /** The store's test hook, read at each use. */
     private val onRealtimeGapRecoveryLaunchedForTest: ((Job) -> Unit)?
         get() = currentOnRealtimeGapRecoveryLaunchedForTest()
+
+    private var refreshHeldRowsJob: Job?
+        get() = getRefreshHeldRowsJob()
+        set(value) {
+            setRefreshHeldRowsJob(value)
+        }
+
+    private val onRefreshHeldRowsLaunchedForTest: ((Job) -> Unit)?
+        get() = currentOnRefreshHeldRowsLaunchedForTest()
+
+    /**
+     * `#wg-mobile-sync:#536` (`slock#19146` `refreshHeldRows`): reads this conversation's latest page
+     * and replaces only rows already held in [RaftThreadScreenPayload.messages] / [originMessage]
+     * whose server copy changed. Never claims [realtimeGapRecoveryState] or [loadNewerState], never
+     * drops older loaded pages, never appends unheld rows, and never cancels an in-flight anchor/jump.
+     */
+    fun launchRefreshHeldRowsInPlace() {
+        val initial = currentState().payload
+        if (initial.messages.isEmpty() && initial.originMessage == null) return
+        val staleToken = routeStaleToken
+        val existing = refreshHeldRowsJob
+        if (existing != null && existing.isActive) return
+        val job =
+            scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    refreshHeldRowsInPlace(initial, staleToken)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (throwable: Throwable) {
+                    diagnosticsLogger?.invoke(
+                        "thread_sync_resume_refresh_held_failed threadId=${initial.sourceThreadId.orEmpty()} " +
+                            "reason=${throwable::class.simpleName ?: "unknown"}"
+                    )
+                }
+            }
+        refreshHeldRowsJob = job
+        onRefreshHeldRowsLaunchedForTest?.invoke(job)
+        job.start()
+    }
+
+    private suspend fun refreshHeldRowsInPlace(
+        initial: RaftThreadScreenPayload,
+        staleToken: MviStaleToken,
+    ) {
+        val result = dataSource.fetchGapCatchUpLatestPage(initial, wide = false)
+        if (result !is DataResult.Content) return
+        val pageMessages = result.data.payload.messages
+        if (pageMessages.isEmpty()) return
+        val evictedAttachmentIds = mutableListOf<String>()
+        var changed = false
+        realtimeGapRecoveryMutex.withLock {
+            val currentPayload = currentState().payload
+            if (
+                !staleTokenStillCurrent(staleToken, "thread_sync_resume_refresh_held", "after_fetch", initial, currentPayload) ||
+                !routeStillCurrent(initial, "thread_sync_resume_refresh_held", "after_fetch", currentPayload)
+            ) {
+                return@withLock
+            }
+            val heldFacts =
+                dataSource.refreshHeldFactsMergeFor(
+                    dataSource.currentReplyCacheProvenance()?.serverId
+                )
+            val logSeqConflict: (String, build.raft.messagesync.core.MessageSeqConflict) -> Unit = { messageId, conflict ->
+                diagnosticsLogger?.invoke(
+                    "thread_merge_seq_conflict threadId=${currentPayload.sourceThreadId.orEmpty()} " +
+                        "messageId=$messageId heldSeq=${conflict.heldSeq} incomingSeq=${conflict.incomingSeq}",
+                )
+            }
+            val pageById = pageMessages.associateBy { it.id }
+            for (held in currentPayload.messages) {
+                val pageCopy = pageById[held.id] ?: continue
+                if (pageCopy.isRetracted || pageCopy.attachments.size < held.attachments.size) {
+                    val priorIds = currentPayload.attachmentIdsForMessage(held.id).toSet()
+                    if (priorIds.isNotEmpty()) {
+                        val nextIds =
+                            if (pageCopy.isRetracted) {
+                                emptySet()
+                            } else {
+                                pageCopy.attachments.mapNotNull { it.id.trim().takeIf(String::isNotEmpty) }.toSet()
+                            }
+                        evictedAttachmentIds += (priorIds - nextIds)
+                    }
+                }
+            }
+            changed =
+                reducePayloadPatch(cachePayload = !currentPayload.durableLastKnown) { latestPayload ->
+                    if (
+                        !staleTokenStillCurrent(staleToken, "thread_sync_resume_refresh_held", "apply", initial, latestPayload) ||
+                        !routeStillCurrent(initial, "thread_sync_resume_refresh_held", "apply", latestPayload)
+                    ) {
+                        return@reducePayloadPatch latestPayload
+                    }
+                    latestPayload.refreshHeldRowsFromLatestPage(
+                        pageMessages = pageMessages,
+                        heldFacts = heldFacts,
+                        onSeqConflict = logSeqConflict,
+                    )
+                }
+        }
+        if (evictedAttachmentIds.isNotEmpty()) {
+            build.raft.app.data.runCatchingPreservingCancellation {
+                build.raft.app.data.RaftImageCacheHooks.evictAttachmentImageCaches(evictedAttachmentIds.distinct())
+            }
+        }
+        diagnosticsLogger?.invoke(
+            "thread_sync_resume_refresh_held threadId=${initial.sourceThreadId.orEmpty()} " +
+                "pageMessages=${pageMessages.size} changed=$changed"
+        )
+    }
 
     private fun reducePayloadPatch(
         cachePayload: Boolean = false,

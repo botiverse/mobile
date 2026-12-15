@@ -529,6 +529,11 @@ internal class SharedThreadStore(
     private var realtimeGapRecoveryJob: Job? = null
     /** Test injection point: sees every catch-up job [ThreadRealtimeGapRecovery.launchRealtimeGapRecovery] starts, in launch order. */
     internal var onRealtimeGapRecoveryLaunchedForTest: ((Job) -> Unit)? = null
+    // In-place held-row refresh launched by the `sync:resume` refresh arm (`slock#19146`); cancelled by [clear].
+    private var refreshHeldRowsJob: Job? = null
+    /** Test injection point: sees every held-row refresh job launched by `sync:resume` refresh fallback. */
+    internal var onRefreshHeldRowsLaunchedForTest: ((Job) -> Unit)? = null
+    private val openConversationRefreshToken = Any()
     private var loadOlderState: LoadOlderState? = null
     /**
      * Older pages and inline timeline-gap fills; see [ThreadPaging]. [loadOlderState] stays here: start,
@@ -571,6 +576,9 @@ internal class SharedThreadStore(
             getRealtimeGapRecoveryJob = { realtimeGapRecoveryJob },
             setRealtimeGapRecoveryJob = { realtimeGapRecoveryJob = it },
             currentOnRealtimeGapRecoveryLaunchedForTest = { onRealtimeGapRecoveryLaunchedForTest },
+            getRefreshHeldRowsJob = { refreshHeldRowsJob },
+            setRefreshHeldRowsJob = { refreshHeldRowsJob = it },
+            currentOnRefreshHeldRowsLaunchedForTest = { onRefreshHeldRowsLaunchedForTest },
             nowEpochMillis = freshnessNowMillis,
             reducePayloadPatch = ::reducePayloadPatch,
             staleTokenStillCurrent = ::staleTokenStillCurrent,
@@ -611,6 +619,27 @@ internal class SharedThreadStore(
         )
     private val pendingReactionRealtimeGuards: MutableMap<String, PendingReactionRealtimeGuard>
         get() = threadRealtimeFolding.pendingReactionRealtimeGuards
+
+    init {
+        dataSource.registerOpenConversation(openConversationRefreshToken) {
+            val payload = _state.value.payload
+            val serverId =
+                dataSource.currentReplyCacheProvenance()?.serverId?.trim()?.takeIf(String::isNotEmpty)
+                    ?: freshnessServerId?.trim()?.takeIf(String::isNotEmpty)
+                    ?: return@registerOpenConversation null
+            val conversationId =
+                payload.cacheThreadId()?.trim()?.takeIf(String::isNotEmpty)
+                    ?: payload.sourceThreadId?.trim()?.takeIf(String::isNotEmpty)
+                    ?: return@registerOpenConversation null
+            val held = payload.toSyncResumeHeldMessages()
+            if (held.isEmpty()) return@registerOpenConversation null
+            OpenThreadHeldSnapshot(
+                serverId = serverId,
+                conversationId = conversationId,
+                messages = held,
+            )
+        }
+    }
 
     private fun beginInFlightRealtimeFold(staleToken: MviStaleToken): InFlightRealtimeFold =
         threadRealtimeFolding.beginInFlightRealtimeFold(staleToken)
@@ -678,6 +707,8 @@ internal class SharedThreadStore(
                     deferredParentDirectoryHintJob = null
                     cappedRefreshFollowUpJob?.cancel()
                     cappedRefreshFollowUpJob = null
+                    refreshHeldRowsJob?.cancel()
+                    refreshHeldRowsJob = null
                     unifiedScopeObserverJob?.cancel()
                     unifiedScopeObserverJob = null
                     pendingSendJournalObserverJob?.cancel()
@@ -1079,6 +1110,9 @@ internal class SharedThreadStore(
         loadJob = null
         realtimeGapRecoveryJob?.cancel()
         realtimeGapRecoveryJob = null
+        refreshHeldRowsJob?.cancel()
+        refreshHeldRowsJob = null
+        dataSource.unregisterOpenConversation(openConversationRefreshToken)
         deferredReadJob?.cancel()
         deferredReadJob = null
         threadJoinCatchUpJob?.cancel()
@@ -5316,6 +5350,8 @@ internal class SharedThreadStore(
         activityPreviewRetryJob = null
         realtimeGapRecoveryJob?.cancel()
         realtimeGapRecoveryJob = null
+        refreshHeldRowsJob?.cancel()
+        refreshHeldRowsJob = null
         secondaryTimelineRefreshJob?.cancel()
         secondaryTimelineRefreshJob = null
         val staleToken = advanceRouteStaleToken()
@@ -5388,6 +5424,8 @@ internal class SharedThreadStore(
         activityPreviewRetryJob = null
         realtimeGapRecoveryJob?.cancel()
         realtimeGapRecoveryJob = null
+        refreshHeldRowsJob?.cancel()
+        refreshHeldRowsJob = null
         secondaryTimelineRefreshJob?.cancel()
         secondaryTimelineRefreshJob = null
         val staleToken = advanceRouteStaleToken()

@@ -6,7 +6,12 @@ import build.raft.app.data.realtime.RealtimeConnectRequest
 import build.raft.app.data.realtime.RealtimeLocalEvents
 import build.raft.app.data.realtime.RealtimeSocketEvents
 import build.raft.app.data.realtime.RealtimeSyncHorizon
+import build.raft.app.data.realtime.SyncResumeHeldConversation
+import build.raft.app.data.realtime.SyncResumeHeldMessage
+import build.raft.app.data.realtime.SyncResumeRefreshCoordinator
+import build.raft.app.data.realtime.SyncResumeRefreshHost
 import build.raft.app.model.ChannelId
+import build.raft.app.model.Message
 import build.raft.app.model.RealtimeEvent
 import build.raft.app.model.RealtimeRefreshRequired
 import build.raft.app.model.RealtimeRefreshScope
@@ -267,5 +272,109 @@ class SocketIoRealtimeClientSyncHorizonTest {
         harness.transport.receive(RealtimeSocketEvents.Connect)
         harness.transport.receive(RealtimeSocketEvents.RoomsJoined)
         assertEquals(1, harness.resumes().size)
+    }
+
+    @Test
+    fun syncResumeRefreshIdsGatedByFlagOnlySentWithHorizonAndResetOnServerSwitch() {
+        val uuidOpen9 = "00000000-0000-4000-800a-000000000009"
+        val uuidOpen5 = "00000000-0000-4000-800a-000000000005"
+        val uuidCached37 = "00000000-0000-4000-800c-000000000037"
+        var flagEnabled = false
+        val connectHolds = mutableListOf<String>()
+        val clearedServers = mutableListOf<String>()
+        val coordinator =
+            SyncResumeRefreshCoordinator(
+                host =
+                    object : SyncResumeRefreshHost {
+                        override fun isEnabled(serverId: String): Boolean = flagEnabled && serverId == "server-1"
+                        override fun snapshotHeldConversations(serverId: String): List<SyncResumeHeldConversation> =
+                            if (serverId == "server-1") {
+                                listOf(
+                                    SyncResumeHeldConversation(
+                                        conversationId = "ch-cached",
+                                        messages = listOf(SyncResumeHeldMessage(uuidCached37, seq = 37L)),
+                                        visible = false,
+                                    ),
+                                    SyncResumeHeldConversation(
+                                        conversationId = "ch-open",
+                                        messages = listOf(
+                                            SyncResumeHeldMessage(uuidOpen5, seq = 5L),
+                                            SyncResumeHeldMessage(uuidOpen9, seq = 9L),
+                                            SyncResumeHeldMessage("local-temp-1", seq = 0L, isLocalOnly = true),
+                                        ),
+                                        visible = true,
+                                    ),
+                                )
+                            } else {
+                                emptyList()
+                            }
+                        override fun visibleConversationIds(serverId: String): Set<String> =
+                            if (serverId == "server-1") setOf("ch-open") else emptySet()
+                        override fun holdLoadedConversationsForConnect(serverId: String, visibleConversationIds: Set<String>) {
+                            connectHolds += serverId
+                        }
+                        override fun settleLoadedConversationsAfterResume(
+                            serverId: String,
+                            complete: Boolean,
+                            coveredConversationIds: Set<String>?,
+                        ) = Unit
+                        override fun applyUpdatedRowsToCachedConversations(serverId: String, updated: List<Message>) = Unit
+                        override fun clearConnectInPlaceGapsForServer(serverId: String) {
+                            clearedServers += serverId
+                        }
+                    }
+            )
+        val transport = FakeRealtimeSocketTransport().apply { supportsAck = true }
+        val client =
+            SocketIoRealtimeClient(
+                transport = transport,
+                clockMillis = { 1_000L },
+                watchdogScheduler = { {} },
+                baselineHistorySent = { false },
+                syncResumeRefresh = coordinator,
+            )
+        fun resumes(): List<Map<String, Any>> =
+            transport.emitted.filter { it.first == RealtimeSocketEvents.SyncResume }.map { it.second }
+
+        // 1. Flag OFF (default): never sends refreshIds even with a horizon, never holds connect gaps.
+        client.connect(RealtimeConnectRequest(auth = RealtimeAuth(token = "t", serverId = ServerId("server-1"))))
+        transport.receive(RealtimeSocketEvents.Connect)
+        transport.answerAck(RealtimeSocketEvents.SyncHorizon, JSONObject().put("horizon", "752"))
+        transport.receive(
+            RealtimeSocketEvents.MessageNew,
+            mapOf(
+                "id" to uuidOpen9,
+                "threadId" to "ch-open",
+                "channelId" to "ch-open",
+                "seq" to 89L,
+                "content" to "hello",
+                "messageType" to "chat",
+                "senderType" to "user",
+                "senderId" to "u1",
+                "senderName" to "Ada",
+            ),
+        )
+        transport.receive(RealtimeSocketEvents.Reconnect)
+        transport.receive(RealtimeSocketEvents.RoomsJoined)
+        assertEquals(
+            mapOf<String, Any>("lastSeq" to 89L, "sinceHorizon" to "752", "catchUp" to "refresh"),
+            resumes().last(),
+        )
+        assertTrue(connectHolds.isEmpty())
+
+        // 2. Flag ON: sends prioritized UUID refreshIds alongside sinceHorizon.
+        flagEnabled = true
+        transport.receive(RealtimeSocketEvents.Reconnect)
+        transport.receive(RealtimeSocketEvents.RoomsJoined)
+        assertEquals(
+            listOf(uuidOpen9, uuidOpen5, uuidCached37),
+            resumes().last()[RealtimeSyncHorizon.RefreshIdsKey],
+        )
+        assertEquals("752", resumes().last()[RealtimeSyncHorizon.SinceHorizonKey])
+        assertEquals(listOf("server-1"), connectHolds)
+
+        // 3. Server switch clears pending ask & server gap state cleanly.
+        client.connect(RealtimeConnectRequest(auth = RealtimeAuth(token = "t", serverId = ServerId("server-2"))))
+        assertEquals(listOf("server-1"), clearedServers)
     }
 }

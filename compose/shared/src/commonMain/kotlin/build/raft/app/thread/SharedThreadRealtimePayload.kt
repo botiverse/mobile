@@ -190,14 +190,30 @@ internal fun RaftThreadScreenPayload.applyRealtimeEvent(
             )
         is build.raft.app.model.MessageHidden ->
             applyRealtimeMessageHidden(event)
-        is SyncResumeResponse ->
-            applyRealtimeMessages(
-                messages = event.messages,
-                currentUserId = currentUserId,
-                activeReplyParentMessageId = activeReplyParentMessageId,
-                heldFacts = heldFacts,
-                onSeqConflict = onSeqConflict,
-            )
+        is SyncResumeResponse -> {
+            val withNew =
+                applyRealtimeMessages(
+                    messages = event.messages,
+                    currentUserId = currentUserId,
+                    activeReplyParentMessageId = activeReplyParentMessageId,
+                    heldFacts = heldFacts,
+                    onSeqConflict = onSeqConflict,
+                )
+            val updatedRows = event.updated
+            if (updatedRows.isNullOrEmpty()) {
+                withNew
+            } else {
+                updatedRows.fold(withNew) { acc, updatedMessage ->
+                    acc.applyRealtimeHeldRowUpdate(
+                        message = updatedMessage,
+                        currentUserId = currentUserId,
+                        preserveExistingReactions = shouldPreserveReactionsForRealtime(updatedMessage, currentUserId),
+                        heldFacts = heldFacts,
+                        onSeqConflict = onSeqConflict,
+                    )
+                }
+            }
+        }
         is ThreadUpdated ->
             applyThreadUpdated(event)
         is MemberPresenceUpdated ->
@@ -793,6 +809,167 @@ private fun RaftThreadScreenPayload.applyRealtimeMessageUpdate(
             originMessage = updatedOrigin
         ).withOriginReplyCountAtLeastLoadedReplies()
     return if (invalidatesQuotes) updated.clearResolvedQuotesReferencing(incoming.id) else updated
+}
+
+/**
+ * In-place update for a held message returned by `sync:resume` `updated` (`slock#19142` / `#19146`).
+ * Updates only rows already held in [messages] or [originMessage] (and clears resolved quotes referencing
+ * an edited/retracted/hidden row), honoring [heldFacts] (`SyncCore` or `Legacy`) without ever appending
+ * unheld rows, dropping older loaded rows, or altering pagination / focus state.
+ */
+internal fun RaftThreadScreenPayload.applyRealtimeHeldRowUpdate(
+    message: Message,
+    currentUserId: String?,
+    preserveExistingReactions: Boolean = false,
+    heldFacts: ThreadHeldFactsMerge = ThreadHeldFactsMerge.Legacy,
+    onSeqConflict: ((messageId: String, conflict: MessageSeqConflict) -> Unit)? = null,
+): RaftThreadScreenPayload {
+    val incoming = message.toRaftThreadMessageItem(currentUserId)
+    val matchesTimeline = messages.any { it.id == incoming.id }
+    val matchesOrigin = originMessage?.id == incoming.id
+    val invalidatesQuotes = incoming.isRetracted || incoming.hiddenForMe || !incoming.editedAt.isNullOrBlank()
+    if (!matchesOrigin && !matchesTimeline) {
+        return if (invalidatesQuotes) clearResolvedQuotesReferencing(incoming.id) else this
+    }
+    val reactionUpdate = message.reactions.toRealtimeThreadReactionItems(currentUserId, threadReactorNameById())
+    var messagesChanged = false
+    val updatedMessages =
+        if (matchesTimeline) {
+            messages.map { item ->
+                if (
+                    item.id == incoming.id &&
+                    item.pendingSendContext == null &&
+                    !item.isTransientLocalSendingMessage()
+                ) {
+                    val merged =
+                        item.mergeRealtimeUpdate(
+                            update = incoming,
+                            reactionUpdate = reactionUpdate,
+                            preserveExistingReactions = preserveExistingReactions,
+                            heldFacts = heldFacts,
+                            onSeqConflict = onSeqConflict,
+                        )
+                    if (merged != item) messagesChanged = true
+                    merged
+                } else {
+                    item
+                }
+            }
+        } else {
+            messages
+        }
+    val updatedOrigin =
+        if (matchesOrigin && originMessage != null) {
+            originMessage.mergeRealtimeUpdate(
+                update = incoming,
+                reactionUpdate = reactionUpdate,
+                preserveExistingReactions = preserveExistingReactions,
+                heldFacts = heldFacts,
+                onSeqConflict = onSeqConflict,
+            )
+        } else {
+            originMessage
+        }
+    val originChanged = updatedOrigin != originMessage
+    if (!messagesChanged && !originChanged) {
+        return if (invalidatesQuotes) clearResolvedQuotesReferencing(incoming.id) else this
+    }
+    val updated =
+        copy(
+            messages = if (messagesChanged) updatedMessages else messages,
+            originMessage = updatedOrigin,
+        ).withOriginReplyCountAtLeastLoadedReplies()
+    return if (invalidatesQuotes) updated.clearResolvedQuotesReferencing(incoming.id) else updated
+}
+
+/**
+ * In-place refresh of held rows from a freshly fetched latest page (`slock#19146` `refreshHeldRows`).
+ * Replaces only rows already held in [messages] or [originMessage] whose copy on [pageMessages] differs.
+ * Never adds new rows from the page, never drops older loaded rows, and never changes pagination or
+ * focus/jump state.
+ */
+internal fun RaftThreadScreenPayload.refreshHeldRowsFromLatestPage(
+    pageMessages: List<RaftThreadMessageItem>,
+    heldFacts: ThreadHeldFactsMerge = ThreadHeldFactsMerge.Legacy,
+    onSeqConflict: ((messageId: String, conflict: MessageSeqConflict) -> Unit)? = null,
+): RaftThreadScreenPayload {
+    if (pageMessages.isEmpty() || (messages.isEmpty() && originMessage == null)) return this
+    val pageById = pageMessages.associateBy { it.id }
+    var messagesChanged = false
+    val invalidatedQuoteIds = mutableListOf<String>()
+    val updatedMessages =
+        messages.map { item ->
+            val pageCopy = pageById[item.id]
+            if (
+                pageCopy == null ||
+                item.id.isBlank() ||
+                item.pendingSendContext != null ||
+                item.isTransientLocalSendingMessage()
+            ) {
+                item
+            } else {
+                val merged =
+                    item.mergeRealtimeUpdate(
+                        update = pageCopy,
+                        reactionUpdate = pageCopy.reactions,
+                        preserveExistingReactions = false,
+                        heldFacts = heldFacts,
+                        onSeqConflict = onSeqConflict,
+                    )
+                if (merged != item) {
+                    messagesChanged = true
+                    if (merged.isRetracted || merged.hiddenForMe || !merged.editedAt.isNullOrBlank()) {
+                        invalidatedQuoteIds += merged.id
+                    }
+                    merged
+                } else {
+                    item
+                }
+            }
+        }
+    val updatedOrigin =
+        originMessage?.let { origin ->
+            val pageCopy = pageById[origin.id]
+            if (pageCopy == null || origin.id.isBlank()) {
+                origin
+            } else {
+                val merged =
+                    origin.mergeRealtimeUpdate(
+                        update = pageCopy,
+                        reactionUpdate = pageCopy.reactions,
+                        preserveExistingReactions = false,
+                        heldFacts = heldFacts,
+                        onSeqConflict = onSeqConflict,
+                    )
+                if (merged != origin && (merged.isRetracted || merged.hiddenForMe || !merged.editedAt.isNullOrBlank())) {
+                    invalidatedQuoteIds += merged.id
+                }
+                merged
+            }
+        }
+    val originChanged = updatedOrigin != originMessage
+    if (!messagesChanged && !originChanged) return this
+    var updated =
+        copy(
+            messages = if (messagesChanged) updatedMessages else messages,
+            originMessage = updatedOrigin,
+        ).withOriginReplyCountAtLeastLoadedReplies()
+    for (id in invalidatedQuoteIds) {
+        updated = updated.clearResolvedQuotesReferencing(id)
+    }
+    return updated
+}
+
+internal fun RaftThreadScreenPayload.matchesAnyConversationId(conversationIds: Set<String>): Boolean {
+    if (conversationIds.isEmpty()) return false
+    val candidates =
+        listOfNotNull(
+            sourceThreadId?.trim()?.takeIf(String::isNotEmpty),
+            streamChannelId?.trim()?.takeIf(String::isNotEmpty),
+            cacheThreadId()?.trim()?.takeIf(String::isNotEmpty),
+            replyThreadContentChannelId()?.trim()?.takeIf(String::isNotEmpty),
+        )
+    return candidates.any { it in conversationIds }
 }
 
 private fun RaftThreadScreenPayload.applyThreadUpdated(event: ThreadUpdated): RaftThreadScreenPayload {

@@ -1829,4 +1829,45 @@ class SharedServerFeatureFlagsTest {
         assertNull(registry.snapshot(MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY).lastDecision)
         assertNull(registry.snapshot(SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY).lastDecision)
     }
+
+    @Test
+    fun syncResumeRefreshFlagDefaultsOffAndFollowsPerServerEvaluation() = runTest {
+        assertEquals("mobile_sync_resume_refresh_v0", MOBILE_SYNC_RESUME_REFRESH_FEATURE_FLAG_KEY)
+        assertTrue(MOBILE_SYNC_RESUME_REFRESH_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+        assertFalse(MOBILE_SYNC_RESUME_REFRESH_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
+        assertFalse(MOBILE_SYNC_RESUME_REFRESH_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
+
+        val enabled =
+            SharedServerFeatureFlags(
+                FakeApi(
+                    ok(
+                        """{"evaluations":[{"key":"$MOBILE_SYNC_RESUME_REFRESH_FEATURE_FLAG_KEY","enabled":true,"reason":"server_rule"}]}"""
+                    )
+                )
+            )
+        assertFalse(enabled.isSyncResumeRefreshEnabled(null))
+        assertFalse(enabled.isSyncResumeRefreshEnabled(server), "unresolved defaults OFF")
+        enabled.prefetch(server)
+        assertTrue(enabled.isSyncResumeRefreshEnabled(server))
+        assertFalse(enabled.isSyncResumeRefreshEnabled(ServerId("s2")), "other server stays OFF until evaluated")
+
+        val missing = SharedServerFeatureFlags(FakeApi(ok("""{"evaluations":[]}""")))
+        missing.prefetch(server)
+        assertFalse(missing.isSyncResumeRefreshEnabled(server), "missing_flag stays OFF")
+
+        val defaultOff =
+            SharedServerFeatureFlags(
+                FakeApi(
+                    ok(
+                        """{"evaluations":[{"key":"$MOBILE_SYNC_RESUME_REFRESH_FEATURE_FLAG_KEY","enabled":false,"reason":"default"}]}"""
+                    )
+                )
+            )
+        defaultOff.prefetch(server)
+        assertFalse(defaultOff.isSyncResumeRefreshEnabled(server))
+
+        val failed = SharedServerFeatureFlags(FakeApi(HomeNetworkResponse(code = 500, bodyText = null)))
+        assertFalse(failed.prefetch(server).resolved)
+        assertFalse(failed.isSyncResumeRefreshEnabled(server))
+    }
 }

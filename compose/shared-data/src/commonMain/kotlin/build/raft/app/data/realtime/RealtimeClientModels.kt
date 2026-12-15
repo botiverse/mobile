@@ -52,11 +52,20 @@ data class RealtimeResumeRequest(
     val sinceHorizon: String? = null,
     /** Promises the server that `hasMore: true` triggers a visible-scope refresh instead of paging (`slock#18449`). */
     val catchUp: String? = RealtimeSyncHorizon.CatchUpRefreshValue,
+    /**
+     * Held server message IDs to probe for in-place changes (`slock#19142` / `#19146`), gated behind
+     * `mobile_sync_resume_refresh_v0`. Only ever serialized when [sinceHorizon] is non-null and
+     * the list is non-empty (at most [RealtimeSyncHorizon.RefreshIdsCap]).
+     */
+    val refreshIds: List<String> = emptyList(),
 ) {
     fun toWireMap(): Map<String, Any> =
         buildMap {
             put("lastSeq", lastSeq)
             sinceHorizon?.let { put(RealtimeSyncHorizon.SinceHorizonKey, it) }
+            if (sinceHorizon != null && refreshIds.isNotEmpty()) {
+                put(RealtimeSyncHorizon.RefreshIdsKey, refreshIds)
+            }
             catchUp?.let { put(RealtimeSyncHorizon.CatchUpKey, it) }
             if (channelGaps.isNotEmpty()) {
                 put(
