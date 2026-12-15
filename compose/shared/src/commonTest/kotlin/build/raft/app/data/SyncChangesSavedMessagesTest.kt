@@ -6,6 +6,9 @@ import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -340,7 +343,7 @@ class SyncChangesSavedMessagesTest {
     fun storeFallsBackToCheckWhenSnapshotHasMoreAndClearsOnServerSwitch() = runTest {
         val m1 = savedRowWithTime("m-1", "ch-1", "2026-12-15T10:00:00.000Z", "Page 1")
         val repo = ScriptedHydratingSavedRepository(initialSnapshots = ArrayDeque(listOf(listOf(m1))), initialHasMore = true)
-        val auth = InMemoryRaftAuthSessionStore(testSession())
+        val auth = EventfulSavedAuthStore(InMemoryRaftAuthSessionStore(testSession()))
         val store =
             SharedHomeSearchSavedStore(
                 authStore = auth,
@@ -360,8 +363,8 @@ class SyncChangesSavedMessagesTest {
         store.recordLocalUnsaveOptimistic(ServerId("server-1"), "user-1", MessageId("m-local"))
         assertFalse("m-local" in store.savedSyncStateOrNull(ServerId("server-1"), "user-1")!!.entries)
 
-        // Switching servers clears local saved relation state for the old server.
-        auth.saveSession(testSession(selectedServerId = "server-2"))
+        // Switching servers emits a session event and clears local saved relation state for the old server.
+        auth.switchServer("server-2")
         advanceUntilIdle()
         assertNull(store.savedSyncStateOrNull(ServerId("server-1"), "user-1"))
 
@@ -369,6 +372,19 @@ class SyncChangesSavedMessagesTest {
     }
 
     // ---- Test doubles ---------------------------------------------------------------------------
+
+    private class EventfulSavedAuthStore(
+        private val inner: InMemoryRaftAuthSessionStore,
+    ) : RaftAuthSessionStore by inner, RaftAuthSessionEventSource {
+        private val events = MutableSharedFlow<AuthSessionEvent>(extraBufferCapacity = 8)
+        private var generation = 0L
+        override val authSessionEvents: SharedFlow<AuthSessionEvent> = events.asSharedFlow()
+
+        suspend fun switchServer(serverId: String) {
+            inner.updateSelectedServer(serverId, null)
+            events.emit(AuthSessionEvent.BindingMetadataChanged(++generation))
+        }
+    }
 
     private fun testSession(selectedServerId: String = "server-1"): StoredAuthSession =
         StoredAuthSession(
