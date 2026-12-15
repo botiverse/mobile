@@ -1,6 +1,8 @@
 package build.raft.app.thread
 
+import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.actionCardFromMessageMetadata
+import build.raft.app.data.toMessageMetadata
 import build.raft.app.model.ExternalMentionSpan
 import build.raft.app.model.MessageDelegatedBy
 import build.raft.app.raftLogWarn
@@ -12,6 +14,7 @@ import build.raft.messagesync.core.MessageLatticeMergeResult
 import build.raft.messagesync.core.MessageLatticeSnapshot
 import build.raft.messagesync.core.MessageSeqConflict
 import build.raft.messagesync.core.MessageVersionMergeDecision
+import build.raft.messagesync.core.mergeActionCardFacts
 import build.raft.messagesync.core.mergeMessageLattice
 
 // #378 step 0: the thread screen's adapter to message-sync-core's per-message rule
@@ -53,6 +56,7 @@ internal enum class ThreadIncomingCopy {
 internal fun RaftThreadMessageItem.mergedThroughSyncCore(
     incoming: RaftThreadMessageItem,
     kind: ThreadIncomingCopy,
+    onSeqConflict: ((messageId: String, conflict: MessageSeqConflict) -> Unit)? = null,
 ): RaftThreadMessageItem {
     val held = this
     if (incoming === held) return held
@@ -62,13 +66,112 @@ internal fun RaftThreadMessageItem.mergedThroughSyncCore(
     }
     if (incoming == held) return held
     val result = mergeMessageLattice(stored = held.toHeldLatticeSnapshot(), incoming = incoming.toIncomingLatticeSnapshot(kind))
-    result.seqConflict?.let { reportThreadMergeSeqConflict(held.id, it) }
+    result.seqConflict?.let { reportThreadMergeSeqConflict(held.id, it, onSeqConflict) }
     val merged = held.withFactsFrom(incoming, kind, result)
     return when (merged) {
         held -> held
         incoming -> incoming
         else -> merged
     }
+}
+
+/**
+ * #378 step 5: [mergeRealtimeUpdate] through `:message-sync-core` in [ThreadIncomingCopy.SparsePatch]
+ * mode. Core resolves rows 1-10 (including D1-D4); the viewer's realtime reaction overlay
+ * ([reactionUpdate], [preserveExistingReactions]) stays local unless the incoming copy was refused
+ * whole or the merged row is retracted / hidden for me.
+ */
+internal fun RaftThreadMessageItem.mergedRealtimeUpdateThroughSyncCore(
+    update: RaftThreadMessageItem,
+    reactionUpdate: List<RaftThreadReactionItem>? = null,
+    preserveExistingReactions: Boolean = false,
+    onSeqConflict: ((messageId: String, conflict: MessageSeqConflict) -> Unit)? = null,
+): RaftThreadMessageItem {
+    val held = this
+    if (held.isOutsideSyncCore() || update.isOutsideSyncCore()) return held
+    if (update.id != held.id || held.id.isBlank()) return update
+    if (update === held || update == held) {
+        return held.withRealtimeReactionOverlay(
+            held = held,
+            reactionUpdate = reactionUpdate,
+            preserveExistingReactions = preserveExistingReactions,
+        )
+    }
+    val result =
+        mergeMessageLattice(
+            stored = held.toHeldLatticeSnapshot(),
+            incoming = update.toIncomingLatticeSnapshot(ThreadIncomingCopy.SparsePatch),
+        )
+    result.seqConflict?.let { reportThreadMergeSeqConflict(held.id, it, onSeqConflict) }
+    val merged = held.withFactsFrom(update, ThreadIncomingCopy.SparsePatch, result)
+    val withReactions =
+        if (result.rejectedWholeCopy) {
+            merged
+        } else {
+            merged.withRealtimeReactionOverlay(
+                held = held,
+                reactionUpdate = reactionUpdate,
+                preserveExistingReactions = preserveExistingReactions,
+            )
+        }
+    return when (withReactions) {
+        held -> held
+        update -> update
+        else -> withReactions
+    }
+}
+
+private fun RaftThreadMessageItem.withRealtimeReactionOverlay(
+    held: RaftThreadMessageItem,
+    reactionUpdate: List<RaftThreadReactionItem>?,
+    preserveExistingReactions: Boolean,
+): RaftThreadMessageItem {
+    if (isRetracted || hiddenForMe) return this
+    val nextReactions =
+        when {
+            preserveExistingReactions -> held.reactions
+            reactionUpdate != null -> reactionUpdate.orderedLike(held.reactions)
+            else -> reactions
+        }
+    return if (nextReactions == reactions) this else copy(reactions = nextReactions)
+}
+
+/**
+ * #378 step 5: [withActionCard] through `:message-sync-core`'s [mergeActionCardFacts], applying
+ * `KeepHeld`, `TakeIncoming`, and `TakeIncomingWithHeldOptionalKeys`.
+ */
+internal fun RaftThreadMessageItem.withActionCardThroughSyncCore(card: ThreadActionCard): RaftThreadMessageItem {
+    val incomingMetadata = card.toMessageMetadata()
+    val heldFacts = metadata.actionCardFactsOrNull()
+    val incomingFacts =
+        ActionCardFacts(
+            state = card.state,
+            confirmationVersion = card.confirmationVersion,
+            executedAt = card.executedAt,
+            hasResult = card.presentationCard?.result != null,
+            optionalKeys =
+                ThreadMergeOneWayActionCardKeys.filterTo(HashSet()) {
+                    !incomingMetadata["$ActionCardKeyPrefix$it"].isNullOrBlank()
+                },
+        )
+    val merge = mergeActionCardFacts(held = heldFacts, incoming = incomingFacts)
+    val nextMetadata =
+        when (merge.outcome) {
+            ActionCardMergeOutcome.NoCard,
+            ActionCardMergeOutcome.KeepHeld -> return this
+            ActionCardMergeOutcome.TakeIncoming ->
+                metadata.filterKeys { !it.startsWith(ActionCardKeyPrefix) } + incomingMetadata
+            ActionCardMergeOutcome.TakeIncomingWithHeldOptionalKeys -> {
+                val kept =
+                    merge.heldOptionalKeys
+                        .mapNotNull { name ->
+                            metadata["$ActionCardKeyPrefix$name"]?.let { "$ActionCardKeyPrefix$name" to it }
+                        }
+                        .toMap()
+                metadata.filterKeys { !it.startsWith(ActionCardKeyPrefix) } + incomingMetadata + kept
+            }
+        }
+    return if (nextMetadata == metadata) this else copy(metadata = nextMetadata)
 }
 
 /**
@@ -126,12 +229,19 @@ internal fun List<RaftThreadMessageItem>.withHeldFactsThroughSyncCore(
 internal fun List<RaftThreadMessageItem>.withIncomingCopiesThroughSyncCore(
     incoming: List<RaftThreadMessageItem>,
     kind: ThreadIncomingCopy,
+    onSeqConflict: ((messageId: String, conflict: MessageSeqConflict) -> Unit)? = null,
 ): List<RaftThreadMessageItem> {
     if (isEmpty() || incoming.isEmpty()) return this
     val incomingById = HashMap<String, RaftThreadMessageItem>(incoming.size * 4 / 3 + 1)
     for (message in incoming) {
         if (message.id.isNotBlank() && !message.isOutsideSyncCore()) {
-            incomingById[message.id] = message
+            val previous = incomingById[message.id]
+            incomingById[message.id] =
+                if (previous == null) {
+                    message
+                } else {
+                    previous.mergedThroughSyncCore(message, kind, onSeqConflict = onSeqConflict)
+                }
         }
     }
     if (incomingById.isEmpty()) return this
@@ -145,7 +255,7 @@ internal fun List<RaftThreadMessageItem>.withIncomingCopiesThroughSyncCore(
                     if (incomingCopy == null) {
                         held
                     } else {
-                        held.mergedThroughSyncCore(incomingCopy, kind)
+                        held.mergedThroughSyncCore(incomingCopy, kind, onSeqConflict = onSeqConflict)
                     }
                 if (next !== held) changed = true
                 add(next)
@@ -161,11 +271,16 @@ private fun RaftThreadMessageItem.isOutsideSyncCore(): Boolean =
 internal const val ThreadMergeSyncCoreLogTag = "RaftThreadMerge"
 
 /** D4: the held seq stayed; leave a trace instead of dropping the incoming seq silently. */
-private fun reportThreadMergeSeqConflict(messageId: String, conflict: MessageSeqConflict) {
+private fun reportThreadMergeSeqConflict(
+    messageId: String,
+    conflict: MessageSeqConflict,
+    onSeqConflict: ((messageId: String, conflict: MessageSeqConflict) -> Unit)? = null,
+) {
     raftLogWarn(
         ThreadMergeSyncCoreLogTag,
         "thread_merge_seq_conflict messageId=$messageId heldSeq=${conflict.heldSeq} incomingSeq=${conflict.incomingSeq}",
     )
+    onSeqConflict?.invoke(messageId, conflict)
 }
 
 // ---- Item -> core snapshot ----------------------------------------------------------------------
@@ -253,7 +368,7 @@ private fun RaftThreadMessageItem.toIncomingLatticeSnapshot(kind: ThreadIncoming
     val full = kind == ThreadIncomingCopy.FullRead
     return MessageLatticeSnapshot(
         seq = seq,
-        content = if (full) body else body.ifBlank { null },
+        content = if (full || isRetracted) body else body.ifBlank { null },
         bodyRevision = bodyRevision?.toString(),
         cardRevision = metadata[MessageCardRevisionKey],
         editedAt = editedAt,
@@ -307,10 +422,10 @@ private fun RaftThreadMessageItem.withFactsFrom(
     if (kind == ThreadIncomingCopy.SparsePatch && result.rejectedWholeCopy) {
         return if (hidden && !held.hiddenForMe) held.asHiddenForMePlaceholder() else held
     }
-    val base = if (kind == ThreadIncomingCopy.FullRead) incoming else held.withSparseOverlay(incoming)
+    val keepsHeldBody = result.keptHeldBody
+    val base = if (kind == ThreadIncomingCopy.FullRead) incoming else held.withSparseOverlay(incoming, keepsHeldBody = keepsHeldBody)
     val incomingMetadata =
         if (kind == ThreadIncomingCopy.SparsePatch) incoming.metadata.ifEmpty { held.metadata } else incoming.metadata
-    val keepsHeldBody = result.keptHeldBody
     val takesAuthor = result.acceptIncomingAuthorPresentation
     val merged =
         base.copy(
@@ -354,8 +469,12 @@ private fun RaftThreadMessageItem.withFactsFrom(
 }
 
 /** The realtime overlay of the screen's own (non-fact) fields, as `mergeRealtimeUpdate` applies it. */
-private fun RaftThreadMessageItem.withSparseOverlay(update: RaftThreadMessageItem): RaftThreadMessageItem =
-    copy(
+private fun RaftThreadMessageItem.withSparseOverlay(
+    update: RaftThreadMessageItem,
+    keepsHeldBody: Boolean,
+): RaftThreadMessageItem {
+    val acceptedIncomingBody = !keepsHeldBody && update.body.isNotBlank()
+    return copy(
         authorId = update.authorId,
         authorName = update.authorName.takeUnless { it.isBlank() || it == update.authorId } ?: authorName,
         isOwn = update.isOwn,
@@ -365,11 +484,11 @@ private fun RaftThreadMessageItem.withSparseOverlay(update: RaftThreadMessageIte
         createdAtEpochMillis = createdAtEpochMillis ?: update.createdAtEpochMillis,
         messageType = update.messageType.ifBlank { messageType },
         systemEventType = update.systemEventType ?: systemEventType,
-        activityPreviewTruncated = activityPreviewTruncated && update.body.isBlank(),
-        activityPreviewLoadFailed = activityPreviewLoadFailed && update.body.isBlank(),
+        activityPreviewTruncated = activityPreviewTruncated && !acceptedIncomingBody,
+        activityPreviewLoadFailed = activityPreviewLoadFailed && !acceptedIncomingBody,
         activityPreviewSeed =
             activityPreviewSeed &&
-                update.body.isBlank() &&
+                !acceptedIncomingBody &&
                 update.metadata.isEmpty() &&
                 update.forwardBundle == null &&
                 update.attachments.isEmpty(),
@@ -386,6 +505,7 @@ private fun RaftThreadMessageItem.withSparseOverlay(update: RaftThreadMessageIte
         taskAssigneeName = update.taskAssigneeName ?: taskAssigneeName,
         mutableUntil = update.mutableUntil ?: mutableUntil,
     )
+}
 
 /** The delegated label core chose, as the object of the copy it came from. */
 private fun pickDelegatedBy(

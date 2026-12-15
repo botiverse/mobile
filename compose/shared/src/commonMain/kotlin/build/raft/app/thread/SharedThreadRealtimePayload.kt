@@ -33,6 +33,7 @@ import build.raft.app.origin
 import build.raft.app.resolve
 import build.raft.app.network.sync.applyReplyFrame
 import build.raft.app.network.sync.ThreadRepliesSyncWindowProducer
+import build.raft.messagesync.core.MessageSeqConflict
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -165,22 +166,38 @@ internal fun RaftThreadScreenPayload.applyRealtimeEvent(
     event: RealtimeEvent,
     currentUserId: String?,
     activeReplyParentMessageId: MessageId? = null,
-    shouldPreserveReactionsForRealtime: (Message, String?) -> Boolean = { _, _ -> false }
+    shouldPreserveReactionsForRealtime: (Message, String?) -> Boolean = { _, _ -> false },
+    heldFacts: ThreadHeldFactsMerge = ThreadHeldFactsMerge.Legacy,
+    onSeqConflict: ((messageId: String, conflict: MessageSeqConflict) -> Unit)? = null,
 ): RaftThreadScreenPayload =
     when (event) {
         is MessageNew ->
-            applyRealtimeMessages(listOf(event.message), currentUserId, activeReplyParentMessageId)
+            applyRealtimeMessages(
+                messages = listOf(event.message),
+                currentUserId = currentUserId,
+                activeReplyParentMessageId = activeReplyParentMessageId,
+                heldFacts = heldFacts,
+                onSeqConflict = onSeqConflict,
+            )
         is MessageUpdated ->
             applyRealtimeMessageUpdate(
                 message = event.message,
                 currentUserId = currentUserId,
                 activeReplyParentMessageId = activeReplyParentMessageId,
-                preserveExistingReactions = shouldPreserveReactionsForRealtime(event.message, currentUserId)
+                preserveExistingReactions = shouldPreserveReactionsForRealtime(event.message, currentUserId),
+                heldFacts = heldFacts,
+                onSeqConflict = onSeqConflict,
             )
         is build.raft.app.model.MessageHidden ->
             applyRealtimeMessageHidden(event)
         is SyncResumeResponse ->
-            applyRealtimeMessages(event.messages, currentUserId, activeReplyParentMessageId)
+            applyRealtimeMessages(
+                messages = event.messages,
+                currentUserId = currentUserId,
+                activeReplyParentMessageId = activeReplyParentMessageId,
+                heldFacts = heldFacts,
+                onSeqConflict = onSeqConflict,
+            )
         is ThreadUpdated ->
             applyThreadUpdated(event)
         is MemberPresenceUpdated ->
@@ -258,7 +275,9 @@ private fun RaftThreadScreenPayload.clearResolvedQuotesReferencing(targetId: Str
 private fun RaftThreadScreenPayload.applyRealtimeMessages(
     messages: List<Message>,
     currentUserId: String?,
-    activeReplyParentMessageId: MessageId?
+    activeReplyParentMessageId: MessageId?,
+    heldFacts: ThreadHeldFactsMerge = ThreadHeldFactsMerge.Legacy,
+    onSeqConflict: ((messageId: String, conflict: MessageSeqConflict) -> Unit)? = null,
 ): RaftThreadScreenPayload {
     val currentMaxSeq = this.messages.mapNotNull { it.seq }.maxOrNull() ?: 0L
     val existingIds = this.messages.mapTo(mutableSetOf()) { it.id }
@@ -274,11 +293,22 @@ private fun RaftThreadScreenPayload.applyRealtimeMessages(
     if (relevant.isEmpty()) return this
     val incoming = relevant.map { message -> message.toRaftThreadMessageItem(currentUserId) }
     val baseMessages =
-        this.messages.absorbingCanonicalSendEchoes(incoming)
-            .withIncomingDelegatedLabels(incoming)
-            .withIncomingExternalMentionSpans(incoming)
-            // RFC 077 PR 2b: a resumed retracted copy replaces the loaded copy's content.
-            .withKnownRetractionsFrom(incoming)
+        when (heldFacts) {
+            ThreadHeldFactsMerge.SyncCore ->
+                this.messages
+                    .absorbingCanonicalSendEchoes(incoming)
+                    .withIncomingCopiesThroughSyncCore(
+                        incoming = incoming,
+                        kind = ThreadIncomingCopy.SparsePatch,
+                        onSeqConflict = onSeqConflict,
+                    )
+            ThreadHeldFactsMerge.Legacy ->
+                this.messages.absorbingCanonicalSendEchoes(incoming)
+                    .withIncomingDelegatedLabels(incoming)
+                    .withIncomingExternalMentionSpans(incoming)
+                    // RFC 077 PR 2b: a resumed retracted copy replaces the loaded copy's content.
+                    .withKnownRetractionsFrom(incoming)
+        }
     val merged =
         (baseMessages + incoming)
             .distinctBy { item -> item.id }
@@ -397,19 +427,14 @@ internal fun RaftThreadScreenPayload.mergePagedMessages(
 }
 
 /**
- * #198: each loaded message the page also carries takes the page's copy through
- * [mergeRealtimeUpdate] (when [heldFacts] is [ThreadHeldFactsMerge.Legacy]) or through
- * `:message-sync-core` in [ThreadIncomingCopy.SparsePatch] mode (when [heldFacts] is
- * [ThreadHeldFactsMerge.SyncCore]): the page is the newer read; an older card revision is ignored,
- * sparse fields keep the loaded value, and a local send (pending or still sending) keeps its own row.
+ * #198: legacy helper for [mergePagedMessages] under [ThreadHeldFactsMerge.Legacy] — each loaded
+ * message the page also carries takes the page's copy through [mergeRealtimeUpdate]: the page is
+ * the newer read; an older card revision is ignored, sparse fields keep the loaded value, and a
+ * local send (pending or still sending) keeps its own row.
  */
 internal fun List<RaftThreadMessageItem>.withNewerServerCopiesFrom(
     pageMessages: List<RaftThreadMessageItem>,
-    heldFacts: ThreadHeldFactsMerge = ThreadHeldFactsMerge.Legacy,
 ): List<RaftThreadMessageItem> {
-    if (heldFacts == ThreadHeldFactsMerge.SyncCore) {
-        return withIncomingCopiesThroughSyncCore(pageMessages, ThreadIncomingCopy.SparsePatch)
-    }
     if (isEmpty() || pageMessages.isEmpty()) return this
     val pageById = pageMessages.associateBy { it.id }
     var changed = false
@@ -693,7 +718,9 @@ private fun RaftThreadScreenPayload.applyRealtimeMessageUpdate(
     message: Message,
     currentUserId: String?,
     activeReplyParentMessageId: MessageId?,
-    preserveExistingReactions: Boolean = false
+    preserveExistingReactions: Boolean = false,
+    heldFacts: ThreadHeldFactsMerge = ThreadHeldFactsMerge.Legacy,
+    onSeqConflict: ((messageId: String, conflict: MessageSeqConflict) -> Unit)? = null,
 ): RaftThreadScreenPayload {
     val incoming = message.toRaftThreadMessageItem(currentUserId)
     val matchesTimeline = messages.any { it.id == incoming.id }
@@ -727,7 +754,9 @@ private fun RaftThreadScreenPayload.applyRealtimeMessageUpdate(
                     item.mergeRealtimeUpdate(
                         update = incoming,
                         reactionUpdate = reactionUpdate,
-                        preserveExistingReactions = preserveExistingReactions
+                        preserveExistingReactions = preserveExistingReactions,
+                        heldFacts = heldFacts,
+                        onSeqConflict = onSeqConflict,
                     )
                 } else {
                     item
@@ -747,7 +776,9 @@ private fun RaftThreadScreenPayload.applyRealtimeMessageUpdate(
             originMessage.mergeRealtimeUpdate(
                 update = incoming,
                 reactionUpdate = reactionUpdate,
-                preserveExistingReactions = preserveExistingReactions
+                preserveExistingReactions = preserveExistingReactions,
+                heldFacts = heldFacts,
+                onSeqConflict = onSeqConflict,
             )
         } else {
             originMessage
@@ -858,17 +889,27 @@ internal fun RaftThreadScreenPayload.withSentReplyOnParent(
     return copy(messages = nextMessages, originMessage = nextOrigin)
 }
 
-internal fun RaftThreadScreenPayload.withActionCard(messageId: String, card: ThreadActionCard): RaftThreadScreenPayload =
+internal fun RaftThreadScreenPayload.withActionCard(
+    messageId: String,
+    card: ThreadActionCard,
+    heldFacts: ThreadHeldFactsMerge = ThreadHeldFactsMerge.Legacy,
+): RaftThreadScreenPayload =
     copy(
         messages = messages.map { message ->
-            if (message.id == messageId) message.withActionCard(card) else message
+            if (message.id == messageId) message.withActionCard(card, heldFacts) else message
         },
         originMessage = originMessage?.let { message ->
-            if (message.id == messageId) message.withActionCard(card) else message
+            if (message.id == messageId) message.withActionCard(card, heldFacts) else message
         }
     )
 
-private fun RaftThreadMessageItem.withActionCard(card: ThreadActionCard): RaftThreadMessageItem {
+private fun RaftThreadMessageItem.withActionCard(
+    card: ThreadActionCard,
+    heldFacts: ThreadHeldFactsMerge = ThreadHeldFactsMerge.Legacy,
+): RaftThreadMessageItem {
+    if (heldFacts == ThreadHeldFactsMerge.SyncCore) {
+        return withActionCardThroughSyncCore(card)
+    }
     // An older card never replaces the one held ([isNewerThan]): an open copy never reopens an ended
     // card, and a card the client rebuilt after its execute/mark-executed call (no server
     // `executedAt`, no result) never replaces the done card the server already sent (realtime

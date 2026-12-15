@@ -63,7 +63,8 @@ import kotlinx.serialization.json.Json
 
 internal fun ThreadSnapshot.toRaftThreadPayload(
     base: RaftThreadScreenPayload,
-    currentUserId: String?
+    currentUserId: String?,
+    heldFacts: ThreadHeldFactsMerge = ThreadHeldFactsMerge.Legacy,
 ): RaftThreadScreenPayload {
     val baseHasReplyThreadIdentity =
         base.surfaceKind == RaftThreadSurfaceKind.ReplyThread ||
@@ -196,7 +197,7 @@ internal fun ThreadSnapshot.toRaftThreadPayload(
             .map { message ->
                 val item = message.toRaftThreadMessageItem(currentUserId)
                 if (parentConversationMessagePatch?.id == item.id) {
-                    item.mergeRealtimeUpdate(parentConversationMessagePatch)
+                    item.mergeRealtimeUpdate(parentConversationMessagePatch, heldFacts = heldFacts)
                 } else {
                     item
                 }

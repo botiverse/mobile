@@ -53,6 +53,7 @@ internal class ThreadPayloadFetch(
     private val cacheCanonicalPayloadOf:
         suspend (RaftThreadScreenPayload, String?, ReplyCacheProvenance?) -> RaftThreadScreenPayload,
     private val seedAuthorProfiles: (serverId: String?, payload: RaftThreadScreenPayload, source: String) -> Unit,
+    private val heldFactsMergeFor: (serverId: String?) -> ThreadHeldFactsMerge = { ThreadHeldFactsMerge.Legacy },
 ) {
     private fun isCurrentReplyCacheProvenance(expected: ReplyCacheProvenance): Boolean =
         provenanceOwner.isCurrentReplyCacheProvenance(expected)
@@ -561,7 +562,13 @@ internal class ThreadPayloadFetch(
                 expectedProvenance = resolutionScope.provenance,
                 fallbackCode = "thread_weblink_context",
                 call = { repository -> repository.getMessageContext(MessageId(messageId)) },
-                transform = { snapshot -> snapshot.toRaftThreadPayload(basePayload, session.user.id) }
+                transform = { snapshot ->
+                    snapshot.toRaftThreadPayload(
+                        basePayload,
+                        session.user.id,
+                        heldFacts = heldFactsMergeFor(resolutionScope.provenance.serverId),
+                    )
+                }
             )
         return when (contextResult) {
             is DataResult.Content -> contextResult
@@ -908,7 +915,11 @@ internal class ThreadPayloadFetch(
             fallbackCode = "thread_parent_context_network",
             call = { repository -> repository.getMessageContext(MessageId(trimmedMessageId)) },
             transform = { snapshot ->
-                snapshot.toRaftThreadPayload(basePayload, session.user.id)
+                snapshot.toRaftThreadPayload(
+                    basePayload,
+                    session.user.id,
+                    heldFacts = heldFactsMergeFor(resolutionScope.provenance.serverId),
+                )
                     .copy(showOpenInChannelAction = false)
             }
         )

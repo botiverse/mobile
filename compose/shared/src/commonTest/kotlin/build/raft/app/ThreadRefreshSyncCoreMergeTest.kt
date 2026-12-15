@@ -702,23 +702,72 @@ class ThreadRefreshSyncCoreMergeTest {
 
     @Test
     fun refreshMergeTiming200And2000RowsMedianWithin1MsBudget() {
-        data class TimingResult(val medianMs: Double, val p95Ms: Double)
+        data class PairedTimingResult(
+            val legacyMedianMs: Double,
+            val legacyP95Ms: Double,
+            val syncCoreMedianMs: Double,
+            val syncCoreP95Ms: Double,
+            val medianPairedDeltaMs: Double,
+        )
 
-        fun measure(warmup: Int, samples: Int, block: () -> Any?): TimingResult {
+        // Interleave Legacy and SyncCore within each paired trial (alternating order on even/odd
+        // trials) so a transient GC pause or VM CPU stall on shared CI runners cannot bias one
+        // consecutive loop against the other.
+        fun measurePaired(
+            warmup: Int,
+            samples: Int,
+            legacyBlock: () -> Any?,
+            syncCoreBlock: () -> Any?,
+        ): PairedTimingResult {
             var sink = 0
-            repeat(warmup) { sink = sink xor block().hashCode() }
-            val durations = DoubleArray(samples)
+            repeat(warmup) { i ->
+                if (i % 2 == 0) {
+                    sink = sink xor legacyBlock().hashCode()
+                    sink = sink xor syncCoreBlock().hashCode()
+                } else {
+                    sink = sink xor syncCoreBlock().hashCode()
+                    sink = sink xor legacyBlock().hashCode()
+                }
+            }
+            val legacyDurations = DoubleArray(samples)
+            val syncCoreDurations = DoubleArray(samples)
+            val pairedDeltas = DoubleArray(samples)
             val clock = TimeSource.Monotonic
             for (i in 0 until samples) {
-                val mark = clock.markNow()
-                sink = sink xor block().hashCode()
-                durations[i] = mark.elapsedNow().toDouble(DurationUnit.MILLISECONDS)
+                val legacyMs: Double
+                val syncCoreMs: Double
+                if (i % 2 == 0) {
+                    val m1 = clock.markNow()
+                    sink = sink xor legacyBlock().hashCode()
+                    legacyMs = m1.elapsedNow().toDouble(DurationUnit.MILLISECONDS)
+                    val m2 = clock.markNow()
+                    sink = sink xor syncCoreBlock().hashCode()
+                    syncCoreMs = m2.elapsedNow().toDouble(DurationUnit.MILLISECONDS)
+                } else {
+                    val m1 = clock.markNow()
+                    sink = sink xor syncCoreBlock().hashCode()
+                    syncCoreMs = m1.elapsedNow().toDouble(DurationUnit.MILLISECONDS)
+                    val m2 = clock.markNow()
+                    sink = sink xor legacyBlock().hashCode()
+                    legacyMs = m2.elapsedNow().toDouble(DurationUnit.MILLISECONDS)
+                }
+                legacyDurations[i] = legacyMs
+                syncCoreDurations[i] = syncCoreMs
+                pairedDeltas[i] = syncCoreMs - legacyMs
             }
             assertTrue(sink != Int.MIN_VALUE || sink == Int.MIN_VALUE)
-            durations.sort()
-            val median = durations[samples / 2]
-            val p95 = durations[((samples - 1) * 95) / 100]
-            return TimingResult(medianMs = median, p95Ms = p95)
+            legacyDurations.sort()
+            syncCoreDurations.sort()
+            pairedDeltas.sort()
+            val medianIdx = samples / 2
+            val p95Idx = ((samples - 1) * 95) / 100
+            return PairedTimingResult(
+                legacyMedianMs = legacyDurations[medianIdx],
+                legacyP95Ms = legacyDurations[p95Idx],
+                syncCoreMedianMs = syncCoreDurations[medianIdx],
+                syncCoreP95Ms = syncCoreDurations[p95Idx],
+                medianPairedDeltaMs = pairedDeltas[medianIdx],
+            )
         }
 
         fun fmt(ms: Double): String {
@@ -760,52 +809,68 @@ class ThreadRefreshSyncCoreMergeTest {
                 canLoadMoreBefore = true,
             )
 
-        val legacy200Unchanged = measure(30, 51) { incoming200Unchanged.preserveStableTimelineFrom(held200, heldFacts = ThreadHeldFactsMerge.Legacy) }
-        val syncCore200Unchanged = measure(30, 51) { incoming200Unchanged.preserveStableTimelineFrom(held200, heldFacts = ThreadHeldFactsMerge.SyncCore) }
-        val legacy200Changed = measure(30, 51) { incoming200Changed.preserveStableTimelineFrom(held200, heldFacts = ThreadHeldFactsMerge.Legacy) }
-        val syncCore200Changed = measure(30, 51) { incoming200Changed.preserveStableTimelineFrom(held200, heldFacts = ThreadHeldFactsMerge.SyncCore) }
+        val paired200Unchanged =
+            measurePaired(
+                warmup = 30,
+                samples = 51,
+                legacyBlock = { incoming200Unchanged.preserveStableTimelineFrom(held200, heldFacts = ThreadHeldFactsMerge.Legacy) },
+                syncCoreBlock = { incoming200Unchanged.preserveStableTimelineFrom(held200, heldFacts = ThreadHeldFactsMerge.SyncCore) },
+            )
+        val paired200Changed =
+            measurePaired(
+                warmup = 30,
+                samples = 51,
+                legacyBlock = { incoming200Changed.preserveStableTimelineFrom(held200, heldFacts = ThreadHeldFactsMerge.Legacy) },
+                syncCoreBlock = { incoming200Changed.preserveStableTimelineFrom(held200, heldFacts = ThreadHeldFactsMerge.SyncCore) },
+            )
+        val paired2000Unchanged =
+            measurePaired(
+                warmup = 15,
+                samples = 31,
+                legacyBlock = { incoming2000Unchanged.preserveStableTimelineFrom(held2000, heldFacts = ThreadHeldFactsMerge.Legacy) },
+                syncCoreBlock = { incoming2000Unchanged.preserveStableTimelineFrom(held2000, heldFacts = ThreadHeldFactsMerge.SyncCore) },
+            )
+        val paired2000Expanded =
+            measurePaired(
+                warmup = 15,
+                samples = 31,
+                legacyBlock = { incoming2000ExpandedWindow.preserveStableTimelineFrom(held2000, heldFacts = ThreadHeldFactsMerge.Legacy) },
+                syncCoreBlock = { incoming2000ExpandedWindow.preserveStableTimelineFrom(held2000, heldFacts = ThreadHeldFactsMerge.SyncCore) },
+            )
 
-        val legacy2000Unchanged = measure(15, 31) { incoming2000Unchanged.preserveStableTimelineFrom(held2000, heldFacts = ThreadHeldFactsMerge.Legacy) }
-        val syncCore2000Unchanged = measure(15, 31) { incoming2000Unchanged.preserveStableTimelineFrom(held2000, heldFacts = ThreadHeldFactsMerge.SyncCore) }
-        val legacy2000Expanded = measure(15, 31) { incoming2000ExpandedWindow.preserveStableTimelineFrom(held2000, heldFacts = ThreadHeldFactsMerge.Legacy) }
-        val syncCore2000Expanded = measure(15, 31) { incoming2000ExpandedWindow.preserveStableTimelineFrom(held2000, heldFacts = ThreadHeldFactsMerge.SyncCore) }
+        fun logCase(name: String, result: PairedTimingResult) {
+            println(
+                "THREAD_MERGE_TIMING $name legacy_median_ms=${fmt(result.legacyMedianMs)} legacy_p95_ms=${fmt(result.legacyP95Ms)} " +
+                    "synccore_median_ms=${fmt(result.syncCoreMedianMs)} synccore_p95_ms=${fmt(result.syncCoreP95Ms)} " +
+                    "delta_median_ms=${fmt(result.syncCoreMedianMs - result.legacyMedianMs)} " +
+                    "paired_delta_median_ms=${fmt(result.medianPairedDeltaMs)}",
+            )
+        }
 
-        println(
-            "THREAD_MERGE_TIMING 200_unchanged legacy_median_ms=${fmt(legacy200Unchanged.medianMs)} legacy_p95_ms=${fmt(legacy200Unchanged.p95Ms)} " +
-                "synccore_median_ms=${fmt(syncCore200Unchanged.medianMs)} synccore_p95_ms=${fmt(syncCore200Unchanged.p95Ms)} " +
-                "delta_median_ms=${fmt(syncCore200Unchanged.medianMs - legacy200Unchanged.medianMs)}",
-        )
-        println(
-            "THREAD_MERGE_TIMING 200_changed legacy_median_ms=${fmt(legacy200Changed.medianMs)} legacy_p95_ms=${fmt(legacy200Changed.p95Ms)} " +
-                "synccore_median_ms=${fmt(syncCore200Changed.medianMs)} synccore_p95_ms=${fmt(syncCore200Changed.p95Ms)} " +
-                "delta_median_ms=${fmt(syncCore200Changed.medianMs - legacy200Changed.medianMs)}",
-        )
-        println(
-            "THREAD_MERGE_TIMING 2000_unchanged legacy_median_ms=${fmt(legacy2000Unchanged.medianMs)} legacy_p95_ms=${fmt(legacy2000Unchanged.p95Ms)} " +
-                "synccore_median_ms=${fmt(syncCore2000Unchanged.medianMs)} synccore_p95_ms=${fmt(syncCore2000Unchanged.p95Ms)} " +
-                "delta_median_ms=${fmt(syncCore2000Unchanged.medianMs - legacy2000Unchanged.medianMs)}",
-        )
-        println(
-            "THREAD_MERGE_TIMING 2000_expanded legacy_median_ms=${fmt(legacy2000Expanded.medianMs)} legacy_p95_ms=${fmt(legacy2000Expanded.p95Ms)} " +
-                "synccore_median_ms=${fmt(syncCore2000Expanded.medianMs)} synccore_p95_ms=${fmt(syncCore2000Expanded.p95Ms)} " +
-                "delta_median_ms=${fmt(syncCore2000Expanded.medianMs - legacy2000Expanded.medianMs)}",
-        )
+        logCase("200_unchanged", paired200Unchanged)
+        logCase("200_changed", paired200Changed)
+        logCase("2000_unchanged", paired2000Unchanged)
+        logCase("2000_expanded", paired2000Expanded)
 
         assertTrue(
-            syncCore200Unchanged.medianMs - legacy200Unchanged.medianMs <= 1.0,
-            "200-row unchanged median regression > 1 ms: legacy=${fmt(legacy200Unchanged.medianMs)}ms syncCore=${fmt(syncCore200Unchanged.medianMs)}ms",
+            paired200Unchanged.medianPairedDeltaMs <= 1.0,
+            "200-row unchanged median paired delta > 1 ms: pairedDelta=${fmt(paired200Unchanged.medianPairedDeltaMs)}ms " +
+                "legacy=${fmt(paired200Unchanged.legacyMedianMs)}ms syncCore=${fmt(paired200Unchanged.syncCoreMedianMs)}ms",
         )
         assertTrue(
-            syncCore200Changed.medianMs - legacy200Changed.medianMs <= 1.0,
-            "200-row changed median regression > 1 ms: legacy=${fmt(legacy200Changed.medianMs)}ms syncCore=${fmt(syncCore200Changed.medianMs)}ms",
+            paired200Changed.medianPairedDeltaMs <= 1.0,
+            "200-row changed median paired delta > 1 ms: pairedDelta=${fmt(paired200Changed.medianPairedDeltaMs)}ms " +
+                "legacy=${fmt(paired200Changed.legacyMedianMs)}ms syncCore=${fmt(paired200Changed.syncCoreMedianMs)}ms",
         )
         assertTrue(
-            syncCore2000Unchanged.medianMs - legacy2000Unchanged.medianMs <= 1.0,
-            "2000-row unchanged median regression > 1 ms: legacy=${fmt(legacy2000Unchanged.medianMs)}ms syncCore=${fmt(syncCore2000Unchanged.medianMs)}ms",
+            paired2000Unchanged.medianPairedDeltaMs <= 1.0,
+            "2000-row unchanged median paired delta > 1 ms: pairedDelta=${fmt(paired2000Unchanged.medianPairedDeltaMs)}ms " +
+                "legacy=${fmt(paired2000Unchanged.legacyMedianMs)}ms syncCore=${fmt(paired2000Unchanged.syncCoreMedianMs)}ms",
         )
         assertTrue(
-            syncCore2000Expanded.medianMs - legacy2000Expanded.medianMs <= 1.0,
-            "2000-row expanded-window median regression > 1 ms: legacy=${fmt(legacy2000Expanded.medianMs)}ms syncCore=${fmt(syncCore2000Expanded.medianMs)}ms",
+            paired2000Expanded.medianPairedDeltaMs <= 1.0,
+            "2000-row expanded-window median paired delta > 1 ms: pairedDelta=${fmt(paired2000Expanded.medianPairedDeltaMs)}ms " +
+                "legacy=${fmt(paired2000Expanded.legacyMedianMs)}ms syncCore=${fmt(paired2000Expanded.syncCoreMedianMs)}ms",
         )
     }
 

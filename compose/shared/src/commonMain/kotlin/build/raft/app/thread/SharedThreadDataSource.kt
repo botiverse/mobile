@@ -625,6 +625,7 @@ internal class SharedThreadDataSource(
             replyThreadAccessFlightKeyOf = ::replyThreadAccessFlightKey,
             seedAuthorProfiles = { serverId, payload, source -> seedThreadAuthorProfiles(serverId, payload, source = source) },
             replyThreadAccessValidatedHook = { onReplyThreadAccessValidatedForTest },
+            heldFactsMergeFor = ::refreshHeldFactsMergeFor,
         )
     /** The fetches a page asks for (open, refetch, summaries, paging, reply thread); see [ThreadPayloadFetch]. */
     private val payloadFetch: ThreadPayloadFetch =
@@ -643,6 +644,7 @@ internal class SharedThreadDataSource(
             threadPageSize = ::threadPageSize,
             cacheCanonicalPayloadOf = ::cacheCanonicalPayload,
             seedAuthorProfiles = { serverId, payload, source -> seedThreadAuthorProfiles(serverId, payload, source = source) },
+            heldFactsMergeFor = ::refreshHeldFactsMergeFor,
         )
     /** Attachment upload, its authority and limits, attachment URLs and the files list; see [ThreadAttachmentTransfers]. */
     private val attachmentTransfers: ThreadAttachmentTransfers =
