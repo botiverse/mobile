@@ -4,9 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.requiredWidthIn
-import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.hasAnyAncestor
@@ -202,7 +200,7 @@ class ThreadComposerSendKeyUiTest {
                     val portal = remember { ThreadComposerSuggestionPortalState() }
                     val expand = remember { ThreadComposerExpandState() }
                     CompositionLocalProvider(LocalRaftPaneGridSizes provides sizes) {
-                        Box(Modifier.wrapContentSize(Alignment.TopStart, unbounded = true).requiredSize(1032.dp, 700.dp)) {
+                        Box(Modifier.fillMaxSize()) {
                             RaftPaneGrid(
                                 columns = listOf(
                                     RaftPaneGridColumn(artifact, "Resize", listOf(RaftPaneGridCell("artifact") { Box(Modifier.fillMaxSize()) })),
@@ -248,12 +246,13 @@ class ThreadComposerSendKeyUiTest {
             assertTrue(mainNode.size.width < 360f * RuntimeEnvironment.getApplication().resources.displayMetrics.density,
                 "Test requires a clipped main pane narrower than 360dp, got ${mainNode.size.width}px")
             val sendInteraction = onNode(hasContentDescription("Send") and hasAnyAncestor(hasTestTag(RAFT_PANE_GRID_MAIN_TEST_TAG)))
-            sendInteraction.assertIsDisplayed().assertIsEnabled()
             val sendSemantics = sendInteraction.fetchSemanticsNode()
             val sendLeft = sendSemantics.positionInRoot.x
             val sendRight = sendLeft + sendSemantics.size.width
             assertTrue(sendLeft >= mainLeft - 1f && sendRight <= mainRight + 1f,
                 "Send must be laid out inside clipped main pane ($mainLeft..$mainRight), got $sendLeft..$sendRight")
+            onNode(hasContentDescription("Add") and hasAnyAncestor(hasTestTag(RAFT_PANE_GRID_MAIN_TEST_TAG))).assertIsDisplayed()
+            sendInteraction.assertIsDisplayed().assertIsEnabled()
             sendInteraction.performTouchInput { click() }
             waitForIdle()
             assertEquals(1, events.count { it.first == "send" }, "Clicking Send inside clipped main pane must send")
@@ -273,7 +272,7 @@ class ThreadComposerSendKeyUiTest {
                     val portal = remember { ThreadComposerSuggestionPortalState() }
                     val expand = remember { ThreadComposerExpandState() }
                     CompositionLocalProvider(LocalRaftPaneGridSizes provides sizes) {
-                        Box(Modifier.wrapContentSize(Alignment.TopStart, unbounded = true).requiredSize(1032.dp, 700.dp)) {
+                        Box(Modifier.fillMaxSize()) {
                             RaftPaneGrid(
                                 columns = listOf(
                                     RaftPaneGridColumn(
@@ -334,12 +333,12 @@ class ThreadComposerSendKeyUiTest {
             assertTrue(colNode.size.width < 360f * RuntimeEnvironment.getApplication().resources.displayMetrics.density,
                 "Test requires a clipped thread column narrower than 360dp, got ${colNode.size.width}px")
             val sendInteraction = onNode(hasContentDescription("Send") and hasAnyAncestor(hasTestTag(colTag)))
-            sendInteraction.assertIsDisplayed().assertIsEnabled()
             val sendSemantics = sendInteraction.fetchSemanticsNode()
             val sendLeft = sendSemantics.positionInRoot.x
             val sendRight = sendLeft + sendSemantics.size.width
             assertTrue(sendLeft >= colLeft - 1f && sendRight <= colRight + 1f,
                 "Send must be laid out inside clipped thread column ($colLeft..$colRight), got $sendLeft..$sendRight")
+            sendInteraction.assertIsDisplayed().assertIsEnabled()
             sendInteraction.performTouchInput { click() }
             waitForIdle()
             assertEquals(1, events.count { it.first == "send" }, "Clicking Send inside clipped thread column must send")
