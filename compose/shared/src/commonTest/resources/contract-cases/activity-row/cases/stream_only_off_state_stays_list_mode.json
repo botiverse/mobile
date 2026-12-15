@@ -3,7 +3,7 @@
   "id": "stream_only_off_state_stays_list_mode",
   "rule": "sync_inbox_stream_only",
   "title": "Stream-only: with inboxRows state off the client stays in list mode even when the answer says streamOnly true; a reconnect is a list read as today",
-  "why": "Contract §6: the flag takes effect only while the pull answers ok or held. With off (the rows flag off for this viewer) the stream does not speak for the rows, so the client keeps list mode and today's triggers (§0: a reconnect bootstraps, then asks the capability again), whatever streamOnly says.",
+  "why": "Contract §6: the flag takes effect only while the pull answers ok or held. With off (the rows not served for this viewer) the stream does not speak for the rows, so the client keeps list mode and today's triggers (§0: a reconnect bootstraps, then asks the capability again), whatever streamOnly says.",
   "status": "agreed",
   "sources": {
     "web": [
