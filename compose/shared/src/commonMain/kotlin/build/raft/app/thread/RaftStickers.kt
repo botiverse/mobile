@@ -400,9 +400,9 @@ private fun stickerArtwork(atlas: ImageBitmap, pose: Int, caption: String): Imag
                         Size(width - 2 * inset, 2 * radius), CornerRadius(radius)
                     )
                 }
-                capsule(0f, Color.White)
-                capsule(3.dp.toPx(), Color(0xFF231919))
-                drawText(text, color = Color.White, topLeft = Offset(
+                capsule(0f, Color.White) // raft-color: fixed white outline in the exported sticker
+                capsule(3.dp.toPx(), Color(0xFF231919)) // raft-color: exported caption background stays dark across themes
+                drawText(text, color = Color.White, topLeft = Offset( // raft-color: white lettering on the fixed dark sticker background
                     center.x - text.size.width / 2f, center.y - text.size.height / 2f
                 ))
             }
