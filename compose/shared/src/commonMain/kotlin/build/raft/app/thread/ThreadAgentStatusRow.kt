@@ -43,7 +43,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.LocalThreadComposerFloatStack
-import build.raft.app.ThreadComposerFloatingCardGap
 import build.raft.app.RaftLiveRootAnchorRef
 import build.raft.app.RaftPopoverAnchorResolver
 import build.raft.app.RaftPopoverLocalPoint
@@ -83,10 +82,10 @@ internal val LocalThreadAgentStatusChips = compositionLocalOf { false }
 /**
  * The chips' row (web `AgentTypingLine` status row, raft-design working-agents "Status row"): 32, the
  * 28 chips' taps reaching 44 past it. The row floats over the list's end, and the list's bottom
- * spacer grows dynamically only while any floating overlay (status chips, typing/worker/failed
- * line, or floating mention card) is active ([threadListEndLine]), so idle conversations keep the
- * normal 16dp bottom padding, the newest message stays scrollable clear above all overlays, and
- * reading history stays stationary.
+ * spacer grows dynamically only while a bottom status row (status chips or typing/worker/failed
+ * line) is active ([threadListEndLine]), so idle conversations keep the normal 16dp bottom padding,
+ * the newest message stays scrollable clear above the status row, and reading history stays
+ * stationary. Floating mention prompt cards do not add list bottom clearance.
  */
 internal val ThreadAgentStatusRowHeight = 32.dp
 
@@ -106,8 +105,8 @@ private const val ThreadAgentStatusFaceSize = 19
 /**
  * Tells the page's [build.raft.app.ThreadComposerFloatStack] how far above the composer frame's top
  * edge the bottom status overlay reaches (its laid-out height plus any dock top padding between the
- * list and composer), so the mention prompt card floats cleanly above it instead of over it; back
- * to 0 when this overlay leaves without clobbering a replacement line.
+ * list and composer), so bottom jump controls and Option A bottom clearance know its measured height;
+ * back to 0 when this overlay leaves without clobbering a replacement line.
  */
 @Composable
 internal fun Modifier.threadAgentStatusOccupiesAboveComposer(): Modifier {
@@ -164,13 +163,17 @@ internal fun threadBottomLine(
 internal data class ThreadListEndLine(val shown: Boolean, val height: Dp)
 
 /**
- * Option A (`dm:@artin:#234`): the list's end keeps its normal idle 16dp spacer when no floating
- * overlay is active (zero permanent reserve regardless of [chipsEnabled]). Whenever any floating
- * overlay above the composer is visible — whether status chips (`agent_status_chips_v0`), typing /
- * worker / failed-turn line, a floating mention prompt card ([mentionCardHeight]), or both stacked
- * together — the list's scrollable bottom clearance dynamically includes the full active overlay
- * height above the list's bottom edge so the newest message can always rest cleanly above it.
+ * Option A (`dm:@artin:#234`, `#proj-mobile:#665`): the list's end keeps its normal idle 16dp
+ * spacer when no bottom status row is active (zero permanent reserve regardless of [chipsEnabled]).
+ * Whenever a bottom status row is active — status chips (`agent_status_chips_v0`), typing,
+ * worker, or failed-turn line — the list's scrollable bottom clearance dynamically includes ONLY
+ * the status row's height so the newest message can always rest cleanly above it.
+ *
+ * Floating mention prompt cards ([mentionCardHeight]) are pure floating overlays pinned directly
+ * above the composer that cover the status row / last message without adding any list bottom
+ * clearance; passing a non-zero [mentionCardHeight] therefore has no effect here.
  */
+@Suppress("UNUSED_PARAMETER")
 internal fun threadListEndLine(
     chipsEnabled: Boolean,
     lineShown: Boolean,
@@ -179,19 +182,7 @@ internal fun threadListEndLine(
     dockTopPadding: Dp = 0.dp,
 ): ThreadListEndLine {
     val statusHeight = if (lineShown) lineHeight.coerceAtLeast(0.dp) else 0.dp
-    val cardHeight = mentionCardHeight.coerceAtLeast(0.dp)
-    val totalHeight =
-        if (cardHeight > 0.dp) {
-            if (statusHeight > 0.dp) {
-                statusHeight + ThreadComposerFloatingCardGap + cardHeight
-            } else {
-                (ThreadComposerFloatingCardGap + cardHeight - dockTopPadding.coerceAtLeast(0.dp))
-                    .coerceAtLeast(0.dp)
-            }
-        } else {
-            statusHeight
-        }
-    return ThreadListEndLine(shown = totalHeight > 0.dp, height = totalHeight)
+    return ThreadListEndLine(shown = statusHeight > 0.dp, height = statusHeight)
 }
 
 /** How the working chip says it (option C): the full sentence, the short summary, or faces + count. */

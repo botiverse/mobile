@@ -57,7 +57,7 @@ class ThreadAgentStatusRowTest {
     }
 
     @Test
-    fun optionABottomClearanceIsIdle16dpAtRestAndCoversAllActiveOverlays() {
+    fun optionABottomClearanceReservesOnlyStatusRowAndNeverMentionCard() {
         // Idle (no status line, no mention card): strictly 16dp whether chips flag is ON or OFF.
         val idleOn = threadListEndLine(chipsEnabled = true, lineShown = false, lineHeight = ThreadAgentStatusRowHeight)
         val idleOff = threadListEndLine(chipsEnabled = false, lineShown = false, lineHeight = 24.dp)
@@ -76,7 +76,7 @@ class ThreadAgentStatusRowTest {
         assertEquals(ThreadListEndLine(shown = true, height = 24.dp), activeTyping)
         assertEquals(46.dp, threadBottomSpacerAndAnchorTrailingHeight(activeTyping.shown, activeTyping.height))
 
-        // ExternalMentionCard alone (56dp) with 8dp dock top padding: card top sits (6 + 56 - 8) = 54dp above list bottom.
+        // ExternalMentionCard alone (56dp) with or without dock top padding: pure float, adds 0.dp list clearance.
         val mentionAlone =
             threadListEndLine(
                 chipsEnabled = true,
@@ -85,10 +85,9 @@ class ThreadAgentStatusRowTest {
                 mentionCardHeight = 56.dp,
                 dockTopPadding = 8.dp,
             )
-        assertEquals(ThreadListEndLine(shown = true, height = 54.dp), mentionAlone)
-        assertEquals(76.dp, threadBottomSpacerAndAnchorTrailingHeight(mentionAlone.shown, mentionAlone.height))
+        assertEquals(ThreadListEndLine(shown = false, height = 0.dp), mentionAlone)
+        assertEquals(16.dp, threadBottomSpacerAndAnchorTrailingHeight(mentionAlone.shown, mentionAlone.height))
 
-        // ExternalMentionCard alone without dock top padding: (6 + 56) = 62dp above list bottom.
         val mentionNoDock =
             threadListEndLine(
                 chipsEnabled = true,
@@ -97,11 +96,11 @@ class ThreadAgentStatusRowTest {
                 mentionCardHeight = 56.dp,
                 dockTopPadding = 0.dp,
             )
-        assertEquals(ThreadListEndLine(shown = true, height = 62.dp), mentionNoDock)
-        assertEquals(84.dp, threadBottomSpacerAndAnchorTrailingHeight(mentionNoDock.shown, mentionNoDock.height))
+        assertEquals(ThreadListEndLine(shown = false, height = 0.dp), mentionNoDock)
+        assertEquals(16.dp, threadBottomSpacerAndAnchorTrailingHeight(mentionNoDock.shown, mentionNoDock.height))
 
-        // Stacked StatusChips (32dp) + ExternalMentionCard (56dp): (32 + 6 + 56) = 94dp above list bottom.
-        val stacked =
+        // Active StatusChips (32dp) + ExternalMentionCard (56dp): reserves ONLY statusHeight (32dp), never adds card height.
+        val statusWithMention =
             threadListEndLine(
                 chipsEnabled = true,
                 lineShown = true,
@@ -109,8 +108,35 @@ class ThreadAgentStatusRowTest {
                 mentionCardHeight = 56.dp,
                 dockTopPadding = 8.dp,
             )
-        assertEquals(ThreadListEndLine(shown = true, height = 94.dp), stacked)
-        assertEquals(116.dp, threadBottomSpacerAndAnchorTrailingHeight(stacked.shown, stacked.height))
+        assertEquals(ThreadListEndLine(shown = true, height = ThreadAgentStatusRowHeight), statusWithMention)
+        assertEquals(54.dp, threadBottomSpacerAndAnchorTrailingHeight(statusWithMention.shown, statusWithMention.height))
+    }
+
+    @Test
+    fun floatStackJumpControlsInsetClearsTallerOfStatusRowOrMentionCardWithoutSumming() {
+        val stack = ThreadComposerFloatStack().apply { dockTopPadding = 8.dp }
+        assertEquals(0.dp, stack.jumpControlsBottomInset)
+
+        // Status row alone (32dp row + 8dp dock top padding = 40dp above composer -> 32dp above list).
+        stack.occupiedAboveComposer = 40.dp
+        assertEquals(32.dp, stack.jumpControlsBottomInset)
+
+        // Mention card (56dp) directly above composer (6 + 56 - 8 = 54dp above list) takes maxOf(32, 54) = 54dp (NOT 86dp).
+        stack.mentionCardHeight = 56.dp
+        assertEquals(54.dp, stack.jumpControlsBottomInset)
+
+        // Status row hidden underneath (occupiedAboveComposer = 0dp): still 54dp.
+        stack.occupiedAboveComposer = 0.dp
+        assertEquals(54.dp, stack.jumpControlsBottomInset)
+
+        // Hypothetical taller status row (80dp above composer -> 72dp above list) wins over shorter mention card.
+        stack.occupiedAboveComposer = 80.dp
+        assertEquals(72.dp, stack.jumpControlsBottomInset)
+
+        // Mention card dismissed: returns to status row clearance.
+        stack.mentionCardHeight = 0.dp
+        stack.occupiedAboveComposer = 40.dp
+        assertEquals(32.dp, stack.jumpControlsBottomInset)
     }
 
     @Test

@@ -139,7 +139,7 @@ class ThreadAgentStatusChipsUiTest {
             assertTrue(has("failed-turn-detail-copy"), "the row opens the detail")
         }
 
-    /** The mention prompt card stacks above the chips (#6817's float stack): they say how far up they reach. */
+    /** The chips report how far up they reach on the float stack (for jump controls and Option A clearance). */
     @Test
     fun chipsTellTheComposerFloatStackHowFarUpTheyReach() =
         runRobolectricComposeUiTest {
