@@ -1,4 +1,7 @@
-@file:OptIn(build.raft.app.RaftCoreInternalApi::class)
+@file:OptIn(
+    build.raft.app.RaftCoreInternalApi::class,
+    kotlinx.coroutines.ExperimentalCoroutinesApi::class,
+)
 
 package build.raft.app
 
@@ -633,7 +636,7 @@ class ThreadPagingSyncCoreMergeTest {
                 ) + filler
             val repository =
                 FakeConversationRepository(
-                    threadResult = DataResult.Content(threadSnapshot(messages = initialMessages)),
+                    threadResult = DataResult.Content(threadSnapshot(messages = initialMessages).copy(canLoadMoreBefore = true)),
                     olderResult =
                         DataResult.Content(
                             threadSnapshot(
@@ -657,7 +660,7 @@ class ThreadPagingSyncCoreMergeTest {
                 )
             val dataSource =
                 testSharedThreadDataSource(
-                    storeScope = scope,
+                    storeScope = backgroundScope,
                     networkApi = FakeThreadApi(),
                     sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
                     cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
@@ -724,7 +727,7 @@ class ThreadPagingSyncCoreMergeTest {
                 )
             val dataSource =
                 testSharedThreadDataSource(
-                    storeScope = scope,
+                    storeScope = backgroundScope,
                     networkApi = FakeThreadApi(failChannelMessages = true),
                     sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
                     cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
@@ -779,7 +782,7 @@ class ThreadPagingSyncCoreMergeTest {
             ) + (32L..60L).map { seq -> message(id = "v2-$seq", seq = seq, body = "body $seq") }
         val repository =
             FakeConversationRepository(
-                threadResult = DataResult.Content(threadSnapshot(messages = networkInitial)),
+                threadResult = DataResult.Content(threadSnapshot(messages = networkInitial).copy(canLoadMoreBefore = true)),
             )
         val olderEnvelopes =
             (1L..30L).map { seq -> envelope(id = "v2-$seq", seq = seq, body = "proven local $seq") } +
@@ -794,7 +797,7 @@ class ThreadPagingSyncCoreMergeTest {
             )
         val dataSource =
             testSharedThreadDataSource(
-                storeScope = scope,
+                storeScope = backgroundScope,
                 networkApi = FakeThreadApi(),
                 sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
                 cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
@@ -838,7 +841,7 @@ class ThreadPagingSyncCoreMergeTest {
                 )
             val dataSource =
                 testSharedThreadDataSource(
-                    storeScope = scope,
+                    storeScope = backgroundScope,
                     networkApi = api,
                     sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
                     cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
@@ -863,12 +866,13 @@ class ThreadPagingSyncCoreMergeTest {
             if (flipFlagDuringSuspension) {
                 flag = !initialSyncCoreEnabled
             }
-            store.accept(SharedThreadIntent.ApplyRealtimeEvent(MessageNew(message(id = "m40", seq = 40, body = "live 40"))))
+            // Contiguous live row (`seq = 11` right after `m10`) lands during suspension.
+            store.accept(SharedThreadIntent.ApplyRealtimeEvent(MessageNew(message(id = "m11", seq = 11, body = "live 11"))))
             gate.release.complete(Unit)
             loadOlderJob.join()
 
             val screenIds = store.state.value.payload.messages.map { it.id }
-            assertTrue("m9" in screenIds && "m40" in screenIds, "screen must contain both older page and live row")
+            assertTrue("m9" in screenIds && "m11" in screenIds, "screen must contain both older page and live row: $screenIds")
             val cachedIds = requireNotNull(dataSource.cachedPayload("channel-1")).messages.map { it.id }
             scope.cancel()
             return cachedIds
@@ -878,10 +882,10 @@ class ThreadPagingSyncCoreMergeTest {
         // the merge mode from the rebased cache write decision.
         val syncCoreCachedIds = runRebasedLoadOlder(initialSyncCoreEnabled = true, flipFlagDuringSuspension = true)
         assertTrue("m9" in syncCoreCachedIds, "SyncCore cache has older page row: $syncCoreCachedIds")
-        assertTrue("m40" in syncCoreCachedIds, "SyncCore rebased cache retains landed live row: $syncCoreCachedIds")
+        assertTrue("m11" in syncCoreCachedIds, "SyncCore rebased cache retains landed live row: $syncCoreCachedIds")
 
         val legacyCachedIds = runRebasedLoadOlder(initialSyncCoreEnabled = false)
         assertTrue("m9" in legacyCachedIds, "Legacy cache has older page row: $legacyCachedIds")
-        assertFalse("m40" in legacyCachedIds, "Legacy flag-OFF keeps pre-Step-1 cache behavior")
+        assertFalse("m11" in legacyCachedIds, "Legacy flag-OFF keeps pre-Step-1 cache behavior: $legacyCachedIds")
     }
 }
