@@ -342,6 +342,10 @@ internal class ThreadRealtimeGapRecovery(
                         return@withLock
                     }
                     val existingIds = currentPayload.messages.mapTo(mutableSetOf()) { it.id }
+                    val heldFacts =
+                        dataSource.refreshHeldFactsMergeFor(
+                            dataSource.currentReplyCacheProvenance()?.serverId ?: localContext?.provenance?.serverId
+                        )
                     var appliedToCurrentRoute = false
                     var committedForCache: RaftThreadScreenPayload? = null
                     reducePayloadPatch(cachePayload = false) { latestPayload ->
@@ -373,8 +377,9 @@ internal class ThreadRealtimeGapRecovery(
                                         pageMessages = localNewerPage.messages,
                                         before = false,
                                         pageSize = localNewerPage.pageSize,
+                                        heldFacts = heldFacts,
                                     )
-                                    .preserveStableTimelineFrom(latestPayload)
+                                    .preserveStableTimelineFrom(latestPayload, heldFacts = heldFacts)
                                     .copy(
                                         canLoadMoreAfter = nextCanLoadMoreAfter,
                                         durableHasNewerStored = localNewerPage.hasNewerStored,
@@ -386,7 +391,7 @@ internal class ThreadRealtimeGapRecovery(
                                 committedForCache = merged
                                 merged
                                     .withRouteContext(initial)
-                                    .preserveStableTimelineFrom(latestPayload)
+                                    .preserveStableTimelineFrom(latestPayload, heldFacts = heldFacts)
                             }
                         }
                     }
@@ -520,6 +525,10 @@ internal class ThreadRealtimeGapRecovery(
                                 result.data.payload.messages.mapNotNull { message -> message.seq }.maxOrNull() ?: afterSeq
                             else -> afterSeq
                         }
+                    val heldFacts =
+                        dataSource.refreshHeldFactsMergeFor(
+                            dataSource.currentReplyCacheProvenance()?.serverId ?: localContext?.provenance?.serverId
+                        )
                     val nextPayload =
                         when (result) {
                             is DataResult.Content -> {
@@ -530,11 +539,12 @@ internal class ThreadRealtimeGapRecovery(
                                             before = false,
                                             pageSize = result.data.requestedPageSize,
                                             rawServerRowCount = result.data.rawServerRowCount,
+                                            heldFacts = heldFacts,
                                         )
-                                        .preserveStableTimelineFrom(currentPayload)
+                                        .preserveStableTimelineFrom(currentPayload, heldFacts = heldFacts)
                                 (if (currentPayload.durableLastKnown) merged else dataSource.cacheCanonicalPayload(merged, visiblePayloadOwnerScopeId))
                                     .withRouteContext(initial)
-                                    .preserveStableTimelineFrom(currentPayload)
+                                    .preserveStableTimelineFrom(currentPayload, heldFacts = heldFacts)
                             }
                             is DataResult.Empty ->
                                 currentPayload.copy(canLoadMoreAfter = false, newerMessagesStatus = "idle")
@@ -1007,6 +1017,10 @@ internal class ThreadRealtimeGapRecovery(
                                 detachedTailNewerHintSeq = maxOf(detachedTailNewerHintSeq ?: 0L, observedHeadSeq)
                             }
                         }
+                        val heldFacts =
+                            dataSource.refreshHeldFactsMergeFor(
+                                dataSource.currentReplyCacheProvenance()?.serverId
+                            )
                         // The decision applied to a base timeline. Pure: it runs again at write time
                         // against the timeline on screen then, should a send or a live message have
                         // landed while the cache write below was suspended (#wg-mobile-feedback:#379).
@@ -1018,9 +1032,10 @@ internal class ThreadRealtimeGapRecovery(
                                             .mergePagedMessages(
                                                 pageMessages = pageMessages,
                                                 before = false,
-                                                pageSize = catchUpResult.data.requestedPageSize
+                                                pageSize = catchUpResult.data.requestedPageSize,
+                                                heldFacts = heldFacts,
                                             )
-                                            .preserveStableTimelineFrom(base)
+                                            .preserveStableTimelineFrom(base, heldFacts = heldFacts)
                                     merged.copy(
                                         canLoadMoreAfter = false,
                                         newerMessagesStatus = "idle",
@@ -1051,7 +1066,7 @@ internal class ThreadRealtimeGapRecovery(
                                             olderMessagesStatus = "idle",
                                         )
                                         .withRouteContext(initial)
-                                        .preserveStableTimelineFrom(base)
+                                        .preserveStableTimelineFrom(base, heldFacts = heldFacts)
                                 }
                                 GapCatchUpDecision.DetachFromTail ->
                                     base.copy(
@@ -1063,7 +1078,7 @@ internal class ThreadRealtimeGapRecovery(
                         val selected =
                             (if (next.durableLastKnown) next else dataSource.cacheCanonicalPayload(next, visiblePayloadOwnerScopeId))
                                 .withRouteContext(initial)
-                                .preserveStableTimelineFrom(currentPayload)
+                                .preserveStableTimelineFrom(currentPayload, heldFacts = heldFacts)
                         var applied = false
                         var rebased = false
                         var rebasedCanonicalPayload: RaftThreadScreenPayload? = null
@@ -1100,7 +1115,7 @@ internal class ThreadRealtimeGapRecovery(
                                     rebasedCanonicalPayload = rebasedNext
                                     rebasedNext
                                         .withRouteContext(initial)
-                                        .preserveStableTimelineFrom(latestPayload)
+                                        .preserveStableTimelineFrom(latestPayload, heldFacts = heldFacts)
                                 }
                             latestPayload.withThreadContentProjectionFrom(nextApplied)
                         }
@@ -1113,8 +1128,7 @@ internal class ThreadRealtimeGapRecovery(
                             rebased &&
                             rebasedPayload != null &&
                             !rebasedPayload.durableLastKnown &&
-                            dataSource.refreshHeldFactsMergeFor(dataSource.currentReplyCacheProvenance()?.serverId) ==
-                                ThreadHeldFactsMerge.SyncCore
+                            heldFacts == ThreadHeldFactsMerge.SyncCore
                         ) {
                             dataSource.cacheCanonicalPayload(rebasedPayload, visiblePayloadOwnerScopeId)
                         }

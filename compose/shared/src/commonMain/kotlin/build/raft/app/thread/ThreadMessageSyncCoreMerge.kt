@@ -21,9 +21,10 @@ import build.raft.messagesync.core.mergeMessageLattice
 
 /**
  * Which rule set merges held message facts onto an incoming thread timeline copy (#378):
- * - [Legacy]: the screen's original `withKnown*From` helpers (default until Step 6 removes them,
- *   and active whenever `mobile_thread_merge_sync_core_v0` is OFF).
- * - [SyncCore]: `:message-sync-core`'s [mergeMessageLattice] via [withHeldFactsThroughSyncCore].
+ * - [Legacy]: the screen's original `withKnown*From` / `withNewerServerCopiesFrom` helpers
+ *   (default until Step 6 removes them, and active whenever `mobile_thread_merge_sync_core_v0` is OFF).
+ * - [SyncCore]: `:message-sync-core`'s [mergeMessageLattice] via [withHeldFactsThroughSyncCore]
+ *   and [withIncomingCopiesThroughSyncCore].
  */
 internal enum class ThreadHeldFactsMerge {
     Legacy,
@@ -114,6 +115,43 @@ internal fun List<RaftThreadMessageItem>.withHeldFactsThroughSyncCore(
         changed -> merged
         else -> this
     }
+}
+
+/**
+ * [mergedThroughSyncCore] over a held list (this list) against [incoming] page/resume copies, by id:
+ * held rows absent from [incoming] stay untouched, local-send rows are skipped, and only ids present
+ * in both go through core as `held.mergedThroughSyncCore(incomingCopy, kind)`. Returns this list
+ * itself when no row changes.
+ */
+internal fun List<RaftThreadMessageItem>.withIncomingCopiesThroughSyncCore(
+    incoming: List<RaftThreadMessageItem>,
+    kind: ThreadIncomingCopy,
+): List<RaftThreadMessageItem> {
+    if (isEmpty() || incoming.isEmpty()) return this
+    val incomingById = HashMap<String, RaftThreadMessageItem>(incoming.size * 4 / 3 + 1)
+    for (message in incoming) {
+        if (message.id.isNotBlank() && !message.isOutsideSyncCore()) {
+            incomingById[message.id] = message
+        }
+    }
+    if (incomingById.isEmpty()) return this
+    var changed = false
+    val merged =
+        ArrayList<RaftThreadMessageItem>(size).apply {
+            for (held in this@withIncomingCopiesThroughSyncCore) {
+                val incomingCopy =
+                    if (held.id.isBlank() || held.isOutsideSyncCore()) null else incomingById[held.id]
+                val next =
+                    if (incomingCopy == null) {
+                        held
+                    } else {
+                        held.mergedThroughSyncCore(incomingCopy, kind)
+                    }
+                if (next !== held) changed = true
+                add(next)
+            }
+        }
+    return if (changed) merged else this
 }
 
 /** Local sends (§2.1 of the plan): the same guard `withNewerServerCopiesFrom` uses. */
