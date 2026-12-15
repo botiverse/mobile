@@ -349,6 +349,7 @@ internal fun RaftThreadScreenPayload.mergePagedMessages(
     before: Boolean,
     pageSize: Int,
     rawServerRowCount: Int? = null,
+    heldFacts: ThreadHeldFactsMerge = ThreadHeldFactsMerge.Legacy,
 ): RaftThreadScreenPayload {
     // RFC 077: the loaded copy stays, but the page's explicit `delegatedBy` (newer) fills or
     // replaces its label; a page copy without one never clears a known label.
@@ -358,11 +359,18 @@ internal fun RaftThreadScreenPayload.mergePagedMessages(
     // rewritten while the app was in the background lands on the resume catch-up page; only an
     // older card revision is ignored (RFC 082), and local sends keep their own state.
     val baseMessages =
-        messages.absorbingCanonicalSendEchoes(pageMessages)
-            .withIncomingDelegatedLabels(pageMessages)
-            .withIncomingExternalMentionSpans(pageMessages)
-            .withKnownRetractionsFrom(pageMessages)
-            .withNewerServerCopiesFrom(pageMessages)
+        when (heldFacts) {
+            ThreadHeldFactsMerge.SyncCore ->
+                messages
+                    .absorbingCanonicalSendEchoes(pageMessages)
+                    .withIncomingCopiesThroughSyncCore(pageMessages, ThreadIncomingCopy.SparsePatch)
+            ThreadHeldFactsMerge.Legacy ->
+                messages.absorbingCanonicalSendEchoes(pageMessages)
+                    .withIncomingDelegatedLabels(pageMessages)
+                    .withIncomingExternalMentionSpans(pageMessages)
+                    .withKnownRetractionsFrom(pageMessages)
+                    .withNewerServerCopiesFrom(pageMessages)
+        }
     val incoming = pageMessages.filterNot { pageMessage -> baseMessages.any { it.id == pageMessage.id } }
     val mergedMessages =
         if (before) {
