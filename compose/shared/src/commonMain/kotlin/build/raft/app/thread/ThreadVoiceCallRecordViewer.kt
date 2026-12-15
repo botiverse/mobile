@@ -63,7 +63,7 @@ import build.raft.app.data.totalVoiceCallTranscriptMatches
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.raftLocalizedShortMonth
 import build.raft.app.resources.*
-import build.raft.app.tasks.taskHeadDateTime
+import build.raft.app.taskHeadDateTime
 import build.raft.designsystem.components.LocalRaftBarButtons
 import build.raft.designsystem.components.RaftBackButton
 import build.raft.designsystem.components.RaftBackButtonDefaults
@@ -272,9 +272,10 @@ internal fun ThreadVoiceCallRecordViewerOverlay(
                     )
                 return@LaunchedEffect
             }
+        val responseBody = response.bodyText
         val preview =
-            if (response.code in 200..299 && !response.bodyText.isNullOrBlank()) {
-                parseSharedAttachmentPreview(response.bodyText)
+            if (response.code in 200..299 && !responseBody.isNullOrBlank()) {
+                parseSharedAttachmentPreview(responseBody)
             } else {
                 null
             }
