@@ -198,6 +198,27 @@ object RaftGeneralLogRing {
         }
     }
 
+    /**
+     * Direct synchronous flush on the crashing thread without going through [executor].
+     * Acquires [fileLock] directly and calls [flushWriterLocked] so buffered lines written just
+     * before an uncaught exception reach disk ahead of crash handlers even if [executor] is busy.
+     */
+    fun flushForCrashDirect() {
+        runCatching {
+            synchronized(fileLock) {
+                flushWriterLocked(System.currentTimeMillis())
+            }
+        }
+    }
+
+    internal fun awaitWriterQueueForTests() {
+        executor.submit {}.get(2L, TimeUnit.SECONDS)
+    }
+
+    internal fun runOnWriterExecutorForTests(block: () -> Unit) {
+        executor.execute(block)
+    }
+
     fun flush(): Boolean =
         try {
             executor.submit {

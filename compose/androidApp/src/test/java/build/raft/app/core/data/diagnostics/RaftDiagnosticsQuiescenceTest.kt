@@ -8,7 +8,10 @@ import build.raft.app.RaftPlatformLogQueue
 import build.raft.app.RaftVerboseDiagnostics
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -92,6 +95,75 @@ class RaftDiagnosticsQuiescenceTest {
         assertTrue(content.contains("buffered_line_one"))
         assertTrue(content.contains("buffered_line_two"))
         assertTrue(content.contains("buffered_line_three"))
+    }
+
+    @Test
+    fun uncaughtExceptionFlushesBufferedLinesDirectlyToDiskAheadOfPreviousHandler() {
+        val app = RuntimeEnvironment.getApplication()
+        RaftGeneralLogRing.init(app)
+        assertTrue(RaftGeneralLogRing.flush())
+
+        // Write fewer than 16 lines so they stay buffered in RaftGeneralLogRing's BufferedOutputStream.
+        for (i in 1L..5L) {
+            RaftGeneralLogRing.record(entry(i, message = "pre_crash_line_$i"))
+        }
+        RaftGeneralLogRing.awaitWriterQueueForTests()
+
+        val activeFile = File(RaftGeneralLogRing.currentLaunchDir(app), "raft-diagnostics.jsonl")
+        assertTrue(activeFile.isFile)
+        assertEquals(0, RaftGeneralLogRing.writerFlushCountForTests)
+        assertEquals(
+            "fewer than 16 lines should still be buffered in memory before crash flush",
+            0L,
+            activeFile.length(),
+        )
+
+        // Block the writer executor to prove the crash handler flushes synchronously via fileLock
+        // directly, never waiting on executor.submit().get().
+        val executorEntered = CountDownLatch(1)
+        val releaseExecutor = CountDownLatch(1)
+        RaftGeneralLogRing.runOnWriterExecutorForTests {
+            executorEntered.countDown()
+            releaseExecutor.await(5L, TimeUnit.SECONDS)
+        }
+        assertTrue(executorEntered.await(2L, TimeUnit.SECONDS))
+
+        try {
+            val previousDiskSnapshot = AtomicReference<String?>(null)
+            val previousThrowable = AtomicReference<Throwable?>(null)
+            val previousHandler =
+                Thread.UncaughtExceptionHandler { _, throwable ->
+                    previousDiskSnapshot.set(activeFile.readText(StandardCharsets.UTF_8))
+                    previousThrowable.set(throwable)
+                }
+            var installed: Thread.UncaughtExceptionHandler? = previousHandler
+            RaftAndroidLocalDiagnostics.installUncaughtExceptionFlushHandler(
+                getDefault = { installed },
+                setDefault = { installed = it },
+            )
+            // Idempotent re-install must keep the same single wrapper.
+            val firstWrapper = installed
+            RaftAndroidLocalDiagnostics.installUncaughtExceptionFlushHandler(
+                getDefault = { installed },
+                setDefault = { installed = it },
+            )
+            assertEquals(firstWrapper, installed)
+
+            val crash = IllegalStateException("synthetic_pre_crash_flush_test")
+            installed!!.uncaughtException(Thread.currentThread(), crash)
+
+            assertEquals("previous handler must receive the exact crash throwable", crash, previousThrowable.get())
+            assertEquals(1, RaftGeneralLogRing.writerFlushCountForTests)
+            val onDiskWhenPreviousRan = previousDiskSnapshot.get().orEmpty()
+            for (i in 1L..5L) {
+                assertTrue(
+                    "buffered line $i must be flushed to disk BEFORE previous handler runs",
+                    onDiskWhenPreviousRan.contains("pre_crash_line_$i"),
+                )
+            }
+        } finally {
+            releaseExecutor.countDown()
+        }
     }
 
     @Test

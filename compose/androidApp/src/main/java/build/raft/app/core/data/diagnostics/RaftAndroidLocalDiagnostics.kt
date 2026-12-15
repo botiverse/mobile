@@ -423,6 +423,40 @@ object RaftAndroidLocalDiagnostics {
             RaftGeneralLogRing.flush() &&
             RaftAuthCriticalJournal.flush()
 
+    /**
+     * Chains an uncaught-exception handler ahead of the current default handler (such as
+     * HandsCrash) so buffered diagnostic lines are flushed synchronously to disk via
+     * [RaftGeneralLogRing.flushForCrashDirect] before crash reporting runs, then delegates to the
+     * previous handler. Idempotent.
+     */
+    fun installUncaughtExceptionFlushHandler() {
+        installUncaughtExceptionFlushHandler(
+            getDefault = { Thread.getDefaultUncaughtExceptionHandler() },
+            setDefault = { handler -> Thread.setDefaultUncaughtExceptionHandler(handler) },
+        )
+    }
+
+    internal fun installUncaughtExceptionFlushHandler(
+        getDefault: () -> Thread.UncaughtExceptionHandler?,
+        setDefault: (Thread.UncaughtExceptionHandler?) -> Unit,
+    ) {
+        val current = getDefault()
+        if (current is DiagnosticsCrashFlushExceptionHandler) return
+        setDefault(DiagnosticsCrashFlushExceptionHandler(previous = current))
+    }
+
+    private class DiagnosticsCrashFlushExceptionHandler(
+        private val previous: Thread.UncaughtExceptionHandler?,
+    ) : Thread.UncaughtExceptionHandler {
+        override fun uncaughtException(thread: Thread, throwable: Throwable) {
+            try {
+                RaftGeneralLogRing.flushForCrashDirect()
+            } finally {
+                previous?.uncaughtException(thread, throwable)
+            }
+        }
+    }
+
     // ---- Reporting hooks retained as no-ops (External crash reporting moved) -----------------
 
     fun registerDiagnosticsAttachment(file: File): Boolean = false
