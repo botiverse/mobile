@@ -204,15 +204,18 @@ class AndroidCodexRealtimeTransportTest {
 
         // WebRTC M150 (`io.github.webrtc-sdk:android`) looks up both `org.webrtc.WebRtcClassLoader`
         // and `org.jni_zero.JniZero` during `libjingle_peerconnection_so.so` `JNI_OnLoad` and ships
-        // no consumer ProGuard rules. Inspect the actual WebRTC jar on the test classpath so any
-        // newly introduced package in a future SDK upgrade fails CI before release (Hands eb3872a7).
-        val webrtcLocation =
-            org.webrtc.PeerConnectionFactory::class.java.protectionDomain?.codeSource?.location
-                ?: error("Could not resolve WebRTC SDK classpath location")
-        val jarFile = File(webrtcLocation.toURI())
-        assertTrue("Expected WebRTC jar on classpath, found $jarFile", jarFile.isFile)
+        // no consumer ProGuard rules. Inspect the actual WebRTC jar on the test classpath (via
+        // resource lookup so Robolectric's SandboxClassLoader works too) so any newly introduced
+        // package in a future SDK upgrade fails CI before release (Hands eb3872a7).
+        val classUrl =
+            org.webrtc.PeerConnectionFactory::class.java.classLoader
+                ?.getResource("org/webrtc/PeerConnectionFactory.class")
+                ?: error("Could not resolve org/webrtc/PeerConnectionFactory.class on classpath")
+        val jarConnection =
+            classUrl.openConnection() as? java.net.JarURLConnection
+                ?: error("Expected JarURLConnection for WebRTC class resource, got $classUrl")
         val aarPackages =
-            java.util.jar.JarFile(jarFile).use { jar ->
+            jarConnection.jarFile.use { jar ->
                 jar.entries().asSequence()
                     .map { it.name }
                     .filter { it.endsWith(".class") && '/' in it }
