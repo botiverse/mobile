@@ -27,6 +27,7 @@ import build.raft.app.thread.SharedThreadPayloadStore
 import build.raft.app.thread.SharedThreadPrewarmJoinOutcome
 import build.raft.app.thread.SharedThreadStore
 import build.raft.app.thread.ThreadHeldFactsMerge
+import build.raft.app.thread.isRetracted
 import build.raft.app.thread.threadActionCard
 import build.raft.app.thread.toRaftThreadMessageItem
 import kotlinx.coroutines.CoroutineScope
