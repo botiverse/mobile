@@ -51,6 +51,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -660,7 +661,7 @@ class ThreadRealtimeAndActionCardSyncCoreMergeTest {
                 repository.getThreadStarted = refreshStarted
                 repository.releaseGetThread = releaseRefresh
                 val checksBeforeRefresh = flagChecks.size
-                store.accept(SharedThreadIntent.Refresh)
+                val refreshJob = scope.launch { store.accept(SharedThreadIntent.Refresh) }
                 refreshStarted.await()
 
                 // Live MessageUpdated arrives mid-flight with conflicting seq=55, older bodyRevision=1,
@@ -677,7 +678,7 @@ class ThreadRealtimeAndActionCardSyncCoreMergeTest {
                     ),
                 )
                 releaseRefresh.complete(Unit)
-                testScheduler.advanceUntilIdle()
+                refreshJob.join()
 
                 val m1 = store.state.value.payload.messages.single { it.id == "m1" }
                 return Triple(
