@@ -4,6 +4,7 @@ area: voice-call
 platforms:
   - android
   - ios
+pull_request: 6909
 rollout: full
 ---
 
