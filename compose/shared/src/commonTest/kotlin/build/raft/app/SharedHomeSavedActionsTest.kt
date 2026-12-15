@@ -5,6 +5,8 @@ import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MessageId
+import build.raft.app.settings.SavedListTopAnchorAction
+import build.raft.app.settings.resolveSavedListTopAnchorAction
 import build.raft.app.settings.sharedHomeSavedPermalink
 import build.raft.app.thread.key
 import kotlin.test.Test
@@ -46,6 +48,81 @@ class SharedHomeSavedActionsTest {
         assertEquals(
             "https://app.raft.build/s/raft/channel/channel-1?msg=reply-1&thread=channel-1%3Aparent-1",
             sharedHomeSavedPermalink(item, "raft")
+        )
+    }
+
+    @Test
+    fun savedListTopAnchorActionDoesNothingOnInitialPopulateOrUnchangedHead() {
+        assertEquals(
+            SavedListTopAnchorAction.None,
+            resolveSavedListTopAnchorAction(
+                previousServerId = null,
+                currentServerId = "srv-a",
+                previousHeadKey = null,
+                currentHeadKey = "saved-1",
+            )
+        )
+        assertEquals(
+            SavedListTopAnchorAction.None,
+            resolveSavedListTopAnchorAction(
+                previousServerId = "srv-a",
+                currentServerId = "srv-a",
+                previousHeadKey = "saved-1",
+                currentHeadKey = "saved-1",
+            )
+        )
+        assertEquals(
+            SavedListTopAnchorAction.None,
+            resolveSavedListTopAnchorAction(
+                previousServerId = "srv-a",
+                currentServerId = "srv-a",
+                previousHeadKey = "saved-1",
+                currentHeadKey = null,
+            )
+        )
+    }
+
+    @Test
+    fun savedListTopAnchorActionKeepsTopWhenHeadChangesOnSameServer() {
+        assertEquals(
+            SavedListTopAnchorAction.KeepTopIfParked,
+            resolveSavedListTopAnchorAction(
+                previousServerId = "srv-a",
+                currentServerId = "srv-a",
+                previousHeadKey = "saved-6",
+                currentHeadKey = "saved-1",
+            )
+        )
+        assertEquals(
+            SavedListTopAnchorAction.KeepTopIfParked,
+            resolveSavedListTopAnchorAction(
+                previousServerId = null,
+                currentServerId = null,
+                previousHeadKey = "saved-6",
+                currentHeadKey = "saved-1",
+            )
+        )
+    }
+
+    @Test
+    fun savedListTopAnchorActionResetsToTopOnServerSwitch() {
+        assertEquals(
+            SavedListTopAnchorAction.ResetToTop,
+            resolveSavedListTopAnchorAction(
+                previousServerId = "srv-a",
+                currentServerId = "srv-b",
+                previousHeadKey = "saved-a1",
+                currentHeadKey = null,
+            )
+        )
+        assertEquals(
+            SavedListTopAnchorAction.ResetToTop,
+            resolveSavedListTopAnchorAction(
+                previousServerId = "srv-a",
+                currentServerId = "srv-b",
+                previousHeadKey = "saved-a1",
+                currentHeadKey = "saved-b1",
+            )
         )
     }
 }
