@@ -44,6 +44,9 @@
 -keep class com.tencent.feedback.** { *; }
 
 # WebRTC (io.github.webrtc-sdk:android, agent voice call): libjingle_peerconnection_so calls back into
-# org.webrtc classes by name (@CalledByNative / JNI_OnLoad lookups), and the AAR ships no consumer rules.
+# org.webrtc (@CalledByNative / WebRtcClassLoader) and org.jni_zero (JniZero in JNI_OnLoad) by name,
+# and the AAR ships no consumer rules. Missing org.jni_zero causes an immediate SIGABRT (java_class == null
+# in GetStaticMethodID) during Runtime.nativeLoad on the first call in minified release builds (Hands eb3872a7).
 -keep class org.webrtc.** { *; }
+-keep class org.jni_zero.** { *; }
 -dontwarn org.chromium.build.**
