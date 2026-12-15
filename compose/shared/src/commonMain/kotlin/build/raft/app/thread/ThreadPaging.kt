@@ -225,6 +225,10 @@ internal class ThreadPaging(
             ) {
                 return
             }
+            val heldFacts =
+                dataSource.refreshHeldFactsMergeFor(
+                    dataSource.currentReplyCacheProvenance()?.serverId ?: gapContext?.provenance?.serverId
+                )
             // The page applied to a base timeline. Pure: it runs again at write time against the
             // timeline on screen then, should a send or a live message have landed while the cache
             // write below was suspended (#wg-mobile-feedback:#379).
@@ -237,8 +241,9 @@ internal class ThreadPaging(
                                 before = true,
                                 pageSize = result.data.requestedPageSize,
                                 rawServerRowCount = result.data.rawServerRowCount,
+                                heldFacts = heldFacts,
                             )
-                            .preserveStableTimelineFrom(base)
+                            .preserveStableTimelineFrom(base, heldFacts = heldFacts)
                     is DataResult.Empty ->
                         base.copy(canLoadMoreBefore = false, olderMessagesStatus = "idle")
                     is DataResult.Error ->
@@ -248,7 +253,7 @@ internal class ThreadPaging(
                 }
             fun selectOnto(base: RaftThreadScreenPayload, projected: RaftThreadScreenPayload): RaftThreadScreenPayload =
                 if (result is DataResult.Content) {
-                    projected.withRouteContext(existing).preserveStableTimelineFrom(base)
+                    projected.withRouteContext(existing).preserveStableTimelineFrom(base, heldFacts = heldFacts)
                 } else {
                     projected
                 }
@@ -301,8 +306,7 @@ internal class ThreadPaging(
                 committedToCache != null &&
                 result is DataResult.Content &&
                 !committedToCache.durableLastKnown &&
-                dataSource.refreshHeldFactsMergeFor(dataSource.currentReplyCacheProvenance()?.serverId) ==
-                    ThreadHeldFactsMerge.SyncCore
+                heldFacts == ThreadHeldFactsMerge.SyncCore
             ) {
                 dataSource.cacheCanonicalPayload(committedToCache, visiblePayloadOwnerScopeId)
             }
@@ -439,6 +443,7 @@ internal class ThreadPaging(
                 return LocalOlderPageResult.NotServed
             }
         }
+        val heldFacts = dataSource.refreshHeldFactsMergeFor(context.provenance.serverId)
         var applied = false
         reducePayloadPatch { currentPayload ->
             applied = false
@@ -469,6 +474,7 @@ internal class ThreadPaging(
                         pageMessages = page.messages,
                         before = true,
                         pageSize = page.pageSize,
+                        heldFacts = heldFacts,
                     )
                 merged.copy(
                     canLoadMoreBefore = nextCanLoadMoreBefore,
@@ -531,6 +537,7 @@ internal class ThreadPaging(
                 return LocalOlderPageResult.NotServed
             }
         }
+        val heldFacts = dataSource.refreshHeldFactsMergeFor(context.provenance.serverId)
         var applied = false
         var committedForCache: RaftThreadScreenPayload? = null
         reducePayloadPatch(cachePayload = false) { currentPayload ->
@@ -559,8 +566,9 @@ internal class ThreadPaging(
                                 pageMessages = page.messages,
                                 before = true,
                                 pageSize = page.pageSize,
+                                heldFacts = heldFacts,
                             )
-                            .preserveStableTimelineFrom(currentPayload)
+                            .preserveStableTimelineFrom(currentPayload, heldFacts = heldFacts)
                     combined.copy(
                         canLoadMoreBefore = page.canLoadMoreBefore,
                         durableReachedOldest = page.reachedOldest,
@@ -570,7 +578,7 @@ internal class ThreadPaging(
             committedForCache = merged
             merged
                 .withRouteContext(existing)
-                .preserveStableTimelineFrom(currentPayload)
+                .preserveStableTimelineFrom(currentPayload, heldFacts = heldFacts)
         }
         if (applied) {
             if (page.messages.isEmpty() && dataSource.isUnifiedMessageStoreEnabledFor(context.provenance.serverId)) {

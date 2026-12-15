@@ -398,12 +398,18 @@ internal fun RaftThreadScreenPayload.mergePagedMessages(
 
 /**
  * #198: each loaded message the page also carries takes the page's copy through
- * [mergeRealtimeUpdate] (the page is the newer read; an older card revision is ignored, sparse
- * fields keep the loaded value). A local send (pending or still sending) keeps its own row.
+ * [mergeRealtimeUpdate] (when [heldFacts] is [ThreadHeldFactsMerge.Legacy]) or through
+ * `:message-sync-core` in [ThreadIncomingCopy.SparsePatch] mode (when [heldFacts] is
+ * [ThreadHeldFactsMerge.SyncCore]): the page is the newer read; an older card revision is ignored,
+ * sparse fields keep the loaded value, and a local send (pending or still sending) keeps its own row.
  */
 internal fun List<RaftThreadMessageItem>.withNewerServerCopiesFrom(
-    pageMessages: List<RaftThreadMessageItem>
+    pageMessages: List<RaftThreadMessageItem>,
+    heldFacts: ThreadHeldFactsMerge = ThreadHeldFactsMerge.Legacy,
 ): List<RaftThreadMessageItem> {
+    if (heldFacts == ThreadHeldFactsMerge.SyncCore) {
+        return withIncomingCopiesThroughSyncCore(pageMessages, ThreadIncomingCopy.SparsePatch)
+    }
     if (isEmpty() || pageMessages.isEmpty()) return this
     val pageById = pageMessages.associateBy { it.id }
     var changed = false
