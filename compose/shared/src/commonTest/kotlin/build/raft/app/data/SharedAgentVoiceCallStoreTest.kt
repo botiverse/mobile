@@ -432,15 +432,41 @@ class SharedAgentVoiceCallStoreTest {
         assertEquals(AgentVoiceCallEndCause.SignedOut, h.ended.single().cause)
     }
 
-    @Test fun captionsKeepTheLastTwoLinesAndAnEmptyFinishedLineWithdrawsIt() {
+    @Test fun captionsKeepMultiTurnHistoryCapAtTwoHundredAndEmptyFinishedLineWithdrawsIt() {
         val captions = AgentVoiceCaptionAssembler()
         captions.accept(AgentCodexRealtimeSideband.TranscriptDone(role = "user", text = "one"))
         captions.accept(AgentCodexRealtimeSideband.TranscriptDone(role = "assistant", text = "two"))
         captions.accept(AgentCodexRealtimeSideband.TranscriptDelta(role = "user", delta = "thr"))
-        assertEquals(listOf("two", "thr"), captions.lines.map { it.text })
+        assertEquals(listOf("one", "two", "thr"), captions.lines.map { it.text })
+        assertEquals(listOf(true, false, true), captions.lines.map { it.mine })
+        assertEquals(listOf(true, true, false), captions.lines.map { it.final })
         captions.accept(AgentCodexRealtimeSideband.TranscriptDone(role = "user", text = ""))
-        assertEquals(listOf("two"), captions.lines.map { it.text })
+        assertEquals(listOf("one", "two"), captions.lines.map { it.text })
         assertEquals("1:05", formatAgentVoiceCallClock(65_000))
+
+        // Retains up to AGENT_VOICE_CALL_MAX_CAPTIONS_KEPT (200) turns, trimming only the oldest past the cap.
+        assertEquals(200, AGENT_VOICE_CALL_MAX_CAPTIONS_KEPT)
+        val longCall = AgentVoiceCaptionAssembler()
+        val totalTurns = AGENT_VOICE_CALL_MAX_CAPTIONS_KEPT + 5
+        for (i in 1..totalTurns) {
+            val role = if (i % 2 == 1) "user" else "assistant"
+            longCall.accept(AgentCodexRealtimeSideband.TranscriptDelta(role = role, delta = "Turn $i "))
+            longCall.accept(AgentCodexRealtimeSideband.TranscriptDone(role = role, text = "Turn $i complete"))
+        }
+        assertEquals(AGENT_VOICE_CALL_MAX_CAPTIONS_KEPT, longCall.lines.size)
+        assertEquals("Turn 6 complete", longCall.lines.first().text)
+        assertEquals(false, longCall.lines.first().mine)
+        assertEquals("Turn $totalTurns complete", longCall.lines.last().text)
+        assertEquals(true, longCall.lines.last().mine)
+
+        // Direct helper check: streaming update in place preserves earlier turns up to the 200 cap.
+        var direct = emptyList<AgentVoiceCaption>()
+        for (i in 1..AGENT_VOICE_CALL_MAX_CAPTIONS_KEPT + 3) {
+            direct = withAgentVoiceCaption(direct, AgentVoiceCaption(id = "c-$i", mine = i % 2 == 1, text = "Line $i", final = true))
+        }
+        assertEquals(AGENT_VOICE_CALL_MAX_CAPTIONS_KEPT, direct.size)
+        assertEquals("c-4", direct.first().id)
+        assertEquals("c-${AGENT_VOICE_CALL_MAX_CAPTIONS_KEPT + 3}", direct.last().id)
     }
 
     @Test fun deliverySocketSelectorDeduplicatesMultiSessionAndFailsOverAcrossServerSwitches() {

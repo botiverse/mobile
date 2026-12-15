@@ -14,8 +14,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.SemanticsNodeInteractionsProvider
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -23,6 +29,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import build.raft.app.agents.AgentVoiceCallCollapseButtonTestTag
+import build.raft.app.agents.AgentVoiceCallCollapsedExpandTestTag
 import build.raft.app.agents.AgentVoiceCallDraggableOverlay
 import build.raft.app.agents.AgentVoiceCallEdgePillTestTag
 import build.raft.app.agents.AgentVoiceCallFloatingPositionHolder
@@ -32,6 +39,7 @@ import build.raft.app.agents.AgentVoiceCallPillMutedTestTag
 import build.raft.app.agents.AgentVoiceCallPillSpeakingRingTestTag
 import build.raft.app.agents.AgentVoiceCallPillStatusDotTestTag
 import build.raft.app.agents.AgentVoiceCallPresentationMode
+import build.raft.app.agents.AgentVoiceCallWideCollapsedCardTestTag
 import build.raft.app.compat.ui.LocalRaftHostImeInsets
 import build.raft.app.compat.ui.RaftHostImeInsets
 import build.raft.app.components.RaftDesignSystemTheme
@@ -120,7 +128,7 @@ class AgentVoiceCallEdgePillUiTest {
 
             onNodeWithTag("agent-voice-call-window").assertIsDisplayed()
             onNodeWithTag(AgentVoiceCallEdgePillTestTag).assertDoesNotExist()
-            onNodeWithContentDescription("Collapse to floating pill").assertIsDisplayed()
+            onNodeWithContentDescription("Collapse").assertIsDisplayed()
             onNodeWithTag(AgentVoiceCallCollapseButtonTestTag).performClick()
             waitForIdle()
 
@@ -493,5 +501,128 @@ class AgentVoiceCallEdgePillUiTest {
             waitForIdle()
             onNodeWithTag("agent-voice-call-window").assertIsDisplayed()
             onNodeWithTag(AgentVoiceCallEdgePillTestTag).assertDoesNotExist()
+        }
+
+    private fun SemanticsNodeInteractionsProvider.toggle(tag: String): SemanticsNodeInteraction =
+        onNode(hasAnyAncestor(hasTestTag(tag)) and isToggleable())
+
+    @Test
+    fun midCallMicLostAutoExpandsCollapsedTabAndHidesCollapseButton() =
+        runRobolectricComposeUiTest {
+            val positionHolder = AgentVoiceCallFloatingPositionHolder()
+            val floatingStateHolder = AgentVoiceCallFloatingStateHolder()
+            var call by mutableStateOf(
+                AgentVoiceCallState(
+                    agent = testAgent,
+                    serverId = "srv-1",
+                    callId = "call-mic",
+                    phase = AgentVoiceCallPhase.Live,
+                    liveSinceEpochMs = 1_000_000L,
+                ),
+            )
+
+            setContent {
+                RaftDesignSystemTheme {
+                    Box(Modifier.fillMaxSize()) {
+                        AgentVoiceCallDraggableOverlay(
+                            call = call,
+                            nowEpochMs = 1_030_000L,
+                            onToggleMute = {},
+                            onToggleSpeaker = {},
+                            onHangUp = {},
+                            onClose = {},
+                            bottomClearance = 34.dp,
+                            topSafeArea = 44.dp,
+                            horizontalSafeArea = RaftHorizontalSafeArea.Zero,
+                            positionHolder = positionHolder,
+                            floatingStateHolder = floatingStateHolder,
+                        )
+                    }
+                }
+            }
+
+            onNodeWithTag(AgentVoiceCallCollapseButtonTestTag).performClick()
+            waitForIdle()
+            onNodeWithTag(AgentVoiceCallEdgePillTestTag).assertIsDisplayed()
+            onNodeWithTag("agent-voice-call-window").assertDoesNotExist()
+
+            // Losing microphone mid-call auto-expands so the warning banner is immediately visible.
+            runOnIdle { call = call.copy(micLost = true) }
+            waitForIdle()
+            onNodeWithTag(AgentVoiceCallEdgePillTestTag).assertDoesNotExist()
+            onNodeWithTag("agent-voice-call-window").assertIsDisplayed()
+            onNodeWithTag("agent-voice-call-mic").assertIsDisplayed()
+            onNodeWithTag(AgentVoiceCallCollapseButtonTestTag).assertDoesNotExist()
+        }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w1024dp-h768dp")
+    fun wideViewportCollapsesIntoBottomRightCornerCardWithMuteHangUpAndExpand() =
+        runRobolectricComposeUiTest {
+            val positionHolder = AgentVoiceCallFloatingPositionHolder()
+            val floatingStateHolder = AgentVoiceCallFloatingStateHolder()
+            var muteToggles = 0
+            var hangUps = 0
+            val call =
+                AgentVoiceCallState(
+                    agent = testAgent,
+                    serverId = "srv-1",
+                    callId = "call-wide",
+                    phase = AgentVoiceCallPhase.Live,
+                    liveSinceEpochMs = 1_000_000L,
+                    agentSpeaking = true,
+                )
+
+            setContent {
+                RaftDesignSystemTheme {
+                    Box(Modifier.fillMaxSize().testTag("voice-call-wide-host")) {
+                        AgentVoiceCallDraggableOverlay(
+                            call = call,
+                            nowEpochMs = 1_065_000L,
+                            onToggleMute = { muteToggles += 1 },
+                            onToggleSpeaker = {},
+                            onHangUp = { hangUps += 1 },
+                            onClose = {},
+                            bottomClearance = 20.dp,
+                            topSafeArea = 24.dp,
+                            horizontalSafeArea = RaftHorizontalSafeArea.Zero,
+                            positionHolder = positionHolder,
+                            floatingStateHolder = floatingStateHolder,
+                        )
+                    }
+                }
+            }
+
+            // Collapse on wide viewport -> bottom-right rounded corner card (not compact edge tab).
+            onNodeWithTag(AgentVoiceCallCollapseButtonTestTag).performClick()
+            waitForIdle()
+            onNodeWithTag("agent-voice-call-window").assertDoesNotExist()
+            onNodeWithTag(AgentVoiceCallEdgePillTestTag).assertDoesNotExist()
+            onNodeWithTag(AgentVoiceCallWideCollapsedCardTestTag).assertIsDisplayed()
+            onNodeWithTag(AgentVoiceCallPillClockTestTag, useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithText("1:05", useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag(AgentVoiceCallPillSpeakingRingTestTag, useUnmergedTree = true).assertIsDisplayed()
+
+            // Positioned at bottom-right inside horizontal inset (12dp).
+            val hostBounds = onNodeWithTag("voice-call-wide-host").getBoundsInRoot()
+            val cardBounds = onNodeWithTag(AgentVoiceCallWideCollapsedCardTestTag).getBoundsInRoot()
+            assertTrue(
+                abs((hostBounds.right - cardBounds.right).value - 12f) <= 4f,
+                "Expected wide collapsed card 12dp from right edge: hostRight=${hostBounds.right}, cardRight=${cardBounds.right}",
+            )
+
+            // Mute toggle and Hang up work directly from the wide collapsed card.
+            toggle("agent-voice-call-mute").assertIsEnabled().performClick()
+            onNodeWithTag("agent-voice-call-hang-up").performClick()
+            runOnIdle {
+                assertEquals(1, muteToggles)
+                assertEquals(1, hangUps)
+            }
+
+            // Tapping the avatar/clock area expands back to the full floating card.
+            onNodeWithTag(AgentVoiceCallCollapsedExpandTestTag).performClick()
+            waitForIdle()
+            onNodeWithTag("agent-voice-call-window").assertIsDisplayed()
+            onNodeWithTag(AgentVoiceCallWideCollapsedCardTestTag).assertDoesNotExist()
         }
 }

@@ -12,35 +12,46 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -66,10 +77,10 @@ import build.raft.app.shell.RaftAppBottomTabBarHostZIndex
 import build.raft.app.RaftAvatarKind
 import build.raft.app.RaftAvatarWithStatus
 import build.raft.app.RaftContentLucideIcon
+import build.raft.app.RaftFloatingPillChromeSpec
 import build.raft.app.RaftFloatingPillEdge
 import build.raft.app.shell.RaftHorizontalSafeArea
 import build.raft.app.RaftLucideIconName
-import build.raft.app.resolveRaftFloatingPillChromeSpec
 import build.raft.app.compat.ui.LocalRaftHostImeInsets
 import build.raft.app.compat.ui.raftImeBottomPx
 import build.raft.app.data.CODEX_REALTIME_CALL_MAX_MINUTES
@@ -78,6 +89,7 @@ import build.raft.app.data.AgentVoiceCallEndReason
 import build.raft.app.data.AgentVoiceCallPhase
 import build.raft.app.data.AgentVoiceCallProblem
 import build.raft.app.data.AgentVoiceCallState
+import build.raft.app.data.AgentVoiceCaption
 import build.raft.app.data.SharedAgentVoiceCallStore
 import build.raft.app.data.formatAgentVoiceCallClock
 import build.raft.app.data.raftNowEpochMillis
@@ -94,11 +106,16 @@ import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
+import build.raft.designsystem.components.RaftGlyph
+import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftIconToggleButton
+import build.raft.designsystem.components.RaftScrollbarSize
 import build.raft.designsystem.components.raftClickable
+import build.raft.designsystem.components.raftMaskFadeY
+import build.raft.designsystem.components.raftScrollbar
 import build.raft.designsystem.gesture.raftKeepsBackSwipe
 import build.raft.designsystem.gesture.raftKeepsEdgeTouches
 import build.raft.designsystem.motion.rememberRaftReducedMotion
@@ -134,10 +151,75 @@ internal const val AgentVoiceCallOverlayZIndex: Float = RaftAppBottomTabBarHostZ
 
 internal const val AgentVoiceCallCollapseButtonTestTag: String = "agent-voice-call-collapse"
 internal const val AgentVoiceCallEdgePillTestTag: String = "agent-voice-call-edge-pill"
+internal const val AgentVoiceCallWideCollapsedCardTestTag: String = "agent-voice-call-collapsed-card"
+internal const val AgentVoiceCallCollapsedExpandTestTag: String = "agent-voice-call-collapsed-expand"
+internal const val AgentVoiceCallCaptionsJumpButtonTestTag: String = "agent-voice-call-captions-jump"
 internal const val AgentVoiceCallPillClockTestTag: String = "agent-voice-call-pill-clock"
 internal const val AgentVoiceCallPillMutedTestTag: String = "agent-voice-call-pill-muted"
 internal const val AgentVoiceCallPillSpeakingRingTestTag: String = "agent-voice-call-pill-speaking-ring"
 internal const val AgentVoiceCallPillStatusDotTestTag: String = "agent-voice-call-pill-status-dot"
+
+/**
+ * Non-pill container corner radius for collapsed voice-call floating surfaces (`raft-design#1677`,
+ * `slock#19189` `rounded-container` / `rounded-l-container`, never full pill).
+ */
+internal val AgentVoiceCallCollapsedCornerRadius: Dp = RaftRadius.Container
+
+/** Bounded scrollable caption pane height cap (mirrors web `max-h-[min(12rem,32dvh)]`, `slock#19170`). */
+internal val AgentVoiceCallCaptionsDefaultMaxHeight: Dp = 192.dp
+internal val AgentVoiceCallCaptionsMinMaxHeight: Dp = 96.dp
+internal const val AgentVoiceCallCaptionsViewportHeightFraction: Float = 0.32f
+private val AgentVoiceCallCaptionsAtBottomThreshold: Dp = 24.dp
+private const val AgentVoiceCallCaptionsBottomSentinelKey: String = "agent-voice-call-captions-bottom-sentinel"
+
+internal fun resolveAgentVoiceCallCaptionsMaxHeight(viewportHeight: Dp): Dp {
+    if (viewportHeight <= 0.dp) return AgentVoiceCallCaptionsDefaultMaxHeight
+    return (viewportHeight * AgentVoiceCallCaptionsViewportHeightFraction)
+        .coerceAtMost(AgentVoiceCallCaptionsDefaultMaxHeight)
+        .coerceAtLeast(AgentVoiceCallCaptionsMinMaxHeight)
+}
+
+/**
+ * Resolves physical corner radii and horizontal padding for the compact/phone collapsed voice-call
+ * edge tab (`raft-design#1677`, `slock#19189`):
+ * - Uses [AgentVoiceCallCollapsedCornerRadius] (`RaftRadius.Container`, NOT full pill).
+ * - Docked Right (default): flat physical right edge (`0.dp`), rounded left corners (`Container`).
+ * - Docked Left: flat physical left edge (`0.dp`), rounded right corners (`Container`).
+ * - Detached mid-drag: all four corners rounded with `Container`.
+ */
+internal fun resolveAgentVoiceCallCollapsedEdgeChromeSpec(
+    edge: RaftFloatingPillEdge,
+    isDetached: Boolean,
+): RaftFloatingPillChromeSpec =
+    when {
+        isDetached ->
+            RaftFloatingPillChromeSpec(
+                topLeftDp = AgentVoiceCallCollapsedCornerRadius,
+                topRightDp = AgentVoiceCallCollapsedCornerRadius,
+                bottomRightDp = AgentVoiceCallCollapsedCornerRadius,
+                bottomLeftDp = AgentVoiceCallCollapsedCornerRadius,
+                leftPaddingDp = 9.dp,
+                rightPaddingDp = 9.dp,
+            )
+        edge == RaftFloatingPillEdge.Left ->
+            RaftFloatingPillChromeSpec(
+                topLeftDp = 0.dp,
+                topRightDp = AgentVoiceCallCollapsedCornerRadius,
+                bottomRightDp = AgentVoiceCallCollapsedCornerRadius,
+                bottomLeftDp = 0.dp,
+                leftPaddingDp = 8.dp,
+                rightPaddingDp = 10.dp,
+            )
+        else ->
+            RaftFloatingPillChromeSpec(
+                topLeftDp = AgentVoiceCallCollapsedCornerRadius,
+                topRightDp = 0.dp,
+                bottomRightDp = 0.dp,
+                bottomLeftDp = AgentVoiceCallCollapsedCornerRadius,
+                leftPaddingDp = 10.dp,
+                rightPaddingDp = 8.dp,
+            )
+    }
 
 private val AgentVoiceCallCardMaxWidth = 360.dp
 private val AgentVoiceCallCardHorizontalInset = 12.dp
@@ -379,6 +461,10 @@ private class AgentVoiceCallMeasuredSizeBox(
     var value: IntSize = IntSize.Zero,
 )
 
+private class AgentVoiceCallMutableBooleanBox(
+    var value: Boolean = false,
+)
+
 private class AgentVoiceCallPillMeasuredSizeBox(
     var widthPx: Float,
     var heightPx: Float,
@@ -537,12 +623,15 @@ internal fun AgentVoiceCallDraggableOverlay(
     val resolvedHorizontalSafeArea = horizontalSafeArea ?: raftHorizontalSafeArea()
     val rawFloatingState by floatingStateHolder.state.collectAsState()
     val effectiveFloatingState = reconcileAgentVoiceCallFloatingState(rawFloatingState, call)
+    val isWide = RaftTheme.scale == RaftScale.Wide
 
     LaunchedEffect(
         call.serverId,
         call.agent.id,
         call.callId,
         call.phase,
+        call.micLost,
+        call.problem,
         call.focusNonce,
         floatingStateHolder,
     ) {
@@ -550,18 +639,32 @@ internal fun AgentVoiceCallDraggableOverlay(
     }
 
     if (effectiveFloatingState.mode == AgentVoiceCallPresentationMode.EdgePill) {
-        AgentVoiceCallEdgePillOverlay(
-            call = call,
-            nowEpochMs = nowEpochMs,
-            pillEdge = effectiveFloatingState.pillEdge,
-            pillYFraction = effectiveFloatingState.pillYFraction,
-            onPillDockPositionChange = floatingStateHolder::setPillDockPosition,
-            onExpand = floatingStateHolder::expandToCard,
-            bottomClearance = resolvedBottomClearance,
-            topSafeArea = resolvedTopSafeArea,
-            horizontalSafeArea = resolvedHorizontalSafeArea,
-            modifier = modifier,
-        )
+        if (isWide) {
+            AgentVoiceCallWideCollapsedOverlay(
+                call = call,
+                nowEpochMs = nowEpochMs,
+                onExpand = floatingStateHolder::expandToCard,
+                onToggleMute = onToggleMute,
+                onHangUp = onHangUp,
+                bottomClearance = resolvedBottomClearance,
+                topSafeArea = resolvedTopSafeArea,
+                horizontalSafeArea = resolvedHorizontalSafeArea,
+                modifier = modifier,
+            )
+        } else {
+            AgentVoiceCallEdgePillOverlay(
+                call = call,
+                nowEpochMs = nowEpochMs,
+                pillEdge = effectiveFloatingState.pillEdge,
+                pillYFraction = effectiveFloatingState.pillYFraction,
+                onPillDockPositionChange = floatingStateHolder::setPillDockPosition,
+                onExpand = floatingStateHolder::expandToCard,
+                bottomClearance = resolvedBottomClearance,
+                topSafeArea = resolvedTopSafeArea,
+                horizontalSafeArea = resolvedHorizontalSafeArea,
+                modifier = modifier,
+            )
+        }
     } else {
         AgentVoiceCallDraggableCardOverlay(
             call = call,
@@ -673,6 +776,7 @@ private fun AgentVoiceCallDraggableCardOverlay(
             draggable = true,
             isDragging = isDragging,
             onCollapseToPill = onCollapseToPill,
+            maxCaptionsHeight = resolveAgentVoiceCallCaptionsMaxHeight(maxHeight),
             modifier =
                 Modifier
                     .align(AbsoluteAlignment.TopLeft)
@@ -1089,8 +1193,258 @@ internal fun AgentVoiceCallEdgePillOverlay(
 }
 
 /**
- * Pure presentation for the collapsed bilateral edge-docked Agent Voice call pill:
- * - Reuses [resolveRaftFloatingPillChromeSpec] for Left/Right flat outer edge and detached capsule.
+ * Bottom-end rounded-container collapsed floating voice-call card overlay for wide/tablet
+ * viewports (`#proj-raft-ui:#369`, `raft-design#1677`, `slock#19189`).
+ *
+ * Uses [defaultVoiceCallFloatingOffset] strictly inside `.layout` placement so live IME and
+ * safe-area updates skip composition and measurement, while preserving full touch pass-through
+ * outside the compact card and existing Toast / jump-to-bottom avoidance.
+ */
+@Composable
+internal fun AgentVoiceCallWideCollapsedOverlay(
+    call: AgentVoiceCallState,
+    nowEpochMs: Long,
+    onExpand: () -> Unit,
+    onToggleMute: () -> Unit,
+    onHangUp: () -> Unit,
+    bottomClearance: Dp = raftBottomSafeAreaPadding(),
+    topSafeArea: Dp = raftWindowTopSafeAreaPadding(),
+    horizontalSafeArea: RaftHorizontalSafeArea = RaftHorizontalSafeArea.Zero,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val isLtr = layoutDirection == LayoutDirection.Ltr
+    val resolvedTopSafeArea = topSafeArea.coerceAtLeast(0.dp)
+    val resolvedBottomClearance = bottomClearance.coerceAtLeast(0.dp)
+    val imeInsets = WindowInsets.ime
+    val hostImeInsets = LocalRaftHostImeInsets.current
+
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize().zIndex(AgentVoiceCallOverlayZIndex),
+    ) {
+        val hostMetrics =
+            AgentVoiceCallHostMetrics(
+                hostWidthPx = with(density) { maxWidth.toPx() },
+                hostHeightPx = with(density) { maxHeight.toPx() },
+                leftSafeAreaPx = with(density) { horizontalSafeArea.left.coerceAtLeast(0.dp).toPx() },
+                rightSafeAreaPx = with(density) { horizontalSafeArea.right.coerceAtLeast(0.dp).toPx() },
+                topSafeAreaPx = with(density) { resolvedTopSafeArea.toPx() },
+                bottomSafeAreaPx = with(density) { resolvedBottomClearance.toPx() },
+                horizontalInsetPx = with(density) { AgentVoiceCallCardHorizontalInset.toPx() },
+                topGapPx = with(density) { AgentVoiceCallCardTopGap.toPx() },
+                bottomGapPx = with(density) { AgentVoiceCallCardBottomGap.toPx() },
+                maxOverscrollPx = 0f,
+                wide = true,
+                isLtr = isLtr,
+                density = density,
+            )
+
+        AgentVoiceCallWideCollapsedCard(
+            call = call,
+            nowEpochMs = nowEpochMs,
+            onExpand = onExpand,
+            onToggleMute = onToggleMute,
+            onHangUp = onHangUp,
+            modifier =
+                Modifier
+                    .align(AbsoluteAlignment.TopLeft)
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        layout(placeable.width, placeable.height) {
+                            val liveImeBottomPx = raftImeBottomPx(imeInsets, hostImeInsets, hostMetrics.density).toFloat()
+                            val liveBounds =
+                                hostMetrics.toBounds(
+                                    cardWidthPx = placeable.width.toFloat(),
+                                    cardHeightPx = placeable.height.toFloat(),
+                                    imeBottomPx = liveImeBottomPx,
+                                )
+                            val offset = defaultVoiceCallFloatingOffset(liveBounds)
+                            placeable.place(
+                                x = offset.xPx.roundToInt(),
+                                y = offset.yPx.roundToInt(),
+                            )
+                        }
+                    }
+                    .raftKeepsBackSwipe(),
+        )
+    }
+}
+
+/**
+ * Pure presentation for the tablet/wide collapsed floating voice-call card (`raft-design#1677`,
+ * `slock#19189` `AgentVoiceCallPill`):
+ * - Uses [AgentVoiceCallCollapsedCornerRadius] (`RaftRadius.Container`, NOT full pill).
+ * - Shows avatar + speaking ring + live status dot + elapsed duration (tap to expand),
+ *   compact Mute toggle, and Warning Hang up button.
+ */
+@Composable
+internal fun AgentVoiceCallWideCollapsedCard(
+    call: AgentVoiceCallState,
+    nowEpochMs: Long,
+    onExpand: () -> Unit,
+    onToggleMute: () -> Unit,
+    onHangUp: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = RaftTheme.colors
+    val typography = RaftTheme.typography
+    val dark = RaftTheme.isDark
+    val agentName = call.agent.name
+    val phase = call.phase
+    val inCall = phase == AgentVoiceCallPhase.Live || phase == AgentVoiceCallPhase.Reconnecting
+    val micBlocked = call.micLost
+    val collapsedClock =
+        when (phase) {
+            AgentVoiceCallPhase.Live -> {
+                val liveSince = call.liveSinceEpochMs ?: nowEpochMs
+                formatAgentVoiceCallClock((nowEpochMs - liveSince).coerceAtLeast(0L))
+            }
+            AgentVoiceCallPhase.Reconnecting -> stringResource(Res.string.agent_voice_call_reconnecting)
+            else -> stringResource(Res.string.agent_voice_call_connecting)
+        }
+    val windowLabel = stringResource(Res.string.agent_voice_call_window, agentName)
+    val expandLabel = stringResource(Res.string.agent_voice_call_pill_expand_a11y, agentName, collapsedClock)
+    val muteLabel = stringResource(Res.string.agent_voice_call_mute)
+    val micUnavailableLabel = stringResource(Res.string.agent_voice_call_mic_unavailable)
+    val hangUpLabel = stringResource(Res.string.agent_voice_call_hang_up)
+    val statusDotColor = agentVoiceCallStatusDotColor(phase, colors.foregroundHint)
+    val cardShape = RoundedCornerShape(AgentVoiceCallCollapsedCornerRadius)
+    val expandShape = RoundedCornerShape(RaftRadius.Chip)
+
+    CompositionLocalProvider(
+        LocalRaftContentColor provides colors.foreground,
+        LocalRaftSurfaceColor provides colors.layerPopover,
+    ) {
+        Row(
+            modifier =
+                modifier
+                    .testTag(AgentVoiceCallWideCollapsedCardTestTag)
+                    .semantics { contentDescription = windowLabel }
+                    .shadow(
+                        elevation = if (dark) AgentVoiceCallCardRestElevationDark else AgentVoiceCallCardRestElevationLight,
+                        shape = cardShape,
+                    )
+                    .clip(cardShape)
+                    .background(colors.layerPopover, cardShape)
+                    .border(RaftStroke.Hairline, colors.lineSeam, cardShape)
+                    .padding(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier =
+                    Modifier
+                        .testTag(AgentVoiceCallCollapsedExpandTestTag)
+                        .semantics { contentDescription = expandLabel }
+                        .clip(expandShape)
+                        .raftClickable(onClick = onExpand, shape = expandShape, tier = RaftHoverTier.Subtle)
+                        .padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AgentVoiceCallCollapsedAvatar(
+                    call = call,
+                    statusDotColor = statusDotColor,
+                    cutoutColor = colors.layerPopover,
+                )
+                RaftText(
+                    text = collapsedClock,
+                    modifier = Modifier.testTag(AgentVoiceCallPillClockTestTag),
+                    style =
+                        typography.footnote.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = AgentVoiceCallTabularFiguresFeature,
+                        ),
+                    color = colors.foreground,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            RaftIconToggleButton(
+                checked = call.muted,
+                onCheckedChange = { onToggleMute() },
+                tooltip = if (micBlocked) micUnavailableLabel else muteLabel,
+                size = RaftIconButtonSize.Sm,
+                enabled = inCall && !micBlocked,
+                modifier = Modifier.testTag("agent-voice-call-mute"),
+            ) {
+                RaftContentLucideIcon(
+                    name = if (call.muted || micBlocked) RaftLucideIconName.MicOff else RaftLucideIconName.Mic,
+                    size = 16.dp,
+                )
+            }
+            RaftIconButton(
+                onClick = onHangUp,
+                tooltip = hangUpLabel,
+                variant = RaftButtonVariant.Warning,
+                size = RaftIconButtonSize.Sm,
+                modifier = Modifier.testTag("agent-voice-call-hang-up"),
+            ) {
+                RaftContentLucideIcon(
+                    name = RaftLucideIconName.PhoneOff,
+                    size = 16.dp,
+                )
+            }
+        }
+    }
+}
+
+private fun agentVoiceCallStatusDotColor(
+    phase: AgentVoiceCallPhase,
+    inactiveColor: Color,
+): Color =
+    when (phase) {
+        AgentVoiceCallPhase.Live -> RaftUiPalette.presenceOnline
+        AgentVoiceCallPhase.Reconnecting -> RaftUiPalette.warning
+        AgentVoiceCallPhase.Starting,
+        AgentVoiceCallPhase.Connecting -> RaftUiPalette.presenceBusy
+        AgentVoiceCallPhase.Ended,
+        AgentVoiceCallPhase.Failed -> inactiveColor
+    }
+
+@Composable
+private fun AgentVoiceCallCollapsedAvatar(
+    call: AgentVoiceCallState,
+    statusDotColor: Color,
+    cutoutColor: Color,
+) {
+    val ringShape = RoundedCornerShape(RaftRadius.Control)
+    val ringModifier =
+        if (call.agentSpeaking) {
+            Modifier
+                .testTag(AgentVoiceCallPillSpeakingRingTestTag)
+                .border(AgentVoiceCallSpeakingRingStroke, RaftUiPalette.presenceOnline, ringShape)
+                .padding(AgentVoiceCallSpeakingRingPadding)
+        } else {
+            Modifier.padding(AgentVoiceCallSpeakingRingPadding)
+        }
+    Box(modifier = ringModifier) {
+        // The avatar's own presence light (the square pixel in its corner, cut out of the
+        // container), not a round dot of the card's.
+        RaftAvatarWithStatus(
+            statusColor = statusDotColor,
+            avatarSize = RaftAvatarSize.Sm.edge,
+            cutoutColor = cutoutColor,
+            statusModifier = Modifier.testTag(AgentVoiceCallPillStatusDotTestTag),
+        ) {
+            RaftAppAvatarSticker(
+                kind = RaftAvatarKind.Agent,
+                avatarWireValue = call.agent.avatarWireValue,
+                label = call.agent.name,
+                size = RaftAvatarSize.Sm,
+                cacheSubject = raftMemberAvatarCacheSubject(MemberKind.Agent, call.agent.id),
+                cacheServerId = call.serverId,
+            )
+        }
+    }
+}
+
+/**
+ * Pure presentation for the collapsed compact/phone edge-docked Agent Voice call tab
+ * (`raft-design#1677`, `slock#19189`):
+ * - Uses [resolveAgentVoiceCallCollapsedEdgeChromeSpec] with [AgentVoiceCallCollapsedCornerRadius]
+ *   (`RaftRadius.Container`, flat outer edge flush with the screen, never full pill).
  * - Shows agent avatar (with a `presence-online` speaking ring while the agent speaks), live phase
  *   status dot, muted/mic-blocked indicator when active, and compact tabular elapsed clock (`m:ss`).
  * - Single tap expands back to [AgentVoiceCallCard] without interrupting the live call session.
@@ -1132,16 +1486,8 @@ internal fun AgentVoiceCallEdgePill(
                 AgentVoiceCallPhase.Failed -> stringResource(Res.string.agent_voice_call_not_connected)
             }
     val a11yLabel = stringResource(Res.string.agent_voice_call_pill_expand_a11y, agentName, statusSummary)
-    val statusDotColor =
-        when (phase) {
-            AgentVoiceCallPhase.Live -> RaftUiPalette.presenceOnline
-            AgentVoiceCallPhase.Reconnecting -> RaftUiPalette.warning
-            AgentVoiceCallPhase.Starting,
-            AgentVoiceCallPhase.Connecting -> RaftUiPalette.presenceBusy
-            AgentVoiceCallPhase.Ended,
-            AgentVoiceCallPhase.Failed -> colors.foregroundHint
-        }
-    val chromeSpec = resolveRaftFloatingPillChromeSpec(edge = edge, isDetached = isDetached)
+    val statusDotColor = agentVoiceCallStatusDotColor(phase, colors.foregroundHint)
+    val chromeSpec = resolveAgentVoiceCallCollapsedEdgeChromeSpec(edge = edge, isDetached = isDetached)
     val pillShape = chromeSpec.toShape(layoutDirection)
 
     CompositionLocalProvider(
@@ -1167,35 +1513,11 @@ internal fun AgentVoiceCallEdgePill(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val ringShape = RoundedCornerShape(RaftRadius.Control)
-            val ringModifier =
-                if (call.agentSpeaking) {
-                    Modifier
-                        .testTag(AgentVoiceCallPillSpeakingRingTestTag)
-                        .border(AgentVoiceCallSpeakingRingStroke, RaftUiPalette.presenceOnline, ringShape)
-                        .padding(AgentVoiceCallSpeakingRingPadding)
-                } else {
-                    Modifier.padding(AgentVoiceCallSpeakingRingPadding)
-                }
-            Box(modifier = ringModifier) {
-                // The avatar's own presence light (the square pixel in its corner, cut out of the
-                // pill), not a round dot of the pill's.
-                RaftAvatarWithStatus(
-                    statusColor = statusDotColor,
-                    avatarSize = RaftAvatarSize.Sm.edge,
-                    cutoutColor = colors.layerPopover,
-                    statusModifier = Modifier.testTag(AgentVoiceCallPillStatusDotTestTag),
-                ) {
-                    RaftAppAvatarSticker(
-                        kind = RaftAvatarKind.Agent,
-                        avatarWireValue = call.agent.avatarWireValue,
-                        label = agentName,
-                        size = RaftAvatarSize.Sm,
-                        cacheSubject = raftMemberAvatarCacheSubject(MemberKind.Agent, call.agent.id),
-                        cacheServerId = call.serverId,
-                    )
-                }
-            }
+            AgentVoiceCallCollapsedAvatar(
+                call = call,
+                statusDotColor = statusDotColor,
+                cutoutColor = colors.layerPopover,
+            )
             if (showMutedBadge) {
                 CompositionLocalProvider(LocalRaftContentColor provides colors.dangerStrong) {
                     RaftContentLucideIcon(
@@ -1238,11 +1560,76 @@ internal fun AgentVoiceCallEdgePill(
     }
 }
 
+@Composable
+private fun AgentVoiceCallCaptionsPane(
+    captions: List<AgentVoiceCaption>,
+    agentName: String,
+    youLabel: String,
+    listState: LazyListState,
+    maxHeight: Dp,
+) {
+    val colors = RaftTheme.colors
+    val typography = RaftTheme.typography
+    val canScrollBackward by remember(listState) { derivedStateOf { listState.canScrollBackward } }
+    val canScrollForward by remember(listState) { derivedStateOf { listState.canScrollForward } }
+
+    LazyColumn(
+        state = listState,
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxHeight)
+                .testTag("agent-voice-call-captions")
+                .raftScrollbar(
+                    state = listState,
+                    size = RaftScrollbarSize.Small,
+                )
+                .raftMaskFadeY(
+                    top = canScrollBackward,
+                    bottom = canScrollForward,
+                ),
+        contentPadding = PaddingValues(end = 8.dp),
+    ) {
+        itemsIndexed(
+            items = captions,
+            key = { _, line -> line.id },
+        ) { index, line ->
+            val who =
+                stringResource(
+                    Res.string.agent_voice_call_caption_who,
+                    if (line.mine) youLabel else agentName,
+                )
+            val annotated =
+                buildAnnotatedString {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                        append(who)
+                    }
+                    append(' ')
+                    append(line.text)
+                }
+            RaftText(
+                text = annotated,
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = if (index < captions.lastIndex) 6.dp else 0.dp),
+                style = typography.footnote,
+                color = if (line.mine) colors.foregroundMuted else colors.foreground,
+            )
+        }
+        item(key = AgentVoiceCallCaptionsBottomSentinelKey) {
+            Spacer(modifier = Modifier.height(1.dp))
+        }
+    }
+}
+
 /**
- * Pure presentation for the floating Agent Voice call card (mirrors web `AgentVoiceCallPanel.tsx`):
+ * Pure presentation for the floating Agent Voice call card (mirrors web `AgentVoiceCallPanel.tsx`,
+ * `slock#19170` & `slock#19189`):
  * agent avatar (with a still `presence-online` ring while speaking), agent name + live phase / clock,
- * optional collapse-to-edge-pill control while active, last two caption lines, mid-call mic warning
- * banner, typed failure/end notes, and Mute / Speaker / Hang up (or Retry / Close once over).
+ * optional collapse control while active, bounded scrollable unclamped live captions with auto-follow
+ * and Back-to-bottom cue, mid-call mic warning banner, typed failure/end notes, and Mute / Speaker /
+ * Hang up (or Close once over).
  */
 @Composable
 internal fun AgentVoiceCallCard(
@@ -1256,13 +1643,102 @@ internal fun AgentVoiceCallCard(
     draggable: Boolean = false,
     isDragging: Boolean = false,
     onCollapseToPill: (() -> Unit)? = null,
+    maxCaptionsHeight: Dp = AgentVoiceCallCaptionsDefaultMaxHeight,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
+    val density = LocalDensity.current
     val agentName = call.agent.name
     val phase = call.phase
     val inCall = phase == AgentVoiceCallPhase.Live || phase == AgentVoiceCallPhase.Reconnecting
     val over = !call.isActive
+    val visibleCaptions = if (!over && call.captions.isNotEmpty()) call.captions else emptyList()
+    val captionListState = rememberLazyListState()
+    var captionFollowState by remember(call.callId) { mutableStateOf(AgentVoiceCaptionFollowState()) }
+    val programmaticCaptionScroll = remember(call.callId) { AgentVoiceCallMutableBooleanBox() }
+    var captionJumpNonce by remember(call.callId) { mutableIntStateOf(0) }
+    val endThresholdPx = with(density) { AgentVoiceCallCaptionsAtBottomThreshold.roundToPx() }
+
+    LaunchedEffect(visibleCaptions.isEmpty()) {
+        if (visibleCaptions.isEmpty()) {
+            captionFollowState =
+                reduceAgentVoiceCaptionFollowState(captionFollowState, AgentVoiceCaptionFollowEvent.Reset)
+        }
+    }
+
+    LaunchedEffect(captionListState, endThresholdPx, programmaticCaptionScroll) {
+        var userScrollActive = false
+        snapshotFlow {
+            val layoutInfo = captionListState.layoutInfo
+            val lastItem = layoutInfo.visibleItemsInfo.lastOrNull()
+            Triple(
+                captionListState.isScrollInProgress,
+                captionListState.canScrollForward,
+                Triple(
+                    layoutInfo.totalItemsCount,
+                    lastItem?.let { it.index to (it.offset + it.size) },
+                    layoutInfo.viewportEndOffset,
+                ),
+            )
+        }.collect { (inProgress, canForward, layoutTriple) ->
+            if (programmaticCaptionScroll.value) return@collect
+            val (totalItemsCount, lastItem, viewportEndOffset) = layoutTriple
+            val atBottom =
+                isAgentVoiceCallCaptionListAtBottom(
+                    totalItemsCount = totalItemsCount,
+                    lastVisibleItemIndex = lastItem?.first,
+                    lastVisibleItemEndPx = lastItem?.second,
+                    viewportEndPx = viewportEndOffset,
+                    canScrollForward = canForward,
+                    thresholdPx = endThresholdPx,
+                )
+            if (inProgress) {
+                userScrollActive = true
+                captionFollowState =
+                    reduceAgentVoiceCaptionFollowState(
+                        captionFollowState,
+                        if (atBottom) {
+                            AgentVoiceCaptionFollowEvent.UserScrollToBottom
+                        } else {
+                            AgentVoiceCaptionFollowEvent.UserScrollAwayFromBottom
+                        },
+                    )
+            } else if (userScrollActive) {
+                userScrollActive = false
+                captionFollowState =
+                    reduceAgentVoiceCaptionFollowState(
+                        captionFollowState,
+                        if (atBottom) {
+                            AgentVoiceCaptionFollowEvent.UserScrollToBottom
+                        } else {
+                            AgentVoiceCaptionFollowEvent.UserScrollAwayFromBottom
+                        },
+                    )
+            } else if (!captionFollowState.following && atBottom) {
+                captionFollowState =
+                    reduceAgentVoiceCaptionFollowState(
+                        captionFollowState,
+                        AgentVoiceCaptionFollowEvent.UserScrollToBottom,
+                    )
+            }
+        }
+    }
+
+    val captionTailKey =
+        Triple(
+            visibleCaptions.size,
+            visibleCaptions.lastOrNull()?.id,
+            visibleCaptions.sumOf { it.text.length },
+        )
+    LaunchedEffect(captionTailKey, captionFollowState.following, captionJumpNonce, programmaticCaptionScroll) {
+        if (!captionFollowState.following || visibleCaptions.isEmpty()) return@LaunchedEffect
+        programmaticCaptionScroll.value = true
+        try {
+            captionListState.scrollToItem(index = visibleCaptions.size)
+        } finally {
+            programmaticCaptionScroll.value = false
+        }
+    }
 
     val announcement =
         when (phase) {
@@ -1296,6 +1772,7 @@ internal fun AgentVoiceCallCard(
     val micUnavailableLabel = stringResource(Res.string.agent_voice_call_mic_unavailable)
     val hangUpLabel = stringResource(Res.string.agent_voice_call_hang_up)
     val collapseLabel = stringResource(Res.string.agent_voice_call_collapse_to_pill)
+    val backToBottomLabel = stringResource(Res.string.thread_action_back_to_bottom)
     val youLabel = stringResource(Res.string.agent_voice_call_you)
     val cardShape = RoundedCornerShape(RaftRadius.Container)
     val targetElevation =
@@ -1394,7 +1871,7 @@ internal fun AgentVoiceCallCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (onCollapseToPill != null && canCollapseAgentVoiceCallToPill(phase)) {
+                    if (onCollapseToPill != null && canCollapseAgentVoiceCallToPill(call)) {
                         RaftIconButton(
                             onClick = onCollapseToPill,
                             tooltip = collapseLabel,
@@ -1410,34 +1887,14 @@ internal fun AgentVoiceCallCard(
                     }
                 }
 
-                if (call.captions.isNotEmpty() && !over) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().testTag("agent-voice-call-captions"),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        call.captions.forEach { line ->
-                            val who =
-                                stringResource(
-                                    Res.string.agent_voice_call_caption_who,
-                                    if (line.mine) youLabel else agentName,
-                                )
-                            val annotated =
-                                buildAnnotatedString {
-                                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                                        append(who)
-                                    }
-                                    append(' ')
-                                    append(line.text)
-                                }
-                            RaftText(
-                                text = annotated,
-                                style = typography.footnote,
-                                color = if (line.mine) colors.foregroundMuted else colors.foreground,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
+                if (visibleCaptions.isNotEmpty()) {
+                    AgentVoiceCallCaptionsPane(
+                        captions = visibleCaptions,
+                        agentName = agentName,
+                        youLabel = youLabel,
+                        listState = captionListState,
+                        maxHeight = maxCaptionsHeight,
+                    )
                 }
 
                 if (micWarningText != null) {
@@ -1470,6 +1927,33 @@ internal fun AgentVoiceCallCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (visibleCaptions.isNotEmpty() && captionFollowState.showJumpToBottom) {
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            RaftButton(
+                                text = backToBottomLabel,
+                                onClick = {
+                                    captionFollowState =
+                                        reduceAgentVoiceCaptionFollowState(
+                                            captionFollowState,
+                                            AgentVoiceCaptionFollowEvent.JumpToBottom,
+                                        )
+                                    captionJumpNonce += 1
+                                },
+                                variant = RaftButtonVariant.Default,
+                                size = RaftButtonSize.Compact,
+                                leadingIcon = {
+                                    RaftGlyphIcon(
+                                        glyph = RaftGlyph.ArrowDown,
+                                        size = 12.dp,
+                                    )
+                                },
+                                modifier = Modifier.testTag(AgentVoiceCallCaptionsJumpButtonTestTag),
+                            )
+                        }
+                    }
                     if (over) {
                         RaftButton(
                             text = stringResource(Res.string.common_close),

@@ -8422,7 +8422,7 @@
     <string name="agent_voice_call_mic_live_none">Your microphone was disconnected, so %1$s can't hear you. Connect one to keep talking.</string>
     <string name="agent_voice_call_mic_unavailable">Microphone unavailable</string>
     <string name="agent_voice_call_hang_up">Hang up</string>
-    <string name="agent_voice_call_collapse_to_pill">Collapse to floating pill</string>
+    <string name="agent_voice_call_collapse_to_pill">Collapse</string>
     <string name="agent_voice_call_pill_expand_a11y">Expand call with %1$s (%2$s)</string>
     <string name="agent_voice_call_mic_busy">Another app is using your microphone. Close it, then call again.</string>
     <string name="agent_voice_call_mic_none">No microphone found. Connect one, then call again.</string>

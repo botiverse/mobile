@@ -1,6 +1,10 @@
 package build.raft.app.agents
 
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import build.raft.app.RaftFloatingPillCornerRadius
+import build.raft.app.RaftFloatingPillEdge
+import build.raft.designsystem.tokens.RaftRadius
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -353,5 +357,47 @@ class AgentVoiceCallFloatingLayoutTest {
         holder.clear()
         assertNull(holder.position.value)
         assertNull(holder.currentOffsetPx("srv-1:agent-lagoon", density))
+    }
+
+    @Test
+    fun collapsedEdgeChromeUsesNonPillContainerRadiusAndFlatDockedOuterEdge() {
+        assertEquals(RaftRadius.Container, AgentVoiceCallCollapsedCornerRadius)
+        assertTrue(
+            AgentVoiceCallCollapsedCornerRadius < RaftFloatingPillCornerRadius,
+            "Collapsed voice-call card must use container radius (${AgentVoiceCallCollapsedCornerRadius}), not full pill (${RaftFloatingPillCornerRadius})",
+        )
+
+        // Default right-docked compact edge tab: flat right edge (0.dp), rounded left corners (Container).
+        val rightDocked = resolveAgentVoiceCallCollapsedEdgeChromeSpec(RaftFloatingPillEdge.Right, isDetached = false)
+        assertEquals(RaftRadius.Container, rightDocked.topLeftDp)
+        assertEquals(RaftRadius.Container, rightDocked.bottomLeftDp)
+        assertEquals(0.dp, rightDocked.topRightDp)
+        assertEquals(0.dp, rightDocked.bottomRightDp)
+
+        // Left-docked compact edge tab: flat left edge (0.dp), rounded right corners (Container).
+        val leftDocked = resolveAgentVoiceCallCollapsedEdgeChromeSpec(RaftFloatingPillEdge.Left, isDetached = false)
+        assertEquals(0.dp, leftDocked.topLeftDp)
+        assertEquals(0.dp, leftDocked.bottomLeftDp)
+        assertEquals(RaftRadius.Container, leftDocked.topRightDp)
+        assertEquals(RaftRadius.Container, leftDocked.bottomRightDp)
+
+        // Detached mid-drag: symmetric non-pill container radius on all four corners.
+        val detached = resolveAgentVoiceCallCollapsedEdgeChromeSpec(RaftFloatingPillEdge.Right, isDetached = true)
+        assertEquals(RaftRadius.Container, detached.topLeftDp)
+        assertEquals(RaftRadius.Container, detached.topRightDp)
+        assertEquals(RaftRadius.Container, detached.bottomRightDp)
+        assertEquals(RaftRadius.Container, detached.bottomLeftDp)
+    }
+
+    @Test
+    fun captionsMaxHeightScalesWithViewportAndClampsToBounds() {
+        // Tall portrait phone (844dp * 0.32 = 270dp) clamps at 192.dp (12rem).
+        assertEquals(AgentVoiceCallCaptionsDefaultMaxHeight, resolveAgentVoiceCallCaptionsMaxHeight(844.dp))
+        // Short landscape viewport (390dp * 0.32 = 124.8dp) scales down smoothly.
+        assertNear(124.8f, resolveAgentVoiceCallCaptionsMaxHeight(390.dp).value, tolerance = 0.2f)
+        // Very short split-screen clamps at minimum floor (96.dp).
+        assertEquals(AgentVoiceCallCaptionsMinMaxHeight, resolveAgentVoiceCallCaptionsMaxHeight(200.dp))
+        // Non-positive viewport height falls back to default.
+        assertEquals(AgentVoiceCallCaptionsDefaultMaxHeight, resolveAgentVoiceCallCaptionsMaxHeight(0.dp))
     }
 }

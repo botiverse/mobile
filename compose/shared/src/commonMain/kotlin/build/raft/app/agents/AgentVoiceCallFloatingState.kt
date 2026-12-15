@@ -75,9 +75,13 @@ internal fun agentVoiceCallSessionKey(call: AgentVoiceCallState): String =
 internal fun canCollapseAgentVoiceCallToPill(phase: AgentVoiceCallPhase): Boolean =
     phase != AgentVoiceCallPhase.Ended && phase != AgentVoiceCallPhase.Failed
 
-/** Convenience overload of [canCollapseAgentVoiceCallToPill] for [AgentVoiceCallState]. */
+/**
+ * Active calls may collapse only when no immediate user action is needed: `Ended`, `Failed`,
+ * mid-call microphone loss (`micLost`), or a surfaced call problem always stay expanded
+ * (`#proj-raft-ui:#369`, `slock#19189`).
+ */
 internal fun canCollapseAgentVoiceCallToPill(call: AgentVoiceCallState): Boolean =
-    canCollapseAgentVoiceCallToPill(call.phase)
+    canCollapseAgentVoiceCallToPill(call.phase) && !call.micLost && call.problem == null
 
 /** Clamps [yFraction] into `[0f, 1f]`, falling back cleanly for non-finite inputs. */
 internal fun normalizeAgentVoiceCallPillYFraction(
@@ -120,7 +124,7 @@ internal fun reconcileAgentVoiceCallFloatingState(
             current.sessionKey != nextSessionKey ||
             (currentCallId != null && nextCallId != currentCallId)
     val focusRequested = !isNewCall && call.focusNonce != current.lastFocusNonce
-    val mustExpand = isNewCall || focusRequested || !canCollapseAgentVoiceCallToPill(call.phase)
+    val mustExpand = isNewCall || focusRequested || !canCollapseAgentVoiceCallToPill(call)
     val nextMode =
         if (mustExpand) {
             AgentVoiceCallPresentationMode.Card
@@ -266,7 +270,7 @@ internal class AgentVoiceCallFloatingStateHolder(
         synchronized(lock) {
             val synced = reconcileAgentVoiceCallFloatingState(mutableState.value, call)
             mutableState.value =
-                if (canCollapseAgentVoiceCallToPill(call.phase)) {
+                if (canCollapseAgentVoiceCallToPill(call)) {
                     synced.copy(mode = AgentVoiceCallPresentationMode.EdgePill)
                 } else {
                     synced
@@ -322,3 +326,59 @@ internal class AgentVoiceCallFloatingStateHolder(
 }
 
 internal val DefaultAgentVoiceCallFloatingStateHolder = AgentVoiceCallFloatingStateHolder()
+
+/**
+ * Auto-follow state for the scrollable live captions pane in [AgentVoiceCallCard]
+ * (`slock#19170`, `#wg-live:#75`). Starts pinned at the bottom (`following = true`), pauses
+ * auto-follow when the user scrolls up to read earlier turns (`showJumpToBottom = true`), and
+ * resumes when the user scrolls back to the bottom or taps "Back to bottom".
+ */
+internal data class AgentVoiceCaptionFollowState(
+    val following: Boolean = true,
+) {
+    val showJumpToBottom: Boolean
+        get() = !following
+}
+
+/** User/lifecycle events that drive [AgentVoiceCaptionFollowState]. */
+internal enum class AgentVoiceCaptionFollowEvent {
+    UserScrollToBottom,
+    UserScrollAwayFromBottom,
+    JumpToBottom,
+    Reset,
+}
+
+/** Pure state transition for the scrollable voice-call captions auto-follow state machine. */
+internal fun reduceAgentVoiceCaptionFollowState(
+    current: AgentVoiceCaptionFollowState,
+    event: AgentVoiceCaptionFollowEvent,
+): AgentVoiceCaptionFollowState =
+    when (event) {
+        AgentVoiceCaptionFollowEvent.UserScrollToBottom,
+        AgentVoiceCaptionFollowEvent.JumpToBottom,
+        AgentVoiceCaptionFollowEvent.Reset,
+        -> if (current.following) current else AgentVoiceCaptionFollowState(following = true)
+        AgentVoiceCaptionFollowEvent.UserScrollAwayFromBottom ->
+            if (!current.following) current else AgentVoiceCaptionFollowState(following = false)
+    }
+
+/**
+ * Pure bottom-proximity predicate for the scrollable caption list (mirrors web `useFollowNewest`
+ * `END_PX = 24`): true when the list is empty, cannot scroll further forward, or the last item's
+ * bottom edge sits within [thresholdPx] of [viewportEndPx].
+ */
+internal fun isAgentVoiceCallCaptionListAtBottom(
+    totalItemsCount: Int,
+    lastVisibleItemIndex: Int?,
+    lastVisibleItemEndPx: Int?,
+    viewportEndPx: Int,
+    canScrollForward: Boolean,
+    thresholdPx: Int,
+): Boolean {
+    if (totalItemsCount <= 0) return true
+    if (!canScrollForward) return true
+    val lastIndex = lastVisibleItemIndex ?: return true
+    val lastEnd = lastVisibleItemEndPx ?: return true
+    if (lastIndex < totalItemsCount - 1) return false
+    return (lastEnd - viewportEndPx) <= thresholdPx.coerceAtLeast(0)
+}

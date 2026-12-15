@@ -8420,7 +8420,7 @@
     <string name="agent_voice_call_mic_live_none">Микрофон отключён, поэтому %1$s вас не слышит. Подключите микрофон, чтобы продолжить разговор.</string>
     <string name="agent_voice_call_mic_unavailable">Микрофон недоступен</string>
     <string name="agent_voice_call_hang_up">Завершить звонок</string>
-    <string name="agent_voice_call_collapse_to_pill">Свернуть в плавающую кнопку</string>
+    <string name="agent_voice_call_collapse_to_pill">Свернуть</string>
     <string name="agent_voice_call_pill_expand_a11y">Развернуть звонок с %1$s (%2$s)</string>
     <string name="agent_voice_call_mic_busy">Микрофон занят другим приложением. Закройте его и позвоните снова.</string>
     <string name="agent_voice_call_mic_none">Микрофон не найден. Подключите его и позвоните снова.</string>

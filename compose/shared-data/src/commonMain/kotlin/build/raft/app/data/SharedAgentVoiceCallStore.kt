@@ -37,7 +37,9 @@ import kotlinx.serialization.json.put
 // Shared with the web: hanging up before the call is live just closes the card; the server hears the stop at
 // most once, and never after it closed the call itself; a start answer that comes after a hang-up is stopped.
 
-private const val CAPTION_LINES: Int = 2
+/** How many caption lines a call keeps in memory for the scrollable transcript view (web `MAX_CAPTIONS_KEPT`). */
+@RaftCoreInternalApi
+const val AGENT_VOICE_CALL_MAX_CAPTIONS_KEPT: Int = 200
 private const val FINISHED_CAPTIONS_KEPT: Int = 200
 /** web `LIMIT_MARGIN_MS`: a server close this close to the longest call is the limit, not a fault. */
 private const val CALL_LIMIT_MARGIN_MS: Long = 60_000L
@@ -164,7 +166,7 @@ data class AgentVoiceCallState(
     /** Where the agent's voice plays, as the transport last said; null before it said. */
     val audioRoute: CodexRealtimeAudioRoute? = null,
     val agentSpeaking: Boolean = false,
-    /** The last two lines. */
+    /** Recent caption lines from this call, in chronological order (bounded at [AGENT_VOICE_CALL_MAX_CAPTIONS_KEPT]). */
     val captions: List<AgentVoiceCaption> = emptyList(),
     /** Bumped when a Call button is pressed during this call, to bring the card forward. */
     val focusNonce: Long = 0L,
@@ -182,18 +184,24 @@ fun formatAgentVoiceCallClock(durationMs: Long): String {
 
 /**
  * web `withCaption`: the line with [line]'s id replaced (or added); a finished line with empty text withdraws
- * its line, an unfinished empty one changes nothing. The last [maxLines] stay.
+ * its line, an unfinished empty one changes nothing. Keeps up to [maxLines] most recent lines.
  */
 @RaftCoreInternalApi
 fun withAgentVoiceCaption(
     lines: List<AgentVoiceCaption>,
     line: AgentVoiceCaption,
-    maxLines: Int = CAPTION_LINES,
+    maxLines: Int = AGENT_VOICE_CALL_MAX_CAPTIONS_KEPT,
 ): List<AgentVoiceCaption> {
     if (line.text.isEmpty()) return if (line.final) lines.filterNot { it.id == line.id } else lines
     val at = lines.indexOfFirst { it.id == line.id }
     val next = if (at == -1) lines + line else lines.mapIndexed { index, earlier -> if (index == at) line else earlier }
-    return next.takeLast(maxLines)
+    return if (maxLines <= 0) {
+        emptyList()
+    } else if (next.size > maxLines) {
+        next.takeLast(maxLines)
+    } else {
+        next
+    }
 }
 
 /**
