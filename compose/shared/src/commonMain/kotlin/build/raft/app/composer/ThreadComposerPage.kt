@@ -4795,7 +4795,7 @@ private fun ThreadComposerToolbarRow(
 ) {
     RaftEmbeddedControls {
         val modEnterKeyLabel = raftComposerModEnterKeyLabel(raftPlatformShortcutsUseCommand())
-        val cameraAvailable = state.attachmentActionsEnabled && remember { raftComposerCameraAvailable() }
+        val cameraAvailable = remember { raftComposerCameraAvailable() }
         RaftComposerToolbarLayout(
             attachments = {
                 Row(
