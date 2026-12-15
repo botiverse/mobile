@@ -265,9 +265,11 @@ internal class ThreadPaging(
                     },
                 )
             var rebased = false
+            var rebasedCanonicalPayload: RaftThreadScreenPayload? = null
             reducePayloadPatch { currentPayload ->
                 settled = false
                 rebased = false
+                rebasedCanonicalPayload = null
                 if (
                     !staleTokenStillCurrent(staleToken, "thread_page", "older_apply", existing, currentPayload) ||
                     !routeStillCurrent(existing, "thread_page", "older_apply", currentPayload)
@@ -282,15 +284,27 @@ internal class ThreadPaging(
                         nextPayload
                     } else {
                         rebased = true
-                        selectOnto(currentPayload, projectOnto(currentPayload))
+                        val projected = projectOnto(currentPayload)
+                        rebasedCanonicalPayload = projected
+                        selectOnto(currentPayload, projected)
                     }
                 currentPayload.withThreadContentProjectionFrom(selected)
             }
             val applied = currentState().payload
-            // #wg-mobile-feedback:#378 step 1 (#6755 review): cache the rebased result actually applied
-            // so the memory cache does not retain the pre-rebase list without landed sends/live rows.
-            if (settled && rebased && result is DataResult.Content && !applied.durableLastKnown) {
-                dataSource.cacheCanonicalPayload(applied, visiblePayloadOwnerScopeId)
+            // #wg-mobile-feedback:#378 step 1 (#6755 review): behind mobile_thread_merge_sync_core_v0,
+            // cache the canonical pre-projection rebased payload so the memory cache does not retain
+            // the pre-rebase list without landed live rows (cachePayload strips transient local sends).
+            val committedToCache = rebasedCanonicalPayload
+            if (
+                settled &&
+                rebased &&
+                committedToCache != null &&
+                result is DataResult.Content &&
+                !committedToCache.durableLastKnown &&
+                dataSource.refreshHeldFactsMergeFor(dataSource.currentReplyCacheProvenance()?.serverId) ==
+                    ThreadHeldFactsMerge.SyncCore
+            ) {
+                dataSource.cacheCanonicalPayload(committedToCache, visiblePayloadOwnerScopeId)
             }
             if (
                 settled &&

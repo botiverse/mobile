@@ -1066,11 +1066,11 @@ internal class ThreadRealtimeGapRecovery(
                                 .preserveStableTimelineFrom(currentPayload)
                         var applied = false
                         var rebased = false
-                        var appliedPayload: RaftThreadScreenPayload? = null
+                        var rebasedCanonicalPayload: RaftThreadScreenPayload? = null
                         reducePayloadPatch { latestPayload ->
                             applied = false
                             rebased = false
-                            appliedPayload = null
+                            rebasedCanonicalPayload = null
                             if (
                                 !staleTokenStillCurrent(
                                     staleToken,
@@ -1096,16 +1096,26 @@ internal class ThreadRealtimeGapRecovery(
                                     selected
                                 } else {
                                     rebased = true
-                                    nextOnto(latestPayload)
+                                    val rebasedNext = nextOnto(latestPayload)
+                                    rebasedCanonicalPayload = rebasedNext
+                                    rebasedNext
                                         .withRouteContext(initial)
                                         .preserveStableTimelineFrom(latestPayload)
                                 }
-                            latestPayload.withThreadContentProjectionFrom(nextApplied).also { appliedPayload = it }
+                            latestPayload.withThreadContentProjectionFrom(nextApplied)
                         }
-                        // #wg-mobile-feedback:#378 step 1 (#6755 review): cache the rebased result actually
-                        // applied so the memory cache reflects rows that landed during the suspension.
-                        val rebasedPayload = appliedPayload
-                        if (applied && rebased && rebasedPayload != null && !rebasedPayload.durableLastKnown) {
+                        // #wg-mobile-feedback:#378 step 1 (#6755 review): behind mobile_thread_merge_sync_core_v0,
+                        // cache the canonical pre-projection rebased payload so the memory cache reflects
+                        // rows that landed during the suspension (cachePayload strips transient local sends).
+                        val rebasedPayload = rebasedCanonicalPayload
+                        if (
+                            applied &&
+                            rebased &&
+                            rebasedPayload != null &&
+                            !rebasedPayload.durableLastKnown &&
+                            dataSource.refreshHeldFactsMergeFor(dataSource.currentReplyCacheProvenance()?.serverId) ==
+                                ThreadHeldFactsMerge.SyncCore
+                        ) {
                             dataSource.cacheCanonicalPayload(rebasedPayload, visiblePayloadOwnerScopeId)
                         }
                         val added = pageMessages.count { message -> message.id !in currentIds }

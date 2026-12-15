@@ -536,8 +536,116 @@ class ThreadRefreshSyncCoreMergeTest {
         val cached = requireNotNull(dataSource.cachedPayload("channel-1")) { "rebased mutation must update memory cache" }
         val cachedIds = cached.messages.map { it.id }
         assertTrue("m11" in cachedIds, "cached payload has live row: $cachedIds")
+        assertFalse(localSendId in cachedIds, "cached payload must exclude unconfirmed local send: $cachedIds")
         assertEquals(listOf("🔥"), cached.messages.first { it.id == "m10" }.reactions.map { it.emoji })
         assertTrue(localSendId in store.state.value.payload.messages.map { it.id })
+        scope.cancel()
+    }
+
+    @Test
+    fun rebasedReactionMutationCacheExcludesPendingLocalSendAndInFlightReactionGuard() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val api = FakeThreadApi(bodyText = messagesResponse("current body", id = "m10", seq = 10, historyLimited = false))
+        val dataSource = dataSource(api, syncCoreEnabled = true)
+        val store = SharedThreadStore(dataSource = dataSource, scope = scope)
+        store.accept(SharedThreadIntent.Start(basePayload()))
+
+        // Arm two optimistic reactions on m10: 🔥 will confirm via summary, 🎉 stays in-flight.
+        store.accept(SharedThreadIntent.ApplyMessageReactionSelection(messageId = "m10", emoji = "🔥", selected = true))
+        store.accept(SharedThreadIntent.ApplyMessageReactionSelection(messageId = "m10", emoji = "🎉", selected = true))
+
+        val gate = IdentityCaptureGate(dataSource)
+        gate.arm(skip = 1)
+        val mutationJob =
+            launch {
+                store.accept(
+                    SharedThreadIntent.ApplyMessageMutation(
+                        summary =
+                            MessageMutationSummary(
+                                messageId = "m10",
+                                reactions =
+                                    listOf(
+                                        MessageReactionSummary(
+                                            emoji = "🔥",
+                                            count = 1,
+                                            reactorIds = listOf("u1"),
+                                            reactorNames = listOf("Alex"),
+                                        ),
+                                    ),
+                            ),
+                        mutatedEmoji = "🔥",
+                    ),
+                )
+            }
+        gate.reached.await()
+
+        // During suspension: both an unconfirmed local send and a live message land.
+        store.startLocalSendForCurrentOwner(dataSource, localPendingMessage(localSendId, "just sent"))
+        store.accept(SharedThreadIntent.ApplyRealtimeEvent(MessageNew(message(id = "m11", seq = 11, body = "live"))))
+        gate.release.complete(Unit)
+        mutationJob.join()
+
+        val onScreen = store.state.value.payload
+        val screenIds = onScreen.messages.map { it.id }
+        val screenM10Emojis = onScreen.messages.first { it.id == "m10" }.reactions.map { it.emoji }.toSet()
+        assertTrue("m11" in screenIds, "screen keeps live row: $screenIds")
+        assertTrue(localSendId in screenIds, "screen keeps unconfirmed local send: $screenIds")
+        assertEquals(setOf("🔥", "🎉"), screenM10Emojis, "screen keeps both confirmed and in-flight optimistic reactions")
+
+        val cached = requireNotNull(dataSource.cachedPayload("channel-1")) { "rebased mutation must update memory cache" }
+        val cachedIds = cached.messages.map { it.id }
+        val cachedM10Emojis = cached.messages.first { it.id == "m10" }.reactions.map { it.emoji }
+        assertTrue("m11" in cachedIds, "cache keeps canonical live row from rebase: $cachedIds")
+        assertFalse(localSendId in cachedIds, "cache must exclude unconfirmed local send: $cachedIds")
+        assertEquals(listOf("🔥"), cachedM10Emojis, "cache must exclude in-flight optimistic reaction guard: $cachedM10Emojis")
+        scope.cancel()
+    }
+
+    @Test
+    fun flagOffRebasedLoadOlderAndMutationSkipNewRebasedCacheWrites() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val api =
+            FakeThreadApi(
+                bodyText = messagesResponse("current body", id = "m10", seq = 10, historyLimited = true),
+                olderBodyText = messagesResponse("older body", id = "m5", seq = 5, historyLimited = false),
+            )
+        val dataSource = dataSource(api, syncCoreEnabled = false)
+        val store = SharedThreadStore(dataSource = dataSource, scope = scope)
+        store.accept(SharedThreadIntent.Start(basePayload()))
+
+        val olderStarted = CompletableDeferred<Unit>()
+        val releaseOlder = CompletableDeferred<Unit>()
+        api.beforeMessagesStarted = olderStarted
+        api.releaseBeforeMessages = releaseOlder
+        val olderJob = launch { store.accept(SharedThreadIntent.LoadOlder) }
+        olderStarted.await()
+
+        val gate = IdentityCaptureGate(dataSource)
+        gate.arm()
+        releaseOlder.complete(Unit)
+        gate.reached.await()
+
+        store.startLocalSendForCurrentOwner(dataSource, localPendingMessage(localSendId, "just sent"))
+        store.accept(
+            SharedThreadIntent.ApplyLocalSendFailure(
+                messageId = localSendId,
+                errorCode = "network",
+                errorMessage = "offline",
+                expectedProvenance = requireNotNull(dataSource.currentReplyCacheProvenance()),
+                expectedRoute = store.state.value.payload.resolveThreadRouteIdentity(),
+            ),
+        )
+        gate.release.complete(Unit)
+        olderJob.join()
+
+        val screenIds = store.state.value.payload.messages.map { it.id }
+        assertTrue("m5" in screenIds && localSendId in screenIds, "screen still rebases when flag is off: $screenIds")
+        val cachedIds = requireNotNull(dataSource.cachedPayload("channel-1")).messages.map { it.id }
+        assertTrue("m5" in cachedIds && "m10" in cachedIds, "pre-rebase older page still cached as before: $cachedIds")
+        assertFalse(
+            localSendId in cachedIds,
+            "flag OFF must keep legacy cache behavior and skip the new rebased cacheCanonicalPayload write: $cachedIds",
+        )
         scope.cancel()
     }
 

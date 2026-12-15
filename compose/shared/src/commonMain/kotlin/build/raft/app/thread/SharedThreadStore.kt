@@ -5017,10 +5017,10 @@ internal class SharedThreadStore(
             inFlightOtherGuards.fold(cachedAndSelected) { acc, guard ->
                 acc.withMessageReaction(guard.messageId, guard.emoji, guard.selected)
             }
-        var appliedPayload: RaftThreadScreenPayload? = null
+        var rebasedCanonicalPayload: RaftThreadScreenPayload? = null
         var rebased = false
         reducePayloadPatch { payload ->
-            appliedPayload = null
+            rebasedCanonicalPayload = null
             rebased = false
             if (!routeStillCurrent(currentPayload, "thread_reaction", "mutation_apply", payload)) {
                 return@reducePayloadPatch payload
@@ -5042,16 +5042,22 @@ internal class SharedThreadStore(
                                 preserveSelectedReactions = false,
                                 heldFacts = mutationHeldFactsMerge,
                             )
+                    rebasedCanonicalPayload = baseRebased
                     inFlightOtherGuards.fold(baseRebased) { acc, guard ->
                         acc.withMessageReaction(guard.messageId, guard.emoji, guard.selected)
                     }
                 }
-            payload.withThreadContentProjectionFrom(nextApplied).also { appliedPayload = it }
+            payload.withThreadContentProjectionFrom(nextApplied)
         }
-        // #wg-mobile-feedback:#378 step 1 (#6755 review): cache the result actually applied when
-        // rebased or refined after the pre-apply cache write.
-        val committedToCache = appliedPayload
-        if (committedToCache != null && !committedToCache.durableLastKnown && (rebased || committedToCache != canonicalPayload)) {
+        // #wg-mobile-feedback:#378 step 1 (#6755 review): behind mobile_thread_merge_sync_core_v0,
+        // cache the canonical pre-guard, pre-projection rebased payload when rebased during suspend.
+        val committedToCache = rebasedCanonicalPayload
+        if (
+            mutationHeldFactsMerge == ThreadHeldFactsMerge.SyncCore &&
+            rebased &&
+            committedToCache != null &&
+            !committedToCache.durableLastKnown
+        ) {
             dataSource.cacheCanonicalPayload(committedToCache, visiblePayloadOwnerScopeId)
         }
     }
