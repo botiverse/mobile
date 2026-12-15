@@ -781,6 +781,7 @@ private fun WireSavedEntry.toInboxItem(diagnostics: (String) -> Unit): InboxItem
         parentChannelKind = parseConversationKindOrNull(parentChannelType),
         parentChannelType = parentChannelType?.takeIf { it.isNotBlank() },
         parentMessageId = parentMessageId?.let(::MessageId),
+        savedAt = savedAt.takeIf { it.isNotBlank() },
     )
     return if (conversationKind == ConversationKind.Task) item.asTaskConversationHit(taskId, taskNumber, taskTitle) else item
 }

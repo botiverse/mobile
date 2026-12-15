@@ -189,6 +189,12 @@ data class InboxItem(
      * (`id`, `name`, `displayName` all null → bare "Lounge").
      */
     val loungeAgent: ChannelLoungeAgent? = null,
+    /**
+     * Saved rows only (`GET /api/channels/saved`, `GET /api/channels/saved?ids=`): ISO 8601
+     * timestamp when the viewer saved this message (`savedAt`). Null on non-saved rows or older
+     * cached records.
+     */
+    val savedAt: String? = null,
 )
 
 /** How a task ended up waiting on the viewer (wire `waiting.via`). */

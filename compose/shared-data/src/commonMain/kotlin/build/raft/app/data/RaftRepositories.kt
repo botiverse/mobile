@@ -836,6 +836,17 @@ interface SavedRepository {
         limit: Int = DEFAULT_PAGE_LIMIT
     ): DataResult<SavedSnapshot>
 
+    /**
+     * Batch-hydrate specific saved message rows via `GET channels/saved?ids=<csv>`
+     * (`#raft-architecture:#84`, capped at [SAVED_MESSAGE_IDS_MAX] distinct IDs).
+     */
+    suspend fun loadByIds(
+        serverId: ServerId,
+        messageIds: List<String>,
+        priority: DataRequestPriority = DataRequestPriority.Foreground,
+    ): DataResult<List<InboxItem>> =
+        DataResult.Error(ScreenError(code = "saved_by_ids_unsupported", traceId = null))
+
     suspend fun saveMessage(
         serverId: ServerId,
         messageId: MessageId

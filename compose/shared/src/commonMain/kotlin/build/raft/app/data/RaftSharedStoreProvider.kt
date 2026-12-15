@@ -1748,6 +1748,8 @@ internal class RaftSharedStoreProvider private constructor(
     private val processReadReceiptRepositories = mutableMapOf<ReadReceiptOwner, RealReadReceiptRepository>()
     private val homeStores = RaftShellScopedStoreCache<SharedHomeStore>()
     private val homeActivityStores = RaftShellScopedStoreCache<SharedActivityStore>()
+    private val homeSearchSavedStoresLock = SynchronizedObject()
+    private val homeSearchSavedStores = mutableMapOf<RaftShellStoreScope, MutableList<SharedHomeSearchSavedStore>>()
     private val homeStoreScopes = RaftShellScopedStoreCache<CoroutineScope>()
     private val homeActivityStoreScopes = RaftShellScopedStoreCache<CoroutineScope>()
     private val processReadStateV1Canary: ReadStateV1ProductionCanary by lazy {
@@ -1971,9 +1973,9 @@ internal class RaftSharedStoreProvider private constructor(
             api =
                 RaftSyncChangesNetworkApi(
                     networkClient,
-                    // Always ask for each server's Activity rows (inbox_row); `sync_inbox_rows_v0` is
-                    // retired, fully on in production.
-                    capabilities = { setOf(SYNC_CAPABILITY_INBOX_ROW) },
+                    // Always ask for each server's Activity rows (inbox_row) and saved_message
+                    // incremental sync (#raft-architecture:#84).
+                    capabilities = { setOf(SYNC_CAPABILITY_INBOX_ROW, SYNC_CAPABILITY_SAVED_MESSAGE) },
                 ),
             cursors = syncCursorStore,
             sink =
@@ -2409,6 +2411,67 @@ internal class RaftSharedStoreProvider private constructor(
         return shellComputersStores.entries().filter { (scope, _) -> scope in activeScopes }.map { it.second }.distinct()
     }
 
+    /** Registers an active [SharedHomeSearchSavedStore] for [scope] to receive `saved_message` sync updates. */
+    fun registerHomeSearchSavedStore(
+        scope: RaftShellStoreScope,
+        store: SharedHomeSearchSavedStore,
+    ): () -> Unit {
+        synchronized(homeSearchSavedStoresLock) {
+            val stores = homeSearchSavedStores.getOrPut(scope) { mutableListOf() }
+            if (stores.none { it === store }) stores += store
+        }
+        return {
+            synchronized(homeSearchSavedStoresLock) {
+                val stores = homeSearchSavedStores[scope]
+                stores?.removeAll { it === store }
+                if (stores != null && stores.isEmpty()) {
+                    homeSearchSavedStores.remove(scope)
+                }
+            }
+        }
+    }
+
+    private fun syncHomeSearchSavedStores(serverId: String): List<SharedHomeSearchSavedStore> {
+        val activeScopes = scopesForServer(serverId).toSet()
+        return synchronized(homeSearchSavedStoresLock) {
+            homeSearchSavedStores
+                .filterKeys { it in activeScopes }
+                .values
+                .flatten()
+                .distinct()
+        }
+    }
+
+    /** Local saved message IDs when an active Saved store holds a complete, non-reset snapshot. */
+    fun localSavedMessageIdsOrNull(serverId: ServerId, userId: String): Set<String>? =
+        syncHomeSearchSavedStores(serverId.value).firstNotNullOfOrNull { store ->
+            store.localSavedMessageIdsOrNull(serverId, userId)
+        }
+
+    /** Optimistically notifies active Saved stores on [serverId] of a local save accepted by the server. */
+    fun recordLocalMessageSaved(
+        serverId: String,
+        userId: String,
+        messageId: MessageId,
+        channelId: ChannelId,
+        savedAt: String? = null,
+    ) {
+        syncHomeSearchSavedStores(serverId).forEach { store ->
+            store.recordLocalSaveOptimistic(ServerId(serverId), userId, messageId, channelId, savedAt)
+        }
+    }
+
+    /** Optimistically notifies active Saved stores on [serverId] of a local unsave accepted by the server. */
+    fun recordLocalMessageUnsaved(
+        serverId: String,
+        userId: String,
+        messageId: MessageId,
+    ) {
+        syncHomeSearchSavedStores(serverId).forEach { store ->
+            store.recordLocalUnsaveOptimistic(ServerId(serverId), userId, messageId)
+        }
+    }
+
     /** The stores incremental sync writes into: every store of a shell showing the server, through its reducer. */
     private val syncStoreTargets: RaftSyncStoreTargets =
         object : RaftSyncStoreTargets {
@@ -2647,6 +2710,22 @@ internal class RaftSharedStoreProvider private constructor(
                         )
                     },
                 )
+            }
+
+            override suspend fun applySavedChanges(
+                serverId: String,
+                changes: List<RaftSyncSavedMessageChange>,
+                savedReset: RaftSyncSavedReset?,
+            ) {
+                syncHomeSearchSavedStores(serverId).forEach { store ->
+                    store.applySavedSyncChanges(serverId, changes, savedReset)
+                }
+            }
+
+            override suspend fun onSavedFullReset(serverId: String) {
+                syncHomeSearchSavedStores(serverId).forEach { store ->
+                    store.onSavedFullReset(serverId)
+                }
             }
         }
 
@@ -5937,6 +6016,9 @@ internal class RaftSharedStoreProvider private constructor(
         selectedServerStores.get(scope)?.dispose()
         homeStores.remove(scope)?.clear()
         homeActivityStores.remove(scope)?.clear()
+        synchronized(homeSearchSavedStoresLock) {
+            homeSearchSavedStores.remove(scope)
+        }
         homeStoreScopes.remove(scope)?.cancel()
         homeActivityStoreScopes.remove(scope)?.cancel()
         shellNetworkClients.remove(scope)

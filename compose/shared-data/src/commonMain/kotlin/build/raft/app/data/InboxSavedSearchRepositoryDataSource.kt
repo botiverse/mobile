@@ -153,6 +153,32 @@ private suspend fun RaftNetworkClient.saved(
         serverIdOverride = serverId
     )
 
+/**
+ * `GET /channels/saved?ids=<csv>` (`#raft-architecture:#84`): batch-hydrate specific saved
+ * message IDs (deduped, capped at [SAVED_MESSAGE_IDS_MAX], no other query params).
+ */
+@RaftCoreInternalApi fun savedByIdsRequestQuery(messageIds: List<String>): List<Pair<String, String>> =
+    listOf(
+        "ids" to messageIds
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(SAVED_MESSAGE_IDS_MAX)
+            .joinToString(",")
+    )
+
+private suspend fun RaftNetworkClient.savedByIds(
+    priority: DataRequestPriority,
+    messageIds: List<String>,
+    serverId: ServerId,
+): HomeNetworkResponse =
+    request(
+        priority,
+        "channels/saved",
+        query = savedByIdsRequestQuery(messageIds),
+        serverIdOverride = serverId,
+    )
+
 private suspend fun RaftNetworkClient.saveMessage(
     priority: DataRequestPriority,
     bodyText: String,
@@ -427,6 +453,33 @@ class RealSavedRepository(
         offset: Int,
         limit: Int
     ): DataResult<SavedSnapshot> = load(serverId, limit, offset, priority = DataRequestPriority.Visible)
+
+    override suspend fun loadByIds(
+        serverId: ServerId,
+        messageIds: List<String>,
+        priority: DataRequestPriority,
+    ): DataResult<List<InboxItem>> {
+        sessionStore.serverContext(serverId) ?: return authRequired()
+        val normalizedIds =
+            messageIds
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(SAVED_MESSAGE_IDS_MAX)
+        if (normalizedIds.isEmpty()) return DataResult.Content(emptyList())
+        return executeInboxLike(
+            emptyReason = EmptyReason.NoInboxItems,
+            block = { networkClient.savedByIds(priority, normalizedIds, serverId) },
+            errorTextDecoder = HomeNetworkResponse::savedRouteErrorTextOrNull,
+            source = "saved_by_ids",
+            warningLogger = warningLogger,
+            mapper = { bodyText ->
+                val parsed = parseSharedSavedItems(bodyText)
+                    ?: throw IllegalStateException("Saved by ids response missing saved list")
+                parsed.items
+            },
+        )
+    }
 
     override suspend fun saveMessage(
         serverId: ServerId,

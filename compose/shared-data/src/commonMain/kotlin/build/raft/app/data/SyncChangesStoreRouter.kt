@@ -133,6 +133,23 @@ import kotlinx.serialization.json.JsonPrimitive
      * viewer can no longer read is not a failure).
      */
     suspend fun refreshTasks(serverId: String, channelIds: Set<String>?, reason: String): Boolean = true
+
+    /**
+     * `saved_message` changes (`saved_message` capability, `#raft-architecture:#84`), in seq
+     * order, plus optional top-level [savedReset] (`access_lost`), routed into every active
+     * [SharedHomeSearchSavedStore] showing [serverId].
+     */
+    suspend fun applySavedChanges(
+        serverId: String,
+        changes: List<RaftSyncSavedMessageChange>,
+        savedReset: RaftSyncSavedReset?,
+    ) = Unit
+
+    /**
+     * Full stream `reset`: mark local saved state on [serverId] as needing a fresh snapshot and
+     * reload Saved if followed/loaded.
+     */
+    suspend fun onSavedFullReset(serverId: String) = Unit
 }
 
 /** What the Activity stores did with a page's `inbox_row` changes ([RaftSyncStoreTargets.applyInboxRows]). */
@@ -346,6 +363,10 @@ import kotlinx.serialization.json.JsonPrimitive
         refreshActivity(scope.serverId, "sync_$reason")
     }
 
+    override suspend fun onSavedFullReset(scope: RaftSyncScope, reason: String) {
+        targets.onSavedFullReset(scope.serverId)
+    }
+
     override suspend fun retakeFailedReloads(scope: RaftSyncScope) {
         val serverId = scope.serverId
         val retakes = ledger.takeRetakes(serverId)
@@ -548,6 +569,19 @@ import kotlinx.serialization.json.JsonPrimitive
             }
         }
 
+        // Saved messages (`saved_message` capability, #raft-architecture:#84): apply relation
+        // upserts/deletes in seq order and honor savedReset (retake Saved snapshot while keeping cursor).
+        val effectiveSavedReset =
+            plan.savedReset
+                ?: if (plan.savedResnapshotRequested) {
+                    RaftSyncSavedReset(reason = "unknown_op", snapshots = listOf("saved"))
+                } else {
+                    null
+                }
+        if (plan.savedMessageChanges.isNotEmpty() || effectiveSavedReset != null) {
+            targets.applySavedChanges(serverId, plan.savedMessageChanges, effectiveSavedReset)
+        }
+
         if (resnapshot.isNotEmpty()) {
             // Snapshots of an added channel scope: only that channel's member roster.
             val channelIds = plan.addedChannelIds.takeIf { it.isNotEmpty() && !serverRemoved }
@@ -566,7 +600,9 @@ import kotlinx.serialization.json.JsonPrimitive
                 "tasks=${taskMutations.size}/${plan.taskChanges.size} taskResnapshot=${taskResnapshotChannels.size}" +
                 (if (taskMalformedCount > 0) " taskMalformed=$taskMalformedCount" else "") +
                 " inboxRows=${settledRows.size}/${plan.inboxRows.size}" +
-                (if (plan.inboxRows.isNotEmpty() && inboxRows == RaftSyncInboxRowsOutcome.NotApplied) " inboxRowsApplied=false" else "")
+                (if (plan.inboxRows.isNotEmpty() && inboxRows == RaftSyncInboxRowsOutcome.NotApplied) " inboxRowsApplied=false" else "") +
+                (if (plan.savedMessageChanges.isNotEmpty()) " savedMessages=${plan.savedMessageChanges.size}" else "") +
+                (effectiveSavedReset?.let { " savedReset=${it.reason}" } ?: "")
         )
         return settledRows.size
     }

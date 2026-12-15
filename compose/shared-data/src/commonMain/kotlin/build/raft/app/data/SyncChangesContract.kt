@@ -244,6 +244,26 @@ sealed interface RaftSyncChange {
         val channelId: String,
     ) : RaftSyncTaskChange
 
+    /**
+     * `saved_message` upsert (`saved_message` capability, `#raft-architecture:#84`):
+     * [id] is the saved message id; [row] carries only the save relationship
+     * (`{ messageId, channelId, savedAt }`).
+     */
+    data class SavedMessageUpsert(
+        override val seq: Long,
+        override val id: String,
+        val row: RaftSyncSavedMessageRow,
+    ) : RaftSyncSavedMessageChange
+
+    /**
+     * `saved_message` delete (`saved_message` capability, `#raft-architecture:#84`):
+     * [id] is the message id removed from Saved (unsaved, deleted, or personally hidden).
+     */
+    data class SavedMessageDelete(
+        override val seq: Long,
+        override val id: String,
+    ) : RaftSyncSavedMessageChange
+
     /** A known entity with an op this client does not know: retake that entity's snapshots. */
     data class Resnapshot(
         override val seq: Long,
@@ -286,8 +306,36 @@ sealed interface RaftSyncInboxRowChange : RaftSyncChange {
 /** A `task` change ([RaftSyncChange.TaskUpsert] / [RaftSyncChange.TaskDelete] / [RaftSyncChange.TaskResnapshot]). */
 sealed interface RaftSyncTaskChange : RaftSyncChange
 
+/** A `saved_message` change ([RaftSyncChange.SavedMessageUpsert] / [RaftSyncChange.SavedMessageDelete]); [id] is the message id. */
+sealed interface RaftSyncSavedMessageChange : RaftSyncChange {
+    val id: String
+}
+
 /** The capability name asking for `inbox_row` changes (slock `SYNC_CAPABILITY_INBOX_ROW`). */
 const val SYNC_CAPABILITY_INBOX_ROW: String = "inbox_row"
+
+/** The capability name asking for `saved_message` changes and `savedReset` (slock `SYNC_CAPABILITY_SAVED_MESSAGE`). */
+const val SYNC_CAPABILITY_SAVED_MESSAGE: String = "saved_message"
+
+/** Maximum distinct message IDs accepted by `GET /api/channels/saved?ids=...` (slock `SAVED_MESSAGE_IDS_MAX`). */
+const val SAVED_MESSAGE_IDS_MAX: Int = 50
+
+/** Save relationship row carried by a `saved_message` upsert (`SyncSavedMessageRow`). */
+data class RaftSyncSavedMessageRow(
+    val messageId: String,
+    val channelId: String,
+    val savedAt: String,
+)
+
+/**
+ * `savedReset` (`saved_message` capability): retake the Saved snapshot (`GET /api/channels/saved`)
+ * because the viewer lost access to a channel or thread; the page's changes still apply and the
+ * cursor continues unchanged.
+ */
+data class RaftSyncSavedReset(
+    val reason: String,
+    val snapshots: List<String> = listOf("saved"),
+)
 
 /** Why an `inbox_row` upsert was rebuilt (informational: every source applies the same way). */
 enum class RaftSyncInboxRowSource {
@@ -337,6 +385,8 @@ data class RaftSyncChangesPage(
     val inboxReset: RaftSyncInboxReset? = null,
     /** inbox_row capability: pull again after about this many milliseconds (a row is held back). */
     val retryAfterMillis: Long? = null,
+    /** saved_message capability: retake the Saved snapshot (the changes still apply). */
+    val savedReset: RaftSyncSavedReset? = null,
 )
 
 @Serializable
@@ -347,10 +397,17 @@ private data class SyncChangesResponseWire(
     val reset: SyncResetWire? = null,
     val inboxReset: SyncInboxResetWire? = null,
     val retryAfterMs: Double? = null,
+    val savedReset: SyncSavedResetWire? = null,
 )
 
 @Serializable
 private data class SyncInboxResetWire(
+    val reason: String,
+    val snapshots: List<String> = emptyList(),
+)
+
+@Serializable
+private data class SyncSavedResetWire(
     val reason: String,
     val snapshots: List<String> = emptyList(),
 )
@@ -413,10 +470,19 @@ fun parseSyncChangesPage(
             RaftSyncInboxReset(reset.reason)
         },
         retryAfterMillis = wire.retryAfterMs?.takeIf { it.isFinite() && it >= 0.0 }?.toLong(),
+        savedReset = wire.savedReset?.let { reset ->
+            if (reset.reason !in SyncSavedResetReasons) {
+                reportUnknownTypeDropped(
+                    "sync_changes", "saved_reset_reason", reset.reason, fallback = "saved_snapshot", diagnostics = diagnostics,
+                )
+            }
+            RaftSyncSavedReset(reason = reset.reason, snapshots = reset.snapshots)
+        },
     )
 }
 
 private val SyncInboxResetReasons = setOf("init", "too_many", "held_too_long", "rows_unavailable")
+private val SyncSavedResetReasons = setOf("access_lost")
 
 private sealed interface ParsedSyncChange {
     data class Known(val change: RaftSyncChange) : ParsedSyncChange
@@ -457,6 +523,7 @@ private fun parseSyncChange(element: JsonObject, diagnostics: (String) -> Unit):
             )
         "scope" -> ParsedSyncChange.Known(parseScopeChange(element, seq, id, op))
         "inbox_row" -> parseInboxRowChange(element, seq, id, op, diagnostics)
+        "saved_message" -> parseSavedMessageChange(element, seq, id, op, diagnostics)
         else -> {
             // Skipped on purpose (the log moves on), but never silently.
             reportUnknownTypeDropped("sync_changes", "entity", entity, diagnostics = diagnostics)
@@ -597,6 +664,41 @@ private fun parseInboxRowChange(
         }
     }
 }
+
+/**
+ * A `saved_message` change (`saved_message` capability, `#raft-architecture:#84`):
+ * - `upsert`: carries `{ messageId, channelId, savedAt }` in `row`.
+ * - `delete`: removes `id` from local saved state.
+ * - unknown `op`: reported and asks for a Saved snapshot reload without touching shared snapshots.
+ */
+private fun parseSavedMessageChange(
+    element: JsonObject,
+    seq: Long,
+    id: String,
+    op: String,
+    diagnostics: (String) -> Unit,
+): ParsedSyncChange =
+    when (op) {
+        "upsert" -> {
+            val row = element["row"] as? JsonObject ?: return ParsedSyncChange.Malformed
+            val messageId = row.stringField("messageId") ?: return ParsedSyncChange.Malformed
+            val channelId = row.stringField("channelId") ?: return ParsedSyncChange.Malformed
+            val savedAt = row.stringField("savedAt") ?: return ParsedSyncChange.Malformed
+            if (messageId != id) return ParsedSyncChange.Malformed
+            ParsedSyncChange.Known(
+                RaftSyncChange.SavedMessageUpsert(
+                    seq = seq,
+                    id = id,
+                    row = RaftSyncSavedMessageRow(messageId = messageId, channelId = channelId, savedAt = savedAt),
+                )
+            )
+        }
+        "delete" -> ParsedSyncChange.Known(RaftSyncChange.SavedMessageDelete(seq = seq, id = id))
+        else -> {
+            reportUnknownTypeDropped("sync_changes", "saved_message_op", op, fallback = "saved_snapshot", diagnostics = diagnostics)
+            ParsedSyncChange.Known(RaftSyncChange.Resnapshot(seq, "saved_message", op, emptySet()))
+        }
+    }
 
 private fun parseScopeChange(element: JsonObject, seq: Long, id: String, op: String): RaftSyncChange {
     val kind =
