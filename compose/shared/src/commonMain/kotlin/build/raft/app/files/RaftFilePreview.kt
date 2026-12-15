@@ -145,6 +145,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -2066,6 +2067,15 @@ private fun RaftFilePreviewStandalonePageContent() {
     }
     var attachmentCommentsState by remember(payload.attachmentId) {
         mutableStateOf<ThreadAttachmentCommentsDialogState?>(null)
+    }
+    val videoHandoffCoordinator = LocalRaftInlineVideoHandoff.current
+    DisposableEffect(payload.attachmentId, videoHandoffCoordinator) {
+        val attachmentId = payload.attachmentId
+        onDispose {
+            if (attachmentId.isNotBlank()) {
+                videoHandoffCoordinator.dropHandoff(attachmentId)
+            }
+        }
     }
     // The latest comment-chip jump into the open video (web registerVideoTimestampJumpHandler).
     var videoCommentJump by remember(payload.attachmentId) {
@@ -9899,6 +9909,7 @@ internal fun RaftFilePreviewPayloadContent(
                 RaftFilePreviewVideoPanel(
                     source = payload.videoUrl.orEmpty(),
                     playbackIdentityKey = payload.attachmentId.ifBlank { payload.videoUrl.orEmpty() },
+                    handoffAttachmentId = payload.attachmentId.takeIf { !payload.audioOnly && it.isNotBlank() },
                     name = payload.name.ifBlank { payload.path },
                     meta = payload.meta,
                     fallbackMessage = payload.localizedMessage(),
@@ -10235,8 +10246,43 @@ internal fun RaftFilePreviewPayload.previewIconName(): RaftLucideIconName =
         else -> raftFilePreviewFileIconName(this)
     }
 
+/** Draws the file preview video/audio surface: platform player in production, fakeable in UI tests. */
+internal typealias RaftFilePreviewVideoPlayerSlot =
+    @Composable (
+        source: String,
+        playControl: VideoPlayControl,
+        seekRequest: RaftFilePreviewVideoSeekRequest?,
+        onPlayStateChanged: (PlayState) -> Unit,
+        onPlayTimeChanged: (currentMs: Int, totalMs: Int) -> Unit,
+        onFirstFrame: () -> Unit,
+        modifier: Modifier
+    ) -> Unit
+
+internal val LocalRaftFilePreviewVideoPlayer =
+    staticCompositionLocalOf<RaftFilePreviewVideoPlayerSlot> {
+        { source, playControl, seekRequest, onPlayStateChanged, onPlayTimeChanged, onFirstFrame, modifier ->
+            RaftFilePreviewKuiklyVideo(
+                source = source,
+                playControl = playControl,
+                seekRequest = seekRequest,
+                onPlayStateChanged = onPlayStateChanged,
+                onPlayTimeChanged = onPlayTimeChanged,
+                onFirstFrame = onFirstFrame,
+                modifier = modifier
+            )
+        }
+    }
+
+private const val FILE_PREVIEW_HANDOFF_PREPLAY_NUDGE_MS = 40
+
+/** Non-snapshot tracker for source upgrades and one-shot handoff application within a video preview session. */
+private class RaftFilePreviewVideoSourceTracker(
+    var previousSource: String,
+    var handoffApplied: Boolean = false,
+)
+
 @Composable
-private fun RaftFilePreviewVideoPanel(
+internal fun RaftFilePreviewVideoPanel(
     source: String,
     name: String,
     meta: String,
@@ -10245,26 +10291,64 @@ private fun RaftFilePreviewVideoPanel(
     videoComments: RaftFilePreviewVideoComments? = null,
     engine: RaftVideoPlaybackEngine = RaftVideoPlaybackEngine.Platform,
     playbackIdentityKey: String = source,
+    handoffAttachmentId: String? = null,
     /** VLC could not open [source] ([raftVideoFallbackEngineOpenFailed]). */
     onOpenFailed: (source: String) -> Unit = {},
     /** A local `file://` / `content://` source failed before playing; caller falls back to remote URL. */
     onLocalSourceFailed: (source: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var previousSource by remember(playbackIdentityKey) { mutableStateOf(source) }
-    var lastObservedPositionMs by remember(playbackIdentityKey) { mutableStateOf(0) }
-    var wasPlayingBeforeUpgrade by remember(playbackIdentityKey) { mutableStateOf(false) }
+    val handoffCoordinator = LocalRaftInlineVideoHandoff.current
+    val initialHandoff =
+        remember(playbackIdentityKey, handoffAttachmentId, audioOnly, handoffCoordinator) {
+            if (!audioOnly && !handoffAttachmentId.isNullOrBlank()) {
+                handoffCoordinator.takeHandoff(handoffAttachmentId)
+            } else {
+                null
+            }
+        }
+    val sourceTracker = remember(playbackIdentityKey) { RaftFilePreviewVideoSourceTracker(previousSource = source) }
+    var lastObservedPositionMs by remember(playbackIdentityKey) { mutableStateOf(initialHandoff?.positionMs ?: 0) }
+    var wasPlayingBeforeUpgrade by remember(playbackIdentityKey) { mutableStateOf(initialHandoff?.wasPlaying == true) }
+    val currentHandoffCoordinator by rememberUpdatedState(handoffCoordinator)
+    DisposableEffect(playbackIdentityKey, initialHandoff) {
+        onDispose {
+            if (initialHandoff != null) {
+                currentHandoffCoordinator.returnToInline(
+                    attachmentId = initialHandoff.attachmentId,
+                    positionMs = lastObservedPositionMs,
+                )
+            }
+        }
+    }
     val upgradedToLocal =
-        previousSource != source &&
-            !previousSource.isLocalAttachmentPlaybackUri() &&
+        sourceTracker.previousSource != source &&
+            !sourceTracker.previousSource.isLocalAttachmentPlaybackUri() &&
             source.isLocalAttachmentPlaybackUri()
-    val resumeTimeMsOnUpgrade = if (upgradedToLocal && lastObservedPositionMs > 0) lastObservedPositionMs else 0
-    val autoPlayOnUpgrade = upgradedToLocal && wasPlayingBeforeUpgrade
-    if (previousSource != source) {
-        previousSource = source
+    val applyHandoffNow = !sourceTracker.handoffApplied && source.isNotBlank() && initialHandoff != null
+    val initialResumeTimeMs =
+        when {
+            upgradedToLocal && lastObservedPositionMs > 0 -> lastObservedPositionMs
+            applyHandoffNow -> initialHandoff.positionMs
+            else -> 0
+        }
+    val autoPlayNow =
+        when {
+            upgradedToLocal -> wasPlayingBeforeUpgrade
+            applyHandoffNow -> initialHandoff.wasPlaying
+            else -> false
+        }
+    if (applyHandoffNow) {
+        sourceTracker.handoffApplied = true
+    }
+    if (sourceTracker.previousSource != source) {
+        sourceTracker.previousSource = source
+    }
+    var awaitingInitialHandoffSeek by remember(source) {
+        mutableStateOf(initialResumeTimeMs > FILE_PREVIEW_HANDOFF_PREPLAY_NUDGE_MS)
     }
     var playControl by remember(source) {
-        mutableStateOf(if (autoPlayOnUpgrade) VideoPlayControl.PLAY else VideoPlayControl.PREPLAY)
+        mutableStateOf(if (autoPlayNow) VideoPlayControl.PLAY else VideoPlayControl.PREPLAY)
     }
     var playState by remember(source) { mutableStateOf(PlayState.NONE) }
     var everPlayed by remember(source) { mutableStateOf(false) }
@@ -10278,11 +10362,11 @@ private fun RaftFilePreviewVideoPanel(
         }
     }
     var firstFrameVisible by remember(source) { mutableStateOf(false) }
-    var currentTimeMs by remember(source) { mutableStateOf(resumeTimeMsOnUpgrade) }
+    var currentTimeMs by remember(source) { mutableStateOf(initialResumeTimeMs) }
     var totalTimeMs by remember(source) { mutableStateOf(0) }
     var seekRequest by remember(source) {
         mutableStateOf(
-            if (resumeTimeMsOnUpgrade > 0) RaftFilePreviewVideoSeekRequest(id = 1, timeMs = resumeTimeMsOnUpgrade) else null
+            if (initialResumeTimeMs > 0) RaftFilePreviewVideoSeekRequest(id = 1, timeMs = initialResumeTimeMs) else null
         )
     }
     val canPlay = source.isNotBlank()
@@ -10301,8 +10385,10 @@ private fun RaftFilePreviewVideoPanel(
             currentTimeMs = currentTimeMs,
             onJump = { timeMs ->
                 // web seek coalescer: pause, then seek; a jump never starts playback.
+                awaitingInitialHandoffSeek = false
                 playControl = VideoPlayControl.PAUSE
                 currentTimeMs = timeMs
+                lastObservedPositionMs = timeMs
                 seekRequest = seekRequest.nextVideoSeekRequest(timeMs)
             }
         )
@@ -10330,11 +10416,12 @@ private fun RaftFilePreviewVideoPanel(
                     LocalRaftVideoPlayerAudioOnly provides audioOnly,
                     LocalRaftVideoPlaybackEngine provides engine
                 ) {
-                    RaftFilePreviewKuiklyVideo(
-                        source = source,
-                        playControl = playControl,
-                        seekRequest = seekRequest,
-                        onPlayStateChanged = { state ->
+                    LocalRaftFilePreviewVideoPlayer.current(
+                        source,
+                        playControl,
+                        seekRequest,
+                        { state ->
+                            val previousState = playState
                             playState = state
                             if (state == PlayState.PLAYING) {
                                 everPlayed = true
@@ -10342,28 +10429,45 @@ private fun RaftFilePreviewVideoPanel(
                             } else if (state == PlayState.PAUSED || state == PlayState.PLAY_END) {
                                 wasPlayingBeforeUpgrade = false
                             }
-                            // The native controller plays and pauses without going through
-                            // playControl; mirror it so a comment jump's PAUSE is always a change
-                            // the player applies.
-                            if (videoComments != null && nativeController) {
+                            if (state == PlayState.PLAY_END) {
+                                awaitingInitialHandoffSeek = false
+                            }
+                            // Mirror active playback transitions into playControl so a later PAUSE
+                            // (comment jump) or PLAY (resuming after another player paused this
+                            // one) is always a distinct transition, without turning initial PREPLAY
+                            // or pre-playback PAUSED callbacks into unwanted PAUSE commands.
+                            if (state == PlayState.PLAYING) {
                                 playControl = raftVideoCommentMirroredPlayControl(playControl, state)
+                            } else if (
+                                state == PlayState.PAUSED &&
+                                    playControl == VideoPlayControl.PLAY &&
+                                    (previousState == PlayState.PLAYING || previousState == PlayState.BUFFERING)
+                            ) {
+                                playControl = raftVideoCommentMirroredPlayControl(playControl, state)
+                            } else if (state == PlayState.PLAY_END && playControl == VideoPlayControl.PLAY && !nativeController) {
+                                playControl = VideoPlayControl.PAUSE
                             }
                         },
-                        onPlayTimeChanged = { current, total ->
+                        { current, total ->
                             val (safeCurrent, safeTotal) =
                                 raftVideoProgressForUi(
                                     currentMs = current,
                                     durationMs = total,
                                     terminal = playState == PlayState.PLAY_END,
                                 )
-                            currentTimeMs = safeCurrent
-                            lastObservedPositionMs = safeCurrent
                             totalTimeMs = safeTotal
+                            if (!awaitingInitialHandoffSeek || safeCurrent > FILE_PREVIEW_HANDOFF_PREPLAY_NUDGE_MS) {
+                                if (awaitingInitialHandoffSeek && safeCurrent > FILE_PREVIEW_HANDOFF_PREPLAY_NUDGE_MS) {
+                                    awaitingInitialHandoffSeek = false
+                                }
+                                currentTimeMs = safeCurrent
+                                lastObservedPositionMs = safeCurrent
+                            }
                         },
-                        onFirstFrame = {
+                        {
                             firstFrameVisible = true
                         },
-                        modifier = Modifier.fillMaxSize()
+                        Modifier.fillMaxSize()
                     )
                 }
             }
@@ -10403,7 +10507,9 @@ private fun RaftFilePreviewVideoPanel(
                     },
                     onSeek = { seekTimeMs ->
                         val nextTime = seekTimeMs.coerceIn(0, totalTimeMs.coerceAtLeast(0))
+                        awaitingInitialHandoffSeek = false
                         currentTimeMs = nextTime
+                        lastObservedPositionMs = nextTime
                         if (playState == PlayState.PLAY_END) {
                             playState = PlayState.PAUSED
                         }

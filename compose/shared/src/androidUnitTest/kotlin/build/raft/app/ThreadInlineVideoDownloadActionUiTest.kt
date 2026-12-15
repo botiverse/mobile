@@ -87,7 +87,7 @@ class ThreadInlineVideoDownloadActionUiTest {
                 LocalThreadInlineVideoPreviewHost provides host,
                 LocalThreadAttachmentDownloadHost provides downloadHost,
                 // A prepared player: reports its first frame at once, so no spinner keeps the test from idling.
-                LocalThreadInlineVideoPlayer provides { _, _, onPlayStateChanged, onFirstFrame, modifier ->
+                LocalThreadInlineVideoPlayer provides { _, _, _, onPlayStateChanged, _, onFirstFrame, modifier ->
                     LaunchedEffect(Unit) {
                         onPlayStateChanged(PlayState.PAUSED)
                         onFirstFrame()

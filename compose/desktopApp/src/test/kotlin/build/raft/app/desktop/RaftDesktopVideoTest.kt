@@ -1,6 +1,7 @@
 package build.raft.app.desktop
 
 import androidx.compose.ui.input.key.Key
+import build.raft.app.RaftActiveMediaPlaybackCoordinator
 import build.raft.app.RaftDesktopMediaRoute
 import build.raft.app.RaftDesktopVideoController
 import build.raft.app.RaftDesktopVideoEngine
@@ -277,5 +278,83 @@ class RaftDesktopVideoTest {
         assertFalse(RaftDesktopVideoSupport.platformSupported("Linux", "6.12"))
         assertFalse(RaftDesktopVideoSupport.platformSupported("Windows 11", "10.0"))
         assertFalse(RaftDesktopVideoSupport.platformSupported(null, "14.0"))
+    }
+
+    @Test
+    fun deferredInitialSeekAppliesOnceMediaDurationArrives() {
+        val engine = FakeEngine()
+        val controller = RaftDesktopVideoController(src, engine)
+        controller.applyPlayControl(VideoPlayControl.PLAY)
+        controller.applySeekRequest(1, 4_000)
+        assertTrue(engine.calls.none { it.startsWith("seek") }, "waits for duration before seeking")
+
+        ready(engine, durationSeconds = 10.0)
+        engine.isPlaying = true
+        val snap = controller.poll()
+        assertEquals(listOf("seek(0.4)"), engine.calls.filter { it.startsWith("seek") })
+        assertEquals(4_000, snap.currentMs)
+    }
+
+    @Test
+    fun playbackCoordinatorPausesPreviousDesktopVideoWithoutInterruptingSilentWarmUp() {
+        val coordinator = RaftActiveMediaPlaybackCoordinator()
+        val engineA = FakeEngine()
+        val engineB = FakeEngine()
+        val controllerA = RaftDesktopVideoController(src, engineA, coordinator)
+        val controllerB = RaftDesktopVideoController("https://files.example/second.mp4", engineB, coordinator)
+
+        controllerA.applyPlayControl(VideoPlayControl.PREPLAY)
+        ready(engineA, durationSeconds = 20.0)
+        pollUntilFirstFrame(controllerA, engineA)
+        controllerA.togglePlay()
+        assertTrue(engineA.isPlaying)
+
+        // PREPLAY silent warm-up on B must not pause playing A.
+        controllerB.applyPlayControl(VideoPlayControl.PREPLAY)
+        ready(engineB, durationSeconds = 20.0)
+        pollUntilFirstFrame(controllerB, engineB)
+        assertTrue(engineA.isPlaying, "silent first-frame warm-up must not pause another playing video")
+
+        // User starting playback on B pauses A immediately.
+        controllerB.togglePlay()
+        assertTrue(engineB.isPlaying)
+        assertFalse(engineA.isPlaying, "starting playback on B must pause A")
+
+        // Resuming A pauses B.
+        controllerA.togglePlay()
+        assertTrue(engineA.isPlaying)
+        assertFalse(engineB.isPlaying, "resuming A must pause B")
+
+        controllerA.release()
+        controllerB.release()
+    }
+
+    @Test
+    fun displacingInFlightAutoplayKeepsFirstDesktopVideoPausedOnceItLoads() {
+        val coordinator = RaftActiveMediaPlaybackCoordinator()
+        val engineA = FakeEngine()
+        val engineB = FakeEngine()
+        val controllerA = RaftDesktopVideoController(src, engineA, coordinator)
+        val controllerB = RaftDesktopVideoController("https://files.example/second.mp4", engineB, coordinator)
+
+        // Controller A starts async open(autoplay = true); engineA is not playing yet.
+        controllerA.applyPlayControl(VideoPlayControl.PLAY)
+        assertFalse(engineA.isPlaying)
+
+        // Controller B starts playing before A finishes loading -> A is displaced.
+        controllerB.applyPlayControl(VideoPlayControl.PLAY)
+        ready(engineB, durationSeconds = 10.0)
+        engineB.isPlaying = true
+
+        // Later A finishes opening and AVFoundation flips engineA.isPlaying = true; poll() pauses it.
+        ready(engineA, durationSeconds = 10.0)
+        engineA.isPlaying = true
+        val snapA = controllerA.poll()
+        assertFalse(engineA.isPlaying, "displaced in-flight autoplay must pause on poll")
+        assertEquals(PlayState.PAUSED, snapA.state)
+        assertTrue(engineB.isPlaying)
+
+        controllerA.release()
+        controllerB.release()
     }
 }

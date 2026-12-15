@@ -101,7 +101,14 @@ internal actual fun RaftPlatformVideoPlayer(
         val firstFrameCallback by rememberUpdatedState(onFirstFrame)
         key(source) {
             val playerState = remember { createVideoPlayerState() }
-            val controller = remember { RaftDesktopVideoController(source, RaftComposeMediaPlayerEngine(playerState)) }
+            val controller =
+                remember {
+                    RaftDesktopVideoController(
+                        source = source,
+                        engine = RaftComposeMediaPlayerEngine(playerState),
+                        playbackCoordinator = RaftProcessActiveMediaPlaybackCoordinator,
+                    )
+                }
             DisposableEffect(controller) {
                 playerState.loop = false
                 playerState.onPlaybackEnded = { controller.onEnded() }

@@ -99,7 +99,7 @@ class ThreadInlineMediaLifecycleUiTest {
                 LocalRaftPageActive provides pageActive,
                 LocalThreadShareCaptureActive provides shareCapture,
                 LocalThreadInlineVideoPreviewHost provides host,
-                LocalThreadInlineVideoPlayer provides { source, control, onState, onFirstFrame, modifier ->
+                LocalThreadInlineVideoPlayer provides { source, control, _, onState, _, onFirstFrame, modifier ->
                     val role = LocalRaftVideoPlayerRole.current
                     DisposableEffect(source) {
                         activePlayerCount += 1
@@ -423,6 +423,133 @@ class ThreadInlineMediaLifecycleUiTest {
 
         view.stop()
         assertEquals(0, budget.activeInlineCount())
+    }
+
+    @Test
+    @androidx.annotation.OptIn(UnstableApi::class)
+    fun androidVideoViewPausesPreviouslyPlayingMediaAcrossInlineAudioVideoAndPreview() {
+        val activity = activities.launch()
+        val budget = RaftMediaPlayerBudget(maxInlinePlayers = 2)
+        val coordinator = RaftActiveMediaPlaybackCoordinator()
+        val createdPlayers = mutableListOf<FakeExoPlayerHandle>()
+        val factory: (android.content.Context, RaftAndroidVideoBufferPolicy) -> ExoPlayer = { _, policy ->
+            FakeExoPlayerHandle(policy).also { createdPlayers += it }.proxy
+        }
+
+        val inlineVideoStates = mutableListOf<PlayState>()
+        val inlineVideo =
+            RaftAndroidVideoView(
+                context = activity,
+                src = "https://cdn.example/video.mp4",
+                audioOnly = false,
+                callbacks =
+                    object : RaftAndroidVideoView.Callbacks {
+                        override fun onPlayState(state: PlayState) {
+                            inlineVideoStates += state
+                        }
+
+                        override fun onPlayTime(currentMs: Long, totalMs: Long) = Unit
+
+                        override fun onFirstFrame() = Unit
+                    },
+                role = RaftMediaPlayerRole.InlineVideo,
+                budget = budget,
+                playbackCoordinator = coordinator,
+                playerFactory = factory,
+            )
+        val inlineAudioStates = mutableListOf<PlayState>()
+        val inlineAudio =
+            RaftAndroidVideoView(
+                context = activity,
+                src = "https://cdn.example/voice.m4a",
+                audioOnly = true,
+                callbacks =
+                    object : RaftAndroidVideoView.Callbacks {
+                        override fun onPlayState(state: PlayState) {
+                            inlineAudioStates += state
+                        }
+
+                        override fun onPlayTime(currentMs: Long, totalMs: Long) = Unit
+
+                        override fun onFirstFrame() = Unit
+                    },
+                role = RaftMediaPlayerRole.InlineAudio,
+                budget = budget,
+                playbackCoordinator = coordinator,
+                playerFactory = factory,
+            )
+        val previewStates = mutableListOf<PlayState>()
+        val previewVideo =
+            RaftAndroidVideoView(
+                context = activity,
+                src = "https://cdn.example/preview.mp4",
+                audioOnly = false,
+                callbacks =
+                    object : RaftAndroidVideoView.Callbacks {
+                        override fun onPlayState(state: PlayState) {
+                            previewStates += state
+                        }
+
+                        override fun onPlayTime(currentMs: Long, totalMs: Long) = Unit
+
+                        override fun onFirstFrame() = Unit
+                    },
+                role = RaftMediaPlayerRole.FilePreview,
+                budget = budget,
+                playbackCoordinator = coordinator,
+                playerFactory = factory,
+            )
+
+        // Start inline video playback.
+        inlineVideo.applyPlayControl(VideoPlayControl.PLAY)
+        val pVideo = createdPlayers.last()
+        pVideo.dispatchPlaybackState(Player.STATE_READY)
+        assertTrue(pVideo.playWhenReady)
+        assertEquals(PlayState.PLAYING, inlineVideoStates.last())
+
+        // Starting inline audio immediately pauses the inline video.
+        inlineAudio.applyPlayControl(VideoPlayControl.PLAY)
+        val pAudio = createdPlayers.last()
+        pAudio.dispatchPlaybackState(Player.STATE_READY)
+        assertFalse(pVideo.playWhenReady, "starting inline audio must pause playing inline video")
+        assertEquals(1, pVideo.pauseCalls)
+        assertEquals(PlayState.PAUSED, inlineVideoStates.last())
+        assertTrue(pAudio.playWhenReady)
+        assertEquals(PlayState.PLAYING, inlineAudioStates.last())
+
+        // Starting file preview pauses inline audio.
+        previewVideo.applyPlayControl(VideoPlayControl.PLAY)
+        val pPreview = createdPlayers.last()
+        pPreview.dispatchPlaybackState(Player.STATE_READY)
+        assertFalse(pAudio.playWhenReady, "starting file preview must pause playing inline audio")
+        assertEquals(1, pAudio.pauseCalls)
+        assertEquals(PlayState.PAUSED, inlineAudioStates.last())
+        assertTrue(pPreview.playWhenReady)
+        assertEquals(PlayState.PLAYING, previewStates.last())
+
+        // Resuming inline video via native tap wakes a fresh ExoPlayer (FilePreview reclaimed idle
+        // inline decoders) and pauses file preview.
+        assertEquals(1, pVideo.releaseCalls, "FilePreview reclaims already-paused idle inline video")
+        inlineVideo.togglePlayOrReplay()
+        val pVideoResumed = createdPlayers.last()
+        assertTrue(pVideoResumed.playWhenReady)
+        assertFalse(pPreview.playWhenReady, "resuming inline video must pause file preview")
+        assertEquals(1, pPreview.pauseCalls)
+        assertEquals(PlayState.PAUSED, previewStates.last())
+
+        // Displacing a player while it is buffering with playWhenReady = true pauses it immediately.
+        pVideoResumed.dispatchPlaybackState(Player.STATE_BUFFERING)
+        assertTrue(inlineVideo.uiState.isBuffering)
+        inlineAudio.togglePlayOrReplay()
+        assertFalse(pVideoResumed.playWhenReady, "buffering player must pause when displaced")
+        assertFalse(inlineVideo.uiState.isBuffering)
+        assertEquals(PlayState.PAUSED, inlineVideoStates.last())
+
+        inlineVideo.stop()
+        inlineAudio.stop()
+        previewVideo.stop()
+        assertNull(coordinator.activeTokenForTest())
+        assertEquals(0, budget.activeCount())
     }
 
     private object NoopVideoCallbacks : RaftAndroidVideoView.Callbacks {

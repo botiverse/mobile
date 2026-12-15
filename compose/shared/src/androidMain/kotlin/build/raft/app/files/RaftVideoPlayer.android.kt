@@ -174,6 +174,7 @@ internal class RaftAndroidVideoView(
     private val callbacks: Callbacks,
     private val role: RaftMediaPlayerRole = RaftMediaPlayerRole.FilePreview,
     private val budget: RaftMediaPlayerBudget = RaftProcessMediaPlayerBudget,
+    private val playbackCoordinator: RaftActiveMediaPlaybackCoordinator = RaftProcessActiveMediaPlaybackCoordinator,
     private val playerFactory: (Context, RaftAndroidVideoBufferPolicy) -> ExoPlayer = { ctx, policy ->
         ExoPlayer.Builder(ctx)
             .setLoadControl(buildRaftAndroidLoadControl(policy))
@@ -229,6 +230,7 @@ internal class RaftAndroidVideoView(
 
     private var player: ExoPlayer? = null
     private var budgetToken: Long? = null
+    private val playbackToken: Long = playbackCoordinator.newToken()
 
     internal val hasLivePlayerForTest: Boolean
         get() = player != null
@@ -345,6 +347,7 @@ internal class RaftAndroidVideoView(
                         uiState.isBuffering = false
                         uiState.playWhenReady = ownerPlayer.playWhenReady
                         clearTemporaryRate()
+                        playbackCoordinator.release(playbackToken)
                         budgetToken?.let { budget.markActivity(it, playing = false, touch = false) }
                         pollProgressOnce(progressContract.currentGeneration, nativeEnded = true)
                     }
@@ -358,8 +361,11 @@ internal class RaftAndroidVideoView(
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (stopped || player !== ownerPlayer) return
                 uiState.playWhenReady = playWhenReady
-                if (!playWhenReady) {
+                if (playWhenReady) {
+                    playbackCoordinator.acquire(playbackToken, ::schedulePauseForOtherMedia)
+                } else {
                     clearTemporaryRate()
+                    playbackCoordinator.release(playbackToken)
                 }
                 budgetToken?.let { budget.markActivity(it, playing = playWhenReady, touch = playWhenReady) }
                 if (ownerPlayer.playbackState == Player.STATE_READY) {
@@ -372,6 +378,11 @@ internal class RaftAndroidVideoView(
                 if (stopped || player !== ownerPlayer) return
                 val activePlayback =
                     isPlaying || (ownerPlayer.playWhenReady && ownerPlayer.playbackState == Player.STATE_BUFFERING)
+                if (activePlayback) {
+                    playbackCoordinator.acquire(playbackToken, ::schedulePauseForOtherMedia)
+                } else {
+                    playbackCoordinator.release(playbackToken)
+                }
                 budgetToken?.let { budget.markActivity(it, playing = activePlayback, touch = isPlaying) }
                 if (isPlaying) {
                     uiState.isBuffering = false
@@ -404,10 +415,34 @@ internal class RaftAndroidVideoView(
                 uiState.isBuffering = false
                 uiState.hasError = true
                 clearTemporaryRate()
+                playbackCoordinator.release(playbackToken)
                 budgetToken?.let { budget.markActivity(it, playing = false, touch = false) }
                 reportState(PlayState.ERROR)
             }
         }
+
+    private fun schedulePauseForOtherMedia() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            pauseForOtherMedia()
+        } else {
+            mainHandler.post { pauseForOtherMedia() }
+        }
+    }
+
+    private fun pauseForOtherMedia() {
+        if (stopped) return
+        clearTemporaryRate()
+        val activePlayer = player ?: return
+        if (activePlayer.playWhenReady || activePlayer.isPlaying) {
+            activePlayer.pause()
+            budgetToken?.let { budget.markActivity(it, playing = false, touch = false) }
+            if (!uiState.isEnded && !uiState.hasError) {
+                uiState.playWhenReady = false
+                uiState.isBuffering = false
+                reportState(PlayState.PAUSED)
+            }
+        }
+    }
 
     private fun scheduleEvictToDormant() {
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -420,6 +455,7 @@ internal class RaftAndroidVideoView(
     private fun releasePlayerToDormant(unregisterFromBudget: Boolean) {
         if (stopped || fullscreenContainer != null) return
         clearTemporaryRate()
+        playbackCoordinator.release(playbackToken)
         val current = player
         val token = budgetToken
         budgetToken = null
@@ -571,6 +607,7 @@ internal class RaftAndroidVideoView(
         uiState.isBuffering = true
         lastReportedState = null
         val activePlayer = ensurePlayer(prepareNow = false, playingHint = true) ?: return
+        playbackCoordinator.acquire(playbackToken, ::schedulePauseForOtherMedia)
         budgetToken?.let { budget.markActivity(it, playing = true) }
         activePlayer.prepare()
         activePlayer.play()
@@ -628,6 +665,7 @@ internal class RaftAndroidVideoView(
             activePlayer.seekTo(0L)
             ensureProgressTicker(progress.generation)
         }
+        playbackCoordinator.acquire(playbackToken, ::schedulePauseForOtherMedia)
         budgetToken?.let { budget.markActivity(it, playing = true) }
         activePlayer.play()
         ensureProgressTicker()
@@ -636,6 +674,7 @@ internal class RaftAndroidVideoView(
     private fun pause() {
         if (stopped) return
         clearTemporaryRate()
+        playbackCoordinator.release(playbackToken)
         player?.pause()
     }
 
@@ -647,6 +686,7 @@ internal class RaftAndroidVideoView(
     fun pauseForHostBackground() {
         if (stopped) return
         clearTemporaryRate()
+        playbackCoordinator.release(playbackToken)
         val activePlayer = player
         if (activePlayer != null && activePlayer.playWhenReady) {
             activePlayer.pause()
@@ -675,6 +715,7 @@ internal class RaftAndroidVideoView(
         if (stopped) return
         clearTemporaryRate()
         stopped = true
+        playbackCoordinator.release(playbackToken)
         val token = budgetToken
         budgetToken = null
         if (token != null) budget.unregister(token)
