@@ -1882,8 +1882,11 @@ internal class SharedThreadDataSource(
         randomId: String? = null,
         /** Structured `mentions` exactly as the composer recorded them (a retry resends this same list). */
         mentions: List<ThreadSendMessageMention> = emptyList(),
+        sticker: Boolean = false,
     ): ThreadApiResult<ThreadMessagesPage> =
-        if (mentions.isEmpty()) {
+        if (sticker) {
+            api.sendSticker(channelId, body, attachmentIds.single(), requireNotNull(randomId))
+        } else if (mentions.isEmpty()) {
             api.sendMessage(channelId = channelId, body = body, asTask = asTask, attachmentIds = attachmentIds, randomId = randomId)
         } else {
             api.sendMessageWithMentions(
@@ -1905,11 +1908,17 @@ internal class SharedThreadDataSource(
     internal suspend fun uploadSticker(
         channel: String,
         file: PlatformFile,
+        source: String?,
         expected: RaftExpectedAuthBinding,
     ): DataResult<AttachmentUploadResult>? {
         val repository = conversationRepository as? build.raft.app.data.RealConversationRepository ?: return null
         val request = build.raft.app.data.AttachmentUploadRequest(build.raft.app.model.ChannelId(channel), listOf(file))
-        return repository.boundTo(expected)?.uploadAttachments(request)
+        val bound = repository.boundTo(expected) ?: return null
+        if (source != null) {
+            val key = build.raft.app.data.newAttachmentUploadClientRequestId()
+            bound.reuseSticker(source, channel, key)?.let { return it }
+        }
+        return bound.uploadAttachments(request)
     }
 
     suspend fun uploadAttachments(

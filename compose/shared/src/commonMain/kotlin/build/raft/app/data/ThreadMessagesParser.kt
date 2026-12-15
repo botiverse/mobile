@@ -244,6 +244,7 @@ private fun WireAttachment.toAttachmentItem(index: Int): RaftThreadAttachmentIte
         height = height,
         rasterPreviewUrl = rasterPreviewUrl,
         hasThumbnail = hasThumbnail,
+        presentation = presentation,
     )
 
 private fun WireCommentRef.toMessageCommentRef(): RaftThreadMessageCommentRef? {

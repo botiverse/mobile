@@ -65,6 +65,9 @@ private val threadApiJson = Json {
     suspend fun gapCatchUpChannelMessages(threadId: String, limit: Int): ThreadApiResult<ThreadMessagesPage> =
         channelMessages(threadId = threadId, limit = limit)
     suspend fun messageContext(messageId: String, channelId: String? = null): ThreadApiResult<SharedMessagesPayload>
+    suspend fun sendSticker(channelId: String, body: String, id: String, randomId: String): ThreadApiResult<ThreadMessagesPage> =
+        sendMessage(channelId, body, false, listOf(id), randomId)
+
     suspend fun sendMessage(
         channelId: String,
         body: String,
@@ -229,6 +232,13 @@ private val threadApiJson = Json {
         }
         return ThreadApiResult.Success(payload)
     }
+
+    override suspend fun sendSticker(channelId: String, body: String, id: String, randomId: String) =
+        transport.sendSticker(channelId, body, id, randomId).mapThreadSendBody(
+            contractCode = "thread_send_contract_mismatch",
+            diagnosticsLogger = diagnosticsLogger,
+            parseDispatcher = parseDispatcher
+        )
 
     override suspend fun sendMessage(
         channelId: String,
@@ -460,6 +470,12 @@ private val threadApiJson = Json {
                     "limit" to limit.toString(),
                     "channel_id" to channelId.trim()
                 )
+        )
+
+    override suspend fun sendSticker(channelId: String, body: String, id: String, randomId: String) =
+        networkClient.request(
+            priority = DataRequestPriority.Foreground, path = SendMessagePath, method = "POST",
+            bodyText = threadApiJson.encodeToString(StickerMessageBody(channelId, body, randomId, listOf(id), mapOf(id to "sticker")))
         )
 
     override suspend fun sendMessage(
@@ -1141,6 +1157,16 @@ data class ThreadSendMessageMention(
     val type: String,
     val id: String,
     val name: String,
+)
+
+// slock #19169 packages/server/src/routes/messages.ts. Ordinary sends omit this map entirely.
+@Serializable
+internal data class StickerMessageBody(
+    val channelId: String,
+    val content: String,
+    val randomId: String,
+    val attachmentIds: List<String>,
+    val attachmentPresentations: Map<String, String>,
 )
 
 @Serializable

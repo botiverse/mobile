@@ -196,6 +196,7 @@ internal const val ThreadMessageDeliveryFailed = "failed"
 internal data class RaftThreadPendingSendContext(
     val channelId: String,
     val body: String,
+    val stickerSourceKey: String? = null,
     val asTask: Boolean = false,
     val attachmentIds: List<String> = emptyList(),
     val attachments: List<RaftPendingAttachmentItem> = emptyList(),
@@ -366,6 +367,7 @@ internal data class RaftThreadAttachmentItem(
     val height: Int? = null,
     val rasterPreviewUrl: String? = null,
     val hasThumbnail: Boolean? = null,
+    val presentation: String? = null,
 )
 
 internal data class ThreadAttachmentCommentsDialogState(

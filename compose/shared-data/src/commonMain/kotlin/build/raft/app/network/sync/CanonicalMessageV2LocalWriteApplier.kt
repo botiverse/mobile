@@ -280,6 +280,7 @@ import kotlinx.serialization.json.jsonObject
                                     height = it.height,
                                     thumbnailUrl = it.thumbnailUrl,
                                     hasThumbnail = it.hasThumbnail,
+                                    presentation = it.presentation,
                                 )
                             },
                         )

@@ -167,6 +167,7 @@ private fun CanonicalAttachmentWire.toAppAttachment(): Attachment = Attachment(
     // Viewer-scoped commentCount is explicitly excluded from the canonical shared row.
     commentCount = 0,
     hasThumbnail = hasThumbnail,
+    presentation = presentation,
 )
 
 private fun CanonicalReactionWire.toAppReaction(): MessageReaction? {

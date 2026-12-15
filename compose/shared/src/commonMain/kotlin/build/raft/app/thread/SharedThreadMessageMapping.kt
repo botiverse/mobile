@@ -639,6 +639,7 @@ private fun RaftThreadAttachmentItem.toAttachment(): Attachment =
         commentCount = commentCount,
         rasterPreviewUrl = rasterPreviewUrl,
         hasThumbnail = hasThumbnail,
+        presentation = presentation,
     )
 
 internal fun StoredAuthSession.currentServerSlug(): String? =
@@ -747,6 +748,7 @@ internal fun Message.toRaftThreadMessageItem(currentUserId: String?): RaftThread
                 height = attachment.height,
                 rasterPreviewUrl = attachment.rasterPreviewUrl,
                 hasThumbnail = attachment.hasThumbnail,
+                presentation = attachment.presentation,
             )
         },
         reactions = reactions.toRealtimeThreadReactionItems(currentUserId).orEmpty(),

@@ -188,6 +188,7 @@ private fun JsonObject.toCanonicalAttachment(): CanonicalAttachmentWire? {
         height = strictInt("height"),
         thumbnailUrl = nullableString("thumbnailUrl"),
         hasThumbnail = strictBoolean("hasThumbnail"),
+        presentation = nullableString("presentation"),
     )
 }
 
