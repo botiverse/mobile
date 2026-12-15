@@ -4,7 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredWidthIn
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -40,7 +40,7 @@ import org.robolectric.annotation.Config
  * [ThreadComposerContent]:
  * - In [RaftComposerSendKey.Enter] mode: Enter sends, Shift+Enter inserts a newline, no send hint.
  * - In [RaftComposerSendKey.ModEnter] mode: plain Enter inserts a newline, Ctrl+Enter sends, and
- *   the quiet send-key hint renders while composing.
+ *   the shortcut works without a toolbar hint.
  * - On touch-only mobile without a hardware keyboard (`hardwareKeyboardConnected = false`,
  *   `composerSendKeyEnabled = false`): plain Enter does not send and no send-key hint renders.
  */
@@ -76,7 +76,7 @@ class ThreadComposerSendKeyUiTest {
         }
 
     @Test
-    fun hardwareKeyboardModEnterModeNewlinesOnEnterSendsOnCtrlEnterAndShowsHint() =
+    fun hardwareKeyboardModEnterModeNewlinesOnEnterSendsOnCtrlEnterWithoutHint() =
         runRobolectricComposeUiTest {
             val events =
                 showComposer(
@@ -90,8 +90,8 @@ class ThreadComposerSendKeyUiTest {
 
             editor.performTextInput("hello")
             waitForIdle()
-            // Composing in ModEnter mode shows the quiet send-key hint.
-            onNodeWithTag(ThreadComposerSendKeyHintTestTag, useUnmergedTree = true).assertExists()
+            // The shortcut works without a visible hint.
+            onNodeWithTag(ThreadComposerSendKeyHintTestTag, useUnmergedTree = true).assertDoesNotExist()
 
             // Plain Enter inserts a newline instead of sending.
             editor.performKeyInput { pressKey(Key.Enter) }
@@ -125,26 +125,6 @@ class ThreadComposerSendKeyUiTest {
         }
 
     @Test
-    fun suppressedSendKeyHintHidesLabelWhileKeepingModEnterShortcutWorking() =
-        runRobolectricComposeUiTest {
-            val events =
-                showComposer(
-                    composerSendKey = RaftComposerSendKey.ModEnter,
-                    hardwareKeyboardConnected = true,
-                    composerSendKeyEnabled = false,
-                    showSendKeyHint = false,
-                )
-            val editor = onNode(hasSetTextAction())
-            editor.performTextInput("prompt text")
-            waitForIdle()
-
-            onNodeWithTag(ThreadComposerSendKeyHintTestTag, useUnmergedTree = true).assertDoesNotExist()
-            editor.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.Enter) } }
-            waitForIdle()
-            assertEquals(1, events.count { it.first == "send" }, "Ctrl+Enter must still send when hint is hidden: $events")
-        }
-
-    @Test
     @Config(sdk = [34], qualifiers = "w900dp-h700dp-xhdpi-keysexposed-qwerty")
     fun narrowPaneInWideWindowKeepsTouchSendWhenShortcutDoesNotFit() =
         runRobolectricComposeUiTest {
@@ -156,7 +136,7 @@ class ThreadComposerSendKeyUiTest {
             )
             onNode(hasSetTextAction()).performTextInput("send from split view")
             waitForIdle()
-            onNodeWithTag(ThreadComposerSendKeyHintTestTag, useUnmergedTree = true).assertIsNotDisplayed()
+            onNodeWithTag(ThreadComposerSendKeyHintTestTag, useUnmergedTree = true).assertDoesNotExist()
             onNodeWithTag("composer-as-task-toggle").assertIsDisplayed()
             onNodeWithContentDescription("Send").assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
             waitForIdle()
@@ -174,7 +154,11 @@ class ThreadComposerSendKeyUiTest {
             )
             onNode(hasSetTextAction()).performTextInput("hello")
             waitForIdle()
-            onNodeWithContentDescription("Attach file").assertIsDisplayed()
+            onNodeWithTag("composer-add-menu").assertIsDisplayed().performTouchInput { click() }
+            waitForIdle()
+            onNodeWithText("Attach file").assertIsDisplayed().performTouchInput { click() }
+            waitForIdle()
+            assertEquals(1, events.count { it.first == "attachFile" })
             onNodeWithContentDescription("Send").assertIsDisplayed().performTouchInput { click() }
             waitForIdle()
             assertEquals(1, events.count { it.first == "send" })
@@ -184,7 +168,6 @@ class ThreadComposerSendKeyUiTest {
         composerSendKey: RaftComposerSendKey,
         hardwareKeyboardConnected: Boolean,
         composerSendKeyEnabled: Boolean,
-        showSendKeyHint: Boolean = true,
         paneWidth: Dp = Dp.Infinity,
     ): List<Pair<String, String?>> {
         RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
@@ -195,7 +178,6 @@ class ThreadComposerSendKeyUiTest {
             Box(Modifier.requiredWidthIn(max = paneWidth).fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                 CompositionLocalProvider(
                     LocalThreadComposerSuggestionPortal provides portal,
-                    LocalThreadComposerShowSendKeyHint provides showSendKeyHint,
                     LocalThreadComposerExpandState provides expand,
                 ) {
                     ThreadComposerContent(
