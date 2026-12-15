@@ -37,6 +37,7 @@ import build.raft.app.raftButtonAccessibility
 import build.raft.app.raftCaptureLiveRootAnchor
 import build.raft.app.raftGesturePointerInput
 import build.raft.app.raftLogger
+import build.raft.app.keepTopIfParked
 import build.raft.app.raftMemberAvatarCacheIdentity
 import build.raft.app.shell.rememberRaftAppShellScope
 import build.raft.app.rememberRaftGestureOwner
@@ -44,6 +45,7 @@ import build.raft.app.members.rememberRaftMemberAvatarWireValue
 import build.raft.app.resolve
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -57,7 +59,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -175,6 +176,42 @@ internal fun SharedHomeSavedPanel(
         remember(state.items, draftProjection) {
             state.items.map { item -> item.withComposerDraftProjection(draftProjection) }
         }
+    val normalizedServerId = cacheServerId?.trim()?.takeIf { it.isNotEmpty() }
+    val showStatusRow = state.noPermissionCode != null || (state.errorCode != null && projectedItems.isEmpty())
+    val showEmptyRow = !showStatusRow && (state.empty || (state.loaded && projectedItems.isEmpty()))
+    val currentHeadKey =
+        when {
+            showStatusRow -> "saved-status"
+            showEmptyRow -> "saved-empty"
+            else -> projectedItems.firstOrNull()?.let { "saved-${it.key}" }
+        }
+    val scrollAnchorTracker = remember(listState) { SavedListScrollAnchorTracker() }
+    // Same-snapshot top-edge policy (docs/programmatic-scroll-ownership-contract.md):
+    // - Server switch replaces the entire dataset and resets the hoisted list to the top.
+    // - While parked at (0, 0) and not scrolling, prepended bookmarks from a stand-in refresh
+    //   stay visible at the top instead of carrying the viewport down with the previous head.
+    // - A reader who scrolled down or is mid-gesture keeps their current anchor untouched.
+    SideEffect {
+        val previousServerId = scrollAnchorTracker.serverId
+        val previousHeadKey = scrollAnchorTracker.headKey
+        if (normalizedServerId != null) {
+            scrollAnchorTracker.serverId = normalizedServerId
+        }
+        scrollAnchorTracker.headKey = currentHeadKey
+        when (
+            resolveSavedListTopAnchorAction(
+                previousServerId = previousServerId,
+                currentServerId = normalizedServerId,
+                previousHeadKey = previousHeadKey,
+                currentHeadKey = currentHeadKey,
+            )
+        ) {
+            SavedListTopAnchorAction.ResetToTop -> listState.requestScrollToItem(0)
+            SavedListTopAnchorAction.KeepTopIfParked ->
+                listState.keepTopIfParked(previousHeadKey, currentHeadKey)
+            SavedListTopAnchorAction.None -> Unit
+        }
+    }
     val copyLinkLabel = stringResource(Res.string.saved_action_copy_link)
     val copyMarkdownLabel = stringResource(Res.string.saved_action_copy_markdown)
     val removeLabel = stringResource(Res.string.saved_action_remove)
@@ -252,11 +289,13 @@ internal fun SharedHomeSavedPanel(
                             .background(RaftColor.SurfaceWhite),
                     // web SavedPanel, a list of cells (slock #11846): 8dp above the first row (the
                     // scroller's `py-1` and the list's), rows 2dp apart with no line between them.
-                    contentPadding = PaddingValues(top = SavedListTop),
+                    // Bottom safe-area clearance lives in contentPadding rather than a keyed footer
+                    // spacer item so an empty initial frame before OpenSaved never anchors
+                    // LazyListState on a trailing key and teleports to the end of page 1 on load.
+                    contentPadding = PaddingValues(top = SavedListTop, bottom = bottomContentPadding.coerceAtLeast(0.dp)),
                     verticalArrangement = Arrangement.spacedBy(SavedRowGap)
                 ) {
-                    val hasSavedRows = projectedItems.isNotEmpty()
-                    if (state.noPermissionCode != null || (state.errorCode != null && !hasSavedRows)) {
+                    if (showStatusRow) {
                         item(key = "saved-status", contentType = "status") {
                             SharedHomePanelStatus(
                                 errorCode = state.errorCode,
@@ -267,7 +306,7 @@ internal fun SharedHomeSavedPanel(
                                 onRetry = { onIntent(SharedHomeSearchSavedIntent.RefreshSaved) }
                             )
                         }
-                    } else if (state.empty || (state.loaded && projectedItems.isEmpty())) {
+                    } else if (showEmptyRow) {
                         item(key = "saved-empty", contentType = "empty") {
                             SharedHomeSavedEmptyState()
                         }
@@ -326,9 +365,6 @@ internal fun SharedHomeSavedPanel(
                             }
                         }
                     }
-                    item(key = "saved-bottom-spacer", contentType = "spacer") {
-                        Spacer(Modifier.height(bottomContentPadding))
-                    }
                 }
             }
         }
@@ -350,6 +386,32 @@ internal fun SharedHomeSavedPanel(
             )
         }
     }
+}
+
+private class SavedListScrollAnchorTracker {
+    var serverId: String? = null
+    var headKey: String? = null
+}
+
+internal enum class SavedListTopAnchorAction {
+    None,
+    ResetToTop,
+    KeepTopIfParked,
+}
+
+internal fun resolveSavedListTopAnchorAction(
+    previousServerId: String?,
+    currentServerId: String?,
+    previousHeadKey: String?,
+    currentHeadKey: String?,
+): SavedListTopAnchorAction {
+    if (previousServerId != null && currentServerId != null && previousServerId != currentServerId) {
+        return SavedListTopAnchorAction.ResetToTop
+    }
+    if (previousHeadKey != null && currentHeadKey != null && previousHeadKey != currentHeadKey) {
+        return SavedListTopAnchorAction.KeepTopIfParked
+    }
+    return SavedListTopAnchorAction.None
 }
 
 private const val SharedHomeSavedMenuActionCopyLink = "copy-link"
