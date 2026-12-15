@@ -3,6 +3,7 @@ type: fixed
 area: webview
 platforms: [ios]
 rollout: full
+pull_request: 6908
 ---
 
 ## zh-CN
