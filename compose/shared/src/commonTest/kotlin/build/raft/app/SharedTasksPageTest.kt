@@ -10,6 +10,15 @@ import build.raft.app.model.TaskSummary
 import build.raft.app.model.TaskStatus
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.dp
+import build.raft.app.resources.Res
+import build.raft.app.resources.tasks_empty_backlog
+import build.raft.app.resources.tasks_empty_closed
+import build.raft.app.resources.tasks_empty_done
+import build.raft.app.resources.tasks_empty_in_progress
+import build.raft.app.resources.tasks_empty_in_review
+import build.raft.app.resources.tasks_empty_todo
+import build.raft.app.resources.tasks_empty_unknown
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -137,5 +146,21 @@ class SharedTasksPageTest {
         assertEquals(false, recentOpen.isTasksCompactStale(timeContext))
         assertEquals(false, oldDone.isTasksCompactStale(timeContext))
         assertEquals(false, oldBacklog.isTasksCompactStale(timeContext))
+    }
+
+    @Test
+    fun boardColumnWidthMatchesWeb232dp() {
+        assertEquals(232.dp, SharedTasksBoardColumnWidth)
+    }
+
+    @Test
+    fun emptyStatusStringResourceMapsEveryTaskStatus() {
+        assertEquals(Res.string.tasks_empty_backlog, tasksEmptyStatusStringResource(TaskStatus.Backlog))
+        assertEquals(Res.string.tasks_empty_todo, tasksEmptyStatusStringResource(TaskStatus.Todo))
+        assertEquals(Res.string.tasks_empty_in_progress, tasksEmptyStatusStringResource(TaskStatus.InProgress))
+        assertEquals(Res.string.tasks_empty_in_review, tasksEmptyStatusStringResource(TaskStatus.InReview))
+        assertEquals(Res.string.tasks_empty_done, tasksEmptyStatusStringResource(TaskStatus.Done))
+        assertEquals(Res.string.tasks_empty_closed, tasksEmptyStatusStringResource(TaskStatus.Closed))
+        assertEquals(Res.string.tasks_empty_unknown, tasksEmptyStatusStringResource(TaskStatus.Unknown))
     }
 }

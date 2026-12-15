@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -527,5 +528,246 @@ class SharedTasksQueryStoreTest {
         advanceTimeBy(SharedTasksQueryStore.CountsRefreshMinIntervalMs + 1_000L)
         runCurrent()
         assertTrue(repository.countCalls.size > countsAfterStart, "live edit must still refresh counts")
+    }
+
+    @Test
+    fun boardModeFetchesPerStatusColumnsOf20AndShowsSingleTodoAmong459Tasks() = runTest {
+        // Reproduces #triage:#874: server has 459 tasks (including 1 Todo not on List page 1).
+        val donePage = (1..50).map { i -> task("done-$i", status = TaskStatus.Done, title = "Done $i") }
+        val todoOnly = task("todo-only", status = TaskStatus.Todo, title = "Only todo task")
+        val inProgress = (1..3).map { i -> task("ip-$i", status = TaskStatus.InProgress, title = "In progress $i") }
+        val backlog = (1..10).map { i -> task("backlog-$i", status = TaskStatus.Backlog, title = "Backlog $i") }
+        val closed = (1..5).map { i -> task("closed-$i", status = TaskStatus.Closed, title = "Closed $i") }
+        val serverCounts =
+            FakeTasksQueryRepository.zeroCounts(
+                mapOf(
+                    TaskStatus.Backlog to 10,
+                    TaskStatus.Todo to 1,
+                    TaskStatus.InProgress to 3,
+                    TaskStatus.Done to 440,
+                    TaskStatus.Closed to 5,
+                ),
+            ).copy(mine = ServerTaskMineCounts(assigned = 1, created = 0, fromMyMessage = 0))
+
+        val repository =
+            FakeTasksQueryRepository(
+                page = { call ->
+                    when (call.filters.statuses) {
+                        emptyList<TaskStatus>() -> TasksPageResult.Page(donePage.take(call.limit), nextCursor = "list-page-2")
+                        listOf(TaskStatus.Backlog) -> TasksPageResult.Page(backlog.take(call.limit), nextCursor = null)
+                        listOf(TaskStatus.Todo) -> TasksPageResult.Page(listOf(todoOnly), nextCursor = null)
+                        listOf(TaskStatus.InProgress) -> TasksPageResult.Page(inProgress.take(call.limit), nextCursor = null)
+                        listOf(TaskStatus.Done) -> TasksPageResult.Page(donePage.take(call.limit), nextCursor = "done-page-2")
+                        listOf(TaskStatus.Closed) -> TasksPageResult.Page(closed.take(call.limit), nextCursor = null)
+                        else -> TasksPageResult.Page(emptyList(), nextCursor = null)
+                    }
+                },
+                counts = { ServerTaskCountsResult.Counts(serverCounts) },
+            )
+
+        val store = store(repository, InMemoryTasksPageQueryPreferences(savedScope = TasksPageScope.All))
+        store.start()
+        runCurrent()
+
+        // In List mode page 1 has only Done tasks (limit 50), so todo-only isn't loaded yet.
+        assertEquals(listOf(TasksQueryPageSize), repository.pageCalls.map { it.limit })
+        assertTrue(store.state.value.rowIds().none { it == "todo-only" })
+        val countCallsBeforeBoard = repository.countCalls.size
+        val pageCallsBeforeBoard = repository.pageCalls.size
+
+        // Switch to Board mode: each status column reads its own lane (20 items per column).
+        store.dispatch(TasksQueryIntent.SetViewMode(TasksViewMode.Board))
+        runCurrent()
+
+        val boardCalls = repository.pageCalls.drop(pageCallsBeforeBoard)
+        assertEquals(ServerTaskBoardStatuses.map { listOf(it) }, boardCalls.map { it.filters.statuses })
+        assertTrue(boardCalls.all { it.limit == TasksBoardColumnPageSize }, "each board column requests 20 items")
+        assertEquals(countCallsBeforeBoard, repository.countCalls.size, "unfiltered All board reuses scope counts")
+
+        val columns = store.state.value.boardColumns().associateBy { it.status }
+        val todoColumn = columns.getValue(TaskStatus.Todo)
+        assertEquals(1, todoColumn.total)
+        assertEquals(listOf("todo-only"), todoColumn.rows.map { it.id.value })
+        assertTrue(todoColumn.loaded)
+        assertFalse(todoColumn.loading)
+        assertFalse(todoColumn.hasMore)
+
+        val doneColumn = columns.getValue(TaskStatus.Done)
+        assertEquals(440, doneColumn.total)
+        assertEquals(TasksBoardColumnPageSize, doneColumn.rows.size)
+        assertTrue(doneColumn.hasMore)
+        assertEquals("459", store.state.value.headNumber())
+    }
+
+    @Test
+    fun boardModeLoadMoreColumnPagesOnlyThatStatusColumn() = runTest {
+        val donePage1 = (1..20).map { i -> task("done-p1-$i", status = TaskStatus.Done) }
+        val donePage2 = (21..40).map { i -> task("done-p2-$i", status = TaskStatus.Done) }
+        val backlogPage1 = (1..20).map { i -> task("backlog-p1-$i", status = TaskStatus.Backlog) }
+        val repository =
+            FakeTasksQueryRepository(
+                page = { call ->
+                    when {
+                        call.filters.statuses == listOf(TaskStatus.Done) && call.cursor == null ->
+                            TasksPageResult.Page(donePage1, nextCursor = "done-cursor-2")
+                        call.filters.statuses == listOf(TaskStatus.Done) && call.cursor == "done-cursor-2" ->
+                            TasksPageResult.Page(donePage2, nextCursor = "done-cursor-3")
+                        call.filters.statuses == listOf(TaskStatus.Backlog) && call.cursor == null ->
+                            TasksPageResult.Page(backlogPage1, nextCursor = "backlog-cursor-2")
+                        else -> TasksPageResult.Page(emptyList(), nextCursor = null)
+                    }
+                },
+            )
+        val store = store(repository, InMemoryTasksPageQueryPreferences(savedScope = TasksPageScope.All))
+        store.dispatch(TasksQueryIntent.SetViewMode(TasksViewMode.Board))
+        store.start()
+        runCurrent()
+
+        val callsBefore = repository.pageCalls.size
+        store.dispatch(TasksQueryIntent.LoadMoreColumn(TaskStatus.Done))
+        runCurrent()
+
+        val moreCalls = repository.pageCalls.drop(callsBefore)
+        assertEquals(1, moreCalls.size, "only the requested column pages")
+        assertEquals(listOf(TaskStatus.Done), moreCalls.single().filters.statuses)
+        assertEquals("done-cursor-2", moreCalls.single().cursor)
+        assertEquals(TasksBoardColumnPageSize, moreCalls.single().limit)
+
+        val columns = store.state.value.boardColumns().associateBy { it.status }
+        assertEquals(40, columns.getValue(TaskStatus.Done).rows.size)
+        assertTrue(columns.getValue(TaskStatus.Done).hasMore)
+        assertEquals(20, columns.getValue(TaskStatus.Backlog).rows.size, "other columns untouched")
+    }
+
+    @Test
+    fun boardModePreservesFiltersSearchAndSortAcrossModeSwitches() = runTest {
+        val repository = FakeTasksQueryRepository()
+        val store = store(repository, InMemoryTasksPageQueryPreferences(savedScope = TasksPageScope.All))
+        store.start()
+        runCurrent()
+
+        store.dispatch(TasksQueryIntent.ToggleChannel("ch-mobile"))
+        store.dispatch(TasksQueryIntent.ToggleCreator("user:alice"))
+        store.dispatch(TasksQueryIntent.ToggleAssignee("user:bob"))
+        store.dispatch(TasksQueryIntent.SetSort(ServerTaskSort.Created))
+        store.dispatch(TasksQueryIntent.SetSearch("board"))
+        advanceTimeBy(SharedTasksQueryStore.SearchDebounceMs + 1)
+        runCurrent()
+
+        val callsBeforeBoard = repository.pageCalls.size
+        store.dispatch(TasksQueryIntent.SetViewMode(TasksViewMode.Board))
+        runCurrent()
+
+        val boardCalls = repository.pageCalls.drop(callsBeforeBoard)
+        assertEquals(ServerTaskBoardStatuses.size, boardCalls.size)
+        assertTrue(
+            boardCalls.all { call ->
+                call.filters.channelIds == listOf("ch-mobile") &&
+                    call.filters.creators == listOf("user:alice") &&
+                    call.filters.assignees == listOf("user:bob") &&
+                    call.filters.query == "board" &&
+                    call.sort == ServerTaskSort.Created &&
+                    call.limit == TasksBoardColumnPageSize
+            },
+        )
+
+        // Switching back to List keeps every filter, search, and sort intact.
+        val callsBeforeList = repository.pageCalls.size
+        store.dispatch(TasksQueryIntent.SetViewMode(TasksViewMode.List))
+        runCurrent()
+
+        val listCall = repository.pageCalls.drop(callsBeforeList).single()
+        assertEquals(listOf("ch-mobile"), listCall.filters.channelIds)
+        assertEquals(listOf("user:alice"), listCall.filters.creators)
+        assertEquals(listOf("user:bob"), listCall.filters.assignees)
+        assertEquals("board", listCall.filters.query)
+        assertEquals(ServerTaskSort.Created, listCall.sort)
+        assertEquals(TasksQueryPageSize, listCall.limit)
+    }
+
+    @Test
+    fun boardModeColumnReportsLoadingWhileFirstPageIsInFlight() = runTest {
+        val todoGate = CompletableDeferred<TasksPageResult>()
+        val todoTask = task("todo-1", status = TaskStatus.Todo)
+        val repository =
+            FakeTasksQueryRepository(
+                page = { call ->
+                    if (call.filters.statuses == listOf(TaskStatus.Todo)) {
+                        todoGate.await()
+                    } else {
+                        TasksPageResult.Page(emptyList(), nextCursor = null)
+                    }
+                },
+                counts = {
+                    ServerTaskCountsResult.Counts(
+                        FakeTasksQueryRepository.zeroCounts(mapOf(TaskStatus.Todo to 1)),
+                    )
+                },
+            )
+        val store = store(repository, InMemoryTasksPageQueryPreferences(savedScope = TasksPageScope.All))
+        store.dispatch(TasksQueryIntent.SetViewMode(TasksViewMode.Board))
+        store.start()
+        runCurrent()
+
+        val loadingTodo = store.state.value.boardColumns().single { it.status == TaskStatus.Todo }
+        assertTrue(loadingTodo.rows.isEmpty())
+        assertTrue(loadingTodo.loading)
+        assertFalse(loadingTodo.loaded)
+        assertEquals(1, loadingTodo.total)
+
+        todoGate.complete(TasksPageResult.Page(listOf(todoTask), nextCursor = null))
+        runCurrent()
+
+        val loadedTodo = store.state.value.boardColumns().single { it.status == TaskStatus.Todo }
+        assertEquals(listOf("todo-1"), loadedTodo.rows.map { it.id.value })
+        assertFalse(loadedTodo.loading)
+        assertTrue(loadedTodo.loaded)
+    }
+
+    @Test
+    fun boardModeMineScopeMergesThreeRelationLanesPerStatusAndSumsCounts() = runTest {
+        val assignedTodo = task("assigned-1", status = TaskStatus.Todo, assignee = me, activityAt = "2026-11-12T12:00:00.000Z")
+        val createdTodo = task("created-1", status = TaskStatus.Todo, creator = me, activityAt = "2026-11-12T11:00:00.000Z")
+        val fromMsgTodo =
+            task("msg-1", status = TaskStatus.Todo, activityAt = "2026-11-12T10:00:00.000Z")
+                .copy(sourceSenderType = "user", sourceSenderId = ViewerId, sourceSenderReported = true)
+        val repository =
+            FakeTasksQueryRepository(
+                page = { call ->
+                    if (call.filters.statuses == listOf(TaskStatus.Todo)) {
+                        when (call.filters.relation) {
+                            ServerTaskRelation.AssignedToMe -> TasksPageResult.Page(listOf(assignedTodo), null)
+                            ServerTaskRelation.CreatedByMe -> TasksPageResult.Page(listOf(createdTodo), null)
+                            ServerTaskRelation.FromMyMessage -> TasksPageResult.Page(listOf(fromMsgTodo), null)
+                            null -> TasksPageResult.Page(emptyList(), null)
+                        }
+                    } else {
+                        TasksPageResult.Page(emptyList(), null)
+                    }
+                },
+                counts = { filters ->
+                    val counts =
+                        when (filters.relation) {
+                            ServerTaskRelation.AssignedToMe -> FakeTasksQueryRepository.zeroCounts(mapOf(TaskStatus.Todo to 1))
+                            ServerTaskRelation.CreatedByMe -> FakeTasksQueryRepository.zeroCounts(mapOf(TaskStatus.Todo to 1))
+                            ServerTaskRelation.FromMyMessage -> FakeTasksQueryRepository.zeroCounts(mapOf(TaskStatus.Todo to 1))
+                            null -> FakeTasksQueryRepository.zeroCounts(mapOf(TaskStatus.Todo to 10)).copy(mine = ServerTaskMineCounts(1, 1, 1))
+                        }
+                    ServerTaskCountsResult.Counts(counts)
+                },
+            )
+        val store = store(repository, InMemoryTasksPageQueryPreferences(savedScope = TasksPageScope.Mine))
+        store.dispatch(TasksQueryIntent.ToggleStatus(TaskStatus.Todo))
+        store.dispatch(TasksQueryIntent.SetViewMode(TasksViewMode.Board))
+        store.start()
+        runCurrent()
+
+        assertEquals(3, repository.pageCalls.size)
+        assertTrue(repository.pageCalls.all { it.filters.statuses == listOf(TaskStatus.Todo) && it.limit == TasksBoardColumnPageSize })
+        val columns = store.state.value.boardColumns()
+        assertEquals(listOf(TaskStatus.Todo), columns.map { it.status })
+        val todo = columns.single()
+        assertEquals(3, todo.total)
+        assertEquals(listOf("assigned-1", "created-1", "msg-1"), todo.rows.map { it.id.value })
     }
 }

@@ -180,6 +180,10 @@ class SharedTasksQueryStore(
     fun dispatch(intent: TasksQueryIntent) {
         val current = state.value
         when (intent) {
+            is TasksQueryIntent.SetViewMode -> {
+                if (intent.mode == current.query.viewMode) return
+                applyQuery(current.query.copy(viewMode = intent.mode))
+            }
             is TasksQueryIntent.SetScope -> {
                 if (intent.scope == current.query.scope) return
                 preferences?.saveScope(intent.scope)
@@ -206,6 +210,7 @@ class SharedTasksQueryStore(
             TasksQueryIntent.ClearFilters ->
                 applyQuery(current.query.copy(statuses = emptySet(), channelIds = emptySet(), creators = emptySet(), assignees = emptySet()))
             TasksQueryIntent.LoadMore -> loadMore()
+            is TasksQueryIntent.LoadMoreColumn -> loadMoreColumn(intent.status)
             TasksQueryIntent.Refresh -> refresh()
         }
     }
@@ -254,12 +259,19 @@ class SharedTasksQueryStore(
         laneTokens.clear()
         pendingLiveLanes.clear()
         val lanes = tasksQueryLanes(next, current.doneSince)
-        val previousBySection = current.lanes.groupBy { it.section }
+        val previousBySection = current.lanes.filter { it.boardStatus == null }.groupBy { it.section }
+        val previousByBoardStatus = current.lanes.filter { it.boardStatus != null }.groupBy { it.boardStatus }
         val nextLanes =
             lanes.map { lane ->
                 // Its rows stay on screen until the new first page lands; their cursor and page end
-                // (maybe another sort's) do not.
-                val previous = current.laneStates[lane.key] ?: previousBySection[lane.section]?.firstOrNull()?.let { current.laneStates[it.key] }
+                // (maybe another sort's) do not. Never inherit rows across List/Board or another status column.
+                val previous =
+                    current.laneStates[lane.key]
+                        ?: if (lane.boardStatus != null) {
+                            previousByBoardStatus[lane.boardStatus]?.firstOrNull()?.let { current.laneStates[it.key] }
+                        } else {
+                            previousBySection[lane.section]?.firstOrNull()?.let { current.laneStates[it.key] }
+                        }
                 lane to (previous?.copy(nextCursor = null, frontier = null, loaded = false, error = null) ?: TasksLaneState())
             }
         val laneStates = nextLanes.associate { (lane, laneState) -> lane.key to laneState.copy(loading = false) }
@@ -276,11 +288,12 @@ class SharedTasksQueryStore(
                 error = null,
             )
         diagnosticsLogger(
-            "tasks_query_apply scope=${next.scope.storageKey} sort=${next.sort.wire} searching=${next.search.isNotEmpty()} " +
-                "statuses=${next.statuses.size} channels=${next.channelIds.size} creators=${next.creators.size} " +
-                "assignees=${next.assignees.size} lanes=${lanes.size}"
+            "tasks_query_apply mode=${next.viewMode.name.lowercase()} scope=${next.scope.storageKey} sort=${next.sort.wire} " +
+                "searching=${next.search.isNotEmpty()} statuses=${next.statuses.size} channels=${next.channelIds.size} " +
+                "creators=${next.creators.size} assignees=${next.assignees.size} lanes=${lanes.size}"
         )
-        lanes.forEach { lane -> readLane(lane, cursor = null, limit = TasksQueryPageSize, priority = DataRequestPriority.Visible) }
+        val pageSize = pageSizeFor(next.viewMode)
+        lanes.forEach { lane -> readLane(lane, cursor = null, limit = pageSize, priority = DataRequestPriority.Visible) }
         loadCounts(DataRequestPriority.Visible, force = forceCounts)
     }
 
@@ -309,17 +322,31 @@ class SharedTasksQueryStore(
 
     /** Reads a lane's loaded rows again from its head, in one read (at most [TasksQueryMaxPageSize]). */
     private fun rereadLoaded(lane: TasksQueryLane, priority: DataRequestPriority) {
+        val pageSize = pageSizeFor(state.value.query.viewMode)
         val loaded = state.value.laneStates[lane.key]?.ids?.size ?: 0
-        readLane(lane, cursor = null, limit = loaded.coerceIn(TasksQueryPageSize, TasksQueryMaxPageSize), priority = priority, force = true)
+        readLane(lane, cursor = null, limit = loaded.coerceIn(pageSize, TasksQueryMaxPageSize), priority = priority, force = true)
     }
 
     private fun loadMore() {
         val current = state.value
+        val pageSize = pageSizeFor(current.query.viewMode)
         current.lanes.forEach { lane ->
             val laneState = current.laneStates[lane.key] ?: return@forEach
             val cursor = laneState.nextCursor ?: return@forEach
             if (!laneState.loaded || laneState.loading) return@forEach
-            readLane(lane, cursor = cursor, limit = TasksQueryPageSize, priority = DataRequestPriority.Visible)
+            readLane(lane, cursor = cursor, limit = pageSize, priority = DataRequestPriority.Visible)
+        }
+    }
+
+    private fun loadMoreColumn(status: TaskStatus) {
+        val current = state.value
+        val boardStatus = if (status == TaskStatus.InReview) TaskStatus.InProgress else status
+        val pageSize = pageSizeFor(current.query.viewMode)
+        current.lanes.filter { it.boardStatus == boardStatus }.forEach { lane ->
+            val laneState = current.laneStates[lane.key] ?: return@forEach
+            val cursor = laneState.nextCursor ?: return@forEach
+            if (!laneState.loaded || laneState.loading) return@forEach
+            readLane(lane, cursor = cursor, limit = pageSize, priority = DataRequestPriority.Visible)
         }
     }
 
@@ -351,7 +378,7 @@ class SharedTasksQueryStore(
                     }
                 // A newer query, or a newer read of this lane, owns the lane now.
                 if (generation != queryGeneration || laneTokens[lane.key] != token) {
-                    diagnosticsLogger("tasks_query_page_drop reason=stale lane=${lane.section.name}")
+                    diagnosticsLogger("tasks_query_page_drop reason=stale lane=${lane.diagnosticsLabel()}")
                     return@launch
                 }
                 when (result) {
@@ -390,12 +417,13 @@ class SharedTasksQueryStore(
                     }
                     TasksPageResult.InvalidCursor -> {
                         // The cursor no longer walks (the sort changed under it): read the head again.
+                        val pageSize = pageSizeFor(state.value.query.viewMode)
                         updateLane(lane.key) { it.copy(loading = false, nextCursor = null) }
-                        readLane(lane, cursor = null, limit = TasksQueryPageSize, priority = priority, force = true)
+                        readLane(lane, cursor = null, limit = pageSize, priority = priority, force = true)
                     }
                     is TasksPageResult.Error -> {
                         val error = ScreenError(code = result.code, retryable = true, traceId = result.traceId)
-                        diagnosticsLogger("tasks_query_page_failed lane=${lane.section.name} code=${result.code}")
+                        diagnosticsLogger("tasks_query_page_failed lane=${lane.diagnosticsLabel()} code=${result.code}")
                         updateLane(lane.key) { it.copy(loading = false, error = error) }
                         mutableState.value = state.value.copy(error = error)
                     }
@@ -644,7 +672,7 @@ class SharedTasksQueryStore(
                 val pending = pendingLiveLanes.toSet()
                 pendingLiveLanes.clear()
                 state.value.lanes.filter { it.key in pending }.forEach { lane ->
-                    diagnosticsLogger("tasks_query_live_reread lane=${lane.section.name}")
+                    diagnosticsLogger("tasks_query_live_reread lane=${lane.diagnosticsLabel()}")
                     requestLiveReread(lane)
                 }
             }
@@ -756,6 +784,12 @@ class SharedTasksQueryStore(
 /** First page of a lane and each page after it (web LANE_PAGE_SIZE is 20; a phone list reads a little more at once). */
 const val TasksQueryPageSize: Int = 50
 
+/** First page of a board column lane and each page after it (web `LANE_PAGE_SIZE`, 20 tasks per column). */
+const val TasksBoardColumnPageSize: Int = 20
+
+private fun pageSizeFor(viewMode: TasksViewMode): Int =
+    if (viewMode == TasksViewMode.Board) TasksBoardColumnPageSize else TasksQueryPageSize
+
 /** The most a lane reads again at once (the server's limit is 500). */
 const val TasksQueryMaxPageSize: Int = 500
 
@@ -792,6 +826,7 @@ data class TasksPageQuery(
     /** `user:<id>` / `agent:<id>` / `unassigned`. */
     val assignees: Set<String> = emptySet(),
     val sort: ServerTaskSort = ServerTaskSort.Default,
+    val viewMode: TasksViewMode = TasksViewMode.List,
 ) {
     /** A toolbar filter is set (Clear all shows). The search is not one: it has its own clear. */
     val hasToolbarFilter: Boolean
@@ -817,7 +852,11 @@ data class TasksQueryLane(
     val key: String,
     val section: TasksQuerySection,
     val filters: ServerTaskBoardFilters,
+    /** Non-null when this lane backs a Board status column (web `boardColumnLanes`). */
+    val boardStatus: TaskStatus? = null,
 )
+
+private fun TasksQueryLane.diagnosticsLabel(): String = boardStatus?.toWireValue() ?: section.name
 
 data class TasksLaneState(
     /** Task ids in the server's order (a row that joined live is appended; the sort places it). */
@@ -833,6 +872,7 @@ data class TasksLaneState(
 )
 
 sealed interface TasksQueryIntent {
+    data class SetViewMode(val mode: TasksViewMode) : TasksQueryIntent
     data class SetScope(val scope: TasksPageScope) : TasksQueryIntent
     data class SetSort(val sort: ServerTaskSort) : TasksQueryIntent
     data class SetSearch(val text: String) : TasksQueryIntent
@@ -847,6 +887,8 @@ sealed interface TasksQueryIntent {
     /** Clear all: every toolbar filter (not the search). */
     data object ClearFilters : TasksQueryIntent
     data object LoadMore : TasksQueryIntent
+    /** Loads the next page for a single board status column (20 tasks per page). */
+    data class LoadMoreColumn(val status: TaskStatus) : TasksQueryIntent
     data object Refresh : TasksQueryIntent
 }
 
@@ -881,12 +923,47 @@ data class TasksQuerySectionRows(
     val loaded: Boolean,
 )
 
+/** One column of the board as shown. [total]: the server's count, null while unread or searching. */
+data class TasksQueryBoardColumnRows(
+    val status: TaskStatus,
+    val rows: List<TaskSummary>,
+    val total: Int?,
+    val hasMore: Boolean,
+    val loading: Boolean,
+    val loaded: Boolean,
+)
+
 /** Mine without a status filter: what is not finished. */
 @RaftCoreInternalApi val TasksQueryUnfinishedStatuses: List<TaskStatus> = listOf(TaskStatus.Backlog, TaskStatus.Todo, TaskStatus.InProgress)
 
-/** The lanes [query] reads (web tasksPageModel.ts `viewLanes` for the list). */
+/** The board's visible status columns: the statuses filtered to in board order, else all five. */
+fun tasksBoardStatuses(statuses: Set<TaskStatus>): List<TaskStatus> =
+    if (statuses.isEmpty()) ServerTaskBoardStatuses else ServerTaskBoardStatuses.filter { it in statuses }
+
+/** The filter sets whose counts back the board's columns (web tasksPageModel.ts `boardCountsFilters`). */
+fun tasksBoardCountFilters(query: TasksPageQuery): List<ServerTaskBoardFilters> {
+    val base = query.baseFilters().copy(statuses = emptyList())
+    return when (query.scope) {
+        TasksPageScope.All -> listOf(base)
+        TasksPageScope.Mine -> ServerTaskRelation.entries.map { relation -> base.copy(relation = relation) }
+    }
+}
+
+/** The lanes [query] reads (web tasksPageModel.ts `viewLanes`: list sections or per-status board columns). */
 fun tasksQueryLanes(query: TasksPageQuery, doneSince: String): List<TasksQueryLane> {
     val base = query.baseFilters()
+    if (query.viewMode == TasksViewMode.Board) {
+        return tasksBoardStatuses(query.statuses).flatMap { status ->
+            val statusBase = base.copy(statuses = listOf(status))
+            when (query.scope) {
+                TasksPageScope.All -> listOf(boardLane(status, statusBase))
+                TasksPageScope.Mine ->
+                    ServerTaskRelation.entries.map { relation ->
+                        boardLane(status, statusBase.copy(relation = relation))
+                    }
+            }
+        }
+    }
     return when (query.scope) {
         TasksPageScope.All -> listOf(lane(TasksQuerySection.All, base))
         TasksPageScope.Mine -> {
@@ -907,6 +984,9 @@ fun tasksQueryLanes(query: TasksPageQuery, doneSince: String): List<TasksQueryLa
 
 private fun lane(section: TasksQuerySection, filters: ServerTaskBoardFilters): TasksQueryLane =
     TasksQueryLane(key = tasksCountsKey(filters), section = section, filters = filters)
+
+private fun boardLane(status: TaskStatus, filters: ServerTaskBoardFilters): TasksQueryLane =
+    TasksQueryLane(key = tasksCountsKey(filters), section = TasksQuerySection.All, filters = filters, boardStatus = status)
 
 /** A filter set's stable key (its query string), shared by lanes and counts. */
 fun tasksCountsKey(filters: ServerTaskBoardFilters): String =
@@ -946,7 +1026,13 @@ fun tasksQueryCountFilters(
             emptyList()
         }
     val view =
-        if (query.search.isNotEmpty()) emptyList() else tasksQueryLanes(query, doneSince).map { tasksCountsReadFilters(it.filters, doneSince) }
+        if (query.search.isNotEmpty()) {
+            emptyList()
+        } else if (query.viewMode == TasksViewMode.Board) {
+            tasksBoardCountFilters(query).map { tasksCountsReadFilters(it, doneSince) }
+        } else {
+            tasksQueryLanes(query, doneSince).map { tasksCountsReadFilters(it.filters, doneSince) }
+        }
     return (listOf(scopes) + mine + view).distinctBy { tasksCountsKey(it) }
 }
 
@@ -971,7 +1057,13 @@ fun TasksQueryState.scopeCounts(): Map<TasksPageScope, Int?> {
 /** Per board status, the counts of the current view (null while unread or searching). */
 fun TasksQueryState.viewStatusCounts(): Map<TaskStatus, Int>? {
     if (query.search.isNotEmpty()) return null
-    val read = lanes.map { countsOf(it.filters) ?: return null }
+    val filterSets =
+        if (query.viewMode == TasksViewMode.Board) {
+            tasksBoardCountFilters(query)
+        } else {
+            lanes.map { it.filters }
+        }
+    val read = filterSets.map { countsOf(it) ?: return null }
     return ServerTaskBoardStatuses.associateWith { status -> read.sumOf { it.statuses[status] ?: 0 } }
 }
 
@@ -979,7 +1071,7 @@ fun TasksQueryState.viewStatusCounts(): Map<TaskStatus, Int>? {
 fun TasksQueryState.sections(): List<TasksQuerySectionRows> {
     val order = if (query.scope == TasksPageScope.All) listOf(TasksQuerySection.All) else listOf(TasksQuerySection.Assigned, TasksQuerySection.Started)
     return order.map { section ->
-        val sectionLanes = lanes.filter { it.section == section }
+        val sectionLanes = lanes.filter { it.boardStatus == null && it.section == section }
         val states = sectionLanes.map { laneStates[it.key] ?: TasksLaneState() }
         val counted = if (query.search.isNotEmpty()) null else sectionLanes.map { countsOf(it.filters)?.total }
         TasksQuerySectionRows(
@@ -993,8 +1085,52 @@ fun TasksQueryState.sections(): List<TasksQuerySectionRows> {
     }
 }
 
-/** Every row the view shows, once (the board groups them by status). */
-fun TasksQueryState.shownRows(): List<TaskSummary> = sections().flatMap { it.rows }.distinctBy { it.id.value }
+/**
+ * The board as shown: one column per visible status, backed by its own per-status lanes
+ * (20 tasks per page; Mine merges its three exclusive relation lanes per column).
+ */
+fun TasksQueryState.boardColumns(): List<TasksQueryBoardColumnRows> {
+    val statuses = tasksBoardStatuses(query.statuses)
+    val statusCounts = viewStatusCounts()
+    if (query.viewMode != TasksViewMode.Board) {
+        val allRows = sections().flatMap { it.rows }.distinctBy { it.id.value }
+        val allSections = sections()
+        val hasMore = allSections.any { it.hasMore }
+        val loading = allSections.any { it.loading }
+        val loaded = allSections.all { it.loaded }
+        return statuses.map { status ->
+            val rows = allRows.filter { (if (it.status == TaskStatus.InReview) TaskStatus.InProgress else it.status) == status }
+            TasksQueryBoardColumnRows(
+                status = status,
+                rows = rows,
+                total = statusCounts?.get(status),
+                hasMore = hasMore,
+                loading = loading,
+                loaded = loaded,
+            )
+        }
+    }
+    return statuses.map { status ->
+        val columnLanes = lanes.filter { it.boardStatus == status }
+        val states = columnLanes.map { laneStates[it.key] ?: TasksLaneState() }
+        TasksQueryBoardColumnRows(
+            status = status,
+            rows = mergedLaneRows(columnLanes, states),
+            total = statusCounts?.get(status),
+            hasMore = states.any { it.nextCursor != null },
+            loading = states.any { it.loading },
+            loaded = states.isNotEmpty() && states.all { it.loaded },
+        )
+    }
+}
+
+/** Every row the view shows, once. */
+fun TasksQueryState.shownRows(): List<TaskSummary> =
+    if (query.viewMode == TasksViewMode.Board) {
+        boardColumns().flatMap { it.rows }.distinctBy { it.id.value }
+    } else {
+        sections().flatMap { it.rows }.distinctBy { it.id.value }
+    }
 
 /**
  * The head's number (web TasksPage `number`): the view's count, or "N / scope total" when narrowed;
@@ -1002,6 +1138,21 @@ fun TasksQueryState.shownRows(): List<TaskSummary> = sections().flatMap { it.row
  */
 fun TasksQueryState.headNumber(): String? {
     val scopeTotal = scopeCounts()[query.scope]
+    if (query.viewMode == TasksViewMode.Board) {
+        if (query.search.isNotEmpty()) {
+            val columns = boardColumns()
+            val complete = columns.all { it.loaded && !it.hasMore }
+            val hits = columns.sumOf { it.rows.size }
+            return when {
+                scopeTotal == null -> null
+                complete -> "$hits / $scopeTotal"
+                else -> scopeTotal.toString()
+            }
+        }
+        val statusCounts = viewStatusCounts() ?: return null
+        val shown = tasksBoardStatuses(query.statuses).sumOf { statusCounts[it] ?: 0 }
+        return if (query.narrowed && scopeTotal != null) "$shown / $scopeTotal" else shown.toString()
+    }
     if (query.search.isNotEmpty()) {
         val sections = sections()
         val complete = sections.all { it.loaded && !it.hasMore }
