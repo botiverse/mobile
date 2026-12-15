@@ -137,7 +137,7 @@ internal fun rememberAgentVoiceCallAction(
             sharedStores.agentVoiceCallStore.startCall(
                 agent = AgentVoiceCallee(id = cleanAgentId, name = resolvedName, avatarWireValue = avatarWireValue),
                 serverId = cleanServerId,
-                events = sharedStores.agentVoiceCallEventSource(storeScope),
+                events = sharedStores.agentVoiceCallEventSource(cleanServerId),
             )
         }
     }
@@ -252,7 +252,7 @@ internal fun rememberThreadDmAgentVoiceCallAction(source: ThreadDmAgentVoiceCall
                     source.sharedStores.agentVoiceCallStore.startCall(
                         agent = AgentVoiceCallee(id = cleanAgentId, name = resolvedName, avatarWireValue = avatarWireValue),
                         serverId = cleanServerId,
-                        events = source.sharedStores.agentVoiceCallEventSource(source.storeScope),
+                        events = source.sharedStores.agentVoiceCallEventSource(cleanServerId),
                     )
                 }
             }

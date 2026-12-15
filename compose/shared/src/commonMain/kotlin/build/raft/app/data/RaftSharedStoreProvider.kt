@@ -3424,12 +3424,25 @@ internal class RaftSharedStoreProvider private constructor(
         }
     }
 
+    private val agentVoiceCallRealtimeLock = SynchronizedObject()
+    private val agentVoiceCallRealtimeListeners =
+        mutableListOf<(serverId: String, event: build.raft.app.model.AgentCodexRealtimeEventReceived) -> Unit>()
+
+    internal fun dispatchAgentCodexRealtimeEvent(
+        serverId: String,
+        event: build.raft.app.model.AgentCodexRealtimeEventReceived,
+    ) {
+        val snapshot = synchronized(agentVoiceCallRealtimeLock) { agentVoiceCallRealtimeListeners.toList() }
+        snapshot.forEach { listener -> listener(serverId, event) }
+    }
+
     /**
      * The app's one agent voice call (Codex Realtime, `codex_realtime_voice_v0`, #wg-mobile-sync:#480), kept
      * across shell tabs, pushed pages and server switches until hung up or closed; signing out ends it. Each
-     * call takes its `agent:codex_realtime:event` frames from the shell that started it
-     * ([agentVoiceCallEventSource]). Its ICE (TURN) servers are asked for right before each call
-     * (`…/codex-realtime/ice-servers`, #proj-mobile:#611); no answer or a 404 means direct.
+     * call takes its `agent:codex_realtime:event` frames from the process-wide realtime owner
+     * ([agentVoiceCallEventSource]), deduplicated across sockets when multi-session is active. Its ICE (TURN)
+     * servers are asked for right before each call (`…/codex-realtime/ice-servers`, #proj-mobile:#611); no
+     * answer or a 404 means direct.
      */
     val agentVoiceCallStore: SharedAgentVoiceCallStore by lazy {
         val log = sharedInfoLogger("RaftAgentVoiceCall")
@@ -3450,13 +3463,31 @@ internal class RaftSharedStoreProvider private constructor(
         }
     }
 
-    /** The `agent:codex_realtime:event` frames [scope]'s realtime owner accepts, for one call at a time. */
-    fun agentVoiceCallEventSource(scope: RaftShellStoreScope): AgentVoiceCallEventSource =
+    /**
+     * Process-wide `agent:codex_realtime:event` source for one call on [callServerId]: receives frames
+     * regardless of which server is currently selected in the shell (e.g. Activity cross-server dials or
+     * mid-call server switches), while deduplicating multi-session fan-out to one connected socket.
+     */
+    fun agentVoiceCallEventSource(callServerId: String): AgentVoiceCallEventSource =
         AgentVoiceCallEventSource { sink ->
-            val owner = realtimeDomainEventOwner(scope)
-            val registered = RealtimeGuardedActiveThreadSink { _, event -> sink(event) }
-            owner.registerGuardedActiveThreadSink(registered)
-            ({ owner.unregisterGuardedActiveThreadSink(registered) })
+            val selector =
+                AgentVoiceCallDeliverySocketSelector(
+                    callServerId = callServerId,
+                    isServerConnected = build.raft.app.data.realtime.ProcessRaftSocketDowntime::isConnected,
+                )
+            val listener: (String, build.raft.app.model.AgentCodexRealtimeEventReceived) -> Unit = { serverId, event ->
+                if (selector.shouldAccept(serverId)) {
+                    sink(event)
+                }
+            }
+            synchronized(agentVoiceCallRealtimeLock) {
+                agentVoiceCallRealtimeListeners += listener
+            }
+            ({
+                synchronized(agentVoiceCallRealtimeLock) {
+                    agentVoiceCallRealtimeListeners -= listener
+                }
+            })
         }
 
     /**
@@ -6994,6 +7025,9 @@ internal class RaftSharedStoreProvider private constructor(
                         }
                         owner.installToAnswerChangedSink { serverId, event ->
                             provider.toAnswerStore.onToAnswerChanged(serverId, event)
+                        }
+                        owner.installAgentCodexRealtimeEventSink { serverId, event ->
+                            provider.dispatchAgentCodexRealtimeEvent(serverId, event)
                         }
                     },
                 realtimeAuthorityProvider = realtimeAuthorityProvider,

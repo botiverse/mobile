@@ -533,6 +533,46 @@ class SharedRealtimeDomainEventOwnerTest {
         )
     }
 
+    @Test
+    fun agentCodexRealtimeProcessSinkDeliversOnNormalAndRawIngestAndSkipsAppShellMirror() = runBlocking {
+        val authority =
+            RealtimeAuthorityRegistry(
+                authRevisionStore = KeyValueRealtimeAuthRevisionStore(InMemoryRaftKeyValueStore()),
+                processInstanceId = "voice-call-process",
+            )
+        authority.initialize()
+        authority.advanceAuth(
+            RealtimeAuthRevision(
+                generation = 1L,
+                session = RealtimeAuthoritySession("account-1", listOf("server-1", "server-2"), environmentId = "env-test"),
+            )
+        )
+        val lease = authority.register("process-realtime-host")
+        val grant1 = requireNotNull(authority.currentGrant(lease.id, "server-1"))
+        val grant2 = requireNotNull(authority.currentGrant(lease.id, "server-2"))
+        val delivered = mutableListOf<Pair<String, build.raft.app.model.AgentCodexRealtimeEventReceived>>()
+        val processOwner =
+            SharedRealtimeDomainEventOwner(runIfCurrentGrant = authority::runIfCurrentGrant).also { owner ->
+                owner.installAgentCodexRealtimeEventSink { serverId, event ->
+                    delivered += serverId to event
+                }
+            }
+        val delta =
+            build.raft.app.model.AgentCodexRealtimeEventReceived(
+                agentId = "agent-1",
+                callId = "call-1",
+                event = build.raft.app.model.AgentCodexRealtimeSideband.TranscriptDelta(role = "assistant", delta = "Hi"),
+            )
+
+        // iOS/Desktop process ingress delivers once, while AppShell normal-topic mirror is skipped.
+        assertTrue(processOwner.acceptProcessMutation(grant1, delta, source = "process_normal_realtime"))
+        assertTrue(processOwner.acceptProcessMutation(grant1, delta, source = "process_realtime"))
+        // Android raw-ingest path delivers once, including when the socket belongs to another server.
+        assertTrue(processOwner.acceptProcessMutation(grant2, delta, source = "process_raw_ingest"))
+
+        assertEquals(listOf("server-1" to delta, "server-2" to delta), delivered)
+    }
+
     private data class RealtimeEventRecord(
         val serverId: String,
         val event: Any

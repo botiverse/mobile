@@ -55,6 +55,7 @@ class RaftSocketDowntimeTracker(
 ) : RaftSocketDowntimeSink {
     private val lock = SynchronizedObject()
     private val notConnectedSinceByServerId = mutableMapOf<String, Long>()
+    private val connectedServerIds = mutableSetOf<String>()
     private val _disconnectedServerIds = MutableStateFlow<Set<String>>(emptySet())
 
     /**
@@ -75,6 +76,7 @@ class RaftSocketDowntimeTracker(
     override fun noteConnected(serverId: String) {
         val key = serverId.trim().takeIf { it.isNotEmpty() } ?: return
         synchronized(lock) {
+            connectedServerIds.add(key)
             if (notConnectedSinceByServerId.remove(key) != null) {
                 publishDisconnectedServerIdsLocked()
             }
@@ -93,11 +95,18 @@ class RaftSocketDowntimeTracker(
     fun noteNotConnected(serverId: String, now: Long) {
         val key = serverId.trim().takeIf { it.isNotEmpty() } ?: return
         synchronized(lock) {
+            connectedServerIds.remove(key)
             if (key !in notConnectedSinceByServerId) {
                 notConnectedSinceByServerId[key] = now
                 publishDisconnectedServerIdsLocked()
             }
         }
+    }
+
+    /** True while [serverId]'s realtime socket is currently recorded as connected. */
+    fun isConnected(serverId: String): Boolean {
+        val key = serverId.trim().takeIf { it.isNotEmpty() } ?: return false
+        return synchronized(lock) { key in connectedServerIds }
     }
 
     /** Earliest recorded not-connected timestamp for [serverId], or `null` if connected/untracked. */
@@ -110,6 +119,7 @@ class RaftSocketDowntimeTracker(
     override fun clearServer(serverId: String) {
         val key = serverId.trim().takeIf { it.isNotEmpty() } ?: return
         synchronized(lock) {
+            connectedServerIds.remove(key)
             if (notConnectedSinceByServerId.remove(key) != null) {
                 publishDisconnectedServerIdsLocked()
             }
@@ -119,6 +129,7 @@ class RaftSocketDowntimeTracker(
     /** Clears all tracked servers (sign-out or tests). */
     fun reset() {
         synchronized(lock) {
+            connectedServerIds.clear()
             if (notConnectedSinceByServerId.isNotEmpty()) {
                 notConnectedSinceByServerId.clear()
                 publishDisconnectedServerIdsLocked()
@@ -198,6 +209,8 @@ object ProcessRaftSocketDowntime : RaftSocketDowntimeSink {
             syncDisconnectedServerIdsLocked()
         }
     }
+
+    fun isConnected(serverId: String): Boolean = tracker.isConnected(serverId)
 
     fun notConnectedSinceMillis(serverId: String): Long? = tracker.notConnectedSinceMillis(serverId)
 

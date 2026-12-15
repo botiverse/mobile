@@ -4216,7 +4216,7 @@ private fun RaftAppShellReadyContent(
         var suppressedVisibleRefreshCount = 0
         // Events arrive as immutable kotlinx JsonObjects, so they are shared with the launched
         // coroutine as-is: no snapshot copy, no Kuikly JSONObject round trip.
-        val onRealtimeEvent: (JsonObject) -> Unit = onRealtimeEvent@{ eventData ->
+        val onRealtimeEvent: (JsonObject, Boolean) -> Unit = onRealtimeEvent@{ eventData, fromRawIngest ->
             if (!latestAuthoritativeHomeStartAllowed) return@onRealtimeEvent
             if (
                 eventData.optString(RaftRealtimeNotifyContract.KeyAction) ==
@@ -4391,7 +4391,7 @@ private fun RaftAppShellReadyContent(
                         sharedStores.processRealtimeDomainEventOwner().acceptProcessMutation(
                             grant,
                             event,
-                            source = "process_realtime",
+                            source = if (fromRawIngest) "process_raw_ingest" else "process_realtime",
                             presenceTransportEpoch = frameTransportEpoch
                         )
                     if (!processAccepted) return@launch
@@ -4677,12 +4677,12 @@ private fun RaftAppShellReadyContent(
                     }
                 }
             }
-        val callbackRef = realtimeEvents.addListener(onRealtimeEvent)
+        val callbackRef = realtimeEvents.addListener { eventData -> onRealtimeEvent(eventData, false) }
         // task #354: the canonical AppShell ingest also consumes the Android
         // raw-ingest topic — large raw server events are routed only there so
         // they are decoded exactly once. Other platforms never publish on it,
         // and page surfaces must not subscribe to it.
-        val rawIngestRef = realtimeEvents.addRawIngestListener(onRealtimeEvent)
+        val rawIngestRef = realtimeEvents.addRawIngestListener { eventData -> onRealtimeEvent(eventData, true) }
         onDispose {
             realtimeEvents.removeListener(callbackRef)
             realtimeEvents.removeListener(rawIngestRef)

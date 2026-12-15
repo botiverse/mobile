@@ -442,4 +442,51 @@ class SharedAgentVoiceCallStoreTest {
         assertEquals(listOf("two"), captions.lines.map { it.text })
         assertEquals("1:05", formatAgentVoiceCallClock(65_000))
     }
+
+    @Test fun deliverySocketSelectorDeduplicatesMultiSessionAndFailsOverAcrossServerSwitches() {
+        val connected = mutableSetOf("srv-call", "srv-other")
+        val selector = AgentVoiceCallDeliverySocketSelector("srv-call") { it in connected }
+
+        // Multi-session: call's own server is connected, so another server's fan-out copy is dropped
+        // even when it arrives before the call server's frame.
+        assertFalse(selector.shouldAccept("srv-other"))
+        assertTrue(selector.shouldAccept("srv-call"))
+
+        // Mid-call server switch (or call server disconnect): falls over seamlessly to the active socket.
+        connected.remove("srv-call")
+        assertTrue(selector.shouldAccept("srv-other"))
+
+        // Multi-session with two fallback sockets (neither is callServerId): pins the first fallback
+        // and drops duplicates from the third socket until the pinned socket drops.
+        connected.add("srv-third")
+        assertFalse(selector.shouldAccept("srv-third"))
+        assertTrue(selector.shouldAccept("srv-other"))
+
+        connected.remove("srv-other")
+        assertTrue(selector.shouldAccept("srv-third"))
+
+        // If the call's own server reconnects later, it takes over again.
+        connected.add("srv-call")
+        assertFalse(selector.shouldAccept("srv-third"))
+        assertTrue(selector.shouldAccept("srv-call"))
+
+        // Blank envelope serverId passes through for legacy test harnesses.
+        assertTrue(selector.shouldAccept(""))
+    }
+
+    @Test fun socketDowntimeTrackerTracksConnectedServers() {
+        val tracker = build.raft.app.data.realtime.RaftSocketDowntimeTracker(nowMillis = { 1_000L })
+        assertFalse(tracker.isConnected("srv-1"))
+        tracker.noteConnected("srv-1")
+        assertTrue(tracker.isConnected("srv-1"))
+        tracker.noteNotConnected("srv-1")
+        assertFalse(tracker.isConnected("srv-1"))
+        tracker.noteConnected("srv-1")
+        tracker.clearServer("srv-1")
+        assertFalse(tracker.isConnected("srv-1"))
+        tracker.noteConnected("srv-2")
+        assertTrue(tracker.isConnected("srv-2"))
+        tracker.reset()
+        assertFalse(tracker.isConnected("srv-2"))
+    }
 }
