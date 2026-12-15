@@ -713,7 +713,7 @@ private data class WireSettingsBillingSubscription(
     val fileUploadQuota: WireSettingsFileUploadQuota? = null,
     val price: WireSettingsBillingPrice? = null,
     val subscription: WireSettingsSubscription? = null,
-    val stripeConfigured: Boolean,
+    val stripeConfigured: Boolean = false,
     val permissions: WireSettingsBillingPermissions = WireSettingsBillingPermissions(),
     val agentHistoryBlocks7d: Int? = null,
     val agentUploadQuotaBlocks7d: Int? = null,

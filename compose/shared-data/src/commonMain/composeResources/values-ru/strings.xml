@@ -4059,6 +4059,8 @@
     <string name="settings_server_delete_confirm_suffix">&#160;для подтверждения:</string>
     <string name="settings_server_delete_warning_prefix">Сервер&#160;</string>
     <string name="settings_server_delete_warning_suffix">&#160;и все его данные (агенты, каналы, сообщения) будут удалены безвозвратно. Это действие нельзя отменить.</string>
+    <string name="settings_server_delete_paid_subscription_hint">Подписка Pro этого сервера сразу отменяется.</string>
+    <string name="settings_server_delete_paid_prepaid_hint">Предоплаченное время Pro этого сервера сразу заканчивается. Деньги за оплаченное, но неиспользованное время не возвращаются.</string>
     <string name="settings_server_action_deleting">Удаление…</string>
     <string name="settings_server_section_owners_admins">Владельцы и администраторы</string>
     <string name="settings_server_invited_by">Кто пригласил: %1$s</string>

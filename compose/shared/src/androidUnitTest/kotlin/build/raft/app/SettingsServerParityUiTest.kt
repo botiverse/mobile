@@ -1,13 +1,18 @@
 package build.raft.app
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import build.raft.app.data.AppLocale
 import build.raft.app.data.EmptyReason
 import build.raft.app.data.JointChannelRole
@@ -16,6 +21,8 @@ import build.raft.app.data.SERVER_ACTION_AVATAR_UPLOAD
 import build.raft.app.data.ScreenError
 import build.raft.app.data.ServerJointConnection
 import build.raft.app.data.ServerJointConnectionPeer
+import build.raft.app.data.SettingsBillingPrepaidSnapshot
+import build.raft.app.data.SettingsBillingSubscriptionSnapshot
 import build.raft.app.data.SettingsServerProfileSnapshot
 import build.raft.app.data.SettingsServerSnapshot
 import build.raft.app.data.SharedOrphanedJointChannelsIntent
@@ -24,6 +31,8 @@ import build.raft.app.data.SharedSettingsActionState
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.resources.StringDesc
 import build.raft.app.settings.RaftSharedSettingsPayload
+import build.raft.app.settings.SETTINGS_SERVER_DELETE_OPEN_TAG
+import build.raft.app.settings.SETTINGS_SERVER_DELETE_PAID_HINT_TAG
 import build.raft.app.settings.SETTINGS_SERVER_PROFILE_AVATAR_ERROR_TAG
 import build.raft.app.settings.SETTINGS_SERVER_PROFILE_AVATAR_UPLOAD_TAG
 import build.raft.app.settings.SettingsOrphanedJointChannelsConfirmButtonTag
@@ -32,6 +41,7 @@ import build.raft.app.settings.SettingsOrphanedJointChannelsErrorTag
 import build.raft.app.settings.SettingsOrphanedJointChannelsSection
 import build.raft.app.settings.SettingsOrphanedJointChannelsSectionTag
 import build.raft.app.settings.SettingsOrphanedJointChannelsUi
+import build.raft.app.settings.SettingsServerDeleteBillingBinding
 import build.raft.app.settings.SharedSettingsServerContent
 import build.raft.app.settings.settingsOrphanedJointChannelDisconnectTag
 import kotlin.test.AfterTest
@@ -268,5 +278,172 @@ class SettingsServerParityUiTest {
                 intents,
             )
         }
+    }
+
+    @Test
+    fun deleteServerDialogLoadsBillingOncePerOpenAndShowsActiveSubscriptionHint() = runRobolectricComposeUiTest {
+        val loadedServers = mutableListOf<String>()
+        var currentServerId by mutableStateOf("srv-1")
+        var currentRole by mutableStateOf("owner")
+        var currentSummary by mutableStateOf<SettingsBillingSubscriptionSnapshot?>(
+            SettingsBillingSubscriptionSnapshot(
+                status = "active",
+                source = "subscription",
+                effectivePlan = "pro",
+            )
+        )
+        setContent {
+            MigrationFixtureHost {
+                SharedSettingsServerContent(
+                    payload = emptyPayload(),
+                    profileName = "Acme",
+                    onProfileNameChange = {},
+                    serverSnapshot = serverSnapshot(canSave = true),
+                    serverRole = currentRole,
+                    expectedServerSlug = "acme",
+                    showProfileCard = false,
+                    actionState = null,
+                    deleteBilling =
+                        SettingsServerDeleteBillingBinding(
+                            serverId = currentServerId,
+                            loadSummary = { serverId ->
+                                loadedServers += serverId
+                                currentSummary
+                            },
+                        ),
+                    onAction = { _, _ -> },
+                )
+            }
+        }
+        runOnIdle { assertEquals(emptyList(), loadedServers, "billing is fetched only when Delete Server opens") }
+        onNodeWithTag(SETTINGS_SERVER_DELETE_OPEN_TAG, useUnmergedTree = true).assertIsDisplayed().performClick()
+        waitForIdle()
+        runOnIdle { assertEquals(listOf("srv-1"), loadedServers) }
+        onNodeWithTag(SETTINGS_SERVER_DELETE_PAID_HINT_TAG, useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("The server's Pro subscription is canceled at once.", useUnmergedTree = true).assertIsDisplayed()
+
+        // Typing into the slug confirmation field must not re-fetch billing.
+        onNode(hasSetTextAction(), useUnmergedTree = true).performTextInput("acme")
+        waitForIdle()
+        runOnIdle { assertEquals(listOf("srv-1"), loadedServers) }
+
+        // Switching servers closes the modal, clears the paid hint, and does not fetch for a non-owner on the new server.
+        currentSummary = SettingsBillingSubscriptionSnapshot(status = null, source = "server", effectivePlan = "free")
+        currentRole = "member"
+        currentServerId = "srv-2"
+        waitForIdle()
+        onAllNodesWithTag(SETTINGS_SERVER_DELETE_PAID_HINT_TAG, useUnmergedTree = true).assertCountEquals(0)
+        runOnIdle { assertEquals(listOf("srv-1"), loadedServers, "switching to a non-owner server must not fetch billing") }
+    }
+
+    @Test
+    fun deleteServerDialogShowsPrepaidNotRefundedHint() = runRobolectricComposeUiTest {
+        val loadedServers = mutableListOf<String>()
+        setContent {
+            MigrationFixtureHost {
+                SharedSettingsServerContent(
+                    payload = emptyPayload(),
+                    profileName = "Acme",
+                    onProfileNameChange = {},
+                    serverSnapshot = serverSnapshot(canSave = true),
+                    serverRole = "owner",
+                    expectedServerSlug = "acme",
+                    showProfileCard = false,
+                    actionState = null,
+                    deleteBilling =
+                        SettingsServerDeleteBillingBinding(
+                            serverId = "srv-prepaid",
+                            loadSummary = { serverId ->
+                                loadedServers += serverId
+                                SettingsBillingSubscriptionSnapshot(
+                                    status = null,
+                                    source = "prepaid",
+                                    effectivePlan = "pro",
+                                    prepaid =
+                                        SettingsBillingPrepaidSnapshot(
+                                            endsAt = "2027-01-31T00:00:00.000Z",
+                                            graceEndsAt = "2027-02-07T00:00:00.000Z",
+                                            inGrace = false,
+                                            seatQuantity = 2,
+                                        ),
+                                )
+                            },
+                        ),
+                    onAction = { _, _ -> },
+                )
+            }
+        }
+        onNodeWithTag(SETTINGS_SERVER_DELETE_OPEN_TAG, useUnmergedTree = true).assertIsDisplayed().performClick()
+        waitForIdle()
+        runOnIdle { assertEquals(listOf("srv-prepaid"), loadedServers) }
+        onNodeWithTag(SETTINGS_SERVER_DELETE_PAID_HINT_TAG, useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText(
+            "The server's prepaid Pro time ends at once. Paid time you haven't used is not refunded.",
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+    }
+
+    @Test
+    fun deleteServerDialogOmitsPaidHintForFreeAndPrepaidGrace() = runRobolectricComposeUiTest {
+        val loadedServers = mutableListOf<String>()
+        var currentServerId by mutableStateOf("srv-free")
+        var currentSummary by mutableStateOf(
+            SettingsBillingSubscriptionSnapshot(
+                status = null,
+                source = "server",
+                effectivePlan = "free",
+            )
+        )
+        setContent {
+            MigrationFixtureHost {
+                SharedSettingsServerContent(
+                    payload = emptyPayload(),
+                    profileName = "Acme",
+                    onProfileNameChange = {},
+                    serverSnapshot = serverSnapshot(canSave = true),
+                    serverRole = "owner",
+                    expectedServerSlug = "acme",
+                    showProfileCard = false,
+                    actionState = null,
+                    deleteBilling =
+                        SettingsServerDeleteBillingBinding(
+                            serverId = currentServerId,
+                            loadSummary = { serverId ->
+                                loadedServers += serverId
+                                currentSummary
+                            },
+                        ),
+                    onAction = { _, _ -> },
+                )
+            }
+        }
+        // Free server: dialog opens, billing loads, no paid hint rendered.
+        onNodeWithTag(SETTINGS_SERVER_DELETE_OPEN_TAG, useUnmergedTree = true).assertIsDisplayed().performClick()
+        waitForIdle()
+        runOnIdle { assertEquals(listOf("srv-free"), loadedServers) }
+        onNodeWithText("This will permanently delete", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        onAllNodesWithTag(SETTINGS_SERVER_DELETE_PAID_HINT_TAG, useUnmergedTree = true).assertCountEquals(0)
+
+        // Prepaid in grace: switch server, re-open dialog, billing loads, still no paid hint rendered.
+        currentSummary =
+            SettingsBillingSubscriptionSnapshot(
+                status = null,
+                source = "prepaid",
+                effectivePlan = "pro",
+                prepaid =
+                    SettingsBillingPrepaidSnapshot(
+                        endsAt = "2027-01-31T00:00:00.000Z",
+                        graceEndsAt = "2027-02-07T00:00:00.000Z",
+                        inGrace = true,
+                        seatQuantity = 2,
+                    ),
+            )
+        currentServerId = "srv-grace"
+        waitForIdle()
+        onNodeWithTag(SETTINGS_SERVER_DELETE_OPEN_TAG, useUnmergedTree = true).assertIsDisplayed().performClick()
+        waitForIdle()
+        runOnIdle { assertEquals(listOf("srv-free", "srv-grace"), loadedServers) }
+        onNodeWithText("This will permanently delete", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        onAllNodesWithTag(SETTINGS_SERVER_DELETE_PAID_HINT_TAG, useUnmergedTree = true).assertCountEquals(0)
     }
 }

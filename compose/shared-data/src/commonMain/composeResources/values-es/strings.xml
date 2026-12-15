@@ -4059,6 +4059,8 @@
     <string name="settings_server_delete_confirm_suffix">&#160;para confirmar:</string>
     <string name="settings_server_delete_warning_prefix">Se eliminará permanentemente&#160;</string>
     <string name="settings_server_delete_warning_suffix">&#160;y todos sus datos (agentes, canales, mensajes). Esta acción no se puede deshacer.</string>
+    <string name="settings_server_delete_paid_subscription_hint">La suscripción Pro del servidor se cancela de inmediato.</string>
+    <string name="settings_server_delete_paid_prepaid_hint">El tiempo de Pro prepago del servidor termina de inmediato. No se reembolsa el tiempo pagado que no hayas usado.</string>
     <string name="settings_server_action_deleting">Eliminando…</string>
     <string name="settings_server_section_owners_admins">Propietarios y administradores</string>
     <string name="settings_server_invited_by">Invitación de %1$s</string>

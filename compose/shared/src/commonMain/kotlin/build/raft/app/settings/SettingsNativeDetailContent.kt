@@ -65,6 +65,7 @@ import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.DataResult
 import build.raft.app.data.SettingsAppearanceUpdateRequest
 import build.raft.app.data.SettingsServerDeleteRequest
+import build.raft.app.data.loadServerBillingSubscriptionSummary
 import build.raft.app.data.SettingsServerProfileUpdateRequest
 import build.raft.app.data.RealtimeGuardedActiveThreadSink
 import build.raft.app.data.SharedRealtimeDomainEventOwner
@@ -862,6 +863,20 @@ internal fun SettingsNativeDetailPageContent(
                             )
                         },
                     )
+                val deleteBilling =
+                    remember(networkClient, currentServer?.id?.value) {
+                        val serverId = currentServer?.id?.value?.takeIf { it.isNotBlank() }
+                        if (networkClient != null && serverId != null) {
+                            SettingsServerDeleteBillingBinding(
+                                serverId = serverId,
+                                loadSummary = { targetServerId ->
+                                    loadServerBillingSubscriptionSummary(networkClient, targetServerId)
+                                },
+                            )
+                        } else {
+                            null
+                        }
+                    }
                 SharedSettingsServerContent(
                     payload = settingsState.server.toServerPayload(
                         session = session,
@@ -888,6 +903,7 @@ internal fun SettingsNativeDetailPageContent(
                                 onOpenComputer = onOpenComputer,
                             )
                         },
+                    deleteBilling = deleteBilling,
                 ) { action, itemId ->
                     when (action) {
                         SERVER_ACTION_PROFILE_SAVE ->
