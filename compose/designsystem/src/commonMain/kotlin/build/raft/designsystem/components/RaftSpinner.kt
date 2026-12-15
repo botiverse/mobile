@@ -4,11 +4,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -92,19 +94,9 @@ fun RaftSpinner(
         }
     val localStillStep = LocalRaftSpinnerStillStep.current
     val still = stillStep ?: localStillStep
-    var animatedStep by remember { mutableIntStateOf(0) }
-    if (still == null) {
-        LaunchedEffect(Unit) {
-            // Sleep between steps instead of waiting on every frame, so the frame clock
-            // is only woken 4 times a second.
-            while (true) {
-                delay(RaftSpinnerStepMillis.toLong())
-                animatedStep = (animatedStep + 1) % 4
-            }
-        }
-    }
+    val animatedStepState = rememberRaftSpinnerStepState(still)
     Canvas(modifier.size(size.extent).semantics { this.contentDescription = contentDescription }) {
-        val lit = raftSpinnerLitCell(still ?: animatedStep)
+        val lit = raftSpinnerLitCell(still ?: animatedStepState.value)
         val pixel = size.pixel.toPx()
         val pitch = pixel + size.gap.toPx()
         val radius = CornerRadius(RaftRadius.Pixel.toPx())
@@ -117,4 +109,24 @@ fun RaftSpinner(
             )
         }
     }
+}
+
+@Composable
+internal fun rememberRaftSpinnerStepState(stillStep: Int?): State<Int> {
+    val animatedStep = remember { mutableIntStateOf(0) }
+    if (stillStep == null) {
+        val lifecycleOwner = LocalLifecycleOwner.current
+        LaunchedEffect(lifecycleOwner) {
+            // Pause while lifecycle is below STARTED (ON_STOP / covered page) so delay()
+            // never wakes the main thread in cached background; sleep between steps while
+            // STARTED so the frame clock is only woken 4 times a second.
+            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    delay(RaftSpinnerStepMillis.toLong())
+                    animatedStep.intValue = (animatedStep.intValue + 1) % 4
+                }
+            }
+        }
+    }
+    return animatedStep
 }

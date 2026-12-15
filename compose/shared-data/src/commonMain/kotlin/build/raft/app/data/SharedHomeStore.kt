@@ -275,6 +275,11 @@ private data class HomeNotificationAuthority(
     )? = null,
     /** Injectable jitter delay for `followed_not_listed_ask` summary batching (`[1500, 4000)` ms). */
     followedSummaryAskDelayMillis: () -> Long = ::defaultFollowedSummaryAskDelayMillis,
+    /**
+     * The process is in the foreground ([RaftProcessForegroundGate.foreground]). Hidden-Home
+     * `/servers/unread-summary` refreshes never fire while the process is backgrounded.
+     */
+    private val appForeground: StateFlow<Boolean> = RaftProcessForegroundGate.foreground,
 ) : SharedConversationIdentityProvider {
     private val _state = raftStoreState(SharedHomeState(), "SharedHomeStore")
     val state: StateFlow<SharedHomeState> = _state.asStateFlow()
@@ -2084,14 +2089,18 @@ private data class HomeNotificationAuthority(
      * the host (not the constructor) so test scopes terminate cleanly.
      */
     @RaftCoreInternalApi fun followAppLifecycle(
-        appForeground: Flow<Boolean> = RaftStaleReadRecoverySignals.foreground,
+        appForeground: Flow<Boolean> = this.appForeground,
     ): Job =
         scope.launch {
             var previous: Boolean? = null
             appForeground.collect { foreground ->
                 val returned = foreground && previous == false
                 previous = foreground
-                if (returned) {
+                if (!foreground) {
+                    hiddenServerUnreadAsked = false
+                    hiddenServerUnreadJob?.cancel()
+                    hiddenServerUnreadJob = null
+                } else if (returned) {
                     requestHiddenServerActivityUnreadRefreshIfMultiServerOnStore()
                 }
             }
@@ -2107,6 +2116,10 @@ private data class HomeNotificationAuthority(
 
     private fun requestHiddenServerActivityUnreadRefreshIfMultiServerOnStore() {
         if (homeSurfaceVisible) return
+        if (!appForeground.value) {
+            diagnosticsLogger("home_hidden_server_unread_skip reason=app_background")
+            return
+        }
         val content = _state.value.content as? SharedHomeContentState.Content ?: return
         if (content.session.servers.size <= 1) return
         val serverId = content.baseSnapshot.server.id.value
@@ -2128,10 +2141,14 @@ private data class HomeNotificationAuthority(
     /**
      * Hidden Home: `servers/unread-summary` alone, for [SharedHomeState.serverActivityUnread] (the
      * launcher badge's other-server counts), leading + trailing at most once per
-     * [HOME_HIDDEN_SERVER_UNREAD_REFRESH_MIN_INTERVAL_MS]. Stops once Home shows: its full reload
-     * reads the summary anyway. Runs on the store scope.
+     * [HOME_HIDDEN_SERVER_UNREAD_REFRESH_MIN_INTERVAL_MS]. Stops once Home shows or the process
+     * leaves foreground. Runs on the store scope.
      */
     private fun requestHiddenServerActivityUnreadRefresh() {
+        if (!appForeground.value) {
+            diagnosticsLogger("home_hidden_server_unread_skip reason=app_background")
+            return
+        }
         hiddenServerUnreadAsked = true
         if (hiddenServerUnreadJob?.isActive == true) return
         hiddenServerUnreadJob =
@@ -2143,7 +2160,7 @@ private data class HomeNotificationAuthority(
                             ?: 0L
                     if (wait > 0L) delay(wait)
                     hiddenServerUnreadAsked = false
-                    if (homeSurfaceVisible) break
+                    if (homeSurfaceVisible || !appForeground.value) break
                     hiddenServerUnreadLastStartedAtMillis = nowMillis()
                     refreshServerActivityUnreadOnly()
                 }

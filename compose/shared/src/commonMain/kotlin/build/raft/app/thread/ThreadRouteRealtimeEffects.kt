@@ -9,11 +9,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import build.raft.app.RaftAdaptiveDetailCloseRequest
 import build.raft.app.base.BridgeModule
 import build.raft.app.compat.pager.Pager
 import build.raft.app.data.RaftAuthSessionStore
 import build.raft.app.data.RaftHostNetworkEvents
+import build.raft.app.data.RaftProcessForegroundGate
 import build.raft.app.data.RaftRealtimeEvents
 import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.RaftShellStoreScope
@@ -28,6 +32,7 @@ import build.raft.app.model.RealtimeEvent
 import build.raft.app.shouldHoldThreadRoomLease
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -164,21 +169,49 @@ internal fun ThreadOfflineStandInRecoveryEffects(
     // Signals are not enough on their own: Android never publishes the realtime reconnect to pages, and a
     // per-app block never changes the system network state (HuaTuo alpha 78 logs). While the visible page
     // shows a failed load, it also re-asks on a backoff; a successful answer stops it.
-    var offlineRecoveryRetryAttempt by remember(threadViewModel) { mutableStateOf(0) }
+    ThreadOfflineStandInRetryBackoffEffect(
+        ownerKey = threadViewModel,
+        payload = payload,
+        active = active,
+        readCurrentPayload = { threadViewModel.state.value.payload },
+        onRefresh = ::refreshOfflineStandIn,
+    )
+}
+
+@Composable
+internal fun ThreadOfflineStandInRetryBackoffEffect(
+    ownerKey: Any,
+    payload: RaftThreadScreenPayload,
+    active: Boolean,
+    readCurrentPayload: () -> RaftThreadScreenPayload,
+    onRefresh: (reason: String, current: RaftThreadScreenPayload) -> Unit,
+) {
+    var offlineRecoveryRetryAttempt by remember(ownerKey) { mutableStateOf(0) }
     val offlineRecoveryAction = offlineStandInRecoveryAction(payload)
+    val lifecycleOwner = LocalLifecycleOwner.current
     // Keyed on the view model and the attempt too: a switch to another failed conversation, or a failure
-    // that returns within one frame, must restart the timer (LiBai #2782).
-    LaunchedEffect(threadViewModel, offlineRecoveryAction, active, offlineRecoveryRetryAttempt) {
+    // that returns within one frame, must restart the timer (LiBai #2782). Paused on ON_STOP /
+    // background so the retry timer never wakes a cached process.
+    LaunchedEffect(ownerKey, offlineRecoveryAction, active, offlineRecoveryRetryAttempt, lifecycleOwner) {
         if (offlineRecoveryAction == OfflineStandInRecoveryAction.None) {
             offlineRecoveryRetryAttempt = 0
             return@LaunchedEffect
         }
         if (offlineRecoveryAction != OfflineStandInRecoveryAction.Refresh || !active) return@LaunchedEffect
-        delay(offlineRecoveryRetryDelayMs(offlineRecoveryRetryAttempt))
-        val current = threadViewModel.state.value.payload
-        if (offlineStandInRecoveryAction(current) == OfflineStandInRecoveryAction.Refresh) {
-            offlineRecoveryRetryAttempt += 1
-            refreshOfflineStandIn("retry_backoff_$offlineRecoveryRetryAttempt", current)
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                if (!RaftProcessForegroundGate.foreground.value) {
+                    RaftProcessForegroundGate.foreground.first { it }
+                }
+                delay(offlineRecoveryRetryDelayMs(offlineRecoveryRetryAttempt))
+                if (!RaftProcessForegroundGate.foreground.value) continue
+                val current = readCurrentPayload()
+                if (offlineStandInRecoveryAction(current) == OfflineStandInRecoveryAction.Refresh) {
+                    offlineRecoveryRetryAttempt += 1
+                    onRefresh("retry_backoff_$offlineRecoveryRetryAttempt", current)
+                }
+                break
+            }
         }
     }
 }

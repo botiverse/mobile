@@ -73,6 +73,7 @@ class SharedHomeStoreMultiServerBadgeTest {
         api: ScriptedMultiServerHomeApi,
         session: StoredAuthSession = multiServerSession(),
         socketDownForMillis: (serverId: String) -> Long? = { null },
+        appForeground: MutableStateFlow<Boolean> = MutableStateFlow(true),
     ): SharedHomeStore {
         val authStore = InMemoryRaftAuthSessionStore(session)
         return SharedHomeStore(
@@ -104,6 +105,7 @@ class SharedHomeStoreMultiServerBadgeTest {
             scope = backgroundScope,
             nowMillis = { testScheduler.currentTime },
             socketDownForMillis = socketDownForMillis,
+            appForeground = appForeground,
         )
     }
 
@@ -304,5 +306,34 @@ class SharedHomeStoreMultiServerBadgeTest {
         assertEquals(channelsAfterStart, api.channelsReads, "hidden Home must not run full bootstrap")
         assertEquals(summaryAfterStart + 2, api.summaryReads)
         assertEquals(0L, store.state.value.serverActivityUnread.countsForAccountOf(owner)["server-2"])
+    }
+
+    @Test
+    fun hiddenServerUnreadRefreshStaysIdleWhileProcessBackgroundedAndResumesOnForegroundReturn() = runTest {
+        val api = ScriptedMultiServerHomeApi()
+        val appForeground = MutableStateFlow(true)
+        val store = createStore(api, appForeground = appForeground)
+        store.followAppLifecycle(appForeground)
+
+        store.accept(SharedHomeIntent.Start)
+        store.accept(SharedHomeIntent.SetSurfaceVisible(false))
+        runCurrent()
+        val summaryBefore = api.summaryReads
+
+        // Process enters background: neither explicit hidden refresh asks nor deferred unread
+        // reconciles may fire /servers/unread-summary HTTP calls.
+        appForeground.value = false
+        runCurrent()
+        store.requestHiddenServerActivityUnreadRefreshIfMultiServer()
+        store.requestUnreadCountsReconcile("background_reconcile_test")
+        runCurrent()
+        advanceTimeBy(HOME_HIDDEN_SERVER_UNREAD_REFRESH_MIN_INTERVAL_MS * 2 + 100L)
+        runCurrent()
+        assertEquals(summaryBefore, api.summaryReads, "hidden server unread refresh must stay idle while backgrounded")
+
+        // Process returns to foreground: refreshes once cleanly.
+        appForeground.value = true
+        runCurrent()
+        assertEquals(summaryBefore + 1, api.summaryReads, "hidden server unread refresh resumes on foreground return")
     }
 }

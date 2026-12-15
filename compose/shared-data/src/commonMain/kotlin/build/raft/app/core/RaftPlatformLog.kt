@@ -351,7 +351,9 @@ fun installRaftPlatformLogRecordSink(sink: ((RaftPlatformLogRecord) -> Unit)?) {
     hint: RaftPlatformLogHint = RaftPlatformLogHint.None
 ): (String) -> Unit =
     { message ->
-        raftLog(level, tag, if (prefix.isBlank()) message else "$prefix $message", hint)
+        if (level != RaftLogLevel.Debug || hint != RaftPlatformLogHint.None || RaftVerboseDiagnostics.enabled) {
+            raftLog(level, tag, if (prefix.isBlank()) message else "$prefix $message", hint)
+        }
     }
 
 @RaftCoreInternalApi fun raftLogDebug(
@@ -359,6 +361,7 @@ fun installRaftPlatformLogRecordSink(sink: ((RaftPlatformLogRecord) -> Unit)?) {
     message: String,
     hint: RaftPlatformLogHint = RaftPlatformLogHint.None
 ) {
+    if (hint == RaftPlatformLogHint.None && !RaftVerboseDiagnostics.enabled) return
     raftLog(RaftLogLevel.Debug, tag, message, hint)
 }
 
@@ -439,31 +442,59 @@ private fun raftLog(
  */
 @RaftCoreInternalApi fun raftRedactLogMessage(message: String): String = message.sanitizeRaftLogMessage()
 
-private fun String.sanitizeRaftLogMessage(): String =
-    RaftCredentialLikePatterns.fold(this) { current, pattern ->
-        pattern.replace(current) { match ->
-            when {
-                match.value.startsWith("sk_agent_") -> "sk_agent_<redacted>"
-                match.value.startsWith("sk_machine_") -> "sk_machine_<redacted>"
-                match.value.startsWith("Bearer", ignoreCase = true) -> "Bearer <redacted>"
-                match.value.startsWith("eyJ") -> "<jwt-redacted>"
-                else -> match.groupValues.getOrNull(1)?.let { "$it<redacted>" } ?: "<redacted>"
-            }
-        }
+private fun String.sanitizeRaftLogMessage(): String {
+    var current = this
+    if (current.contains("sk_agent_")) {
+        current = SkAgentPattern.replace(current, "sk_agent_<redacted>")
     }
+    if (current.contains("sk_machine_")) {
+        current = SkMachinePattern.replace(current, "sk_machine_<redacted>")
+    }
+    if (current.contains("bearer", ignoreCase = true)) {
+        current = BearerPattern.replace(current, "Bearer <redacted>")
+    }
+    if (current.contains("token", ignoreCase = true)) {
+        current = AccessTokenPattern.replace(current) { "${it.groupValues[1]}<redacted>" }
+        current = RefreshTokenPattern.replace(current) { "${it.groupValues[1]}<redacted>" }
+    }
+    if (current.contains("key", ignoreCase = true)) {
+        current = ClientKeyPattern.replace(current) { "${it.groupValues[1]}<redacted>" }
+        current = ApiKeyPattern.replace(current) { "${it.groupValues[1]}<redacted>" }
+    }
+    if (current.contains("password", ignoreCase = true)) {
+        current = PasswordPattern.replace(current) { "${it.groupValues[1]}<redacted>" }
+    }
+    if (current.contains("raw", ignoreCase = true)) {
+        current = RawPayloadPattern.replace(current) { "${it.groupValues[1]}<redacted>" }
+    }
+    if (current.contains("eyJ")) {
+        current = JwtPattern.replace(current, "<jwt-redacted>")
+    }
+    if (current.indexOf('@') >= 0) {
+        current = EmailPattern.replace(current) { "${it.groupValues[1]}<redacted>" }
+    }
+    if (current.contains("draft", ignoreCase = true) || current.contains("contact", ignoreCase = true)) {
+        current = VoiceContextFieldPattern.replace(current, "<redacted>")
+        current = VoiceContextKeyPattern.replace(current, "<redacted>")
+    }
+    return current
+}
 
 private const val RaftLogTagMaxChars = 64
 private const val RaftLogMessageMaxChars = 2_048
 
-private val RaftCredentialLikePatterns =
-    listOf(
-        Regex("sk_agent_[A-Za-z0-9_=-]+"),
-        Regex("sk_machine_[A-Za-z0-9_=-]+"),
-        Regex("Bearer\\s+[A-Za-z0-9._=-]+", RegexOption.IGNORE_CASE),
-        Regex("(?i)(access[_-]?token=)[^\\s&]+"),
-        Regex("(?i)(client[_-]?key=)[^\\s&]+"),
-        Regex("(?i)(api[_-]?key=)[^\\s&]+"),
-        Regex("""\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9_-])"""),
-        Regex("""(?:"?(?:draft_?(?:before|after)|contact_?hints)"?\s*[:=]\s*(?:\[[^\]]*\]|"(?:\\.|[^"\\])*"|[^\s,;}]+))""", RegexOption.IGNORE_CASE),
-        Regex("""\b(?:draft_?(?:before|after)|contact_?hints)\b""", RegexOption.IGNORE_CASE),
-    )
+private val SkAgentPattern = Regex("sk_agent_[A-Za-z0-9_=-]+")
+private val SkMachinePattern = Regex("sk_machine_[A-Za-z0-9_=-]+")
+private val BearerPattern = Regex("""Bearer\s+[^\s,;"]+""", RegexOption.IGNORE_CASE)
+private val AccessTokenPattern = Regex("""(?i)(access[_-]?token\s*[:=]\s*)[^\s&,;]+""")
+private val RefreshTokenPattern = Regex("""(?i)(refresh[_-]?token\s*[:=]\s*)[^\s&,;]+""")
+private val ClientKeyPattern = Regex("""(?i)(client[_-]?key\s*[:=]\s*)[^\s&,;]+""")
+private val ApiKeyPattern = Regex("""(?i)(api[_-]?key\s*[:=]\s*)[^\s&,;]+""")
+private val PasswordPattern = Regex("""(?i)\b(password\s*[:=]\s*)[^\s&,;]+""")
+private val RawPayloadPattern = Regex("""(?i)\b(raw\s+(?:response|body)\s*[:=]\s*).+""")
+private val JwtPattern = Regex("""\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9_-])""")
+private val EmailPattern = Regex("""\b([A-Za-z0-9._%+-]{2})[A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b""")
+private val VoiceContextFieldPattern =
+    Regex("""(?:"?(?:draft_?(?:before|after)|contact_?hints)"?\s*[:=]\s*(?:\[[^\]]*\]|"(?:\\.|[^"\\])*"|[^\s,;}]+))""", RegexOption.IGNORE_CASE)
+private val VoiceContextKeyPattern =
+    Regex("""\b(?:draft_?(?:before|after)|contact_?hints)\b""", RegexOption.IGNORE_CASE)
