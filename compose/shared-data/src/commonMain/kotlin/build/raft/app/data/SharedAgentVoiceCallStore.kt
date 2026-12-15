@@ -247,6 +247,45 @@ fun interface AgentVoiceCallEventSource {
 }
 
 /**
+ * Picks a single delivering server socket for one call's user-room `agent:codex_realtime:event` stream.
+ *
+ * The server emits `agent:codex_realtime:event` to `user:<callerId>` with no `serverId` field, so when
+ * multi-session realtime keeps multiple server sockets connected, every connected socket delivers the
+ * same `transcript_delta` / `transcript_done` / `closed` frame. Preferring [callServerId] while it is
+ * connected — and otherwise pinning one fallback connected socket until it drops — avoids duplicating
+ * caption deltas while still receiving captions on cross-server Activity dials and mid-call server
+ * switches.
+ */
+@RaftCoreInternalApi
+class AgentVoiceCallDeliverySocketSelector(
+    private val callServerId: String,
+    private val isServerConnected: (String) -> Boolean,
+) {
+    private val lock = SynchronizedObject()
+    private val normalizedCallServerId = callServerId.trim()
+    private var pinnedServerId: String? = null
+
+    fun shouldAccept(envelopeServerId: String): Boolean {
+        val server = envelopeServerId.trim().takeIf { it.isNotEmpty() } ?: return true
+        return synchronized(lock) {
+            if (normalizedCallServerId.isNotEmpty() && server == normalizedCallServerId) {
+                pinnedServerId = normalizedCallServerId
+                return@synchronized true
+            }
+            if (normalizedCallServerId.isNotEmpty() && isServerConnected(normalizedCallServerId)) {
+                return@synchronized false
+            }
+            val pinned = pinnedServerId
+            if (pinned != null && pinned != server && isServerConnected(pinned)) {
+                return@synchronized false
+            }
+            pinnedServerId = server
+            true
+        }
+    }
+}
+
+/**
  * The app's single agent voice call, across pages, tabs and server switches until it is hung up or its card is
  * closed. Listener callbacks come on any thread; every state change goes through [lock].
  */
@@ -281,6 +320,7 @@ class SharedAgentVoiceCallStore(
         var watchdog: Job? = null
         var done: Boolean = false
         var stopSent: Boolean = false
+        var sawCaption: Boolean = false
 
         /**
          * This agent's frames that came before the 201 told the callId (a `closed` can beat the answer): replayed
@@ -674,6 +714,10 @@ class SharedAgentVoiceCallStore(
                     }
                     else -> {
                         val line = current.captions.accept(sideband) ?: return
+                        if (!current.sawCaption) {
+                            current.sawCaption = true
+                            log("agent_voice_call_caption_started callId=$callId")
+                        }
                         val call = callState.value ?: return
                         callState.value =
                             call.copy(

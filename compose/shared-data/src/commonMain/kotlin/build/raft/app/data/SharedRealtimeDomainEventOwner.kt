@@ -280,6 +280,19 @@ private class RealtimeGuardedSinkRegistration(
         toAnswerChangedSink = sink
     }
 
+    // `agent:codex_realtime:event` (`codex_realtime_voice_v0`, #wg-mobile-sync:#480): caller-scoped
+    // voice-call sideband (live captions, error, server close) emitted to `user:<callerId>` with no
+    // top-level serverId. Process entry only so cross-server Activity dials and mid-call server switches
+    // never lose captions when the selected server differs from the call's server.
+    private var agentCodexRealtimeEventSink:
+        ((serverId: String, event: build.raft.app.model.AgentCodexRealtimeEventReceived) -> Unit)? = null
+
+    fun installAgentCodexRealtimeEventSink(
+        sink: (serverId: String, event: build.raft.app.model.AgentCodexRealtimeEventReceived) -> Unit,
+    ) {
+        agentCodexRealtimeEventSink = sink
+    }
+
     // `agent:activity:subscribed` answers this process's own subscribe on the grant's server socket.
     private var agentActivitySubscribedSink: ((serverId: String, event: AgentActivitySubscribed) -> Unit)? = null
 
@@ -538,6 +551,16 @@ private class RealtimeGuardedSinkRegistration(
             }
             if (acceptedEvent is build.raft.app.model.ToAnswerChanged) {
                 toAnswerChangedSink?.invoke(serverId, acceptedEvent)
+            }
+            // Skip the AppShell normal-topic mirror (`process_realtime`): iOS/Desktop already delivered
+            // this frame via ProcessRealtimeIngressCoordinator (`process_normal_realtime`), while Android
+            // delivers once via raw ingest (`process_raw_ingest`). Double delivery would duplicate
+            // `transcript_delta` chunks in live voice-call captions.
+            if (
+                acceptedEvent is build.raft.app.model.AgentCodexRealtimeEventReceived &&
+                acceptedSource != "process_realtime"
+            ) {
+                agentCodexRealtimeEventSink?.invoke(serverId, acceptedEvent)
             }
             // Sent to the user room: applied only for the connection's server (the next open of another
             // server's conversation reads its preferences anyway).
