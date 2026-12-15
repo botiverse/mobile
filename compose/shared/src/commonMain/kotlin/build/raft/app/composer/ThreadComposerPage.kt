@@ -4511,6 +4511,9 @@ private fun ThreadComposerContentLeafBody(
                                                 generation = suggestionPortalGeneration,
                                                 onFocusedChanged = { focused = it }
                                             )
+                                        if (composerEnabled) {
+                                            currentVoiceDictationHost?.onComposerFocusPrewarm?.invoke()
+                                        }
                                     }
                                 },
                                 onActiveBlur = { _, collapsedSerialized ->
@@ -4599,6 +4602,9 @@ private fun ThreadComposerContentLeafBody(
                                             generation = suggestionPortalGeneration,
                                             onFocusedChanged = { focused = it }
                                         )
+                                    if (composerEnabled) {
+                                        currentVoiceDictationHost?.onComposerFocusPrewarm?.invoke()
+                                    }
                                 }
                             },
                             onBlur = onBlur@ {

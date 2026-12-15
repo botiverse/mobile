@@ -3,6 +3,7 @@
 package build.raft.app.data
 
 import build.raft.app.model.ServerId
+import build.raft.app.network.updateRaftProcessNetworkVisibility
 import build.raft.dictation.core.DictationPermit
 import build.raft.dictation.core.DictationPermitResult
 import build.raft.dictation.core.DictationReusablePool
@@ -265,5 +266,45 @@ class VoiceDictationReusablePoolTest {
         // Feature-flag store clearAll (sign-out / account switch) wipes remaining scopes.
         flags.clearAll()
         assertFalse(VoiceDictationReusablePoolRegistry.pool.hasCachedPermit(key2))
+    }
+
+    @Test
+    fun processVisibilityBackgroundClosesWarmStreamsWhilePreservingCachedPermit() = runTest {
+        val permit =
+            DictationPermit(
+                token = "hv2.k1.reusable.bg",
+                url = "wss://live.example.test/v1/stream",
+                expiresAtMs = kotlin.time.Clock.System.now().toEpochMilliseconds() + 3_600_000L,
+                maxDurationSeconds = 600,
+                reusable = true,
+                ttlMs = 3_600_000L,
+            )
+        val socket = FakeCoreSocket()
+        val key = assertNotNull(VoiceDictationReusablePoolRegistry.trackScope("srv-bg", "u-bg"))
+        assertTrue(
+            VoiceDictationReusablePoolRegistry.pool.prewarm(
+                scopeKey = key,
+                serverScopeKey = "srv-bg",
+                permitProvider = { DictationPermitResult.Issued(permit) },
+                streamTransport = { _, _ -> socket },
+                openWarmStream = true,
+            ),
+        )
+        assertTrue(VoiceDictationReusablePoolRegistry.pool.hasWarmStream(key))
+        assertTrue(VoiceDictationReusablePoolRegistry.pool.hasCachedPermit(key))
+
+        try {
+            updateRaftProcessNetworkVisibility(foreground = false)
+            assertFalse(
+                VoiceDictationReusablePoolRegistry.pool.hasWarmStream(key),
+                "background transition must close idle warm sockets",
+            )
+            assertTrue(
+                VoiceDictationReusablePoolRegistry.pool.hasCachedPermit(key),
+                "background transition must preserve valid 1-hour permit in memory",
+            )
+        } finally {
+            updateRaftProcessNetworkVisibility(foreground = true)
+        }
     }
 }

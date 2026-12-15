@@ -370,6 +370,10 @@ fun updateRaftProcessNetworkVisibility(foreground: Boolean): Int {
     build.raft.app.data.RaftBadgeTelemetry.onProcessVisibility(foreground)
     // #proj-mobile:#405 / #437: buffered push delivery events drain on foreground; pending opens flush on background.
     build.raft.app.data.RaftPushDeliveryTrace.onProcessVisibility(foreground)
+    // #wg-live:#79: ensure idle warm dictation sockets close on every background transition.
+    if (!foreground) {
+        build.raft.app.data.VoiceDictationReusablePoolRegistry.closeWarmStreams("app_background")
+    }
     return retired
 }
 
