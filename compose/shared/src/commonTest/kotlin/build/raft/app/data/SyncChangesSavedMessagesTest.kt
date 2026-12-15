@@ -403,13 +403,13 @@ class SyncChangesSavedMessagesTest {
         val auth = InMemoryRaftAuthSessionStore(testSession())
         val store =
             SharedHomeSearchSavedStore(
-                savedRepository = repo,
-                searchRepository = FakeSearchRepository(),
                 authStore = auth,
-                scope = backgroundScope,
+                savedRepository = repo,
+                searchRepository = EmptySearchRepository,
+                scope = this,
             )
 
-        store.loadSaved(refresh = true)
+        store.dispatch(SharedHomeSearchSavedIntent.OpenSaved)
         advanceUntilIdle()
         assertEquals(1, repo.loadInitialCalls)
 
