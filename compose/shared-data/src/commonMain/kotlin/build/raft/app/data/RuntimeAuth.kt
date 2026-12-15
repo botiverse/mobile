@@ -52,7 +52,7 @@ import kotlinx.serialization.json.intOrNull
  * asks for (`RUNTIME_AUTH_LOGIN_REGION_CHOICES`), any preselected default region
  * (`RUNTIME_AUTH_LOGIN_REGION_DEFAULT`), whether it signs in per model provider (Pi) and
  * whether its logout needs a daemon capability beyond its sign-in (`runtimeAuthLogoutNeedsCapability`).
- * A runtime with no action at all (DeepSeek Harness, Bottega, Devin CLI) is here only for its card's
+ * A runtime with no action at all (DeepSeek Harness, Bottega) is here only for its card's
  * status and Install ([statusOnly]).
  */
 @RaftCoreInternalApi enum class RuntimeAuthRuntime(
@@ -99,11 +99,11 @@ import kotlinx.serialization.json.intOrNull
     Muse("muse", setOf(RuntimeAuthAction.Login, RuntimeAuthAction.Logout)),
 
     /**
-     * Devin CLI (slock #18803, OAR-only, behind `agent_runtime_oar_devin`): status-only Computer
-     * runtime card (`devin auth status`) and Install on macOS/Linux; users sign in natively
-     * (`devin auth login` or `WINDSURF_API_KEY`).
+     * Devin CLI (slock #18803, #19203, OAR-only): web/app sign-in (`auth_url` + pasted
+     * `manual_code`) and explicit sign-out on Linux/macOS via OAR 0.155+, status read via
+     * `devin auth status`, and Install; `WINDSURF_API_KEY` overrides stored credentials when set.
      */
-    Devin("devin", emptySet()),
+    Devin("devin", setOf(RuntimeAuthAction.Login, RuntimeAuthAction.Logout)),
 
     /**
      * MiniMax Code (slock #18945, OAR-only, behind `agent_runtime_oar_minimax_code`): device-code

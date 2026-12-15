@@ -110,9 +110,10 @@ class RuntimeAuthContractTest {
         assertFalse(RuntimeAuthRuntime.Muse.statusOnly)
         assertEquals(RuntimeAuthRuntime.Devin, RuntimeAuthRuntime.forRaftRuntime("devin"))
         assertEquals(RuntimeAuthRuntime.Devin, RuntimeAuthRuntime.fromWire("devin"))
-        assertFalse(RuntimeAuthRuntime.Devin.supports(RuntimeAuthAction.Login))
-        assertFalse(RuntimeAuthRuntime.Devin.supports(RuntimeAuthAction.Logout))
-        assertTrue(RuntimeAuthRuntime.Devin.statusOnly)
+        assertTrue(RuntimeAuthRuntime.Devin.supports(RuntimeAuthAction.Login))
+        assertTrue(RuntimeAuthRuntime.Devin.supports(RuntimeAuthAction.Logout))
+        assertFalse(RuntimeAuthRuntime.Devin.supports(RuntimeAuthAction.ConnectProvider))
+        assertFalse(RuntimeAuthRuntime.Devin.statusOnly)
         assertEquals(RuntimeAuthRuntime.MinimaxCode, RuntimeAuthRuntime.forRaftRuntime("minimax-code"))
         assertEquals(RuntimeAuthRuntime.MinimaxCode, RuntimeAuthRuntime.fromWire("minimax-code"))
         assertTrue(RuntimeAuthRuntime.MinimaxCode.supports(RuntimeAuthAction.Login))
@@ -122,9 +123,9 @@ class RuntimeAuthContractTest {
         val devinView =
             Json.parseToJsonElement(
                 """
-                {"status":{"collectedAt":"2026-12-10T08:00:00Z","runtimes":{
+                {"status":{"collectedAt":"2026-12-15T13:00:00Z","runtimes":{
                   "devin":{"kind":"logged_in","account":{"maskedLabel":"a****@example.com","planLabel":"Pro","methodLabel":"Devin"}}}},
-                 "availability":"ok","runtimes":["claude"],"logoutRuntimes":[],"canAct":true}
+                 "availability":"ok","runtimes":["claude","devin"],"logoutRuntimes":["claude","devin"],"canAct":true}
                 """.trimIndent()
             ).toRuntimeAuthView()!!
         val devinStatus = assertIs<RuntimeAuthStatus.LoggedIn>(devinView.statusOf(RuntimeAuthRuntime.Devin))
@@ -132,8 +133,18 @@ class RuntimeAuthContractTest {
             RuntimeAuthAccountLabel(maskedLabel = "a****@example.com", planLabel = "Pro", methodLabel = "Devin"),
             devinStatus.account,
         )
-        assertFalse(devinView.computerSupports(RuntimeAuthRuntime.Devin))
-        assertFalse(devinView.computerSignsOut(RuntimeAuthRuntime.Devin))
+        assertTrue(devinView.computerSupports(RuntimeAuthRuntime.Devin))
+        assertTrue(devinView.computerSignsOut(RuntimeAuthRuntime.Devin))
+
+        val olderComputerDevinView =
+            Json.parseToJsonElement(
+                """
+                {"status":{"collectedAt":"2026-12-15T13:00:00Z","runtimes":{"devin":{"kind":"logged_out"}}},
+                 "availability":"ok","runtimes":["claude","codex"],"logoutRuntimes":["claude","codex"],"canAct":true}
+                """.trimIndent()
+            ).toRuntimeAuthView()!!
+        assertFalse(olderComputerDevinView.computerSupports(RuntimeAuthRuntime.Devin))
+        assertFalse(olderComputerDevinView.computerSignsOut(RuntimeAuthRuntime.Devin))
 
         val minimaxView =
             Json.parseToJsonElement(

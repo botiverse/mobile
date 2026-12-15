@@ -23,7 +23,6 @@ import build.raft.app.data.RuntimeAuthView
 import build.raft.app.data.RUNTIME_INSTALL_COMMANDS
 import build.raft.app.resources.Res
 import build.raft.app.resources.settings_computers_runtime_auth_bottega_credentials
-import build.raft.app.resources.settings_computers_runtime_auth_devin_credentials
 import build.raft.app.resources.settings_computers_runtime_auth_dsh_credentials
 import build.raft.app.resources.settings_computers_runtime_auth_pi_method_account
 import build.raft.app.resources.settings_computers_runtime_auth_pi_method_api_key
@@ -51,6 +50,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -314,32 +314,40 @@ class ComputerRuntimeAuthSessionTest {
                 VIEW.copy(runtimes = listOf(RuntimeAuthRuntime.Muse), logoutRuntimes = listOf(RuntimeAuthRuntime.Muse)),
             ),
         )
-        // Devin CLI is status-only too (slock #18803): real `devin auth status` query, native sign-in (`devin auth login` / `WINDSURF_API_KEY`).
-        val devinNote = ComputerRuntimeAuthAction.CredentialsNote(Res.string.settings_computers_runtime_auth_devin_credentials)
+        // Devin CLI (slock #19203, OAR 0.155+): app sign-in (auth_url + pasted manual_code) and explicit sign-out on Linux/macOS.
+        val devinCapableView =
+            VIEW.copy(
+                runtimes = VIEW.runtimes.orEmpty() + RuntimeAuthRuntime.Devin,
+                logoutRuntimes = VIEW.logoutRuntimes.orEmpty() + RuntimeAuthRuntime.Devin,
+            )
         assertEquals(
-            devinNote,
+            ComputerRuntimeAuthAction.SignOut,
             action(
                 RuntimeAuthRuntime.Devin,
                 RuntimeAuthStatus.LoggedIn(RuntimeAuthAccountLabel(maskedLabel = "a****@example.com", planLabel = "Pro", methodLabel = "Devin")),
+                devinCapableView,
             ),
         )
-        assertEquals(devinNote, action(RuntimeAuthRuntime.Devin, RuntimeAuthStatus.LoggedOut()))
-        assertEquals(devinNote, action(RuntimeAuthRuntime.Devin, RuntimeAuthStatus.Unknown))
-        assertEquals(devinNote, action(RuntimeAuthRuntime.Devin, RuntimeAuthStatus.Unknown, VIEW.copy(canAct = false)), "not only a viewer who may act")
+        assertEquals(ComputerRuntimeAuthAction.SignIn, action(RuntimeAuthRuntime.Devin, RuntimeAuthStatus.LoggedOut(), devinCapableView))
+        assertEquals(ComputerRuntimeAuthAction.SignIn, action(RuntimeAuthRuntime.Devin, RuntimeAuthStatus.Unknown, devinCapableView))
+        assertNull(action(RuntimeAuthRuntime.Devin, RuntimeAuthStatus.Unknown, devinCapableView.copy(canAct = false)))
         assertEquals(
-            devinNote,
-            action(RuntimeAuthRuntime.Devin, null, VIEW.copy(availability = RuntimeAuthAvailability.ComputerUpgradeRequired)),
-            "no sign-in to upgrade for",
+            ComputerRuntimeAuthAction.Caption(notAttached = false),
+            action(RuntimeAuthRuntime.Devin, RuntimeAuthStatus.LoggedOut(), VIEW),
+            "older Computer without Devin auth capability shows upgrade prompt",
         )
         assertEquals(
             ComputerRuntimeAuthAction.Unavailable(RuntimeAuthUnavailableReason.NotInstalled),
-            action(RuntimeAuthRuntime.Devin, RuntimeAuthStatus.Unavailable(RuntimeAuthUnavailableReason.NotInstalled)),
+            action(RuntimeAuthRuntime.Devin, RuntimeAuthStatus.Unavailable(RuntimeAuthUnavailableReason.NotInstalled), devinCapableView),
         )
         assertEquals(
             ComputerRuntimeAuthAction.Unavailable(RuntimeAuthUnavailableReason.VersionUnsupported),
-            action(RuntimeAuthRuntime.Devin, RuntimeAuthStatus.Unavailable(RuntimeAuthUnavailableReason.VersionUnsupported)),
+            action(RuntimeAuthRuntime.Devin, RuntimeAuthStatus.Unavailable(RuntimeAuthUnavailableReason.VersionUnsupported), devinCapableView),
         )
-        assertTrue(RuntimeAuthRuntime.Devin.statusOnly)
+        assertNull(runtimeCredentialsNote(RuntimeAuthRuntime.Devin))
+        assertFalse(RuntimeAuthRuntime.Devin.statusOnly)
+        assertTrue(RuntimeAuthRuntime.Devin.supports(RuntimeAuthAction.Login))
+        assertTrue(RuntimeAuthRuntime.Devin.supports(RuntimeAuthAction.Logout))
         assertEquals(RuntimeAuthRuntime.Devin, RuntimeAuthRuntime.forRaftRuntime("devin"))
         assertEquals(RuntimeAuthRuntime.Devin, RuntimeAuthRuntime.fromWire("devin"))
         assertEquals("curl -fsSL https://cli.devin.ai/install.sh | bash", RUNTIME_INSTALL_COMMANDS["devin"])
@@ -697,6 +705,135 @@ class ComputerRuntimeAuthSessionTest {
         )
     }
 
+    @Test
+    fun devinSignInRelaysAuthUrlAndCodeAndOffersExplicitSignOutOnNotLoggedIn() = runTest {
+        val ops = FakeAuthOps()
+        val session = signIn(RuntimeAuthRuntime.Devin, ops)
+        session.open()
+        runCurrent()
+        assertEquals(listOf("start devin region=null provider=null"), ops.calls)
+        ops.start.complete(RuntimeAuthCall.Done(LOGIN))
+        runCurrent()
+
+        session.onRealtime(event(LOGIN, RuntimeAuthLoginStep.AuthUrl("https://app.devin.ai/auth/cli/continue?state=s1"), runtime = "devin"))
+        session.onRealtime(event(LOGIN, RuntimeAuthLoginStep.CodePrompt(), runtime = "devin"))
+        assertEquals("https://app.devin.ai/auth/cli/continue?state=s1", session.state.authUrl)
+        assertNotNull(session.state.codePrompt)
+
+        session.codeChanged("DEVIN-CODE-99")
+        session.submitCode()
+        runCurrent()
+        assertEquals(ComputerRuntimeSignInCodeState.Sent, session.state.codeState)
+        assertTrue("code devin $LOGIN DEVIN-CODE-99" in ops.calls)
+
+        // Stale/rejected credentials end with not_logged_in: never auto-log out, offer explicit Sign out.
+        session.onRealtime(result(LOGIN, RuntimeAuthLoginOutcome.Failed("not_logged_in"), runtime = "devin"))
+        runCurrent()
+        assertEquals(ComputerRuntimeAuthProblem.DevinNotLoggedIn, session.state.failure?.problem)
+        assertTrue(session.state.failure?.retryable == true)
+        assertTrue(session.state.canExplicitSignOut)
+        assertEquals(ComputerRuntimeSignInExplicitSignOutState.Idle, session.state.explicitSignOut)
+        assertTrue(ops.calls.none { it.startsWith("logout") }, "must never auto-logout without explicit user action")
+
+        // Non-Devin not_logged_in stays generic and does not offer explicit Sign out.
+        assertEquals(
+            ComputerRuntimeAuthProblem.NotLoggedIn,
+            RuntimeAuthLoginOutcome.Failed("not_logged_in").signInResultFailure(RuntimeAuthRuntime.Claude)?.problem,
+        )
+
+        // Failed explicit sign-out (HTTP refusal) keeps Sign out available for retry without invalidating.
+        ops.logout = RuntimeAuthCall.Refused(RuntimeAuthRequestError(status = 500, code = null))
+        session.explicitSignOut()
+        runCurrent()
+        assertEquals(ComputerRuntimeSignInExplicitSignOutState.Failed, session.state.explicitSignOut)
+        assertTrue(session.state.canExplicitSignOut)
+        assertEquals(1, ops.calls.count { it == "invalidate" }, "HTTP refusal does not invalidate cache")
+
+        // Non-LoggedOut logout result (still_logged_in) invalidates cache and keeps Sign out available.
+        ops.logout = RuntimeAuthCall.Done(RuntimeAuthLogoutResult.Failed("still_logged_in"))
+        session.explicitSignOut()
+        runCurrent()
+        assertEquals(ComputerRuntimeSignInExplicitSignOutState.Failed, session.state.explicitSignOut)
+        assertTrue(session.state.canExplicitSignOut)
+        assertEquals(2, ops.calls.count { it == "invalidate" }, "Done logout result invalidates cache")
+
+        // While explicit sign-out is in flight, duplicate clicks and retry() are ignored.
+        val pendingLogout = CompletableDeferred<RuntimeAuthCall<RuntimeAuthLogoutResult>>()
+        ops.logoutDeferred = pendingLogout
+        session.explicitSignOut()
+        runCurrent()
+        assertEquals(ComputerRuntimeSignInExplicitSignOutState.Busy, session.state.explicitSignOut)
+        val callsWhileBusy = ops.calls.toList()
+        session.explicitSignOut()
+        session.retry()
+        runCurrent()
+        assertEquals(callsWhileBusy, ops.calls, "busy explicit sign-out ignores duplicate sign-out and retry")
+
+        // Successful explicit sign-out transitions to Done, awaits invalidate, and hides Sign out.
+        pendingLogout.complete(RuntimeAuthCall.Done(RuntimeAuthLogoutResult.LoggedOut))
+        runCurrent()
+        assertEquals(ComputerRuntimeSignInExplicitSignOutState.Done, session.state.explicitSignOut)
+        assertFalse(session.state.canExplicitSignOut)
+        assertEquals(3, ops.calls.count { it == "invalidate" }, "successful explicit sign-out invalidates cache")
+
+        // Retry resets explicitSignOut back to Idle and starts a fresh login.
+        session.retry()
+        runCurrent()
+        assertEquals(ComputerRuntimeSignInExplicitSignOutState.Idle, session.state.explicitSignOut)
+        assertNull(session.state.failure)
+        assertEquals(2, ops.calls.count { it == "start devin region=null provider=null" })
+    }
+
+    @Test
+    fun devinExplicitSignOutSupersededAndBackgroundRefreshFlows() = runTest {
+        // 1. Superseded explicit sign-out notifies onSuperseded without mutating explicitSignOut to Done/Failed.
+        val supersededOps = FakeAuthOps(logout = RuntimeAuthCall.Superseded)
+        var supersededCount = 0
+        val supersededSession =
+            ComputerRuntimeSignInSession(
+                serverId = "s1",
+                machineId = "m1",
+                runtime = RuntimeAuthRuntime.Devin,
+                provider = null,
+                ops = supersededOps,
+                scope = this,
+                onSuperseded = { supersededCount += 1 },
+            )
+        supersededSession.open()
+        supersededOps.start.complete(RuntimeAuthCall.Done(LOGIN))
+        runCurrent()
+        supersededSession.onRealtime(result(LOGIN, RuntimeAuthLoginOutcome.Failed("not_logged_in"), runtime = "devin"))
+        runCurrent()
+        supersededSession.explicitSignOut()
+        runCurrent()
+        assertEquals(1, supersededCount)
+
+        // 2. Closing while explicit sign-out is in flight still invalidates & refreshes controller view on completion.
+        val closeWhileBusyOps = FakeAuthOps()
+        val ctrl = controller(RuntimeAuthRuntime.Devin, closeWhileBusyOps)
+        ctrl.openSignIn()
+        closeWhileBusyOps.start.complete(RuntimeAuthCall.Done(LOGIN))
+        runCurrent()
+        ctrl.onRealtime(result(LOGIN, RuntimeAuthLoginOutcome.Failed("not_logged_in"), runtime = "devin"))
+        runCurrent()
+        val pendingLogout = CompletableDeferred<RuntimeAuthCall<RuntimeAuthLogoutResult>>()
+        closeWhileBusyOps.logoutDeferred = pendingLogout
+        val signInSession = assertIs<ComputerRuntimeAuthDialog.SignIn>(ctrl.dialog).session
+        signInSession.explicitSignOut()
+        runCurrent()
+        val viewsBeforeClose = closeWhileBusyOps.calls.count { it == "view" }
+        ctrl.closeDialog()
+        runCurrent()
+        assertNull(ctrl.dialog)
+        pendingLogout.complete(RuntimeAuthCall.Done(RuntimeAuthLogoutResult.LoggedOut))
+        runCurrent()
+        val invalidateIndex = closeWhileBusyOps.calls.indexOfLast { it == "invalidate" }
+        val viewIndex = closeWhileBusyOps.calls.indexOfLast { it == "view" }
+        assertTrue(invalidateIndex in 0 until viewIndex, "invalidate completes before forced view refresh")
+        assertEquals(viewsBeforeClose + 1, closeWhileBusyOps.calls.count { it == "view" })
+        assertEquals(ComputerRuntimeSignInExplicitSignOutState.Busy, signInSession.state.explicitSignOut, "closed session state is not mutated")
+    }
+
     private fun TestScope.signIn(runtime: RuntimeAuthRuntime, ops: FakeAuthOps) =
         ComputerRuntimeSignInSession("s1", "m1", runtime, provider = null, ops = ops, scope = this)
 
@@ -706,7 +843,8 @@ class ComputerRuntimeAuthSessionTest {
     private fun event(loginId: String, step: RuntimeAuthLoginStep, machineId: String = "m1", runtime: String = "codex") =
         RuntimeAuthLoginEventPushed("s1", machineId, runtime, loginId, step)
 
-    private fun result(loginId: String, outcome: RuntimeAuthLoginOutcome) = RuntimeAuthLoginResultPushed("s1", "m1", "codex", loginId, outcome)
+    private fun result(loginId: String, outcome: RuntimeAuthLoginOutcome, runtime: String = "codex") =
+        RuntimeAuthLoginResultPushed("s1", "m1", runtime, loginId, outcome)
 
     private class FakeAuthOps(
         var logout: RuntimeAuthCall<RuntimeAuthLogoutResult> = RuntimeAuthCall.Done(RuntimeAuthLogoutResult.LoggedOut),
@@ -714,6 +852,7 @@ class ComputerRuntimeAuthSessionTest {
     ) : ComputerRuntimeAuthOps {
         val calls = mutableListOf<String>()
         val start = CompletableDeferred<RuntimeAuthCall<String>>()
+        var logoutDeferred: CompletableDeferred<RuntimeAuthCall<RuntimeAuthLogoutResult>>? = null
         var code: RuntimeAuthCall<Unit> = RuntimeAuthCall.Done(Unit)
         var connectResult: RuntimeAuthCall<RuntimeAuthProviderConnectResult> = RuntimeAuthCall.Done(RuntimeAuthProviderConnectResult.Connected)
 
@@ -742,7 +881,7 @@ class ComputerRuntimeAuthSessionTest {
 
         override suspend fun logout(runtime: RuntimeAuthRuntime, providerId: String?): RuntimeAuthCall<RuntimeAuthLogoutResult> {
             calls += "logout ${runtime.wire} provider=$providerId"
-            return logout
+            return logoutDeferred?.also { logoutDeferred = null }?.await() ?: logout
         }
 
         override suspend fun providers(runtime: RuntimeAuthRuntime) = providers

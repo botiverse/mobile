@@ -154,7 +154,7 @@ internal sealed interface ComputerRuntimeAuthAction {
     data object SignIn : ComputerRuntimeAuthAction
 
     /**
-     * A runtime Raft does not sign in (DeepSeek Harness, Bottega, Devin CLI; slock #15549, #18803
+     * A runtime Raft does not sign in (DeepSeek Harness, Bottega; slock #15549, #17670
      * `RuntimeCredentialsNote`): how its credentials are set on the Computer. Shown to every viewer,
      * not only one who may act.
      */
@@ -166,7 +166,6 @@ internal fun runtimeCredentialsNote(runtime: RuntimeAuthRuntime): StringResource
     when (runtime) {
         RuntimeAuthRuntime.Dsh -> Res.string.settings_computers_runtime_auth_dsh_credentials
         RuntimeAuthRuntime.Bottega -> Res.string.settings_computers_runtime_auth_bottega_credentials
-        RuntimeAuthRuntime.Devin -> Res.string.settings_computers_runtime_auth_devin_credentials
         else -> null
     }
 
@@ -195,8 +194,8 @@ internal fun runtimeAuthLoginRegionLabel(
 internal fun ComputerRuntimeAuthCardState.action(): ComputerRuntimeAuthAction? {
     val isBrokenUpgrade = (upgrade?.state as? ComputerRuntimeUpgradeState.Done)?.result is RuntimeUpgradeResult.Broken
     val upgradeOfferedForUnavailable = upgrade?.offered == true && !isBrokenUpgrade
-    // Nothing to sign in from here (DeepSeek Harness, Bottega, Devin CLI): a missing or too-old CLI as
-    // for any runtime, else how its key is set (every viewer). Web `runtimeAuthAction`, slock #15549, #18803.
+    // Nothing to sign in from here (DeepSeek Harness, Bottega): a missing or too-old CLI as
+    // for any runtime, else how its key is set (every viewer). Web `runtimeAuthAction`, slock #15549.
     if (runtime.statusOnly) {
         val current = status
         return if (current is RuntimeAuthStatus.Unavailable && view.availability == RuntimeAuthAvailability.Ok) {
@@ -577,7 +576,7 @@ internal fun ComputerRuntimeAuthProviderRows(auth: ComputerRuntimeAuthCardState,
 
 /** The text of a stopped step, in the web's words. */
 @Composable
-internal fun ComputerRuntimeAuthProblem.text(runtimeName: String): String =
+internal fun ComputerRuntimeAuthProblem.text(runtimeName: String, computerName: String = ""): String =
     when (this) {
         ComputerRuntimeAuthProblem.ComputerOffline -> stringResource(Res.string.settings_computers_runtime_auth_error_computer_offline)
         ComputerRuntimeAuthProblem.UpgradeRequired -> stringResource(Res.string.settings_computers_runtime_auth_upgrade_required)
@@ -601,6 +600,8 @@ internal fun ComputerRuntimeAuthProblem.text(runtimeName: String): String =
         ComputerRuntimeAuthProblem.TimedOut -> stringResource(Res.string.settings_computers_runtime_auth_error_timed_out)
         ComputerRuntimeAuthProblem.Rejected -> stringResource(Res.string.settings_computers_runtime_auth_error_rejected, runtimeName)
         ComputerRuntimeAuthProblem.NotLoggedIn -> stringResource(Res.string.settings_computers_runtime_auth_error_not_logged_in, runtimeName)
+        ComputerRuntimeAuthProblem.DevinNotLoggedIn ->
+            stringResource(Res.string.settings_computers_runtime_auth_devin_error_not_logged_in, runtimeName, computerName)
         ComputerRuntimeAuthProblem.InteractionFailed -> stringResource(Res.string.settings_computers_runtime_auth_error_interaction_failed, runtimeName)
         ComputerRuntimeAuthProblem.ProcessFailed -> stringResource(Res.string.settings_computers_runtime_auth_error_process_failed, runtimeName)
         ComputerRuntimeAuthProblem.SignOutStillLoggedIn -> stringResource(Res.string.settings_computers_runtime_auth_sign_out_still_logged_in)
@@ -634,10 +635,11 @@ private fun ComputerRuntimeAuthFailureBanner(
     traceId: String?,
     runtimeName: String,
     modifier: Modifier = Modifier,
+    computerName: String = "",
     serverMessage: String? = null,
 ) {
     Column(modifier.fillMaxWidth().testTag(COMPUTER_RUNTIME_AUTH_FAILURE_TAG), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        RaftBanner(description = serverMessage ?: problem.text(runtimeName), status = RaftBannerStatus.Warning, size = RaftBannerSize.Sm)
+        RaftBanner(description = serverMessage ?: problem.text(runtimeName, computerName), status = RaftBannerStatus.Warning, size = RaftBannerSize.Sm)
         RaftTraceIdNote(traceId)
     }
 }
@@ -719,12 +721,23 @@ internal fun ComputerRuntimeSignInDialog(
                         variant = RaftButtonVariant.Ghost,
                         size = RaftButtonSize.Lg,
                     )
+                    if (state.canExplicitSignOut) {
+                        RaftButton(
+                            text = stringResource(Res.string.settings_computers_runtime_auth_sign_out_action),
+                            onClick = session::explicitSignOut,
+                            modifier = Modifier.testTag(COMPUTER_RUNTIME_SIGN_IN_EXPLICIT_SIGN_OUT_TAG),
+                            variant = RaftButtonVariant.Default,
+                            size = RaftButtonSize.Lg,
+                            loading = state.explicitSignOut == ComputerRuntimeSignInExplicitSignOutState.Busy,
+                        )
+                    }
                     if (state.failure?.retryable == true) {
                         RaftButton(
                             stringResource(Res.string.settings_computers_runtime_auth_retry),
                             onClick = session::retry,
                             variant = RaftButtonVariant.Primary,
                             size = RaftButtonSize.Lg,
+                            enabled = state.explicitSignOut != ComputerRuntimeSignInExplicitSignOutState.Busy,
                         )
                     }
                 }
@@ -784,7 +797,32 @@ internal fun ComputerRuntimeSignInBody(
                 }
             }
             state.failure != null ->
-                ComputerRuntimeAuthFailureBanner(state.failure.problem, state.failure.traceId, runtimeName, serverMessage = state.failure.serverMessage)
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (state.explicitSignOut == ComputerRuntimeSignInExplicitSignOutState.Done) {
+                        RaftBanner(
+                            description = stringResource(Res.string.settings_computers_runtime_auth_devin_signed_out_retry, runtimeName, computerName),
+                            status = RaftBannerStatus.Info,
+                            size = RaftBannerSize.Sm,
+                            modifier = Modifier.fillMaxWidth().testTag(COMPUTER_RUNTIME_AUTH_FAILURE_TAG),
+                        )
+                    } else {
+                        ComputerRuntimeAuthFailureBanner(
+                            problem = state.failure.problem,
+                            traceId = state.failure.traceId,
+                            runtimeName = runtimeName,
+                            computerName = computerName,
+                            serverMessage = state.failure.serverMessage,
+                        )
+                    }
+                    if (state.explicitSignOut == ComputerRuntimeSignInExplicitSignOutState.Failed) {
+                        RaftText(
+                            text = stringResource(Res.string.settings_computers_runtime_auth_sign_out_failed, runtimeName),
+                            modifier = Modifier.testTag(COMPUTER_RUNTIME_SIGN_IN_EXPLICIT_SIGN_OUT_FAILED_TAG),
+                            style = typography.caption,
+                            color = colors.warningStrong,
+                        )
+                    }
+                }
             !state.started ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     RaftSpinner()
@@ -1622,6 +1660,8 @@ internal const val COMPUTER_RUNTIME_SIGN_IN_DEVICE_COPY_LINK_TAG = "runtime-sign
 internal const val COMPUTER_RUNTIME_SIGN_IN_DEVICE_CODE_TAG = "runtime-sign-in-device-code"
 internal const val COMPUTER_RUNTIME_SIGN_IN_CODE_TAG = "runtime-sign-in-code"
 internal const val COMPUTER_RUNTIME_SIGN_IN_ACCOUNT_TAG = "runtime-sign-in-account"
+internal const val COMPUTER_RUNTIME_SIGN_IN_EXPLICIT_SIGN_OUT_TAG = "runtime-sign-in-explicit-sign-out"
+internal const val COMPUTER_RUNTIME_SIGN_IN_EXPLICIT_SIGN_OUT_FAILED_TAG = "runtime-sign-in-sign-out-failed"
 internal const val COMPUTER_RUNTIME_SIGN_OUT_DIALOG_TAG = "runtime-sign-out-dialog"
 internal const val COMPUTER_RUNTIME_SIGN_OUT_CONFIRM_TAG = "runtime-sign-out-confirm"
 internal const val COMPUTER_RUNTIME_SIGN_OUT_AGENTS_TAG = "runtime-sign-out-agents"

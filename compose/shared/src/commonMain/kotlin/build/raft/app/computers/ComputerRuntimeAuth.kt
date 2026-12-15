@@ -183,6 +183,8 @@ internal enum class ComputerRuntimeAuthProblem {
     TimedOut,
     Rejected,
     NotLoggedIn,
+    /** Devin CLI: stale credentials or incomplete login; never auto-logout, offer explicit Sign out first (slock #19203). */
+    DevinNotLoggedIn,
     InteractionFailed,
     ProcessFailed,
     SignOutStillLoggedIn,
@@ -262,7 +264,11 @@ internal fun RuntimeAuthLoginOutcome.signInResultFailure(runtime: RuntimeAuthRun
             when (reason) {
                 "timed_out" -> ComputerRuntimeAuthFailure(ComputerRuntimeAuthProblem.TimedOut, true)
                 "rejected" -> ComputerRuntimeAuthFailure(ComputerRuntimeAuthProblem.Rejected, true)
-                "not_logged_in" -> ComputerRuntimeAuthFailure(ComputerRuntimeAuthProblem.NotLoggedIn, true)
+                "not_logged_in" ->
+                    ComputerRuntimeAuthFailure(
+                        if (runtime == RuntimeAuthRuntime.Devin) ComputerRuntimeAuthProblem.DevinNotLoggedIn else ComputerRuntimeAuthProblem.NotLoggedIn,
+                        true,
+                    )
                 "interaction_failed" -> ComputerRuntimeAuthFailure(ComputerRuntimeAuthProblem.InteractionFailed, false)
                 "loopback_required" -> ComputerRuntimeAuthFailure(ComputerRuntimeAuthProblem.LoopbackRequired, false)
                 else -> ComputerRuntimeAuthFailure(ComputerRuntimeAuthProblem.ProcessFailed, true)
@@ -418,6 +424,9 @@ internal object ComputerRuntimeLoopbackRequired {
 /** Web `CodeState`: `Invalid` the server refused the value; `SendFailed` it never got there (kept to resend). */
 internal enum class ComputerRuntimeSignInCodeState { Idle, Submitting, Sent, Invalid, SendFailed }
 
+/** Web `RuntimeSignInDialog` `explicitSignOut` state for Devin CLI stale-credential recovery (slock #19203). */
+internal enum class ComputerRuntimeSignInExplicitSignOutState { Idle, Busy, Done, Failed }
+
 /** Web `SignInState`. */
 internal data class ComputerRuntimeSignInState(
     /** A runtime whose login needs a region (Kimi, MiniMax Code) asks for it first; MiniMax Code preselects Global. */
@@ -436,9 +445,21 @@ internal data class ComputerRuntimeSignInState(
     val done: Boolean = false,
     val account: RuntimeAuthAccountLabel? = null,
     val failure: ComputerRuntimeAuthFailure? = null,
+    /** Explicit Sign out progress offered when Devin sign-in ends with `not_logged_in` (slock #19203). */
+    val explicitSignOut: ComputerRuntimeSignInExplicitSignOutState = ComputerRuntimeSignInExplicitSignOutState.Idle,
 ) {
     val ended: Boolean
         get() = done || failure != null
+
+    /**
+     * Devin refuses to overwrite stale stored credentials automatically: when sign-in ends with
+     * `not_logged_in`, offer an explicit Sign out button so the person can clear the rejected
+     * credentials before retrying (web `RuntimeSignInDialog.tsx` `canExplicitSignOut`, slock #19203).
+     */
+    val canExplicitSignOut: Boolean
+        get() =
+            failure?.problem == ComputerRuntimeAuthProblem.DevinNotLoggedIn &&
+                explicitSignOut != ComputerRuntimeSignInExplicitSignOutState.Done
 
     /** The runtime did not take the last code: the field says so until the person types again. */
     val codeRejected: Boolean
@@ -493,6 +514,8 @@ internal class ComputerRuntimeSignInSession(
     private val onSuperseded: () -> Unit = {},
     /** The login ended signed in (its result arrived; web `RuntimeSignInDialog.onSignedIn`, slock #15786). */
     private val onSignedIn: () -> Unit = {},
+    /** Sign-in dialog cleared credentials via explicit Sign out; refresh the card's view after cache invalidation. */
+    private val onViewStale: () -> Unit = {},
 ) {
     var state by mutableStateOf(
         ComputerRuntimeSignInState(
@@ -529,9 +552,43 @@ internal class ComputerRuntimeSignInSession(
 
     /** Try Again starts over in the same region. */
     fun retry() {
-        if (closed) return
+        if (closed || state.explicitSignOut == ComputerRuntimeSignInExplicitSignOutState.Busy) return
         state = ComputerRuntimeSignInState(region = startedRegion)
         begin(startedRegion)
+    }
+
+    /**
+     * Explicit Sign out offered when Devin sign-in ends with `not_logged_in` (web
+     * `RuntimeSignInDialog.tsx` `handleExplicitSignOut`, slock #19203). Never runs automatically.
+     */
+    fun explicitSignOut() {
+        if (closed || !state.canExplicitSignOut || state.explicitSignOut == ComputerRuntimeSignInExplicitSignOutState.Busy) return
+        val current = attempt
+        state = state.copy(explicitSignOut = ComputerRuntimeSignInExplicitSignOutState.Busy)
+        scope.launch {
+            val result = ops.logout(runtime, providerId = null)
+            log("computer_runtime_sign_in_explicit_sign_out runtime=${runtime.wire} result=${result.diagnosticsLabel()}")
+            if (result is RuntimeAuthCall.Done) {
+                ops.invalidate()
+                onViewStale()
+            }
+            if (closed || attempt != current) return@launch
+            when (result) {
+                is RuntimeAuthCall.Done ->
+                    state =
+                        state.copy(
+                            explicitSignOut =
+                                if (result.value is RuntimeAuthLogoutResult.LoggedOut) {
+                                    ComputerRuntimeSignInExplicitSignOutState.Done
+                                } else {
+                                    ComputerRuntimeSignInExplicitSignOutState.Failed
+                                }
+                        )
+                is RuntimeAuthCall.Refused ->
+                    state = state.copy(explicitSignOut = ComputerRuntimeSignInExplicitSignOutState.Failed)
+                RuntimeAuthCall.Superseded -> onSuperseded()
+            }
+        }
     }
 
     private fun begin(region: RuntimeAuthLoginRegion?) {
@@ -1223,6 +1280,7 @@ internal class ComputerRuntimeAuthController(
             log = log,
             onSuperseded = ::superseded,
             onSignedIn = { onSignedIn?.invoke() },
+            onViewStale = { read(force = true) },
         )
 
     fun openSignOut(provider: RuntimeAuthSignedInProvider? = null) {
