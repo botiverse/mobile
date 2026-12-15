@@ -57,6 +57,7 @@ internal fun RaftThreadMessageItem.mergedThroughSyncCore(
     incoming: RaftThreadMessageItem,
     kind: ThreadIncomingCopy,
     onSeqConflict: ((messageId: String, conflict: MessageSeqConflict) -> Unit)? = null,
+    onCoreMergeCall: ((messageId: String) -> Unit)? = null,
 ): RaftThreadMessageItem {
     val held = this
     if (incoming === held) return held
@@ -65,6 +66,7 @@ internal fun RaftThreadMessageItem.mergedThroughSyncCore(
         return if (kind == ThreadIncomingCopy.FullRead) incoming else held
     }
     if (incoming == held) return held
+    onCoreMergeCall?.invoke(held.id)
     val result = mergeMessageLattice(stored = held.toHeldLatticeSnapshot(), incoming = incoming.toIncomingLatticeSnapshot(kind))
     result.seqConflict?.let { reportThreadMergeSeqConflict(held.id, it, onSeqConflict) }
     val merged = held.withFactsFrom(incoming, kind, result)
@@ -184,6 +186,7 @@ internal fun List<RaftThreadMessageItem>.withHeldFactsThroughSyncCore(
     held: List<RaftThreadMessageItem>,
     kind: ThreadIncomingCopy,
     heldOrigin: RaftThreadMessageItem? = null,
+    onCoreMergeCall: ((messageId: String) -> Unit)? = null,
 ): List<RaftThreadMessageItem> {
     if (isEmpty() || (held.isEmpty() && heldOrigin == null)) return this
     val expectedEntries = held.size + if (heldOrigin != null) 1 else 0
@@ -206,7 +209,7 @@ internal fun List<RaftThreadMessageItem>.withHeldFactsThroughSyncCore(
                     if (known == null) {
                         incoming
                     } else {
-                        known.mergedThroughSyncCore(incoming, kind)
+                        known.mergedThroughSyncCore(incoming, kind, onCoreMergeCall = onCoreMergeCall)
                     }
                 if (next !== incoming) changed = true
                 if (matchesHeldList && next !== held[index]) matchesHeldList = false
