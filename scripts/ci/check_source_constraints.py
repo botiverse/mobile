@@ -2042,47 +2042,256 @@ def check_client_default_on_feature_flags_guard(shared_flags_source: str) -> Non
         )
 
 
-_IOS_WEBKIT_MEDIA_NULL_COMPLETION_RE = re.compile(
-    r"(?:"
-    r"(?:closeAllMediaPresentationsWithCompletionHandler|pauseAllMediaPlaybackWithCompletionHandler)"
-    r"\s*\(\s*(?:completionHandler\s*=\s*)?null\b"
-    r"|"
-    r"setAllMediaPlaybackSuspended\s*\([^)]*,\s*(?:completionHandler\s*=\s*)?null\b"
-    r")",
+_IOS_CALL_IDENT_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_IOS_SKIP_CALL_KEYWORDS = frozenset(
+    {
+        "if",
+        "else",
+        "when",
+        "while",
+        "for",
+        "catch",
+        "synchronized",
+        "return",
+        "throw",
+        "super",
+        "this",
+    }
+)
+_IOS_NULL_EXPR_PATTERN = r"\(*\s*null(?:\s+as\b.+)?\s*\)*"
+_IOS_NAMED_NULL_COMPLETION_ARG_RE = re.compile(
+    rf"^(?:with)?[Cc]ompletionHandler\s*=\s*{_IOS_NULL_EXPR_PATTERN}$",
     re.S,
 )
+_IOS_POSITIONAL_NULL_ARG_RE = re.compile(rf"^{_IOS_NULL_EXPR_PATTERN}$", re.S)
+_IOS_OBJC_SWIFT_NULL_COMPLETION_RE = re.compile(
+    r"(?:with)?[Cc]ompletionHandler\s*:\s*\(*\s*(?:nil|NULL)\b\s*\)*"
+)
+# WebKit & Apple async APIs whose final parameter is a completion block, where Kotlin/Native's
+# imported name does NOT end in `WithCompletionHandler`. Maps method name -> minimum argument count
+# when invoked without a trailing lambda.
+_IOS_TRAILING_COMPLETION_MIN_ARGS: dict[str, int] = {
+    "setAllMediaPlaybackSuspended": 2,
+    "setCameraCaptureState": 2,
+    "setMicrophoneCaptureState": 2,
+    "evaluateJavaScript": 2,
+    "callAsyncJavaScript": 5,
+    "findString": 3,
+    "startDownloadUsingRequest": 2,
+    "resumeDownloadFromResumeData": 2,
+    "takeSnapshotWithConfiguration": 2,
+    "createPDFWithConfiguration": 2,
+    "removeDataOfTypes": 3,
+    "fetchDataRecordsOfTypes": 2,
+    "removeDataStoreForIdentifier": 2,
+    "fetchAllDataStoreIdentifiers": 1,
+    "getAllCookies": 1,
+    "setCookie": 2,
+    "deleteCookie": 2,
+    "setCookiePolicy": 2,
+    "getCookiePolicy": 1,
+    "compileContentRuleListForIdentifier": 3,
+    "lookUpContentRuleListForIdentifier": 2,
+    "removeContentRuleListForIdentifier": 2,
+    "getAvailableContentRuleListIdentifiers": 1,
+    "setBadgeCount": 2,
+}
 
 
-def check_no_null_ios_webkit_media_completion(ios_kotlin_sources: dict[str, str]) -> None:
+def _extract_kotlin_call_args_and_trailing_lambda(
+    code: str,
+    open_paren_idx: int,
+) -> tuple[list[str], bool] | None:
+    """Extract top-level call arguments from `_kotlin_code_only` output starting at `(`.
+
+    Tracks nested `()`, `[]`, and `{}` to the end of `code` (no arbitrary truncation window).
+    Note: generic commas inside `<A, B>` at depth 0 are not specially bracketed (so `<` comparisons
+    like `a < b` cannot corrupt depth tracking); callers rely on the final argument position and
+    minimum arity checks rather than exact equality.
+    """
+    n = len(code)
+    paren_depth = 1
+    bracket_depth = 0
+    brace_depth = 0
+    raw_args: list[str] = []
+    arg_start = open_paren_idx + 1
+    j = open_paren_idx + 1
+    while j < n and paren_depth > 0:
+        ch = code[j]
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth -= 1
+            if paren_depth == 0:
+                raw_args.append(code[arg_start:j])
+                break
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]" and bracket_depth > 0:
+            bracket_depth -= 1
+        elif ch == "{":
+            brace_depth += 1
+        elif ch == "}" and brace_depth > 0:
+            brace_depth -= 1
+        elif ch == "," and paren_depth == 1 and bracket_depth == 0 and brace_depth == 0:
+            raw_args.append(code[arg_start:j])
+            arg_start = j + 1
+        j += 1
+    if paren_depth != 0:
+        return None
+    k = j + 1
+    while k < n and code[k].isspace():
+        k += 1
+    has_trailing_lambda = k < n and code[k] == "{"
+    args = [part.strip() for part in raw_args]
+    # Because `_kotlin_code_only` preserves string/char delimiters (`""`, `''`), an empty final
+    # segment means either an empty call `()` or a Kotlin trailing comma `foo(a, b,)`.
+    if args and args[-1] == "":
+        args.pop()
+    return args, has_trailing_lambda
+
+
+def check_no_null_ios_completion_handlers(
+    ios_kotlin_sources: dict[str, str],
+    apple_native_sources: dict[str, str] | None = None,
+) -> None:
     """Incident: 1.40.0 (14000004) iOS 18.2 SIGSEGV (#proj-mobile:#672, Hands b8b1588b & 34fa6163).
 
     WebKit on iOS 18.2 invokes the completion block inside `CallbackAggregator`'s destructor in
     `-[WKWebView closeAllMediaPresentationsWithCompletionHandler:]` without a `nil` guard (newer
     iOS 27 WebKit checks `if (completionHandler)`, so iOS 27 simulators and devices do not crash).
-    Every `iosMain` call to `closeAllMediaPresentationsWithCompletionHandler`,
-    `pauseAllMediaPlaybackWithCompletionHandler`, and `setAllMediaPlaybackSuspended` must pass a
-    non-null completion block.
+    Guard every Apple/iOS Kotlin source (`iosMain`/`appleMain`/`nativeMain`) fail-closed against
+    passing `null` as a completion handler:
+      1. Any named `completionHandler = null` or `withCompletionHandler = null` argument.
+      2. Any `*WithCompletionHandler(..., null)` call passing a positional `null` last argument
+         without a trailing lambda.
+      3. Any WebKit/Apple completion-handler API (`setAllMediaPlaybackSuspended`,
+         `evaluateJavaScript`, `callAsyncJavaScript`, `removeDataStoreForIdentifier`, snapshot/PDF/
+         data-store/cookie/content-rule-list/badge APIs) passing a positional `null` final argument
+         without a trailing lambda.
+      4. `WKDownload.cancel(null)` in any file referencing `platform.WebKit` / `WKDownload`.
+    When `apple_native_sources` (ObjC/Swift) is supplied, also reject `completionHandler:nil` and
+    `withCompletionHandler:nil`.
     """
     if not ios_kotlin_sources:
-        raise Violation("iOS WebKit media completion guard: no iosMain sources scanned (fail-closed)")
-    saw_api = False
+        raise Violation("iOS completionHandler guard: no iosMain sources scanned (fail-closed)")
+    saw_media_api = False
+    saw_eval_js_api = False
     for name, text in ios_kotlin_sources.items():
-        stripped = _strip_kotlin_comments_and_strings(text)
-        if "closeAllMediaPresentationsWithCompletionHandler" in stripped:
-            saw_api = True
-        match = _IOS_WEBKIT_MEDIA_NULL_COMPLETION_RE.search(stripped)
-        if match:
+        code = _kotlin_code_only(text)
+        if "closeAllMediaPresentationsWithCompletionHandler" in code:
+            saw_media_api = True
+        if "evaluateJavaScript" in code:
+            saw_eval_js_api = True
+        uses_webkit = "platform.WebKit" in code or "WKDownload" in code
+        has_named_completion_token = "ompletionHandler" in code
+        for match in _IOS_CALL_IDENT_RE.finditer(code):
+            method_name = match.group(1)
+            if method_name in _IOS_SKIP_CALL_KEYWORDS:
+                continue
+            prefix = code[max(0, match.start() - 40) : match.start()]
+            if _FUN_DECLARATION_PREFIX_RE.search(prefix):
+                continue
+            is_with_completion = method_name.endswith("WithCompletionHandler")
+            min_args = _IOS_TRAILING_COMPLETION_MIN_ARGS.get(method_name)
+            is_webkit_cancel = method_name == "cancel" and uses_webkit
+            is_known_api = is_with_completion or min_args is not None or is_webkit_cancel
+            if not is_known_api and not has_named_completion_token:
+                continue
+
+            open_paren_idx = match.end() - 1
+            parsed = _extract_kotlin_call_args_and_trailing_lambda(code, open_paren_idx)
             line = text.count("\n", 0, match.start()) + 1
-            raise Violation(
-                f"null iOS WebKit media completionHandler: {name}:{line} passes `null` to an "
-                "iOS 15+ WKWebView media API (SIGSEGV on iOS 18.2 WebKit); pass a non-null "
-                "completion handler such as NoOpWebKitMediaCompletion / {}"
-            )
-    if not saw_api:
+            if parsed is None:
+                if is_known_api:
+                    raise Violation(
+                        f"iOS completionHandler guard: {name}:{line} has unbalanced call "
+                        f"parentheses on `{method_name}(...)` (fail-closed)"
+                    )
+                continue
+            args, has_trailing_lambda = parsed
+
+            if any(_IOS_NAMED_NULL_COMPLETION_ARG_RE.fullmatch(arg) for arg in args):
+                raise Violation(
+                    f"null iOS completionHandler: {name}:{line} passes `null` via named "
+                    f"completionHandler in `{method_name}(...)`; pass a non-null completion block "
+                    "(such as a shared NoOp val or `{}`)"
+                )
+
+            if has_trailing_lambda:
+                continue
+
+            if is_with_completion:
+                if args and _IOS_POSITIONAL_NULL_ARG_RE.fullmatch(args[-1]):
+                    raise Violation(
+                        f"null iOS completionHandler: {name}:{line} passes `null` to "
+                        f"`{method_name}(...)`; pass a non-null completion block "
+                        "(such as a shared NoOp val or `{}`)"
+                    )
+                continue
+
+            if min_args is not None:
+                if len(args) >= min_args and _IOS_POSITIONAL_NULL_ARG_RE.fullmatch(args[-1]):
+                    raise Violation(
+                        f"null iOS WebKit completionHandler: {name}:{line} passes `null` as the "
+                        f"completion handler of `{method_name}(...)`; pass a non-null completion "
+                        "block (such as a shared NoOp val or trailing lambda)"
+                    )
+                continue
+
+            if (
+                is_webkit_cancel
+                and len(args) == 1
+                and _IOS_POSITIONAL_NULL_ARG_RE.fullmatch(args[0])
+            ):
+                raise Violation(
+                    f"null iOS WKDownload completionHandler: {name}:{line} calls `cancel(null)` "
+                    "in a WebKit iosMain file; pass a non-null completion block such as "
+                    "NoOpWebDownloadCancelCompletion"
+                )
+    if not saw_media_api:
         raise Violation(
-            "iOS WebKit media completion guard: scan never reached "
+            "iOS completionHandler guard: scan never reached "
             "closeAllMediaPresentationsWithCompletionHandler (fail-closed)"
         )
+    if not saw_eval_js_api:
+        raise Violation(
+            "iOS completionHandler guard: scan never reached evaluateJavaScript (fail-closed)"
+        )
+
+    if apple_native_sources is not None:
+        if not apple_native_sources:
+            raise Violation(
+                "iOS completionHandler guard: no Apple ObjC/Swift sources scanned (fail-closed)"
+            )
+        for name, text in apple_native_sources.items():
+            stripped = _strip_c_comments_and_strings(text)
+            match = _IOS_OBJC_SWIFT_NULL_COMPLETION_RE.search(stripped)
+            if match:
+                line = text.count("\n", 0, match.start()) + 1
+                raise Violation(
+                    f"null Apple ObjC/Swift completionHandler: {name}:{line} passes `nil`/`NULL` "
+                    "to a completionHandler; pass a non-null no-op block/closure"
+                )
+
+
+def _ios_apple_native_sources(root: Path) -> dict[str, str]:
+    sources: dict[str, str] = {}
+    for rel_dir, patterns in (
+        ("compose/iosApp/iosApp", ("*.m", "*.mm", "*.swift")),
+        ("compose/iosApp/ShareExtension", ("*.m", "*.mm", "*.swift")),
+        ("compose/iosApp/ExternalShareShared", ("*.m", "*.mm", "*.swift")),
+        ("compose/web-container/native", ("*.m", "*.mm")),
+    ):
+        base = root / rel_dir
+        if not base.is_dir():
+            raise Violation(f"iOS completionHandler guard: missing native source root {rel_dir}")
+        for pattern in patterns:
+            for path in sorted(base.rglob(pattern)):
+                sources[str(path.relative_to(root))] = path.read_text(encoding="utf-8").replace(
+                    "\r\n", "\n"
+                )
+    return sources
 
 
 def run(root: Path) -> None:
@@ -2119,8 +2328,13 @@ def run(root: Path) -> None:
             name: text for name, text in prod_kotlin.items() if "/src/iosMain/" in name
         },
     )
-    check_no_null_ios_webkit_media_completion(
-        {name: text for name, text in prod_kotlin.items() if "/src/iosMain/" in name}
+    check_no_null_ios_completion_handlers(
+        {
+            name: text
+            for name, text in prod_kotlin.items()
+            if any(seg in name for seg in ("/src/iosMain/", "/src/appleMain/", "/src/nativeMain/"))
+        },
+        apple_native_sources=_ios_apple_native_sources(root),
     )
     common_main_kotlin = {
         name: text for name, text in prod_kotlin.items() if "/src/commonMain/" in name
@@ -3229,60 +3443,250 @@ com.apple.SignInWithApple = {
                 f"self-test: compose perf guardrail accepted {bad_perf_sources!r}"
             )
 
-    # Self-test #proj-mobile:#672 iOS WebKit media null completionHandler guard.
-    check_no_null_ios_webkit_media_completion(
-        {
-            "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/WebMediaSilencerIos.kt": (
-                "// Comment mentioning closeAllMediaPresentationsWithCompletionHandler(null) is ignored.\n"
-                "private val NoOp: () -> Unit = {}\n"
-                "fun f(w: WKWebView) {\n"
-                "    w.setAllMediaPlaybackSuspended(true, NoOp)\n"
-                "    w.pauseAllMediaPlaybackWithCompletionHandler(NoOp)\n"
-                "    w.closeAllMediaPresentationsWithCompletionHandler(NoOp)\n"
-                "    w.setAllMediaPlaybackSuspended(false) {}\n"
-                "}\n"
-            )
-        }
-    )
+    # Self-test #proj-mobile:#672 iOS completionHandler non-null guard (WebKit + Apple ObjC APIs).
+    good_ios_completion_sources = {
+        "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/WebMediaSilencerIos.kt": (
+            "import platform.WebKit.WKWebView\n"
+            "import platform.WebKit.WKDownload\n"
+            "// Comment mentioning closeAllMediaPresentationsWithCompletionHandler(null), "
+            "evaluateJavaScript(s, null), and download.cancel(null) is ignored.\n"
+            'val note = "evaluateJavaScript(s, completionHandler = null)"\n'
+            "private val NoOp: () -> Unit = {}\n"
+            "private val NoOpJs: (Any?, NSError?) -> Unit = { _, _ -> }\n"
+            "private val NoOpDownload: (NSData?) -> Unit = { _ -> }\n"
+            "fun f(w: WKWebView, d: WKDownload, scope: CoroutineScope, cb: (Any?) -> Unit) {\n"
+            "    w.setAllMediaPlaybackSuspended(true, NoOp)\n"
+            "    w.pauseAllMediaPlaybackWithCompletionHandler(NoOp)\n"
+            "    w.closeAllMediaPresentationsWithCompletionHandler(NoOp)\n"
+            "    w.setAllMediaPlaybackSuspended(false) {}\n"
+            "    w.evaluateJavaScript(\"1\", completionHandler = NoOpJs)\n"
+            "    w.evaluateJavaScript(\"1\", null, WKContentWorld.defaultClientWorld, NoOpJs)\n"
+            "    w.evaluateJavaScript(\"'1'\", null, WKContentWorld.defaultClientWorld) { _, _ -> }\n"
+            "    w.evaluateJavaScript(javaScriptString = \"1\", completionHandler = NoOpJs, inContentWorld = world, inFrame = null)\n"
+            "    w.takeSnapshotWithConfiguration(completionHandler = NoOpJs, snapshotConfiguration = null)\n"
+            "    w.takeSnapshotWithConfiguration(null) { _, _ -> }\n"
+            "    w.doSomethingWithCompletionHandler(completionHandler = NoOp, config = null)\n"
+            "    store.removeDataStoreForIdentifier(uuid) { _ -> }\n"
+            "    d.cancel(NoOpDownload)\n"
+            "    scope.cancel()\n"
+            "    scope.cancel(cause = null)\n"
+            "    cb(null)\n"
+            "}\n"
+            "fun invokeDelegate(completionHandler: (NSURL?) -> Unit) {\n"
+            "    completionHandler(null)\n"
+            "}\n"
+        ),
+        "compose/shared/src/iosMain/kotlin/build/raft/app/NonWebKitComment.kt": (
+            "// This helper does not use platform.WebKit\n"
+            "fun cancelScope(scope: CoroutineScope) { scope.cancel(null) }\n"
+        ),
+    }
+    good_apple_native_sources = {
+        "compose/iosApp/iosApp/Host/Sample.m": (
+            "// completionHandler:nil in comment is ignored\n"
+            'NSString *s = @"withCompletionHandler:nil";\n'
+            "[[UIApplication sharedApplication] openURL:url options:@{} completionHandler:^(BOOL ok) { (void)ok; }];\n"
+            "[[UNUserNotificationCenter currentNotificationCenter] setBadgeCount:0 withCompletionHandler:^(NSError *e) { (void)e; }];\n"
+        ),
+    }
+    check_no_null_ios_completion_handlers(good_ios_completion_sources, good_apple_native_sources)
+    base_good_ios_file = good_ios_completion_sources[
+        "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/WebMediaSilencerIos.kt"
+    ]
     for bad_webkit_sources in (
+        # Fail-closed: empty scan or missing anchor APIs
         {},
+        {"compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/Empty.kt": "fun f() = Unit\n"},
         {
-            "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/Empty.kt": "fun f() = Unit\n"
+            "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/OnlyMedia.kt": (
+                "fun f(w: WKWebView) { w.closeAllMediaPresentationsWithCompletionHandler {} }\n"
+            )
         },
         {
+            "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/OnlyEval.kt": (
+                "fun f(w: WKWebView) { w.evaluateJavaScript(\"1\") { _, _ -> } }\n"
+            )
+        },
+        # Media APIs
+        {
+            **good_ios_completion_sources,
             "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/BadClose.kt": (
                 "fun f(w: WKWebView) { w.closeAllMediaPresentationsWithCompletionHandler(null) }\n"
-            )
+            ),
         },
         {
+            **good_ios_completion_sources,
             "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/BadCloseNamed.kt": (
                 "fun f(w: WKWebView) { w.closeAllMediaPresentationsWithCompletionHandler(completionHandler = null) }\n"
-            )
+            ),
         },
         {
+            **good_ios_completion_sources,
             "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/BadPause.kt": (
-                "fun f(w: WKWebView) {\n"
-                "    w.pauseAllMediaPlaybackWithCompletionHandler(null)\n"
-                "    w.closeAllMediaPresentationsWithCompletionHandler {}\n"
-                "}\n"
-            )
+                "fun f(w: WKWebView) { w.pauseAllMediaPlaybackWithCompletionHandler(null) }\n"
+            ),
         },
         {
+            **good_ios_completion_sources,
             "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/BadSuspend.kt": (
+                "fun f(w: WKWebView) { w.setAllMediaPlaybackSuspended(true, null) }\n"
+            ),
+        },
+        # evaluateJavaScript (named, positional, generic-arg, comparison-arg, implicit receiver, >4000-char arg, nested parens, cast, 4-arg multiline trailing comma)
+        {
+            **good_ios_completion_sources,
+            "compose/shared/src/iosMain/kotlin/build/raft/app/BadEvalNamed.kt": (
+                "fun f(w: WKWebView) { w.evaluateJavaScript(script, completionHandler = null) }\n"
+            ),
+        },
+        {
+            **good_ios_completion_sources,
+            "compose/shared/src/iosMain/kotlin/build/raft/app/BadEvalPos.kt": (
+                "fun f(w: WKWebView) { w.evaluateJavaScript(\"1\", null) }\n"
+            ),
+        },
+        {
+            **good_ios_completion_sources,
+            "compose/shared/src/iosMain/kotlin/build/raft/app/BadEvalGenericArg.kt": (
+                "fun f(w: WKWebView) { w.evaluateJavaScript(mapOf<String, Int>(\"a\" to 1).toString(), null) }\n"
+            ),
+        },
+        {
+            **good_ios_completion_sources,
+            "compose/shared/src/iosMain/kotlin/build/raft/app/BadEvalComparisonArg.kt": (
+                "fun f(w: WKWebView) { w.evaluateJavaScript(if (a < b) s1 else s2, null) }\n"
+            ),
+        },
+        {
+            **good_ios_completion_sources,
+            "compose/shared/src/iosMain/kotlin/build/raft/app/BadEvalImplicitReceiver.kt": (
+                "fun f(w: WKWebView) { w.apply { evaluateJavaScript(\"1\", null) } }\n"
+            ),
+        },
+        {
+            **good_ios_completion_sources,
+            "compose/shared/src/iosMain/kotlin/build/raft/app/BadEvalLongScript.kt": (
+                'fun f(w: WKWebView) { w.evaluateJavaScript("""' + ("x" * 4500) + '""", null) }\n'
+            ),
+        },
+        {
+            **good_ios_completion_sources,
+            "compose/shared/src/iosMain/kotlin/build/raft/app/BadEvalNestedParens.kt": (
+                "fun f(w: WKWebView) { w.evaluateJavaScript(\"1\", ((null))) }\n"
+            ),
+        },
+        {
+            **good_ios_completion_sources,
+            "compose/shared/src/iosMain/kotlin/build/raft/app/BadEvalCastNull.kt": (
+                "fun f(w: WKWebView) { w.evaluateJavaScript(\"1\", null as ((Any?, NSError?) -> Unit)?) }\n"
+            ),
+        },
+        {
+            **good_ios_completion_sources,
+            "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/BadEval4Arg.kt": (
                 "fun f(w: WKWebView) {\n"
-                "    w.setAllMediaPlaybackSuspended(true, null)\n"
-                "    w.closeAllMediaPresentationsWithCompletionHandler {}\n"
+                "    w.evaluateJavaScript(\n"
+                "        buildScript(a, b),\n"
+                "        null,\n"
+                "        WKContentWorld.defaultClientWorld,\n"
+                "        null,\n"
+                "    )\n"
                 "}\n"
+            ),
+        },
+        # WKDownload.cancel(null) and named completionHandler = null
+        {
+            **good_ios_completion_sources,
+            "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/BadDownload.kt": (
+                "import platform.WebKit.WKDownload\n"
+                "fun f(d: WKDownload) { d.cancel(null) }\n"
+            ),
+        },
+        {
+            **good_ios_completion_sources,
+            "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/BadDownloadNamed.kt": (
+                "import platform.WebKit.WKDownload\n"
+                "fun f(d: WKDownload) { d.cancel(completionHandler = null) }\n"
+            ),
+        },
+        # Generic *WithCompletionHandler and other WebKit/Apple completion APIs
+        {
+            **good_ios_completion_sources,
+            "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/BadArchive.kt": (
+                "fun f(w: WKWebView) { w.createWebArchiveDataWithCompletionHandler(null) }\n"
+            ),
+        },
+        {
+            **good_ios_completion_sources,
+            "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/BadSnapshot.kt": (
+                "fun f(w: WKWebView) { w.takeSnapshotWithConfiguration(null, null) }\n"
+            ),
+        },
+        {
+            **good_ios_completion_sources,
+            "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/BadRemoveDataStore.kt": (
+                "fun f(uuid: NSUUID) { WKWebsiteDataStore.removeDataStoreForIdentifier(uuid, null) }\n"
+            ),
+        },
+        {
+            **good_ios_completion_sources,
+            "compose/shared/src/iosMain/kotlin/build/raft/app/BadBadgeNamed.kt": (
+                "fun f(c: UNUserNotificationCenter) { c.setBadgeCount(0, withCompletionHandler = null) }\n"
+            ),
+        },
+        {
+            **good_ios_completion_sources,
+            "compose/shared/src/iosMain/kotlin/build/raft/app/BadBadgePos.kt": (
+                "fun f(c: UNUserNotificationCenter) { c.setBadgeCount(0, null) }\n"
+            ),
+        },
+        # Inside string interpolation ${...}
+        {
+            **good_ios_completion_sources,
+            "compose/shared/src/iosMain/kotlin/build/raft/app/BadTemplate.kt": (
+                'fun f(w: WKWebView) { val s = "${w.evaluateJavaScript("1", null)}" }\n'
+            ),
+        },
+        # Ensure base file itself fails if a null call is appended
+        {
+            "compose/web-container/src/iosMain/kotlin/build/raft/webcontainer/WebMediaSilencerIos.kt": (
+                base_good_ios_file + "\nfun extra(w: WKWebView) { w.setCookie(c, null) }\n"
             )
         },
     ):
         try:
-            check_no_null_ios_webkit_media_completion(bad_webkit_sources)
+            check_no_null_ios_completion_handlers(bad_webkit_sources)
         except Violation:
             pass
         else:
             raise SystemExit(
-                f"self-test: iOS WebKit media completion guard accepted {bad_webkit_sources!r}"
+                f"self-test: iOS completionHandler guard accepted {bad_webkit_sources!r}"
+            )
+    for bad_native_sources in (
+        {},
+        {
+            "compose/iosApp/iosApp/Host/BadOpen.m": (
+                "[[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil];\n"
+            )
+        },
+        {
+            "compose/iosApp/iosApp/Host/BadBadge.m": (
+                "[[UNUserNotificationCenter currentNotificationCenter] setBadgeCount:count withCompletionHandler:nil];\n"
+            )
+        },
+        {
+            "compose/iosApp/iosApp/BadSwift.swift": (
+                "UNUserNotificationCenter.current().setBadgeCount(0, withCompletionHandler: nil)\n"
+            )
+        },
+    ):
+        try:
+            check_no_null_ios_completion_handlers(good_ios_completion_sources, bad_native_sources)
+        except Violation:
+            pass
+        else:
+            raise SystemExit(
+                f"self-test: Apple native completionHandler guard accepted {bad_native_sources!r}"
             )
 
     print("check_source_constraints self-test passed")
@@ -3311,7 +3715,7 @@ def main(argv: list[str]) -> int:
         "#wg-mobile-feedback:#308 iOS WebView media capture TCC guard, "
         "#proj-mobile:#388 no middle timeline gap rows, #proj-mobile:#386 no alpha-zero loading row & pull-refresh loading guards, "
         "#proj-mobile:#548 Compose perf guardrails (no new Modifier.composed / unkeyed Lazy items), "
-        "#proj-mobile:#672 iOS WebKit media non-null completion handlers)"
+        "#proj-mobile:#672 iOS WebKit/Apple non-null completion handlers)"
     )
     return 0
 
