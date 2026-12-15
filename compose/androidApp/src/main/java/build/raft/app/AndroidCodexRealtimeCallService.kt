@@ -18,6 +18,7 @@ import androidx.core.content.ContextCompat
 import build.raft.app.core.data.diagnostics.RaftAppLog
 import build.raft.app.core.data.diagnostics.RaftStartupPhaseMarker
 import build.raft.app.data.CodexRealtimeTransportRegistry
+import build.raft.app.shared.AndroidAppScopeRealtimeOwner
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -53,6 +54,8 @@ class AndroidCodexRealtimeCallService : Service() {
         instance.set(this)
         if (!promoted || !wanted) {
             stopNow()
+        } else {
+            AndroidAppScopeRealtimeOwner.onBackgroundServiceStateChanged("voice_call_service_started")
         }
         return START_NOT_STICKY
     }
@@ -60,6 +63,7 @@ class AndroidCodexRealtimeCallService : Service() {
     override fun onDestroy() {
         RaftStartupPhaseMarker.foregroundServiceStopped(this)
         instance.compareAndSet(this, null)
+        AndroidAppScopeRealtimeOwner.onBackgroundServiceStateChanged("voice_call_service_destroyed")
         super.onDestroy()
     }
 
@@ -67,6 +71,7 @@ class AndroidCodexRealtimeCallService : Service() {
         instance.compareAndSet(this, null)
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         RaftStartupPhaseMarker.foregroundServiceStopped(this)
+        AndroidAppScopeRealtimeOwner.onBackgroundServiceStateChanged("voice_call_service_stopped")
         stopSelf()
     }
 
@@ -81,6 +86,15 @@ class AndroidCodexRealtimeCallService : Service() {
         /** A call wants the service; read by a pending start once it has promoted itself. */
         @Volatile
         private var wanted = false
+
+        /**
+         * True while the microphone foreground service is running or its start is pending.
+         * Keeps the app-scope realtime socket alive for sideband `agent:codex_realtime:event`
+         * (`closed`, captions) while the user is on a voice call in the background. Always false
+         * on Play builds (where this service is stripped from the manifest).
+         */
+        internal val active: Boolean
+            get() = wanted || instance.get() != null
 
         /** True when the start was accepted; a refusal (background start) only costs the background. */
         fun start(context: Context): Boolean {
@@ -97,8 +111,11 @@ class AndroidCodexRealtimeCallService : Service() {
                     appContext,
                     Intent(appContext, AndroidCodexRealtimeCallService::class.java),
                 )
+            }.onSuccess {
+                AndroidAppScopeRealtimeOwner.onBackgroundServiceStateChanged("voice_call_service_start_requested")
             }.onFailure { error ->
                 wanted = false
+                AndroidAppScopeRealtimeOwner.onBackgroundServiceStateChanged("voice_call_service_start_failed")
                 RaftAppLog.w(LOG_TAG, "call_service_request_failed errorType=${error::class.simpleName}")
             }.isSuccess
         }
@@ -116,7 +133,21 @@ class AndroidCodexRealtimeCallService : Service() {
         /** Never `stopService` here: a start still pending would crash; it stops itself once promoted. */
         fun stop(context: Context) {
             wanted = false
-            instance.get()?.stopNow()
+            val current = instance.get()
+            if (current != null) {
+                current.stopNow()
+            } else {
+                AndroidAppScopeRealtimeOwner.onBackgroundServiceStateChanged("voice_call_service_stopped")
+            }
+        }
+
+        internal fun setActiveForTests(value: Boolean) {
+            wanted = value
+        }
+
+        internal fun resetForTests() {
+            wanted = false
+            instance.set(null)
         }
 
         private fun ensureChannel(context: Context) {

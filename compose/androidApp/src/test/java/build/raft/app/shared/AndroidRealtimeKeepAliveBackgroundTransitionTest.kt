@@ -77,4 +77,34 @@ class AndroidRealtimeKeepAliveBackgroundTransitionTest {
 
         assertEquals(listOf(AndroidRealtimeKeepAliveController.SOURCE_APP_BACKGROUND), recorder.starts)
     }
+
+    @Test
+    fun gmsDeviceWithoutActiveServiceDoesNotStartOrReadDecisionOnBackground() {
+        val recorder = Recorder()
+        handler(
+            recorder = recorder,
+            fallbackApplies = false,
+            decision = Decision.Stop("play_services_available"),
+            serviceActive = false,
+        ).onAppBackgrounded()
+
+        assertEquals(0, recorder.decisionReads)
+        assertTrue(recorder.starts.isEmpty())
+        assertTrue(recorder.stops.isEmpty())
+    }
+
+    @Test
+    fun activeServiceIsStoppedOnBackgroundWhenPolicyNoLongerRuns() {
+        val recorder = Recorder()
+        handler(
+            recorder = recorder,
+            fallbackApplies = false,
+            decision = Decision.Stop("play_services_available"),
+            serviceActive = true,
+            stopQueued = false,
+        ).onAppBackgrounded()
+
+        assertTrue(recorder.starts.isEmpty())
+        assertEquals(listOf("play_services_available"), recorder.stops)
+    }
 }

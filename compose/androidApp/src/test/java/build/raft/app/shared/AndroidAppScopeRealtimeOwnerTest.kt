@@ -117,10 +117,11 @@ class AndroidAppScopeRealtimeOwnerTest {
             primaryServerId = primary,
             visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Background,
             backgroundKeepAliveEnabled = true,
+            backgroundConnectionServiceActive = true,
         )
 
         assertEquals(
-            "only the primary session stays up; the others are suspended",
+            "only the primary session stays up while FGS is active; the others are suspended",
             mapOf("server-a" to 0, "server-b" to 1, "server-c" to 1),
             sessions.associate { it.serverId.value to it.transport.disconnectCount }
         )
@@ -134,12 +135,13 @@ class AndroidAppScopeRealtimeOwnerTest {
             listOf("server-b", "server-c").all { id -> sessions.single { it.serverId.value == id }.client.state == RealtimeConnectionState.Disconnected }
         )
 
-        // Keep-alive ends in the background: the primary one is suspended too (today's rule without keep-alive).
+        // FGS stops in the background: the primary one is suspended too.
         AndroidAppScopeRealtimeOwner.applyMultiSessionReconnectPolicy(
             clients = sessions.map { it.serverId to it.client },
             primaryServerId = primary,
             visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Background,
             backgroundKeepAliveEnabled = false,
+            backgroundConnectionServiceActive = false,
         )
         assertEquals(1, sessions.first().transport.disconnectCount)
     }
@@ -164,15 +166,348 @@ class AndroidAppScopeRealtimeOwnerTest {
             primaryServerId = ServerId("server-a"),
             visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Background,
             backgroundKeepAliveEnabled = true,
+            backgroundConnectionServiceActive = true,
         )
         AndroidAppScopeRealtimeOwner.applyMultiSessionReconnectPolicy(
             clients = sessions.map { it.serverId to it.client },
             primaryServerId = ServerId("server-a"),
             visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Foreground,
             backgroundKeepAliveEnabled = true,
+            backgroundConnectionServiceActive = true,
         )
         sessions.forEach { it.client.connect(connectRequest(it.serverId)) }
         assertEquals(listOf(2, 2), sessions.map { it.transport.connectCount })
+    }
+
+    @Test
+    fun reconnectPredicateAlignsStrictlyWithForegroundGraceOrActiveFgs() {
+        val primary = ServerId("server-a")
+        val secondary = ServerId("server-b")
+
+        // GMS device with keepAlivePreferenceEnabled=true (stale/legacy) and NO active FGS:
+        // once grace is false, reconnect MUST be disallowed for every session.
+        assertFalse(
+            AndroidAppScopeRealtimeOwner.realtimeReconnectAllowed(
+                visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Background,
+                backgroundKeepAliveEnabled = true,
+                backgroundConnectionServiceActive = false,
+                backgroundGraceActive = false,
+            )
+        )
+        assertFalse(
+            AndroidAppScopeRealtimeOwner.multiSessionReconnectAllowed(
+                serverId = primary,
+                primaryServerId = primary,
+                visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Background,
+                backgroundKeepAliveEnabled = true,
+                backgroundConnectionServiceActive = false,
+                backgroundGraceActive = false,
+            )
+        )
+
+        // Direct-install GMS override / no-GMS edge case: FGS IS actively running while
+        // backgroundKeepAliveEnabled is false (e.g. legacy switch off or mid-transition).
+        // Primary session MUST stay allowed while FGS is running so it never disconnects under an active FGS.
+        assertTrue(
+            AndroidAppScopeRealtimeOwner.realtimeReconnectAllowed(
+                visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Background,
+                backgroundKeepAliveEnabled = false,
+                backgroundConnectionServiceActive = true,
+                backgroundGraceActive = false,
+            )
+        )
+        assertTrue(
+            AndroidAppScopeRealtimeOwner.multiSessionReconnectAllowed(
+                serverId = primary,
+                primaryServerId = primary,
+                visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Background,
+                backgroundKeepAliveEnabled = false,
+                backgroundConnectionServiceActive = true,
+                backgroundGraceActive = false,
+            )
+        )
+        assertFalse(
+            AndroidAppScopeRealtimeOwner.multiSessionReconnectAllowed(
+                serverId = secondary,
+                primaryServerId = primary,
+                visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Background,
+                backgroundKeepAliveEnabled = false,
+                backgroundConnectionServiceActive = true,
+                backgroundGraceActive = false,
+            )
+        )
+
+        // Active Codex Realtime voice call FGS keeps sideband socket connected while backgrounded.
+        assertTrue(
+            AndroidAppScopeRealtimeOwner.realtimeReconnectAllowed(
+                visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Background,
+                backgroundKeepAliveEnabled = false,
+                backgroundConnectionServiceActive = false,
+                backgroundGraceActive = false,
+                voiceCallServiceActive = true,
+            )
+        )
+        assertTrue(
+            AndroidAppScopeRealtimeOwner.multiSessionReconnectAllowed(
+                serverId = secondary,
+                primaryServerId = primary,
+                visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Background,
+                backgroundKeepAliveEnabled = false,
+                backgroundConnectionServiceActive = false,
+                backgroundGraceActive = false,
+                voiceCallServiceActive = true,
+            )
+        )
+    }
+
+    @Test
+    fun gmsDeviceWithoutFgsStaysConnectedFor60sGraceThenDisconnectsAndReconnectsOnForeground() {
+        val scheduler = VirtualGraceScheduler()
+        val sessions = connectedMultiSessionClients("server-a", "server-b")
+        val primary = ServerId("server-a")
+        var visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Foreground
+        val fgsActive = false
+
+        lateinit var grace: AndroidBackgroundGraceController
+        fun syncPolicy() {
+            AndroidAppScopeRealtimeOwner.applyMultiSessionReconnectPolicy(
+                clients = sessions.map { it.serverId to it.client },
+                primaryServerId = primary,
+                visibility = visibility,
+                backgroundKeepAliveEnabled = true, // Even if legacy preference is true on GMS
+                backgroundConnectionServiceActive = fgsActive,
+                backgroundGraceActive = grace.graceActive,
+            )
+        }
+        grace =
+            AndroidBackgroundGraceController(
+                graceMillis = BackgroundRealtimeGraceMillis,
+                scheduler = scheduler,
+                onGraceExpired = ::syncPolicy,
+            )
+
+        // Transition Foreground -> Background without FGS: 60s grace starts, sockets stay connected.
+        visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Background
+        grace.onBackground(foregroundServiceActive = false)
+        syncPolicy()
+
+        assertTrue(grace.graceActive)
+        assertEquals(listOf(0, 0), sessions.map { it.transport.disconnectCount })
+
+        // Still connected just before 60s expires.
+        scheduler.advanceBy(BackgroundRealtimeGraceMillis - 1L)
+        assertTrue(grace.graceActive)
+        assertEquals(listOf(0, 0), sessions.map { it.transport.disconnectCount })
+
+        // At exactly 60s: grace expires, ALL sockets disconnect cleanly and cannot reconnect while backgrounded.
+        scheduler.advanceBy(1L)
+        assertFalse(grace.graceActive)
+        assertEquals(listOf(1, 1), sessions.map { it.transport.disconnectCount })
+        assertTrue(sessions.all { it.client.state == RealtimeConnectionState.Disconnected })
+        sessions.forEach { it.client.connect(connectRequest(it.serverId)) }
+        assertEquals(
+            "suspended background sockets must not reconnect after grace expiry",
+            listOf(1, 1),
+            sessions.map { it.transport.connectCount },
+        )
+
+        // Return to Foreground: reconnectAllowed restored immediately and every session reconnects cleanly.
+        grace.onForeground()
+        visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Foreground
+        syncPolicy()
+        sessions.forEach { it.client.connect(connectRequest(it.serverId)) }
+        assertEquals(listOf(2, 2), sessions.map { it.transport.connectCount })
+    }
+
+    @Test
+    fun returningToForegroundWithin60sCancelsGraceWithZeroDisconnectChurn() {
+        val scheduler = VirtualGraceScheduler()
+        val sessions = connectedMultiSessionClients("server-a", "server-b")
+        val primary = ServerId("server-a")
+        var visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Foreground
+
+        lateinit var grace: AndroidBackgroundGraceController
+        fun syncPolicy() {
+            AndroidAppScopeRealtimeOwner.applyMultiSessionReconnectPolicy(
+                clients = sessions.map { it.serverId to it.client },
+                primaryServerId = primary,
+                visibility = visibility,
+                backgroundKeepAliveEnabled = true,
+                backgroundConnectionServiceActive = false,
+                backgroundGraceActive = grace.graceActive,
+            )
+        }
+        grace =
+            AndroidBackgroundGraceController(
+                graceMillis = BackgroundRealtimeGraceMillis,
+                scheduler = scheduler,
+                onGraceExpired = ::syncPolicy,
+            )
+
+        // Quick app switch: background for 25s, then return to foreground.
+        visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Background
+        grace.onBackground(foregroundServiceActive = false)
+        syncPolicy()
+        scheduler.advanceBy(25_000L)
+        assertEquals(listOf(0, 0), sessions.map { it.transport.disconnectCount })
+
+        grace.onForeground()
+        visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Foreground
+        syncPolicy()
+
+        // Advance well past original 60s deadline: cancelled timer never disconnects.
+        scheduler.advanceBy(120_000L)
+        assertFalse(grace.graceActive)
+        assertEquals(listOf(0, 0), sessions.map { it.transport.disconnectCount })
+        assertEquals(listOf(1, 1), sessions.map { it.transport.connectCount })
+    }
+
+    @Test
+    fun staleGraceTimerFromFirstBackgroundCannotPrematurelyDisconnectSecondBackgroundSession() {
+        val scheduler = VirtualGraceScheduler(deliverCancelledForFenceTest = true)
+        val sessions = connectedMultiSessionClients("server-a")
+        val primary = ServerId("server-a")
+        var visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Foreground
+
+        lateinit var grace: AndroidBackgroundGraceController
+        fun syncPolicy() {
+            AndroidAppScopeRealtimeOwner.applyMultiSessionReconnectPolicy(
+                clients = sessions.map { it.serverId to it.client },
+                primaryServerId = primary,
+                visibility = visibility,
+                backgroundKeepAliveEnabled = false,
+                backgroundConnectionServiceActive = false,
+                backgroundGraceActive = grace.graceActive,
+            )
+        }
+        grace =
+            AndroidBackgroundGraceController(
+                graceMillis = BackgroundRealtimeGraceMillis,
+                scheduler = scheduler,
+                onGraceExpired = ::syncPolicy,
+            )
+
+        // Background #1 for 50s -> return to Foreground -> Background #2.
+        visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Background
+        grace.onBackground(foregroundServiceActive = false)
+        syncPolicy()
+        scheduler.advanceBy(50_000L)
+        assertEquals(0, sessions.single().transport.disconnectCount)
+
+        grace.onForeground()
+        visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Foreground
+        syncPolicy()
+
+        visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Background
+        grace.onBackground(foregroundServiceActive = false)
+        syncPolicy()
+
+        // Advance 15s (65s after first bg, 15s into second bg): first timer was cancelled AND
+        // generation-fenced, so socket MUST still be connected.
+        scheduler.advanceBy(15_000L)
+        assertTrue(grace.graceActive)
+        assertEquals(0, sessions.single().transport.disconnectCount)
+
+        // Still connected at 59_999ms into second bg.
+        scheduler.advanceBy(44_999L)
+        assertTrue(grace.graceActive)
+        assertEquals(0, sessions.single().transport.disconnectCount)
+
+        // Only disconnects after the full 60s of the second background session.
+        scheduler.advanceBy(1L)
+        assertFalse(grace.graceActive)
+        assertEquals(1, sessions.single().transport.disconnectCount)
+    }
+
+    @Test
+    fun activeFgsStaysConnectedPast60sAndStoppingFgsWhileBackgroundedDisconnectsImmediately() {
+        val scheduler = VirtualGraceScheduler()
+        val sessions = connectedMultiSessionClients("server-a", "server-b")
+        val primary = ServerId("server-a")
+        var visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Foreground
+        var fgsActive = true
+
+        lateinit var grace: AndroidBackgroundGraceController
+        fun syncPolicy() {
+            AndroidAppScopeRealtimeOwner.applyMultiSessionReconnectPolicy(
+                clients = sessions.map { it.serverId to it.client },
+                primaryServerId = primary,
+                visibility = visibility,
+                backgroundKeepAliveEnabled = false, // Even if legacy flag is false, active FGS keeps primary up
+                backgroundConnectionServiceActive = fgsActive,
+                backgroundGraceActive = grace.graceActive,
+            )
+        }
+        grace =
+            AndroidBackgroundGraceController(
+                graceMillis = BackgroundRealtimeGraceMillis,
+                scheduler = scheduler,
+                onGraceExpired = ::syncPolicy,
+            )
+
+        visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Background
+        grace.onBackground(foregroundServiceActive = fgsActive)
+        syncPolicy()
+
+        assertFalse(grace.graceActive)
+        assertEquals(mapOf("server-a" to 0, "server-b" to 1), sessions.associate { it.serverId.value to it.transport.disconnectCount })
+
+        // Primary stays connected well past 60s while FGS is active.
+        scheduler.advanceBy(300_000L)
+        assertEquals(0, sessions.first().transport.disconnectCount)
+
+        // FGS stops while still backgrounded -> primary disconnects immediately.
+        fgsActive = false
+        grace.onForegroundServiceActiveChanged(false)
+        syncPolicy()
+        assertEquals(1, sessions.first().transport.disconnectCount)
+    }
+
+    @Test
+    fun fgsActivatingDuringGraceCancelsGraceSoStoppingFgsDisconnectsImmediately() {
+        val scheduler = VirtualGraceScheduler()
+        val sessions = connectedMultiSessionClients("server-a")
+        val primary = ServerId("server-a")
+        var visibility = AndroidAppScopeRealtimeOwner.AppVisibility.Background
+        var fgsActive = false
+
+        lateinit var grace: AndroidBackgroundGraceController
+        fun syncPolicy() {
+            AndroidAppScopeRealtimeOwner.applyMultiSessionReconnectPolicy(
+                clients = sessions.map { it.serverId to it.client },
+                primaryServerId = primary,
+                visibility = visibility,
+                backgroundKeepAliveEnabled = false,
+                backgroundConnectionServiceActive = fgsActive,
+                backgroundGraceActive = grace.graceActive,
+            )
+        }
+        grace =
+            AndroidBackgroundGraceController(
+                graceMillis = BackgroundRealtimeGraceMillis,
+                scheduler = scheduler,
+                onGraceExpired = ::syncPolicy,
+            )
+
+        // App leaves foreground before async IO starts FGS -> grace protects socket transiently.
+        grace.onBackground(foregroundServiceActive = false)
+        syncPolicy()
+        assertTrue(grace.graceActive)
+
+        // 5s later FGS starts -> cancels grace; socket stays connected under FGS.
+        scheduler.advanceBy(5_000L)
+        fgsActive = true
+        grace.onForegroundServiceActiveChanged(true)
+        syncPolicy()
+        assertFalse(grace.graceActive)
+        assertEquals(0, sessions.single().transport.disconnectCount)
+
+        // 20s later (still < 60s!) FGS stops -> disconnects immediately because grace was cancelled.
+        scheduler.advanceBy(20_000L)
+        fgsActive = false
+        grace.onForegroundServiceActiveChanged(false)
+        syncPolicy()
+        assertEquals(1, sessions.single().transport.disconnectCount)
     }
 
     private class MultiSessionClient(
@@ -247,6 +582,40 @@ class AndroidAppScopeRealtimeOwnerTest {
             body = "Hello",
             parentMessageId = parentMessageId?.let(::MessageId)
         )
+
+    private class VirtualGraceScheduler(
+        private val deliverCancelledForFenceTest: Boolean = false,
+    ) : AndroidRealtimeReleaseScheduler {
+        private class Entry(
+            val dueAtMillis: Long,
+            val block: () -> Unit,
+            var cancelled: Boolean = false,
+        )
+
+        private var nowMillis = 0L
+        private val entries = mutableListOf<Entry>()
+
+        override fun schedule(delayMillis: Long, block: () -> Unit): AndroidRealtimePendingRelease {
+            val entry = Entry(dueAtMillis = nowMillis + delayMillis, block = block)
+            entries += entry
+            return AndroidRealtimePendingRelease { entry.cancelled = true }
+        }
+
+        fun advanceBy(deltaMillis: Long) {
+            nowMillis += deltaMillis
+            while (true) {
+                val next =
+                    entries
+                        .filter { it.dueAtMillis <= nowMillis }
+                        .minByOrNull { it.dueAtMillis }
+                        ?: break
+                entries.remove(next)
+                if (!next.cancelled || deliverCancelledForFenceTest) {
+                    next.block()
+                }
+            }
+        }
+    }
 
     private class OwnerPolicyFakeTransport : RealtimeSocketTransport {
         var connectCount = 0

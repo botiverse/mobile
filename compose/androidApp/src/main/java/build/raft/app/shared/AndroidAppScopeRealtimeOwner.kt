@@ -10,6 +10,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.os.SystemClock
+import build.raft.app.AndroidCodexRealtimeCallService
 import build.raft.app.core.data.auth.AndroidAuthApiFactory
 import build.raft.app.core.data.auth.androidMMKVAuthKeyValueStore
 import build.raft.app.core.data.diagnostics.RaftAndroidLocalDiagnostics
@@ -106,6 +107,47 @@ internal object AndroidAppScopeRealtimeOwner {
     private var processLifecycleInstalled = false
     @Volatile private var hostNetworkOnline: Boolean? = null
     @Volatile private var productAppOpenPending = false
+
+    private val defaultBackgroundGraceScheduler =
+        AndroidRealtimeReleaseScheduler { delayMillis, block ->
+            val job =
+                scope.launch {
+                    delay(delayMillis)
+                    block()
+                }
+            AndroidRealtimePendingRelease { job.cancel() }
+        }
+
+    @Volatile
+    internal var backgroundGraceScheduler: AndroidRealtimeReleaseScheduler = defaultBackgroundGraceScheduler
+
+    private val backgroundGraceController =
+        AndroidBackgroundGraceController(
+            graceMillis = BackgroundRealtimeGraceMillis,
+            scheduler =
+                AndroidRealtimeReleaseScheduler { delayMillis, block ->
+                    backgroundGraceScheduler.schedule(delayMillis, block)
+                },
+            onGraceExpired = {
+                scope.launch {
+                    RaftAppLog.d(
+                        LOG_TAG,
+                        "app_scope_lifecycle event=background_grace_expired visibility=$appVisibility " +
+                            "fgs_active=${RaftBackgroundConnectionService.active} " +
+                            "voice_call_fgs_active=${AndroidCodexRealtimeCallService.active}"
+                    )
+                    syncRealtimeReconnectPolicy()
+                }
+            },
+        )
+
+    private fun isBackgroundForegroundServiceActive(): Boolean =
+        RaftBackgroundConnectionService.active || AndroidCodexRealtimeCallService.active
+
+    internal fun resetBackgroundGraceForTests() {
+        backgroundGraceController.cancelGrace()
+        backgroundGraceScheduler = defaultBackgroundGraceScheduler
+    }
 
     private fun takePendingProductAppOpen() {
         if (!productAppOpenPending) return
@@ -344,6 +386,26 @@ internal object AndroidAppScopeRealtimeOwner {
         networkCallbackCoordinator?.sync(source = source)
     }
 
+    /**
+     * Called whenever [RaftBackgroundConnectionService.active] or [AndroidCodexRealtimeCallService.active]
+     * transitions (start requested, promoted, failed, timed out, stopped, destroyed). Keeps the
+     * network callback, background grace timer, and realtime socket reconnect policy strictly in
+     * sync even when [backgroundKeepAliveEnabled] did not change.
+     */
+    internal fun onBackgroundServiceStateChanged(source: String = "unknown") {
+        backgroundGraceController.onForegroundServiceActiveChanged(isBackgroundForegroundServiceActive())
+        syncDefaultNetworkCallback(source = source)
+        scope.launch {
+            syncRealtimeReconnectPolicy()
+            RaftAppLog.d(
+                LOG_TAG,
+                "app_scope_lifecycle event=background_service_state_changed source=$source " +
+                    "visibility=$appVisibility fgs_active=${RaftBackgroundConnectionService.active} " +
+                    "voice_call_fgs_active=${AndroidCodexRealtimeCallService.active}"
+            )
+        }
+    }
+
     private fun handleNetworkCallbackTransition(transition: AndroidNetworkCallbackTransition, source: String) {
         if (transition == AndroidNetworkCallbackTransition.Unregistered) flushHiddenNetworkCallbackSummary()
         when (transition) {
@@ -430,6 +492,7 @@ internal object AndroidAppScopeRealtimeOwner {
         val multiSessionEnabled = multiServerRealtimeEnabled()
         val hiddenAtMillis = lastHiddenAtMillis
         lastHiddenAtMillis = null
+        backgroundGraceController.onForeground()
         appVisibility = AppVisibility.Foreground
         syncRealtimeReconnectPolicy()
         if (multiSessionEnabled) {
@@ -497,6 +560,7 @@ internal object AndroidAppScopeRealtimeOwner {
                 "background_keep_alive_enabled source=background_connection_service_on_hidden"
             )
         }
+        backgroundGraceController.onBackground(foregroundServiceActive = isBackgroundForegroundServiceActive())
         syncRealtimeReconnectPolicy()
         if (multiSessionEnabled) {
             currentMultiSessionRuntimes().forEach { it.runtime.onAppHidden() }
@@ -505,7 +569,8 @@ internal object AndroidAppScopeRealtimeOwner {
         }
         RaftAppLog.d(
             LOG_TAG,
-            "app_scope_lifecycle event=hidden source=$source joined_rooms=${joinedChannelCount()}"
+            "app_scope_lifecycle event=hidden source=$source joined_rooms=${joinedChannelCount()} " +
+                "grace_active=${backgroundGraceController.graceActive}"
         )
         AndroidNetworkPrewarmController.cancel(reason = source)
     }
@@ -548,11 +613,13 @@ internal object AndroidAppScopeRealtimeOwner {
                 LOG_TAG,
                 "background_keep_alive_enabled source=$source visibility=$appVisibility joined_rooms=${joinedChannelCount()}"
             )
-            healthCheckRealtimeConnection(
-                context = appContext,
-                allowBackground = true,
-                reason = "background_keep_alive"
-            )
+            if (realtimeReconnectAllowed()) {
+                healthCheckRealtimeConnection(
+                    context = appContext,
+                    allowBackground = true,
+                    reason = "background_keep_alive"
+                )
+            }
         }
     }
 
@@ -821,6 +888,7 @@ internal object AndroidAppScopeRealtimeOwner {
     }
 
     private fun clearForEmptyReconcile(disconnectReason: String) {
+        backgroundGraceController.cancelGrace()
         multiSessionRegistry?.disconnectAll(disconnectReason)
         multiSessionRegistry = null
         multiSessionIdentity = null
@@ -832,6 +900,7 @@ internal object AndroidAppScopeRealtimeOwner {
     }
 
     private fun clearForInvalidAuthority() {
+        backgroundGraceController.cancelGrace()
         multiSessionRegistry?.disconnectAll("invalid_process_authority")
         multiSessionRegistry = null
         multiSessionIdentity = null
@@ -952,7 +1021,7 @@ internal object AndroidAppScopeRealtimeOwner {
         )
         healthCheckRealtimeConnection(
             context = appContext,
-            allowBackground = backgroundKeepAliveEnabled,
+            allowBackground = backgroundGraceController.graceActive || isBackgroundForegroundServiceActive(),
             reason = "network_available"
         )
         if (appVisibility == AppVisibility.Foreground) {
@@ -1031,10 +1100,10 @@ internal object AndroidAppScopeRealtimeOwner {
             return
         }
         if (multiServerRealtimeEnabled()) {
-            // Multi-session in the background (keep-alive): only the primary session may reconnect.
+            // Multi-session in the background (FGS keep-alive): only the primary session may reconnect.
             val runtimes =
                 currentMultiSessionRuntimes().filter { holder ->
-                    !multiSessionReconcile || realtimeReconnectAllowedFor(holder.serverId)
+                    realtimeReconnectAllowedFor(holder.serverId)
                 }
             if (runtimes.isEmpty()) {
                 RaftAppLog.d(LOG_TAG, "realtime_health_check_skip reason=no_multi_session trigger=$reason")
@@ -1099,6 +1168,7 @@ internal object AndroidAppScopeRealtimeOwner {
         if (multiServerRealtimeEnabled()) {
             val registry = multiSessionRegistry ?: return
             if (cleanReason in ProcessWideDisconnectReasons) {
+                backgroundGraceController.cancelGrace()
                 registry.disconnectAll(cleanReason)
                 multiSessionRegistry = null
                 multiSessionIdentity = null
@@ -1148,6 +1218,7 @@ internal object AndroidAppScopeRealtimeOwner {
             realtimeRuntime = null
         }
         realtimeConnectionWitness = null
+        backgroundGraceController.cancelGrace()
         backgroundKeepAliveEnabled = false
     }
 
@@ -1328,6 +1399,7 @@ internal object AndroidAppScopeRealtimeOwner {
     }
 
     private fun clearMultiSessionState(reason: String) {
+        backgroundGraceController.cancelGrace()
         multiSessionRegistry?.disconnectAll(reason)
         multiSessionRegistry = null
         multiSessionIdentity = null
@@ -1500,23 +1572,65 @@ internal object AndroidAppScopeRealtimeOwner {
     }
 
     private fun realtimeReconnectAllowed(): Boolean =
-        realtimeReconnectAllowed(appVisibility, backgroundKeepAliveEnabled)
+        realtimeReconnectAllowed(
+            visibility = appVisibility,
+            backgroundKeepAliveEnabled = backgroundKeepAliveEnabled,
+            backgroundConnectionServiceActive = RaftBackgroundConnectionService.active,
+            backgroundGraceActive = backgroundGraceController.graceActive,
+            voiceCallServiceActive = AndroidCodexRealtimeCallService.active,
+        )
 
+    /**
+     * Background realtime reconnect policy (`#wg-mobile-feedback:#381`, mirroring `#6502`
+     * [AndroidDefaultNetworkCallbackPolicy]):
+     *
+     * Without an active foreground service ([backgroundConnectionServiceActive] or
+     * [voiceCallServiceActive]), Android freezes cached processes while FCM delivers background
+     * notifications on GMS. Keeping sockets open beyond the short [BackgroundRealtimeGraceMillis]
+     * switch grace only wastes CPU/battery and risks cached-process kills. Conversely, whenever
+     * an FGS IS actively running, keep-alive stays allowed even if [backgroundKeepAliveEnabled]
+     * transiently flips false (e.g. direct-install GMS override with the legacy switch off).
+     */
     internal fun realtimeReconnectAllowed(
         visibility: AppVisibility,
-        backgroundKeepAliveEnabled: Boolean,
-    ): Boolean = visibility == AppVisibility.Foreground || backgroundKeepAliveEnabled
+        @Suppress("UNUSED_PARAMETER") backgroundKeepAliveEnabled: Boolean = false,
+        backgroundConnectionServiceActive: Boolean = false,
+        backgroundGraceActive: Boolean = false,
+        voiceCallServiceActive: Boolean = false,
+    ): Boolean =
+        visibility == AppVisibility.Foreground ||
+            backgroundGraceActive ||
+            backgroundConnectionServiceActive ||
+            voiceCallServiceActive
 
     /** Single-session (flag off): every client follows [realtimeReconnectAllowed]. Multi-session: see [multiSessionReconnectAllowed]. */
     private fun realtimeReconnectAllowedFor(serverId: ServerId): Boolean =
         if (multiSessionReconcile) {
-            multiSessionReconnectAllowed(serverId, multiSessionPrimaryServerId, appVisibility, backgroundKeepAliveEnabled)
+            multiSessionReconnectAllowed(
+                serverId = serverId,
+                primaryServerId = multiSessionPrimaryServerId,
+                visibility = appVisibility,
+                backgroundKeepAliveEnabled = backgroundKeepAliveEnabled,
+                backgroundConnectionServiceActive = RaftBackgroundConnectionService.active,
+                backgroundGraceActive = backgroundGraceController.graceActive,
+                voiceCallServiceActive = AndroidCodexRealtimeCallService.active,
+            )
         } else {
             realtimeReconnectAllowed()
         }
 
     private fun syncRealtimeReconnectPolicy() {
-        val reconnectAllowed = realtimeReconnectAllowed()
+        val backgroundConnectionServiceActive = RaftBackgroundConnectionService.active
+        val voiceCallServiceActive = AndroidCodexRealtimeCallService.active
+        val backgroundGraceActive = backgroundGraceController.graceActive
+        val reconnectAllowed =
+            realtimeReconnectAllowed(
+                visibility = appVisibility,
+                backgroundKeepAliveEnabled = backgroundKeepAliveEnabled,
+                backgroundConnectionServiceActive = backgroundConnectionServiceActive,
+                backgroundGraceActive = backgroundGraceActive,
+                voiceCallServiceActive = voiceCallServiceActive,
+            )
         if (reconnectAllowed) {
             realtimeHostContext?.ensurePushDeliveryStatusRefresh()
         } else {
@@ -1525,15 +1639,20 @@ internal object AndroidAppScopeRealtimeOwner {
         if (multiSessionReconcile) {
             realtimeClient?.setReconnectAllowed(reconnectAllowed)
             // Every runtime the registry holds, the ones in their release grace too: hidden, they must not
-            // reconnect on their own unless they are the primary one.
+            // reconnect on their own unless they are the primary one with an active FGS, inside the short
+            // background grace window, or during an active voice call FGS.
             val runtimes = multiSessionRegistry?.runtimes().orEmpty()
             runtimes.forEach { holder ->
                 val holderAllowed =
-                    when {
-                        appVisibility == AppVisibility.Foreground -> true
-                        backgroundKeepAliveEnabled && holder.serverId == multiSessionPrimaryServerId -> true
-                        else -> false
-                    }
+                    multiSessionReconnectAllowed(
+                        serverId = holder.serverId,
+                        primaryServerId = multiSessionPrimaryServerId,
+                        visibility = appVisibility,
+                        backgroundKeepAliveEnabled = backgroundKeepAliveEnabled,
+                        backgroundConnectionServiceActive = backgroundConnectionServiceActive,
+                        backgroundGraceActive = backgroundGraceActive,
+                        voiceCallServiceActive = voiceCallServiceActive,
+                    )
                 if (holderAllowed) {
                     holder.hostContext.ensurePushDeliveryStatusRefresh()
                 } else {
@@ -1545,6 +1664,9 @@ internal object AndroidAppScopeRealtimeOwner {
                 primaryServerId = multiSessionPrimaryServerId,
                 visibility = appVisibility,
                 backgroundKeepAliveEnabled = backgroundKeepAliveEnabled,
+                backgroundConnectionServiceActive = backgroundConnectionServiceActive,
+                backgroundGraceActive = backgroundGraceActive,
+                voiceCallServiceActive = voiceCallServiceActive,
             )
             return
         }
@@ -1561,39 +1683,70 @@ internal object AndroidAppScopeRealtimeOwner {
                 },
             visibility = appVisibility,
             backgroundKeepAliveEnabled = backgroundKeepAliveEnabled,
+            backgroundConnectionServiceActive = backgroundConnectionServiceActive,
+            backgroundGraceActive = backgroundGraceActive,
+            voiceCallServiceActive = voiceCallServiceActive,
         )
     }
 
     internal fun applyRealtimeReconnectPolicy(
         clients: Iterable<SocketIoRealtimeClient>,
         visibility: AppVisibility,
-        backgroundKeepAliveEnabled: Boolean,
+        backgroundKeepAliveEnabled: Boolean = false,
+        backgroundConnectionServiceActive: Boolean = false,
+        backgroundGraceActive: Boolean = false,
+        voiceCallServiceActive: Boolean = false,
     ) {
-        val allowed = realtimeReconnectAllowed(visibility, backgroundKeepAliveEnabled)
+        val allowed =
+            realtimeReconnectAllowed(
+                visibility = visibility,
+                backgroundKeepAliveEnabled = backgroundKeepAliveEnabled,
+                backgroundConnectionServiceActive = backgroundConnectionServiceActive,
+                backgroundGraceActive = backgroundGraceActive,
+                voiceCallServiceActive = voiceCallServiceActive,
+            )
         clients.forEach { client -> client.setReconnectAllowed(allowed) }
     }
 
     /**
-     * Multi-session background policy: in the foreground every session reconnects; in the background only
-     * the primary one, and only with keep-alive (devices without Play services, [AndroidRealtimeKeepAliveController]).
+     * Multi-session background policy: in the foreground (or during the short [BackgroundRealtimeGraceMillis]
+     * switch grace, or an active voice call FGS) every session stays allowed; in the background past
+     * grace only the primary session stays allowed and ONLY while [backgroundConnectionServiceActive] is true.
      */
     internal fun multiSessionReconnectAllowed(
         serverId: ServerId,
         primaryServerId: ServerId?,
         visibility: AppVisibility,
-        backgroundKeepAliveEnabled: Boolean,
+        @Suppress("UNUSED_PARAMETER") backgroundKeepAliveEnabled: Boolean = false,
+        backgroundConnectionServiceActive: Boolean = false,
+        backgroundGraceActive: Boolean = false,
+        voiceCallServiceActive: Boolean = false,
     ): Boolean =
-        visibility == AppVisibility.Foreground || (backgroundKeepAliveEnabled && serverId == primaryServerId)
+        visibility == AppVisibility.Foreground ||
+            backgroundGraceActive ||
+            voiceCallServiceActive ||
+            (backgroundConnectionServiceActive && serverId == primaryServerId)
 
     internal fun applyMultiSessionReconnectPolicy(
         clients: Iterable<Pair<ServerId, SocketIoRealtimeClient>>,
         primaryServerId: ServerId?,
         visibility: AppVisibility,
-        backgroundKeepAliveEnabled: Boolean,
+        backgroundKeepAliveEnabled: Boolean = false,
+        backgroundConnectionServiceActive: Boolean = false,
+        backgroundGraceActive: Boolean = false,
+        voiceCallServiceActive: Boolean = false,
     ) {
         clients.forEach { (serverId, client) ->
             client.setReconnectAllowed(
-                multiSessionReconnectAllowed(serverId, primaryServerId, visibility, backgroundKeepAliveEnabled)
+                multiSessionReconnectAllowed(
+                    serverId = serverId,
+                    primaryServerId = primaryServerId,
+                    visibility = visibility,
+                    backgroundKeepAliveEnabled = backgroundKeepAliveEnabled,
+                    backgroundConnectionServiceActive = backgroundConnectionServiceActive,
+                    backgroundGraceActive = backgroundGraceActive,
+                    voiceCallServiceActive = voiceCallServiceActive,
+                )
             )
         }
     }
@@ -1729,6 +1882,101 @@ internal class AndroidProcessVisibilityTracker(
 
     @Synchronized
     fun currentForegroundEpoch(): Long = foregroundEpoch
+}
+
+/**
+ * How long realtime sockets stay connected after leaving foreground without an active foreground
+ * service, so quick app switches (e.g. checking 2FA or copying a link) avoid disconnect/reconnect
+ * churn (`#wg-mobile-feedback:#381`).
+ */
+internal const val BackgroundRealtimeGraceMillis: Long = 60_000L
+
+/**
+ * Deterministic, generation-fenced controller for the [BackgroundRealtimeGraceMillis] grace window.
+ *
+ * - Leaving foreground without an active FGS arms a single [graceMillis] timer and marks
+ *   [graceActive] true.
+ * - Returning to foreground, activating an FGS, or cancelling explicitly cancels the pending timer
+ *   and bumps [generation], so any stale timer callback from an earlier background session cannot
+ *   prematurely disconnect a later background session.
+ */
+internal class AndroidBackgroundGraceController(
+    private val graceMillis: Long = BackgroundRealtimeGraceMillis,
+    private val scheduler: AndroidRealtimeReleaseScheduler,
+    private val onGraceExpired: () -> Unit,
+) {
+    private val lock = Any()
+    private var generation = 0L
+    private var pendingTimer: AndroidRealtimePendingRelease? = null
+
+    @Volatile
+    var graceActive: Boolean = false
+        private set
+
+    fun onForeground() {
+        cancelGrace()
+    }
+
+    fun onBackground(foregroundServiceActive: Boolean) {
+        if (foregroundServiceActive) {
+            cancelGrace()
+            return
+        }
+        val toCancel: AndroidRealtimePendingRelease?
+        val armedGeneration: Long
+        synchronized(lock) {
+            generation += 1L
+            armedGeneration = generation
+            graceActive = true
+            toCancel = pendingTimer
+            pendingTimer = null
+        }
+        toCancel?.cancel()
+        val handle =
+            scheduler.schedule(graceMillis) {
+                val shouldNotify =
+                    synchronized(lock) {
+                        if (generation != armedGeneration || !graceActive) {
+                            false
+                        } else {
+                            graceActive = false
+                            pendingTimer = null
+                            true
+                        }
+                    }
+                if (shouldNotify) {
+                    onGraceExpired()
+                }
+            }
+        val cancelNewlyScheduled =
+            synchronized(lock) {
+                if (generation != armedGeneration || !graceActive) {
+                    true
+                } else {
+                    pendingTimer = handle
+                    false
+                }
+            }
+        if (cancelNewlyScheduled) {
+            handle.cancel()
+        }
+    }
+
+    fun onForegroundServiceActiveChanged(active: Boolean) {
+        if (active) {
+            cancelGrace()
+        }
+    }
+
+    fun cancelGrace() {
+        val toCancel =
+            synchronized(lock) {
+                generation += 1L
+                graceActive = false
+                pendingTimer.also { pendingTimer = null }
+            }
+        toCancel?.cancel()
+    }
 }
 
 /** DNS servers plus the Private DNS mode and host: what decides whether a name resolves. */

@@ -98,6 +98,7 @@ class RaftBackgroundConnectionService : Service() {
                 context = applicationContext,
                 source = "background_connection_service"
             )
+            AndroidAppScopeRealtimeOwner.onBackgroundServiceStateChanged("background_connection_service_started")
             return START_STICKY
         } finally {
             if (isStartRequest) {
@@ -107,7 +108,7 @@ class RaftBackgroundConnectionService : Service() {
                 pendingStarts.updateAndGet { (it - 1).coerceAtLeast(0) }
             }
             if (!active) {
-                AndroidAppScopeRealtimeOwner.syncDefaultNetworkCallback("background_connection_service_inactive")
+                AndroidAppScopeRealtimeOwner.onBackgroundServiceStateChanged("background_connection_service_inactive")
             }
         }
     }
@@ -157,7 +158,7 @@ class RaftBackgroundConnectionService : Service() {
         stopSelf(startId)
         if (!active) {
             AndroidAppScopeRealtimeOwner.disableBackgroundKeepAlive("background_connection_service_timeout")
-            AndroidAppScopeRealtimeOwner.syncDefaultNetworkCallback("background_connection_service_timeout")
+            AndroidAppScopeRealtimeOwner.onBackgroundServiceStateChanged("background_connection_service_timeout")
         }
     }
 
@@ -168,7 +169,7 @@ class RaftBackgroundConnectionService : Service() {
         stopQueued = false
         RaftAppLog.w(LOG_TAG, "background_connection_service_destroyed")
         AndroidAppScopeRealtimeOwner.disableBackgroundKeepAlive("background_connection_service_destroyed")
-        AndroidAppScopeRealtimeOwner.syncDefaultNetworkCallback("background_connection_service_destroyed")
+        AndroidAppScopeRealtimeOwner.onBackgroundServiceStateChanged("background_connection_service_destroyed")
         super.onDestroy()
     }
 
@@ -229,13 +230,17 @@ class RaftBackgroundConnectionService : Service() {
                     Intent(appContext, RaftBackgroundConnectionService::class.java)
                         .putExtra(EXTRA_SOURCE, source)
                 )
+            }.onSuccess {
+                AndroidAppScopeRealtimeOwner.onBackgroundServiceStateChanged(
+                    "background_connection_service_start_requested"
+                )
             }.onFailure { error ->
                 pendingStarts.updateAndGet { (it - 1).coerceAtLeast(0) }
                 if (!active) {
                     AndroidAppScopeRealtimeOwner.disableBackgroundKeepAlive(
                         "background_connection_service_start_request_failed"
                     )
-                    AndroidAppScopeRealtimeOwner.syncDefaultNetworkCallback(
+                    AndroidAppScopeRealtimeOwner.onBackgroundServiceStateChanged(
                         "background_connection_service_start_request_failed"
                     )
                 }
