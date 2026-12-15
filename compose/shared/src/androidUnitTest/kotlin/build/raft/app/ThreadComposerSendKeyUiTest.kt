@@ -159,7 +159,7 @@ class ThreadComposerSendKeyUiTest {
                 composerSendKey = RaftComposerSendKey.ModEnter,
                 hardwareKeyboardConnected = true,
                 composerSendKeyEnabled = false,
-                paneWidth = 180.dp,
+                paneWidth = 140.dp,
             )
             onNode(hasSetTextAction()).performTextInput("hello")
             waitForIdle()

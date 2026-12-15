@@ -207,6 +207,7 @@ class ThreadVoiceDictationUiTest {
 
     @Test
     @Config(sdk = [34], qualifiers = "w900dp-h700dp-xxhdpi-keysexposed-qwerty")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     fun splitPaneUsesTighterGapsBeforeFoldingAndKeepsMicAndSend() =
         runRobolectricComposeUiTest {
             val pane = androidx.compose.runtime.mutableStateOf(320.dp)
@@ -248,9 +249,14 @@ class ThreadVoiceDictationUiTest {
             onNodeWithContentDescription("Expand").assertIsDisplayed()
             onNodeWithContentDescription("Voice dictation").assertIsDisplayed()
             onNodeWithContentDescription("Send").assertIsDisplayed()
+            runOnIdle { pane.value = 260.dp }
+            waitForIdle()
+            onNodeWithContentDescription("Add").assertIsDisplayed()
+            onNodeWithContentDescription("Attach file").assertIsDisplayed()
             runOnIdle { pane.value = 180.dp }
             waitForIdle()
             onNodeWithContentDescription("Add").assertIsDisplayed()
+            onNodeWithContentDescription("Add image").assertIsDisplayed()
             onNodeWithContentDescription("Voice dictation").assertIsDisplayed()
             onNodeWithContentDescription("Send").assertIsDisplayed().performTouchInput { click() }
             waitForIdle()

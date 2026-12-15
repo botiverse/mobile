@@ -198,6 +198,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
@@ -4772,6 +4773,14 @@ private fun ThreadComposerPendingMentionCard(
     )
 }
 
+private class RaftComposerAttachmentAction(
+    val icon: RaftLucideIconName,
+    val label: String,
+    val longClickLabel: String? = null,
+    val onLongClick: (() -> Unit)? = null,
+    val onClick: () -> Unit,
+)
+
 @Composable
 private fun ThreadComposerToolbarRow(
     state: ThreadComposerUiState,
@@ -4796,72 +4805,29 @@ private fun ThreadComposerToolbarRow(
     RaftEmbeddedControls {
         val modEnterKeyLabel = raftComposerModEnterKeyLabel(raftPlatformShortcutsUseCommand())
         val cameraAvailable = remember { raftComposerCameraAvailable() }
-        RaftComposerToolbarLayout(
-            attachments = {
-                Row(
-                    modifier =
-                        Modifier
-                            .raftSlot("composer-actions")
-                            .heightIn(min = ThreadComposerToolbarMinHeight),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(ThreadComposerLeftActionGroupSpacing)
-                ) {
-                    if (state.attachmentActionsEnabled) {
-                        // Gallery / camera / file, in that order (artin, task #1096). Camera
-                        // used to exist only as this button's long-press, which meant nobody
-                        // found it; the long-press stays so existing muscle memory keeps
-                        // working, and the dedicated button is what makes it discoverable.
-                        ComposerIconButton(
-                            icon = RaftLucideIconName.ImagePlus,
-                            enabled = composerEnabled,
-                            contentDescription = stringResource(Res.string.composer_add_image),
-                            longClickLabel = if (cameraAvailable) stringResource(Res.string.composer_take_photo) else null,
-                            onLongClick = if (cameraAvailable) {
-                                { onEvent(threadComposerImageAction(longPress = true), null, null, null) }
-                            } else {
-                                null
-                            },
-                            onClick = {
-                                onEvent(threadComposerImageAction(longPress = false), null, null, null)
-                            }
-                        )
-                        if (cameraAvailable) {
-                            ComposerIconButton(
-                                icon = RaftLucideIconName.Camera,
-                                enabled = composerEnabled,
-                                contentDescription = stringResource(Res.string.composer_take_photo),
-                                onClick = {
-                                    // longPress = true is what makes this the camera: it emits
-                                    // captureImage, so capture keeps its existing confirm/cancel
-                                    // editor step and nothing reaches the pending tray until the
-                                    // user confirms. Flipping it to false silently turns this
-                                    // button into a second gallery entry.
-                                    //
-                                    // No test covers this call site. commonTest cannot drive
-                                    // Compose and the composer has no visual host, so nothing in
-                                    // the repo can reach ComposerIconButton. The helper's mapping
-                                    // is tested (ThreadPayloadTest), but the argument passed here
-                                    // is not -- do not read that test as guarding this line.
-                                    onEvent(threadComposerImageAction(longPress = true), null, null, null)
-                                }
-                            )
-                        }
-                        ComposerIconButton(
-                            icon = RaftLucideIconName.Paperclip,
-                            enabled = composerEnabled,
-                            contentDescription = stringResource(Res.string.composer_attach_file),
-                            onClick = { onEvent("attachFile", null, null, null) }
-                        )
-                    }
+        // Use the same callbacks for direct buttons and overflow menu items.
+        val attachments = mutableListOf<RaftComposerAttachmentAction>()
+        if (state.attachmentActionsEnabled) {
+            val camera = if (cameraAvailable) {
+                RaftComposerAttachmentAction(RaftLucideIconName.Camera, stringResource(Res.string.composer_take_photo)) {
+                    onEvent(threadComposerImageAction(longPress = true), null, null, null)
                 }
-            },
-            compactMenu = {
-                if (state.attachmentActionsEnabled || surface.showTaskButton || (canExpandComposer && !composerExpanded)) {
+            } else null
+            attachments += RaftComposerAttachmentAction(
+                RaftLucideIconName.ImagePlus, stringResource(Res.string.composer_add_image),
+                longClickLabel = camera?.label, onLongClick = camera?.onClick,
+            ) { onEvent(threadComposerImageAction(longPress = false), null, null, null) }
+            if (camera != null) attachments += camera
+            attachments += RaftComposerAttachmentAction(
+                RaftLucideIconName.Paperclip, stringResource(Res.string.composer_attach_file),
+            ) { onEvent("attachFile", null, null, null) }
+        }
+        RaftComposerToolbarLayout(
+            attachments = attachments,
+            enabled = composerEnabled,
+            compactMenu = { firstHidden ->
+                if (firstHidden < attachments.size || surface.showTaskButton || (canExpandComposer && !composerExpanded)) {
                     var open by remember(state.instanceId, composerEnabled) { mutableStateOf(false) }
-                    fun choose(action: String) {
-                        open = false
-                        onEvent(action, null, null, null)
-                    }
                     Box {
                         ComposerIconButton(
                             icon = RaftLucideIconName.Plus,
@@ -4871,20 +4837,10 @@ private fun ThreadComposerToolbarRow(
                             onClick = { open = true },
                         )
                         RaftDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                            if (state.attachmentActionsEnabled) {
+                            attachments.drop(firstHidden).forEach { action ->
                                 RaftMenuItem(
-                                    text = stringResource(Res.string.composer_add_image),
-                                    onClick = { choose(threadComposerImageAction(longPress = false)) },
-                                )
-                                if (cameraAvailable) {
-                                    RaftMenuItem(
-                                        text = stringResource(Res.string.composer_take_photo),
-                                        onClick = { choose(threadComposerImageAction(longPress = true)) },
-                                    )
-                                }
-                                RaftMenuItem(
-                                    text = stringResource(Res.string.composer_attach_file),
-                                    onClick = { choose("attachFile") },
+                                    text = action.label,
+                                    onClick = { open = false; action.onClick() },
                                 )
                             }
                             if (surface.showTaskButton) {
@@ -5001,8 +4957,9 @@ private fun ThreadComposerToolbarRow(
 // can show a phone-sized pane alongside navigation and a software keyboard.
 @Composable
 private fun RaftComposerToolbarLayout(
-    attachments: @Composable () -> Unit,
-    compactMenu: @Composable () -> Unit,
+    attachments: List<RaftComposerAttachmentAction>,
+    enabled: Boolean,
+    compactMenu: @Composable (Int) -> Unit,
     task: @Composable () -> Unit,
     voice: @Composable () -> Unit,
     activeTask: @Composable () -> Unit,
@@ -5010,46 +4967,61 @@ private fun RaftComposerToolbarLayout(
     expand: @Composable () -> Unit,
     send: @Composable () -> Unit,
 ) {
-    Layout(
+    SubcomposeLayout(
         modifier = Modifier.raftSlot("composer-toolbar").composerToolbarBleed()
             .fillMaxWidth().heightIn(min = ThreadComposerToolbarMinHeight),
-        content = {
-            Box { attachments() }
-            Box { compactMenu() }
-            Box { task() }
-            Box { expand() }
-            Box { send() }
-            Box { voice() }
-            Box { activeTask() }
-            Box { quote() }
-        },
-    ) { children, constraints ->
+    ) { constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val submit = children[4].measure(loose)
-        val mic = children[5].measure(loose)
-        val files = children[0].measure(loose)
-        val add = children[1].measure(loose)
-        val taskLabel = children[2].measure(loose)
-        val toggle = children[3].measure(loose)
-        val selectedTask = children[6].measure(loose)
-        val count = children[7].measure(loose)
-        // A split pane can fit every control with less whitespace. Reduce only
-        // gaps, never the measured touch targets. Count gaps only for visible slots.
+        fun measureSlot(key: String, content: @Composable () -> Unit): Placeable =
+            subcompose(key) { Box { content() } }.single().measure(loose)
+        val submit = measureSlot("send", send)
+        val mic = measureSlot("voice", voice)
+        val taskLabel = measureSlot("task", task)
+        val toggle = measureSlot("expand", expand)
+        val count = measureSlot("quote", quote)
+        val files = attachments.map { action ->
+            measureSlot(action.icon.name) {
+                ComposerIconButton(
+                    icon = action.icon, enabled = enabled, contentDescription = action.label,
+                    longClickLabel = action.longClickLabel, onLongClick = action.onLongClick,
+                    onClick = action.onClick,
+                )
+            }
+        }
         val preferredGap = ThreadComposerRightActionGroupSpacing.roundToPx()
+        val fileGap = ThreadComposerLeftActionGroupSpacing.roundToPx()
         val minGap = RaftAppSpacing.Xs.roundToPx()
-        val contentWidth = submit.width + mic.width + files.width + taskLabel.width + toggle.width + count.width
-        val gaps = listOf(mic, files, taskLabel, toggle, count).count { it.width > 0 }
-        val fullWidth = contentWidth + preferredGap * gaps
-        val compact = contentWidth + minGap * gaps > constraints.maxWidth
-        val gap = if (compact || gaps == 0) preferredGap
-            else minOf(preferredGap, (constraints.maxWidth - contentWidth) / gaps)
-        fun Placeable.space() = if (width > 0) width + gap else 0
-        val start = if (compact) add else files
-        val taskControl = if (compact) selectedTask else taskLabel
-        val width = constraints.constrainWidth(fullWidth)
-        val height = constraints.constrainHeight(
-            maxOf(submit.height, mic.height, taskControl.height, start.height, count.height, if (compact) 0 else toggle.height)
-        )
+        val actions = listOf(mic, taskLabel, toggle, count).filter { it.width > 0 }
+        val controlsWidth = submit.width + actions.sumOf { it.width } + files.sumOf { it.width }
+        val gaps = actions.size + files.size
+        val compact = controlsWidth + gaps * minGap > constraints.maxWidth
+        val taskControl = if (compact) measureSlot("selected", activeTask) else taskLabel
+        val right = if (compact) listOf(mic, taskControl, count).filter { it.width > 0 } else actions
+        val rightWidth = submit.width + right.sumOf { it.width }
+        // The Add trigger and Send are the same embedded icon size. Pack the
+        // highest-priority actions in order before subcomposing the remaining menu.
+        var visible = files.size
+        var used = controlsWidth
+        if (compact) {
+            visible = 0
+            used = rightWidth + submit.width
+            for (file in files) {
+                if (used + file.width + (right.size + visible + 2) * minGap > constraints.maxWidth) break
+                used += file.width
+                visible++
+            }
+        }
+        val start = buildList {
+            if (compact) add(measureSlot("more") { compactMenu(visible) })
+            addAll(files.take(visible))
+        }
+        val preferred = used + (start.size - 1).coerceAtLeast(0) * fileGap +
+            (right.size + if (start.isEmpty()) 0 else 1) * preferredGap
+        val width = constraints.constrainWidth(preferred)
+        val gap = if (preferred <= width) preferredGap else minGap
+        val height = constraints.constrainHeight(maxOf(
+            submit.height, right.maxOfOrNull { it.height } ?: 0, start.maxOfOrNull { it.height } ?: 0,
+        ))
         layout(width, height) {
             var end = width
             fun placeEnd(item: Placeable) {
@@ -5061,9 +5033,14 @@ private fun RaftComposerToolbarLayout(
             placeEnd(submit)
             if (!compact) placeEnd(toggle)
             placeEnd(mic)
-            if (start.width <= end) start.placeRelative(0, (height - start.height) / 2)
-            if (taskControl.width <= end - start.space()) placeEnd(taskControl)
-            if (count.width <= end - start.space()) placeEnd(count)
+            if (taskControl.width <= end) placeEnd(taskControl)
+            if (count.width <= end) placeEnd(count)
+            var x = 0
+            for (item in start) {
+                if (x + item.width > end) break
+                item.placeRelative(x, (height - item.height) / 2)
+                x += item.width + minOf(gap, fileGap)
+            }
         }
     }
 }
