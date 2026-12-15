@@ -527,18 +527,21 @@ class ThreadInlineMediaLifecycleUiTest {
         assertTrue(pPreview.playWhenReady)
         assertEquals(PlayState.PLAYING, previewStates.last())
 
-        // Resuming inline video via native tap pauses file preview.
+        // Resuming inline video via native tap wakes a fresh ExoPlayer (FilePreview reclaimed idle
+        // inline decoders) and pauses file preview.
+        assertEquals(1, pVideo.releaseCalls, "FilePreview reclaims already-paused idle inline video")
         inlineVideo.togglePlayOrReplay()
-        assertTrue(pVideo.playWhenReady)
+        val pVideoResumed = createdPlayers.last()
+        assertTrue(pVideoResumed.playWhenReady)
         assertFalse(pPreview.playWhenReady, "resuming inline video must pause file preview")
         assertEquals(1, pPreview.pauseCalls)
         assertEquals(PlayState.PAUSED, previewStates.last())
 
         // Displacing a player while it is buffering with playWhenReady = true pauses it immediately.
-        pVideo.dispatchPlaybackState(Player.STATE_BUFFERING)
+        pVideoResumed.dispatchPlaybackState(Player.STATE_BUFFERING)
         assertTrue(inlineVideo.uiState.isBuffering)
         inlineAudio.togglePlayOrReplay()
-        assertFalse(pVideo.playWhenReady, "buffering player must pause when displaced")
+        assertFalse(pVideoResumed.playWhenReady, "buffering player must pause when displaced")
         assertFalse(inlineVideo.uiState.isBuffering)
         assertEquals(PlayState.PAUSED, inlineVideoStates.last())
 
