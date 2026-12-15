@@ -557,6 +557,19 @@ const val AGENT_STATUS_CHIPS_V0_FEATURE_FLAG_KEY: String = "agent_status_chips_v
  */
 @RaftCoreInternalApi const val MESSAGE_GEN_UI_FEATURE_FLAG_KEY: String = "message_gen_ui_v0"
 
+/**
+ * `sync:resume` held-message in-place refresh arm (`#wg-mobile-sync:#536`, botiverse/slock
+ * `#19142` / `#19146`, `#triage:#853`): per server, default OFF (unresolved or missing evaluates
+ * false; NOT in [SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS] and NOT persisted in
+ * `SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS`). When OFF, `sync:resume` omits `refreshIds` and
+ * performs zero extra in-place HTTP reads. When ON, the round's first `sync:resume` with
+ * `sinceHorizon` attaches up to 200 held server message IDs (`refreshIds`), applies returned
+ * `updated` rows in place as `message:updated`, lifts connect gap marks only on covered
+ * conversations, and refreshes open/visible conversations' held rows in place on
+ * `refreshUnavailable`, partial-fit, or first no-horizon resume.
+ */
+const val MOBILE_SYNC_RESUME_REFRESH_FEATURE_FLAG_KEY: String = "mobile_sync_resume_refresh_v0"
+
 /** Effective Early access policy across a signed-in account's joined servers. */
 data class RaftEarlyAccessFlagPolicy(
     val visible: Boolean = false,
@@ -684,6 +697,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MOBILE_MIN_BUILD_IOS_V1_FEATURE_FLAG_KEY,
     // Inline generative UI in a message (#wg-mobile-sync:#524, botiverse/slock #18954, default OFF).
     MESSAGE_GEN_UI_FEATURE_FLAG_KEY,
+    // sync:resume held-message refresh arm (#wg-mobile-sync:#536, slock #19142/#19146, default OFF).
+    MOBILE_SYNC_RESUME_REFRESH_FEATURE_FLAG_KEY,
 )
 
 /**
@@ -1341,6 +1356,10 @@ class SharedServerFeatureFlags(
     /** Thread screen merge via `:message-sync-core` ([MOBILE_THREAD_MERGE_SYNC_CORE_V0_FEATURE_FLAG_KEY]): per server, default OFF. */
     @RaftCoreInternalApi fun isThreadMergeSyncCoreEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, MOBILE_THREAD_MERGE_SYNC_CORE_V0_FEATURE_FLAG_KEY)
+
+    /** `sync:resume` held-message refresh arm ([MOBILE_SYNC_RESUME_REFRESH_FEATURE_FLAG_KEY]): per server, default OFF. */
+    @RaftCoreInternalApi fun isSyncResumeRefreshEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, MOBILE_SYNC_RESUME_REFRESH_FEATURE_FLAG_KEY)
 
     /**
      * Agent failed-turn notice & Retry gate (`#wg-mobile-sync:#420`, botiverse/slock

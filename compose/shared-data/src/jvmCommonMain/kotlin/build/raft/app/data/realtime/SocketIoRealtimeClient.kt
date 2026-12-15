@@ -83,6 +83,8 @@ class SocketIoRealtimeClient(
     // Sync horizon (slock #10982): whether a baseline history read of this server was already sent, which
     // makes a starting horizon unusable (see RealtimeSyncHorizon).
     private val baselineHistorySent: (serverId: String) -> Boolean = RealtimeBaselineHistoryRequests::anySent,
+    // Held-message in-place refresh arm (slock #19142 / #19146, gated behind mobile_sync_resume_refresh_v0).
+    private val syncResumeRefresh: SyncResumeRefreshCoordinator = RealtimeSyncResumeRefresh.coordinator,
 ) {
     private val listeners = mutableSetOf<(RealtimeEvent) -> Unit>()
     private val rawListeners = mutableSetOf<(RealtimeSocketConnectionContext, String, Any?) -> Unit>()
@@ -136,6 +138,7 @@ class SocketIoRealtimeClient(
                 connectionState = RealtimeConnectionState.Disconnected
                 transport.disconnect()
                 if (suspendedServerId != null) {
+                    syncResumeRefresh.clearPending(suspendedServerId)
                     if (previousDownSince != null) {
                         ProcessRaftSocketDowntime.noteNotConnected(suspendedServerId, previousDownSince)
                     } else {
@@ -161,8 +164,12 @@ class SocketIoRealtimeClient(
             val sameServerSession = previousServerId == request.auth.serverId.value && !principalChanged
             if (principalChanged) {
                 savedCursorByServer.clear()
+                syncResumeRefresh.resetAll()
             } else if (sameKnownPrincipal && !sameServerSession && previousServerId != null && cursor.appliedLastSeq > 0L) {
                 rememberServerCursorLocked(previousServerId, cursor)
+                syncResumeRefresh.resetServer(previousServerId)
+            } else if (!sameServerSession && previousServerId != null) {
+                syncResumeRefresh.resetServer(previousServerId)
             }
             val restoredCursor =
                 if (sameKnownPrincipal && !sameServerSession) {
@@ -248,6 +255,7 @@ class SocketIoRealtimeClient(
             pendingCatchUpReason = null
             connectionState = RealtimeConnectionState.Disconnected
             transport.disconnect()
+            disconnectedServerId?.let(syncResumeRefresh::resetServer)
             disconnectedServerId?.let(ProcessRaftSocketDowntime::clearServer)
             diagnostics?.onIntentionalDisconnect(
                 reason = "client_disconnect",
@@ -464,6 +472,7 @@ class SocketIoRealtimeClient(
             connectionState = RealtimeConnectionState.Connected
             connectedListeners.toList().forEach { it(capturedContext) }
             diagnostics?.onConnected(capturedContext.serverId)
+            syncResumeRefresh.onSocketConnected(capturedContext.serverId.value)
             logger(
                 "client_connected serverId=${capturedContext.serverId.value} joinedRooms=${joinedChannels.size} " +
                     "appliedSeq=${cursor.appliedLastSeq} serverMaxSeq=${cursor.serverMaxSeq}"
@@ -528,6 +537,7 @@ class SocketIoRealtimeClient(
         transportSubscriptions += transport.on(RealtimeSocketEvents.Disconnect) { capturedContext, _ ->
             if (!acceptConnectionCallback(capturedContext, RealtimeSocketEvents.Disconnect)) return@on
             stopHeartbeatWatchdog()
+            syncResumeRefresh.clearPending(capturedContext.serverId.value)
             lastEmittedHeartbeatScopeChannelIds = null
             connectionState = RealtimeConnectionState.Disconnected
             diagnostics?.onDisconnected(
@@ -544,6 +554,7 @@ class SocketIoRealtimeClient(
             reconnectCursor(reason = "transport_reconnect", serverId = capturedContext.serverId)
             emitPresenceLocked(reason = "reconnect")
             diagnostics?.onConnected(capturedContext.serverId)
+            syncResumeRefresh.onSocketConnected(capturedContext.serverId.value)
             logger(
                 "client_reconnected serverId=${capturedContext.serverId.value} joinedRooms=${joinedChannels.size} " +
                     "appliedSeq=${cursor.appliedLastSeq} serverMaxSeq=${cursor.serverMaxSeq}"
@@ -615,7 +626,8 @@ class SocketIoRealtimeClient(
                     logger(
                         "sync_resume_response serverId=$capturedServerId currentSeq=${event.currentSeq} " +
                             "messages=${event.messages.size} hasMore=${event.hasMore} " +
-                            "horizon=${event.horizon != null} horizonReset=${event.horizonReset}"
+                            "horizon=${event.horizon != null} horizonReset=${event.horizonReset} " +
+                            "updated=${event.updated?.size ?: -1} refreshUnavailable=${event.refreshUnavailable}"
                     )
                 }
                 val shouldFanOutRaw =
@@ -734,13 +746,24 @@ class SocketIoRealtimeClient(
         // The held horizon (see RealtimeCursorState.horizon for its invariant) starts this round; the
         // response's horizon starts the next one. Without one the resume is exactly the pre-horizon one.
         val sinceHorizon = cursor.horizon
+        val serverId = connectedServerId.orEmpty()
+        val refreshIds =
+            if (serverId.isNotBlank()) {
+                syncResumeRefresh.prepareResume(serverId, withHorizon = sinceHorizon != null)
+            } else {
+                emptyList()
+            }
         logger(
-            "sync_resume_emit serverId=${connectedServerId.orEmpty()} lastSeq=$resumeLastSeq " +
-                "sinceHorizon=${sinceHorizon != null} reason=$reason"
+            "sync_resume_emit serverId=$serverId lastSeq=$resumeLastSeq " +
+                "sinceHorizon=${sinceHorizon != null} refreshIds=${refreshIds.size} reason=$reason"
         )
         transport.emit(
             RealtimeSocketEvents.SyncResume,
-            RealtimeResumeRequest(resumeLastSeq, sinceHorizon = sinceHorizon).toWireMap(),
+            RealtimeResumeRequest(
+                lastSeq = resumeLastSeq,
+                sinceHorizon = sinceHorizon,
+                refreshIds = refreshIds,
+            ).toWireMap(),
         )
     }
 

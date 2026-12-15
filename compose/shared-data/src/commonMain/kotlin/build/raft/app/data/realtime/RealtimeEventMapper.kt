@@ -321,10 +321,10 @@ class RealtimeEventMapper(
      * explicit null here; whoever stores the fact must treat that randomId as unknown.
      */
     private fun SyncResumeResponse.withResumeCanonical(element: JsonObject): SyncResumeResponse {
-        val rows = element["messages"] as? kotlinx.serialization.json.JsonArray ?: return this
-        val carries = ArrayList<build.raft.app.canonical.message.CanonicalMessageCarry>(rows.size)
+        val rows = element["messages"] as? JsonArray
+        val carries = ArrayList<build.raft.app.canonical.message.CanonicalMessageCarry>(rows?.size ?: 0)
         val misses = ArrayList<String?>()
-        rows.forEach { raw ->
+        rows?.forEach { raw ->
             val row = raw as? JsonObject
             val carry = runCatching {
                 row ?: return@runCatching null
@@ -338,9 +338,23 @@ class RealtimeEventMapper(
             }
         }
         if (misses.isNotEmpty()) {
-            runCatching { diagnosticsLogger("sync_resume_canonical_decode rows=${rows.size} decoded=${carries.size}") }
+            runCatching { diagnosticsLogger("sync_resume_canonical_decode rows=${rows?.size ?: 0} decoded=${carries.size}") }
         }
-        return copy(decodedCanonical = carries, canonicalDecodeMisses = misses)
+        val updatedRows = if (!refreshUnavailable && updated != null) element[RealtimeSyncHorizon.UpdatedKey] as? JsonArray else null
+        val updatedCarries = ArrayList<build.raft.app.canonical.message.CanonicalMessageCarry>(updatedRows?.size ?: 0)
+        updatedRows?.forEach { raw ->
+            val row = raw as? JsonObject ?: return@forEach
+            val carry = runCatching {
+                val withRandomId = if (row.containsKey("randomId")) row else JsonObject(row + ("randomId" to JsonNull))
+                decodeCanonicalMessageWire(withRandomId, ProductionFace.EnrichedUpdated)
+            }.getOrNull()
+            if (carry != null) updatedCarries += carry
+        }
+        return copy(
+            decodedCanonical = carries,
+            canonicalDecodeMisses = misses,
+            decodedUpdatedCanonical = updatedCarries,
+        )
     }
 
     private fun mapElement(eventName: String, element: JsonObject): RealtimeEvent? = try {
@@ -1710,6 +1724,10 @@ private data class SyncResumeResponseDto(
     // slock #10982 (`socket/syncResume.ts`): additive; kept as raw JSON so only a JSON string is a horizon.
     val horizon: JsonElement? = null,
     val horizonReset: Boolean = false,
+    // slock #19142 (`socket/syncResume.ts`): additive; raw JSON distinguishes absent/non-array (older server -> null)
+    // from an explicit array (`[]` or `[...]`), and only JSON boolean `true` counts for `refreshUnavailable`.
+    val updated: JsonElement? = null,
+    val refreshUnavailable: JsonElement? = null,
 )
 
 @Serializable
@@ -2716,12 +2734,57 @@ private fun SyncResumeResponseDto.toDomainOrRecovery(diagnostics: (String) -> Un
         }
         projectedMessages += projected
     }
+    val wireRefreshUnavailable =
+        (refreshUnavailable as? JsonPrimitive)?.takeIf { !it.isString }?.content == "true"
+    var effectiveRefreshUnavailable = wireRefreshUnavailable
+    val projectedUpdated: List<Message>? =
+        if (wireRefreshUnavailable) {
+            null
+        } else {
+            (updated as? JsonArray)?.let { rawArray ->
+                val list = ArrayList<Message>(rawArray.size)
+                var failed = false
+                for (rawItem in rawArray) {
+                    val rowObj = rawItem as? JsonObject
+                    val wireDto =
+                        if (rowObj != null) {
+                            try {
+                                RealtimeEventMapper.json.decodeFromJsonElement(MessageWireDto.serializer(), rowObj)
+                            } catch (_: SerializationException) {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                    val mapped =
+                        if (rowObj != null) {
+                            wireDto?.toDomain(diagnostics)?.withRealtimeReactionsClearedIfExplicitNull(rowObj)
+                        } else {
+                            null
+                        }
+                    if (mapped == null) {
+                        failed = true
+                    } else {
+                        list += mapped
+                    }
+                }
+                if (failed) {
+                    diagnostics("sync_resume_updated_projection_rejected count=${rawArray.size} decoded=${list.size}")
+                    effectiveRefreshUnavailable = true
+                    null
+                } else {
+                    list
+                }
+            }
+        }
     return SyncResumeResponse(
         messages = projectedMessages,
         currentSeq = currentSeq,
         hasMore = hasMore,
         horizon = RealtimeSyncHorizon.parseJson(horizon),
         horizonReset = horizonReset,
+        updated = projectedUpdated,
+        refreshUnavailable = effectiveRefreshUnavailable,
     )
 }
 

@@ -346,6 +346,7 @@ final class RaftIosRealtimeHost: NSObject {
                 "presenceEpoch=\(runtime.presenceTransportEpoch)"
         )
         postPresenceTransportConnected(runtime: runtime)
+        RealtimeSyncResumeRefresh.shared.onSocketConnected(serverId: runtime.serverId)
         requestStartingHorizon(runtime: runtime, generation: generation)
         rejoinChannels(runtime: runtime, reason: "connect")
         runtime.lastEmittedHeartbeatScopeChannelIds = nil
@@ -494,6 +495,7 @@ final class RaftIosRealtimeHost: NSObject {
             guard let self, let runtime = self.currentRuntime(serverId: serverId, generation: generation) else { return }
             runtime.state = .disconnected
             runtime.lastEmittedHeartbeatScopeChannelIds = nil
+            RealtimeSyncResumeRefresh.shared.clearPending(serverId: serverId)
             self.record("warn", "kmp_socket_disconnected serverId=\(serverId) generation=\(generation) reason=\(reason)")
             self.updatePresenceTimerLocked()
         }
@@ -548,7 +550,14 @@ final class RaftIosRealtimeHost: NSObject {
                 if let horizon = runtime.horizon {
                     payload[Self.syncSinceHorizonKey] = horizon
                 }
-                record("info", "sync_resume_emit serverId=\(runtime.serverId) lastSeq=\(runtime.resumeLastSeq) sinceHorizon=\(runtime.horizon != nil) catchUp=\(Self.syncCatchUpRefreshValue)")
+                let refreshIds = RealtimeSyncResumeRefresh.shared.prepareResume(
+                    serverId: runtime.serverId,
+                    withHorizon: runtime.horizon != nil
+                )
+                if runtime.horizon != nil, !refreshIds.isEmpty {
+                    payload[Self.syncRefreshIdsKey] = refreshIds
+                }
+                record("info", "sync_resume_emit serverId=\(runtime.serverId) lastSeq=\(runtime.resumeLastSeq) sinceHorizon=\(runtime.horizon != nil) refreshIds=\(refreshIds.count) catchUp=\(Self.syncCatchUpRefreshValue)")
                 emit(
                     runtime: runtime,
                     eventName: GeneratedRealtimeContract.SocketEvent.syncResume,
@@ -867,6 +876,7 @@ final class RaftIosRealtimeHost: NSObject {
             disconnectRuntimeLocked(runtime, reason: reason, keepSession: false)
         }
         runtimes.removeAll()
+        RealtimeSyncResumeRefresh.shared.resetAll()
     }
 
     private func removeRuntimeLocked(serverId: String, reason: String) {
@@ -889,6 +899,9 @@ final class RaftIosRealtimeHost: NSObject {
             runtime.joinedChannels.removeAll()
             runtime.heartbeatScopeChannelIds = nil
             runtime.roomEngine.resetRoomStateForHost()
+            RealtimeSyncResumeRefresh.shared.resetServer(serverId: runtime.serverId)
+        } else {
+            RealtimeSyncResumeRefresh.shared.clearPending(serverId: runtime.serverId)
         }
         record("info", "disconnect serverId=\(runtime.serverId) reason=\(reason) keepSession=\(keepSession)")
         updatePresenceTimerLocked()
@@ -1147,6 +1160,7 @@ final class RaftIosRealtimeHost: NSObject {
     // `RealtimeRefreshRequired(Home)`).
     private static let syncHorizonKey = "horizon"
     private static let syncSinceHorizonKey = "sinceHorizon"
+    private static let syncRefreshIdsKey = "refreshIds"
     private static let syncCatchUpKey = "catchUp"
     private static let syncCatchUpRefreshValue = "refresh"
     private static let syncHasMoreKey = "hasMore"

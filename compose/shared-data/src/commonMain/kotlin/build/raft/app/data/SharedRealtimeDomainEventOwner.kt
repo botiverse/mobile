@@ -7,6 +7,8 @@ import build.raft.app.data.realtime.MessageSeqRecoveryPolicy
 import build.raft.app.data.realtime.MessageSeqRecoveryState
 import build.raft.app.data.realtime.MessageSeqRepairBatch
 import build.raft.app.data.realtime.RealtimeAppliedSeqCursorStore
+import build.raft.app.data.realtime.RealtimeSyncResumeRefresh
+import build.raft.app.data.realtime.SyncResumeRefreshCoordinator
 import build.raft.app.model.AgentActivitySubscribed
 import build.raft.app.model.AgentCreated
 import build.raft.app.model.ChannelId
@@ -132,6 +134,7 @@ private class RealtimeGuardedSinkRegistration(
     private val canonicalFinalOwnerGateway: RealtimeCanonicalFinalOwnerGateway? = null,
     /** Phase 3a fail-open bound on how long display waits for the durable V2 commit. */
     private val canonicalMessageV2CommitTimeoutMs: Long = CANONICAL_MESSAGE_V2_REALTIME_COMMIT_TIMEOUT_MS,
+    private val syncResumeRefresh: SyncResumeRefreshCoordinator = RealtimeSyncResumeRefresh.coordinator,
 ) : RealtimeDomainEventOwner {
     private var sinks: RealtimeDomainEventSinks? = null
     private var guardedSinks: RealtimeGuardedDomainEventSinks? = null
@@ -613,6 +616,13 @@ private class RealtimeGuardedSinkRegistration(
                     "rows=${event.messages.size}"
                 guardedSinks?.log?.invoke(line) ?: sinks?.log?.invoke(line)
             }
+            // slock#19142/#19146: commit refreshed `updated` rows through the same fail-open canonical Updated path.
+            for (updatedCarry in event.decodedUpdatedCanonical) {
+                val updatedFoldInput = CanonicalMessageFoldInput.from(CanonicalMessageFoldKind.Updated, updatedCarry)
+                if (!commitCanonicalMessageV2AfterGrantCheck(currentMessageRunner, grant, updatedFoldInput, transportEpoch)) {
+                    return false
+                }
+            }
             return runIfCurrentGrant(grant) {
                 legacyContinuation(grant.serverId, event, source)
             }
@@ -741,7 +751,13 @@ private class RealtimeGuardedSinkRegistration(
         // Tee to Thread routes before the Heartbeat early-return: Thread
         // consumes Heartbeat seq for realtime gap recovery. Snapshot the list
         // so a sink unregistering during delivery cannot corrupt iteration.
-        acceptedEvents.forEach { acceptedEvent ->
+        acceptedEvents.forEach { rawAcceptedEvent ->
+            val acceptedEvent =
+                if (rawAcceptedEvent is SyncResumeResponse) {
+                    syncResumeRefresh.settleResumeResponse(resolvedServerId, rawAcceptedEvent)
+                } else {
+                    rawAcceptedEvent
+                }
             activeThreadSinks.forEach { sink -> sink.deliver(resolvedServerId, acceptedEvent) }
             if (acceptedEvent is Heartbeat) {
                 activeSinks?.log?.invoke(
@@ -822,7 +838,13 @@ private class RealtimeGuardedSinkRegistration(
         val acceptedEvents = acceptedEventsForFold(resolvedServerId, event, source)
         if (acceptedEvents.isEmpty()) return
         val activeSinks = guardedSinks
-        acceptedEvents.forEach { acceptedEvent ->
+        acceptedEvents.forEach { rawAcceptedEvent ->
+            val acceptedEvent =
+                if (rawAcceptedEvent is SyncResumeResponse) {
+                    syncResumeRefresh.settleResumeResponse(resolvedServerId, rawAcceptedEvent)
+                } else {
+                    rawAcceptedEvent
+                }
             deliverToGuardedActiveThreadSinks(resolvedServerId, acceptedEvent)
             if (acceptedEvent is Heartbeat) {
                 activeSinks?.log?.invoke(
@@ -1270,7 +1292,26 @@ private fun RealtimeEvent.realtimeDomainKey(serverId: String): String? =
         is AgentCreated ->
             "agent:created:$serverId:${agent.id.value}"
         is SyncResumeResponse ->
-            "sync:resume:$serverId:$currentSeq:${messages.joinToString("|") { it.id.value }}"
+            buildString {
+                append("sync:resume:")
+                append(serverId)
+                append(':')
+                append(currentSeq)
+                append(':')
+                append(messages.joinToString("|") { it.id.value })
+                if (horizon != null || refreshUnavailable || updated != null) {
+                    append(":h=")
+                    append(horizon.orEmpty())
+                    append(":u=")
+                    append(
+                        updated?.joinToString("|") { msg ->
+                            "${msg.id.value}:${msg.updatedAtLabel.orEmpty()}:${msg.deletedAt.orEmpty()}:${msg.reactions?.size ?: -1}"
+                        } ?: "null"
+                    )
+                    append(":ru=")
+                    append(refreshUnavailable)
+                }
+            }
         // botiverse/slock #18418: heartbeats are periodic triggers carrying per-scope `scopeSeqs` and
         // driving the 5-minute periodic fallback even when the server-wide `seq` does not change.
         // Downstream ThreadRealtimeGapRecovery already gates by scopeSeq / timer and coalesces in-flight syncs.

@@ -1396,6 +1396,7 @@ internal class RaftSharedStoreProvider private constructor(
                 artifactsHomeSnapshotCache.clear()
                 build.raft.app.settings.SettingsFeedbackTicketSummaryCache.clear()
                 channelAuthorityStore.clear()
+                build.raft.app.data.realtime.RealtimeSyncResumeRefresh.resetAll()
             },
             logger = sharedInfoLogger("CanonicalMessageV2Store", "canonical_v2_access_evict"),
             besideMemory = besideMemoryRepository,
@@ -3832,6 +3833,7 @@ internal class RaftSharedStoreProvider private constructor(
             // accepted under the then-current grant (the grant itself is revoked by that mutation).
             onServerAccessLost = { grant ->
                 build.raft.app.data.realtime.ProcessRaftSocketDowntime.clearServer(grant.serverId)
+                build.raft.app.data.realtime.RealtimeSyncResumeRefresh.resetServer(grant.serverId)
                 reconnectRefetchJitter.dropServer(grant.serverId, reason = "server_access_lost")
                 machinesSyncRefreshCoalescer.invalidate(grant.serverId)
                 machineStatusAgentRefresher.cancel(grant.serverId)
@@ -5061,6 +5063,94 @@ internal class RaftSharedStoreProvider private constructor(
             combined.addAll(registry.activeLeasedRoomIds(cleanServerId))
         }
         RaftRealtimeEvents(eventBus).postHeartbeatScopes(cleanServerId, combined.toList())
+    }
+
+    internal fun installSyncResumeRefreshHost() {
+        build.raft.app.data.realtime.RealtimeSyncResumeRefresh.installHost(
+            object : build.raft.app.data.realtime.SyncResumeRefreshHost {
+                override fun isEnabled(serverId: String): Boolean {
+                    val clean = serverId.trim().takeIf { it.isNotEmpty() } ?: return false
+                    return serverFeatureFlags.isSyncResumeRefreshEnabled(ServerId(clean))
+                }
+
+                override fun snapshotHeldConversations(
+                    serverId: String,
+                ): List<build.raft.app.data.realtime.SyncResumeHeldConversation> {
+                    val clean = serverId.trim()
+                    if (clean.isEmpty()) return emptyList()
+                    val visible = visibleConversationIds(clean)
+                    val authContext = replyCacheAuthContext.value
+                    val ownerScopeId =
+                        authContext?.let { context ->
+                            build.raft.app.sharedThreadTimelineOwnerScopeId(
+                                environmentId = context.environmentId,
+                                principalId = context.accountId,
+                                serverId = clean,
+                            )
+                        }
+                    return threadPayloadStore.snapshotHeldConversations(
+                        serverId = clean,
+                        visibleConversationIds = visible,
+                        ownerScopeId = ownerScopeId,
+                    )
+                }
+
+                override fun visibleConversationIds(serverId: String): Set<String> {
+                    val clean = serverId.trim()
+                    if (clean.isEmpty()) return emptySet()
+                    val combined = linkedSetOf<String>()
+                    shellRealtimeRoomLeaseRegistries.entries().forEach { (_, registry) ->
+                        combined.addAll(registry.activeLeasedRoomIds(clean))
+                    }
+                    return combined
+                }
+
+                override fun holdLoadedConversationsForConnect(serverId: String, visibleConversationIds: Set<String>) {
+                    threadPayloadStore.holdLoadedConversationsForConnect(serverId, visibleConversationIds)
+                }
+
+                override fun settleLoadedConversationsAfterResume(
+                    serverId: String,
+                    complete: Boolean,
+                    coveredConversationIds: Set<String>?,
+                ) {
+                    threadPayloadStore.settleConnectInPlaceGapsAfterResume(
+                        serverId = serverId,
+                        complete = complete,
+                        coveredConversationIds = coveredConversationIds,
+                    )
+                }
+
+                override fun applyUpdatedRowsToCachedConversations(
+                    serverId: String,
+                    updated: List<build.raft.app.model.Message>,
+                ) {
+                    val clean = serverId.trim()
+                    if (clean.isEmpty() || updated.isEmpty()) return
+                    val currentUserId = replyCacheAuthContext.value?.accountId
+                    val heldFacts =
+                        if (isThreadMergeSyncCoreEnabled(clean)) {
+                            build.raft.app.thread.ThreadHeldFactsMerge.SyncCore
+                        } else {
+                            build.raft.app.thread.ThreadHeldFactsMerge.Legacy
+                        }
+                    threadPayloadStore.applyUpdatedRowsToCachedConversations(
+                        serverId = clean,
+                        updated = updated,
+                        currentUserId = currentUserId,
+                        heldFacts = heldFacts,
+                    )
+                }
+
+                override fun clearConnectInPlaceGapsForServer(serverId: String) {
+                    threadPayloadStore.clearConnectInPlaceGapsForServer(serverId)
+                }
+
+                override fun clearAllConnectInPlaceGaps() {
+                    threadPayloadStore.clearAllConnectInPlaceGaps()
+                }
+            }
+        )
     }
 
     /**
@@ -6966,6 +7056,7 @@ internal class RaftSharedStoreProvider private constructor(
                 }
                 provider.followProcessServerTheme()
                 provider.installServerNotificationPreferencesRealtimeRefresh()
+                provider.installSyncResumeRefreshHost()
                 val pushLifecycleScope = CoroutineScope(SupervisorJob())
                 RaftPushRegistrationLifecycle.observeSessionEvents(
                     source = authStore.authSessionEvents,

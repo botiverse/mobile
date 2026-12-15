@@ -20,6 +20,9 @@ import build.raft.app.requireSharedThreadOwnerScopeId
 import build.raft.app.sharedThreadOwnedPayloadCacheKey
 import build.raft.app.sharedThreadTimelineAccountScopePrefix
 import build.raft.app.data.TaskConversationChannelRef
+import build.raft.app.data.realtime.SyncResumeHeldConversation
+import build.raft.app.data.realtime.SyncResumeHeldMessage
+import build.raft.app.model.Message
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
@@ -57,6 +60,13 @@ private const val SharedThreadDeliveredMessageLimit = 1024
 
 /** The newest message realtime or a resume delivered for one conversation (#proj-mobile:#601). */
 internal data class ThreadDeliveredMessage(val messageId: String, val seq: Long)
+
+/** Live held messages reported by an open [SharedThreadStore] for `sync:resume` `refreshIds` (`#wg-mobile-sync:#536`). */
+internal data class OpenThreadHeldSnapshot(
+    val serverId: String,
+    val conversationId: String,
+    val messages: List<SyncResumeHeldMessage>,
+)
 
 /**
  * Whether this payload is known to miss newer messages: it does not hold [delivered] and holds no
@@ -325,7 +335,189 @@ internal class SharedThreadPayloadStore(
     fun clearConversationStale(serverId: String, threadId: String, ownerScopeId: String) {
         if (serverId.isBlank() || threadId.isBlank() || ownerScopeId.isBlank()) return
         val key = sharedThreadOwnedPayloadCacheKey(ownerScopeId, serverId, threadId)
-        synchronized(recencyLock) { staleConversationCauses.remove(key) }
+        synchronized(recencyLock) {
+            staleConversationCauses.remove(key)
+            connectInPlaceGapKeys.remove(key)
+            connectInPlaceHeldForResumeByServer[serverId]?.remove(key)
+        }
+    }
+
+    /**
+     * `#wg-mobile-sync:#536` (`slock#19146` `resumeWindowContinuity.ts`): connect in-place gap marks
+     * set on loaded non-visible cached conversations when a socket connects/reconnects while
+     * `mobile_sync_resume_refresh_v0` is enabled. A mark is lifted only when `sync:resume:response`
+     * completes cleanly (`!(hasMore || horizonReset || refreshUnavailable)`) and vouches for every
+     * held ID of that conversation (or when a fresh network page of the conversation lands).
+     */
+    private val connectInPlaceGapKeys = mutableSetOf<SharedThreadOwnedPayloadCacheKey>()
+    private val connectInPlaceHeldForResumeByServer =
+        mutableMapOf<String, MutableSet<SharedThreadOwnedPayloadCacheKey>>()
+    private val openConversationReaders = LinkedHashMap<Any, () -> OpenThreadHeldSnapshot?>()
+
+    fun registerOpenConversation(token: Any, reader: () -> OpenThreadHeldSnapshot?) {
+        synchronized(recencyLock) {
+            openConversationReaders[token] = reader
+        }
+    }
+
+    fun unregisterOpenConversation(token: Any) {
+        synchronized(recencyLock) {
+            openConversationReaders.remove(token)
+        }
+    }
+
+    fun holdLoadedConversationsForConnect(serverId: String, visibleConversationIds: Set<String>) {
+        val cleanServerId = serverId.trim()
+        if (cleanServerId.isEmpty()) return
+        synchronized(recencyLock) {
+            val marked = mutableSetOf<SharedThreadOwnedPayloadCacheKey>()
+            for ((key, entry) in payloads.value) {
+                if (key.payloadKey.serverId != cleanServerId) continue
+                if (key.payloadKey.threadId in visibleConversationIds) continue
+                if (entry.payload.messages.isEmpty() && entry.payload.originMessage == null) continue
+                connectInPlaceGapKeys += key
+                marked += key
+            }
+            if (marked.isEmpty()) {
+                connectInPlaceHeldForResumeByServer.remove(cleanServerId)
+            } else {
+                connectInPlaceHeldForResumeByServer[cleanServerId] = marked
+            }
+        }
+    }
+
+    fun settleConnectInPlaceGapsAfterResume(
+        serverId: String,
+        complete: Boolean,
+        coveredConversationIds: Set<String>?,
+    ) {
+        val cleanServerId = serverId.trim()
+        if (cleanServerId.isEmpty()) return
+        synchronized(recencyLock) {
+            val held = connectInPlaceHeldForResumeByServer.remove(cleanServerId) ?: return
+            if (!complete || held.isEmpty()) return
+            for (key in held) {
+                if (coveredConversationIds == null || key.payloadKey.threadId in coveredConversationIds) {
+                    connectInPlaceGapKeys.remove(key)
+                }
+            }
+        }
+    }
+
+    fun hasConnectInPlaceGap(serverId: String, threadId: String, ownerScopeId: String): Boolean {
+        if (serverId.isBlank() || threadId.isBlank() || ownerScopeId.isBlank()) return false
+        val key = sharedThreadOwnedPayloadCacheKey(ownerScopeId, serverId, threadId)
+        return hasConnectInPlaceGapKey(key)
+    }
+
+    private fun hasConnectInPlaceGapKey(key: SharedThreadOwnedPayloadCacheKey): Boolean =
+        synchronized(recencyLock) { key in connectInPlaceGapKeys }
+
+    fun clearConnectInPlaceGap(serverId: String, threadId: String, ownerScopeId: String) {
+        if (serverId.isBlank() || threadId.isBlank() || ownerScopeId.isBlank()) return
+        val key = sharedThreadOwnedPayloadCacheKey(ownerScopeId, serverId, threadId)
+        synchronized(recencyLock) {
+            connectInPlaceGapKeys.remove(key)
+            connectInPlaceHeldForResumeByServer[serverId]?.remove(key)
+        }
+    }
+
+    fun clearConnectInPlaceGapsForServer(serverId: String) {
+        val cleanServerId = serverId.trim()
+        if (cleanServerId.isEmpty()) return
+        synchronized(recencyLock) {
+            connectInPlaceHeldForResumeByServer.remove(cleanServerId)
+            connectInPlaceGapKeys.removeAll { key -> key.payloadKey.serverId == cleanServerId }
+        }
+    }
+
+    fun clearAllConnectInPlaceGaps() {
+        synchronized(recencyLock) {
+            connectInPlaceHeldForResumeByServer.clear()
+            connectInPlaceGapKeys.clear()
+        }
+    }
+
+    fun snapshotHeldConversations(
+        serverId: String,
+        visibleConversationIds: Set<String>,
+        ownerScopeId: String? = null,
+    ): List<SyncResumeHeldConversation> {
+        val cleanServerId = serverId.trim()
+        if (cleanServerId.isEmpty()) return emptyList()
+        val readers = synchronized(recencyLock) { openConversationReaders.values.toList() }
+        val byConversationId = LinkedHashMap<String, SyncResumeHeldConversation>()
+        for (reader in readers) {
+            val snapshot = runCatching { reader() }.getOrNull() ?: continue
+            if (snapshot.serverId.trim() != cleanServerId) continue
+            val convId = snapshot.conversationId.trim()
+            if (convId.isEmpty() || snapshot.messages.isEmpty()) continue
+            val existing = byConversationId[convId]
+            val mergedMessages =
+                if (existing == null) snapshot.messages else existing.messages + snapshot.messages
+            byConversationId[convId] =
+                SyncResumeHeldConversation(
+                    conversationId = convId,
+                    messages = mergedMessages,
+                    visible = true,
+                )
+        }
+        val cachedSnapshot = payloads.value
+        for ((key, entry) in cachedSnapshot) {
+            if (key.payloadKey.serverId != cleanServerId) continue
+            if (ownerScopeId != null && key.ownerScopeId != ownerScopeId) continue
+            val convId = key.payloadKey.threadId.trim()
+            if (convId.isEmpty() || convId in byConversationId) continue
+            val heldMessages = entry.payload.toSyncResumeHeldMessages()
+            if (heldMessages.isEmpty()) continue
+            byConversationId[convId] =
+                SyncResumeHeldConversation(
+                    conversationId = convId,
+                    messages = heldMessages,
+                    visible = convId in visibleConversationIds,
+                )
+        }
+        return byConversationId.values.toList()
+    }
+
+    fun applyUpdatedRowsToCachedConversations(
+        serverId: String,
+        updated: List<Message>,
+        currentUserId: String?,
+        heldFacts: ThreadHeldFactsMerge = ThreadHeldFactsMerge.Legacy,
+    ) {
+        val cleanServerId = serverId.trim()
+        if (cleanServerId.isEmpty() || updated.isEmpty()) return
+        val updatedIds = updated.mapTo(HashSet(updated.size)) { it.id.value }
+        synchronized(recencyLock) {
+            payloads.update { current ->
+                var anyChanged = false
+                val next =
+                    current.mapValues { (key, entry) ->
+                        if (key.payloadKey.serverId != cleanServerId) return@mapValues entry
+                        val payload = entry.payload
+                        val hasMatchingRow =
+                            payload.messages.any { it.id in updatedIds } ||
+                                payload.originMessage?.id in updatedIds
+                        if (!hasMatchingRow) return@mapValues entry
+                        val patched =
+                            updated.fold(payload) { acc, updatedMessage ->
+                                acc.applyRealtimeHeldRowUpdate(
+                                    message = updatedMessage,
+                                    currentUserId = currentUserId,
+                                    heldFacts = heldFacts,
+                                )
+                            }
+                        if (patched === payload) {
+                            entry
+                        } else {
+                            anyChanged = true
+                            entry.copy(payload = patched)
+                        }
+                    }
+                if (anyChanged) next else current
+            }
+        }
     }
 
     /**
@@ -450,6 +642,8 @@ internal class SharedThreadPayloadStore(
             recency.removeAll { key -> key.payloadKey.serverId == serverId }
             resolvedAccessKeys.removeAll { key -> key.payloadKey.serverId == serverId }
             latestDeliveredMessages.keys.removeAll { key -> key.payloadKey.serverId == serverId }
+            connectInPlaceHeldForResumeByServer.remove(serverId)
+            connectInPlaceGapKeys.removeAll { key -> key.payloadKey.serverId == serverId }
         }
     }
 
@@ -466,6 +660,8 @@ internal class SharedThreadPayloadStore(
                 payloads.update { current -> current - key }
                 recency.remove(key)
                 resolvedAccessKeys.remove(key)
+                connectInPlaceGapKeys.remove(key)
+                connectInPlaceHeldForResumeByServer[serverId]?.remove(key)
             }
         }
     }
@@ -483,6 +679,8 @@ internal class SharedThreadPayloadStore(
             resolvedAccessKeys.clear()
             staleConversationCauses.clear()
             latestDeliveredMessages.clear()
+            connectInPlaceGapKeys.clear()
+            connectInPlaceHeldForResumeByServer.clear()
         }
         referenceResolver.clear()
     }
@@ -895,7 +1093,9 @@ internal class SharedThreadPayloadStore(
                     // No ready time is not fresh: the prefetch fetches it again (every ready transition sets one).
                     val readyAt = prewarmReadyAt[key]
                     val withinWindow =
-                        readyAt != null && readyAt.elapsedNow().inWholeMilliseconds <= prewarmReadyMaxAgeMillis
+                        readyAt != null &&
+                            readyAt.elapsedNow().inWholeMilliseconds <= prewarmReadyMaxAgeMillis &&
+                            !hasConnectInPlaceGapKey(key)
                     cached = payloads.value[key]
                         ?.takeIf { entry -> entry.generation === generation && withinWindow }
                         ?.payload
@@ -941,6 +1141,7 @@ internal class SharedThreadPayloadStore(
             val readyAt = prewarmReadyAt[key]
             prewarmReadyGenerations[key] === generation &&
                 payloads.value[key]?.generation === generation &&
+                !hasConnectInPlaceGapKey(key) &&
                 readyAt != null &&
                 readyAt.elapsedNow().inWholeMilliseconds <= prewarmReadyMaxAgeMillis
         }
@@ -1062,7 +1263,9 @@ internal class SharedThreadPayloadStore(
                             // Too old (or no ready time, like [prefetchPrewarm] and [hasFreshReadyPrewarm] read it) to
                             // be the final answer: the open fetches its own (the cache entry stays).
                             ?.takeIf {
-                                readyAt != null && readyAt.elapsedNow().inWholeMilliseconds <= prewarmReadyMaxAgeMillis
+                                readyAt != null &&
+                                    readyAt.elapsedNow().inWholeMilliseconds <= prewarmReadyMaxAgeMillis &&
+                                    !hasConnectInPlaceGapKey(key)
                             }
                     } else {
                         null
@@ -1409,3 +1612,26 @@ internal data class SharedTaskConversationRefKey(
     val serverId: String,
     val conversationChannelId: String,
 )
+
+internal fun RaftThreadScreenPayload.toSyncResumeHeldMessages(): List<SyncResumeHeldMessage> {
+    val origin = originMessage
+    if (messages.isEmpty() && origin == null) return emptyList()
+    val out = ArrayList<SyncResumeHeldMessage>(messages.size + if (origin != null) 1 else 0)
+    for (message in messages) {
+        out +=
+            SyncResumeHeldMessage(
+                id = message.id,
+                seq = message.seq ?: 0L,
+                isLocalOnly = message.pendingSendContext != null || message.isTransientLocalSendingMessage(),
+            )
+    }
+    if (origin != null) {
+        out +=
+            SyncResumeHeldMessage(
+                id = origin.id,
+                seq = origin.seq ?: 0L,
+                isLocalOnly = origin.pendingSendContext != null || origin.isTransientLocalSendingMessage(),
+            )
+    }
+    return out
+}

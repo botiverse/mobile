@@ -2785,21 +2785,31 @@ private fun SharedThreadRouteContentContent(
                     initialPayload.originParentMessageId
                         ?.takeIf { it.isNotBlank() }
                         ?.let(::MessageId)
-                val quoteInvalidationMessageId =
+                val quoteInvalidationMessageIds =
                     when (event) {
-                        is build.raft.app.model.MessageHidden -> event.messageId.value
+                        is build.raft.app.model.MessageHidden -> listOf(event.messageId.value)
                         is build.raft.app.model.MessageUpdated ->
                             if (event.message.deletedAt != null || event.message.hiddenForMe || !event.message.editedAt.isNullOrBlank()) {
-                                event.message.id.value
+                                listOf(event.message.id.value)
                             } else {
-                                null
+                                emptyList()
                             }
-                        else -> null
+                        is build.raft.app.model.SyncResumeResponse ->
+                            event.updated.orEmpty().mapNotNull { updatedMsg ->
+                                if (updatedMsg.deletedAt != null || updatedMsg.hiddenForMe || !updatedMsg.editedAt.isNullOrBlank()) {
+                                    updatedMsg.id.value
+                                } else {
+                                    null
+                                }
+                            }
+                        else -> emptyList()
                     }
-                if (quoteInvalidationMessageId != null) {
+                if (quoteInvalidationMessageIds.isNotEmpty()) {
                     val server = currentSession?.currentServerId?.takeIf { it.isNotBlank() } ?: storeScope.initialServerId
                     if (!server.isNullOrBlank()) {
-                        sharedStores.resolvedQuotesStore.invalidateQuotesOf(server, quoteInvalidationMessageId)
+                        quoteInvalidationMessageIds.forEach { messageId ->
+                            sharedStores.resolvedQuotesStore.invalidateQuotesOf(server, messageId)
+                        }
                     }
                 }
                 if (!event.isTaskProjectionEvent() && event !is MemberPresenceUpdated) {

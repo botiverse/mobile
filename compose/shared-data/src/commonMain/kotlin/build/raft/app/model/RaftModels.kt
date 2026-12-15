@@ -2529,6 +2529,17 @@ data class SyncResumeResponse(
     /** More late messages qualified than the server sends: the client re-fetches its visible scope. */
     val horizonReset: Boolean = false,
     /**
+     * Held messages changed in place since `sinceHorizon` (`slock#19142` / `#19146`, `#triage:#853`).
+     * Null when the server omitted `updated` (older server, `refreshUnavailable: true`, or no
+     * `refreshIds` asked); non-null (possibly empty) when the server vouched for the refresh arm.
+     */
+    val updated: List<Message>? = null,
+    /**
+     * True when the server could not evaluate `refreshIds` (horizon predates `change_log` retention,
+     * horizon above current resume horizon after restore/failover, or server refresh error).
+     */
+    val refreshUnavailable: Boolean = false,
+    /**
      * Message storage Phase 3b: the raw-wire canonical decode of each message the response carries (in order; a
      * row the decoder refuses is absent). The server's resume rows carry neither `conversationContext` nor
      * `randomId` (slock `syncMessagesWithHorizon`), so these carries have no context and a null randomId: the
@@ -2540,6 +2551,17 @@ data class SyncResumeResponse(
      * `null`. Those rows can never be stored, so the durable writer reports them as continuity holes.
      */
     @Transient val canonicalDecodeMisses: List<String?> = emptyList(),
+    /**
+     * Canonical decodes for [updated] rows (fail-open, in order), so SyncCore durable/shadow paths
+     * stay consistent when `updated` rows arrive. In-process only, never serialized.
+     */
+    @Transient val decodedUpdatedCanonical: List<CanonicalMessageCarry> = emptyList(),
+    /**
+     * Visible/open conversation IDs whose held rows should be refreshed in place after this resume
+     * settles (`refreshUnavailable`, partial-fit under the 200-ID cap, or first no-horizon resume).
+     * Populated only when `mobile_sync_resume_refresh_v0` is enabled. In-process only, never serialized.
+     */
+    @Transient val refreshHeldRowsConversationIds: Set<String> = emptySet(),
 ) : RealtimeEvent
 
 @Serializable
