@@ -35,6 +35,8 @@ import build.raft.designsystem.components.RaftBanner
 import build.raft.designsystem.components.RaftBannerSize
 import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftRadioRow
+import build.raft.designsystem.components.RaftSpinner
+import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.components.RaftTextField
 import build.raft.app.components.rememberRaftDesignSystemEditor
 import androidx.compose.foundation.text.KeyboardActions
@@ -80,11 +82,9 @@ import build.raft.app.data.TasksUiState
 import build.raft.app.data.TasksUnassignedAssigneeFilterId
 import build.raft.app.data.TasksVisibleContent
 import build.raft.app.data.TasksViewMode
-import build.raft.app.data.ServerTaskBoardStatuses
 import build.raft.app.data.TasksBatchAction
 import build.raft.app.data.TasksBatchOutcome
 import build.raft.app.data.TasksBatchViewer
-import build.raft.app.data.TasksBoardColumn
 import build.raft.app.data.TasksPageScope
 import build.raft.app.data.TasksQueryIntent
 import build.raft.app.data.TasksQuerySection
@@ -95,8 +95,6 @@ import build.raft.app.data.headNumber
 import build.raft.app.network.raftValidTraceIdOrNull
 import build.raft.app.data.scopeCounts
 import build.raft.app.data.sections
-import build.raft.app.data.shownRows
-import build.raft.app.data.viewStatusCounts
 import build.raft.app.data.hasCompletedTasksSnapshot
 import build.raft.app.data.boardColumns
 import build.raft.app.data.inConversationSectionOrder
@@ -943,26 +941,26 @@ private fun SharedTasksLoadedBodyContent(
             }
     }
 
-    // The page's query (server scope): what the server listed, by section, and the board's columns.
+    // The page's query (server scope): what the server listed, by section, and the board's per-status columns.
     val queryState = query?.state
     val querySections = remember(queryState) { queryState?.sections().orEmpty() }
-    val queryHasMore = querySections.any { it.hasMore }
-    val queryLoading = querySections.any { it.loading }
-    val queryBoardColumns =
-        remember(queryState) {
-            queryState?.let { current ->
-                val rows = current.shownRows()
-                val statusCounts = current.viewStatusCounts()
-                val statuses = if (current.query.statuses.isEmpty()) ServerTaskBoardStatuses else ServerTaskBoardStatuses.filter { it in current.query.statuses }
-                statuses.map { status ->
-                    val tasks = rows.filter { (if (it.status == TaskStatus.InReview) TaskStatus.InProgress else it.status) == status }
-                    TasksBoardColumn(status = status, totalCount = statusCounts?.get(status) ?: tasks.size, tasks = tasks)
-                }
-            }.orEmpty()
+    val queryBoardColumns = remember(queryState) { queryState?.boardColumns().orEmpty() }
+    val queryHasMore =
+        if (presentationState.selectedMode == TasksViewMode.Board) {
+            queryBoardColumns.any { it.hasMore }
+        } else {
+            querySections.any { it.hasMore }
+        }
+    val queryLoading =
+        if (presentationState.selectedMode == TasksViewMode.Board) {
+            queryBoardColumns.any { it.loading }
+        } else {
+            querySections.any { it.loading }
         }
     val queryListItemCount = querySections.sumOf { it.rows.size + 1 }
-    // Paging the query's lanes as the list nears its end (each lane reads one page at a time).
-    LaunchedEffect(listModeListState, queryListItemCount, queryHasMore, queryLoading) {
+    // Paging the query's list lanes as the list nears its end (board columns page independently via onReachedEnd).
+    LaunchedEffect(listModeListState, queryListItemCount, queryHasMore, queryLoading, presentationState.selectedMode) {
+        if (presentationState.selectedMode != TasksViewMode.List) return@LaunchedEffect
         val onQueryIntent = query?.onIntent ?: return@LaunchedEffect
         snapshotFlow { listModeListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
             .distinctUntilChanged()
@@ -1035,7 +1033,7 @@ private fun SharedTasksLoadedBodyContent(
             } else if (query != null) {
                 val rows =
                     if (presentationState.selectedMode == TasksViewMode.Board) {
-                        queryBoardColumns.flatMap { it.tasks }
+                        queryBoardColumns.flatMap { it.rows }
                     } else {
                         querySections.flatMap { it.rows }
                     }
@@ -1391,12 +1389,19 @@ private fun SharedTasksLoadedBodyContent(
     val queryInitialLoading =
         query != null &&
             queryState != null &&
-            querySections.none { it.rows.isNotEmpty() } &&
-            querySections.any { !it.loaded } &&
-            queryState.error == null
+            queryState.error == null &&
+            if (presentationState.selectedMode == TasksViewMode.Board) {
+                queryBoardColumns.none { it.rows.isNotEmpty() } && queryBoardColumns.any { !it.loaded }
+            } else {
+                querySections.none { it.rows.isNotEmpty() } && querySections.any { !it.loaded }
+            }
     val hasDisplayedTasksContent =
         if (query != null && queryState != null) {
-            querySections.any { it.rows.isNotEmpty() } || querySections.all { it.loaded }
+            if (presentationState.selectedMode == TasksViewMode.Board) {
+                queryBoardColumns.any { it.rows.isNotEmpty() } || queryBoardColumns.all { it.loaded }
+            } else {
+                querySections.any { it.rows.isNotEmpty() } || querySections.all { it.loaded }
+            }
         } else {
             true
         }
@@ -1458,6 +1463,7 @@ private fun SharedTasksLoadedBodyContent(
                         onModeSelected = { mode ->
                             viewModeRepository.selectTasksViewModeSync(mode)
                             presentationState = presentationState.reduce(TasksPresentationIntent.SelectMode(mode))
+                            query.onIntent(TasksQueryIntent.SetViewMode(mode))
                         },
                         openFilterId = presentationState.openFilterId,
                         onFilterClick = { id ->
@@ -1546,6 +1552,13 @@ private fun SharedTasksLoadedBodyContent(
                     horizontalPadding =
                         if (showChannelFilter && !narrowContainer) surfaceInset else RaftFitToolbarDefaults.HorizontalPadding
                 )
+                // Keep the server query store's view mode in sync with the page's selected mode
+                // (e.g. saved Board preference or wide default) so Board mode reads per-status columns.
+                LaunchedEffect(presentationState.selectedMode, query != null, queryState?.query?.viewMode) {
+                    if (query != null && queryState != null && queryState.query.viewMode != presentationState.selectedMode) {
+                        query.onIntent(TasksQueryIntent.SetViewMode(presentationState.selectedMode))
+                    }
+                }
                 // Task #363: the per-status Board seeds each column's first page
                 // (its rows AND cursor) once it becomes the active view. List mode
                 // never dispatches this, so the global walk issues no extra
@@ -1589,14 +1602,41 @@ private fun SharedTasksLoadedBodyContent(
                                     vertical = RaftAppSpacing.Md,
                                 )
                         ) {
-                            // The page's query: its rows grouped by status (the board keeps its status columns).
-                            val shownBoardColumns = if (query != null) queryBoardColumns else boardColumns
+                            // The page's query: per-status board columns (20 tasks per column, independent paging).
+                            val shownBoardColumns =
+                                if (query != null && queryState != null) {
+                                    queryBoardColumns.map { column ->
+                                        val pendingModeSwitch =
+                                            queryState.query.viewMode != TasksViewMode.Board &&
+                                                (column.total == null || column.total > 0)
+                                        SharedTasksBoardColumnDisplay(
+                                            status = column.status,
+                                            totalCount = column.total ?: column.rows.size,
+                                            tasks = column.rows,
+                                            loading =
+                                                column.rows.isEmpty() &&
+                                                    queryState.error == null &&
+                                                    (column.loading || !column.loaded || pendingModeSwitch),
+                                        )
+                                    }
+                                } else {
+                                    boardColumns.map { column ->
+                                        val page = state.statusPages[column.status]
+                                        SharedTasksBoardColumnDisplay(
+                                            status = column.status,
+                                            totalCount = column.totalCount,
+                                            tasks = column.tasks,
+                                            loading = column.tasks.isEmpty() && page?.loadingMore == true,
+                                        )
+                                    }
+                                }
                             items(shownBoardColumns.size, key = { i -> "board-col-${shownBoardColumns[i].status}" }) { index ->
                                 val column = shownBoardColumns[index]
                                 SharedTasksBoardColumn(
                                     status = column.status,
                                     totalCount = column.totalCount,
                                     tasks = column.tasks,
+                                    loading = column.loading,
                                     collapsed = column.status in collapsedStatuses,
                                     onToggleCollapsed = { toggleCollapsed(column.status) },
                                     onOpenTask = { task ->
@@ -1634,8 +1674,10 @@ private fun SharedTasksLoadedBodyContent(
                                     },
                                     onReachedEnd = onReachedEnd@{ columnStatus ->
                                         if (query != null) {
-                                            // The query's lanes page together; each reads one page at a time.
-                                            if (queryHasMore) query.onIntent(TasksQueryIntent.LoadMore)
+                                            val queryColumn = queryBoardColumns.firstOrNull { it.status == columnStatus }
+                                            if (queryColumn != null && queryColumn.hasMore && !queryColumn.loading) {
+                                                query.onIntent(TasksQueryIntent.LoadMoreColumn(columnStatus))
+                                            }
                                             return@onReachedEnd
                                         }
                                         // task #363: per-status pagination is the
@@ -2256,6 +2298,22 @@ private fun SharedTasksToolbarIcon(name: RaftLucideIconName) {
     RaftLucideIcon(name, Modifier.fillMaxSize(), color = raftArgbHex(LocalRaftContentColor.current))
 }
 
+/** Board column width matching Web's 232px column (~1.5 columns visible on phone as a horizontal scroll cue). */
+internal val SharedTasksBoardColumnWidth: Dp = 232.dp
+
+internal object SharedTasksBoardTags {
+    fun columnSlot(status: TaskStatus): String = "tasks-board-column-slot-${status.toWireValue()}"
+    fun columnCard(status: TaskStatus): String = "tasks-board-column-card-${status.toWireValue()}"
+    fun columnLoading(status: TaskStatus): String = "tasks-board-column-loading-${status.toWireValue()}"
+}
+
+private data class SharedTasksBoardColumnDisplay(
+    val status: TaskStatus,
+    val totalCount: Int,
+    val tasks: List<TaskSummary>,
+    val loading: Boolean = false,
+)
+
 /** Vertical board column. Header is always visible (so collapsed columns can re-expand). */
 @Composable
 private fun SharedTasksBoardColumn(
@@ -2273,6 +2331,7 @@ private fun SharedTasksBoardColumn(
     draftProjection: SharedThreadComposerDraftProjection,
     scrollToTopRequest: Int,
     onReachedEnd: (TaskStatus) -> Unit,
+    loading: Boolean = false,
     /** What a card composes beside its assignee chip ([SharedTaskCard]). */
     assigneePicker: @Composable (TaskSummary) -> Unit = {},
     selecting: Boolean = false,
@@ -2300,59 +2359,94 @@ private fun SharedTasksBoardColumn(
                 }
             }
     }
-    // fillMaxHeight pins each board column to the LazyRow's height, giving the inner
-    // LazyColumn a bounded constraint to scroll within. Without this, the inner list
-    // tries to take infinite height and silently drops scrollability.
-    Column(
+    // Outer slot spans full LazyRow height so future drag-and-drop drop targets cover the
+    // full column height cleanly, while empty and collapsed cards stay compact at the top.
+    // Populated expanded columns keep fillMaxHeight so the inner LazyColumn has bounded
+    // height and scrolls independently inside the horizontal LazyRow.
+    val hasScrollableCards = !collapsed && tasks.isNotEmpty()
+    Box(
         modifier =
             Modifier
-                .width(320.dp)
+                .width(SharedTasksBoardColumnWidth)
                 .fillMaxHeight()
-                .clip(RoundedCornerShape(RaftAppRadius.Container))
-                // The design-system card surface: card layer, container radius, hairline.
-                .raftCardSurface()
-                .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+                .testTag(SharedTasksBoardTags.columnSlot(status)),
+        contentAlignment = Alignment.TopStart,
     ) {
-        BoardSectionHeader(
-            status = status,
-            count = totalCount,
-            collapsed = collapsed,
-            onClick = onToggleCollapsed,
-            chevronLeading = false,
-        )
-        if (!collapsed) {
-            if (tasks.isEmpty()) {
-                Text(
-                    text = localizedTasksEmptyStatus(status),
-                    style = RaftType.Caption,
-                    color = RaftColor.TextMutedGray
-                )
-            } else {
-                // Nested LazyColumn inside the outer LazyRow lets each column scroll its
-                // own cards independently — mirrors the React board's per-column overflow.
-                LazyColumn(
-                    state = columnListState,
-                    modifier = Modifier.fillMaxSize().raftDismissKeyboardOnScroll(),
-                    contentPadding = PaddingValues(bottom = bottomContentPadding),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(tasks.size, key = { i -> "board-task-${tasks[i].id.value}" }) { index ->
-                        val task = tasks[index]
-                        SharedTaskCard(
-                            task = task,
-                            hasDraft = draftProjection.hasDraftForTask(task),
-                            captureLongPressAnchor = !columnListState.isScrollInProgress,
-                            timeContext = timeContext,
-                            onClick = { onOpenTask?.invoke(task) },
-                            onStatusBadgeClick = { anchor -> onStatusBadgeClick(task, anchor) },
-                            onAssigneeBadgeClick = { anchor -> onAssigneeBadgeClick(task, anchor) },
-                            assigneePicker = { assigneePicker(task) },
-                            onLongPress = { anchor -> onLongPressTask(task, anchor) },
-                            selecting = selecting,
-                            selected = task.id.value in selectedTaskIds,
-                            dmPeerName = dmPeerNameOf(task.channelId),
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .then(if (hasScrollableCards) Modifier.fillMaxHeight() else Modifier)
+                    .testTag(SharedTasksBoardTags.columnCard(status))
+                    .clip(RoundedCornerShape(RaftAppRadius.Container))
+                    // The design-system card surface: card layer, container radius, hairline.
+                    .raftCardSurface()
+                    .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            BoardSectionHeader(
+                status = status,
+                count = totalCount,
+                collapsed = collapsed,
+                onClick = onToggleCollapsed,
+                chevronLeading = false,
+            )
+            if (!collapsed) {
+                if (tasks.isEmpty()) {
+                    if (loading) {
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    .testTag(SharedTasksBoardTags.columnLoading(status)),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            RaftSpinner(
+                                size = RaftSpinnerSize.Xs,
+                                color = RaftTheme.colors.foregroundHint,
+                            )
+                            Text(
+                                text = stringResource(Res.string.common_loading),
+                                style = RaftType.Caption,
+                                color = RaftColor.TextMutedGray,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = localizedTasksEmptyStatus(status),
+                            style = RaftType.Caption,
+                            color = RaftColor.TextMutedGray,
+                            modifier = Modifier.padding(horizontal = 8.dp),
                         )
+                    }
+                } else {
+                    // Nested LazyColumn inside the outer LazyRow lets each column scroll its
+                    // own cards independently — mirrors the React board's per-column overflow.
+                    LazyColumn(
+                        state = columnListState,
+                        modifier = Modifier.fillMaxSize().raftDismissKeyboardOnScroll(),
+                        contentPadding = PaddingValues(bottom = bottomContentPadding),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(tasks.size, key = { i -> "board-task-${tasks[i].id.value}" }) { index ->
+                            val task = tasks[index]
+                            SharedTaskCard(
+                                task = task,
+                                hasDraft = draftProjection.hasDraftForTask(task),
+                                captureLongPressAnchor = !columnListState.isScrollInProgress,
+                                timeContext = timeContext,
+                                onClick = { onOpenTask?.invoke(task) },
+                                onStatusBadgeClick = { anchor -> onStatusBadgeClick(task, anchor) },
+                                onAssigneeBadgeClick = { anchor -> onAssigneeBadgeClick(task, anchor) },
+                                assigneePicker = { assigneePicker(task) },
+                                onLongPress = { anchor -> onLongPressTask(task, anchor) },
+                                selecting = selecting,
+                                selected = task.id.value in selectedTaskIds,
+                                dmPeerName = dmPeerNameOf(task.channelId),
+                            )
+                        }
                     }
                 }
             }
@@ -2361,18 +2455,19 @@ private fun SharedTasksBoardColumn(
 }
 
 @Composable
-private fun localizedTasksEmptyStatus(status: TaskStatus): String =
-    stringResource(
-        when (status) {
-            TaskStatus.Backlog -> Res.string.tasks_empty_backlog
-            TaskStatus.Todo -> Res.string.tasks_empty_todo
-            TaskStatus.InProgress -> Res.string.tasks_empty_in_progress
-            TaskStatus.InReview -> Res.string.tasks_empty_in_review
-            TaskStatus.Done -> Res.string.tasks_empty_done
-            TaskStatus.Closed -> Res.string.tasks_empty_closed
-            TaskStatus.Unknown -> Res.string.tasks_empty_unknown
-        }
-    )
+internal fun localizedTasksEmptyStatus(status: TaskStatus): String =
+    stringResource(tasksEmptyStatusStringResource(status))
+
+internal fun tasksEmptyStatusStringResource(status: TaskStatus) =
+    when (status) {
+        TaskStatus.Backlog -> Res.string.tasks_empty_backlog
+        TaskStatus.Todo -> Res.string.tasks_empty_todo
+        TaskStatus.InProgress -> Res.string.tasks_empty_in_progress
+        TaskStatus.InReview -> Res.string.tasks_empty_in_review
+        TaskStatus.Done -> Res.string.tasks_empty_done
+        TaskStatus.Closed -> Res.string.tasks_empty_closed
+        TaskStatus.Unknown -> Res.string.tasks_empty_unknown
+    }
 
 /**
  * raft-ui TaskSectionTrigger / TaskBoardColumnTrigger (web TasksPanel `TaskSection` /
