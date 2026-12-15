@@ -29,6 +29,7 @@ import build.raft.app.data.runtimeform.v2.RuntimeFormV2Option
 import build.raft.app.data.runtimeform.v2.RuntimeFormV2UnavailableOption
 import build.raft.app.data.runtimeform.v2.parseRuntimeFormV2Source
 import build.raft.app.data.runtimeform.v2.runtimeFormV2Choices
+import build.raft.app.data.runtimeform.v2.toBrandIcon
 import build.raft.app.data.summarizeAgentUsage
 import build.raft.app.model.BrandIcon
 import build.raft.app.model.MemberId
@@ -355,7 +356,7 @@ class BrandIconTest {
               "model": "gemini-2.5",
               "label": "Gemini 2.5",
               "source": "chosen",
-              "icon": {
+              "modelIcon": {
                 "lightUrl": "/api/brand-icons/google/abcdef123456/light.svg",
                 "darkUrl": "/api/brand-icons/google/abcdef123456/dark.svg",
                 "version": "abcdef123456",
@@ -482,17 +483,17 @@ class BrandIconTest {
         val choices = assertIs<RuntimeFormV2Choices.Select>(runtimeFormV2Choices(field, mapOf("models" to source), emptyMap()))
         assertEquals(cognitionIcon, choices.options.first { it.value == "swe-1.5" }.icon)
 
-        // Generated contract DTOs also decode optional BrandIcon cleanly.
+        // Generated contract DTOs also decode optional RuntimeFormV2BrandIcon cleanly and map to BrandIcon.
         val wireOpt =
             json.decodeFromString<RuntimeFormV2Option>(
                 """{"value":"swe-1.5","label":"SWE 1.5","icon":{"lightUrl":"/api/brand-icons/cognition/3f9a1b2c4d5e/light.svg","darkUrl":"/api/brand-icons/cognition/3f9a1b2c4d5e/dark.svg","version":"3f9a1b2c4d5e","tintable":true}}"""
             )
-        assertEquals(cognitionIcon, wireOpt.icon)
+        assertEquals(cognitionIcon, wireOpt.icon?.toBrandIcon())
         val wireUnavailable =
             json.decodeFromString<RuntimeFormV2UnavailableOption>(
                 """{"value":"gemini-2.5","label":"Gemini 2.5","icon":{"lightUrl":"/api/brand-icons/google/abcdef123456/light.svg","darkUrl":"/api/brand-icons/google/abcdef123456/dark.svg","version":"abcdef123456","tintable":false}}"""
             )
-        assertEquals(multicolorIcon, wireUnavailable.icon)
+        assertEquals(multicolorIcon, wireUnavailable.icon?.toBrandIcon())
 
         // Dependent select option source (`optionsByValue`) also preserves icons.
         val dependentRaw =
@@ -573,7 +574,7 @@ class BrandIconTest {
                   "input_new": 100,
                   "output": 50,
                   "turns": 2,
-                  "icon": {
+                  "model_icon": {
                     "lightUrl": "/api/brand-icons/cognition/3f9a1b2c4d5e/light.svg",
                     "darkUrl": "/api/brand-icons/cognition/3f9a1b2c4d5e/dark.svg",
                     "version": "3f9a1b2c4d5e",
@@ -588,7 +589,7 @@ class BrandIconTest {
                   "input_new": 10,
                   "output": 5,
                   "turns": 1,
-                  "icon": null
+                  "model_icon": null
                 }
               ],
               "context": []

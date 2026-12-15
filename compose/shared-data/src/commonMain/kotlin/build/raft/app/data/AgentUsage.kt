@@ -514,6 +514,7 @@ private data class AgentUsageRowDto(
     val output: Long? = null,
     val reasoning_output: Long? = null,
     val turns: Long = 0L,
+    val model_icon: JsonElement? = null,
     val icon: JsonElement? = null,
 ) {
     fun toDomain(): AgentUsageRow =
@@ -528,7 +529,7 @@ private data class AgentUsageRowDto(
             output = output,
             reasoningOutput = reasoning_output,
             turns = turns,
-            icon = decodeBrandIcon(icon),
+            icon = decodeBrandIcon(model_icon ?: icon),
         )
 }
 

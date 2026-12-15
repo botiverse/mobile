@@ -818,7 +818,7 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
                 source = wire.source,
                 locked = wire.locked,
                 picker = wire.picker,
-                icon = decodeBrandIcon(wire.icon)
+                icon = decodeBrandIcon(wire.modelIcon ?: wire.icon)
             )
         }
 
@@ -1514,6 +1514,7 @@ private data class HostedAgentModelWireDto(
     val source: String? = null,
     val locked: Boolean = false,
     val picker: Boolean? = null,
+    val modelIcon: JsonElement? = null,
     val icon: JsonElement? = null
 )
 

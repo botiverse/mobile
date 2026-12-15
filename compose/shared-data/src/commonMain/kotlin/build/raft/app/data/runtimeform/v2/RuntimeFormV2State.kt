@@ -24,6 +24,15 @@ import kotlinx.serialization.json.booleanOrNull
  */
 @RaftCoreInternalApi typealias RuntimeFormV2Values = Map<String, JsonElement>
 
+/** Maps the generated contract [RuntimeFormV2BrandIcon] onto the shared [BrandIcon] model. */
+@RaftCoreInternalApi fun RuntimeFormV2BrandIcon.toBrandIcon(): BrandIcon =
+    BrandIcon(
+        lightUrl = lightUrl,
+        darkUrl = darkUrl,
+        version = version,
+        tintable = tintable,
+    )
+
 /** One choice of an option source; [attributes] is the whole wire object, read by derived selects. */
 @RaftCoreInternalApi data class RuntimeFormV2Choice(
     val value: String,
