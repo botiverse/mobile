@@ -47,7 +47,7 @@ import org.robolectric.annotation.Config
  *   Expand button; Collapse brings it back keeping the same editor, draft, and focus.
  * - Esc collapses the expanded composer after any open suggestion list has taken its own Esc.
  * - While expanded, Enter inserts a newline and Ctrl/⌘+Enter sends for every account, with the
- *   send-key hint shown even when the draft is empty.
+ *   send-key hint omitted.
  * - Hidden on phone widths and when the host does not provide [LocalThreadComposerExpandState].
  */
 @OptIn(ExperimentalTestApi::class)
@@ -77,7 +77,7 @@ class ThreadComposerExpandUiTest {
             onNodeWithTag(ThreadComposerFormatBarTestTag, useUnmergedTree = true).assertExists()
             onNodeWithTag(ThreadComposerCollapseButtonTestTag, useUnmergedTree = true).assertExists()
             onNodeWithTag(ThreadComposerExpandToggleTestTag, useUnmergedTree = true).assertDoesNotExist()
-            onNodeWithTag(ThreadComposerSendKeyHintTestTag, useUnmergedTree = true).assertExists()
+            onNodeWithTag(ThreadComposerSendKeyHintTestTag, useUnmergedTree = true).assertDoesNotExist()
             onNodeWithText("Esc", useUnmergedTree = true).assertDoesNotExist()
             onNodeWithContentDescription("Collapse").assertExists()
             editor.assertIsFocused()
@@ -141,8 +141,8 @@ class ThreadComposerExpandUiTest {
             onNodeWithContentDescription("Expand").performClick()
             waitForIdle()
             onNodeWithTag(ThreadComposerExpandedSurfaceTestTag, useUnmergedTree = true).assertExists()
-            // Send-key hint shows immediately while expanded, even on an empty box.
-            onNodeWithTag(ThreadComposerSendKeyHintTestTag, useUnmergedTree = true).assertExists()
+            // Expanded composers also omit the shortcut label.
+            onNodeWithTag(ThreadComposerSendKeyHintTestTag, useUnmergedTree = true).assertDoesNotExist()
 
             editor.performTextInput("sent from the big box")
             waitForIdle()

@@ -60,7 +60,7 @@ class ThreadComposerExpandStateTest {
     }
 
     @Test
-    fun expandedForcesModEnterSendKeyAndAlwaysShowsHintOnHardwareKeyboard() {
+    fun expandedForcesModEnterSendKey() {
         assertEquals(RaftComposerSendKey.ModEnter, threadComposerActiveSendKey(expanded = true, composerSendKey = RaftComposerSendKey.Enter))
         assertEquals(RaftComposerSendKey.ModEnter, threadComposerActiveSendKey(expanded = true, composerSendKey = RaftComposerSendKey.ModEnter))
         assertEquals(RaftComposerSendKey.Enter, threadComposerActiveSendKey(expanded = false, composerSendKey = RaftComposerSendKey.Enter))
@@ -91,61 +91,6 @@ class ThreadComposerExpandStateTest {
             ),
         )
 
-        // Expanded always shows the send-key hint (empty box or not); collapsed shows it only in ModEnter while composing.
-        assertTrue(
-            threadComposerShowsSendKeyHint(
-                showSendKeyHint = true,
-                hardwareKeyboardConnected = true,
-                expanded = true,
-                composerSendKey = RaftComposerSendKey.Enter,
-                composing = false,
-            ),
-        )
-        assertFalse(
-            threadComposerShowsSendKeyHint(
-                showSendKeyHint = true,
-                hardwareKeyboardConnected = true,
-                expanded = false,
-                composerSendKey = RaftComposerSendKey.Enter,
-                composing = true,
-            ),
-        )
-        assertFalse(
-            threadComposerShowsSendKeyHint(
-                showSendKeyHint = true,
-                hardwareKeyboardConnected = true,
-                expanded = false,
-                composerSendKey = RaftComposerSendKey.ModEnter,
-                composing = false,
-            ),
-        )
-        assertTrue(
-            threadComposerShowsSendKeyHint(
-                showSendKeyHint = true,
-                hardwareKeyboardConnected = true,
-                expanded = false,
-                composerSendKey = RaftComposerSendKey.ModEnter,
-                composing = true,
-            ),
-        )
-        assertFalse(
-            threadComposerShowsSendKeyHint(
-                showSendKeyHint = false,
-                hardwareKeyboardConnected = true,
-                expanded = true,
-                composerSendKey = RaftComposerSendKey.Enter,
-                composing = true,
-            ),
-        )
-        assertFalse(
-            threadComposerShowsSendKeyHint(
-                showSendKeyHint = true,
-                hardwareKeyboardConnected = false,
-                expanded = true,
-                composerSendKey = RaftComposerSendKey.Enter,
-                composing = true,
-            ),
-        )
     }
 
     @Test

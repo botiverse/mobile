@@ -167,6 +167,15 @@ private data class Pick(val pose: Int?, val original: (() -> Unit)?)
 private val LocalPick = compositionLocalOf<((Int?, (() -> Unit)?) -> Unit)?> { null }
 
 @Composable
+internal fun RaftStickerMenuItem(dismiss: () -> Unit) {
+    val open = LocalPick.current ?: return
+    build.raft.designsystem.components.RaftMenuItem(
+        text = stringResource(Res.string.thread_otter_title),
+        onClick = { dismiss(); open(null, null) },
+    )
+}
+
+@Composable
 internal fun RaftStickerButton(enabled: Boolean) {
     val open = LocalPick.current ?: return
     ComposerIconButton(

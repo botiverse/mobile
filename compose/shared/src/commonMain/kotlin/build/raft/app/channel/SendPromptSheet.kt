@@ -21,7 +21,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
@@ -983,39 +982,37 @@ private fun SendPromptComposerFooter(
                     .padding(horizontal = 12.dp, vertical = 8.dp)
                     .testTag(SendPromptComposerTestTag),
         ) {
-            CompositionLocalProvider(LocalThreadComposerShowSendKeyHint provides false) {
-                ThreadComposerContent(
-                    payload =
-                        RaftThreadComposerPayload(
-                            instanceId = "send-prompt:$requestKey",
-                            seedText = prompt,
-                            placeholder = stringResource(Res.string.thread_composer_placeholder_named, agentName),
-                            enabled = !sending,
-                            attachmentActionsEnabled = false,
-                            originalImageOptionEnabled = false,
-                            showAsTaskToggle = false,
-                            composerMode = if (sending) "sending" else "idle",
-                        ),
-                    composerSendKey = composerSendKey,
-                    onEvent = { action, value, _, _ ->
-                        if (action == "change" && value != null) {
-                            currentOnDraftChange(value)
-                        }
-                    },
-                    onSendRequest = { request ->
-                        val text = request.value.text
-                        if (currentSending || text.isBlank()) {
-                            ThreadComposerSendAdmission.Rejected
-                        } else {
-                            currentOnSubmit(text)
-                            // Keep text in composer until the dialog closes so a failed send preserves edits.
-                            ThreadComposerSendAdmission.Deferred
-                        }
-                    },
-                    attachmentReorderEnabled = false,
-                    attachmentPreviewEnabled = false,
-                )
-            }
+            ThreadComposerContent(
+                payload =
+                    RaftThreadComposerPayload(
+                        instanceId = "send-prompt:$requestKey",
+                        seedText = prompt,
+                        placeholder = stringResource(Res.string.thread_composer_placeholder_named, agentName),
+                        enabled = !sending,
+                        attachmentActionsEnabled = false,
+                        originalImageOptionEnabled = false,
+                        showAsTaskToggle = false,
+                        composerMode = if (sending) "sending" else "idle",
+                    ),
+                composerSendKey = composerSendKey,
+                onEvent = { action, value, _, _ ->
+                    if (action == "change" && value != null) {
+                        currentOnDraftChange(value)
+                    }
+                },
+                onSendRequest = { request ->
+                    val text = request.value.text
+                    if (currentSending || text.isBlank()) {
+                        ThreadComposerSendAdmission.Rejected
+                    } else {
+                        currentOnSubmit(text)
+                        // Keep text in composer until the dialog closes so a failed send preserves edits.
+                        ThreadComposerSendAdmission.Deferred
+                    }
+                },
+                attachmentReorderEnabled = false,
+                attachmentPreviewEnabled = false,
+            )
         }
     }
 }
