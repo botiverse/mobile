@@ -758,7 +758,7 @@ internal fun settingsServerDeletePaidLoss(
 ): SettingsServerDeletePaidLoss? =
     when {
         billing?.status == "active" -> SettingsServerDeletePaidLoss.Subscription
-        billing?.prepaid != null && !billing.prepaid.inGrace -> SettingsServerDeletePaidLoss.Prepaid
+        billing?.prepaid?.inGrace == false -> SettingsServerDeletePaidLoss.Prepaid
         else -> null
     }
 
