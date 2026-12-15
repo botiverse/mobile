@@ -217,6 +217,28 @@ class AndroidRealtimeKeepAliveDirectGmsOverrideTest {
     }
 
     @Test
+    fun gmsDeviceWithLegacyKeepAlivePreferenceTrueDoesNotStartServiceOrOverwritePreference() {
+        RaftPlayServicesAvailability.availabilityCodeProvider = { ConnectionResult.SUCCESS }
+        AndroidRealtimeKeepAliveController.directInstallApkProvider = { true }
+        AndroidRealtimeKeepAliveController.serviceDeclaredProvider = { true }
+        prefs[NOTIFICATION_FOREGROUND_KEEP_ALIVE_ENABLED_PREFERENCE_KEY] = "true"
+
+        assertEquals(
+            Decision.Stop("play_services_available"),
+            AndroidRealtimeKeepAliveController.currentBackgroundConnectionDecision(app),
+        )
+        AndroidRealtimeKeepAliveController.start(app, source = "activity_on_resume")
+
+        assertNull(shadowOf(app).nextStartedService)
+        assertFalse(RaftBackgroundConnectionService.active)
+        assertEquals(
+            "persisted foreground_keep_alive_enabled preference must never be deleted or overwritten",
+            "true",
+            prefs[NOTIFICATION_FOREGROUND_KEEP_ALIVE_ENABLED_PREFERENCE_KEY],
+        )
+    }
+
+    @Test
     fun defaultDirectInstallProviderMatchesCurrentBuildType() {
         val isPlayBuild = BuildConfig.BUILD_TYPE == "play"
         assertEquals(!isPlayBuild, AndroidRealtimeKeepAliveController.directInstallApkProvider())

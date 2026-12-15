@@ -160,22 +160,17 @@ internal object RaftBackgroundConnectionPolicy {
         serviceActive && !isTerminalStopReason(reason)
 
     /**
-     * On a no-Play-services device the keep-alive preference is seeded on by default, so it alone must not
-     * keep a background connection: without the service (e.g. no notification permission) the process gets
-     * frozen anyway and nothing could be shown. When the foreground connection service should run (either
-     * no-GMS fallback or direct-install GMS override), socket background keep-alive must be enabled too.
-     * Otherwise Play services devices keep the plain preference behaviour.
+     * Background socket keep-alive is enabled ONLY when [RaftBackgroundConnectionService] should
+     * run ([Decision.Run] — no-GMS fallback, direct-install GMS override, or direct-install
+     * automatic FCM-unreachable fallback). Without an active foreground service, Android freezes
+     * cached processes anyway while FCM delivers background notifications on GMS, so a plain
+     * preference alone must never keep a cached-process WebSocket alive.
      */
     fun shouldEnableBackgroundKeepAlive(
-        fallbackApplies: Boolean,
+        @Suppress("UNUSED_PARAMETER") fallbackApplies: Boolean,
         decision: Decision,
-        keepAlivePreferenceEnabled: Boolean = true,
-    ): Boolean =
-        when {
-            decision == Decision.Run -> true
-            fallbackApplies -> false
-            else -> keepAlivePreferenceEnabled
-        }
+        @Suppress("UNUSED_PARAMETER") keepAlivePreferenceEnabled: Boolean = true,
+    ): Boolean = decision == Decision.Run
 
     internal sealed interface BackgroundTransitionAction {
         /** Nothing to do: a Play services device without the override, or the service is already up (or stopped) as it should be. */

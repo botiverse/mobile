@@ -394,6 +394,7 @@ private fun SettingsPushStatusCard(
                                 detail = stringResource(Res.string.settings_notifications_keep_connection_detail),
                                 checked = notificationPreferenceSnapshot.foregroundKeepAliveEnabled,
                                 enabled = !foregroundKeepAliveBusy,
+                                modifier = Modifier.testTag(SETTINGS_NOTIFICATIONS_KEEP_CONNECTION_ROW_TAG),
                                 onCheckedChange = { enabled ->
                                     onForegroundKeepAlivePreferenceChange(enabled)
                                     if (
@@ -407,16 +408,22 @@ private fun SettingsPushStatusCard(
                                 }
                             )
                         }
-                        SettingsNotificationsBackgroundKeepAliveMode.AndroidWithPlayServices,
                         SettingsNotificationsBackgroundKeepAliveMode.RealtimeSwitchOnly -> {
-                            SettingsNotificationSwitchRow(
-                                title = stringResource(Res.string.settings_notifications_background_realtime_title),
-                                detail = stringResource(Res.string.settings_notifications_background_realtime_detail, raftPlatformProductName()),
-                                checked = notificationPreferenceSnapshot.foregroundKeepAliveEnabled,
-                                enabled = !foregroundKeepAliveBusy,
-                                onCheckedChange = onForegroundKeepAlivePreferenceChange
-                            )
+                            if (backgroundPlan.showBackgroundRealtimeSwitch) {
+                                SettingsNotificationSwitchRow(
+                                    title = stringResource(Res.string.settings_notifications_background_realtime_title),
+                                    detail = stringResource(Res.string.settings_notifications_background_realtime_detail, raftPlatformProductName()),
+                                    checked = notificationPreferenceSnapshot.foregroundKeepAliveEnabled,
+                                    enabled = !foregroundKeepAliveBusy,
+                                    modifier = Modifier.testTag(SETTINGS_NOTIFICATIONS_BACKGROUND_REALTIME_ROW_TAG),
+                                    onCheckedChange = onForegroundKeepAlivePreferenceChange
+                                )
+                            }
                         }
+                        // On GMS (AndroidWithPlayServices), FCM delivers background notifications and
+                        // direct-install APKs expose RaftDirectGmsKeepAliveOverrideRow for explicit FGS
+                        // opt-in. Hide the non-FGS switch without deleting the persisted preference.
+                        SettingsNotificationsBackgroundKeepAliveMode.AndroidWithPlayServices,
                         SettingsNotificationsBackgroundKeepAliveMode.None -> Unit
                     }
                     if (backgroundControls != null && backgroundPlan.showDirectGmsOverrideRow) {
@@ -748,6 +755,8 @@ private fun SettingsNotificationActionRow(
 
 /** Anchor id used when jumping from the background-kill notice banner into Settings › Notifications. */
 internal const val SETTINGS_NOTIFICATIONS_BACKGROUND_KEEP_ALIVE_ANCHOR = "background-keep-alive"
+internal const val SETTINGS_NOTIFICATIONS_KEEP_CONNECTION_ROW_TAG = "settings_notifications_keep_connection_row"
+internal const val SETTINGS_NOTIFICATIONS_BACKGROUND_REALTIME_ROW_TAG = "settings_notifications_background_realtime_row"
 internal const val SETTINGS_NOTIFICATIONS_DIRECT_GMS_OVERRIDE_ROW_TAG = "settings_notifications_direct_gms_override_row"
 internal const val SETTINGS_NOTIFICATIONS_BATTERY_OPTIMIZATION_ROW_TAG = "settings_notifications_battery_optimization_row"
 internal const val SETTINGS_NOTIFICATIONS_VENDOR_BACKGROUND_ROW_TAG = "settings_notifications_vendor_background_row"
@@ -799,12 +808,19 @@ internal enum class SettingsNotificationsBackgroundKeepAliveMode {
     /** Android without Google Play services: foreground-service keep-connection switch + keep-alive rows. */
     NoPlayServicesFallback,
 
-    /** Android with Google Play services / GMS (direct or Play): background realtime switch + keep-alive rows. */
+    /** Android with Google Play services / GMS (direct or Play): FCM + keep-alive rows (no non-FGS switch). */
     AndroidWithPlayServices,
 }
 
 internal data class SettingsNotificationsBackgroundControlsPlan(
     val mode: SettingsNotificationsBackgroundKeepAliveMode,
+    /**
+     * Show the non-FGS "Stay connected in the background" switch. Hidden on
+     * [SettingsNotificationsBackgroundKeepAliveMode.AndroidWithPlayServices] (GMS uses FCM, and
+     * direct-install APKs already expose [showDirectGmsOverrideRow] for explicit FGS opt-in).
+     * Persisted `notifications:foreground_keep_alive_enabled` storage is left untouched.
+     */
+    val showBackgroundRealtimeSwitch: Boolean = mode == SettingsNotificationsBackgroundKeepAliveMode.RealtimeSwitchOnly,
     /**
      * Show the direct-install Android APK opt-in foreground-service keep-alive override when GMS
      * is available (for networks where FCM cannot be reached). Always false on Google Play builds,
@@ -828,13 +844,15 @@ internal fun settingsNotificationsBackgroundControlsPlan(
     platformSupportsBackgroundRealtime: Boolean,
 ): SettingsNotificationsBackgroundControlsPlan {
     if (controls == null) {
+        val mode =
+            if (platformSupportsBackgroundRealtime) {
+                SettingsNotificationsBackgroundKeepAliveMode.RealtimeSwitchOnly
+            } else {
+                SettingsNotificationsBackgroundKeepAliveMode.None
+            }
         return SettingsNotificationsBackgroundControlsPlan(
-            mode =
-                if (platformSupportsBackgroundRealtime) {
-                    SettingsNotificationsBackgroundKeepAliveMode.RealtimeSwitchOnly
-                } else {
-                    SettingsNotificationsBackgroundKeepAliveMode.None
-                },
+            mode = mode,
+            showBackgroundRealtimeSwitch = mode == SettingsNotificationsBackgroundKeepAliveMode.RealtimeSwitchOnly,
             showDirectGmsOverrideRow = false,
             showBatteryExemptionRow = false,
             showVendorBackgroundRow = false,
@@ -854,6 +872,7 @@ internal fun settingsNotificationsBackgroundControlsPlan(
             } else {
                 SettingsNotificationsBackgroundKeepAliveMode.AndroidWithPlayServices
             },
+        showBackgroundRealtimeSwitch = false,
         showDirectGmsOverrideRow = canOverrideWithForegroundService,
         showBatteryExemptionRow = canRequestBattery,
         showVendorBackgroundRow = if (canRequestBattery) hasOemWhitelist else true,

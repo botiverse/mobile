@@ -36,9 +36,11 @@ import build.raft.app.data.SettingsMobileSnapshot
 import build.raft.app.data.SettingsMobileToggleSnapshot
 import build.raft.app.data.toSettingsMobileSelectionSnapshot
 import build.raft.app.model.RaftTimeContext
+import build.raft.app.settings.SETTINGS_NOTIFICATIONS_BACKGROUND_REALTIME_ROW_TAG
 import build.raft.app.settings.SETTINGS_NOTIFICATIONS_BATTERY_OPTIMIZATION_ROW_TAG
 import build.raft.app.settings.SETTINGS_NOTIFICATIONS_DIRECT_FCM_FALLBACK_ACTIVE_NOTICE_TAG
 import build.raft.app.settings.SETTINGS_NOTIFICATIONS_DIRECT_GMS_OVERRIDE_ROW_TAG
+import build.raft.app.settings.SETTINGS_NOTIFICATIONS_KEEP_CONNECTION_ROW_TAG
 import build.raft.app.settings.SETTINGS_NOTIFICATIONS_PLAY_FCM_UNREACHABLE_NOTICE_TAG
 import build.raft.app.settings.SETTINGS_NOTIFICATIONS_VENDOR_BACKGROUND_ROW_TAG
 import build.raft.app.settings.SettingsNotificationsContent
@@ -129,6 +131,8 @@ class RaftBackgroundKillNoticeUnifiedFlowTest {
                 NotificationsTestHost(foregroundKeepAliveEnabled = false)
             }
 
+            onNodeWithTag(SETTINGS_NOTIFICATIONS_KEEP_CONNECTION_ROW_TAG).assertIsDisplayed()
+            onNodeWithTag(SETTINGS_NOTIFICATIONS_BACKGROUND_REALTIME_ROW_TAG).assertDoesNotExist()
             onNodeWithTag(SETTINGS_NOTIFICATIONS_DIRECT_GMS_OVERRIDE_ROW_TAG).assertDoesNotExist()
             onNodeWithTag(SETTINGS_NOTIFICATIONS_BATTERY_OPTIMIZATION_ROW_TAG).assertIsDisplayed().performClick()
             onNodeWithTag(SETTINGS_NOTIFICATIONS_VENDOR_BACKGROUND_ROW_TAG).assertIsDisplayed().performClick()
@@ -154,6 +158,8 @@ class RaftBackgroundKillNoticeUnifiedFlowTest {
                 NotificationsTestHost(foregroundKeepAliveEnabled = false)
             }
 
+            onNodeWithTag(SETTINGS_NOTIFICATIONS_BACKGROUND_REALTIME_ROW_TAG).assertDoesNotExist()
+            onNodeWithTag(SETTINGS_NOTIFICATIONS_KEEP_CONNECTION_ROW_TAG).assertDoesNotExist()
             onNodeWithTag(SETTINGS_NOTIFICATIONS_DIRECT_GMS_OVERRIDE_ROW_TAG).assertIsDisplayed()
             val overrideSwitch =
                 onNode(
@@ -226,6 +232,8 @@ class RaftBackgroundKillNoticeUnifiedFlowTest {
                 NotificationsTestHost(foregroundKeepAliveEnabled = false)
             }
 
+            onNodeWithTag(SETTINGS_NOTIFICATIONS_BACKGROUND_REALTIME_ROW_TAG).assertDoesNotExist()
+            onNodeWithTag(SETTINGS_NOTIFICATIONS_KEEP_CONNECTION_ROW_TAG).assertDoesNotExist()
             onNodeWithTag(SETTINGS_NOTIFICATIONS_DIRECT_GMS_OVERRIDE_ROW_TAG).assertDoesNotExist()
             onNodeWithTag(SETTINGS_NOTIFICATIONS_BATTERY_OPTIMIZATION_ROW_TAG).assertDoesNotExist()
             onNodeWithTag(SETTINGS_NOTIFICATIONS_VENDOR_BACKGROUND_ROW_TAG).assertIsDisplayed().performClick()
@@ -243,6 +251,7 @@ class RaftBackgroundKillNoticeUnifiedFlowTest {
                 NotificationsTestHost(foregroundKeepAliveEnabled = false)
             }
 
+            onNodeWithTag(SETTINGS_NOTIFICATIONS_BACKGROUND_REALTIME_ROW_TAG).assertIsDisplayed()
             onNodeWithTag(SETTINGS_NOTIFICATIONS_DIRECT_GMS_OVERRIDE_ROW_TAG).assertDoesNotExist()
             onNodeWithTag(SETTINGS_NOTIFICATIONS_BATTERY_OPTIMIZATION_ROW_TAG).assertDoesNotExist()
             onNodeWithTag(SETTINGS_NOTIFICATIONS_VENDOR_BACKGROUND_ROW_TAG).assertDoesNotExist()

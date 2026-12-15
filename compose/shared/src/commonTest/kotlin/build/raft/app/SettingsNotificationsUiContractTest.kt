@@ -119,6 +119,7 @@ class SettingsNotificationsUiContractTest {
         // iOS / desktop: no controls and no background realtime support -> hidden.
         val nonAndroid = settingsNotificationsBackgroundControlsPlan(controls = null, platformSupportsBackgroundRealtime = false)
         assertEquals(SettingsNotificationsBackgroundKeepAliveMode.None, nonAndroid.mode)
+        assertFalse(nonAndroid.showBackgroundRealtimeSwitch)
         assertFalse(nonAndroid.showDirectGmsOverrideRow)
         assertFalse(nonAndroid.showBatteryExemptionRow)
         assertFalse(nonAndroid.showVendorBackgroundRow)
@@ -126,6 +127,7 @@ class SettingsNotificationsUiContractTest {
         // Shared fixture without installed Android controls -> switch only.
         val switchOnly = settingsNotificationsBackgroundControlsPlan(controls = null, platformSupportsBackgroundRealtime = true)
         assertEquals(SettingsNotificationsBackgroundKeepAliveMode.RealtimeSwitchOnly, switchOnly.mode)
+        assertTrue(switchOnly.showBackgroundRealtimeSwitch)
         assertFalse(switchOnly.showDirectGmsOverrideRow)
         assertFalse(switchOnly.showBatteryExemptionRow)
         assertFalse(switchOnly.showVendorBackgroundRow)
@@ -144,6 +146,7 @@ class SettingsNotificationsUiContractTest {
                 platformSupportsBackgroundRealtime = true,
             )
         assertEquals(SettingsNotificationsBackgroundKeepAliveMode.NoPlayServicesFallback, noGmsOem.mode)
+        assertFalse(noGmsOem.showBackgroundRealtimeSwitch)
         assertFalse(noGmsOem.showDirectGmsOverrideRow)
         assertTrue(noGmsOem.showBatteryExemptionRow)
         assertTrue(noGmsOem.showVendorBackgroundRow)
@@ -156,12 +159,13 @@ class SettingsNotificationsUiContractTest {
                 platformSupportsBackgroundRealtime = true,
             )
         assertEquals(SettingsNotificationsBackgroundKeepAliveMode.NoPlayServicesFallback, noGmsGeneric.mode)
+        assertFalse(noGmsGeneric.showBackgroundRealtimeSwitch)
         assertFalse(noGmsGeneric.showDirectGmsOverrideRow)
         assertTrue(noGmsGeneric.showBatteryExemptionRow)
         assertFalse(noGmsGeneric.showVendorBackgroundRow)
 
-        // GMS direct OEM (sideloaded Hands APK on OEM ROM, e.g. vivo): background realtime switch +
-        // direct GMS override switch + battery row + OEM row.
+        // GMS direct OEM (sideloaded Hands APK on OEM ROM, e.g. vivo): hides the non-FGS background
+        // realtime switch; exposes direct GMS override switch + battery row + OEM row.
         val gmsDirectOem =
             settingsNotificationsBackgroundControlsPlan(
                 controls =
@@ -174,11 +178,13 @@ class SettingsNotificationsUiContractTest {
                 platformSupportsBackgroundRealtime = true,
             )
         assertEquals(SettingsNotificationsBackgroundKeepAliveMode.AndroidWithPlayServices, gmsDirectOem.mode)
+        assertFalse(gmsDirectOem.showBackgroundRealtimeSwitch)
         assertTrue(gmsDirectOem.showDirectGmsOverrideRow)
         assertTrue(gmsDirectOem.showBatteryExemptionRow)
         assertTrue(gmsDirectOem.showVendorBackgroundRow)
 
-        // GMS direct Generic/Pixel: background realtime switch + direct GMS override switch + battery row only.
+        // GMS direct Generic/Pixel: hides the non-FGS background realtime switch; exposes direct GMS
+        // override switch + battery row only.
         val gmsDirectGeneric =
             settingsNotificationsBackgroundControlsPlan(
                 controls =
@@ -191,12 +197,14 @@ class SettingsNotificationsUiContractTest {
                 platformSupportsBackgroundRealtime = true,
             )
         assertEquals(SettingsNotificationsBackgroundKeepAliveMode.AndroidWithPlayServices, gmsDirectGeneric.mode)
+        assertFalse(gmsDirectGeneric.showBackgroundRealtimeSwitch)
         assertTrue(gmsDirectGeneric.showDirectGmsOverrideRow)
         assertTrue(gmsDirectGeneric.showBatteryExemptionRow)
         assertFalse(gmsDirectGeneric.showVendorBackgroundRow)
 
-        // Play build on OEM (e.g. Lenovo ZUI) and Generic: NEVER shows direct GMS override or direct
-        // battery prompt row; always exposes the single Play-safe unified vendor/system background row.
+        // Play build on OEM (e.g. Lenovo ZUI) and Generic: NEVER shows the non-FGS background
+        // realtime switch, direct GMS override, or direct battery prompt row; always exposes the
+        // single Play-safe unified vendor/system background row.
         for (guide in listOf(RaftBackgroundWhitelistGuide.LenovoZui, RaftBackgroundWhitelistGuide.AppDetails)) {
             val playPlan =
                 settingsNotificationsBackgroundControlsPlan(
@@ -210,6 +218,7 @@ class SettingsNotificationsUiContractTest {
                     platformSupportsBackgroundRealtime = true,
                 )
             assertEquals(SettingsNotificationsBackgroundKeepAliveMode.AndroidWithPlayServices, playPlan.mode)
+            assertFalse(playPlan.showBackgroundRealtimeSwitch)
             assertFalse(playPlan.showDirectGmsOverrideRow)
             assertFalse(playPlan.showBatteryExemptionRow)
             assertTrue(playPlan.showVendorBackgroundRow)

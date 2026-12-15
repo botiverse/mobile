@@ -159,8 +159,32 @@ class RaftBackgroundConnectionPolicyTest {
     }
 
     @Test
-    fun shouldEnableBackgroundKeepAliveRespectsServiceDecisionAndPlainPreference() {
-        assertTrue(RaftBackgroundConnectionPolicy.shouldEnableBackgroundKeepAlive(false, Decision.Run, keepAlivePreferenceEnabled = false))
+    fun shouldEnableBackgroundKeepAliveReturnsTrueOnlyForDecisionRun() {
+        // Decision.Run enables background keep-alive regardless of fallbackApplies or legacy switch
+        // (e.g. direct-install GMS override with keepAlivePreferenceEnabled = false).
+        assertTrue(
+            RaftBackgroundConnectionPolicy.shouldEnableBackgroundKeepAlive(
+                fallbackApplies = false,
+                decision = Decision.Run,
+                keepAlivePreferenceEnabled = false,
+            )
+        )
+        assertTrue(
+            RaftBackgroundConnectionPolicy.shouldEnableBackgroundKeepAlive(
+                fallbackApplies = true,
+                decision = Decision.Run,
+                keepAlivePreferenceEnabled = true,
+            )
+        )
+        // GMS device without FGS (Decision.Stop("play_services_available")) MUST NEVER enable
+        // background keep-alive even when the persisted preference is true.
+        assertFalse(
+            RaftBackgroundConnectionPolicy.shouldEnableBackgroundKeepAlive(
+                fallbackApplies = false,
+                decision = Decision.Stop("play_services_available"),
+                keepAlivePreferenceEnabled = true,
+            )
+        )
         assertFalse(
             RaftBackgroundConnectionPolicy.shouldEnableBackgroundKeepAlive(
                 fallbackApplies = false,
@@ -168,10 +192,10 @@ class RaftBackgroundConnectionPolicyTest {
                 keepAlivePreferenceEnabled = false,
             )
         )
-        assertTrue(
+        assertFalse(
             RaftBackgroundConnectionPolicy.shouldEnableBackgroundKeepAlive(
                 fallbackApplies = false,
-                decision = Decision.Stop("play_services_available"),
+                decision = Decision.Stop("system_notifications_blocked"),
                 keepAlivePreferenceEnabled = true,
             )
         )

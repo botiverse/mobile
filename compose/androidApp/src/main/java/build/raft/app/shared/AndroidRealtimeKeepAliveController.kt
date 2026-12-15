@@ -210,25 +210,25 @@ internal object AndroidRealtimeKeepAliveController {
                 directGmsKeepAliveOverrideEnabled = directOverrideEnabled,
                 fcmAutoFallbackActive = gmsAutoFallbackActive,
             )
+        applyBackgroundConnectionDecision(appContext, decision, source)
         if (
             RaftBackgroundConnectionPolicy.shouldEnableBackgroundKeepAlive(
                 fallbackApplies = fcmUnavailable,
                 decision = decision,
                 keepAlivePreferenceEnabled = keepAlivePrefEnabled,
-            )
+            ) && RaftBackgroundConnectionService.active
         ) {
             AndroidAppScopeRealtimeOwner.enableBackgroundKeepAlive(
                 context = appContext,
                 source = source
             )
         } else {
-            // No Play services (or GMS override) and the service cannot run (e.g. no notification
-            // permission): without the service the OS freezes the background process anyway.
+            // Only enable background keep-alive when RaftBackgroundConnectionService actually runs
+            // or has a start pending; if stopped or start failed, disable keep-alive cleanly.
             AndroidAppScopeRealtimeOwner.disableBackgroundKeepAlive(
                 (decision as? RaftBackgroundConnectionPolicy.Decision.Stop)?.reason ?: "background_connection_stopped"
             )
         }
-        applyBackgroundConnectionDecision(appContext, decision, source)
     }
 
     fun stop(context: Context, reason: String = "unknown") {
@@ -298,20 +298,18 @@ internal object AndroidRealtimeKeepAliveController {
             serviceActive = { RaftBackgroundConnectionService.active },
             stopQueued = { RaftBackgroundConnectionService.stopQueued },
             requestStart = { source ->
-                AndroidAppScopeRealtimeOwner.enableBackgroundKeepAlive(context = appContext, source = source)
                 RaftAppLog.w(LOG_TAG, "background_connection_service_request source=$source")
                 RaftBackgroundConnectionService.start(appContext, source)
+                if (RaftBackgroundConnectionService.active) {
+                    AndroidAppScopeRealtimeOwner.enableBackgroundKeepAlive(context = appContext, source = source)
+                } else {
+                    AndroidAppScopeRealtimeOwner.disableBackgroundKeepAlive(
+                        "background_connection_service_start_request_failed"
+                    )
+                }
             },
             requestStop = { reason ->
-                if (
-                    !RaftBackgroundConnectionPolicy.shouldEnableBackgroundKeepAlive(
-                        fallbackApplies = noPlayServicesFallbackApplies(appContext),
-                        decision = RaftBackgroundConnectionPolicy.Decision.Stop(reason),
-                        keepAlivePreferenceEnabled = isForegroundKeepAliveEnabled(appContext),
-                    )
-                ) {
-                    AndroidAppScopeRealtimeOwner.disableBackgroundKeepAlive(reason)
-                }
+                AndroidAppScopeRealtimeOwner.disableBackgroundKeepAlive(reason)
                 RaftBackgroundConnectionService.stop(appContext, reason)
             },
             log = { message -> RaftAppLog.w(LOG_TAG, message) },
@@ -396,22 +394,20 @@ internal object AndroidRealtimeKeepAliveController {
         val fcmUnavailable = noPlayServicesFallbackApplies(appContext)
         val keepAlivePrefEnabled = isForegroundKeepAliveEnabled(appContext)
         val decision = currentBackgroundConnectionDecision(appContext)
+        applyBackgroundConnectionDecision(appContext, decision, source)
         if (
             RaftBackgroundConnectionPolicy.shouldEnableBackgroundKeepAlive(
                 fallbackApplies = fcmUnavailable,
                 decision = decision,
                 keepAlivePreferenceEnabled = keepAlivePrefEnabled,
-            )
+            ) && RaftBackgroundConnectionService.active
         ) {
-            if (decision == RaftBackgroundConnectionPolicy.Decision.Run) {
-                AndroidAppScopeRealtimeOwner.enableBackgroundKeepAlive(context = appContext, source = source)
-            }
+            AndroidAppScopeRealtimeOwner.enableBackgroundKeepAlive(context = appContext, source = source)
         } else {
             AndroidAppScopeRealtimeOwner.disableBackgroundKeepAlive(
                 (decision as? RaftBackgroundConnectionPolicy.Decision.Stop)?.reason ?: "background_connection_stopped"
             )
         }
-        applyBackgroundConnectionDecision(appContext, decision, source)
     }
 
     private fun backgroundConnectionDecision(
