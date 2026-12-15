@@ -6764,7 +6764,6 @@
     <string name="settings_computers_runtime_auth_upgrade_required">升級這台電腦後，即可在這裡登入</string>
     <string name="settings_computers_runtime_auth_dsh_credentials">DeepSeek Harness 不在這裡登入。它使用這台電腦上為它設定的 API 金鑰：儲存在 dsh 自己設定裡的金鑰（dsh 要求它的憑證檔案只有擁有者可讀，權限 600），或這台電腦環境裡、Agent 的「環境變數」裡的 DEEPSEEK_API_KEY。已儲存的金鑰優先。</string>
     <string name="settings_computers_runtime_auth_bottega_credentials">Bottega 不在這裡登入。每個使用它的 Agent 都用自己執行環境設定裡設定的模型供應商和 API 金鑰，而不是這台電腦上儲存的。</string>
-    <string name="settings_computers_runtime_auth_devin_credentials">Devin CLI 不在這裡登入。請在這台電腦上執行 devin auth login 登入，或在電腦環境、Agent 的「環境變數」裡設定 WINDSURF_API_KEY。</string>
     <string name="settings_computers_runtime_auth_unavailable_not_installed">在這台電腦上安裝這個執行環境的命令列工具，然後在那台電腦上重新啟動 Raft Computer。</string>
     <string name="settings_computers_runtime_auth_unavailable_install_on">在 macOS 或 Linux 上：</string>
     <string name="settings_computers_runtime_auth_unavailable_version_unsupported">在這台電腦上更新這個執行環境的命令列工具，然後在那台電腦上重新啟動 Raft Computer。</string>
@@ -7070,6 +7069,8 @@
     <string name="settings_computers_runtime_auth_error_timed_out">登入耗時過久，已停止。請再試一次。</string>
     <string name="settings_computers_runtime_auth_error_rejected">%1$s 未接受這次登入，請再試一次。</string>
     <string name="settings_computers_runtime_auth_error_not_logged_in">登入流程已結束，但 %1$s 仍未登入。請再試一次。</string>
+    <string name="settings_computers_runtime_auth_devin_error_not_logged_in">在 %2$s 上偵測到舊的 %1$s 登入但無法驗證，或登入未完成。請先登出以清除舊帳號，然後再試一次。</string>
+    <string name="settings_computers_runtime_auth_devin_signed_out_retry">已在 %2$s 登出 %1$s。現在可以重試並重新登入。</string>
     <string name="settings_computers_runtime_auth_error_interaction_failed">%1$s 要求的操作無法在此頁面顯示，請直接在該電腦上登入。</string>
     <string name="settings_computers_runtime_auth_error_process_failed">%1$s 在登入完成前就停止了，請再試一次。</string>
     <string name="settings_computers_runtime_auth_sign_out_title">要登出 %1$s 嗎？</string>

@@ -54,6 +54,7 @@ class AgentRuntimeSignInNeededTest {
         assertEquals(RuntimeAuthRuntime.Antigravity, signInRuntimeFor("antigravity"))
         assertEquals(RuntimeAuthRuntime.Grok, signInRuntimeFor("grok"))
         assertEquals(RuntimeAuthRuntime.Muse, signInRuntimeFor("muse"))
+        assertEquals(RuntimeAuthRuntime.Devin, signInRuntimeFor("devin"))
         assertEquals(RuntimeAuthRuntime.MinimaxCode, signInRuntimeFor("minimax-code"))
         // Per-provider and no-login runtimes have no single sign-in to offer.
         assertNull(signInRuntimeFor("pi"))
@@ -61,7 +62,6 @@ class AgentRuntimeSignInNeededTest {
         assertNull(signInRuntimeFor("qwen"))
         assertNull(signInRuntimeFor("dsh"))
         assertNull(signInRuntimeFor("bottega"))
-        assertNull(signInRuntimeFor("devin"))
         assertNull(signInRuntimeFor("builtin"))
         assertNull(signInRuntimeFor("kimi"))
         assertNull(signInRuntimeFor(null))
@@ -92,6 +92,22 @@ class AgentRuntimeSignInNeededTest {
         assertFalse(runtimeSignInOffered(view(RuntimeAuthStatus.Unavailable(RuntimeAuthUnavailableReason.NotInstalled)), RuntimeAuthRuntime.Kimi))
         assertFalse(runtimeSignInOffered(view(null), RuntimeAuthRuntime.Kimi))
         assertFalse(runtimeSignInOffered(null, RuntimeAuthRuntime.Kimi))
+        // An older Computer that reports Devin logged_out without Devin auth capability cannot sign it in from here.
+        val olderComputerDevin =
+            RuntimeAuthView(
+                canAct = true,
+                availability = RuntimeAuthAvailability.Ok,
+                status = mapOf(RuntimeAuthRuntime.Devin to RuntimeAuthStatus.LoggedOut()),
+                runtimes = listOf(RuntimeAuthRuntime.Claude, RuntimeAuthRuntime.Codex),
+                logoutRuntimes = listOf(RuntimeAuthRuntime.Claude, RuntimeAuthRuntime.Codex),
+            )
+        assertFalse(runtimeSignInOffered(olderComputerDevin, RuntimeAuthRuntime.Devin))
+        assertTrue(
+            runtimeSignInOffered(
+                olderComputerDevin.copy(runtimes = olderComputerDevin.runtimes.orEmpty() + RuntimeAuthRuntime.Devin),
+                RuntimeAuthRuntime.Devin,
+            )
+        )
     }
 
     @Test

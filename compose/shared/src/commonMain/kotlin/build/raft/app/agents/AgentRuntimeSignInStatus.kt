@@ -59,6 +59,7 @@ internal fun signInRuntimeFor(raftRuntimeId: String?): RuntimeAuthRuntime? {
 internal fun runtimeSignInOffered(view: RuntimeAuthView?, runtime: RuntimeAuthRuntime): Boolean =
     view?.canAct == true &&
         view.availability == RuntimeAuthAvailability.Ok &&
+        view.computerSupports(runtime) &&
         view.statusOf(runtime) is RuntimeAuthStatus.LoggedOut
 
 /**

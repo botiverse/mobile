@@ -6764,7 +6764,6 @@
     <string name="settings_computers_runtime_auth_upgrade_required">Обновите этот компьютер, чтобы входить отсюда</string>
     <string name="settings_computers_runtime_auth_dsh_credentials">В DeepSeek Harness не нужно входить отсюда. Он использует ключ API, заданный для него на этом компьютере: сохранённый в настройках самого dsh (dsh требует, чтобы файл учётных данных мог читать только владелец, режим 600), или DEEPSEEK_API_KEY в окружении компьютера либо в «Переменных окружения» агента. Сохранённый ключ важнее.</string>
     <string name="settings_computers_runtime_auth_bottega_credentials">В Bottega не нужно входить отсюда. Каждый агент на нём использует поставщика моделей и ключ API, заданные в настройках среды выполнения самого агента, а не сохранённые на этом компьютере.</string>
-    <string name="settings_computers_runtime_auth_devin_credentials">В Devin CLI нельзя войти отсюда. Выполните devin auth login на этом компьютере или задайте WINDSURF_API_KEY в окружении компьютера либо в «Переменных окружения» агента.</string>
     <string name="settings_computers_runtime_auth_unavailable_not_installed">Установите инструмент командной строки этой среды выполнения на компьютере, затем перезапустите на нём Raft Computer.</string>
     <string name="settings_computers_runtime_auth_unavailable_install_on">В macOS или Linux:</string>
     <string name="settings_computers_runtime_auth_unavailable_version_unsupported">Обновите инструмент командной строки этой среды выполнения на компьютере, затем перезапустите на нём Raft Computer.</string>
@@ -7070,6 +7069,8 @@
     <string name="settings_computers_runtime_auth_error_timed_out">Вход занял слишком много времени и был остановлен. Попробуйте ещё раз.</string>
     <string name="settings_computers_runtime_auth_error_rejected">%1$s: вход не принят. Попробуйте ещё раз.</string>
     <string name="settings_computers_runtime_auth_error_not_logged_in">Процесс входа завершился, но вход в %1$s так и не выполнен. Попробуйте ещё раз.</string>
+    <string name="settings_computers_runtime_auth_devin_error_not_logged_in">%1$s обнаружил на %2$s прежний вход, который не удалось проверить, либо вход не завершился. Сначала выйдите, чтобы удалить старый аккаунт, затем попробуйте ещё раз.</string>
+    <string name="settings_computers_runtime_auth_devin_signed_out_retry">Выход из %1$s на %2$s выполнен. Попробуйте снова, чтобы войти заново.</string>
     <string name="settings_computers_runtime_auth_error_interaction_failed">%1$s запрашивает то, что эта страница не может показать. Войдите на самом компьютере.</string>
     <string name="settings_computers_runtime_auth_error_process_failed">Процесс %1$s остановился до завершения входа. Попробуйте ещё раз.</string>
     <string name="settings_computers_runtime_auth_sign_out_title">Выйти из %1$s?</string>

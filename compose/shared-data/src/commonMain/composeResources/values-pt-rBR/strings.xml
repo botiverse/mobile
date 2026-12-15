@@ -6764,7 +6764,6 @@
     <string name="settings_computers_runtime_auth_upgrade_required">Atualize este computador para fazer login por aqui</string>
     <string name="settings_computers_runtime_auth_dsh_credentials">O DeepSeek Harness não faz login por aqui. Ele usa a chave de API configurada para ele neste computador: uma salva nas configurações do próprio dsh (o dsh exige que o arquivo de credenciais só possa ser lido pelo dono, modo 600), ou DEEPSEEK_API_KEY no ambiente do computador ou nas Variáveis de ambiente de um agente. Uma chave salva tem prioridade.</string>
     <string name="settings_computers_runtime_auth_bottega_credentials">O Bottega não faz login por aqui. Cada agente que o usa utiliza o provedor de modelos e a chave de API definidos nas configurações de runtime do próprio agente, não uma salva neste computador.</string>
-    <string name="settings_computers_runtime_auth_devin_credentials">O Devin CLI não faz login por aqui. Faça login neste computador com devin auth login ou defina WINDSURF_API_KEY no ambiente do computador ou nas Variáveis de ambiente de um agente.</string>
     <string name="settings_computers_runtime_auth_unavailable_not_installed">Instale a ferramenta de linha de comando deste runtime no computador e depois reinicie o Raft Computer nessa máquina.</string>
     <string name="settings_computers_runtime_auth_unavailable_install_on">No macOS ou Linux:</string>
     <string name="settings_computers_runtime_auth_unavailable_version_unsupported">Atualize a ferramenta de linha de comando deste runtime no computador e depois reinicie o Raft Computer nessa máquina.</string>
@@ -7070,6 +7069,8 @@
     <string name="settings_computers_runtime_auth_error_timed_out">O login demorou demais e foi interrompido. Tente novamente.</string>
     <string name="settings_computers_runtime_auth_error_rejected">O %1$s não aceitou o login. Tente novamente.</string>
     <string name="settings_computers_runtime_auth_error_not_logged_in">O processo de login terminou, mas o %1$s ainda não está conectado a uma conta. Tente novamente.</string>
+    <string name="settings_computers_runtime_auth_devin_error_not_logged_in">O %1$s encontrou um login anterior em %2$s que não pôde ser verificado, ou o login não foi concluído. Saia primeiro para limpar a conta antiga e tente novamente.</string>
+    <string name="settings_computers_runtime_auth_devin_signed_out_retry">Sessão do %1$s encerrada em %2$s. Tente novamente para entrar com uma nova conta.</string>
     <string name="settings_computers_runtime_auth_error_interaction_failed">O %1$s pediu algo que esta página não consegue exibir. Faça login diretamente no computador.</string>
     <string name="settings_computers_runtime_auth_error_process_failed">O %1$s parou antes de o login terminar. Tente novamente.</string>
     <string name="settings_computers_runtime_auth_sign_out_title">Sair do %1$s?</string>
