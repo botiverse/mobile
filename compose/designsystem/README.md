@@ -575,7 +575,12 @@ Checked with `git diff v0.7.1 v0.8.0` in raft-design:
   raft-ui's free `FitToolbarGroup`s with per-item step numbers: the order is the list
   toolbar's (raft-design responsive.md), so a page can't reorder the steps. It has no
   arrow-key roving focus (each control is its own focus stop), and a split button's pair has
-  no `role="group"` name.
+  no `role="group"` name. Its search (`FitToolbarSearch`, an `md` InputGroup on web) takes
+  the type and resting outline of the picker triggers beside it: `text-control` instead of
+  `text-field` (web's 16px only keeps iOS Safari from zooming, which a native field never
+  does), and at rest the triggers' 1dp `line-seam` outline instead of the 1.5dp `line-field`
+  border, which in dark mode (`line-strong`, near white) read as focused beside them; it takes
+  the `line-field` border while it has focus (Jasper, #proj-mobile:cf498127, task #681).
 - **Segmented content follows the finger.** raft-ui's SegmentedControl switches the view under
   it at once and has no motion spec for its sticker. On a phone `RaftSegmentedPager` puts the
   views in a pager that a sideways drag moves, like the app's tab pager, so the sticker slides with
