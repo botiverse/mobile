@@ -61,6 +61,7 @@ internal class ThreadConversationFetch(
     private val replyThreadAccessFlightKeyOf: (ReplyResolutionScope, RaftThreadScreenPayload) -> SharedReplyThreadAccessFlightKey?,
     private val seedAuthorProfiles: (serverId: String?, payload: RaftThreadScreenPayload, source: String) -> Unit,
     private val replyThreadAccessValidatedHook: () -> (suspend () -> Unit)?,
+    private val heldFactsMergeFor: (serverId: String?) -> ThreadHeldFactsMerge = { ThreadHeldFactsMerge.Legacy },
 ) {
     private val onReplyThreadAccessValidatedForTest: (suspend () -> Unit)? get() = replyThreadAccessValidatedHook()
 
@@ -133,7 +134,11 @@ internal class ThreadConversationFetch(
                     transform = { snapshot ->
                         rawPage = snapshot.rawMessagePage
                         rawServerRowCount = snapshot.rawMessagePage.page?.messages?.size ?: snapshot.rawMessageCount
-                        snapshot.toRaftThreadPayload(basePayload, session.user.id)
+                        snapshot.toRaftThreadPayload(
+                            basePayload,
+                            session.user.id,
+                            heldFacts = heldFactsMergeFor(resolutionScope.provenance.serverId),
+                        )
                     }
                 )
             } else {
@@ -290,7 +295,11 @@ internal class ThreadConversationFetch(
                 ).map { (resolvedBase, snapshot) ->
                     (snapshot
                         ?.withReplyParentMessageFromContext(resolvedBase, replyResolutionScope = replyResolutionScope)
-                        ?.toRaftThreadPayload(resolvedBase, session.user.id)
+                        ?.toRaftThreadPayload(
+                            resolvedBase,
+                            session.user.id,
+                            heldFacts = heldFactsMergeFor(replyResolutionScope.provenance.serverId),
+                        )
                         ?: resolvedBase.toEmptyReplyThreadPayload())
                         .let { if (focusMissing) it.copy(focusedTargetMissing = true) else it }
                 }
@@ -298,7 +307,11 @@ internal class ThreadConversationFetch(
                 DataResult.Content(
                     initialData.data
                         .withReplyParentMessageFromContext(fallbackBase, replyResolutionScope = replyResolutionScope)
-                        .toRaftThreadPayload(fallbackBase, session.user.id)
+                        .toRaftThreadPayload(
+                            fallbackBase,
+                            session.user.id,
+                            heldFacts = heldFactsMergeFor(replyResolutionScope.provenance.serverId),
+                        )
                         .let { if (focusMissing) it.copy(focusedTargetMissing = true) else it }
                 )
             else -> initialResult as DataResult<RaftThreadScreenPayload>
@@ -402,7 +415,11 @@ internal class ThreadConversationFetch(
                         messageStoreScopeId = replyResolutionScope.messageStoreScopeId
                     )
                     .withConversationAccessFallback(accessFallback)
-                    .toRaftThreadPayload(basePayload, session.user.id)
+                    .toRaftThreadPayload(
+                        basePayload,
+                        session.user.id,
+                        heldFacts = heldFactsMergeFor(replyResolutionScope.provenance.serverId),
+                    )
             )
         )
     }
@@ -628,7 +645,11 @@ internal class ThreadConversationFetch(
                             allowNetworkHydration = false,
                             replyResolutionScope = replyResolutionScope
                         )
-                        .toRaftThreadPayload(originResolvedBase, session.user.id)
+                        .toRaftThreadPayload(
+                            originResolvedBase,
+                            session.user.id,
+                            heldFacts = heldFactsMergeFor(replyResolutionScope.provenance.serverId),
+                        )
                         .let { if (focusMissing) it.copy(focusedTargetMissing = true) else it }
                 DataResult.Content(
                     if (payload.surfaceKind == RaftThreadSurfaceKind.ReplyThread && payload.messages.isEmpty()) {

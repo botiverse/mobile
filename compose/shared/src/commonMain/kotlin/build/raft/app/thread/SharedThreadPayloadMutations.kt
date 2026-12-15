@@ -20,6 +20,7 @@ import build.raft.app.model.MessageReaction
 import build.raft.app.model.RealtimeRefreshRequired
 import build.raft.app.resolveThreadRouteIdentity
 import build.raft.app.thread.resolveThreadRouteIdentity
+import build.raft.messagesync.core.MessageSeqConflict
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 
@@ -761,8 +762,18 @@ internal fun Message.matchesSharedThread(
 internal fun RaftThreadMessageItem.mergeRealtimeUpdate(
     update: RaftThreadMessageItem,
     reactionUpdate: List<RaftThreadReactionItem>? = null,
-    preserveExistingReactions: Boolean = false
+    preserveExistingReactions: Boolean = false,
+    heldFacts: ThreadHeldFactsMerge = ThreadHeldFactsMerge.Legacy,
+    onSeqConflict: ((messageId: String, conflict: MessageSeqConflict) -> Unit)? = null,
 ): RaftThreadMessageItem {
+    if (heldFacts == ThreadHeldFactsMerge.SyncCore) {
+        return mergedRealtimeUpdateThroughSyncCore(
+            update = update,
+            reactionUpdate = reactionUpdate,
+            preserveExistingReactions = preserveExistingReactions,
+            onSeqConflict = onSeqConflict,
+        )
+    }
     // RFC 082 (web messageStore): the live update and the sync log's copy of a card message can
     // cross; an older card revision never replaces the newer one held.
     if (isOlderMessageCardRevision(held = metadata, incoming = update.metadata)) return this

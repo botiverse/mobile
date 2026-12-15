@@ -138,7 +138,10 @@ internal class ThreadRealtimeFolding(
         synchronized(inFlightRealtimeFoldLock) { complete && this.messageIds.containsAll(messageIds) }
 
     /** The held events replayed in order through the realtime reducer (idempotent by message id). */
-    fun RaftThreadScreenPayload.withInFlightRealtimeFolded(buffer: InFlightRealtimeFold): RaftThreadScreenPayload {
+    fun RaftThreadScreenPayload.withInFlightRealtimeFolded(
+        buffer: InFlightRealtimeFold,
+        heldFacts: ThreadHeldFactsMerge = ThreadHeldFactsMerge.Legacy,
+    ): RaftThreadScreenPayload {
         val events = synchronized(inFlightRealtimeFoldLock) { buffer.events.toList() }
         return events.fold(this) { payload, held ->
             payload.applyRealtimeEvent(
@@ -147,6 +150,13 @@ internal class ThreadRealtimeFolding(
                 activeReplyParentMessageId = held.activeReplyParentMessageId,
                 shouldPreserveReactionsForRealtime = { message, userId ->
                     shouldPreserveReactionsForRealtime(message, userId)
+                },
+                heldFacts = heldFacts,
+                onSeqConflict = { messageId, conflict ->
+                    diagnosticsLogger?.invoke(
+                        "thread_merge_seq_conflict threadId=${payload.sourceThreadId.orEmpty()} " +
+                            "messageId=$messageId heldSeq=${conflict.heldSeq} incomingSeq=${conflict.incomingSeq}",
+                    )
                 },
             )
         }
@@ -431,6 +441,12 @@ internal class ThreadRealtimeFolding(
                     dataSource.refreshHeldFactsMergeFor(
                         dataSource.currentReplyCacheProvenance()?.serverId ?: currentSession?.currentServerId,
                     )
+                val logSeqConflict: (String, build.raft.messagesync.core.MessageSeqConflict) -> Unit = { messageId, conflict ->
+                    diagnosticsLogger?.invoke(
+                        "thread_merge_seq_conflict threadId=${currentPayload.sourceThreadId.orEmpty()} " +
+                            "messageId=$messageId heldSeq=${conflict.heldSeq} incomingSeq=${conflict.incomingSeq}",
+                    )
+                }
                 val realtimeGapServerSeq =
                     currentPayload.realtimeNewerGapServerSeq(
                         event = event,
@@ -470,6 +486,8 @@ internal class ThreadRealtimeFolding(
                                     shouldPreserveReactionsForRealtime = { message, userId ->
                                         shouldPreserveReactionsForRealtime(message, userId)
                                     },
+                                    heldFacts = heldFacts,
+                                    onSeqConflict = logSeqConflict,
                                 )
                                 .withAcceptedThreadRepliesProjection(acceptedRepliesProjection)
                                 .preserveStableTimelineFrom(
@@ -573,6 +591,8 @@ internal class ThreadRealtimeFolding(
                         shouldPreserveReactionsForRealtime = { message, userId ->
                             shouldPreserveReactionsForRealtime(message, userId)
                         },
+                        heldFacts = heldFacts,
+                        onSeqConflict = logSeqConflict,
                     ).withAcceptedThreadRepliesProjection(acceptedRepliesProjection)
                 val replyCountGap =
                     merged.realtimeReplyCountGap(

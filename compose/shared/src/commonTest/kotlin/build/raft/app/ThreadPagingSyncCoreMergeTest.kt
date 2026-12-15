@@ -48,11 +48,13 @@ import build.raft.app.thread.SharedThreadDataSource
 import build.raft.app.thread.SharedThreadIntent
 import build.raft.app.thread.SharedThreadStore
 import build.raft.app.thread.ThreadHeldFactsMerge
+import build.raft.app.thread.ThreadIncomingCopy
 import build.raft.app.thread.ThreadMessageDeliveryFailed
 import build.raft.app.thread.ThreadMessageDeliverySending
 import build.raft.app.thread.ThreadTransientLocalSendIdPrefix
 import build.raft.app.thread.mergePagedMessages
 import build.raft.app.thread.threadActionCard
+import build.raft.app.thread.withIncomingCopiesThroughSyncCore
 import build.raft.app.thread.withNewerServerCopiesFrom
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -511,7 +513,7 @@ class ThreadPagingSyncCoreMergeTest {
     }
 
     @Test
-    fun withNewerServerCopiesFromRespectsSyncCoreVsLegacyAndLocalSendExclusion() {
+    fun syncCoreIncomingCopiesVsLegacyNewerServerCopiesAndLocalSendExclusion() {
         val heldCard =
             row(
                 id = "m-card",
@@ -543,12 +545,12 @@ class ThreadPagingSyncCoreMergeTest {
         // 1. Local sends and unchanged rows keep exact list identity under both Legacy and SyncCore.
         val localList = listOf(sendingLocal, failedLocal)
         val localIncoming = listOf(sendingLocal.copy(body = "mutated"), failedLocal.copy(body = "mutated"))
-        assertSame(localList, localList.withNewerServerCopiesFrom(localIncoming, heldFacts = ThreadHeldFactsMerge.Legacy))
-        assertSame(localList, localList.withNewerServerCopiesFrom(localIncoming, heldFacts = ThreadHeldFactsMerge.SyncCore))
+        assertSame(localList, localList.withNewerServerCopiesFrom(localIncoming))
+        assertSame(localList, localList.withIncomingCopiesThroughSyncCore(localIncoming, ThreadIncomingCopy.SparsePatch))
 
         val unchangedList = listOf(heldCard)
-        assertSame(unchangedList, unchangedList.withNewerServerCopiesFrom(listOf(heldCard.copy()), heldFacts = ThreadHeldFactsMerge.Legacy))
-        assertSame(unchangedList, unchangedList.withNewerServerCopiesFrom(listOf(heldCard.copy()), heldFacts = ThreadHeldFactsMerge.SyncCore))
+        assertSame(unchangedList, unchangedList.withNewerServerCopiesFrom(listOf(heldCard.copy())))
+        assertSame(unchangedList, unchangedList.withIncomingCopiesThroughSyncCore(listOf(heldCard.copy()), ThreadIncomingCopy.SparsePatch))
 
         // 2. Newer card revision replaces held card; sparse empty reactions keep held reactions (D5).
         val newerCardPage =
@@ -561,11 +563,13 @@ class ThreadPagingSyncCoreMergeTest {
                     reactions = emptyList(),
                 ),
             )
-        for (mode in listOf(ThreadHeldFactsMerge.Legacy, ThreadHeldFactsMerge.SyncCore)) {
-            val upgraded = listOf(heldCard).withNewerServerCopiesFrom(newerCardPage, heldFacts = mode).single()
-            assertEquals("4", upgraded.metadata["messageCard.revision"], "mode=$mode")
-            assertEquals("""{"header":"r4"}""", upgraded.metadata["messageCard.card"], "mode=$mode")
-            assertEquals(listOf(thumbsUp), upgraded.reactions, "mode=$mode keeps sparse held reactions (D5)")
+        for ((label, upgraded) in listOf(
+            "Legacy" to listOf(heldCard).withNewerServerCopiesFrom(newerCardPage).single(),
+            "SyncCore" to listOf(heldCard).withIncomingCopiesThroughSyncCore(newerCardPage, ThreadIncomingCopy.SparsePatch).single(),
+        )) {
+            assertEquals("4", upgraded.metadata["messageCard.revision"], "mode=$label")
+            assertEquals("""{"header":"r4"}""", upgraded.metadata["messageCard.card"], "mode=$label")
+            assertEquals(listOf(thumbsUp), upgraded.reactions, "mode=$label keeps sparse held reactions (D5)")
         }
 
         // 3. Older card revision never replaces newer held card under both Legacy and SyncCore.
@@ -579,11 +583,14 @@ class ThreadPagingSyncCoreMergeTest {
                     reactions = listOf(party),
                 ),
             )
-        for (mode in listOf(ThreadHeldFactsMerge.Legacy, ThreadHeldFactsMerge.SyncCore)) {
+        for ((label, mergeFn) in listOf<Pair<String, (List<RaftThreadMessageItem>) -> List<RaftThreadMessageItem>>>(
+            "Legacy" to { held -> held.withNewerServerCopiesFrom(olderCardPage) },
+            "SyncCore" to { held -> held.withIncomingCopiesThroughSyncCore(olderCardPage, ThreadIncomingCopy.SparsePatch) },
+        )) {
             val keptList = listOf(heldCard)
-            val result = keptList.withNewerServerCopiesFrom(olderCardPage, heldFacts = mode)
-            assertSame(keptList, result, "mode=$mode must refuse older card revision and reuse list")
-            assertEquals("3", result.single().metadata["messageCard.revision"], "mode=$mode")
+            val result = mergeFn(keptList)
+            assertSame(keptList, result, "mode=$label must refuse older card revision and reuse list")
+            assertEquals("3", result.single().metadata["messageCard.revision"], "mode=$label")
         }
 
         // 4. Older bodyRevision + stale open card (`frozen` -> `prepared`) with a new reaction:
@@ -600,14 +607,14 @@ class ThreadPagingSyncCoreMergeTest {
                     reactions = listOf(party),
                 ),
             )
-        val syncCoreOpen = listOf(heldEditedOpenCard).withNewerServerCopiesFrom(staleOlderBodyPage, heldFacts = ThreadHeldFactsMerge.SyncCore).single()
+        val syncCoreOpen = listOf(heldEditedOpenCard).withIncomingCopiesThroughSyncCore(staleOlderBodyPage, ThreadIncomingCopy.SparsePatch).single()
         assertEquals("edited body", syncCoreOpen.body)
         assertEquals(2L, syncCoreOpen.bodyRevision)
         assertEquals("2026-12-14T10:05:00Z", syncCoreOpen.editedAt)
         assertEquals("frozen", syncCoreOpen.threadActionCard()?.state, "SyncCore blocks older-body open-card downgrade")
         assertEquals(listOf(party), syncCoreOpen.reactions, "SyncCore D3 lets fresh reaction land")
 
-        val legacyOpen = listOf(heldEditedOpenCard).withNewerServerCopiesFrom(staleOlderBodyPage, heldFacts = ThreadHeldFactsMerge.Legacy).single()
+        val legacyOpen = listOf(heldEditedOpenCard).withNewerServerCopiesFrom(staleOlderBodyPage).single()
         assertEquals("edited body", legacyOpen.body)
         assertEquals("prepared", legacyOpen.threadActionCard()?.state, "Legacy stays 100% unchanged when flag OFF")
     }

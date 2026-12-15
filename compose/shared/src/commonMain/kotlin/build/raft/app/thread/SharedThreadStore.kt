@@ -620,8 +620,11 @@ internal class SharedThreadStore(
     private fun InFlightRealtimeFold.holdsAll(messageIds: Set<String>): Boolean =
         with(threadRealtimeFolding) { this@holdsAll.holdsAll(messageIds) }
 
-    private fun RaftThreadScreenPayload.withInFlightRealtimeFolded(buffer: InFlightRealtimeFold): RaftThreadScreenPayload =
-        with(threadRealtimeFolding) { this@withInFlightRealtimeFolded.withInFlightRealtimeFolded(buffer) }
+    private fun RaftThreadScreenPayload.withInFlightRealtimeFolded(
+        buffer: InFlightRealtimeFold,
+        heldFacts: ThreadHeldFactsMerge = ThreadHeldFactsMerge.Legacy,
+    ): RaftThreadScreenPayload =
+        with(threadRealtimeFolding) { this@withInFlightRealtimeFolded.withInFlightRealtimeFolded(buffer, heldFacts) }
 
     internal data class LoadOlderState(
         val id: Long,
@@ -3172,7 +3175,7 @@ internal class SharedThreadStore(
                             // CAS loop so reaction-guard consumption never repeats across CAS retries.
                             val foldedNextPayload =
                                 if (result is DataResult.Content) {
-                                    nextPayload.withInFlightRealtimeFolded(realtimeFold)
+                                    nextPayload.withInFlightRealtimeFolded(realtimeFold, heldFacts = refreshHeldFactsMerge)
                                 } else {
                                     nextPayload
                                 }
@@ -5074,7 +5077,13 @@ internal class SharedThreadStore(
     private fun clearReactionRealtimeGuards(messageId: String) = threadRealtimeFolding.clearReactionRealtimeGuards(messageId)
 
     private suspend fun applyActionCard(messageId: String, card: ThreadActionCard) {
-        reducePayloadPatchAndCache(cachePayload = true) { payload -> payload.withActionCard(messageId, card) }
+        val heldFacts =
+            dataSource.refreshHeldFactsMergeFor(
+                dataSource.currentReplyCacheProvenance()?.serverId ?: dataSource.readSession()?.currentServerId,
+            )
+        reducePayloadPatchAndCache(cachePayload = true) { payload ->
+            payload.withActionCard(messageId, card, heldFacts = heldFacts)
+        }
         publishActionCardUpdateToSyncCore(messageId, card)
     }
 
