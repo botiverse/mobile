@@ -6,6 +6,8 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.ui.test.click
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -201,6 +203,58 @@ class ThreadVoiceDictationUiTest {
             }
 
             onNodeWithTag(ThreadVoiceDictationButtonTestTag, useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w900dp-h700dp-xxhdpi-keysexposed-qwerty")
+    fun splitPaneUsesTighterGapsBeforeFoldingAndKeepsMicAndSend() =
+        runRobolectricComposeUiTest {
+            val pane = androidx.compose.runtime.mutableStateOf(320.dp)
+            var sends = 0
+            setContent {
+                val scope = rememberCoroutineScope()
+                val host = remember {
+                    ThreadVoiceDictationHost(
+                        flagEnabled = true, viewerIsGuest = false, recorderAvailable = true,
+                        serverId = "srv-1", channelId = "pane", threadId = null, languageHint = "en",
+                        controller = VoiceDictationV2Controller(
+                            permitApi = FakePermitApi { VoiceDictationV2PermitOutcome.Issued(samplePermit()) },
+                            streamConnector = FakeStreamConnector(FakeStreamConnection()),
+                            scope = scope,
+                            audioRecorderProvider = { FakeRecorder() },
+                        ),
+                    )
+                }
+                val expand = remember { ThreadComposerExpandState() }
+                RaftDesignSystemTheme {
+                    CompositionLocalProvider(
+                        LocalThreadVoiceDictationHost provides host,
+                        LocalThreadComposerExpandState provides expand,
+                    ) {
+                        Box(Modifier.requiredWidth(pane.value)) {
+                            ThreadComposerContent(
+                                surface = ThreadComposerSurface(channelId = "pane"),
+                                state = ThreadComposerUiState(instanceId = "split-pane", seedText = "Hello"),
+                                onEvent = { action, _, _, _ -> if (action == "send") sends++ },
+                                hardwareKeyboardConnected = true,
+                                attachmentPreviewEnabled = true,
+                            )
+                        }
+                    }
+                }
+            }
+            onNodeWithContentDescription("Attach file").assertIsDisplayed()
+            onNodeWithText("As task").assertIsDisplayed()
+            onNodeWithContentDescription("Expand").assertIsDisplayed()
+            onNodeWithContentDescription("Voice dictation").assertIsDisplayed()
+            onNodeWithContentDescription("Send").assertIsDisplayed()
+            runOnIdle { pane.value = 180.dp }
+            waitForIdle()
+            onNodeWithContentDescription("Add").assertIsDisplayed()
+            onNodeWithContentDescription("Voice dictation").assertIsDisplayed()
+            onNodeWithContentDescription("Send").assertIsDisplayed().performTouchInput { click() }
+            waitForIdle()
+            assertEquals(1, sends)
         }
 
     @Test
