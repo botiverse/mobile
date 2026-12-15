@@ -24,6 +24,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.unit.dp
+import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.RaftAndroidSqlDatabaseContext
 import build.raft.app.data.RaftComposerSendKey
 import kotlin.test.Test
@@ -132,12 +133,18 @@ class ThreadComposerSendKeyUiTest {
                 composerSendKey = RaftComposerSendKey.ModEnter,
                 hardwareKeyboardConnected = true,
                 composerSendKeyEnabled = false,
-                paneWidth = 260.dp,
+                paneWidth = 240.dp,
             )
             onNode(hasSetTextAction()).performTextInput("send from split view")
             waitForIdle()
             onNodeWithTag(ThreadComposerSendKeyHintTestTag, useUnmergedTree = true).assertDoesNotExist()
-            onNodeWithTag("composer-as-task-toggle").assertIsDisplayed()
+            onNodeWithContentDescription("Add").assertIsDisplayed().performTouchInput { click() }
+            waitForIdle()
+            onNodeWithText("Expand").assertIsDisplayed()
+            onNodeWithText("As task").performTouchInput { click() }
+            waitForIdle()
+            assertEquals(1, events.count { it.first == "toggleAsTask" })
+            onNodeWithContentDescription("As task").assertIsDisplayed()
             onNodeWithContentDescription("Send").assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
             waitForIdle()
             assertEquals(1, events.count { it.first == "send" })
@@ -154,7 +161,7 @@ class ThreadComposerSendKeyUiTest {
             )
             onNode(hasSetTextAction()).performTextInput("hello")
             waitForIdle()
-            onNodeWithTag("composer-add-menu").assertIsDisplayed().performTouchInput { click() }
+            onNodeWithContentDescription("Add").assertIsDisplayed().performTouchInput { click() }
             waitForIdle()
             onNodeWithText("Attach file").assertIsDisplayed().performTouchInput { click() }
             waitForIdle()
@@ -173,28 +180,30 @@ class ThreadComposerSendKeyUiTest {
         RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
         val events = mutableListOf<Pair<String, String?>>()
         setContent {
-            val portal = remember { ThreadComposerSuggestionPortalState() }
-            val expand = remember { ThreadComposerExpandState() }
-            Box(Modifier.requiredWidthIn(max = paneWidth).fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                CompositionLocalProvider(
-                    LocalThreadComposerSuggestionPortal provides portal,
-                    LocalThreadComposerExpandState provides expand,
-                ) {
-                    ThreadComposerContent(
-                        surface = ThreadComposerSurface(channelId = "c1"),
-                        state = ThreadComposerUiState(instanceId = "send-key-test"),
-                        onEvent = { action, value, _, _ -> events += action to value },
-                        onKeyboardHeightChange = {},
-                        contentPaddingTop = 0.dp,
-                        contentPaddingBottom = 0.dp,
-                        composerSendKeyEnabled = composerSendKeyEnabled,
-                        attachmentPreviewEnabled = true,
-                        composerSendKey = composerSendKey,
-                        hardwareKeyboardConnected = hardwareKeyboardConnected,
-                    )
+            RaftDesignSystemTheme {
+                val portal = remember { ThreadComposerSuggestionPortalState() }
+                val expand = remember { ThreadComposerExpandState() }
+                Box(Modifier.requiredWidthIn(max = paneWidth).fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                    CompositionLocalProvider(
+                        LocalThreadComposerSuggestionPortal provides portal,
+                        LocalThreadComposerExpandState provides expand,
+                    ) {
+                        ThreadComposerContent(
+                            surface = ThreadComposerSurface(channelId = "c1"),
+                            state = ThreadComposerUiState(instanceId = "send-key-test"),
+                            onEvent = { action, value, _, _ -> events += action to value },
+                            onKeyboardHeightChange = {},
+                            contentPaddingTop = 0.dp,
+                            contentPaddingBottom = 0.dp,
+                            composerSendKeyEnabled = composerSendKeyEnabled,
+                            attachmentPreviewEnabled = true,
+                            composerSendKey = composerSendKey,
+                            hardwareKeyboardConnected = hardwareKeyboardConnected,
+                        )
+                    }
                 }
+                ThreadComposerSuggestionPortalHost(portal)
             }
-            ThreadComposerSuggestionPortalHost(portal)
         }
         return events
     }

@@ -4855,8 +4855,8 @@ private fun ThreadComposerToolbarRow(
                     }
                 }
             },
-            compactAttachments = {
-                if (state.attachmentActionsEnabled) {
+            compactMenu = {
+                if (state.attachmentActionsEnabled || surface.showTaskButton || (canExpandComposer && !composerExpanded)) {
                     var open by remember(state.instanceId, composerEnabled) { mutableStateOf(false) }
                     fun choose(action: String) {
                         open = false
@@ -4867,36 +4867,48 @@ private fun ThreadComposerToolbarRow(
                             icon = RaftLucideIconName.Plus,
                             enabled = composerEnabled,
                             contentDescription = stringResource(Res.string.common_add),
-                            modifier = Modifier.testTag("composer-add-menu"),
+                            modifier = Modifier.threadComposerSuggestionKeepsEditorFocus(),
                             onClick = { open = true },
                         )
                         RaftDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                            RaftMenuItem(
-                                text = stringResource(Res.string.composer_add_image),
-                                onClick = { choose(threadComposerImageAction(longPress = false)) },
-                            )
-                            if (cameraAvailable) {
+                            if (state.attachmentActionsEnabled) {
                                 RaftMenuItem(
-                                    text = stringResource(Res.string.composer_take_photo),
-                                    onClick = { choose(threadComposerImageAction(longPress = true)) },
+                                    text = stringResource(Res.string.composer_add_image),
+                                    onClick = { choose(threadComposerImageAction(longPress = false)) },
+                                )
+                                if (cameraAvailable) {
+                                    RaftMenuItem(
+                                        text = stringResource(Res.string.composer_take_photo),
+                                        onClick = { choose(threadComposerImageAction(longPress = true)) },
+                                    )
+                                }
+                                RaftMenuItem(
+                                    text = stringResource(Res.string.composer_attach_file),
+                                    onClick = { choose("attachFile") },
                                 )
                             }
-                            RaftMenuItem(
-                                text = stringResource(Res.string.composer_attach_file),
-                                onClick = { choose("attachFile") },
-                            )
+                            if (surface.showTaskButton) {
+                                RaftMenuItem(
+                                    text = stringResource(Res.string.thread_composer_as_task),
+                                    checked = asTask,
+                                    onClick = { open = false; onToggleAsTask(!asTask) },
+                                )
+                            }
+                            if (canExpandComposer && !composerExpanded) {
+                                RaftMenuItem(
+                                    text = stringResource(Res.string.composer_expand),
+                                    onClick = { open = false; onExpandToggle() },
+                                )
+                            }
                         }
                     }
                 }
             },
-            controls = {
+            task = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(ThreadComposerRightActionGroupSpacing)
                 ) {
-                    if (isSegmentedQuoteComposer) {
-                        ThreadComposerQuoteCountBadge(count = quoteCount)
-                    }
                     if (surface.showTaskButton) {
                         Row(
                             modifier = Modifier
@@ -4924,13 +4936,28 @@ private fun ThreadComposerToolbarRow(
                             )
                         }
                     }
-                    ThreadVoiceDictationToolbarButton(
-                        host = voiceDictationHost,
-                        composerEditable = composerEnabled,
-                        onStart = onStartVoiceDictation,
-                        modifier = Modifier.threadComposerSuggestionKeepsEditorFocus(),
+                }
+            },
+            voice = {
+                ThreadVoiceDictationToolbarButton(
+                    host = voiceDictationHost,
+                    composerEditable = composerEnabled,
+                    onStart = onStartVoiceDictation,
+                    modifier = Modifier.threadComposerSuggestionKeepsEditorFocus(),
+                )
+            },
+            activeTask = {
+                if (surface.showTaskButton && asTask) {
+                    ComposerIconButton(
+                        icon = RaftLucideIconName.SquareCheckBig,
+                        enabled = composerEnabled,
+                        contentDescription = stringResource(Res.string.thread_composer_as_task),
+                        onClick = { onToggleAsTask(false) },
                     )
                 }
+            },
+            quote = {
+                if (isSegmentedQuoteComposer) ThreadComposerQuoteCountBadge(count = quoteCount)
             },
             expand = {
                 if (canExpandComposer && !composerExpanded) {
@@ -4975,8 +5002,11 @@ private fun ThreadComposerToolbarRow(
 @Composable
 private fun RaftComposerToolbarLayout(
     attachments: @Composable () -> Unit,
-    compactAttachments: @Composable () -> Unit,
-    controls: @Composable () -> Unit,
+    compactMenu: @Composable () -> Unit,
+    task: @Composable () -> Unit,
+    voice: @Composable () -> Unit,
+    activeTask: @Composable () -> Unit,
+    quote: @Composable () -> Unit,
     expand: @Composable () -> Unit,
     send: @Composable () -> Unit,
 ) {
@@ -4985,46 +5015,50 @@ private fun RaftComposerToolbarLayout(
             .fillMaxWidth().heightIn(min = ThreadComposerToolbarMinHeight),
         content = {
             Box { attachments() }
-            Box { compactAttachments() }
-            Box { controls() }
+            Box { compactMenu() }
+            Box { task() }
             Box { expand() }
             Box { send() }
+            Box { voice() }
+            Box { activeTask() }
+            Box { quote() }
         },
     ) { children, constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val gap = ThreadComposerRightActionGroupSpacing.roundToPx()
         val submit = children[4].measure(loose)
-        val add = children[1].measure(loose)
+        val mic = children[5].measure(loose)
         val files = children[0].measure(loose)
+        val add = children[1].measure(loose)
+        val taskLabel = children[2].measure(loose)
         val toggle = children[3].measure(loose)
-        fun occupied(width: Int) = if (width > 0) width + gap else 0
-        // Reserve Send and access to attachments before allowing the task label to grow.
-        val remaining = if (constraints.hasBoundedWidth) {
-            (constraints.maxWidth - submit.width - gap - occupied(add.width)).coerceAtLeast(0)
-        } else Constraints.Infinity
-        val actions = children[2].measure(loose.copy(maxWidth = remaining))
-        val endWidth = submit.width + occupied(actions.width)
-        val available = constraints.maxWidth - endWidth
-        val start = if (occupied(files.width) <= available) files else add
-        val showExpand = start === files && occupied(files.width) + occupied(toggle.width) <= available
-        val width = constraints.constrainWidth(
-            if (constraints.hasBoundedWidth) constraints.maxWidth
-            else occupied(start.width) + endWidth + occupied(toggle.width)
-        )
+        val selectedTask = children[6].measure(loose)
+        val count = children[7].measure(loose)
+        fun Placeable.space() = if (width > 0) width + gap else 0
+        // Measure real controls at this locale and font scale. Voice and Send
+        // are never overflow actions. Only a pane that cannot fit the full bar folds.
+        val fullWidth = submit.width + mic.space() + files.space() + taskLabel.space() + toggle.space() + count.space()
+        val compact = fullWidth > constraints.maxWidth
+        val start = if (compact) add else files
+        val taskControl = if (compact) selectedTask else taskLabel
+        val width = constraints.constrainWidth(fullWidth)
         val height = constraints.constrainHeight(
-            maxOf(submit.height, actions.height, start.height, if (showExpand) toggle.height else 0)
+            maxOf(submit.height, mic.height, taskControl.height, start.height, count.height, if (compact) 0 else toggle.height)
         )
         layout(width, height) {
             var end = width
             fun placeEnd(item: Placeable) {
+                if (item.width == 0) return
                 end -= item.width
                 item.placeRelative(end, (height - item.height) / 2)
                 end -= gap
             }
             placeEnd(submit)
-            if (showExpand && toggle.width > 0) placeEnd(toggle)
-            if (actions.width > 0) placeEnd(actions)
+            if (!compact) placeEnd(toggle)
+            placeEnd(mic)
             if (start.width <= end) start.placeRelative(0, (height - start.height) / 2)
+            if (taskControl.width <= end - start.space()) placeEnd(taskControl)
+            if (count.width <= end - start.space()) placeEnd(count)
         }
     }
 }
