@@ -26,7 +26,7 @@ class AdaptiveListPaneWidthTest {
         assertEquals(200f, raftListPanePreferredWidthDp(sidebar, "100"))
         assertEquals(400f, raftListPanePreferredWidthDp(sidebar, "9000"))
         assertEquals(420f, raftListPanePreferredWidthDp(list, "420"))
-        assertEquals(240f, raftListPanePreferredWidthDp(list, "100"))
+        assertEquals(320f, raftListPanePreferredWidthDp(list, "100"))
         assertEquals(640f, raftListPanePreferredWidthDp(list, "9000"))
         // Round trip through what a finished drag saves.
         assertEquals(433f, raftListPanePreferredWidthDp(list, raftListPaneStoredWidth(list, 433.7f)))
@@ -34,9 +34,9 @@ class AdaptiveListPaneWidthTest {
     }
 
     @Test fun theOldSingleWidthCarriesIntoEveryKindClamped() {
-        // Pre-#20 range was 280..520: a dragged 300 stays 300 in both kinds, 520 is 400 / 520.
+        // Pre-#20 range was 280..520: a dragged 300 stays 300 in sidebar and clamps to list's 320 minimum, 520 is 400 / 520.
         assertEquals(300f, raftListPanePreferredWidthDp(sidebar, null, "300"))
-        assertEquals(300f, raftListPanePreferredWidthDp(list, null, "300"))
+        assertEquals(320f, raftListPanePreferredWidthDp(list, null, "300"))
         assertEquals(400f, raftListPanePreferredWidthDp(sidebar, null, "520"))
         assertEquals(520f, raftListPanePreferredWidthDp(list, null, "520"))
         // A kind's own value wins over the old one; an invalid own value falls back to it.
@@ -56,12 +56,12 @@ class AdaptiveListPaneWidthTest {
         assertEquals(400f, raftListPaneWidthDp(sidebar, 900f, 2000f))
         assertEquals(200f, raftListPaneWidthDp(sidebar, 10f, 2000f))
         assertEquals(640f, raftListPaneWidthDp(list, 900f, 2000f))
-        assertEquals(240f, raftListPaneWidthDp(list, 10f, 2000f))
+        assertEquals(320f, raftListPaneWidthDp(list, 10f, 2000f))
         // A 600dp list in an 800dp row: the main keeps 360dp, the list gets 439dp.
         val clamped = raftListPaneWidthDp(list, 600f, 800f)
         assertEquals(800f - RAFT_LIST_PANE_DIVIDER_DP - RAFT_LIST_PANE_MAIN_MIN_DP, clamped)
         // A row too small for both minimums keeps the list minimum rather than collapsing it.
-        assertEquals(240f, raftListPaneWidthDp(list, 380f, 500f))
+        assertEquals(320f, raftListPaneWidthDp(list, 380f, 500f))
         assertEquals(200f, raftListPaneWidthDp(sidebar, 240f, 500f))
     }
 
@@ -93,11 +93,11 @@ class AdaptiveListPaneWidthTest {
         assertFalse(raftListPaneDragCollapses(touch, sidebar, 240f, -81f, released = false))
         assertFalse(raftListPaneDragCollapses(touch, sidebar, 240f, -81f, released = true))
         assertFalse(raftListPaneDragCollapses(touch, sidebar, 240f, -230f, released = false))
-        // Let go under half the minimum from the list's start: 100 for the sidebar (minimum 200), 120 for the list.
+        // Let go under half the minimum from the list's start: 100 for the sidebar (minimum 200), 160 for the list (minimum 320).
         assertFalse(raftListPaneDragCollapses(touch, sidebar, 240f, -140f, released = true))
         assertTrue(raftListPaneDragCollapses(touch, sidebar, 240f, -141f, released = true))
-        assertFalse(raftListPaneDragCollapses(touch, list, 380f, -260f, released = true))
-        assertTrue(raftListPaneDragCollapses(touch, list, 380f, -261f, released = true))
+        assertFalse(raftListPaneDragCollapses(touch, list, 380f, -220f, released = true))
+        assertTrue(raftListPaneDragCollapses(touch, list, 380f, -221f, released = true))
     }
 
     @Test fun withAFinePointerTheListSnapsClosedFortyPastItsMinimumWhileHeld() {
@@ -105,8 +105,9 @@ class AdaptiveListPaneWidthTest {
         // web ColumnResizeHandle SNAP_PAST_END: `reach < min - 40`, before any clamp, while the edge is held.
         assertFalse(raftListPaneDragCollapses(fine, sidebar, 240f, -80f, released = false))
         assertTrue(raftListPaneDragCollapses(fine, sidebar, 240f, -81f, released = false))
-        // The list's minimum is 240: its line is at 200.
-        assertTrue(raftListPaneDragCollapses(fine, list, 380f, -181f, released = false))
+        // The list's minimum is 320: its line is at 280.
+        assertFalse(raftListPaneDragCollapses(fine, list, 380f, -100f, released = false))
+        assertTrue(raftListPaneDragCollapses(fine, list, 380f, -101f, released = false))
         // Back across the line while still held, it shows again; letting go keeps what shows.
         assertFalse(raftListPaneDragCollapses(fine, sidebar, 240f, -20f, released = false))
         assertTrue(raftListPaneDragCollapses(fine, sidebar, 240f, -81f, released = true))

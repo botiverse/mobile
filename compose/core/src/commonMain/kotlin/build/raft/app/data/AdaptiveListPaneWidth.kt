@@ -23,8 +23,8 @@ enum class RaftListPaneKind(
     /** Web `sidebar`: 240 (200–400). */
     Sidebar(240f, 200f, 400f, "mobile:adaptive_list_pane_width_dp:sidebar"),
 
-    /** Web `list` (Activity / Search list beside a picked item): 380 (240–640). */
-    List(380f, 240f, 640f, "mobile:adaptive_list_pane_width_dp:list"),
+    /** Web `list` (Activity / Search list beside a picked item, slock#19288 / rd#1684): 380 (320–640). */
+    List(380f, 320f, 640f, "mobile:adaptive_list_pane_width_dp:list"),
 }
 
 /** The single width saved before artin task #20; read once into every kind (clamped), then removed. */

@@ -19,6 +19,7 @@ import build.raft.designsystem.theme.LocalRaftMisuse
 import build.raft.designsystem.theme.LocalRaftStrings
 import build.raft.designsystem.theme.RaftAppearance
 import build.raft.designsystem.theme.RaftFonts
+import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.designsystem.theme.RaftStrings
 import build.raft.designsystem.theme.RaftTheme
 
@@ -57,6 +58,7 @@ internal fun RaftDesignSystemTheme(content: @Composable () -> Unit) =
 internal fun RaftDesignSystemTheme(
     forceDark: Boolean,
     shortHead: Boolean? = null,
+    pointerInput: RaftPointerInput? = null,
     content: @Composable () -> Unit,
 ) {
     RaftProvideResourceEnvironment {
@@ -77,6 +79,7 @@ internal fun RaftDesignSystemTheme(
                 localeList = RaftUiTextLocaleState.localeList,
                 raftTheme = RaftAppThemeState.raftTheme,
                 decor = RaftAppThemeState.decor,
+                pointerInput = pointerInput,
                 shortHead = shortHead,
             ) {
                 // The app's own RaftType roles follow the scale this theme resolved (wide from the wide

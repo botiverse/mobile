@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
@@ -94,6 +95,8 @@ class ThreadOutlineRailUiTest {
         scale: RaftScale,
         jumps: MutableList<String>,
         originMessage: RaftThreadMessageItem? = null,
+        pointerInput: RaftPointerInput = RaftPointerInput.Touch,
+        listWidth: Dp = if (scale == RaftScale.Wide) 600.dp else 390.dp,
     ) =
         setContent {
             val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
@@ -103,7 +106,7 @@ class ThreadOutlineRailUiTest {
                 LocalThreadHeaderMenuEventBus provides QuietEventBus,
                 LocalThreadActionCardSpecHost provides ThreadActionCardSpecHost(viewerUserId = "u1"),
             ) {
-                RaftTheme(scale = scale, pointerInput = RaftPointerInput.Touch) {
+                RaftTheme(scale = scale, pointerInput = pointerInput) {
                     val outline = rememberThreadOutlineState("thread-1")
                     LaunchedEffect(outline) { outline?.loadNewest() }
                     Column(Modifier.fillMaxSize()) {
@@ -128,7 +131,7 @@ class ThreadOutlineRailUiTest {
                                 viewport = { ThreadOutlineViewport(emptyList()) },
                                 jumpTargetId = null,
                                 jumpNonce = 0,
-                                listWidth = if (scale == RaftScale.Wide) 600.dp else 390.dp,
+                                listWidth = listWidth,
                                 formatTime = { "06:00" },
                                 onJump = { jumps += it },
                             )
@@ -139,18 +142,44 @@ class ThreadOutlineRailUiTest {
         }
 
     @Test
-    fun aTouchTabletTapsTheRailToOpenTheListAndARowToJumpThere() =
+    fun wideFinePointerShowsRailFrom600dpAndHidesBelow600dp() =
         runRobolectricComposeUiTest {
             val jumps = mutableListOf<String>()
-            showThread(FakeApi(), RaftScale.Wide, jumps)
+            showThread(FakeApi(), RaftScale.Wide, jumps, pointerInput = RaftPointerInput.Fine, listWidth = 600.dp)
             onNodeWithTag(ThreadOutlineCardTestTag).assertDoesNotExist()
             onNodeWithTag(ThreadOutlineRailTestTag).assertExists().performClick()
             onNodeWithTag(ThreadOutlineCardTestTag).assertExists()
             onNodeWithTag(threadOutlineRowTestTag("r2")).assertExists().performClick()
             assertEquals(listOf("r2"), jumps)
-            // A finger's list closes on the jump.
-            onNodeWithTag(ThreadOutlineCardTestTag).assertDoesNotExist()
             onNodeWithTag(ThreadOutlineRailTestTag).assertExists()
+        }
+
+    @Test
+    fun wideFinePointerUnder600dpHidesRailAndOffersTimelineInMenu() =
+        runRobolectricComposeUiTest {
+            val jumps = mutableListOf<String>()
+            showThread(FakeApi(), RaftScale.Wide, jumps, pointerInput = RaftPointerInput.Fine, listWidth = 599.dp)
+            onNodeWithTag(ThreadOutlineRailTestTag).assertDoesNotExist()
+            onNodeWithContentDescription("Thread panel menu").performClick()
+            onNodeWithText("Timeline").assertExists().performClick()
+            onNodeWithTag(ThreadOutlineSheetTestTag).assertExists()
+            onNodeWithTag(threadOutlineSheetRowTestTag("r2")).assertExists().performClick()
+            assertEquals(listOf("r2"), jumps)
+            onNodeWithTag(ThreadOutlineSheetTestTag).assertDoesNotExist()
+        }
+
+    @Test
+    fun wideTouchTabletHidesRailAndUsesMenuTimeline() =
+        runRobolectricComposeUiTest {
+            val jumps = mutableListOf<String>()
+            showThread(FakeApi(), RaftScale.Wide, jumps, pointerInput = RaftPointerInput.Touch, listWidth = 744.dp)
+            onNodeWithTag(ThreadOutlineRailTestTag).assertDoesNotExist()
+            onNodeWithContentDescription("Thread panel menu").performClick()
+            onNodeWithText("Timeline").assertExists().performClick()
+            onNodeWithTag(ThreadOutlineSheetTestTag).assertExists()
+            onNodeWithTag(threadOutlineSheetRowTestTag("r3")).assertExists().performClick()
+            assertEquals(listOf("r3"), jumps)
+            onNodeWithTag(ThreadOutlineSheetTestTag).assertDoesNotExist()
         }
 
     @Test

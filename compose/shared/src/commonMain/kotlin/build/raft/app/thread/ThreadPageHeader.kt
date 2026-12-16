@@ -220,6 +220,7 @@ import build.raft.app.EmptyRaftAgentStatusResolver
 import build.raft.app.members.EmptyRaftMemberAvatarResolver
 import build.raft.app.shell.LocalRaftNativeNavBar
 import build.raft.app.shell.LocalRaftNativeNavBarScript
+import build.raft.app.shell.LocalRaftResultsListFoldBack
 import build.raft.app.shell.LocalRaftSidePanePage
 import build.raft.app.LocalRaftTaskColumnHead
 import build.raft.app.shell.LocalRaftWindowHorizontalSafeArea
@@ -575,8 +576,13 @@ internal fun ThreadPageHeader(
     // The Tasks page's task column (RaftTasksTaskColumn.kt; web TaskConversationBar beside the
     // list) and wide Activity's opened task pane (#proj-mobile:#494; web InboxContentRoute /
     // TaskContentSlot): Close (and Expand in Tasks) end the head, also while the page is loading.
+    // When Activity's results list is folded (slock#19288 / #proj-mobile:#698), Back replaces ×.
     val taskColumnHead =
-        LocalRaftTaskColumnHead.current?.takeIf { !it.taskConversationOnly || taskConversation }
+        if (LocalRaftResultsListFoldBack.current != null) {
+            null
+        } else {
+            LocalRaftTaskColumnHead.current?.takeIf { !it.taskConversationOnly || taskConversation }
+        }
     // The reply thread's column on the wide layout (a side pane, LocalRaftSidePanePage; web ThreadPanelHeader
     // presentation "side"): Close ends the head and closes the column only, the channel staying; no Back, the
     // column holds no page under the thread (raftSidePaneHeadButtons).

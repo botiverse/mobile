@@ -687,6 +687,17 @@ class RaftPaneGridLeadingColumn(
      */
     val onCrowdsRowChange: ((Boolean) -> Unit)? = null,
     /**
+     * Content minimum of the main pane itself (`360` for a conversation/task/thread, `480` for an
+     * Artifact opened directly from Activity or Search; web `fallbackRowMin`, slock#19288).
+     */
+    val mainMinDp: Float = RAFT_PANE_GRID_MAIN_MIN_WIDTH_DP,
+    /**
+     * Told, after each frame, the narrowest width the row right of the leading column can be with
+     * nothing clipped ([raftPaneGridRowMinRoomDp]: [mainMinDp] plus the content minimum of every
+     * non-thread column open right of it; web `RowPlan.minRoom`, slock#19288). Null: nobody asks.
+     */
+    val onRowMinRoomChange: ((Float) -> Unit)? = null,
+    /**
      * Stepped aside for a moment, whatever [mode] says ([RaftLaidAside]): still measured at its width and composed
      * (its list keeps where it was), but not placed, not drawn and out of reach; the main pane has the whole row. The
      * app's wide shell does this while the conversation's composer is all that fits above the keyboard (#338).
@@ -731,6 +742,24 @@ fun RaftLaidAside(
 }
 
 /**
+ * The narrowest width the row right of a leading column can be without clipping any open column
+ * (web `RowPlan.minRoom`, slock#19288 / rd#1684): [mainMinDp] plus the content minimum of every
+ * column open right of the main pane, with the thread already folded (a column holding only the
+ * thread asks for nothing, as the thread folds first). Does not depend on available width, so a
+ * host that folds a results list on it cannot oscillate.
+ */
+fun raftPaneGridRowMinRoomDp(
+    columns: List<RaftRowPlanColumn>,
+    mainMinDp: Float = RAFT_PANE_GRID_MAIN_MIN_WIDTH_DP,
+): Float {
+    val sideMin =
+        columns.mapNotNull { column ->
+            column.regions.zip(column.mins).filter { (region, _) -> region != RAFT_ROW_THREAD }.maxOfOrNull { it.second }
+        }.sum()
+    return mainMinDp + sideMin
+}
+
+/**
  * Whether a leading column [leadingWidthDp] wide (its seam included) leaves the row of [availableDp] too little room for
  * the main pane's content minimum ([mainMinDp], web `MAIN_COLUMN_MIN_WIDTH`) and the content minimum of each column
  * open right of it ([columns]), so that the row would have to clip one of them (#189 rule 4). A column's minimum is
@@ -743,12 +772,9 @@ fun raftPaneGridLeadingCrowdsRow(
     columns: List<RaftRowPlanColumn>,
     mainMinDp: Float = RAFT_PANE_GRID_MAIN_MIN_WIDTH_DP,
 ): Boolean {
-    val mins =
-        columns.mapNotNull { column ->
-            column.regions.zip(column.mins).filter { (region, _) -> region != RAFT_ROW_THREAD }.maxOfOrNull { it.second }
-        }
-    if (availableDp <= 0f || mins.isEmpty()) return false
-    return availableDp - leadingWidthDp < mainMinDp + mins.sum()
+    val rowMin = raftPaneGridRowMinRoomDp(columns, mainMinDp)
+    if (availableDp <= 0f || rowMin <= mainMinDp) return false
+    return availableDp - leadingWidthDp < rowMin
 }
 
 // ---------------------------------------------------------------- one grid for nested pages
@@ -1309,15 +1335,24 @@ fun RaftPaneGrid(
         // Whether the leading column at its width crowds the columns open right of the main pane (its host decides).
         val crowdsLeading = leading?.takeIf { outer == null }
         val onCrowds = crowdsLeading?.onCrowdsRowChange
-        if (crowdsLeading != null && onCrowds != null) {
-            val crowds =
-                crowdsLeading.mode != RaftPaneGridLeadingMode.Fill && !filling &&
-                    raftPaneGridLeadingCrowdsRow(
-                        availableDp = availableDp,
-                        leadingWidthDp = crowdsLeading.widthDp + RaftStroke.Hairline.value,
-                        columns = placed.map { it.column.planColumn(store) },
-                    )
-            SideEffect { onCrowds(crowds) }
+        val onRowMinRoom = crowdsLeading?.onRowMinRoomChange
+        if (crowdsLeading != null && (onCrowds != null || onRowMinRoom != null)) {
+            val planColumns = placed.map { it.column.planColumn(store) }
+            if (onCrowds != null) {
+                val crowds =
+                    crowdsLeading.mode != RaftPaneGridLeadingMode.Fill && !filling &&
+                        raftPaneGridLeadingCrowdsRow(
+                            availableDp = availableDp,
+                            leadingWidthDp = crowdsLeading.widthDp + RaftStroke.Hairline.value,
+                            columns = planColumns,
+                            mainMinDp = crowdsLeading.mainMinDp,
+                        )
+                SideEffect { onCrowds(crowds) }
+            }
+            if (onRowMinRoom != null) {
+                val rowMinRoom = raftPaneGridRowMinRoomDp(planColumns, mainMinDp = crowdsLeading.mainMinDp)
+                SideEffect { onRowMinRoom(rowMinRoom) }
+            }
         }
         // The row's cells as planned, left to right (the sections open in it).
         val rowCells = if (plan == null) emptyList() else placed.map { place -> place.column.cells.map { it.id } }
