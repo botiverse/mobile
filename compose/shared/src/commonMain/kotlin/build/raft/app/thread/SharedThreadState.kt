@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.ReplyCacheProvenance
 import build.raft.app.ThreadRouteIdentity
 import build.raft.app.data.DataResult
@@ -13,6 +14,7 @@ import build.raft.app.model.ConversationKind
 import build.raft.app.model.ConversationPermissions
 import build.raft.app.model.MessageId
 import build.raft.app.model.RealtimeEvent
+import build.raft.app.network.sync.ThreadReplyScopeProjection
 import build.raft.app.present
 
 internal data class SharedThreadState(
@@ -309,18 +311,42 @@ internal fun SharedThreadState.awaitsInitialLoadingIndicator(): Boolean {
         )
 }
 
-internal fun SharedThreadState.withSynchronizedTimelineSlice(): SharedThreadState {
+internal fun SharedThreadState.withSynchronizedTimelineSlice(): SharedThreadState =
+    withSynchronizedTimelineSlice(
+        syncCoreProjections = emptyMap(),
+        useSyncCoreReplies = false,
+    )
+
+internal fun SharedThreadState.withSynchronizedTimelineSlice(
+    syncCoreProjections: Map<String, ThreadReplyScopeProjection>,
+    useSyncCoreReplies: Boolean,
+    syncCorePageResolved: Boolean = true,
+): SharedThreadState {
+    val effectiveSyncCoreReplies =
+        useSyncCoreReplies &&
+            RaftThreadSurfaceKind.allowsReplyInThread(payload.surfaceKind, payload.channelKind)
     val nextTimelineSlice =
-        payload.toThreadTimelineSlice().copy(loadingIndicatorRevealed = loadingIndicatorRevealed)
-    val nextReplyMetadataByParentId = payload.toThreadReplyMetadataMap()
+        payload
+            .toThreadTimelineSlice(stripInlineReplies = effectiveSyncCoreReplies)
+            .copy(loadingIndicatorRevealed = loadingIndicatorRevealed)
+    val nextReplyMetadataByParentId =
+        payload.toThreadReplyMetadataMap(
+            syncCoreProjections = syncCoreProjections,
+            useSyncCoreReplies = effectiveSyncCoreReplies,
+            previous = replyMetadataByParentId,
+            syncCorePageResolved = syncCorePageResolved,
+        )
     val timelineChanged = timelineSlice != nextTimelineSlice
-    val replyMetadataChanged = replyMetadataByParentId != nextReplyMetadataByParentId
+    val replyMetadataChanged =
+        nextReplyMetadataByParentId !== replyMetadataByParentId &&
+            replyMetadataByParentId != nextReplyMetadataByParentId
     return if (!timelineChanged && !replyMetadataChanged) {
         this
     } else {
         copy(
-            timelineSlice = nextTimelineSlice,
-            replyMetadataByParentId = nextReplyMetadataByParentId
+            timelineSlice = if (timelineChanged) nextTimelineSlice else timelineSlice,
+            replyMetadataByParentId =
+                if (replyMetadataChanged) nextReplyMetadataByParentId else replyMetadataByParentId,
         )
     }
 }

@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import androidx.compose.runtime.Immutable
 import build.raft.app.RaftTaskConversationChannelKind
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.get
@@ -11,18 +12,23 @@ import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.TaskSummary
+import build.raft.app.network.sync.ThreadRepliesReadModel
+import build.raft.app.network.sync.ThreadReplyProjectionAuthority
+import build.raft.app.network.sync.ThreadReplyScopeProjection
 import build.raft.app.normalizedThreadChannelKind
 import build.raft.app.origin
 import build.raft.app.projectedMemberKindOrNull
 import build.raft.app.toRaftAvatarLabel
 
+@Immutable
 internal data class ThreadReplyMetadata(
     val parentMessageId: String,
     val threadChannelId: String?,
     val replyCount: Int,
     val unreadReplyCount: Int,
     val firstUnreadReplyMessageId: String?,
-    val isThreadFollowed: Boolean
+    val isThreadFollowed: Boolean,
+    val inlineReplies: ThreadRepliesReadModel? = null,
 )
 
 internal data class ThreadTimelineSlice(
@@ -138,12 +144,14 @@ internal data class ThreadInlineSearchMatch(
     val listItemIndex: Int
 )
 
-internal fun RaftThreadScreenPayload.toThreadTimelineSlice(): ThreadTimelineSlice =
+internal fun RaftThreadScreenPayload.toThreadTimelineSlice(
+    stripInlineReplies: Boolean = false,
+): ThreadTimelineSlice =
     ThreadTimelineSlice(
         status = status,
         originStatus = originStatus,
-        messages = messages.map { message -> message.withoutThreadReplyMetadata() },
-        originMessage = originMessage?.withoutThreadReplyMetadata(),
+        messages = messages.map { message -> message.withoutThreadReplyMetadata(stripInlineReplies = stripInlineReplies) },
+        originMessage = originMessage?.withoutThreadReplyMetadata(stripInlineReplies = stripInlineReplies),
         focusedMessageId = focusedMessageId,
         focusedMessageRequestNonce = focusedMessageRequestNonce,
         canLoadMoreBefore = canLoadMoreBefore,
@@ -202,31 +210,125 @@ internal fun RaftThreadMessageItem.toThreadReplyMetadata(): ThreadReplyMetadata 
         replyCount = replyCount,
         unreadReplyCount = unreadReplyCount,
         firstUnreadReplyMessageId = firstUnreadReplyMessageId?.takeIf { it.isNotBlank() },
-        isThreadFollowed = isThreadFollowed
+        isThreadFollowed = isThreadFollowed,
+        inlineReplies = null,
     )
 
-internal fun RaftThreadScreenPayload.toThreadReplyMetadataMap(): Map<String, ThreadReplyMetadata> =
-    buildMap {
-        originMessage?.let { message ->
-            put(message.id, message.toThreadReplyMetadata())
-        }
-        messages.forEach { message ->
-            put(message.id, message.toThreadReplyMetadata())
-        }
+internal fun RaftThreadMessageItem.toThreadReplyMetadata(
+    syncCoreProjection: ThreadReplyScopeProjection?,
+    useSyncCoreReplies: Boolean,
+    durableLastKnown: Boolean = false,
+    syncCorePageResolved: Boolean = true,
+): ThreadReplyMetadata {
+    if (!useSyncCoreReplies || hasLocalSendState()) {
+        return toThreadReplyMetadata()
     }
+    val projection =
+        syncCoreProjection?.takeIf { candidate ->
+            // Non-authoritative local caches/syntheses must never resurrect replies on a parent
+            // whose canonical timeline row reports 0 replies.
+            candidate.authority == ThreadReplyProjectionAuthority.Authoritative || replyCount > 0
+        }
+            ?: return ThreadReplyMetadata(
+                parentMessageId = id,
+                threadChannelId = threadChannelId?.takeIf { it.isNotBlank() },
+                replyCount = replyCount,
+                unreadReplyCount = unreadReplyCount,
+                firstUnreadReplyMessageId = firstUnreadReplyMessageId?.takeIf { it.isNotBlank() },
+                isThreadFollowed = isThreadFollowed,
+                // Once SyncCore owns a resolved page, never resurrect cleared/dropped previews from
+                // legacy denormalized message.inlineReplies. Only keep the legacy fallback while a
+                // route's SyncCore page identity has not resolved yet (e.g. peer-opened DM).
+                inlineReplies = if (!syncCorePageResolved && replyCount > 0) inlineReplies else null,
+            )
+    val resolvedThreadChannelId =
+        if (projection.authority == ThreadReplyProjectionAuthority.Authoritative) {
+            projection.identity.threadChannelId.takeIf { it.isNotBlank() }
+                ?: threadChannelId?.takeIf { it.isNotBlank() }
+        } else {
+            threadChannelId?.takeIf { it.isNotBlank() }
+                ?: projection.identity.threadChannelId.takeIf { it.isNotBlank() }
+        }
+    val authoritativeZeroConfirmed =
+        projection.authority == ThreadReplyProjectionAuthority.Authoritative &&
+            projection.authoritativeConfirmedReplyCount == 0 &&
+            projection.model.replyCount == 0
+    val resolvedReplyCount =
+        when {
+            authoritativeZeroConfirmed && (replyCount <= 0 || durableLastKnown) -> 0
+            else -> maxOf(replyCount, projection.model.replyCount)
+        }
+    return ThreadReplyMetadata(
+        parentMessageId = id,
+        threadChannelId = resolvedThreadChannelId,
+        replyCount = resolvedReplyCount,
+        unreadReplyCount = unreadReplyCount,
+        firstUnreadReplyMessageId = firstUnreadReplyMessageId?.takeIf { it.isNotBlank() },
+        isThreadFollowed = isThreadFollowed,
+        inlineReplies = projection.model,
+    )
+}
+
+internal fun RaftThreadScreenPayload.toThreadReplyMetadataMap(): Map<String, ThreadReplyMetadata> =
+    toThreadReplyMetadataMap(
+        syncCoreProjections = emptyMap(),
+        useSyncCoreReplies = false,
+        previous = emptyMap(),
+    )
+
+internal fun RaftThreadScreenPayload.toThreadReplyMetadataMap(
+    syncCoreProjections: Map<String, ThreadReplyScopeProjection>,
+    useSyncCoreReplies: Boolean,
+    previous: Map<String, ThreadReplyMetadata> = emptyMap(),
+    syncCorePageResolved: Boolean = true,
+): Map<String, ThreadReplyMetadata> {
+    val effectiveSyncCoreReplies =
+        useSyncCoreReplies &&
+            RaftThreadSurfaceKind.allowsReplyInThread(surfaceKind, channelKind)
+    val expectedSize = messages.size + if (originMessage != null) 1 else 0
+    val result = LinkedHashMap<String, ThreadReplyMetadata>(expectedSize.coerceAtLeast(1))
+    var allSameAsPrevious = true
+    fun putMessage(message: RaftThreadMessageItem) {
+        val candidate =
+            message.toThreadReplyMetadata(
+                syncCoreProjection = if (effectiveSyncCoreReplies) syncCoreProjections[message.id] else null,
+                useSyncCoreReplies = effectiveSyncCoreReplies,
+                durableLastKnown = durableLastKnown,
+                syncCorePageResolved = syncCorePageResolved,
+            )
+        val prior = previous[message.id]
+        val resolved =
+            if (prior != null && prior == candidate && prior.inlineReplies === candidate.inlineReplies) {
+                prior
+            } else {
+                allSameAsPrevious = false
+                candidate
+            }
+        result[message.id] = resolved
+    }
+    originMessage?.let(::putMessage)
+    messages.forEach(::putMessage)
+    if (allSameAsPrevious && result.size == previous.size) {
+        return previous
+    }
+    return result
+}
 
 internal fun Map<String, ThreadReplyMetadata>.threadReplyMetadataFor(
     message: RaftThreadMessageItem
 ): ThreadReplyMetadata =
     this[message.id] ?: message.toThreadReplyMetadata()
 
-internal fun RaftThreadMessageItem.withoutThreadReplyMetadata(): RaftThreadMessageItem =
+internal fun RaftThreadMessageItem.withoutThreadReplyMetadata(
+    stripInlineReplies: Boolean = false,
+): RaftThreadMessageItem =
     if (
         threadChannelId == null &&
         replyCount == 0 &&
         unreadReplyCount == 0 &&
         firstUnreadReplyMessageId == null &&
-        !isThreadFollowed
+        !isThreadFollowed &&
+        (!stripInlineReplies || inlineReplies == null)
     ) {
         this
     } else {
@@ -235,7 +337,8 @@ internal fun RaftThreadMessageItem.withoutThreadReplyMetadata(): RaftThreadMessa
             replyCount = 0,
             unreadReplyCount = 0,
             firstUnreadReplyMessageId = null,
-            isThreadFollowed = false
+            isThreadFollowed = false,
+            inlineReplies = if (stripInlineReplies) null else inlineReplies,
         )
     }
 

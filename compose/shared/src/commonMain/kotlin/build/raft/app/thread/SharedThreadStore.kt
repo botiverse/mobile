@@ -61,6 +61,7 @@ import build.raft.app.network.sync.ThreadRepliesAuthoritativeSnapshot
 import build.raft.app.network.sync.ThreadRepliesPageIdentity
 import build.raft.app.network.sync.ThreadRepliesScopeIdentity
 import build.raft.app.network.sync.ThreadRepliesSyncHost
+import build.raft.app.network.sync.ThreadReplyScopeProjection
 import build.raft.app.resolve
 import build.raft.app.resolveThreadRouteIdentity
 import build.raft.app.strictProjectionDiagnosticsLogger
@@ -235,6 +236,17 @@ internal class SharedThreadStore(
     val freshnessCatchUpInFlightFlow: StateFlow<Boolean> = _freshnessCatchUpInFlight.asStateFlow()
     private var onFreshnessCatchUpTriggered: ((RaftFreshnessTrigger, String) -> Unit)? = null
 
+    private data class SyncCoreRepliesObserverBinding(
+        val provenance: ReplyCacheProvenance,
+        val page: ThreadRepliesPageIdentity,
+    )
+
+    private val syncCoreRepliesObserverLock = SynchronizedObject()
+    private var syncCoreRepliesObserverJob: Job? = null
+    private var syncCoreRepliesObserverBinding: SyncCoreRepliesObserverBinding? = null
+    private var syncCoreRepliesObserverEpoch: Long = 0L
+    private var syncCoreRepliesObserverCleared: Boolean = false
+
     private val readStateProjection = ThreadReadStateProjection()
     // task #387: seed the first frame from the in-memory reply cache synchronously, so a warm
     // channel entry renders content immediately instead of flashing the loading shell for the
@@ -242,7 +254,7 @@ internal class SharedThreadStore(
     // consulted here (all synchronous); the durable last-known frame stays with start(), which
     // re-runs the full seed chain right after and converges to the same payload.
     private val _state =
-        MutableStateFlow(SharedThreadState(payload = initialPayload).withSynchronizedTimelineSlice())
+        MutableStateFlow(SharedThreadState(payload = initialPayload).synchronizeTimelineAndReplies())
     val state: StateFlow<SharedThreadState> = _state.asStateFlow()
     /** Channel name/description updates from the thread page; see [ThreadChannelProfileUpdater]. */
     private val channelProfileUpdater =
@@ -709,7 +721,7 @@ internal class SharedThreadStore(
                     cancelLoadingRevealTimer()
                     _state.update { current ->
                         if (current.loadingIndicatorRevealed) {
-                            current.copy(loadingIndicatorRevealed = false).withSynchronizedTimelineSlice()
+                            current.copy(loadingIndicatorRevealed = false).synchronizeTimelineAndReplies()
                         } else {
                             current
                         }
@@ -726,6 +738,7 @@ internal class SharedThreadStore(
                     refreshHeldRowsJob = null
                     unifiedScopeObserverJob?.cancel()
                     unifiedScopeObserverJob = null
+                    resetSyncCoreRepliesObserverForStart()
                     pendingSendJournalObserverJob?.cancel()
                     pendingSendJournalObserverJob = null
                 }
@@ -1139,6 +1152,7 @@ internal class SharedThreadStore(
         threadJoinCatchUpJob = null
         unifiedScopeObserverJob?.cancel()
         unifiedScopeObserverJob = null
+        cancelSyncCoreRepliesObserver(markCleared = true)
         pendingSendJournalObserverJob?.cancel()
         pendingSendJournalObserverJob = null
         threadRealtimeGapRecovery.resetNewerHint()
@@ -1254,7 +1268,7 @@ internal class SharedThreadStore(
                             loadingRevealGeneration == generation && loadingRevealElapsedGeneration == generation
                         }
                     if (currentElapsed && latest.awaitsInitialLoadingIndicator() && !latest.loadingIndicatorRevealed) {
-                        latest.copy(loadingIndicatorRevealed = true).withSynchronizedTimelineSlice()
+                        latest.copy(loadingIndicatorRevealed = true).synchronizeTimelineAndReplies()
                     } else {
                         latest
                     }
@@ -1284,7 +1298,7 @@ internal class SharedThreadStore(
         jobToCancel?.cancel()
         _state.update { current ->
             if (current.loadingIndicatorRevealed) {
-                current.copy(loadingIndicatorRevealed = false).withSynchronizedTimelineSlice()
+                current.copy(loadingIndicatorRevealed = false).synchronizeTimelineAndReplies()
             } else {
                 current
             }
@@ -1405,6 +1419,7 @@ internal class SharedThreadStore(
         initialParentDirectoryHintServerId: String? = null,
         initialConversationAccessHint: InitialConversationAccessHint? = null,
     ) {
+        resetSyncCoreRepliesObserverForStart()
         focusedOriginHydrationJob?.cancel()
         focusedOriginHydrationJob = null
         durableFirstFrameEnrichmentJob?.cancel()
@@ -1604,10 +1619,12 @@ internal class SharedThreadStore(
         if (producerContext != null) {
             watchThreadJoinConfirmations(routeIdentity, producerContext, routeContextPayload.durableReplyParentOrNull())
             watchUnifiedScopeProjection(routeContextPayload, routeIdentity, producerContext)
+            ensureSyncCoreReplyProjectionsObserver(routeContextPayload, producerContext.provenance)
             watchPendingSendJournal()
         } else {
             unifiedScopeObserverJob?.cancel()
             unifiedScopeObserverJob = null
+            cancelSyncCoreRepliesObserver()
             pendingSendJournalObserverJob?.cancel()
             pendingSendJournalObserverJob = null
         }
@@ -2644,13 +2661,19 @@ internal class SharedThreadStore(
     private fun captureThreadRepliesPageIdentity(
         payload: RaftThreadScreenPayload,
         context: ReplyCacheProducerContext,
+    ): ThreadRepliesPageIdentity? = captureThreadRepliesPageIdentity(payload, context.provenance)
+
+    private fun captureThreadRepliesPageIdentity(
+        payload: RaftThreadScreenPayload,
+        provenance: ReplyCacheProvenance,
     ): ThreadRepliesPageIdentity? {
         val parentScopeId =
             if (payload.surfaceKind == RaftThreadSurfaceKind.ReplyThread) {
-                payload.parentChannelId
+                payload.parentChannelId?.trim()?.takeIf { it.isNotBlank() }
             } else {
-                payload.sourceThreadId ?: payload.streamChannelId
-            }?.trim()?.takeIf { it.isNotBlank() } ?: return null
+                payload.sourceThreadId?.trim()?.takeIf { it.isNotBlank() }
+                    ?: payload.streamChannelId?.trim()?.takeIf { it.isNotBlank() }
+            } ?: return null
         val parentScopeKind =
             when (payload.surfaceKind) {
                 RaftThreadSurfaceKind.ReplyThread -> payload.parentChannelKind ?: payload.parentSurfaceKind
@@ -2662,11 +2685,171 @@ internal class SharedThreadStore(
                 else -> payload.channelKind.ifBlank { payload.surfaceKind }
             }.toThreadRepliesParentScopeKind()
         return ThreadRepliesPageIdentity(
-            serverId = context.provenance.serverId,
-            principalId = context.provenance.principalId,
+            serverId = provenance.serverId,
+            principalId = provenance.principalId,
             parentScopeKind = parentScopeKind,
             parentScopeId = parentScopeId,
         ).takeIf(ThreadRepliesPageIdentity::isValid)
+    }
+
+    private fun SharedThreadState.synchronizeTimelineAndReplies(): SharedThreadState {
+        val provenance = dataSource.currentReplyCacheProvenance()
+        val useSyncCoreReplies =
+            provenance != null &&
+                dataSource.hasThreadRepliesSyncStore &&
+                dataSource.isThreadRepliesSyncCoreEnabledFor(provenance.serverId) &&
+                RaftThreadSurfaceKind.allowsReplyInThread(payload.surfaceKind, payload.channelKind)
+        if (!useSyncCoreReplies) {
+            return withSynchronizedTimelineSlice()
+        }
+        val page = captureThreadRepliesPageIdentity(payload, provenance)
+        val projections =
+            if (page != null) {
+                dataSource.peekSyncCoreReplyProjectionsIfCurrent(page, provenance)
+            } else {
+                emptyMap()
+            }
+        return withSynchronizedTimelineSlice(
+            syncCoreProjections = projections,
+            useSyncCoreReplies = true,
+            syncCorePageResolved = page != null,
+        )
+    }
+
+    private fun resetSyncCoreRepliesObserverForStart() {
+        val toCancel =
+            synchronized(syncCoreRepliesObserverLock) {
+                syncCoreRepliesObserverEpoch += 1L
+                syncCoreRepliesObserverCleared = false
+                syncCoreRepliesObserverBinding = null
+                syncCoreRepliesObserverJob.also { syncCoreRepliesObserverJob = null }
+            }
+        toCancel?.cancel()
+    }
+
+    private fun cancelSyncCoreRepliesObserver(markCleared: Boolean = false) {
+        val toCancel =
+            synchronized(syncCoreRepliesObserverLock) {
+                syncCoreRepliesObserverEpoch += 1L
+                if (markCleared) {
+                    syncCoreRepliesObserverCleared = true
+                }
+                syncCoreRepliesObserverBinding = null
+                syncCoreRepliesObserverJob.also { syncCoreRepliesObserverJob = null }
+            }
+        toCancel?.cancel()
+    }
+
+    private fun cancelSyncCoreRepliesObserverIfMatches(binding: SyncCoreRepliesObserverBinding) {
+        val toCancel =
+            synchronized(syncCoreRepliesObserverLock) {
+                if (syncCoreRepliesObserverBinding != binding) return
+                syncCoreRepliesObserverEpoch += 1L
+                syncCoreRepliesObserverBinding = null
+                syncCoreRepliesObserverJob.also { syncCoreRepliesObserverJob = null }
+            }
+        toCancel?.cancel()
+    }
+
+    private fun ensureSyncCoreReplyProjectionsObserver(
+        payload: RaftThreadScreenPayload,
+        provenanceOverride: ReplyCacheProvenance? = null,
+    ) {
+        val provenance = provenanceOverride ?: dataSource.currentReplyCacheProvenance()
+        val useSyncCoreReplies =
+            provenance != null &&
+                dataSource.hasThreadRepliesSyncStore &&
+                dataSource.isThreadRepliesSyncCoreEnabledFor(provenance.serverId) &&
+                RaftThreadSurfaceKind.allowsReplyInThread(payload.surfaceKind, payload.channelKind)
+        val page =
+            if (useSyncCoreReplies) {
+                captureThreadRepliesPageIdentity(payload, provenance)
+            } else {
+                null
+            }
+        if (!useSyncCoreReplies || page == null || provenance == null) {
+            cancelSyncCoreRepliesObserver()
+            return
+        }
+        val desiredBinding = SyncCoreRepliesObserverBinding(provenance = provenance, page = page)
+        val capturedEpoch =
+            synchronized(syncCoreRepliesObserverLock) {
+                if (syncCoreRepliesObserverCleared) return
+                if (
+                    syncCoreRepliesObserverBinding == desiredBinding &&
+                    syncCoreRepliesObserverJob?.isActive == true
+                ) {
+                    return
+                }
+                syncCoreRepliesObserverEpoch
+            }
+        val projectionsFlow =
+            dataSource.observeSyncCoreReplyProjectionsIfCurrent(page, provenance)
+                ?: run {
+                    cancelSyncCoreRepliesObserver()
+                    return
+                }
+        val initialPeeked = dataSource.peekSyncCoreReplyProjectionsIfCurrent(page, provenance)
+        if (initialPeeked.isNotEmpty()) {
+            dataSource.seedSyncCoreReplyAuthorProfiles(
+                serverId = provenance.serverId,
+                projections = initialPeeked.values,
+                source = "sync_core_thread_replies_peek",
+            )
+        }
+        val job =
+            scope.launch(start = CoroutineStart.LAZY) {
+                var lastSeeded = initialPeeked
+                var firstEmission = true
+                projectionsFlow.collect { projections ->
+                    if (
+                        !dataSource.isCurrentReplyCacheProvenance(provenance) ||
+                        !dataSource.isThreadRepliesSyncCoreEnabledFor(provenance.serverId)
+                    ) {
+                        cancelSyncCoreRepliesObserverIfMatches(desiredBinding)
+                        return@collect
+                    }
+                    if (projections.isNotEmpty()) {
+                        val changedProjections =
+                            projections.values.filter { projection ->
+                                lastSeeded[projection.identity.parentMessageId] !== projection
+                            }
+                        if (changedProjections.isNotEmpty()) {
+                            dataSource.seedSyncCoreReplyAuthorProfiles(
+                                serverId = provenance.serverId,
+                                projections = changedProjections,
+                                source = "sync_core_thread_replies",
+                            )
+                        }
+                    }
+                    val wasFirst = firstEmission
+                    firstEmission = false
+                    lastSeeded = projections
+                    if (!wasFirst || projections != initialPeeked) {
+                        reduceState { current -> current }
+                    }
+                }
+            }
+        var installed = false
+        val previousJob =
+            synchronized(syncCoreRepliesObserverLock) {
+                if (syncCoreRepliesObserverCleared || syncCoreRepliesObserverEpoch != capturedEpoch) {
+                    null
+                } else {
+                    syncCoreRepliesObserverEpoch += 1L
+                    installed = true
+                    val old = syncCoreRepliesObserverJob
+                    syncCoreRepliesObserverBinding = desiredBinding
+                    syncCoreRepliesObserverJob = job
+                    old
+                }
+            }
+        if (!installed) {
+            job.cancel()
+            return
+        }
+        previousJob?.cancel()
+        job.start()
     }
 
     private fun RaftThreadScreenPayload.withAcceptedThreadRepliesRebaseline(
@@ -2680,12 +2863,58 @@ internal class SharedThreadStore(
         val authorityAvailable =
             replySummariesAuthority == build.raft.app.data.ThreadReplySummariesAuthority.Embedded ||
                 replySummariesAuthority == build.raft.app.data.ThreadReplySummariesAuthority.Targeted
+        val resolvedSyncCorePage =
+            page
+                ?: expectedProvenance?.let { provenance ->
+                    captureThreadRepliesPageIdentity(this, provenance)
+                }
         if (page == null || generation == null || !authorityAvailable) {
             if (page != null && generation != null) {
                 threadRepliesSyncHost.abortAuthoritativeRebaseline(page, generation)
             }
             if (page != null && syncCoreGeneration != null && expectedProvenance != null) {
                 dataSource.abortSyncCoreReplyRebaseline(page, expectedProvenance, syncCoreGeneration)
+            }
+            if (
+                page == null &&
+                authorityAvailable &&
+                expectedProvenance != null &&
+                resolvedSyncCorePage != null &&
+                rawAuthoritativeSummaries != null &&
+                rawAuthoritativeSummaries.channelSummariesAuthoritative &&
+                RaftThreadSurfaceKind.allowsReplyInThread(surfaceKind, channelKind)
+            ) {
+                val previousByIdFallback =
+                    (previous.messages + listOfNotNull(previous.originMessage)).associateBy { it.id }
+                val existingSyncCoreProjections =
+                    dataSource.peekSyncCoreReplyProjectionsIfCurrent(resolvedSyncCorePage, expectedProvenance)
+                val zeroReplyParents =
+                    (messages + listOfNotNull(originMessage)).mapNotNull { message ->
+                        if (message.id in rawAuthoritativeSummaries.channelSummaryParentIds) return@mapNotNull null
+                        if (message.replyCount > 0) return@mapNotNull null
+                        val threadChannelId =
+                            message.threadChannelId?.trim()?.takeIf { it.isNotBlank() }
+                                ?: previousByIdFallback[message.id]?.threadChannelId?.trim()?.takeIf { it.isNotBlank() }
+                                ?: existingSyncCoreProjections[message.id]?.identity?.threadChannelId?.takeIf { it.isNotBlank() }
+                                ?: return@mapNotNull null
+                        message.id to threadChannelId
+                    }
+                val syncCoreSnapshots =
+                    rawAuthoritativeSummaries.toAuthoritativeReplySnapshots(
+                        page = resolvedSyncCorePage,
+                        zeroReplyParents = zeroReplyParents,
+                    )
+                if (syncCoreSnapshots.isNotEmpty()) {
+                    // Never synthesize a post-hoc rebaseline generation after a fetch: doing so
+                    // would drop concurrent live frames that arrived while the fetch was in flight
+                    // and could steal another active rebaseline on the same page. Monotonic ingest
+                    // safely promotes LocalCache/LocalChildSynthesized/empty scopes to Authoritative.
+                    dataSource.ingestAuthoritativeReplySummariesIfCurrent(
+                        page = resolvedSyncCorePage,
+                        expectedProvenance = expectedProvenance,
+                        snapshots = syncCoreSnapshots,
+                    )
+                }
             }
             return withAcceptedThreadRepliesProjection(emptyMap(), previous)
                 .copy(replySummariesAuthority = previous.replySummariesAuthority)
@@ -2750,6 +2979,8 @@ internal class SharedThreadStore(
         var syncCoreCommitted = false
         if (syncCoreGeneration != null && expectedProvenance != null) {
             if (rawAuthoritativeSummaries != null && rawAuthoritativeSummaries.channelSummariesAuthoritative) {
+                val existingSyncCoreProjections =
+                    dataSource.peekSyncCoreReplyProjectionsIfCurrent(page, expectedProvenance)
                 val zeroReplyParents =
                     (messages + listOfNotNull(originMessage)).mapNotNull { message ->
                         if (message.id in rawAuthoritativeSummaries.channelSummaryParentIds) return@mapNotNull null
@@ -2757,6 +2988,7 @@ internal class SharedThreadStore(
                         val threadChannelId =
                             message.threadChannelId?.trim()?.takeIf { it.isNotBlank() }
                                 ?: previousById[message.id]?.threadChannelId?.trim()?.takeIf { it.isNotBlank() }
+                                ?: existingSyncCoreProjections[message.id]?.identity?.threadChannelId?.takeIf { it.isNotBlank() }
                                 ?: return@mapNotNull null
                         message.id to threadChannelId
                     }
@@ -3038,7 +3270,10 @@ internal class SharedThreadStore(
                         onCanonicalRefetchCapped = { refetchCapped = true },
                         foldsRealtimeIntoSupersededResult = { messageIds -> realtimeFold.holdsAll(messageIds) },
                         onAuthoritativeReplySnapshot =
-                            if (syncCoreRepliesRebaselineGeneration != null) {
+                            if (
+                                dataSource.hasThreadRepliesSyncStore &&
+                                RaftThreadSurfaceKind.allowsReplyInThread(basePayload.surfaceKind, basePayload.channelKind)
+                            ) {
                                 { snapshot -> initialAuthoritativeReplySnapshot = snapshot }
                             } else {
                                 null
@@ -5773,6 +6008,7 @@ internal class SharedThreadStore(
 
     private fun reduceStateTransition(
         manageLoadingTimer: Boolean = true,
+        manageSyncCoreObserver: Boolean = manageLoadingTimer,
         transform: (SharedThreadState) -> SharedThreadState,
     ): StateReductionResult {
         while (true) {
@@ -5782,7 +6018,11 @@ internal class SharedThreadStore(
                 if (candidateState.payload === previousState.payload) {
                     candidateState.payload
                 } else {
-                    readStateProjection.project(candidateState.payload, visiblePayloadOwnerScopeId)
+                    readStateProjection.project(
+                        payload = candidateState.payload,
+                        ownerScopeId = visiblePayloadOwnerScopeId,
+                        replyMetadataByParentId = previousState.replyMetadataByParentId,
+                    )
                 }
             val payloadUpdated =
                 if (projectedPayload === candidateState.payload) {
@@ -5803,10 +6043,13 @@ internal class SharedThreadStore(
                 } else {
                     payloadUpdated.copy(loadingIndicatorRevealed = desiredLoadingIndicatorRevealed)
                 }
-            val synchronizedState = normalizedState.withSynchronizedTimelineSlice()
+            val synchronizedState = normalizedState.synchronizeTimelineAndReplies()
             val emitted = synchronizedState != previousState
             if (!_state.compareAndSet(previousState, synchronizedState)) {
                 continue
+            }
+            if (manageSyncCoreObserver) {
+                ensureSyncCoreReplyProjectionsObserver(synchronizedState.payload)
             }
             if (manageLoadingTimer) {
                 if (!awaitsLoadingIndicator) {

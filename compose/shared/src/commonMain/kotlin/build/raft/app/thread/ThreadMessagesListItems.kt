@@ -518,6 +518,14 @@ internal fun LazyListScope.threadMessageItems(
         }
         val linkedTask = linkedTasksProjection.lookup.threadLinkedTaskForMessage(message)
         val replyMetadata = replyMetadataByParentId.threadReplyMetadataFor(message)
+        val rowInlineReplyModel = replyMetadata.inlineReplies ?: message.inlineReplies
+        val rowParticipantsCache = remember(message.id) { ThreadRowParticipantsCache() }
+        val rowInlineReplyParticipantsById =
+            remember(rowInlineReplyModel, inlineReplyParticipantsById) {
+                val next = threadRowInlineReplyParticipantsById(rowInlineReplyModel, inlineReplyParticipantsById)
+                val cached = rowParticipantsCache.value
+                if (cached == next) cached else next.also { rowParticipantsCache.value = it }
+            }
         // Task v2: the list under the message replaces its single task chip (web MessageItem).
         // In a reply thread only the parent message carries it (web ThreadPanel), never a reply.
         val replyInThread =
@@ -725,7 +733,7 @@ internal fun LazyListScope.threadMessageItems(
                             agentStatusResolver = agentStatusResolver,
                             memberAvatarResolver = memberAvatarResolver,
                             memberModelLabelResolver = memberModelLabelResolver,
-                            inlineReplyParticipantsById = inlineReplyParticipantsById,
+                            inlineReplyParticipantsById = rowInlineReplyParticipantsById,
                             focused = activeFocusedMessageId == message.id,
                             searchMatch = activeInlineSearchMessageId == message.id,
                             popupOpen = menuState.actionMessageId == message.id || menuState.quickReactionBar?.messageId == message.id,
@@ -1014,3 +1022,23 @@ internal const val ThreadNewerMessagesListItemKey = "thread-page:newer-messages"
 internal const val ThreadReplyEmptyListItemKey = "thread-page:reply-empty"
 internal const val ThreadReplyLoadingListItemKey = "thread-page:reply-loading"
 private val ThreadShareCaptureBottomScrollPaddingHeight = 1200.dp
+
+private class ThreadRowParticipantsCache(
+    var value: Map<String, RaftThreadMemberItem> = emptyMap(),
+)
+
+internal fun threadRowInlineReplyParticipantsById(
+    model: build.raft.app.network.sync.ThreadRepliesReadModel?,
+    participantsById: Map<String, RaftThreadMemberItem>,
+): Map<String, RaftThreadMemberItem> {
+    val replies = model?.replies
+    if (replies.isNullOrEmpty() || participantsById.isEmpty()) return emptyMap()
+    var filtered: HashMap<String, RaftThreadMemberItem>? = null
+    for (i in replies.indices) {
+        val senderId = replies[i].senderId
+        val member = participantsById[senderId] ?: continue
+        val target = filtered ?: HashMap<String, RaftThreadMemberItem>(replies.size).also { filtered = it }
+        target[senderId] = member
+    }
+    return filtered ?: emptyMap()
+}

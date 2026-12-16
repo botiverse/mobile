@@ -1228,68 +1228,90 @@ private fun ThreadMessagesListContent(
     // message so later HeightChange replays agree.
     // Fences: an active scroll owns the viewport; a collapse while following the latest row
     // leaves bottom ownership alone.
-    var keepTappedRowForLongMessage: (String, Int, Boolean) -> Unit = { _, _, _ -> }
-    val toggleLongMessage: (String, Int) -> Unit = { messageId, listItemIndex ->
-        timelinePlacementTracker.clear()
-        val expanding = !longMessageCollapseController.isExpanded(messageId)
-        val heightDelta = longMessageCollapseController.toggleHeightDelta(messageId, expanding)
-        val forwardItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listItemIndex }
-        val rawCount = listState.raw.layoutInfo.totalItemsCount
-        val rawIndex = if (reverseLayout) reversedThreadListIndex(listItemIndex, rawCount) else listItemIndex
-        val rawItem = listState.raw.layoutInfo.visibleItemsInfo.firstOrNull { it.index == rawIndex }
-        longMessageCollapseController.setExpanded(messageId, expanding)
-        if (forwardItem != null && !listState.isScrollInProgress) {
-            listState.noteUserNavigation()
+    val keepTappedRowForLongMessageRef =
+        remember(threadInstanceKey) {
+            ThreadMutableCallbackRef<(String, Int, Boolean) -> Unit> { _, _, _ -> }
         }
-        val ownsViewport =
-            forwardItem != null &&
-                rawItem != null &&
-                !listState.isScrollInProgress &&
-                (expanding || viewportControllerState.intent != LazyViewportIntent.FollowingLatest)
-        val keptByReadingAnchor =
-            ownsViewport && forwardItem != null && reverseLayout && (expanding || forwardItem.offset >= 0)
-        if (keptByReadingAnchor && forwardItem != null) {
-            keepTappedRowForLongMessage(messageId, forwardItem.offset, expanding)
-        } else if (ownsViewport && forwardItem != null && rawItem != null) {
-            val plan =
-                raftLongMessageToggleScrollPlan(
-                    reverseLayout = reverseLayout,
-                    expanding = expanding,
-                    forwardIndex = listItemIndex,
-                    totalItemsCount = rawCount,
-                    itemTopBefore = forwardItem.offset,
-                    rawItemOffsetBefore = rawItem.offset,
-                    heightDelta = heightDelta
+    val latestReverseLayoutState = rememberUpdatedState(reverseLayout)
+    val latestLongMessageToggleRowPxState = rememberUpdatedState(longMessageToggleRowPx)
+    val latestDiagnosticsLoggerState = rememberUpdatedState(diagnosticsLogger)
+    val latestDispatchViewportEventState = rememberUpdatedState(dispatchViewportEvent)
+    val toggleLongMessage: (String, Int) -> Unit =
+        remember(
+            threadInstanceKey,
+            timelinePlacementTracker,
+            longMessageCollapseController,
+            listState,
+            viewportControllerMutableState,
+            viewportLayoutGenerationState,
+            expandRevealOwner,
+            userScrollGeneration,
+        ) {
+            { messageId, listItemIndex ->
+                val currentReverseLayout = latestReverseLayoutState.value
+                val currentViewportState = viewportControllerMutableState.value
+                val currentLayoutGeneration = viewportLayoutGenerationState.value
+                timelinePlacementTracker.clear()
+                val expanding = !longMessageCollapseController.isExpanded(messageId)
+                val heightDelta = longMessageCollapseController.toggleHeightDelta(messageId, expanding)
+                val forwardItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listItemIndex }
+                val rawCount = listState.raw.layoutInfo.totalItemsCount
+                val rawIndex = if (currentReverseLayout) reversedThreadListIndex(listItemIndex, rawCount) else listItemIndex
+                val rawItem = listState.raw.layoutInfo.visibleItemsInfo.firstOrNull { it.index == rawIndex }
+                longMessageCollapseController.setExpanded(messageId, expanding)
+                if (forwardItem != null && !listState.isScrollInProgress) {
+                    listState.noteUserNavigation()
+                }
+                val ownsViewport =
+                    forwardItem != null &&
+                        rawItem != null &&
+                        !listState.isScrollInProgress &&
+                        (expanding || currentViewportState.intent != LazyViewportIntent.FollowingLatest)
+                val keptByReadingAnchor =
+                    ownsViewport && forwardItem != null && currentReverseLayout && (expanding || forwardItem.offset >= 0)
+                if (keptByReadingAnchor && forwardItem != null) {
+                    keepTappedRowForLongMessageRef.value(messageId, forwardItem.offset, expanding)
+                } else if (ownsViewport && forwardItem != null && rawItem != null) {
+                    val plan =
+                        raftLongMessageToggleScrollPlan(
+                            reverseLayout = currentReverseLayout,
+                            expanding = expanding,
+                            forwardIndex = listItemIndex,
+                            totalItemsCount = rawCount,
+                            itemTopBefore = forwardItem.offset,
+                            rawItemOffsetBefore = rawItem.offset,
+                            heightDelta = heightDelta
+                        )
+                    plan.rawScrollRequest?.let { request ->
+                        listState.raw.requestScrollToItem(request.rawIndex, request.scrollOffset)
+                        listState.noteRawViewportWrite(ThreadViewportOwnerTag.LongMessageToggle)
+                    }
+                    latestDispatchViewportEventState.value(
+                        LazyViewportEvent.Anchor(
+                            target = LazyViewportAnchorTarget.Message(messageId),
+                            offset = plan.desiredTop,
+                            layoutGeneration = currentLayoutGeneration,
+                            fallback = LazyViewportAnchorFallback.Free
+                        )
+                    )
+                }
+                if (expanding && forwardItem != null && !listState.isScrollInProgress) {
+                    // The opened text starts where the "Show more" control was (the clipped body's end).
+                    expandRevealOwner.request(
+                        firstMessageId = messageId,
+                        controlTopInRow = (forwardItem.size - latestLongMessageToggleRowPxState.value).coerceAtLeast(0),
+                        rowSizeBefore = forwardItem.size,
+                        userScrollGeneration = userScrollGeneration.value,
+                    )
+                } else if (!expanding) {
+                    expandRevealOwner.cancel()
+                }
+                latestDiagnosticsLoggerState.value(
+                    "thread_long_message_toggle messageId=${messageId.take(8)} expanded=$expanding " +
+                        "delta=$heightDelta anchored=$ownsViewport reverse=$currentReverseLayout"
                 )
-            plan.rawScrollRequest?.let { request ->
-                listState.raw.requestScrollToItem(request.rawIndex, request.scrollOffset)
-                listState.noteRawViewportWrite(ThreadViewportOwnerTag.LongMessageToggle)
             }
-            dispatchViewportEvent(
-                LazyViewportEvent.Anchor(
-                    target = LazyViewportAnchorTarget.Message(messageId),
-                    offset = plan.desiredTop,
-                    layoutGeneration = viewportLayoutGeneration,
-                    fallback = LazyViewportAnchorFallback.Free
-                )
-            )
         }
-        if (expanding && forwardItem != null && !listState.isScrollInProgress) {
-            // The opened text starts where the "Show more" control was (the clipped body's end).
-            expandRevealOwner.request(
-                firstMessageId = messageId,
-                controlTopInRow = (forwardItem.size - longMessageToggleRowPx).coerceAtLeast(0),
-                rowSizeBefore = forwardItem.size,
-                userScrollGeneration = userScrollGeneration.value,
-            )
-        } else if (!expanding) {
-            expandRevealOwner.cancel()
-        }
-        diagnosticsLogger(
-            "thread_long_message_toggle messageId=${messageId.take(8)} expanded=$expanding " +
-                "delta=$heightDelta anchored=$ownsViewport reverse=$reverseLayout"
-        )
-    }
 
     // Jump pills (ThreadJumpPills.kt). Page-local viewport state, like the back-to-bottom guard.
     val newMessagesBelowState = remember(threadInstanceKey) { mutableStateOf(ThreadNewMessagesBelow()) }
@@ -1704,7 +1726,7 @@ private fun ThreadMessagesListContent(
         }
         keepReadingAnchorFor(messageId)
     }
-    keepTappedRowForLongMessage = keepTappedRowForToggle
+    keepTappedRowForLongMessageRef.value = keepTappedRowForToggle
     // Direct user action (docs/programmatic-scroll-ownership-contract.md) on the group's summary
     // row: the summary is the reading anchor ([keepTappedRowForToggle]), so the opened/closed rows
     // grow/shrink below it in the frame they change. Before, only a controller anchor was set: the
@@ -3278,6 +3300,10 @@ internal fun threadScrollAheadWindowMayOpen(
 
 internal class ThreadMutableBooleanRef(
     var value: Boolean = false,
+)
+
+private class ThreadMutableCallbackRef<T>(
+    var value: T,
 )
 
 /**

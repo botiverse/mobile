@@ -88,6 +88,7 @@ internal fun testSharedThreadDataSource(
      */
     threadParseDispatcher: CoroutineDispatcher? = null,
     isThreadMergeSyncCoreEnabled: (serverId: String?) -> Boolean = { false },
+    isThreadRepliesSyncCoreEnabled: (serverId: String?) -> Boolean = { false },
 ): SharedThreadDataSource =
     SharedThreadDataSource(
     networkApi = networkApi,
@@ -122,6 +123,7 @@ internal fun testSharedThreadDataSource(
     diagnosticsLogger = diagnosticsLogger,
     threadParseDispatcher = threadParseDispatcher ?: storeScope?.testDispatcher() ?: RaftJsonParseDispatcher,
     isThreadMergeSyncCoreEnabled = isThreadMergeSyncCoreEnabled,
+    isThreadRepliesSyncCoreEnabled = isThreadRepliesSyncCoreEnabled,
     replyCacheIdentityAuthority = {
         testThreadReplyCacheIdentityAuthority(
                 sessionStore = sessionStore,

@@ -394,9 +394,53 @@ class SyncCoreThreadRepliesStore(
         writeThrough: Boolean = true,
     ): ThreadReplyScopeProjection? {
         val key = pageKeyOrNull(environmentId, page) ?: return null
-        val identity = event.validatedScopeIdentityOrNull(page) ?: return null
-        val latestReply = event.latestReply ?: return null
         val cleanCount = event.replyCount.coerceAtLeast(0)
+        val latestReply = event.latestReply
+        if (latestReply == null) {
+            if (cleanCount != 0) return null
+            val validatedIdentity = event.validatedScopeIdentityOrNull(page)
+            return synchronized(lock) {
+                val bucket =
+                    if (validatedIdentity != null) {
+                        bucketLocked(key)
+                    } else {
+                        pages[key.storageKey] ?: return@synchronized null
+                    }
+                val current = bucket.flow.value
+                val held = current[event.parentMessageId.value]
+                val identity =
+                    validatedIdentity
+                        ?: held?.identity?.takeIf { it.threadChannelId == event.threadChannelId.value }
+                        ?: return@synchronized null
+                val alreadyCleared =
+                    held != null &&
+                        held.identity == identity &&
+                        held.authority == ThreadReplyProjectionAuthority.Authoritative &&
+                        held.authoritativeConfirmedReplyCount == 0 &&
+                        held.model.replyCount == 0 &&
+                        held.model.replies.isEmpty()
+                if (alreadyCleared) {
+                    return@synchronized held
+                }
+                val cleared =
+                    ThreadReplyScopeProjection(
+                        identity = identity,
+                        model = initialThreadRepliesReadModel(emptyList(), 0, InlineThreadReplyPreviewLimit),
+                        authority = ThreadReplyProjectionAuthority.Authoritative,
+                        authoritativeConfirmedReplyCount = 0,
+                        revision = (held?.revision ?: 0L) + 1L,
+                    )
+                val nextMap = LinkedHashMap(current)
+                putParentBounded(nextMap, identity.parentMessageId, cleared)
+                bucket.flow.value = nextMap
+                pendingRebaselines[key.storageKey]?.parkedByParentId?.remove(identity.parentMessageId)
+                if (writeThrough && replyWindowCache != null) {
+                    replyWindowCache.record(listOf(cleared.toAcceptedProjection()))
+                }
+                cleared
+            }
+        }
+        val identity = event.validatedScopeIdentityOrNull(page) ?: return null
         return synchronized(lock) {
             val bucket = bucketLocked(key)
             val current = bucket.flow.value

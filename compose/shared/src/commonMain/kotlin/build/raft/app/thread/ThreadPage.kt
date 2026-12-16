@@ -1141,6 +1141,7 @@ private fun ThreadPageScreen(
                 isUnifiedMessageStoreEnabled = sharedStores::isUnifiedMessageStoreEnabled,
                 isThreadOpenGapHoldEnabled = sharedStores::isThreadOpenGapHoldEnabled,
                 isThreadMergeSyncCoreEnabled = sharedStores::isThreadMergeSyncCoreEnabled,
+                isThreadRepliesSyncCoreEnabled = sharedStores::isThreadRepliesSyncCoreEnabled,
                 isDurableReadBlockedByReLoginReconcile = sharedStores::isDurableReadBlockedByReLoginReconcile,
                 onIngestChannelSummaries = sharedStores::ingestChannelSummaryPreviewsAsync,
                 onReplyThreadMaterialized = sharedStores::clearStaleThreadPreviewsOnMaterializedIdAsync,
@@ -3697,7 +3698,7 @@ private fun SharedThreadRouteContentContent(
     val renderedTimelineSlice =
         timelineSlice
             .withRaftStickerPreviews(stickerOutbox)
-            .withPendingLocalDeletes(pendingLocalDeletes)
+            .withPendingLocalDeletes(pendingLocalDeletes, replyMetadataByParentId)
             .withThreadWriteActionsEnabled(renderSlice.writeActionsEnabled && !threadLimitLocked)
             .withThreadViewerMessageActions(
                 viewerIsGuest = threadViewerIsGuest,

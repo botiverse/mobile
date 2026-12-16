@@ -20,12 +20,19 @@ internal class ThreadReadStateProjection {
     private var owner: String? = null
     private var route: ThreadRouteIdentity? = null
     private val facts = linkedMapOf<String, Fact>()
+    private val threadChannelIdByParentId = linkedMapOf<String, String>()
 
-    fun observe(payload: RaftThreadScreenPayload, ownerScopeId: String, scopes: List<PerReceiverReadStateScope>) {
+    fun observe(
+        payload: RaftThreadScreenPayload,
+        ownerScopeId: String,
+        scopes: List<PerReceiverReadStateScope>,
+        replyMetadataByParentId: Map<String, ThreadReplyMetadata> = emptyMap(),
+    ) {
         synchronized(lock) {
             val identity = payload.resolveThreadRouteIdentity()
             if (owner != ownerScopeId || route != identity) {
                 facts.clear()
+                threadChannelIdByParentId.clear()
                 owner = ownerScopeId
                 route = identity
             }
@@ -35,12 +42,37 @@ internal class ThreadReadStateProjection {
                 if (maxReadSeq < 0 || scope.readStateVersion <= 0) continue
                 val previous = facts[scope.scopeId.value]
                 if (previous != null && (scope.readStateVersion <= previous.version || maxReadSeq < previous.maxReadSeq)) continue
-                val matchingParents = parents.filter { it.threadChannelId == scope.scopeId.value }
-                val baseline = matchingParents.maxOfOrNull { it.replyCount }
-                val latestSeq = matchingParents.flatMap { it.inlineReplies?.replies.orEmpty() }.mapNotNull { it.seq }.maxOrNull()
+                val matchingParents =
+                    parents.filter { parent ->
+                        parent.threadChannelId == scope.scopeId.value ||
+                            replyMetadataByParentId[parent.id]?.threadChannelId == scope.scopeId.value
+                    }
+                for (parent in matchingParents) {
+                    threadChannelIdByParentId[parent.id] = scope.scopeId.value
+                }
+                val baseline =
+                    matchingParents.maxOfOrNull { parent ->
+                        maxOf(parent.replyCount, replyMetadataByParentId[parent.id]?.replyCount ?: 0)
+                    }
+                val latestSeq =
+                    matchingParents
+                        .flatMap { parent ->
+                            val normalized = replyMetadataByParentId[parent.id]?.inlineReplies?.replies.orEmpty()
+                            val embedded = parent.inlineReplies?.replies.orEmpty()
+                            when {
+                                normalized.isEmpty() -> embedded
+                                embedded.isEmpty() -> normalized
+                                else -> normalized + embedded
+                            }
+                        }
+                        .mapNotNull { it.seq }
+                        .maxOrNull()
                 facts[scope.scopeId.value] = Fact(scope.readStateVersion, maxReadSeq, scope.unreadCount?.takeIf { it >= 0 }, baseline, latestSeq)
             }
             while (facts.size > 2048) facts.remove(facts.keys.first())
+            while (threadChannelIdByParentId.size > 2048) {
+                threadChannelIdByParentId.remove(threadChannelIdByParentId.keys.first())
+            }
         }
     }
 
@@ -55,11 +87,19 @@ internal class ThreadReadStateProjection {
         }
     }
 
-    fun project(payload: RaftThreadScreenPayload, ownerScopeId: String?): RaftThreadScreenPayload =
+    fun project(
+        payload: RaftThreadScreenPayload,
+        ownerScopeId: String?,
+        replyMetadataByParentId: Map<String, ThreadReplyMetadata> = emptyMap(),
+    ): RaftThreadScreenPayload =
         synchronized(lock) {
             if (ownerScopeId == null || ownerScopeId != owner || route != payload.resolveThreadRouteIdentity()) return@synchronized payload
             fun RaftThreadMessageItem.project(): RaftThreadMessageItem {
-                val fact = facts[threadChannelId] ?: return this
+                val resolvedThreadChannelId =
+                    threadChannelId?.takeIf { it.isNotBlank() }
+                        ?: threadChannelIdByParentId[id]
+                        ?: replyMetadataByParentId[id]?.threadChannelId
+                val fact = facts[resolvedThreadChannelId] ?: return this
                 val count = fact.unreadCount ?: return this
                 val baseline = fact.replyCount ?: return this
                 val upperBound = (count.toLong() + (replyCount.toLong() - baseline).coerceAtLeast(0)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()

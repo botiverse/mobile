@@ -715,8 +715,12 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
     val onComposerEvent = callbacks.onComposerEvent
     val onComposerDropFiles = callbacks.onComposerDropFiles
     val inlineReplySenderIds =
-        remember(timelineSlice.messages, timelineSlice.originMessage) {
-            threadInlineReplySenderIds(timelineSlice.messages, timelineSlice.originMessage)
+        remember(timelineSlice.messages, timelineSlice.originMessage, replyMetadataByParentId) {
+            threadInlineReplySenderIds(
+                timelineMessages = timelineSlice.messages,
+                originMessage = timelineSlice.originMessage,
+                replyMetadataByParentId = replyMetadataByParentId,
+            )
         }
     val inlineReplyParticipantsById =
         remember(inlineReplySenderIds, payload.members, payload.memberCandidates, data.serverMembers) {
@@ -2266,10 +2270,12 @@ private fun localizedThreadJoinLabel(value: String): String =
 internal fun threadInlineReplySenderIds(
     timelineMessages: List<RaftThreadMessageItem>,
     originMessage: RaftThreadMessageItem?,
+    replyMetadataByParentId: Map<String, ThreadReplyMetadata> = emptyMap(),
 ): Set<String> {
     var senderIds: HashSet<String>? = null
     fun collect(message: RaftThreadMessageItem?) {
-        val replies = message?.inlineReplies?.replies ?: return
+        if (message == null) return
+        val replies = (replyMetadataByParentId[message.id]?.inlineReplies ?: message.inlineReplies)?.replies ?: return
         if (replies.isEmpty()) return
         val target = senderIds ?: HashSet<String>().also { senderIds = it }
         for (i in replies.indices) {

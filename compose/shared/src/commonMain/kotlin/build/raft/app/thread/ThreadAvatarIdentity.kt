@@ -9,6 +9,7 @@ import build.raft.app.model.MemberProfile
 import build.raft.app.model.ServerId
 import build.raft.app.model.resolveAvatarSlot
 import build.raft.app.network.sync.ReplyPreview
+import build.raft.app.network.sync.ThreadReplyScopeProjection
 import build.raft.app.projectedMemberKindOrNull
 import build.raft.app.raftAvatarDiagnosticsHash
 import build.raft.app.toRaftAvatarLabel
@@ -84,6 +85,25 @@ internal fun SharedServerMembersStore.seedAcceptedThreadReplyAuthorProfile(
     diagnosticsLogger(
         "thread_avatar_member_seed source=$source serverHash=${serverId.value.raftAvatarDiagnosticsHash()} " +
             "candidates=1 authors=1 urlCandidates=${if (profile.avatar is AvatarReference.Url) 1 else 0}"
+    )
+}
+
+internal fun SharedServerMembersStore.seedThreadReplyAuthorProfiles(
+    serverId: ServerId,
+    projections: Collection<ThreadReplyScopeProjection>,
+    source: String,
+    diagnosticsLogger: (String) -> Unit = {},
+) {
+    val profiles =
+        projections.flatMap { projection ->
+            projection.model.replies.mapNotNull { reply -> reply.toThreadAuthorProfileCandidate(serverId) }
+        }
+    if (profiles.isEmpty()) return
+    seedProfileCandidates(serverId = serverId, profiles = profiles)
+    diagnosticsLogger(
+        "thread_avatar_member_seed source=$source serverHash=${serverId.value.raftAvatarDiagnosticsHash()} " +
+            "candidates=${profiles.size} authors=${profiles.map { it.id.value }.distinct().size} " +
+            "urlCandidates=${profiles.count { profile -> profile.avatar is AvatarReference.Url }}"
     )
 }
 
