@@ -98,7 +98,7 @@ class ConversationRepositoryEmbeddedRepliesSyncCoreTest {
             FakeConversationNetworkClient(
                 responses =
                     mapOf(
-                        "GET channels/channel-1/threads" to """{"threads":[]}""",
+                        "GET channels/channel-1/threads" to """{}""",
                         "GET channels/threads/followed" to """{"threads":[]}""",
                     ),
             )
