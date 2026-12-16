@@ -730,7 +730,34 @@ final class SystemRaftIosDisplayLinkDriver: RaftIosDisplayLinkDriver {
         toPage: String,
         interactive: Bool = false
     ) -> UInt64 {
-        shared.beginNavTransition(kind: kind, fromPage: fromPage, toPage: toPage, interactive: interactive)
+        shared.beginNavTransition(
+            kind: kind,
+            fromPage: fromPage,
+            toPage: toPage,
+            fromSurface: nil,
+            toSurface: nil,
+            interactive: interactive
+        )
+    }
+
+    @objc(beginNavTransitionWithKind:fromPage:toPage:fromSurface:toSurface:interactive:)
+    @discardableResult
+    static func beginNavTransition(
+        kind: String,
+        fromPage: String,
+        toPage: String,
+        fromSurface: String?,
+        toSurface: String?,
+        interactive: Bool = false
+    ) -> UInt64 {
+        shared.beginNavTransition(
+            kind: kind,
+            fromPage: fromPage,
+            toPage: toPage,
+            fromSurface: fromSurface,
+            toSurface: toSurface,
+            interactive: interactive
+        )
     }
 
     @objc(endNavTransitionWithToken:outcome:)
@@ -919,6 +946,8 @@ final class SystemRaftIosDisplayLinkDriver: RaftIosDisplayLinkDriver {
         kind: String,
         fromPage: String,
         toPage: String,
+        fromSurface: String? = nil,
+        toSurface: String? = nil,
         interactive: Bool = false
     ) -> UInt64 {
         guard Thread.isMainThread, installed, driver.isRunning else { return 0 }
@@ -926,6 +955,8 @@ final class SystemRaftIosDisplayLinkDriver: RaftIosDisplayLinkDriver {
             kind: kind,
             fromPage: fromPage,
             toPage: toPage,
+            fromSurface: fromSurface,
+            toSurface: toSurface,
             interactive: interactive,
             now: nowProvider(),
             maxFramesPerSecond: maxFpsProvider(),

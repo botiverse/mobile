@@ -117,6 +117,7 @@ import build.raft.app.nav.RaftStackOpenRoute
 import build.raft.app.nav.RaftStackPage
 import build.raft.app.nav.LocalRaftStackRootTab
 import build.raft.app.nav.RaftStackRootTab
+import build.raft.app.nav.seedFromShellPageData
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshots.Snapshot
@@ -1244,6 +1245,9 @@ internal open class RaftCmpActivity :
         val stack = createNav3StackIfEnabled(spec.pageName)
         nav3Stack = stack
         val shellArgs = raftAndroidNav3ShellArgs(args, stack, nav3SavedRootTab)
+        if (stack != null) {
+            nav3RootTab.seedFromShellPageData(shellArgs.pageData)
+        }
         nav3SavedRootTab = null
         val composeView =
             ComposeView(this).apply {
@@ -1296,6 +1300,7 @@ internal open class RaftCmpActivity :
                                             RaftCmpRoot(page.args, pageHost, onSystemBarsResolved = onBars, onCanvasColorResolved = onCanvas, systemDark = RaftThemeState.App.systemDark)
                                         },
                                         transitions = nav3TransitionProbe,
+                                        rootSurface = { nav3RootTab.traceSurface },
                                     )
                                 }
                             }

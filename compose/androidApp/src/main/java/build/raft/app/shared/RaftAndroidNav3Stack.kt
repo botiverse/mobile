@@ -163,11 +163,12 @@ internal fun RaftAndroidNav3StackContent(
     shell: @Composable (onBars: (RaftSystemBarsAppearance) -> Unit, onCanvas: (Color) -> Unit) -> Unit,
     page: @Composable (RaftStackPage, onBars: (RaftSystemBarsAppearance) -> Unit, onCanvas: (Color) -> Unit) -> Unit,
     transitions: RaftStackTransitionListener? = null,
+    rootSurface: (() -> String?)? = null,
 ) {
     val shellTabs = remember { RaftStackShellTabs() }
     RaftReactionAtlasProvider {
         CompositionLocalProvider(LocalRaftStackShellTabs provides shellTabs) {
-            RaftAndroidNav3StackPages(stack, onSystemBars, onCanvas, shell, page, transitions)
+            RaftAndroidNav3StackPages(stack, onSystemBars, onCanvas, shell, page, transitions, rootSurface)
         }
     }
 }
@@ -180,10 +181,11 @@ private fun RaftAndroidNav3StackPages(
     shell: @Composable (onBars: (RaftSystemBarsAppearance) -> Unit, onCanvas: (Color) -> Unit) -> Unit,
     page: @Composable (RaftStackPage, onBars: (RaftSystemBarsAppearance) -> Unit, onCanvas: (Color) -> Unit) -> Unit,
     transitions: RaftStackTransitionListener?,
+    rootSurface: (() -> String?)?,
 ) {
     val bars = remember { HashMap<String, RaftSystemBarsAppearance>() }
     val canvases = remember { HashMap<String, Color>() }
-    RaftMobilePageStackDisplay(stack, transitions) { stackPage ->
+    RaftMobilePageStackDisplay(stack, transitions, rootSurface) { stackPage ->
         val key = stackPage.contentKey
         val onTop = stack.pages.lastOrNull() === stackPage
         val reportBars =

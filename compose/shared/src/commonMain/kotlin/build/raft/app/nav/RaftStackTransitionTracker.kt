@@ -48,7 +48,16 @@ interface RaftStackTransitionListener {
  *
  * Plain state, main thread only; content keys are `pageName#id` ([RaftPageKey.contentKey]).
  */
-class RaftStackTransitionTracker(var listener: RaftStackTransitionListener? = null) {
+class RaftStackTransitionTracker(
+    var listener: RaftStackTransitionListener? = null,
+    /**
+     * Optional live surface reader for pages whose active surface changes in place without
+     * mutating the stack keys (such as `compose_slock_app_shell` switching tabs). Queried on
+     * predictive back previews so `toSurface` reflects the underlying shell tab even when it
+     * changed while covered.
+     */
+    var liveSurfaceForKey: ((String) -> String?)? = null,
+) {
     private class Active(val kind: RaftStackTransitionKind, val fromKey: String, val toKey: String) {
         var popped = false
     }
@@ -84,7 +93,10 @@ class RaftStackTransitionTracker(var listener: RaftStackTransitionListener? = nu
             kind = kind,
             fromKey = oldTop,
             toKey = newTop,
-            fromSurface = previousSurfaces[oldTop],
+            // When `oldTop` stays on the stack (Push), its surface in `surfacesByKey` reflects
+            // in-place tab switches since the last stack change; when popped/replaced, fall back
+            // to `previousSurfaces[oldTop]`.
+            fromSurface = surfacesByKey[oldTop] ?: previousSurfaces[oldTop],
             toSurface = surfacesByKey[newTop],
         )
     }
@@ -98,8 +110,8 @@ class RaftStackTransitionTracker(var listener: RaftStackTransitionListener? = nu
             kind = RaftStackTransitionKind.PredictiveBack,
             fromKey = topKey,
             toKey = below,
-            fromSurface = surfaces[topKey],
-            toSurface = surfaces[below],
+            fromSurface = liveSurfaceForKey?.invoke(topKey) ?: surfaces[topKey],
+            toSurface = liveSurfaceForKey?.invoke(below) ?: surfaces[below],
         )
     }
 

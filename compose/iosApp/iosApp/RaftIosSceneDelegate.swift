@@ -347,7 +347,9 @@ enum RaftIosFrameMetricsHost {
                         frameIntervalNanos: payload.frameIntervalNanos,
                         endFrameIntervalNanos: payload.endFrameIntervalNanos,
                         deviceModel: payload.deviceModel,
-                        osVersion: payload.osVersion
+                        osVersion: payload.osVersion,
+                        fromSurface: payload.fromSurface,
+                        toSurface: payload.toSurface
                     )
                 }
             ),

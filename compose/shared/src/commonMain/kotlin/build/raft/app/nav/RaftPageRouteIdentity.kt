@@ -4,6 +4,9 @@ import build.raft.app.RAFT_IN_APP_BROWSER_OUTBOUND_KEY
 import build.raft.app.RAFT_IN_APP_BROWSER_PAGE
 import build.raft.app.RAFT_IN_APP_BROWSER_TAB_ID_KEY
 import build.raft.app.RAFT_IN_APP_BROWSER_URL_KEY
+import build.raft.app.shell.RAFT_APP_SHELL_SERVER_PAGE
+import build.raft.app.shell.RAFT_APP_SHELL_SERVER_PAGE_TAB
+import build.raft.app.shell.appShellServerStackPageTab
 import build.raft.app.thread.THREAD_PAGE
 import build.raft.app.cmp.host.RaftPageRouteIdentities
 import build.raft.app.thread.threadLaunchPayloadOrNull
@@ -55,12 +58,22 @@ internal fun raftPageRouteIdentity(pageName: String, pageData: JsonObject): Any 
 
 /**
  * Allowlisted surface name of a stack page for frame-metrics telemetry (`mobile.frames.nav_transition`):
- * conversation pages (`compose_thread`) resolve to `channel`, `dm`, `reply_thread`,
- * `task_conversation`, or `other` for other conversation kinds; non-conversation pages or payloads
- * without route identity return null.
+ * - conversation pages (`compose_thread`) resolve to `channel`, `dm`, `reply_thread`,
+ *   `task_conversation`, or `other` for other conversation kinds;
+ * - pushed server pages (`compose_app_shell_server_page`) resolve to `members` or `more`;
+ * - `compose_slock_app_shell` changes tabs dynamically and reports its live surface through
+ *   [RaftStackRootTab.traceSurface] / [RaftAppShellTraceSurfaceRegistry], so its static page-key
+ *   surface stays null here.
  */
 internal fun raftPageTraceSurfaceOf(pageName: String, pageData: JsonObject): String? =
-    if (pageName == THREAD_PAGE) threadTraceSurfaceOrNull(pageData) else null
+    when (pageName) {
+        THREAD_PAGE -> threadTraceSurfaceOrNull(pageData)
+        RAFT_APP_SHELL_SERVER_PAGE ->
+            appShellServerStackPageTab(
+                (pageData[RAFT_APP_SHELL_SERVER_PAGE_TAB] as? JsonPrimitive)?.contentOrNull,
+            )
+        else -> null
+    }
 
 private data class RaftInAppBrowserRouteIdentity(
     val outbound: Boolean,

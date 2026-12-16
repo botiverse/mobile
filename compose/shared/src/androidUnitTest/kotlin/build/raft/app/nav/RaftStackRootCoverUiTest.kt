@@ -2,11 +2,14 @@ package build.raft.app.nav
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
@@ -15,10 +18,14 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import build.raft.app.HomeDestinationSaved
 import build.raft.app.RobolectricComposeActivityRule
 import build.raft.app.compat.ui.LocalRaftPageActive
 import build.raft.app.compat.ui.LocalRaftPageShown
 import build.raft.app.runRobolectricComposeUiTest
+import build.raft.app.settings.AppShellRailSearchKey
+import build.raft.app.settings.AppShellStackRootTabEffect
+import build.raft.app.settings.AppShellTraceSurfaceEffect
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -60,8 +67,9 @@ class RaftStackRootCoverUiTest {
         stack: RaftPageStack,
         probe: Probe,
         transitions: RaftStackTransitionListener? = null,
+        rootSurface: (() -> String?)? = null,
     ) {
-        RaftMobilePageStackDisplay(stack, transitions = transitions) { page ->
+        RaftMobilePageStackDisplay(stack, transitions = transitions, rootSurface = rootSurface) { page ->
             if (page === stack.pages.first()) {
                 val owner = LocalLifecycleOwner.current
                 probe.shellLifecycle = owner.lifecycle
@@ -205,6 +213,135 @@ class RaftStackRootCoverUiTest {
             )
             assertTrue(probe.awaited)
             assertEquals(RaftStackRootPushOutcome.Settled, probe.outcome)
+        }
+
+    @Test
+    fun aPushReadsLiveRootTabSurfaceAfterInPlaceTabSwitchWithoutExtraShellRecompositions() =
+        runRobolectricComposeUiTest {
+            val stack = RaftPageStack()
+            val probe = Probe()
+            val rootTab = RaftStackRootTab().apply {
+                tab = "home"
+                traceSurface = "home"
+            }
+            val started = mutableListOf<String>()
+            var compositionsAtPushStart = -1
+            var compositionsAtPushEnd = -1
+            val listener =
+                object : RaftStackTransitionListener {
+                    override fun onTransitionStarted(
+                        kind: RaftStackTransitionKind,
+                        fromPage: String,
+                        toPage: String,
+                        fromSurface: String?,
+                        toSurface: String?,
+                    ) {
+                        started += "${kind.wire}:${fromSurface.orEmpty()}>${toSurface.orEmpty()}"
+                        if (kind == RaftStackTransitionKind.Push) {
+                            compositionsAtPushStart = probe.shownReaderCompositions
+                        }
+                    }
+
+                    override fun onTransitionEnded(outcome: RaftStackTransitionOutcome) {
+                        if (compositionsAtPushEnd < 0) {
+                            compositionsAtPushEnd = probe.shownReaderCompositions
+                        }
+                    }
+                }
+            setContent {
+                Host(
+                    stack = stack,
+                    probe = probe,
+                    transitions = listener,
+                    rootSurface = { rootTab.traceSurface },
+                )
+            }
+            waitForIdle()
+            val baselineCompositions = probe.shownReaderCompositions
+
+            // Simulate an in-place tab switch inside the app shell without touching stack.pages.
+            runOnIdle {
+                rootTab.tab = "tasks"
+                rootTab.traceSurface = "tasks"
+            }
+            waitForIdle()
+            assertEquals(
+                baselineCompositions,
+                probe.shownReaderCompositions,
+                "updating plain RaftStackRootTab.traceSurface must not recompose the stack display",
+            )
+
+            runOnIdle {
+                stack.open("about", JsonObject(emptyMap()), from = stack.pages.first())
+            }
+            waitForIdle()
+            runOnIdle {
+                stack.back()
+            }
+            waitForIdle()
+
+            assertEquals(listOf("push:tasks>", "pop:>tasks"), started)
+            assertEquals(
+                compositionsAtPushStart,
+                compositionsAtPushEnd,
+                "reading live rootSurface must not recompose the covered shell tab during push",
+            )
+        }
+
+    @Test
+    fun unrelatedParentRecompositionDoesNotClobberRefinedShellTraceSurface() =
+        runRobolectricComposeUiTest {
+            RaftAppShellTraceSurfaceRegistry.clearForTests()
+            val windowId = "test:shell:window:1"
+            val rootTab = RaftStackRootTab()
+            var selectedTab by mutableStateOf("home")
+            var homeDestination by mutableStateOf<String?>(HomeDestinationSaved)
+            var railInline by mutableStateOf<String?>(null)
+            var unrelatedTick by mutableIntStateOf(0)
+            var parentCompositions = 0
+            try {
+                setContent {
+                    CompositionLocalProvider(LocalRaftStackRootTab provides rootTab) {
+                        val selectedTabState = remember { mutableStateOf("home") }
+                        selectedTabState.value = selectedTab
+                        // Read unrelated state so parent recomposes while AppShellTraceSurfaceEffect skips.
+                        val tick = unrelatedTick
+                        SideEffect { if (tick >= 0) parentCompositions++ }
+                        AppShellStackRootTabEffect(
+                            selectedTabState = selectedTabState,
+                            windowId = windowId,
+                        )
+                        AppShellTraceSurfaceEffect(
+                            windowId = windowId,
+                            selectedTab = selectedTab,
+                            selectedHomeDestination = homeDestination,
+                            railInlineSecondaryDestination = railInline,
+                        )
+                    }
+                }
+                waitForIdle()
+                assertEquals("saved", rootTab.traceSurface)
+                assertEquals("saved", RaftAppShellTraceSurfaceRegistry.surfaceForWindow(windowId))
+
+                val before = parentCompositions
+                runOnIdle { unrelatedTick += 1 }
+                waitForIdle()
+                assertTrue(parentCompositions > before, "parent must recompose on unrelated state change")
+                assertEquals("saved", rootTab.traceSurface, "unrelated recomposition must not clobber Home secondary surface")
+                assertEquals("saved", RaftAppShellTraceSurfaceRegistry.surfaceForWindow(windowId))
+
+                runOnIdle { railInline = AppShellRailSearchKey }
+                waitForIdle()
+                assertEquals("search", rootTab.traceSurface)
+                assertEquals("search", RaftAppShellTraceSurfaceRegistry.surfaceForWindow(windowId))
+
+                runOnIdle { unrelatedTick += 1 }
+                waitForIdle()
+                assertEquals("search", rootTab.traceSurface, "unrelated recomposition must not clobber rail inline surface")
+                assertEquals("search", RaftAppShellTraceSurfaceRegistry.surfaceForWindow(windowId))
+            } finally {
+                RaftAppShellTraceSurfaceRegistry.clearForTests()
+            }
         }
 
     @Test

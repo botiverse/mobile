@@ -68,6 +68,7 @@ import kotlinx.serialization.json.booleanOrNull
 fun RaftMobilePageStackDisplay(
     stack: RaftPageStack,
     transitions: RaftStackTransitionListener? = null,
+    rootSurface: (() -> String?)? = null,
     pageContent: @Composable (RaftStackPage) -> Unit,
 ) {
     // The root page never leaves the stack; guard NavDisplay's non-empty requirement anyway.
@@ -75,15 +76,28 @@ fun RaftMobilePageStackDisplay(
     val motion = remember { RaftMobileStackMotion().apply { settledTop = stack.pages.last().contentKey } }
     val pagesSnapshot = stack.pages.toList()
     val contentKeys = pagesSnapshot.map { it.contentKey }
+    val rootKey = contentKeys.firstOrNull()
     val tracker = remember { RaftStackTransitionTracker() }
     tracker.listener = transitions
+    tracker.liveSurfaceForKey =
+        if (transitions != null && rootSurface != null && rootKey != null) {
+            { key -> if (key == rootKey) rootSurface() else null }
+        } else {
+            null
+        }
     // After the change is applied, before the scenes' motion reports (their effects run later).
     SideEffect {
         val surfacesByKey =
             if (transitions != null) {
                 buildMap(pagesSnapshot.size) {
                     for (page in pagesSnapshot) {
-                        page.traceSurface?.let { put(page.contentKey, it) }
+                        val surface =
+                            if (page === pagesSnapshot.firstOrNull()) {
+                                rootSurface?.invoke() ?: page.traceSurface
+                            } else {
+                                page.traceSurface
+                            }
+                        surface?.let { put(page.contentKey, it) }
                     }
                 }
             } else {

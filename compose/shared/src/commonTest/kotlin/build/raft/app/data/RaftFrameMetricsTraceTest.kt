@@ -595,4 +595,57 @@ class RaftFrameMetricsTraceTest {
         assertNull(unmeasured.attrs["shell_recompositions"])
         assertNull(unmeasured.attrs["shell_tab_recompositions"])
     }
+
+    @Test
+    fun navTransitionSurfaceAllowlistIncludesAppShellSurfacesAndRedactsIds() {
+        val allowedShellSurfaces =
+            listOf(
+                "home",
+                "activity",
+                "tasks",
+                "search",
+                "saved",
+                "drafts",
+                "artifacts",
+                "members",
+                "computers",
+                "apps",
+                "app_tab",
+                "assistant",
+                "more",
+                "settings",
+            )
+        for (surface in allowedShellSurfaces) {
+            assertEquals(surface, normalizeFrameTraceNavSurface(surface))
+            val span =
+                buildNavTransitionFrameTraceSpan(
+                    navKind = "push",
+                    outcome = "completed",
+                    fromPage = "compose_slock_app_shell",
+                    toPage = "compose_thread",
+                    firstFrameMs = 12L,
+                    durationMs = 240L,
+                    frames = 14,
+                    jankFrames = 0,
+                    longestFrameMs = 16L,
+                    p95FrameMs = 16L,
+                    refreshRateHz = 60,
+                    refreshRateEndHz = 60,
+                    deviceModel = "Pixel 9",
+                    osVersion = "15",
+                    sampleRate = 0.05,
+                    recordCondition = FRAME_METRICS_CONDITION_TRACE_SAMPLE,
+                    endEpochMillis = 1_763_784_005_000L,
+                    random = Random(11),
+                    fromSurface = surface,
+                    toSurface = "task_conversation",
+                )
+            assertEquals(surface, span.attrs["from_surface"]?.jsonPrimitive?.content)
+            assertEquals("task_conversation", span.attrs["to_surface"]?.jsonPrimitive?.content)
+        }
+        assertEquals("other", normalizeFrameTraceNavSurface("app:secret-client-id"))
+        assertEquals("other", normalizeFrameTraceNavSurface("dms"))
+        assertNull(normalizeFrameTraceNavSurface(""))
+        assertNull(normalizeFrameTraceNavSurface("   "))
+    }
 }
