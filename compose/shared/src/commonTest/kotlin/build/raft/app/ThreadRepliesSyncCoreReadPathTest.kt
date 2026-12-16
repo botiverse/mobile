@@ -75,6 +75,7 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -85,7 +86,7 @@ import kotlinx.coroutines.test.runTest
  * `#raft-architecture:#87` Step 2: normalized render-time join from session-scoped
  * [SyncCoreThreadRepliesStore] behind default-off `mobile_thread_replies_sync_core_v0`.
  */
-@OptIn(RaftCoreInternalApi::class)
+@OptIn(RaftCoreInternalApi::class, ExperimentalCoroutinesApi::class)
 class ThreadRepliesSyncCoreReadPathTest {
     private val server = ServerId("server-1")
     private val envId = TestThreadEnvironmentId
@@ -254,7 +255,7 @@ class ThreadRepliesSyncCoreReadPathTest {
     @Test
     fun flagOffPreservesLegacyEmbeddedTimelineAndIgnoresSyncCoreStore() = runTest {
         val storage = RaftInMemoryThreadReplyWindowStorage()
-        val cache = RaftThreadReplyWindowCache(storage, backgroundScope)
+        val cache = RaftThreadReplyWindowCache(storage, this)
         val syncStore = SyncCoreThreadRepliesStore(replyWindowCache = cache)
         val embeddedModel = initialThreadRepliesReadModel(listOf(reply(1, "embedded-legacy")), 1, InlineThreadReplyPreviewLimit)
         syncStore.ingestAuthoritativeSummaries(
@@ -304,7 +305,7 @@ class ThreadRepliesSyncCoreReadPathTest {
     @Test
     fun coldStartFrameZeroIsZeroRttFromInMemorySyncCoreAndWarmDiskCache() = runTest {
         val storage = RaftInMemoryThreadReplyWindowStorage()
-        val warmCache = RaftThreadReplyWindowCache(storage, backgroundScope)
+        val warmCache = RaftThreadReplyWindowCache(storage, this)
         val syncStoreMemory = SyncCoreThreadRepliesStore(replyWindowCache = warmCache)
         val identityA = ThreadRepliesScopeIdentity(page, "parent-mem", "thread-mem")
         syncStoreMemory.ingestAuthoritativeSummaries(
@@ -346,7 +347,7 @@ class ThreadRepliesSyncCoreReadPathTest {
         assertNull(storeA.state.value.timelineSlice.messages.single().inlineReplies)
 
         // Case B: brand-new cold SyncCoreThreadRepliesStore backed ONLY by warm RaftThreadReplyWindowCache.peekLoaded.
-        val coldCache = RaftThreadReplyWindowCache(storage, backgroundScope)
+        val coldCache = RaftThreadReplyWindowCache(storage, this)
         val identityB = ThreadRepliesScopeIdentity(page, "parent-disk", "thread-disk")
         coldCache.record(
             listOf(
@@ -389,7 +390,7 @@ class ThreadRepliesSyncCoreReadPathTest {
     @Test
     fun durableLocalReadDecoupledFromEmbeddedInlineRepliesAndSeedsAuthorProfiles() = runTest {
         val storage = RaftInMemoryThreadReplyWindowStorage()
-        val cache = RaftThreadReplyWindowCache(storage, backgroundScope)
+        val cache = RaftThreadReplyWindowCache(storage, this)
         val syncStore = SyncCoreThreadRepliesStore(replyWindowCache = cache)
         val replyAuthor = reply(1, "author-seeded-reply", senderId = "u-alice", senderName = "Alice Reply")
         syncStore.ingestAuthoritativeSummaries(
@@ -470,7 +471,7 @@ class ThreadRepliesSyncCoreReadPathTest {
     @Test
     fun liveSyncCoreUpdateKeepsTimelineSliceUntouchedParentsDiskWindowAndClearIsolation() = runTest {
         val storage = RaftInMemoryThreadReplyWindowStorage()
-        val cache = RaftThreadReplyWindowCache(storage, backgroundScope)
+        val cache = RaftThreadReplyWindowCache(storage, this)
         val syncStore = SyncCoreThreadRepliesStore(replyWindowCache = cache)
         syncStore.ingestAuthoritativeSummaries(
             envId,
@@ -590,7 +591,7 @@ class ThreadRepliesSyncCoreReadPathTest {
         assertEquals(listOf("A-reply-1", "A-reply-2", "A-reply-3"), metaAAfter.inlineReplies?.replies?.map { it.content })
         assertEquals("Bob Live", membersStore.memberProfile(server, "u-bob")?.displayName)
         val persistedDiskWindow =
-            RaftThreadReplyWindowCache(storage, backgroundScope).loadParents(page, listOf("parent-A")).getValue("parent-A")
+            RaftThreadReplyWindowCache(storage, this).loadParents(page, listOf("parent-A")).getValue("parent-A")
         assertEquals(
             listOf("A-reply-1", "A-reply-2", "A-reply-3"),
             persistedDiskWindow.model.replies.map { it.content },
@@ -635,7 +636,7 @@ class ThreadRepliesSyncCoreReadPathTest {
         assertTrue(metaACleared.inlineReplies?.replies?.isEmpty() == true)
         assertNull(threadInlineReplyPresentation(metaACleared.inlineReplies, metaACleared, hasDraft = false))
         assertTrue(
-            RaftThreadReplyWindowCache(storage, backgroundScope).loadParents(page, listOf("parent-A")).isEmpty(),
+            RaftThreadReplyWindowCache(storage, this).loadParents(page, listOf("parent-A")).isEmpty(),
             "live delete-to-zero must remove the parent window from RaftThreadReplyWindowCache",
         )
 
@@ -665,7 +666,7 @@ class ThreadRepliesSyncCoreReadPathTest {
     @Test
     fun liveThreadUpdatedOnColdHostWithNullEmbeddedRepliesPreservesFullDiskWindow() = runTest {
         val storage = RaftInMemoryThreadReplyWindowStorage()
-        val cache = RaftThreadReplyWindowCache(storage, backgroundScope)
+        val cache = RaftThreadReplyWindowCache(storage, this)
         val syncStore = SyncCoreThreadRepliesStore(replyWindowCache = cache)
         syncStore.ingestAuthoritativeSummaries(
             envId,
@@ -712,7 +713,7 @@ class ThreadRepliesSyncCoreReadPathTest {
             store.state.value.replyMetadataByParentId["parent-cold"]?.inlineReplies?.replies?.map { it.content },
         )
         val diskWindow =
-            RaftThreadReplyWindowCache(storage, backgroundScope).loadParents(page, listOf("parent-cold")).getValue("parent-cold")
+            RaftThreadReplyWindowCache(storage, this).loadParents(page, listOf("parent-cold")).getValue("parent-cold")
         assertEquals(
             listOf("cold-1", "cold-2", "cold-3"),
             diskWindow.model.replies.map { it.content },
