@@ -144,14 +144,21 @@ internal data class ThreadReadingAnchorLayout(
 /** A raw `scrollToItem` position. */
 internal data class ThreadRowTopKeepRequest(val rawIndex: Int, val scrollOffset: Int)
 
-/** The keeper's owner fence (contract: owner + user-override fence). */
+/**
+ * The keeper's owner fence (contract: owner + user-override fence).
+ *
+ * #proj-mobile:#687: a sparse, non-scrollable list (`!listScrollable`) cannot move in response to
+ * `scrollRawToItem`, so releasing ownership there prevents zero-movement forced remeasures and
+ * avoids misattributing sparse content growth to `reading_anchor`.
+ */
 internal fun threadReadingAnchorOwns(
     reverseLayout: Boolean,
     followingLatest: Boolean,
     scrollInProgress: Boolean,
     ownerLive: Boolean,
     placementSettled: Boolean,
-): Boolean = reverseLayout && !followingLatest && !scrollInProgress && ownerLive && placementSettled
+    listScrollable: Boolean = true,
+): Boolean = reverseLayout && !followingLatest && !scrollInProgress && ownerLive && placementSettled && listScrollable
 
 /**
  * The reading-anchor view of the reversed [raw] list's last layout. [messageIdAt] names the message

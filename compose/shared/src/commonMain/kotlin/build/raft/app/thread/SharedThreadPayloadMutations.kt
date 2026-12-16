@@ -68,6 +68,9 @@ internal fun RaftThreadScreenPayload.withContentSliceFrom(patch: RaftThreadScree
         durableReachedOldest = patch.durableReachedOldest,
         durableHasOlderStored = patch.durableHasOlderStored,
         durableHasNewerStored = patch.durableHasNewerStored,
+        durableTailGapKnown = patch.durableLastKnown && patch.durableTailGapKnown,
+        durableStandInSource =
+            if (patch.durableLastKnown) patch.durableStandInSource else ThreadDurableStandInSource.Durable,
         mainLoadFailed = patch.mainLoadFailed,
         messages = patch.messages,
         originMessage = patch.originMessage,

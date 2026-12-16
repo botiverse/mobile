@@ -210,6 +210,12 @@ internal class ThreadOpenFrameInputs {
 
     /** How the open gap hold ended ([ThreadOpenGapHoldEnd]), null while none ended. */
     var gapHoldEnd: String? = null
+
+    /** #proj-mobile:#687: durable stand-in came solely from Activity/preview seed (0 canonical SQLite rows). */
+    var durableSeedOnly: Boolean = false
+
+    /** #proj-mobile:#687: Activity/preview seed was appended past stored SQLite rows. */
+    var durableSeedAppended: Boolean = false
 }
 
 /** One process-wide monotonic clock for every session, so reopen gaps compare. */
@@ -301,6 +307,9 @@ internal class ThreadOpenTraceSession(
     private var prevOwnerScrolls = -1
     private var previousFrameShift = false
     private var lastShiftMs = -1L
+    private var previousContentFrameShift = false
+    private var lastContentCause: String? = null
+    private var currentContentShiftDp = 0f
 
     // Score.
     var shiftCount = 0
@@ -311,6 +320,18 @@ internal class ThreadOpenTraceSession(
         private set
     private var shiftViewportHeights = 0f
     var shiftsAfterPositioned = 0
+        private set
+
+    // #proj-mobile:#687: parallel content-row-only shift score (excludes persistent chrome rows
+    // such as BottomScrollPadding / OlderBoundary / NewerBoundary while keeping legacy shift_*
+    // unchanged for dashboard trend continuity).
+    var contentShiftCount = 0
+        private set
+    var contentShiftSumDp = 0f
+        private set
+    var contentShiftMaxDp = 0f
+        private set
+    var contentShiftsAfterPositioned = 0
         private set
 
     // Unified Message Sync Engine Phase 1b metrics (RFC v8 §5):
@@ -345,10 +366,17 @@ internal class ThreadOpenTraceSession(
         private set
     var gapHoldEnd: String? = null
         private set
+    /** #proj-mobile:#687: latched when `cache == "durable"` — true iff stand-in had 0 canonical SQLite rows. */
+    var durableSeedOnly = false
+        private set
+    /** #proj-mobile:#687: latched when `cache == "durable"` — true iff seed/preview rows were appended past SQLite tail. */
+    var durableSeedAppended = false
+        private set
 
     // The first [ThreadOpenMaxShiftRecords] shifts.
     private val shiftT = IntArray(ThreadOpenMaxShiftRecords)
     private val shiftDelta = FloatArray(ThreadOpenMaxShiftRecords)
+    private val shiftContentDelta = FloatArray(ThreadOpenMaxShiftRecords)
     private val shiftPhase = arrayOfNulls<String>(ThreadOpenMaxShiftRecords)
     private val shiftRowsResized = IntArray(ThreadOpenMaxShiftRecords)
     private val shiftMaxRowDelta = FloatArray(ThreadOpenMaxShiftRecords)
@@ -456,6 +484,10 @@ internal class ThreadOpenTraceSession(
                     sawRefresh && !inputs.backgroundRefreshing -> "none"
                     else -> "memory"
                 }
+            if (cache == "durable") {
+                durableSeedOnly = inputs.durableSeedOnly
+                durableSeedAppended = inputs.durableSeedAppended
+            }
             if (cache != "none") mark(ThreadOpenMilestone.CacheRowsShown, t)
         }
         if (refreshing) sawRefresh = true
@@ -484,6 +516,7 @@ internal class ThreadOpenTraceSession(
             // The largest move of a row on screen in both frames (CLS-like: a row growing pushes
             // its neighbours; a scroll moves them all).
             var deltaPx = 0
+            var contentDeltaPx = 0
             var commonAny = false
             var commonContent = false
             var rowsResized = 0
@@ -498,9 +531,11 @@ internal class ThreadOpenTraceSession(
                     continue
                 }
                 commonAny = true
-                if (!rows.isPersistentChromeKey(key)) commonContent = true
+                val isChrome = rows.isPersistentChromeKey(key)
+                if (!isChrome) commonContent = true
                 val moved = abs(curOffsets[i] - prevOffsets[p])
                 if (moved > deltaPx) deltaPx = moved
+                if (!isChrome && moved > contentDeltaPx) contentDeltaPx = moved
                 val sizeDelta = abs(curSizes[i] - prevSizes[p])
                 if (sizeDelta > 0) {
                     rowsResized += 1
@@ -517,8 +552,16 @@ internal class ThreadOpenTraceSession(
                     !commonAny
                 }
             val movedPx = if (replaced) height else deltaPx
+            val contentMovedPx =
+                if (replaced && (prevHasContent || curHasContent)) {
+                    height
+                } else {
+                    contentDeltaPx
+                }
             val density = if (inputs.density > 0f) inputs.density else 1f
             val movedDp = movedPx / density
+            val contentMovedDp = contentMovedPx / density
+            val effectiveContentMovedDp = if (contentMovedDp >= ThreadOpenShiftMinDp) contentMovedDp else 0f
             if (movedDp >= ThreadOpenShiftMinDp) {
                 val ownerScrolled = prevOwnerScrolls >= 0 && inputs.ownerScrollCount != prevOwnerScrolls
                 val cause =
@@ -544,6 +587,7 @@ internal class ThreadOpenTraceSession(
                 recordShift(
                     t = t,
                     movedDp = movedDp,
+                    contentMovedDp = effectiveContentMovedDp,
                     rowsResized = rowsResized,
                     maxRowDeltaDp = maxRowDeltaPx / density,
                     rowKind = rowKind,
@@ -556,6 +600,8 @@ internal class ThreadOpenTraceSession(
                 )
             } else {
                 previousFrameShift = false
+                previousContentFrameShift = false
+                currentContentShiftDp = 0f
             }
         }
         // Swap buffers: this frame becomes the previous one.
@@ -607,6 +653,7 @@ internal class ThreadOpenTraceSession(
     private fun recordShift(
         t: Long,
         movedDp: Float,
+        contentMovedDp: Float,
         rowsResized: Int,
         maxRowDeltaDp: Float,
         rowKind: String?,
@@ -617,6 +664,23 @@ internal class ThreadOpenTraceSession(
         cause: String,
         attempt: Int,
     ) {
+        if (contentMovedDp >= ThreadOpenShiftMinDp) {
+            contentShiftSumDp += contentMovedDp
+            val mergeContent = previousContentFrameShift && lastContentCause == cause
+            previousContentFrameShift = true
+            if (mergeContent) {
+                currentContentShiftDp += contentMovedDp
+            } else {
+                lastContentCause = cause
+                contentShiftCount += 1
+                if (milestones[ThreadOpenMilestone.TargetPositioned.ordinal] >= 0) contentShiftsAfterPositioned += 1
+                currentContentShiftDp = contentMovedDp
+            }
+            if (currentContentShiftDp > contentShiftMaxDp) contentShiftMaxDp = currentContentShiftDp
+        } else {
+            previousContentFrameShift = false
+            currentContentShiftDp = 0f
+        }
         lastShiftMs = t
         if (viewportHeight > 0) shiftViewportHeights += movedPx.toFloat() / viewportHeight
         shiftSumDp += movedDp
@@ -626,6 +690,7 @@ internal class ThreadOpenTraceSession(
             val slot = shiftCount - 1
             if (slot < ThreadOpenMaxShiftRecords) {
                 shiftDelta[slot] += movedDp
+                shiftContentDelta[slot] += contentMovedDp
                 shiftRowsResized[slot] += rowsResized
                 if (maxRowDeltaDp > shiftMaxRowDelta[slot]) {
                     shiftMaxRowDelta[slot] = maxRowDeltaDp
@@ -651,6 +716,7 @@ internal class ThreadOpenTraceSession(
         if (slot >= ThreadOpenMaxShiftRecords) return
         shiftT[slot] = t.toInt()
         shiftDelta[slot] = movedDp
+        shiftContentDelta[slot] = contentMovedDp
         shiftPhase[slot] = phase
         shiftRowsResized[slot] = rowsResized
         shiftMaxRowDelta[slot] = maxRowDeltaDp
@@ -675,6 +741,8 @@ internal class ThreadOpenTraceSession(
     fun shiftCauseAt(index: Int): String? = shiftCause.getOrNull(index)?.takeIf { index < recordedShifts }
 
     fun shiftDeltaDpAt(index: Int): Float = shiftDelta[index]
+
+    fun shiftContentDeltaDpAt(index: Int): Float = shiftContentDelta[index]
 
     fun shiftPhaseAt(index: Int): String? = shiftPhase[index]
 
@@ -704,6 +772,10 @@ internal class ThreadOpenTraceSession(
             put("end", end?.wire ?: "open")
             put("duration_ms", endMs)
             put("cache", cache.ifEmpty { "none" })
+            if (cache == "durable") {
+                put("seed_only", durableSeedOnly)
+                put("seed_appended", durableSeedAppended)
+            }
             put("network_result", networkResult)
             ThreadOpenMilestone.entries.forEach { milestone -> milestoneMs(milestone)?.let { put("${milestone.wire}_ms", it) } }
             put("shift_count", shiftCount)
@@ -711,6 +783,10 @@ internal class ThreadOpenTraceSession(
             put("shift_max_dp", shiftMaxDp.oneDecimal())
             put("shift_vh", ((shiftViewportHeights * 100f).roundToInt() / 100.0))
             put("shifts_after_positioned", shiftsAfterPositioned)
+            put("content_shift_count", contentShiftCount)
+            put("content_shift_sum_dp", contentShiftSumDp.oneDecimal())
+            put("content_shift_max_dp", contentShiftMaxDp.oneDecimal())
+            put("content_shifts_after_positioned", contentShiftsAfterPositioned)
             put("shifts_recorded", recordedShifts)
             timeToStableMs?.let { put("time_to_stable_ms", it) }
             firstContentMs?.let { put("first_content_ms", it) }
@@ -735,6 +811,7 @@ internal class ThreadOpenTraceSession(
             put("seq", index + 1)
             put("t_ms", shiftT[index])
             put("delta_dp", shiftDelta[index].oneDecimal())
+            put("content_delta_dp", shiftContentDelta[index].oneDecimal())
             put("phase", shiftPhase[index] ?: "open")
             put("cause", shiftCause[index] ?: ThreadOpenShiftCause.Unknown)
             if (shiftAttempt[index] > 0) put("owner_attempt", shiftAttempt[index])

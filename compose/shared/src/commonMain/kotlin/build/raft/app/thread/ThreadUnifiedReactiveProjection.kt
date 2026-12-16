@@ -47,6 +47,8 @@ internal fun applyUnifiedScopeProjectionToPayload(
             newerMessagesStatus = "idle",
             backgroundRefreshing = false,
             durableLastKnown = false,
+            durableTailGapKnown = false,
+            durableStandInSource = ThreadDurableStandInSource.Durable,
             durableHasOlderStored = false,
             durableHasNewerStored = false,
         )

@@ -252,6 +252,7 @@ internal fun RaftThreadScreenPayload.withActivityOpenSeed(
             status = "content",
             messages = seed,
             durableLastKnown = true,
+            durableStandInSource = ThreadDurableStandInSource.ActivitySeedOnly,
             durableReachedOldest = false,
             canLoadMoreBefore = false,
             canLoadMoreAfter = false,
@@ -326,6 +327,13 @@ internal fun RaftThreadScreenPayload.withActivityOpenSeed(
     return copy(
         messages = (enrichedMessages + newer).sortedByThreadTimeline(),
         durableLastKnown = true,
+        durableTailGapKnown = true,
+        durableStandInSource =
+            if (durableLastKnown && durableStandInSource == ThreadDurableStandInSource.ActivitySeedOnly) {
+                ThreadDurableStandInSource.ActivitySeedOnly
+            } else {
+                ThreadDurableStandInSource.DurableWithAppendedSeed
+            },
         canLoadMoreAfter = false,
     )
 }

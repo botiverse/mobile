@@ -173,6 +173,10 @@ internal fun ThreadMessagesListOpenTrace(
         inputs.originStatus = slice.originStatus
         inputs.messageRows = slice.messages.size
         inputs.durableLastKnown = slice.durableLastKnown
+        inputs.durableSeedOnly =
+            slice.durableLastKnown && slice.durableStandInSource == ThreadDurableStandInSource.ActivitySeedOnly
+        inputs.durableSeedAppended =
+            slice.durableLastKnown && slice.durableStandInSource == ThreadDurableStandInSource.DurableWithAppendedSeed
         inputs.backgroundRefreshing = backgroundRefreshing
         inputs.mainLoadFailed = slice.mainLoadFailed
         inputs.visibleLoadingPlaceholderCount = visibleLoadingPlaceholderCount

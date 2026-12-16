@@ -1,5 +1,6 @@
 package build.raft.app
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -273,6 +274,67 @@ class ThreadReadingAnchorUiTest {
             onNodeWithTag(ListTag).performTouchInput { swipeDown() }
             waitForIdle()
             assertEquals(false, harness.popoverOpen.value, "the user's drag left the popover open")
+        }
+
+    /**
+     * #proj-mobile:#687: a sparse, non-scrollable reversed list (e.g. a short reply thread arranged
+     * at the top while origin/replies hydrate) cannot respond to `scrollRawToItem`. Releasing
+     * reading-anchor ownership when `!canScrollForward && !canScrollBackward` prevents zero-movement
+     * forced remeasures and bogus `reading_anchor` scroll attribution.
+     */
+    @Test
+    fun sparseNonScrollableListDoesNotEmitReadingAnchorScroll() =
+        runRobolectricComposeUiTest {
+            val originHeightDp = mutableStateOf(60)
+            lateinit var viewport: ThreadListViewport
+            lateinit var owner: ThreadReadingAnchorOwner
+
+            setContent {
+                val raw = rememberLazyListState()
+                val vp = remember(raw) { ThreadListViewport(raw, reverse = true) }
+                viewport = vp
+                val scope = rememberCoroutineScope()
+                val anchorOwner = remember(vp) { ThreadReadingAnchorOwner(vp, scope) }
+                owner = anchorOwner
+                val afterLayout: () -> Unit = {
+                    anchorOwner.afterLayout(
+                        owns = {
+                            threadReadingAnchorOwns(
+                                reverseLayout = true,
+                                followingLatest = false,
+                                scrollInProgress = vp.isScrollInProgress,
+                                ownerLive = !vp.isRetired,
+                                placementSettled = true,
+                                listScrollable = vp.canScrollForward || vp.canScrollBackward,
+                            )
+                        },
+                        preferredMessageId = { "reply-1" },
+                        messageIdAt = { index -> if (index == 0) "origin" else "reply-1" },
+                    )
+                }
+                val topHeight = originHeightDp.value
+                LazyColumn(
+                    state = raw,
+                    reverseLayout = true,
+                    verticalArrangement = Arrangement.Top,
+                    modifier = Modifier.fillMaxSize().onGloballyPositioned { afterLayout() },
+                ) {
+                    item(key = "reply-1") {
+                        Box(Modifier.fillMaxWidth().height(80.dp).onGloballyPositioned { afterLayout() })
+                    }
+                    item(key = "origin") {
+                        Box(Modifier.fillMaxWidth().height(topHeight.dp).onGloballyPositioned { afterLayout() })
+                    }
+                }
+            }
+            waitForIdle()
+
+            // Grow the origin row above reply-1 while total content (280dp) still fits in 800dp viewport.
+            oneFrame { originHeightDp.value = 200 }
+
+            assertEquals(0, owner.keeper.corrections)
+            assertEquals(0, viewport.ownedScrollCount)
+            assertNotEquals(ThreadViewportOwnerTag.ReadingAnchor, viewport.lastScrollOwnerTag)
         }
 
     private companion object {

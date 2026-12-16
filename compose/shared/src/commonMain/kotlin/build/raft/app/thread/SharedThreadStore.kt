@@ -1799,9 +1799,22 @@ internal class SharedThreadStore(
             } else {
                 null
             }
+        val homeLatest =
+            dataSource.immediateHomeDeliveredMessageOrNull(
+                serverId = session?.currentServerId,
+                routeIdentity = routeIdentity,
+                parentChannelId = routeContextPayload.parentChannelId,
+                isJointConversation =
+                    !routeContextPayload.jointChannelId.isNullOrBlank() ||
+                        routeContextPayload.channelKind.trim().equals("joint", ignoreCase = true) ||
+                        routeContextPayload.parentChannelKind?.trim()?.equals("joint", ignoreCase = true) == true,
+            )
         val durableLastKnown =
             durableLastKnownResult?.payload?.let { durable ->
-                if (!durable.durableTailGapKnown && durable.isBehindDeliveredMessage(deliveredLatest)) {
+                val behindKnownTail =
+                    durable.isBehindDeliveredMessage(deliveredLatest) ||
+                        durable.isBehindDeliveredMessage(homeLatest)
+                if (!durable.durableTailGapKnown && behindKnownTail) {
                     durable.copy(durableTailGapKnown = true)
                 } else {
                     durable
@@ -2042,7 +2055,14 @@ internal class SharedThreadStore(
                     } else {
                         routeContextPayload.copy(status = "loading", errorCode = null, errorServerMessage = null, errorTraceId = null)
                     }
-            val seededStandIn = standInFirstFrame.withActivityOpenSeed(activitySeedBodies)
+            val seededStandIn =
+                standInFirstFrame.withActivityOpenSeed(activitySeedBodies).let { seeded ->
+                    val behindKnownTail =
+                        seeded.durableLastKnown &&
+                            !seeded.durableTailGapKnown &&
+                            (seeded.isBehindDeliveredMessage(deliveredLatest) || seeded.isBehindDeliveredMessage(homeLatest))
+                    if (behindKnownTail) seeded.copy(durableTailGapKnown = true) else seeded
+                }
             if (activitySeed.isNotEmpty()) {
                 diagnosticsLogger?.invoke(
                     "thread_start_activity_seed threadId=${threadId.orEmpty()} seed=${activitySeed.size} " +
@@ -3139,6 +3159,13 @@ internal class SharedThreadStore(
                     base.copy(
                         backgroundRefreshing = willSilentRetryOnUncoveredContent,
                         durableLastKnown = nextDurableLastKnown,
+                        durableTailGapKnown = if (nextDurableLastKnown) base.durableTailGapKnown else false,
+                        durableStandInSource =
+                            if (nextDurableLastKnown) {
+                                base.durableStandInSource
+                            } else {
+                                ThreadDurableStandInSource.Durable
+                            },
                         mainLoadFailed = nextMainLoadFailed,
                     )
                 }
@@ -3995,7 +4022,13 @@ internal class SharedThreadStore(
                             sendEchoMatchPolicy = ThreadSendEchoMatchPolicy.ExactRandomId,
                             heldFacts = dataSource.refreshHeldFactsMergeFor(refreshProvenance.serverId),
                         )
-                        .copy(backgroundRefreshing = true, durableLastKnown = false, mainLoadFailed = false)
+                        .copy(
+                            backgroundRefreshing = true,
+                            durableLastKnown = false,
+                            durableTailGapKnown = false,
+                            durableStandInSource = ThreadDurableStandInSource.Durable,
+                            mainLoadFailed = false,
+                        )
                 diagnosticsLogger?.invoke(
                     "thread_superseded_anchor_context threadId=${routePayload.sourceThreadId.orEmpty()} " +
                         "anchor=$anchor applied=true messages=${shown.messages.size}"
@@ -5555,6 +5588,8 @@ internal class SharedThreadStore(
                     focusedMessageRequestNonce = focusRoute.focusedMessageRequestNonce,
                     selectedTab = focusRoute.selectedTab,
                     durableLastKnown = if (coveredLocally) currentPayload.durableLastKnown else restoredIsland.durableLastKnown,
+                    durableTailGapKnown = if (coveredLocally) currentPayload.durableTailGapKnown else restoredIsland.durableTailGapKnown,
+                    durableStandInSource = if (coveredLocally) currentPayload.durableStandInSource else restoredIsland.durableStandInSource,
                     backgroundRefreshing = !coveredLocally,
                 ).withOriginReplyCountAtLeastLoadedReplies()
             }
@@ -5970,10 +6005,37 @@ internal fun RaftThreadScreenPayload.withDurableTimelineOverlay(
         } else {
             durable.durableHasOlderStored
         }
+    val (resolvedStandInSource, resolvedTailGapKnown) =
+        if (
+            mergeSparseTailWithExisting &&
+            durable.durableStandInSource == ThreadDurableStandInSource.ActivitySeedOnly &&
+            messages.any { !it.activityPreviewSeed }
+        ) {
+            val survivingPreviewIds =
+                resolvedMessages.filter { it.activityPreviewSeed }.mapTo(HashSet()) { it.id }
+            val canonicalIds =
+                resolvedMessages.filterNot { it.activityPreviewSeed }.map { it.id }
+            when {
+                survivingPreviewIds.isEmpty() ->
+                    ThreadDurableStandInSource.Durable to durable.durableTailGapKnown
+                previewStubPastStoredTail(
+                    mergedMessages = resolvedMessages,
+                    previewSuppliedIds = survivingPreviewIds,
+                    canonicalMessageIds = canonicalIds,
+                ) ->
+                    ThreadDurableStandInSource.DurableWithAppendedSeed to true
+                else ->
+                    ThreadDurableStandInSource.DurableWithAppendedSeed to durable.durableTailGapKnown
+            }
+        } else {
+            durable.durableStandInSource to durable.durableTailGapKnown
+        }
     return copy(
         status = durable.status,
         backgroundRefreshing = durable.backgroundRefreshing,
         durableLastKnown = durable.durableLastKnown,
+        durableTailGapKnown = resolvedTailGapKnown,
+        durableStandInSource = resolvedStandInSource,
         messages = resolvedMessages,
         canLoadMoreBefore = resolvedCanLoadMoreBefore,
         durableReachedOldest = resolvedDurableReachedOldest,
