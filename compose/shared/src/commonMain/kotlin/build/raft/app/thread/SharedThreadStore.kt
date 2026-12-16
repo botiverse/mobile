@@ -1518,6 +1518,7 @@ internal class SharedThreadStore(
                 ?.takeUnless { memoryBehindDelivered(it, "cache") }
                 ?.withRouteContext(routeContextPayload)
                 ?.withStoreResolvedReplyOriginFrom(routeContextPayload)
+                ?.withoutCachedOriginFailure()
                 ?.withoutInFlightPagingLoading()
         // A thread payload cache survives independently from the process-local member profile
         // projection. Re-seed an accepted cache hit before publishing the first frame so a server
@@ -1539,6 +1540,7 @@ internal class SharedThreadStore(
                     it.isUsableCachedPayloadForRoute(routeContextPayload) && it.hasRenderableThreadContent()
                 }?.withRouteContext(routeContextPayload)
                     ?.withStoreResolvedReplyOriginFrom(routeContextPayload)
+                    ?.withoutCachedOriginFailure()
                     ?.withoutInFlightPagingLoading()
             } else {
                 null
@@ -1560,6 +1562,7 @@ internal class SharedThreadStore(
                     ?.takeIf { it.isUsableCachedPayloadForRoute(routeContextPayload) && it.hasRenderableThreadContent() }
                     ?.withRouteContext(routeContextPayload)
                     ?.withStoreResolvedReplyOriginFrom(routeContextPayload)
+                    ?.withoutCachedOriginFailure()
                     ?.withoutInFlightPagingLoading()
             } else {
                 null

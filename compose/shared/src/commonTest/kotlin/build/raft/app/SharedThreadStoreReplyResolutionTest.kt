@@ -426,4 +426,209 @@ class SharedThreadStoreReplyResolutionTest {
         assertEquals(listOf("reply body"), payload.messages.map { it.body })
         assertEquals("parent body", payload.originMessage?.body)
     }
+
+    @Test
+    fun ordinaryReplyReopenAfterOriginErrorAndMissingRefetchesParentMessage() = runTest {
+        val parentMessageId = MessageId("parent-1")
+        val replySnapshot =
+            threadSnapshot(
+                threadId = "thread-parent-1",
+                messages = listOf(message(threadId = "thread-parent-1", id = "reply-1", seq = 11, body = "reply body")),
+                conversation =
+                    conversationSummary("thread-parent-1").copy(
+                        kind = ConversationKind.Thread,
+                        channelId = ChannelId("thread-parent-1"),
+                        thread =
+                            ThreadConversation(
+                                parentChannelId = ChannelId("parent-channel-1"),
+                                parentMessageId = parentMessageId,
+                                streamChannelId = ChannelId("thread-parent-1"),
+                            ),
+                    ),
+            )
+        val parentSnapshot =
+            threadSnapshot(
+                threadId = "parent-channel-1",
+                messages =
+                    listOf(
+                        message(
+                            threadId = "parent-channel-1",
+                            channelId = "parent-channel-1",
+                            id = parentMessageId.value,
+                            seq = 1,
+                            body = "recovered parent body",
+                        )
+                    ),
+            )
+        val repository =
+            FakeConversationRepository(
+                threadResult = DataResult.Content(replySnapshot),
+                messageContextResult = DataResult.Error(ScreenError("thread_parent_timeout", retryable = true)),
+            )
+        val dataSource =
+            testSharedThreadDataSource(
+                storeScope = backgroundScope,
+                networkApi = FakeThreadApi(bodyText = messagesResponse("unused")),
+                sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
+                conversationRepository = repository,
+            )
+        val route =
+            basePayload().copy(
+                instanceId = "reply-ordinary-1",
+                sourceThreadId = "thread-parent-1",
+                streamChannelId = "thread-parent-1",
+                surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                parentChannelId = "parent-channel-1",
+                parentMessageId = parentMessageId.value,
+                originParentMessageId = parentMessageId.value,
+                originStatus = "loading",
+            )
+
+        // Visit 1 (ordinary entry): replies succeed, parent fails -> live state shows typed error,
+        // but memory cache does NOT solidify originStatus="error".
+        val scope1 = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val store1 = SharedThreadStore(dataSource = dataSource, scope = scope1)
+        store1.accept(SharedThreadIntent.Start(route))
+        val failedVisit =
+            withTimeout(10_000L) {
+                store1.state.map { it.payload }.first { it.originStatus == "error" && it.messages.isNotEmpty() }
+            }
+        assertEquals("thread_parent_timeout", failedVisit.originErrorCode)
+        val cachedAfterError = dataSource.cachedPayload("thread-parent-1")
+        assertEquals("loading", cachedAfterError?.originStatus)
+        assertNull(cachedAfterError?.originErrorCode)
+        assertTrue(cachedAfterError?.originNeedsSilentHydration == true)
+        val requestsAfterVisit1 = repository.getMessageContextRequests.count { it == parentMessageId }
+        assertTrue(requestsAfterVisit1 >= 1)
+        scope1.cancel()
+
+        // Visit 2 (exit and re-enter): parent succeeds now -> re-requests parent and hydrates loaded.
+        repository.messageContextResult = DataResult.Content(parentSnapshot)
+        val scope2 = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val store2 = SharedThreadStore(dataSource = dataSource, scope = scope2)
+        store2.accept(SharedThreadIntent.Start(route))
+        val recoveredVisit =
+            withTimeout(10_000L) {
+                store2.state.map { it.payload }.first { it.originStatus == "loaded" && it.originMessage != null }
+            }
+        assertEquals("recovered parent body", recoveredVisit.originMessage?.body)
+        assertTrue(repository.getMessageContextRequests.count { it == parentMessageId } > requestsAfterVisit1)
+        scope2.cancel()
+
+        // Repeat for Missing: cache must also normalize originStatus="missing" so reopen re-fetches.
+        val missingRepository =
+            FakeConversationRepository(
+                threadResult = DataResult.Content(replySnapshot),
+                messageContextResult = DataResult.Empty(EmptyReason.NoMessages),
+            )
+        val missingDataSource =
+            testSharedThreadDataSource(
+                storeScope = backgroundScope,
+                networkApi = FakeThreadApi(bodyText = messagesResponse("unused")),
+                sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
+                conversationRepository = missingRepository,
+            )
+        val scope3 = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val store3 = SharedThreadStore(dataSource = missingDataSource, scope = scope3)
+        store3.accept(SharedThreadIntent.Start(route))
+        withTimeout(10_000L) {
+            store3.state.map { it.payload }.first { it.originStatus == "missing" && it.messages.isNotEmpty() }
+        }
+        val cachedAfterMissing = missingDataSource.cachedPayload("thread-parent-1")
+        assertEquals("loading", cachedAfterMissing?.originStatus)
+        assertTrue(cachedAfterMissing?.originNeedsSilentHydration == true)
+        val requestsAfterMissing = missingRepository.getMessageContextRequests.count { it == parentMessageId }
+        scope3.cancel()
+
+        missingRepository.messageContextResult = DataResult.Content(parentSnapshot)
+        val scope4 = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val store4 = SharedThreadStore(dataSource = missingDataSource, scope = scope4)
+        store4.accept(SharedThreadIntent.Start(route))
+        val recoveredAfterMissing =
+            withTimeout(10_000L) {
+                store4.state.map { it.payload }.first { it.originStatus == "loaded" && it.originMessage != null }
+            }
+        assertEquals("recovered parent body", recoveredAfterMissing.originMessage?.body)
+        assertTrue(missingRepository.getMessageContextRequests.count { it == parentMessageId } > requestsAfterMissing)
+        scope4.cancel()
+    }
+
+    @Test
+    fun focusedPreviewReplyReopenAfterOriginErrorRefetchesParentMessage() = runTest {
+        val parentMessageId = MessageId("parent-1")
+        val focusedMessageId = MessageId("reply-focus-1")
+        val focusedSnapshot =
+            focusedReplySnapshot(
+                threadId = "thread-parent-1",
+                parentChannelId = "parent-channel-1",
+                parentMessageId = parentMessageId.value,
+                focusedMessageId = focusedMessageId.value,
+            )
+        val parentSnapshot =
+            threadSnapshot(
+                threadId = "parent-channel-1",
+                messages =
+                    listOf(
+                        message(
+                            threadId = "parent-channel-1",
+                            channelId = "parent-channel-1",
+                            id = parentMessageId.value,
+                            seq = 1,
+                            body = "focused recovered parent",
+                        )
+                    ),
+            )
+        val repository =
+            FakeConversationRepository(
+                messageContextResult = DataResult.Error(ScreenError("thread_parent_timeout", retryable = true)),
+                messageContextResultsById = mapOf(focusedMessageId to DataResult.Content(focusedSnapshot)),
+            )
+        val dataSource =
+            testSharedThreadDataSource(
+                storeScope = backgroundScope,
+                networkApi = FakeThreadApi(bodyText = messagesResponse("unused")),
+                sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
+                conversationRepository = repository,
+            )
+        // Focused/preview entry carrying a preview fallback and non-loading originStatus.
+        val focusedPreviewRoute =
+            focusedReplyRoute().copy(
+                originPreview = "Launch preview snippet",
+                originStatus = "error",
+                originErrorCode = "stale_error",
+            )
+
+        // Visit 1: focused context succeeds, parent hydration fails -> live state shows error,
+        // cache normalizes away error.
+        val scope1 = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val store1 = SharedThreadStore(dataSource = dataSource, scope = scope1)
+        store1.accept(SharedThreadIntent.Start(focusedPreviewRoute))
+        val failedVisit =
+            withTimeout(10_000L) {
+                store1.state.map { it.payload }.first { it.originStatus == "error" && it.originErrorCode == "thread_parent_timeout" }
+            }
+        assertEquals(listOf("reply-focus-1"), failedVisit.messages.map { it.id })
+        val cachedAfterError = dataSource.cachedPayload("thread-parent-1")
+        assertEquals("loading", cachedAfterError?.originStatus)
+        assertTrue(cachedAfterError?.originNeedsSilentHydration == true)
+        val requestsAfterVisit1 = repository.getMessageContextRequests.count { it == parentMessageId }
+        assertTrue(requestsAfterVisit1 >= 1)
+        scope1.cancel()
+
+        // Visit 2: exit and re-open focused/preview entry -> re-requests parent and hydrates loaded.
+        repository.messageContextResult = DataResult.Content(parentSnapshot)
+        val scope2 = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val store2 = SharedThreadStore(dataSource = dataSource, scope = scope2)
+        store2.accept(SharedThreadIntent.Start(focusedPreviewRoute.copy(focusedMessageRequestNonce = 2)))
+        val recoveredVisit =
+            withTimeout(10_000L) {
+                store2.state.map { it.payload }.first { it.originStatus == "loaded" && it.originMessage != null }
+            }
+        assertEquals("focused recovered parent", recoveredVisit.originMessage?.body)
+        assertTrue(repository.getMessageContextRequests.count { it == parentMessageId } > requestsAfterVisit1)
+        scope2.cancel()
+    }
 }

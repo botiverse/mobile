@@ -119,8 +119,8 @@ internal object SharedThreadHeaderContextStore {
                 when {
                     !isReplyThread -> "none"
                     originMessage != null -> "loaded"
-                    resolvedOriginPreview != null -> "missing"
                     originPending && resolvedOriginParentMessageId != null -> "loading"
+                    resolvedOriginPreview != null -> "missing"
                     resolvedOriginParentMessageId != null || validatedOriginFallback?.expected == true -> "missing"
                     else -> "none"
                 }

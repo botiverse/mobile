@@ -227,6 +227,12 @@ internal data class ThreadHeaderOriginalPullChrome(
     val onToggle: () -> Unit,
     /** Taps on the waiting-on-you label (see [ThreadHeaderTaskSummaryText]). */
     val onOpenWaiting: () -> Unit = {},
+    /**
+     * #proj-mobile:#695: true when the thread has attached tasks and the origin message is absent,
+     * unavailable/loading, or has scrolled out of view without a header preview, so the top bar
+     * still exposes the task summary and pull-down task list.
+     */
+    val availableWithoutOriginPreview: Boolean = false,
 )
 
 /**
@@ -495,28 +501,50 @@ internal fun rememberThreadOriginalPullController(
             isReplyThread &&
                 selectedTab == RaftThreadTab.Chat &&
                 !it.isRetracted &&
+                !it.hiddenForMe &&
                 timelineSlice.originStatus != "missing" &&
                 timelineSlice.originStatus != "error"
         }
+    val originParentMessageId =
+        if (
+            isReplyThread &&
+            selectedTab == RaftThreadTab.Chat &&
+            timelineSlice.originMessage?.isRetracted != true &&
+            timelineSlice.originMessage?.hiddenForMe != true
+        ) {
+            origin?.id ?: timelineSlice.parentMessageId?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
     val tasks =
-        remember(origin, linkedTasksProjection) {
-            origin?.let(linkedTasksProjection::sourceTasksFor).orEmpty()
+        remember(originParentMessageId, linkedTasksProjection) {
+            originParentMessageId?.let(linkedTasksProjection::sourceTasksForMessageId).orEmpty()
         }
     val summary =
         remember(tasks, waitingShown) {
             summarizeThreadTasks(tasks, waitingShown = waitingShown)
         }
     val shownOriginal = headerOriginal?.original as? ThreadHeaderOriginal.Shown
-    val available = origin != null && headerOriginal?.swapped == true && shownOriginal != null && !shownOriginal.behindHistory
+    val normalAvailable =
+        origin != null &&
+            headerOriginal?.swapped == true &&
+            shownOriginal != null &&
+            !shownOriginal.behindHistory
+    val tasksFallbackAvailable =
+        tasks.isNotEmpty() &&
+            headerOriginal?.parentReachable != false &&
+            (origin == null || (shownOriginal == null && headerOriginal?.originOutOfView == true))
+    val available = normalAvailable || tasksFallbackAvailable
     SideEffect { state.updateAvailable(available) }
     LaunchedEffect(state, keyboardUp) { if (keyboardUp) state.close() }
     val headerChrome =
-        if (origin != null) {
+        if (origin != null || tasksFallbackAvailable) {
             ThreadHeaderOriginalPullChrome(
                 summary = summary,
                 open = state.isOpen,
                 onToggle = state::toggle,
                 onOpenWaiting = { openThreadWaitingTasks(summary, state, onOpenTask) },
+                availableWithoutOriginPreview = tasksFallbackAvailable,
             )
         } else {
             null
@@ -537,7 +565,7 @@ internal fun rememberThreadOriginalPullController(
 @Composable
 internal fun ThreadOriginalPullDown(
     state: ThreadOriginalPullState,
-    origin: RaftThreadMessageItem,
+    origin: RaftThreadMessageItem?,
     tasks: List<ThreadMessageSourceTaskItem>,
     onOpenTask: (String) -> Unit,
     onJumpToOriginal: () -> Unit,
@@ -554,19 +582,6 @@ internal fun ThreadOriginalPullDown(
     val unknownAuthorLabel = stringResource(Res.string.thread_comments_unknown_author)
     val imageLabel = stringResource(Res.string.thread_reply_title_preview_image)
     val fileLabel = stringResource(Res.string.thread_reply_title_preview_file)
-    val senderName =
-        remember(origin.externalAuthor, origin.authorName, origin.authorHandle, externalFallbackName, unknownAuthorLabel) {
-            threadOriginalPullDownSenderName(origin, externalFallbackName, unknownAuthorLabel)
-        }
-    val bodyPreview = remember(origin.body) { markdownToPreview(origin.body) }
-    val previewAnnotated =
-        if (bodyPreview.text.isNotBlank()) {
-            bodyPreview.toAnnotatedString(colors.foregroundLink)
-        } else {
-            threadOriginalPullDownAttachmentFallback(origin.attachments, imageLabel, fileLabel)
-                ?.let(::AnnotatedString)
-        }
-    val authorKind = origin.authorKind.projectedMemberKindOrNull()
     val backSwipeDismiss = rememberRaftBackSwipeDismiss(enabled = state.isOpen, onDismiss = { state.close() })
     val jumpLabel = stringResource(Res.string.thread_header_jump_to_original)
     val jumpToOriginal = {
@@ -601,79 +616,94 @@ internal fun ThreadOriginalPullDown(
                     .testTag(ThreadOriginalPullDownTestTag),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp)
-                        .clip(messageShape)
-                        .raftClickable(
-                            onClick = jumpToOriginal,
-                            onClickLabel = jumpLabel,
-                            shape = messageShape,
-                            tier = RaftHoverTier.Subtle,
-                        )
-                        .testTag(ThreadOriginalPullDownMessageTestTag)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(modifier = Modifier.padding(top = 2.dp)) {
-                    RaftMemberAvatar(
-                        identity = RaftMemberAvatarIdentity(authorKind, origin.authorId, serverId = avatarServerId),
-                        label = senderName,
-                        avatarSize = RaftAvatarSize.Sm.edge,
-                        carriedAvatarWireValue = origin.avatarWireValue,
-                        resolver = memberAvatarResolver,
-                    )
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            RaftText(
-                                text = senderName,
-                                modifier = Modifier.weight(1f, fill = false).alignByBaseline(),
-                                style = typography.callout.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.foreground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+            if (origin != null) {
+                val senderName =
+                    remember(origin.externalAuthor, origin.authorName, origin.authorHandle, externalFallbackName, unknownAuthorLabel) {
+                        threadOriginalPullDownSenderName(origin, externalFallbackName, unknownAuthorLabel)
+                    }
+                val bodyPreview = remember(origin.body) { markdownToPreview(origin.body) }
+                val previewAnnotated =
+                    if (bodyPreview.text.isNotBlank()) {
+                        bodyPreview.toAnnotatedString(colors.foregroundLink)
+                    } else {
+                        threadOriginalPullDownAttachmentFallback(origin.attachments, imageLabel, fileLabel)
+                            ?.let(::AnnotatedString)
+                    }
+                val authorKind = origin.authorKind.projectedMemberKindOrNull()
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp)
+                            .clip(messageShape)
+                            .raftClickable(
+                                onClick = jumpToOriginal,
+                                onClickLabel = jumpLabel,
+                                shape = messageShape,
+                                tier = RaftHoverTier.Subtle,
                             )
-                            if (origin.timestampLabel.isNotBlank()) {
-                                RaftRelativeTimestampText(
-                                    value = origin.timestampLabel,
-                                    modifier = Modifier.alignByBaseline(),
-                                    displayGroup = RaftTimestampDisplayGroup.Conversation,
-                                    style = typography.monoMeta,
-                                    color = colors.foregroundHint,
-                                    maxLines = 1,
-                                    toggleEnabled = false,
-                                )
-                            }
-                        }
-                        PullDownBackToTopButton(
-                            label = jumpLabel,
-                            testTag = ThreadOriginalPullDownJumpTestTag,
-                            onClick = jumpToOriginal,
+                            .testTag(ThreadOriginalPullDownMessageTestTag)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(modifier = Modifier.padding(top = 2.dp)) {
+                        RaftMemberAvatar(
+                            identity = RaftMemberAvatarIdentity(authorKind, origin.authorId, serverId = avatarServerId),
+                            label = senderName,
+                            avatarSize = RaftAvatarSize.Sm.edge,
+                            carriedAvatarWireValue = origin.avatarWireValue,
+                            resolver = memberAvatarResolver,
                         )
                     }
-                    if (previewAnnotated != null) {
-                        RaftText(
-                            text = previewAnnotated,
-                            modifier = Modifier.fillMaxWidth().testTag(ThreadOriginalPullDownTextTestTag),
-                            style = typography.body,
-                            color = colors.foreground,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                RaftText(
+                                    text = senderName,
+                                    modifier = Modifier.weight(1f, fill = false).alignByBaseline(),
+                                    style = typography.callout.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.foreground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (origin.timestampLabel.isNotBlank()) {
+                                    RaftRelativeTimestampText(
+                                        value = origin.timestampLabel,
+                                        modifier = Modifier.alignByBaseline(),
+                                        displayGroup = RaftTimestampDisplayGroup.Conversation,
+                                        style = typography.monoMeta,
+                                        color = colors.foregroundHint,
+                                        maxLines = 1,
+                                        toggleEnabled = false,
+                                    )
+                                }
+                            }
+                            PullDownBackToTopButton(
+                                label = jumpLabel,
+                                testTag = ThreadOriginalPullDownJumpTestTag,
+                                onClick = jumpToOriginal,
+                            )
+                        }
+                        if (previewAnnotated != null) {
+                            RaftText(
+                                text = previewAnnotated,
+                                modifier = Modifier.fillMaxWidth().testTag(ThreadOriginalPullDownTextTestTag),
+                                style = typography.body,
+                                color = colors.foreground,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }

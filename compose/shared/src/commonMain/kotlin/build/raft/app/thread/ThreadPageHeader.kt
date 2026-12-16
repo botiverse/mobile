@@ -494,7 +494,9 @@ internal fun ThreadPageHeader(
             localizedDirectMessage = stringResource(Res.string.thread_direct_message_title)
         )
     val shownOriginal = (headerOriginal?.original as? ThreadHeaderOriginal.Shown)?.takeIf { headerOriginal.swapped }
-    val pullable = originalPull != null && shownOriginal != null && !shownOriginal.behindHistory
+    val pullable =
+        originalPull != null &&
+            ((shownOriginal != null && !shownOriginal.behindHistory) || originalPull.availableWithoutOriginPreview)
     val pullOpen = pullable && originalPull.open
     val activeTaskSummaryParts =
         if (pullable && originalPull != null) {

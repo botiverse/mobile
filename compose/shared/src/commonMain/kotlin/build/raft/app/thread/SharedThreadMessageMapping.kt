@@ -237,6 +237,12 @@ internal fun ThreadSnapshot.toRaftThreadPayload(
         resolvedComposer.copy(
             showAsTaskToggle = resolvedComposer.showAsTaskToggle && writesChannelTasks
         )
+    val resolvedOriginStatus =
+        if (headerContext.originMessage == null && base.originStatus == "error") {
+            "error"
+        } else {
+            headerContext.originStatus
+        }
     return base.copy(
         title = headerContext.title,
         subtitle = headerContext.subtitle,
@@ -261,8 +267,23 @@ internal fun ThreadSnapshot.toRaftThreadPayload(
         originParentMessageId = headerContext.originParentMessageId,
         focusedMessageId = base.focusedMessageId,
         focusedMessageRequestNonce = base.focusedMessageRequestNonce,
-        originStatus = headerContext.originStatus,
-        originErrorCode = headerContext.originErrorCode,
+        originStatus = resolvedOriginStatus,
+        originErrorCode =
+            if (headerContext.originMessage == null && base.originStatus == "error") {
+                base.originErrorCode
+            } else {
+                headerContext.originErrorCode
+            },
+        originHiddenTarget =
+            if (headerContext.originMessage == null && base.originStatus == "error") {
+                base.originHiddenTarget
+            } else {
+                null
+            },
+        originNeedsSilentHydration =
+            surfaceKind == RaftThreadSurfaceKind.ReplyThread &&
+                headerContext.originMessage == null &&
+                resolvedOriginStatus == "loading",
         emptyTitle =
             if (surfaceKind == RaftThreadSurfaceKind.ReplyThread) {
                 ThreadReplyEmptyTitle

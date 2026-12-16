@@ -44,8 +44,13 @@ import build.raft.app.data.AppLocale
 import build.raft.app.data.RaftEventBus
 import build.raft.app.data.RealtimeSubscription
 import build.raft.app.data.stringDescLocaleType
+import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
+import build.raft.app.model.MessageId
+import build.raft.app.model.TaskId
 import build.raft.app.model.TaskStatus
+import build.raft.app.model.TaskSummary
 import build.raft.app.resources.StringDesc
 import build.raft.app.shell.LocalRaftNativeNavBar
 import build.raft.app.shell.RaftNativeNavBarBackId
@@ -59,6 +64,7 @@ import build.raft.app.thread.LocalThreadHeaderOriginalState
 import build.raft.app.thread.openThreadWaitingTasks
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadScreenPayload
+import build.raft.app.thread.RaftThreadTab
 import build.raft.app.thread.ThreadHeaderDisplayModel
 import build.raft.app.thread.ThreadHeaderOriginal
 import build.raft.app.thread.ThreadHeaderOriginalPullChrome
@@ -68,6 +74,7 @@ import build.raft.app.thread.ThreadHeaderTaskSummaryTestTag
 import build.raft.app.thread.ThreadHeaderTaskWaitingTestTag
 import build.raft.app.thread.ThreadHeaderTitleChevronTestTag
 import build.raft.app.thread.ThreadHeaderTitleTestTag
+import build.raft.app.thread.ThreadLinkedTasksProjection
 import build.raft.app.thread.ThreadMessageSourceTaskDoneFoldTestTag
 import build.raft.app.thread.ThreadMessageSourceTaskItem
 import build.raft.app.thread.ThreadOriginListItemKey
@@ -83,8 +90,10 @@ import build.raft.app.thread.ThreadPageHeader
 import build.raft.app.thread.ThreadReplyPageTitle
 import build.raft.app.thread.ThreadTransientBackHandler
 import build.raft.app.thread.ThreadTransientBackTarget
+import build.raft.app.thread.rememberThreadOriginalPullController
 import build.raft.app.thread.summarizeThreadTasks
 import build.raft.app.thread.threadOriginalPullOutsidePress
+import build.raft.app.thread.threadSourceTaskLists
 import build.raft.app.thread.threadTransientBackTarget
 import build.raft.app.thread.toThreadTimelineSlice
 import kotlin.test.AfterTest
@@ -687,6 +696,197 @@ class ThreadOriginalPullDownUiTest {
                 assertEquals("down", latestChevron)
                 assertFalse(latestNested)
             }
+        }
+
+    private fun linkedTasksForMsg1(): ThreadLinkedTasksProjection {
+        val viewer = MemberProfile(MemberId("user-viewer"), "Artin", "artin", MemberKind.Human)
+        val juno = MemberProfile(MemberId("agent-1"), "Juno", "juno", MemberKind.Agent)
+        val summaries =
+            listOf(
+                TaskSummary(
+                    id = TaskId("t1"),
+                    title = "Ship build",
+                    status = TaskStatus.InProgress,
+                    taskNumber = 1,
+                    sourceMessageId = MessageId("msg-1"),
+                    sourceMessageReported = true,
+                    assignee = viewer,
+                    updatedAtLabel = "2026-12-16T04:00:00Z",
+                ),
+                TaskSummary(
+                    id = TaskId("t2"),
+                    title = "Verify rollout",
+                    status = TaskStatus.Todo,
+                    taskNumber = 2,
+                    sourceMessageId = MessageId("msg-1"),
+                    sourceMessageReported = true,
+                    assignee = juno,
+                    updatedAtLabel = "2026-12-16T04:00:00Z",
+                ),
+            )
+        return ThreadLinkedTasksProjection(
+            authoritative = true,
+            lookup = summaries.associateBy { it.id.value },
+            sourceTaskLists = summaries.threadSourceTaskLists(),
+            viewerUserId = "user-viewer",
+        )
+    }
+
+    private fun ComposeUiTest.showControllerThread(
+        threadPayload: RaftThreadScreenPayload,
+        linkedTasksProjection: ThreadLinkedTasksProjection = linkedTasksForMsg1(),
+        onOpenTask: (String) -> Unit = {},
+    ) {
+        setContent {
+            val pager =
+                remember {
+                    object : Pager() {}.apply { pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) }) }
+                }
+            val headerState = remember { ThreadHeaderOriginalState() }
+            val timelineSlice = remember(threadPayload) { threadPayload.toThreadTimelineSlice() }
+            CompositionLocalProvider(
+                LocalActivity provides RaftPageActivity(pager),
+                LocalThreadHeaderMenuEventBus provides QuietEventBus,
+                LocalThreadHeaderOriginalState provides headerState,
+                LocalTaskWaitingOnYouEnabled provides true,
+            ) {
+                RaftDesignSystemTheme {
+                    val controller =
+                        rememberThreadOriginalPullController(
+                            threadInstanceKey = threadPayload.instanceId,
+                            isReplyThread = true,
+                            selectedTab = RaftThreadTab.Chat,
+                            timelineSlice = timelineSlice,
+                            linkedTasksProjection = linkedTasksProjection,
+                            keyboardUp = false,
+                            onOpenTask = onOpenTask,
+                        )
+                    Column(Modifier.fillMaxSize()) {
+                        ThreadPageHeader(
+                            payload = threadPayload,
+                            headerDisplay =
+                                ThreadHeaderDisplayModel(
+                                    title = ThreadReplyPageTitle,
+                                    subtitle = "#pearl",
+                                    surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                                    channelKind = "channel",
+                                ),
+                            originReplyCount = 2881,
+                            applyTopSafeArea = false,
+                            onBack = {},
+                            onOpenInChannel = {},
+                            onOpenMemberProfile = {},
+                            onOpenSearch = {},
+                            onShowMembers = {},
+                            onShowSettings = {},
+                            originalPull = controller.headerChrome,
+                        )
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            val listState = rememberLazyListState()
+                            ThreadHeaderOriginalReporter(listState, timelineSlice, threadPayload.originErrorCode)
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize().testTag(ListTag),
+                            ) {
+                                item(key = ThreadOriginListItemKey) {
+                                    Box(Modifier.fillMaxWidth().height(120.dp)) { Text("origin row") }
+                                }
+                                items(30) { index -> Box(Modifier.fillMaxWidth().height(80.dp)) { Text("reply $index") } }
+                            }
+                            if (controller.origin != null || controller.tasks.isNotEmpty()) {
+                                ThreadOriginalPullDown(
+                                    state = controller.state,
+                                    origin = controller.origin,
+                                    tasks = controller.tasks,
+                                    onOpenTask = onOpenTask,
+                                    onJumpToOriginal = {},
+                                    reducedMotion = true,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun tasksRemainReachableInHeaderAndPullDownWhenOriginFailedOrMissing() =
+        runRobolectricComposeUiTest {
+            val openedTasks = mutableListOf<String>()
+            val failedOriginPayload =
+                payload().copy(
+                    originMessage = null,
+                    originParentMessageId = "msg-1",
+                    originStatus = "error",
+                    originErrorCode = "thread_parent_timeout",
+                )
+            showControllerThread(failedOriginPayload, onOpenTask = { openedTasks += it })
+            waitForIdle()
+
+            // Even with origin unavailable (no origin preview), the header exposes tasks and chevron.
+            onNodeWithTag(ThreadHeaderTitleChevronTestTag, useUnmergedTree = true).assertExists()
+            onNodeWithTag(ThreadHeaderTaskSummaryTestTag, useUnmergedTree = true).assertExists()
+            onNodeWithText(" · 2 tasks").assertExists()
+            onNodeWithText("1 waiting on you").assertExists()
+
+            onNodeWithTag(ThreadHeaderTitleTestTag, useUnmergedTree = true).performClick()
+            waitForIdle()
+
+            onNodeWithTag(ThreadOriginalPullDownTestTag).assertExists()
+            onNodeWithTag(ThreadOriginalPullDownMessageTestTag).assertDoesNotExist()
+            onNodeWithTag(ThreadOriginalPullDownTasksTestTag).assertExists()
+            onNodeWithText("Ship build", useUnmergedTree = true).performClick()
+            waitForIdle()
+
+            assertEquals(listOf("t1"), openedTasks)
+        }
+
+    @Test
+    fun tasksRemainReachableWhenOriginHasNoPreviewTextAfterScrollingAway() =
+        runRobolectricComposeUiTest {
+            val blankOriginPayload =
+                payload().copy(
+                    originMessage = origin.copy(body = "", attachments = emptyList()),
+                    originParentMessageId = "msg-1",
+                    originStatus = "loaded",
+                )
+            showControllerThread(blankOriginPayload)
+            waitForIdle()
+
+            // Origin is still in view -> header stays quiet while inline tasks sit under the origin row.
+            onNodeWithTag(ThreadHeaderTaskSummaryTestTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadHeaderTitleChevronTestTag, useUnmergedTree = true).assertDoesNotExist()
+
+            // Once scrolled past the blank-preview origin, header exposes the task summary and pull-down.
+            onNodeWithTag(ListTag).performScrollToIndex(10)
+            waitForIdle()
+
+            onNodeWithTag(ThreadHeaderTitleChevronTestTag, useUnmergedTree = true).assertExists()
+            onNodeWithTag(ThreadHeaderTaskSummaryTestTag, useUnmergedTree = true).assertExists()
+            onNodeWithText(" · 2 tasks").assertExists()
+
+            onNodeWithTag(ThreadHeaderTitleTestTag, useUnmergedTree = true).performClick()
+            waitForIdle()
+            onNodeWithTag(ThreadOriginalPullDownTasksTestTag).assertExists()
+            onNodeWithText("Ship build", useUnmergedTree = true).assertExists()
+        }
+
+    @Test
+    fun tasksStayHiddenWhenOriginFailedWithPermissionDenied() =
+        runRobolectricComposeUiTest {
+            val forbiddenOriginPayload =
+                payload().copy(
+                    originMessage = null,
+                    originParentMessageId = "msg-1",
+                    originStatus = "error",
+                    originErrorCode = "server_forbidden",
+                )
+            showControllerThread(forbiddenOriginPayload)
+            waitForIdle()
+
+            onNodeWithTag(ThreadHeaderTaskSummaryTestTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadHeaderTitleChevronTestTag, useUnmergedTree = true).assertDoesNotExist()
         }
 
     private companion object {

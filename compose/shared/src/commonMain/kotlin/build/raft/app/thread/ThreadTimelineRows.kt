@@ -791,8 +791,8 @@ internal fun ThreadOriginCard(
         modifier = modifier.fillMaxWidth()
             .background(RaftColor.SurfaceWhite)
     ) {
-        when (timelineSlice.originStatus) {
-            "loading" -> {
+        when {
+            timelineSlice.originStatus == "loading" -> {
                 if (!suppressOriginLoadingPlaceholder) {
                     Text(
                         text = stringResource(Res.string.thread_state_refreshing_original),
@@ -802,7 +802,8 @@ internal fun ThreadOriginCard(
                     )
                 }
             }
-            "missing" -> {
+            (timelineSlice.originStatus == "missing" || timelineSlice.originStatus == "error") &&
+                timelineSlice.originMessage == null -> {
                 Column(
                     modifier = Modifier.fillMaxWidth().raftSafeAreaHorizontalPadding().padding(horizontal = RaftAppSpacing.Md, vertical = RaftAppSpacing.Sm),
                     verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs)
@@ -823,6 +824,25 @@ internal fun ThreadOriginCard(
                             ),
                             style = RaftType.Caption.copy(color = RaftColor.TextMutedGray),
                             color = RaftColor.TextMutedGray
+                        )
+                    }
+                    val originFallbackTasks =
+                        timelineSlice.parentMessageId
+                            ?.takeIf {
+                                it.isNotBlank() &&
+                                    !(timelineSlice.originStatus == "error" &&
+                                        threadUserFacingErrorCodeReason(renderConfig.originErrorCode) == ThreadUserFacingErrorReason.PermissionDenied)
+                            }
+                            ?.let(linkedTasksProjection::sourceTasksForMessageId)
+                            .orEmpty()
+                    if (originFallbackTasks.isNotEmpty()) {
+                        ThreadMessageSourceTaskList(
+                            tasks = originFallbackTasks,
+                            memberAvatarResolver = memberAvatarResolver,
+                            agentStatusResolver = agentStatusResolver,
+                            onOpenTask = { onThreadEvent("openSourceTask", it, null, null) },
+                            foldDone = false,
+                            modifier = Modifier.fillMaxWidth().padding(top = RaftAppSpacing.Xs),
                         )
                     }
                 }

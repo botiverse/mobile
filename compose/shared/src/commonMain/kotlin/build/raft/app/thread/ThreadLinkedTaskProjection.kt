@@ -83,9 +83,15 @@ private fun TaskSummary.threadSourceTaskAnchor(): String? {
     return anchor?.trim()?.takeIf { it.isNotBlank() && it != id.value }
 }
 
+/** The tasks listed under [messageId] (task v2), empty when it shows none. */
+internal fun ThreadLinkedTasksProjection.sourceTasksForMessageId(messageId: String): List<ThreadMessageSourceTaskItem> {
+    val key = messageId.trim().takeIf { it.isNotBlank() } ?: return emptyList()
+    return sourceTaskLists[key].orEmpty().map { it.toThreadMessageSourceTaskItem(viewerUserId) }
+}
+
 /** The tasks listed under [message] (task v2), empty when it shows none. */
 internal fun ThreadLinkedTasksProjection.sourceTasksFor(message: RaftThreadMessageItem): List<ThreadMessageSourceTaskItem> =
-    sourceTaskLists[message.id].orEmpty().map { it.toThreadMessageSourceTaskItem(viewerUserId) }
+    sourceTasksForMessageId(message.id)
 
 /** A task listed under a message, looked up by id (the row's tap names the task). */
 internal fun ThreadLinkedTasksProjection.sourceTaskById(taskId: String): TaskSummary? {
