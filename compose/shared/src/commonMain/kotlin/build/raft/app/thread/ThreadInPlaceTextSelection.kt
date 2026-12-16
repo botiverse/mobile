@@ -782,7 +782,7 @@ internal fun ThreadInPlaceSelectableBody(
     // The body stays in its selection container on every page, active or not: it never changes parent.
     // Navigation 3 moves a page between scenes as movable content while it is covered, revealed or in
     // motion, and on Android the patched foundation keeps a selectable text whose row recomposes in that
-    // frame from reading a CompositionLocal while its node is detached (third_party/compose-foundation-1.12.1,
+    // frame from reading a CompositionLocal while its node is detached (third_party/compose-foundation-1.13.1,
     // ThreadSelectableTextStackMoveUiTest). iOS hosts its pages natively, and desktop's stack keeps one scene
     // across a push or pop ([RaftStackScene]), so neither moves the page.
     CompositionLocalProvider(

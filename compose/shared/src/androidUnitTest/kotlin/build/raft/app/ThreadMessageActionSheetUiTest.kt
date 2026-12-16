@@ -414,6 +414,8 @@ class ThreadMessageActionSheetUiTest {
             assertEquals(1, selectTextOpened, "in-place Select text morph must fire immediately")
             onNodeWithTag(ThreadMessageActionSheetSelectTextTag).assertIsDisplayed()
 
+            // Let the detent height animation settle before tapping Back on the moving header.
+            advance(300)
             // Return to Actions and verify subsequent actions remain completely unlocked.
             onNode(hasClickAction() and hasContentDescription("Back")).performClick()
             advance(300)

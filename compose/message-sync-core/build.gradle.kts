@@ -29,7 +29,11 @@ plugins {
 kotlin {
     android {
         namespace = "build.raft.messagesync.core"
-        compileSdk = 37
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 1
+            }
+        }
         minSdk = 21
         withHostTest {}
         compilerOptions {

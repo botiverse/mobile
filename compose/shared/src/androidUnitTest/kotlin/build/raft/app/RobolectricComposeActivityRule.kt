@@ -45,6 +45,18 @@ class RobolectricComposeActivityRule : ExternalResource() {
     fun launch(): ComponentActivity =
         Robolectric.buildActivity(ComponentActivity::class.java).setup().also { controllers += it }.get()
 
+    /**
+     * Delivers a real `ViewRootImpl.windowFocusChanged(hasFocus)` to [activity], which sets
+     * `View.hasWindowFocus()` and fires `ViewTreeObserver.OnWindowFocusChangeListener` (required by
+     * Compose 1.13+ `ComposeViewContext` / `TextFieldDecoratorModifier` to start an input session).
+     */
+    fun focusWindow(activity: ComponentActivity, hasFocus: Boolean = true) {
+        val controller =
+            controllers.firstOrNull { it.get() === activity }
+                ?: error("activity was not launched by this RobolectricComposeActivityRule")
+        controller.windowFocusChanged(hasFocus)
+    }
+
     override fun before() {
         if (RaftAppTypeScale.scale != RaftScale.Compact) RaftAppTypeScale.scale = RaftScale.Compact
         reviveWedgedComposeDispatcher()

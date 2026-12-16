@@ -117,7 +117,7 @@ jobs:
       - name: Validate Hands Android SDK Raft consumer contract
         run: python3 scripts/ci/test_hands_raft_consumer_contract.py
 
-      # CMP-10674: the patched Compose UI iOS klibs (third_party/compose-ui-1.12.2/README.md) only
+      # CMP-10674: the patched Compose UI iOS klibs (third_party/compose-ui-1.13.0/README.md) only
       # apply while Compose Multiplatform is the version they patch.
       - name: Validate Compose UI patch pin matches Compose Multiplatform
         run: |

@@ -2,10 +2,10 @@
 """The CMP-10674 Compose UI pin must match the app's Compose Multiplatform version.
 
 compose/gradle.properties pins org.jetbrains.compose.ui:ui-iosarm64 and :ui-iossimulatorarm64 to a
-patched build (third_party/compose-ui-1.12.2/README.md):
+patched build (third_party/compose-ui-1.13.0/README.md):
 
-    raft.composeUiPatch.base=1.12.2            # the official version the patch is built from
-    raft.composeUiPatch.version=1.12.2-raft.1  # the patched build the app resolves instead
+    raft.composeUiPatch.base=1.13.0            # the official version the patch is built from
+    raft.composeUiPatch.version=1.13.0-raft.1  # the patched build the app resolves instead
     raft.composeUiPatch.sha256.ui-iosarm64=<64 hex>           # published klib bytes
     raft.composeUiPatch.sha256.ui-iossimulatorarm64=<64 hex>
 
@@ -32,7 +32,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-README = "third_party/compose-ui-1.12.2/README.md"
+README = "third_party/compose-ui-1.13.0/README.md"
 PROPERTIES = Path("compose/gradle.properties")
 CATALOG = Path("compose/gradle/libs.versions.toml")
 BASE_KEY = "raft.composeUiPatch.base"

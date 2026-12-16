@@ -48,7 +48,7 @@ env:
   OFFICIAL_REPO: https://repo1.maven.org/maven2
   PATCH_DIR: third_party/latex-renderer-1.7.2
   # Generic Maven helpers shared with the Compose UI patch.
-  TOOLS_DIR: third_party/compose-ui-1.12.2
+  TOOLS_DIR: third_party/compose-ui-1.13.0
   # Applied alone for the reproduction run; every *.patch (name order) for the patched build.
   TEST_PATCH: 0002-ios-simulator-glyph-regression-tests.patch
   TEST_CLASS: com.hrm.latex.renderer.utils.GlyphBoundsTextEncodingTest
@@ -382,4 +382,4 @@ jobs:
           MAVEN_URL: ${{ secrets.COMPOSE_PATCH_MAVEN_URL }}
           MAVEN_USER: ${{ secrets.COMPOSE_PATCH_MAVEN_USER }}
           MAVEN_PASS: ${{ secrets.COMPOSE_PATCH_MAVEN_TOKEN }}
-        run: bash third_party/compose-ui-1.12.2/upload_maven_dir.sh latex-patch-out/maven
+        run: bash third_party/compose-ui-1.13.0/upload_maven_dir.sh latex-patch-out/maven

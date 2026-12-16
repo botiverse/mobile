@@ -567,6 +567,9 @@ class LocalCacheFrameZeroUiTest {
             waitForIdle()
             onNodeWithText("Loading…").assertDoesNotExist()
             onNodeWithTag("agent-detail-host").performTouchInput {
+                // Pause before lifting so Compose 1.13's velocity tracker settles back to the
+                // original Reminders tab instead of interpreting the 1-frame drag as a fling.
+                advanceEventTime(200)
                 up()
             }
             waitForIdle()

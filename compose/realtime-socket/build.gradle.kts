@@ -22,7 +22,11 @@ kotlin {
 
     android {
         namespace = "build.raft.realtime.socket"
-        compileSdk = 37
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 1
+            }
+        }
         minSdk = 21
         withHostTest {}
         compilerOptions {

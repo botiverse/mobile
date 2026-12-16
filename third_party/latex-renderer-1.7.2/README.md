@@ -1,6 +1,6 @@
 # latex-renderer 1.7.2-raft.1 (patched LaTeX renderer for iOS)
 
-See [`third_party/compose-ui-1.12.2/README.md`](../compose-ui-1.12.2/README.md) for what
+See [`third_party/compose-ui-1.13.0/README.md`](../compose-ui-1.13.0/README.md) for what
 `third_party/` is and how these patched builds are published. This entry uses the same helpers
 (`reversion_artifact.py`, `compare_with_official.py`, `upload_maven_dir.sh`) from that directory.
 

@@ -34,7 +34,7 @@ designsystem="$(paths designsystem compose/designsystem/src/commonMain/kotlin/bu
 designsystem_mixed="$(paths designsystem_mixed compose/shared/src/commonMain/kotlin/A.kt compose/designsystem/screenshots/vcase/vcase.manifest.json)"
 deps_bump="$(paths deps_bump compose/gradle/libs.versions.toml)"
 module_build="$(paths module_build compose/shared/build.gradle.kts compose/shared/src/commonMain/kotlin/A.kt)"
-third_party_patch="$(paths third_party_patch third_party/compose-foundation-1.12.1/README.md compose/shared/src/commonMain/kotlin/A.kt)"
+third_party_patch="$(paths third_party_patch third_party/compose-foundation-1.13.1/README.md compose/shared/src/commonMain/kotlin/A.kt)"
 
 B='["github-xcode27.0"]'
 BG='["github-xcode27.0","github-xcode27.1"]'

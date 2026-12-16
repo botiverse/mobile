@@ -206,7 +206,7 @@ kotlin {
                 implementation(libs.cmp.ui.backhandler)
                 implementation(libs.cmp.lifecycle.viewmodel.compose)
                 implementation(libs.cmp.lifecycle.runtime.compose)
-                // Coil 3.6.x is built against Kotlin 2.4 / CMP foundation 1.12 (compileSdk 37 + AGP 9.1).
+                // Coil 3.7.x is built against Kotlin 2.5 / CMP foundation 1.13 (compileSdk 37.1 + AGP 9.1).
                 implementation(libs.coil.compose)
                 // CMP switch: SVG decoding for the Raft image loader (assets://*.svg icons, inline
                 // SVG, svg avatars) — the Kuikly adapters decoded SVG natively.
@@ -279,6 +279,11 @@ kotlin {
         val androidMain by getting {
             dependsOn(jvmCommonMain)
             dependencies {
+                // Align :shared's Android Compose artifacts with :androidApp's Compose BOM so
+                // :shared runtime/Robolectric/androidTest classpaths resolve the same 1.13.1
+                // androidx foundation (and 1.13.1-raft.1 patch) as :androidApp instead of CMP
+                // 1.13.0's transitive 1.13.0.
+                implementation(project.dependencies.platform(libs.androidx.compose.bom))
                 implementation(libs.sqldelight.android.driver)
                 // RaftVideoPlayer (Media3 PlayerView inside AndroidView; replaces the Kuikly
                 // VideoView adapter that lived in androidApp).
@@ -456,8 +461,12 @@ tasks.withType(org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimu
 
 android {
     namespace = "build.raft.app.shared"
-    // AndroidX Compose 1.12 (CMP 1.12.x) requires compileSdk 37 (and AGP 9.1).
-    compileSdk = 37
+    // AndroidX Compose 1.13.1 (CMP 1.13.0) requires compileSdk 37.1 (and AGP 9.1).
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11

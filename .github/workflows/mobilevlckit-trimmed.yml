@@ -244,7 +244,7 @@ jobs:
           MAVEN_PASS: ${{ secrets.COMPOSE_PATCH_MAVEN_TOKEN }}
         run: |
           set -euo pipefail
-          bash third_party/compose-ui-1.12.2/upload_maven_dir.sh mobilevlckit-out/maven
+          bash third_party/compose-ui-1.13.0/upload_maven_dir.sh mobilevlckit-out/maven
           # Verify unauthenticated public HTTPS read-back of the zip archive (as CocoaPods will fetch it).
           group_path="${MAVEN_GROUP//.//}"
           zip_rel="$group_path/$MAVEN_ARTIFACT/$PATCHED_VERSION/${MAVEN_ARTIFACT}-${PATCHED_VERSION}.zip"
