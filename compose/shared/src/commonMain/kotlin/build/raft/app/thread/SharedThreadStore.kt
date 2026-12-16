@@ -41,6 +41,7 @@ import build.raft.app.model.ChannelId
 import build.raft.app.model.MessageId
 import build.raft.app.model.RealtimeEvent
 import build.raft.app.network.sync.CanonicalMessageV2ThreadJoinConfirmed
+import build.raft.app.network.sync.InlineThreadReplyPreviewLimit
 import build.raft.app.network.sync.MessageSyncScopeChangeReason
 import build.raft.app.network.sync.ReplyPreview
 import build.raft.app.network.sync.SyncCoreLocalMessageWrite
@@ -134,6 +135,45 @@ private fun RaftThreadScreenPayload.partitionDurableFirstFrameViewport(
 private fun RaftThreadScreenPayload.hasReplyEnrichmentCandidates(): Boolean =
     originMessage?.let { it.replyCount > 0 || !it.threadChannelId.isNullOrBlank() } == true ||
         messages.any { it.replyCount > 0 || !it.threadChannelId.isNullOrBlank() }
+
+/**
+ * True when a top-level timeline still has a reply parent whose inline reply preview is missing
+ * or behind its committed `replyCount` (checked after `applyReplyCountFacts` and
+ * `readStateProjection.project(...)`), so a locally-covered jump can trigger one background
+ * `reply-summaries` hydration without breaking anchor positioning (#wg-mobile-feedback:#386).
+ */
+private fun RaftThreadScreenPayload.hasMissingOrBehindInlineReplies(
+    unreadJumpTargetMessageId: String? = null,
+    synthesizedFromLocalChildThreadIds: Set<String> = emptySet(),
+    authoritativeReplyParentIds: Set<String> = emptySet(),
+): Boolean {
+    if (surfaceKind == RaftThreadSurfaceKind.ReplyThread) return false
+    return messages.any { message ->
+        if (message.hasLocalSendState()) return@any false
+        val isUnreadTarget = unreadJumpTargetMessageId != null && message.id == unreadJumpTargetMessageId
+        val expectsReplies = message.replyCount > 0 || isUnreadTarget
+        if (!expectsReplies) return@any false
+        val inline = message.inlineReplies
+        if (inline == null || inline.replies.isEmpty() || inline.replyCount < message.replyCount) {
+            return@any true
+        }
+        if (isUnreadTarget && (message.id !in authoritativeReplyParentIds || message.unreadReplyCount <= 0)) {
+            return@any true
+        }
+        if (message.id in synthesizedFromLocalChildThreadIds) {
+            val newestReplySeq = inline.replies.fold(inline.snapshotSeq) { newest, reply -> maxOf(newest, reply.seq) }
+            val expectedPreviewCount = minOf(message.replyCount, InlineThreadReplyPreviewLimit)
+            if (
+                message.unreadReplyCount > 0 ||
+                inline.replies.size < expectedPreviewCount ||
+                newestReplySeq < message.replyCount.toLong()
+            ) {
+                return@any true
+            }
+        }
+        false
+    }
+}
 
 /**
  * Hands 4b6ccb0d: how long after a confirmed send the durable frame is checked for it. Long enough for the
@@ -919,7 +959,12 @@ internal class SharedThreadStore(
                 }
             is SharedThreadIntent.ResolveUnreadThreadParents -> unreadThreadParentLookup.resolve(intent.threadChannelIds)
             is SharedThreadIntent.JumpToMessage -> {
-                jumpToMessage(intent.messageId, intent.switchToTab, intent.unreadThreadPill)
+                jumpToMessage(
+                    messageId = intent.messageId,
+                    switchToTab = intent.switchToTab,
+                    unreadThreadPill = intent.unreadThreadPill,
+                    prewarmThreadChannelId = intent.prewarmThreadChannelId,
+                )
                 intent.prewarmThreadChannelId?.let { threadId -> prewarmUnreadThread(threadId, intent.messageId) }
             }
             is SharedThreadIntent.SubmitSyncCorePrefetchViewport -> submitSyncCorePrefetchViewport(intent.targets)
@@ -2640,20 +2685,21 @@ internal class SharedThreadStore(
         val page = captureThreadRepliesPageIdentity(routePayload, context) ?: return emptyMap()
         // The most recently written summaries, plus those of the parents the durable frame shows.
         val windows = dataSource.cachedReplyWindowsIfCurrent(page, context, parentMessageIds)
-        val seeded = threadRepliesSyncHost.seedCachedWindows(page, windows)
+        val result = threadRepliesSyncHost.seedAndReadAcceptedWindows(page, windows, parentMessageIds)
         diagnosticsLogger?.invoke(
             "thread_reply_windows_seed threadId=${routePayload.sourceThreadId.orEmpty()} " +
-                "cached=${windows.size} seeded=${seeded.size}"
+                "cached=${windows.size} seeded=${result.seededCount} projected=${result.projections.size}"
         )
-        return seeded
+        return result.projections
     }
 
     /**
      * dm:@artin:#209: a page read from the durable message store (older or newer page) has rows that
      * carry only their reply count. Its reply parents take their inline replies (participants, latest
-     * reply) from the stored reply summaries, so the page renders the same complete rows a network
-     * page does, with no request. A parent with no stored summary yet keeps its count; the next
-     * conversation refresh asks the summaries of every loaded parent and stores them.
+     * reply) from the stored reply summaries and already-accepted in-memory reply windows, so the
+     * page renders the same complete rows a network page does, with no request. A parent with no
+     * stored summary yet keeps its count; the next conversation refresh asks the summaries of every
+     * loaded parent and stores them.
      */
     private suspend fun withStoredReplySummaries(
         routePayload: RaftThreadScreenPayload,
@@ -2665,11 +2711,12 @@ internal class SharedThreadStore(
         val context = dataSource.captureReplyCacheProducerContext() ?: return messages
         val page = captureThreadRepliesPageIdentity(routePayload, context) ?: return messages
         val windows = dataSource.storedReplyWindowsForParentsIfCurrent(page, context, parentMessageIds)
+        val result = threadRepliesSyncHost.seedAndReadAcceptedWindows(page, windows, parentMessageIds)
         diagnosticsLogger?.invoke(
             "thread_durable_page_reply_summaries threadId=${routePayload.sourceThreadId.orEmpty()} " +
-                "parents=${parentMessageIds.size} stored=${windows.size}"
+                "parents=${parentMessageIds.size} stored=${windows.size} projected=${result.projections.size}"
         )
-        return messages.withCachedReplyWindows(windows)
+        return messages.withSeededReplyWindows(result.projections)
     }
 
     private suspend fun captureThreadRepliesPageIdentity(
@@ -5333,10 +5380,15 @@ internal class SharedThreadStore(
      * focus and one refresh loads the messages around it (the focused-route context load), after
      * which the page's focus anchor scrolls to and highlights it.
      */
-    private suspend fun jumpToMessage(messageId: String, switchToTab: String?, unreadThreadPill: Boolean = true) {
+    private suspend fun jumpToMessage(
+        messageId: String,
+        switchToTab: String?,
+        unreadThreadPill: Boolean = true,
+        prewarmThreadChannelId: String? = null,
+    ) {
         val target = messageId.trim().takeIf { it.isNotBlank() } ?: return
         if (!unreadThreadPill) {
-            jumpToMessageOutsidePill(target, switchToTab)
+            jumpToMessageOutsidePill(target, switchToTab, prewarmThreadChannelId)
             return
         }
         // Web: a second tap while the pill is busy starts no second jump.
@@ -5396,7 +5448,13 @@ internal class SharedThreadStore(
         )
         reduceState { current -> current.copy(unreadThreadJumpLoading = true) }
         try {
-            val coveredLocally = adoptDurableIslandForJumpIfAvailable(focusRoute = focusRoute, staleToken = staleToken)
+            val coveredLocally =
+                adoptDurableIslandForJumpIfAvailable(
+                    focusRoute = focusRoute,
+                    staleToken = staleToken,
+                    prewarmThreadChannelId = prewarmThreadChannelId,
+                    unreadThreadPill = true,
+                )
             if (!coveredLocally) {
                 refresh(basePayload = focusRoute, staleToken = staleToken)
             }
@@ -5422,7 +5480,11 @@ internal class SharedThreadStore(
      * in place; any other is loaded around first, as the pill's jump does, but top-aligned and
      * without the pill's busy state.
      */
-    private suspend fun jumpToMessageOutsidePill(target: String, switchToTab: String?) {
+    private suspend fun jumpToMessageOutsidePill(
+        target: String,
+        switchToTab: String?,
+        prewarmThreadChannelId: String? = null,
+    ) {
         val initial = _state.value.payload
         if (initial.hasLoadedJumpTarget(target)) {
             focusMessage(target, switchToTab)
@@ -5468,7 +5530,13 @@ internal class SharedThreadStore(
         diagnosticsLogger?.invoke("thread_outline_jump result=requested target=${target.take(8)} visibleMessages=${initial.messages.size}")
         messageJumpInFlightTarget = target
         try {
-            val coveredLocally = adoptDurableIslandForJumpIfAvailable(focusRoute = focusRoute, staleToken = staleToken)
+            val coveredLocally =
+                adoptDurableIslandForJumpIfAvailable(
+                    focusRoute = focusRoute,
+                    staleToken = staleToken,
+                    prewarmThreadChannelId = prewarmThreadChannelId,
+                    unreadThreadPill = false,
+                )
             if (!coveredLocally) {
                 refresh(basePayload = focusRoute, staleToken = staleToken)
             }
@@ -5494,6 +5562,8 @@ internal class SharedThreadStore(
     private suspend fun adoptDurableIslandForJumpIfAvailable(
         focusRoute: RaftThreadScreenPayload,
         staleToken: MviStaleToken,
+        prewarmThreadChannelId: String? = null,
+        unreadThreadPill: Boolean = false,
     ): Boolean {
         val context = dataSource.captureReplyCacheProducerContext() ?: return false
         val ownerScopeId = context.provenance.threadPayloadOwnerScopeId ?: return false
@@ -5511,10 +5581,56 @@ internal class SharedThreadStore(
                 context = context,
                 allowNewestFallbackForMissingAnchor = false,
             ) ?: return false
-        val island = islandResult.payload
-        if (island.lacksFocusedAnchor()) return false
+        val rawIsland = islandResult.payload
+        if (rawIsland.lacksFocusedAnchor()) return false
         if (!staleTokenStillCurrent(staleToken, "thread_jump", "durable_island", focusRoute)) return false
         val targetId = focusRoute.focusedMessageId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanPrewarmThreadId = prewarmThreadChannelId?.trim()?.takeIf { it.isNotEmpty() }
+        val timelineChannelId = routeIdentity.timelineChannelId
+        val knownUnreadThreadIdByParentId =
+            buildMap<String, String> {
+                if (timelineChannelId != null) {
+                    _state.value.unreadThreadParents.forEach { (threadChannelId, parent) ->
+                        if (
+                            parent.parentChannelId == timelineChannelId &&
+                            parent.parentMessageId.isNotBlank() &&
+                            threadChannelId.isNotBlank()
+                        ) {
+                            put(parent.parentMessageId, threadChannelId)
+                        }
+                    }
+                }
+                if (targetId != null && cleanPrewarmThreadId != null) {
+                    put(targetId, cleanPrewarmThreadId)
+                }
+            }
+        val islandWithLedgerFacts =
+            focusRoute.cacheThreadId()?.let { cacheThreadId ->
+                dataSource.applyReplyCountFacts(
+                    threadId = cacheThreadId,
+                    expected = context.provenance,
+                    payload = rawIsland,
+                )
+            } ?: rawIsland
+        val island =
+            if (knownUnreadThreadIdByParentId.isEmpty()) {
+                islandWithLedgerFacts
+            } else {
+                val patchedMessages =
+                    islandWithLedgerFacts.messages.map { msg ->
+                        val knownThreadId = knownUnreadThreadIdByParentId[msg.id]
+                        if (knownThreadId != null && msg.threadChannelId.isNullOrBlank()) {
+                            msg.copy(threadChannelId = knownThreadId)
+                        } else {
+                            msg
+                        }
+                    }
+                if (patchedMessages == islandWithLedgerFacts.messages) {
+                    islandWithLedgerFacts
+                } else {
+                    islandWithLedgerFacts.copy(messages = patchedMessages)
+                }
+            }
         val anchorSeq = targetId?.let { id -> island.messages.firstOrNull { it.id == id }?.seq }
         val anchorGapPlan =
             if (targetId != null && anchorSeq != null) {
@@ -5528,15 +5644,62 @@ internal class SharedThreadStore(
                 null
             }
         val coveredLocally = anchorGapPlan is ScopeGapFetchPlan.CoveredLocally
-        // The island's own parents by id: an old message's summaries are not among the recent rows.
+        val jumpReplyParentIds =
+            buildSet {
+                addAll(island.messages.replyParentIdsForStoredSummaries())
+                island.messages.forEach { msg ->
+                    if (!msg.hasLocalSendState() && msg.id.isNotBlank() && !msg.threadChannelId.isNullOrBlank()) {
+                        add(msg.id)
+                    }
+                }
+                if (targetId != null && island.messages.any { it.id == targetId && !it.hasLocalSendState() }) {
+                    add(targetId)
+                }
+            }
+        // The island's own parents by id: read both newly seeded disk windows and already-owned
+        // in-memory accepted projections from threadRepliesSyncHost so in-channel jumps never drop
+        // inline reply previews when `seeded == 0` (#wg-mobile-feedback:#386).
         val seededReplyWindows =
-            seedCachedReplyWindows(
-                focusRoute,
-                context,
-                parentMessageIds = island.messages.replyParentIdsForStoredSummaries(),
-            )
+            if (jumpReplyParentIds.isNotEmpty()) {
+                seedCachedReplyWindows(
+                    focusRoute,
+                    context,
+                    parentMessageIds = jumpReplyParentIds,
+                )
+            } else {
+                emptyMap()
+            }
         if (!staleTokenStillCurrent(staleToken, "thread_jump", "durable_island_replies", focusRoute)) return false
-        val withReplies = island.withSeededReplyWindows(seededReplyWindows)
+        val unifiedMessageStoreEnabled = dataSource.isUnifiedMessageStoreEnabledFor(context.provenance.serverId)
+        val islandWithSeeded = island.withSeededReplyWindows(seededReplyWindows)
+        val withReplies =
+            if (unifiedMessageStoreEnabled && islandWithSeeded.hasReplyEnrichmentCandidates()) {
+                dataSource.enrichUnifiedInlineRepliesIfCurrent(islandWithSeeded, context)
+            } else {
+                islandWithSeeded
+            }
+        val synthesizedFromLocalChildThreadIds =
+            if (withReplies === islandWithSeeded) {
+                emptySet()
+            } else {
+                val beforeById = islandWithSeeded.messages.associateBy { it.id }
+                buildSet {
+                    withReplies.messages.forEach { msg ->
+                        if (msg.inlineReplies != null && msg.inlineReplies != beforeById[msg.id]?.inlineReplies) {
+                            add(msg.id)
+                        }
+                    }
+                }
+            }
+        val authoritativeReplyParentIds =
+            buildSet {
+                seededReplyWindows.forEach { (parentId, projection) ->
+                    if (!projection.fromLocalCache && projection.model.replies.isNotEmpty()) {
+                        add(parentId)
+                    }
+                }
+            }
+        if (!staleTokenStillCurrent(staleToken, "thread_jump", "durable_island_unified_replies", focusRoute)) return false
         if (!dataSource.isCurrentReplyCacheProvenance(context.provenance)) return false
         dataSource.seedThreadAuthorProfiles(
             serverId = context.provenance.serverId,
@@ -5544,6 +5707,7 @@ internal class SharedThreadStore(
             source = "durable_jump_island",
         )
         var applied = false
+        var committedPayload: RaftThreadScreenPayload? = null
         dataSource.withCurrentReplyCacheProvenance(context.provenance) {
             if (
                 !staleTokenStillCurrent(staleToken, "thread_jump", "durable_island_apply", focusRoute) ||
@@ -5560,41 +5724,56 @@ internal class SharedThreadStore(
                     route = routeIdentity,
                     canonicalPayload = withReplies,
                 )
-            reducePayloadPatch(cachePayload = false) { currentPayload ->
-                applied = false
-                if (
-                    !staleTokenStillCurrent(staleToken, "thread_jump", "durable_island_apply", focusRoute, currentPayload) ||
-                    !routeStillCurrent(focusRoute, "thread_jump", "durable_island_apply", currentPayload)
-                ) {
-                    return@reducePayloadPatch currentPayload
+            val transition =
+                reduceStateTransition { currentState ->
+                    applied = false
+                    val currentPayload = currentState.payload
+                    if (
+                        !staleTokenStillCurrent(staleToken, "thread_jump", "durable_island_apply", focusRoute, currentPayload) ||
+                        !routeStillCurrent(focusRoute, "thread_jump", "durable_island_apply", currentPayload)
+                    ) {
+                        return@reduceStateTransition currentState
+                    }
+                    applied = true
+                    val nextPayload =
+                        currentPayload.withContentSliceFrom(restoredIsland).copy(
+                            channelArchived = currentPayload.channelArchived,
+                            channelCanUnarchive = currentPayload.channelCanUnarchive,
+                            originMessage = restoredIsland.originMessage ?: currentPayload.originMessage,
+                            originPreview = restoredIsland.originPreview ?: currentPayload.originPreview,
+                            originParentMessageId = restoredIsland.originParentMessageId ?: currentPayload.originParentMessageId,
+                            originStatus =
+                                if (restoredIsland.originMessage != null) {
+                                    restoredIsland.originStatus
+                                } else {
+                                    currentPayload.originStatus
+                                },
+                            originErrorCode =
+                                if (restoredIsland.originMessage != null) {
+                                    restoredIsland.originErrorCode
+                                } else {
+                                    currentPayload.originErrorCode
+                                },
+                            focusedMessageId = focusRoute.focusedMessageId,
+                            focusedMessageRequestNonce = focusRoute.focusedMessageRequestNonce,
+                            selectedTab = focusRoute.selectedTab,
+                            durableLastKnown = if (coveredLocally) currentPayload.durableLastKnown else restoredIsland.durableLastKnown,
+                            durableTailGapKnown = if (coveredLocally) currentPayload.durableTailGapKnown else restoredIsland.durableTailGapKnown,
+                            durableStandInSource = if (coveredLocally) currentPayload.durableStandInSource else restoredIsland.durableStandInSource,
+                            backgroundRefreshing = !coveredLocally,
+                        ).withOriginReplyCountAtLeastLoadedReplies()
+                    val withFreshReplyFacts =
+                        focusRoute.cacheThreadId()?.let { cacheThreadId ->
+                            dataSource.applyReplyCountFacts(
+                                threadId = cacheThreadId,
+                                expected = context.provenance,
+                                payload = nextPayload,
+                            )
+                        } ?: nextPayload
+                    currentState.copy(payload = withFreshReplyFacts)
                 }
-                applied = true
-                currentPayload.withContentSliceFrom(restoredIsland).copy(
-                    channelArchived = currentPayload.channelArchived,
-                    channelCanUnarchive = currentPayload.channelCanUnarchive,
-                    originMessage = restoredIsland.originMessage ?: currentPayload.originMessage,
-                    originPreview = restoredIsland.originPreview ?: currentPayload.originPreview,
-                    originParentMessageId = restoredIsland.originParentMessageId ?: currentPayload.originParentMessageId,
-                    originStatus =
-                        if (restoredIsland.originMessage != null) {
-                            restoredIsland.originStatus
-                        } else {
-                            currentPayload.originStatus
-                        },
-                    originErrorCode =
-                        if (restoredIsland.originMessage != null) {
-                            restoredIsland.originErrorCode
-                        } else {
-                            currentPayload.originErrorCode
-                        },
-                    focusedMessageId = focusRoute.focusedMessageId,
-                    focusedMessageRequestNonce = focusRoute.focusedMessageRequestNonce,
-                    selectedTab = focusRoute.selectedTab,
-                    durableLastKnown = if (coveredLocally) currentPayload.durableLastKnown else restoredIsland.durableLastKnown,
-                    durableTailGapKnown = if (coveredLocally) currentPayload.durableTailGapKnown else restoredIsland.durableTailGapKnown,
-                    durableStandInSource = if (coveredLocally) currentPayload.durableStandInSource else restoredIsland.durableStandInSource,
-                    backgroundRefreshing = !coveredLocally,
-                ).withOriginReplyCountAtLeastLoadedReplies()
+            if (applied) {
+                committedPayload = transition.committed.payload
             }
         }
         if (applied) {
@@ -5602,6 +5781,27 @@ internal class SharedThreadStore(
                 diagnosticsLogger?.invoke(
                     "unified_gap_covered_locally direction=anchor threadId=${routeIdentity.timelineChannelId.orEmpty()} " +
                         "anchor=${targetId.take(8)} seq=$anchorSeq"
+                )
+            }
+            val finalCommitted = committedPayload
+            val unreadJumpTargetId =
+                targetId?.takeIf { cleanPrewarmThreadId != null || unreadThreadPill }
+            if (
+                coveredLocally &&
+                finalCommitted != null &&
+                !finalCommitted.mainLoadFailed &&
+                finalCommitted.hasMissingOrBehindInlineReplies(
+                    unreadJumpTargetMessageId = unreadJumpTargetId,
+                    synthesizedFromLocalChildThreadIds = synthesizedFromLocalChildThreadIds,
+                    authoritativeReplyParentIds = authoritativeReplyParentIds,
+                ) &&
+                staleToken.isCurrent(routeStaleToken) &&
+                routeStillCurrent(focusRoute, "thread_jump", "durable_island_secondary", finalCommitted)
+            ) {
+                launchSecondaryTimelineRefresh(
+                    routePayload = finalCommitted,
+                    staleToken = staleToken,
+                    fetchReason = InboxFetchReason.Manual,
                 )
             }
             islandResult.scope?.let { readScope ->
