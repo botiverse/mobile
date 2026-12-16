@@ -7,6 +7,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.compat.json.JSONObject
@@ -147,7 +149,7 @@ class ThreadOutlineRailUiTest {
             val jumps = mutableListOf<String>()
             showThread(FakeApi(), RaftScale.Wide, jumps, pointerInput = RaftPointerInput.Fine, listWidth = 600.dp)
             onNodeWithTag(ThreadOutlineCardTestTag).assertDoesNotExist()
-            onNodeWithTag(ThreadOutlineRailTestTag).assertExists().performClick()
+            onNodeWithTag(ThreadOutlineRailTestTag).assertExists().performSemanticsAction(SemanticsActions.OnClick)
             onNodeWithTag(ThreadOutlineCardTestTag).assertExists()
             onNodeWithTag(threadOutlineRowTestTag("r2")).assertExists().performClick()
             assertEquals(listOf("r2"), jumps)
