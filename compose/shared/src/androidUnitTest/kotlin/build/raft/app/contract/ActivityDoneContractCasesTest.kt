@@ -112,3 +112,20 @@ class ActivityDoneContractCaseListsTest {
         assertEquals(emptyList(), unplanned, "agreed cases no app driver can run")
     }
 }
+
+/**
+ * #raft-architecture:#67: runs the joint remote_done case as a hard pass/fail assertion even while
+ * the vendored slock JSON still carries an app knownGap until slock drops it.
+ */
+class ActivityDoneJointRowCasesTest {
+    @Test
+    fun remoteDoneJointRowCasePassesInTheStore() {
+        val id = "remote_done_cannot_tell_joint_row"
+        val decoded = decodeActivityDoneContractCase(id, ActivityDoneContractCasesTest.caseFile(id).readText())
+        val case = (decoded as? ActivityDoneCaseDecoding.Decoded)?.case ?: fail("$id: $decoded")
+        val driver = ActivityDoneCaseDrivers.firstOrNull { it.decline(case) == null } ?: fail("$id: no driver")
+        var failures: List<String> = emptyList()
+        runTest { failures = with(driver) { run(case) } }
+        assertEquals(emptyList(), failures)
+    }
+}

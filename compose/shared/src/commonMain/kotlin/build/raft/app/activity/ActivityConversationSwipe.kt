@@ -675,7 +675,9 @@ internal fun activitySwipeDoneHasNewerActivity(swiped: InboxItem, current: Inbox
         val swipedAt = parseRaftTimestampEpochMillisOrNull(swiped.jointLatestMessageAt())
         val currentAt = parseRaftTimestampEpochMillisOrNull(current.jointLatestMessageAt())
         return when {
-            swipedAt != null && currentAt != null -> currentAt > swipedAt
+            // Different message whose order cannot be told (same ms or missing time) calls off Done so
+            // no message is ever hidden silently (matches web swipeDoneHasNewerActivity, slock#19239).
+            swipedAt != null && currentAt != null -> currentAt >= swipedAt
             else -> currentAnchor != swipedAnchor || current.jointLatestMessageAt() != swiped.jointLatestMessageAt()
         }
     }

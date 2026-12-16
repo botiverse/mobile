@@ -1,0 +1,45 @@
+{
+  "formatVersion": 1,
+  "id": "remote_done_cannot_tell_joint_row",
+  "rule": "remote_done",
+  "title": "A joint conversation's row: read the lists, whichever way its display seq compares with the frontier",
+  "why": "#raft-architecture:#67 (Tenny 0fef0874): a joint row's latestActivitySeq is a display seq that can name another message than its latest, so it says neither that the Done covers the row (here it is below the frontier) nor that the row has newer activity. Nothing is judged by it; the lists are read.",
+  "status": "agreed",
+  "sources": {
+    "web": [
+      "packages/web/src/store/syncConversationApply.ts (applySyncConversation)",
+      "packages/web/src/store/inboxStore.ts (applyRemoteDone)"
+    ],
+    "app": [
+      "botiverse/mobile#4187 (another device's Done, aligned with web applyRemoteDone)"
+    ]
+  },
+  "knownGaps": [
+    {
+      "client": "app",
+      "reason": "The app follows this case after it is synced.",
+      "followUp": "#raft-architecture:#67 (Lagoon)"
+    }
+  ],
+  "given": {
+    "rows": [
+      {
+        "kind": "channel",
+        "latestActivitySeq": "99",
+        "joint": true
+      }
+    ]
+  },
+  "steps": [
+    {
+      "act": "syncConversation",
+      "done": {
+        "done": true,
+        "doneFrontierSeq": "100"
+      }
+    }
+  ],
+  "expect": {
+    "outcome": "cannotTell"
+  }
+}

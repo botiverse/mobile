@@ -84,6 +84,7 @@ internal data class ActivityDoneGivenRow(
 internal data class ActivityDoneRemoteRow(
     val kind: ActivityDoneRowKind,
     val latestActivitySeq: String? = null,
+    val joint: Boolean = false,
 )
 
 @Serializable

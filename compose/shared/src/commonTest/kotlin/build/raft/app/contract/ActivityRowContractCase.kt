@@ -282,8 +282,8 @@ internal val ActivityRowJointStateKeys = ActivityRowStateKeys + setOf("messageId
 
 private val ActivityRowActs = setOf("liveMessage", "answer", "read", "markUnread", "syncDelete", "readState", "readStateGone", "leftOut", "localRead", "recount")
 
-/** `joint_live` acts beyond [ActivityRowActs] (`localRead` is also a position act, README "Acts"). */
-private val ActivityRowJointActs = setOf("liveMessage", "answer", "localRead", "wait")
+/** `joint_live` acts beyond [ActivityRowActs] (`localRead` and `read` are also position acts, README "Acts"). */
+private val ActivityRowJointActs = setOf("liveMessage", "answer", "localRead", "read", "wait")
 
 private val ActivityRowRules = setOf("position", "predicate", "sync_inbox_row", "read_state_fold", "left_out", "joint_live", "inplace_check")
 

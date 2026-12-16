@@ -478,6 +478,10 @@
               "latestActivitySeq": {
                 "description": "Absent: the row carries none.",
                 "$ref": "#/$defs/seq"
+              },
+              "joint": {
+                "description": "A joint conversation's row (a channel's channelType, a thread's parentChannelType, is joint): its latestActivitySeq is a display seq that can name another message than its latest, so it is not compared with the frontier (cannotTell; #raft-architecture:#67, Tenny 0fef0874). Absent: false.",
+                "type": "boolean"
               }
             }
           }

@@ -124,6 +124,7 @@ class ActivityRowReadHoldCasesTest {
                 "local_read_hold_answer_past_shown_keeps_read_until_past_ack",
                 "local_read_hold_quiet_line_recount_keeps_read",
                 "joint_row_live_not_counted_keeps_message_takes_served_count",
+                "joint_row_read_elsewhere_by_seq_rereads",
             )
         val failures =
             ids.flatMap { id ->

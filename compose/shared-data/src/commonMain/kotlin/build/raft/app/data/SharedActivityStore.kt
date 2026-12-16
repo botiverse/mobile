@@ -5879,17 +5879,22 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val readSeq = maxReadSeq.takeIf { it >= 0L }?.toString()
         val (covered, uncovered) =
             matching.partition { item ->
-                val frontier = item.readStateLatestActivitySeq?.takeIf(::isCanonicalActivitySeq)
-                frontier != null && compareActivitySeq(readSeq, frontier) >= 0
+                // #raft-architecture:#67 (Tenny 0fef0874 / 7cdd3eae, slock#19239): a remote read carries
+                // only maxReadSeq (no message id or time), so a joint row is never cleared by seq; it stays
+                // uncovered and is re-read so the server answer settles both unreadCount and @.
+                if (item.isJointActivityRow()) {
+                    false
+                } else {
+                    val frontier = item.readStateLatestActivitySeq?.takeIf(::isCanonicalActivitySeq)
+                    frontier != null && compareActivitySeq(readSeq, frontier) >= 0
+                }
             }
-        var needsJointMentionReconcile = false
         if (covered.isNotEmpty()) {
             val coveredKeys = covered.mapTo(mutableSetOf(), InboxItem::key)
             // #raft-architecture:#67: the read clears the count; it clears the @ only when it reaches the
             // newest message the row is known to hold (a live @ applied past its frontier stays lit).
             val mentionKeptKeys =
                 covered.filterNot { item -> coversRowMentionThroughLocked(maxReadSeq, item) }.mapTo(mutableSetOf(), InboxItem::key)
-            needsJointMentionReconcile = covered.any { item -> item.isJointActivityRow() && item.key in mentionKeptKeys }
             // The read is already persisted server-side: start the hold now. It reaches no further than the read
             // went, and keeps the @ it left lit: a later answer does not take that @ (#raft-architecture:#67).
             val remoteReadOwner = overlayOwner(current)
@@ -5921,12 +5926,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 )
             )
         }
-        val needsReconcile = uncovered.isNotEmpty() || needsJointMentionReconcile
         diagnosticsLogger(
             "activity_read_state_patch scopeId=$channelId maxReadSeq=$maxReadSeq " +
-                "projected=${covered.size} reconcile=$needsReconcile"
+                "projected=${covered.size} reconcile=${uncovered.isNotEmpty()}"
         )
-        return if (needsReconcile) scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.RemoteReadOffpage) else null
+        return if (uncovered.isNotEmpty()) scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.RemoteReadOffpage) else null
     }
 
     /**

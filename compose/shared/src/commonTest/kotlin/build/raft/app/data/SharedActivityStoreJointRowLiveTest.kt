@@ -313,8 +313,8 @@ class SharedActivityStoreJointRowLiveTest {
         assertEquals(false, store.row(jointChannel.key).hasMention, "ReadReceiptTarget.All clears joint @")
         assertEquals(0, store.row(jointChannel.key).unreadCount)
 
-        // Remote read covering the joint row's served frontier clears unreadCount, keeps @ conservatively,
-        // AND schedules a background reconcile so the server settles @ instead of leaving it stuck lit.
+        // Remote read carries only maxReadSeq (no message id or time): on a joint row it must NOT clear
+        // unreadCount or @ by seq; instead it leaves the row untouched and schedules a background reconcile.
         val (remoteStore, remoteInbox) = gatedStore(mentioned)
         remoteStore.dispatch(
             SharedActivityIntent.ApplyRealtimeEvent(
@@ -325,13 +325,13 @@ class SharedActivityStoreJointRowLiveTest {
             )
         )
         runCurrent()
-        assertEquals(0 to true, remoteStore.row(jointChannel.key).let { it.unreadCount to it.hasMention })
+        assertEquals(1 to true, remoteStore.row(jointChannel.key).let { it.unreadCount to it.hasMention }, "remote seq read never clears joint row")
         advanceTimeBy(ActivityRealtimeBackgroundRefreshIntervalMillis + 1L)
         runCurrent()
-        assertEquals(2, remoteInbox.listReads, "remote read on mentioned joint row schedules reconcile")
+        assertEquals(2, remoteInbox.listReads, "remote read on joint row schedules reconcile")
         remoteInbox.listAnswer!!.complete(DataResult.Content(snapshot(listOf(mentioned.copy(unreadCount = 0, hasMention = false)))))
         runCurrent()
-        assertEquals(0 to false, remoteStore.row(jointChannel.key).let { it.unreadCount to it.hasMention }, "reconcile settles @")
+        assertEquals(0 to false, remoteStore.row(jointChannel.key).let { it.unreadCount to it.hasMention }, "reconcile settles unread and @")
     }
 
     @Test
@@ -350,6 +350,10 @@ class SharedActivityStoreJointRowLiveTest {
         // Different older message at a higher served seq is NOT newer activity.
         val olderHigherSeq = swiped.copy(lastMessageId = MessageId("m-9"), lastMessageAt = "2026-07-13T01:00:00Z", latestActivitySeq = "200")
         assertEquals(false, activitySwipeDoneHasNewerActivity(swiped, olderHigherSeq))
+
+        // Different message in the exact same millisecond calls off Done so nothing hides silently (slock#19239).
+        val sameMsDifferent = swiped.copy(lastMessageId = MessageId("m-10b"), lastMessageAt = SERVED_AT, latestActivitySeq = "9")
+        assertEquals(true, activitySwipeDoneHasNewerActivity(swiped, sameMsDifferent))
     }
 
     @Test
@@ -357,7 +361,7 @@ class SharedActivityStoreJointRowLiveTest {
         val initial = jointChannel.copy(latestActivitySeq = "100", readStateLatestActivitySeq = "100", lastMessageAt = SERVED_AT)
         val (store, inbox) = gatedStore(initial)
         val owner = SyncCoreLocalWriteOwner("production", "server-1", "user-1")
-        val selfAuthor = MemberProfile(id = MemberId("user-1"), displayName = "Me", handle = "me", kind = MemberKind.Human, presence = Presence.Online)
+        val selfAuthor = MemberProfile(id = MemberId("user-1"), displayName = "Me", handle = "me", kind = MemberKind.Human, presence = Presence.Active)
 
         // Stage optimistic send with a client clock 1 hour BEHIND the server (01:00Z < SERVED_AT 02:00Z).
         store.dispatch(
