@@ -2,6 +2,8 @@ package build.raft.app.network.sync
 
 import build.raft.app.reportProjectionRowDropped
 import build.raft.app.canonical.message.CanonicalAttachmentWire
+import build.raft.app.data.parseStickerRef
+import build.raft.app.data.toCanonicalStickerWire
 import build.raft.app.canonical.message.CanonicalCommentHostSourceWire
 import build.raft.app.canonical.message.CanonicalCommentRefWire
 import build.raft.app.canonical.message.CanonicalConversationContextWire
@@ -189,6 +191,7 @@ private fun JsonObject.toCanonicalAttachment(): CanonicalAttachmentWire? {
         thumbnailUrl = nullableString("thumbnailUrl"),
         hasThumbnail = strictBoolean("hasThumbnail"),
         presentation = nullableString("presentation"),
+        sticker = parseStickerRef(this["sticker"])?.toCanonicalStickerWire(),
     )
 }
 

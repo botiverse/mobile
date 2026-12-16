@@ -65,7 +65,13 @@ private val threadApiJson = Json {
     suspend fun gapCatchUpChannelMessages(threadId: String, limit: Int): ThreadApiResult<ThreadMessagesPage> =
         channelMessages(threadId = threadId, limit = limit)
     suspend fun messageContext(messageId: String, channelId: String? = null): ThreadApiResult<SharedMessagesPayload>
-    suspend fun sendSticker(channelId: String, body: String, id: String, randomId: String): ThreadApiResult<ThreadMessagesPage> =
+    suspend fun sendSticker(
+        channelId: String,
+        body: String,
+        id: String,
+        randomId: String,
+        sticker: StickerRef? = null,
+    ): ThreadApiResult<ThreadMessagesPage> =
         sendMessage(channelId, body, false, listOf(id), randomId)
 
     suspend fun sendMessage(
@@ -233,8 +239,14 @@ private val threadApiJson = Json {
         return ThreadApiResult.Success(payload)
     }
 
-    override suspend fun sendSticker(channelId: String, body: String, id: String, randomId: String) =
-        transport.sendSticker(channelId, body, id, randomId).mapThreadSendBody(
+    override suspend fun sendSticker(
+        channelId: String,
+        body: String,
+        id: String,
+        randomId: String,
+        sticker: StickerRef?,
+    ) =
+        transport.sendSticker(channelId, body, id, randomId, sticker).mapThreadSendBody(
             contractCode = "thread_send_contract_mismatch",
             diagnosticsLogger = diagnosticsLogger,
             parseDispatcher = parseDispatcher
@@ -472,10 +484,40 @@ private val threadApiJson = Json {
                 )
         )
 
-    override suspend fun sendSticker(channelId: String, body: String, id: String, randomId: String) =
+    override suspend fun sendSticker(
+        channelId: String,
+        body: String,
+        id: String,
+        randomId: String,
+        sticker: StickerRef?,
+    ) =
         networkClient.request(
-            priority = DataRequestPriority.Foreground, path = SendMessagePath, method = "POST",
-            bodyText = threadApiJson.encodeToString(StickerMessageBody(channelId, body, randomId, listOf(id), mapOf(id to "sticker")))
+            priority = DataRequestPriority.Foreground,
+            path = SendMessagePath,
+            method = "POST",
+            bodyText =
+                if (sticker != null) {
+                    threadApiJson.encodeToString(
+                        StickerMessageBodyWithRef(
+                            channelId = channelId,
+                            content = body,
+                            randomId = randomId,
+                            attachmentIds = listOf(id),
+                            attachmentPresentations = mapOf(id to "sticker"),
+                            attachmentStickers = mapOf(id to sticker),
+                        )
+                    )
+                } else {
+                    threadApiJson.encodeToString(
+                        StickerMessageBody(
+                            channelId = channelId,
+                            content = body,
+                            randomId = randomId,
+                            attachmentIds = listOf(id),
+                            attachmentPresentations = mapOf(id to "sticker"),
+                        )
+                    )
+                }
         )
 
     override suspend fun sendMessage(
@@ -1159,7 +1201,7 @@ data class ThreadSendMessageMention(
     val name: String,
 )
 
-// slock #19169 packages/server/src/routes/messages.ts. Ordinary sends omit this map entirely.
+// slock #19169 / #19290 packages/server/src/routes/messages.ts. Ordinary sends omit these maps entirely.
 @Serializable
 internal data class StickerMessageBody(
     val channelId: String,
@@ -1167,6 +1209,16 @@ internal data class StickerMessageBody(
     val randomId: String,
     val attachmentIds: List<String>,
     val attachmentPresentations: Map<String, String>,
+)
+
+@Serializable
+internal data class StickerMessageBodyWithRef(
+    val channelId: String,
+    val content: String,
+    val randomId: String,
+    val attachmentIds: List<String>,
+    val attachmentPresentations: Map<String, String>,
+    val attachmentStickers: Map<String, StickerRef>,
 )
 
 @Serializable

@@ -84,6 +84,7 @@ private data class MessagesWireAttachment(
     val rasterPreviewUrl: String? = null,
     val hasThumbnail: Boolean? = null,
     val presentation: String? = null,
+    val sticker: StickerRef? = null,
 )
 
 @Serializable
@@ -755,6 +756,7 @@ private fun MessagesWireAttachment.toDomain(): Attachment = Attachment(
     rasterPreviewUrl = rasterPreviewUrl,
     hasThumbnail = hasThumbnail,
     presentation = presentation,
+    sticker = sticker?.validatedOrNull(),
 )
 
 private fun MessagesWireCommentRef.toDomain(): MessageCommentRef? {

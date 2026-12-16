@@ -253,54 +253,6 @@
         "enrichedUpdated": "present",
         "taskStatusUpdated": "present"
       }
-    },
-    {
-      "name": "systemSubtype",
-      "class": "optionalAggregate",
-      "wireType": "string",
-      "nullable": true,
-      "mergePolicy": "present-overwrite",
-      "presence": {
-        "messageNew": "present",
-        "enrichedUpdated": "present",
-        "taskStatusUpdated": "absent"
-      }
-    },
-    {
-      "name": "bodyRevision",
-      "class": "optionalAggregate",
-      "wireType": "string",
-      "nullable": true,
-      "mergePolicy": "monotonic-version-gate",
-      "presence": {
-        "messageNew": "present",
-        "enrichedUpdated": "present",
-        "taskStatusUpdated": "absent"
-      }
-    },
-    {
-      "name": "editedAt",
-      "class": "optionalAggregate",
-      "wireType": "string",
-      "nullable": true,
-      "mergePolicy": "monotonic-version-gate",
-      "presence": {
-        "messageNew": "present",
-        "enrichedUpdated": "present",
-        "taskStatusUpdated": "absent"
-      }
-    },
-    {
-      "name": "updatedAt",
-      "class": "optionalAggregate",
-      "wireType": "string",
-      "nullable": true,
-      "mergePolicy": "present-overwrite",
-      "presence": {
-        "messageNew": "present",
-        "enrichedUpdated": "present",
-        "taskStatusUpdated": "present"
-      }
     }
   ],
   "nestedWireShapes": {
@@ -309,6 +261,12 @@
         "name": "filename",
         "wireType": "string",
         "nullable": false
+      },
+      {
+        "name": "hasThumbnail",
+        "wireType": "boolean",
+        "nullable": false,
+        "optionalKey": true
       },
       {
         "name": "height",
@@ -337,9 +295,21 @@
         "nullable": false
       },
       {
+        "name": "sticker",
+        "wireType": "object<attachmentSticker>",
+        "nullable": false,
+        "optionalKey": true
+      },
+      {
         "name": "thumbnailUrl",
         "wireType": "string",
         "nullable": true
+      },
+      {
+        "name": "videoEncoding",
+        "wireType": "string-union-raw",
+        "nullable": false,
+        "optionalKey": true
       },
       {
         "name": "width",
@@ -416,6 +386,23 @@
         "name": "hostSource",
         "wireType": "object<hostSource>",
         "nullable": true
+      }
+    ],
+    "attachmentSticker": [
+      {
+        "name": "packId",
+        "wireType": "string",
+        "nullable": false
+      },
+      {
+        "name": "stickerId",
+        "wireType": "string",
+        "nullable": false
+      },
+      {
+        "name": "version",
+        "wireType": "number",
+        "nullable": false
       }
     ],
     "commentRefHostSource": [
@@ -496,6 +483,12 @@
         "nullable": false
       },
       {
+        "name": "appName",
+        "wireType": "string",
+        "nullable": true,
+        "optionalKey": true
+      },
+      {
         "name": "appRegistrationId",
         "wireType": "string",
         "nullable": false
@@ -531,9 +524,33 @@
         "nullable": false
       },
       {
+        "name": "identityKind",
+        "wireType": "string-union-raw",
+        "nullable": false,
+        "optionalKey": true
+      },
+      {
         "name": "installId",
         "wireType": "string",
         "nullable": false
+      },
+      {
+        "name": "profileAvatarUrl",
+        "wireType": "string",
+        "nullable": true,
+        "optionalKey": true
+      },
+      {
+        "name": "profileDisplayName",
+        "wireType": "string",
+        "nullable": true,
+        "optionalKey": true
+      },
+      {
+        "name": "profileFallback",
+        "wireType": "string-union-raw",
+        "nullable": false,
+        "optionalKey": true
       },
       {
         "name": "projectionId",
@@ -573,10 +590,17 @@
     },
     "emittedUnconsumed": {
       "fields": [
+        "updatedAt",
         "delegatedBy",
-        "delegatedByAgentId"
+        "delegatedByAgentId",
+        "voiceCallId",
+        "externalMentionSpans",
+        "mutableUntil",
+        "editedAt",
+        "deletedBy",
+        "bodyRevision"
       ],
-      "migrationStatus": "web canonical zero-consumption; mobile legacy consumption to retire in round-2 (label/event-key/SQL cache -> (epoch,seq,id/revision) adjudication); RFC 077 delegation fields: web/mobile label pending (Kirby / Lagoon)"
+      "migrationStatus": "web canonical zero-consumption; mobile legacy consumption to retire in round-2 (label/event-key/SQL cache -> (epoch,seq,id/revision) adjudication); RFC 077 delegation fields: web/mobile label pending (Kirby / Lagoon); voiceCallId: agent-facing only, no client label planned; externalMentionSpans: web projection-layer reader (body member chips), mobile shows no chip until it reads it (Lagoon)"
     },
     "viewerScopedFields": {
       "fields": [

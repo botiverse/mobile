@@ -8,11 +8,20 @@
  */
 package build.raft.app.canonical.message
 
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 
 // ── Wire-shaped nested DTOs (manifest v4 nestedWireShapes; raw types, no app-domain projection) ──
 
-/** attachment (7) — raw wire; sizeBytes NOT formatted sizeLabel; NO commentCount (viewer overlay). */
+/** attachmentSticker (3) — raw wire built-in sticker reference (`#proj-mobile:#702`). */
+@Serializable
+data class CanonicalAttachmentStickerWire(
+    val packId: String,
+    val version: Int,
+    val stickerId: String,
+)
+
+/** attachment (10) — raw wire; sizeBytes NOT formatted sizeLabel; NO commentCount (viewer overlay). */
 data class CanonicalAttachmentWire(
     val id: String,
     val filename: String,
@@ -23,6 +32,7 @@ data class CanonicalAttachmentWire(
     val thumbnailUrl: String? = null,
     val hasThumbnail: Boolean? = null,
     val presentation: String? = null,
+    val sticker: CanonicalAttachmentStickerWire? = null,
 )
 
 /** commentRef host source (6) — raw wire; type/routeKind are string-union-raw. */

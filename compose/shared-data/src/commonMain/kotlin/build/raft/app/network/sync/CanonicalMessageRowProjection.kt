@@ -4,6 +4,7 @@ import build.raft.app.model.AvatarReference
 import build.raft.app.toRaftAvatarLabel
 import build.raft.app.MemberKindWireContract
 import build.raft.app.canonical.message.CanonicalAttachmentWire
+import build.raft.app.data.toStickerRefOrNull
 import build.raft.app.canonical.message.CanonicalCommentHostSourceWire
 import build.raft.app.canonical.message.CanonicalCommentRefWire
 import build.raft.app.canonical.message.CanonicalConversationContextWire
@@ -170,6 +171,7 @@ private fun CanonicalAttachmentWire.toAppAttachment(): Attachment = Attachment(
     commentCount = 0,
     hasThumbnail = hasThumbnail,
     presentation = presentation,
+    sticker = sticker?.toStickerRefOrNull(),
 )
 
 private fun CanonicalReactionWire.toAppReaction(): MessageReaction? {

@@ -689,6 +689,7 @@ internal fun RaftThreadScreenPayload.seedThreadFilesItems(): List<RaftThreadFile
                     rasterPreviewUrl = attachment.rasterPreviewUrl,
                     hasThumbnail = attachment.hasThumbnail,
                     presentation = attachment.presentation,
+                    sticker = attachment.sticker,
                 )
             }
         }

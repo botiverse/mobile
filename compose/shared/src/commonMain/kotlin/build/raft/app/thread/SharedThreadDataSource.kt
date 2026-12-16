@@ -66,6 +66,7 @@ import build.raft.app.data.SharedReferenceResolver
 import build.raft.app.data.ThreadSnapshot
 import build.raft.app.data.ThreadListSnapshot
 import build.raft.app.data.RawMessagePage
+import build.raft.app.data.StickerRef
 import build.raft.app.data.ThreadApiResult
 import build.raft.app.data.ThreadPendingSendJournal
 import build.raft.app.data.toThreadAttachmentCommentsFailureProjection
@@ -1959,9 +1960,10 @@ internal class SharedThreadDataSource(
         /** Structured `mentions` exactly as the composer recorded them (a retry resends this same list). */
         mentions: List<ThreadSendMessageMention> = emptyList(),
         sticker: Boolean = false,
+        stickerRef: StickerRef? = null,
     ): ThreadApiResult<ThreadMessagesPage> =
         if (sticker) {
-            api.sendSticker(channelId, body, attachmentIds.single(), requireNotNull(randomId))
+            api.sendSticker(channelId, body, attachmentIds.single(), requireNotNull(randomId), sticker = stickerRef)
         } else if (mentions.isEmpty()) {
             api.sendMessage(channelId = channelId, body = body, asTask = asTask, attachmentIds = attachmentIds, randomId = randomId)
         } else {

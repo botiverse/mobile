@@ -661,6 +661,7 @@ private fun RaftThreadAttachmentItem.toAttachment(): Attachment =
         rasterPreviewUrl = rasterPreviewUrl,
         hasThumbnail = hasThumbnail,
         presentation = presentation,
+        sticker = sticker,
     )
 
 internal fun StoredAuthSession.currentServerSlug(): String? =
@@ -771,6 +772,7 @@ internal fun Message.toRaftThreadMessageItem(currentUserId: String?): RaftThread
                 rasterPreviewUrl = attachment.rasterPreviewUrl,
                 hasThumbnail = attachment.hasThumbnail,
                 presentation = attachment.presentation,
+                sticker = attachment.sticker,
             )
         },
         reactions = reactions.toRealtimeThreadReactionItems(currentUserId).orEmpty(),
