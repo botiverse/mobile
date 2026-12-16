@@ -1287,10 +1287,13 @@ internal data class ActivityRowLayout(
             )
 
         /**
-         * The wide list cell (`InboxItemLine`, raft-design#1433): shape 8dp in, content 12dp inside
-         * it by touch (20dp from the column's edge) and 8dp inside it under a mouse or trackpad (16dp);
-         * 8dp above and below, at least 56dp tall by touch; one excerpt line, centered avatar, and
-         * the `sm` task status badge; rows 2dp apart with no line between them.
+         * The wide list cell (`InboxItemLine`, raft-design#1433 / #1684 / #proj-mobile:#698):
+         * shape 8dp in, content 12dp inside it by touch (20dp from the column's edge) and 8dp
+         * inside it under a mouse or trackpad (16dp); 8dp above and below, at least 56dp tall by
+         * touch; top-aligned leading visual flush with the title row; one excerpt line at the
+         * default 380dp width and wider, wrapping up to two lines (height following content) when
+         * the list is narrower than [ActivityWideTwoLineListWidthThreshold]; rows 2dp apart with no
+         * line between them.
          */
         fun wide(pointerInput: RaftPointerInput): ActivityRowLayout =
             ActivityRowLayout(
@@ -1310,6 +1313,22 @@ internal data class ActivityRowLayout(
             if (scale == RaftScale.Wide) wide(pointerInput) else phone(pointerInput)
     }
 }
+
+/**
+ * Default Activity list column width (dp): below this width, wide Activity rows wrap the excerpt
+ * to up to two lines (growing taller with content) so narrow lists stay readable (#proj-mobile:#698).
+ */
+internal val ActivityWideTwoLineListWidthThreshold: Dp = 380.dp
+
+internal fun activityWidePreviewWrapsToTwoLines(layout: ActivityRowLayout, listWidth: Dp): Boolean =
+    !layout.twoLinePreview && listWidth < ActivityWideTwoLineListWidthThreshold
+
+internal fun activityRowPreviewLinesForWidth(layout: ActivityRowLayout, listWidth: Dp?): Pair<Int, Boolean> =
+    if (layout.twoLinePreview || (listWidth != null && activityWidePreviewWrapsToTwoLines(layout, listWidth))) {
+        ActivityConversationPreviewMaxLines to false
+    } else {
+        layout.previewLines to layout.reservePreviewLines
+    }
 
 /** The Activity row layout for the enclosing theme's scale and input. */
 internal val activityRowLayout: ActivityRowLayout
@@ -1441,6 +1460,9 @@ internal fun ActivityConversationListRow(
     // so a row at an ordinary phone width or wider never recomposes for it. The excerpt's line also
     // folds the word where it would crowd the message ([activityStatusWordsNeed]).
     var narrowRow by remember { mutableStateOf(false) }
+    var measuredListWidth by remember { mutableStateOf<Dp?>(null) }
+    val (effectivePreviewLines, effectiveReservePreviewLines) =
+        activityRowPreviewLinesForWidth(layout, measuredListWidth)
     val doneButton =
         activityRowDoneButton(
             pointerInput = RaftTheme.pointerInput,
@@ -1516,8 +1538,10 @@ internal fun ActivityConversationListRow(
                     Modifier
                         .fillMaxWidth()
                         .onSizeChanged { size ->
-                            val contentWidth = with(density) { size.width.toDp() } - layout.contentPadX * 2
+                            val rowWidth = with(density) { size.width.toDp() }
+                            val contentWidth = rowWidth - layout.contentPadX * 2
                             narrowRow = activityTaskStatusPixelOnlyForRow(contentWidth)
+                            measuredListWidth = rowWidth + layout.shapeInset * 2
                         }
                         .activityRowGestures(openGestureKey, captureMenuAnchor, onOpen, onOpenMenu, onPressedChange = { pressed = it })
                         // One focusable button per row for screen readers: title, preview and marks read
@@ -1533,7 +1557,7 @@ internal fun ActivityConversationListRow(
                         .heightIn(min = layout.minHeight)
                         .padding(start = layout.contentPadX, end = layout.contentPadX + doneRoom, top = layout.padY, bottom = layout.padY),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = if (layout.twoLinePreview) Alignment.Top else Alignment.CenterVertically,
+                verticalAlignment = Alignment.Top,
             ) {
                 ActivityConversationLeading(
                     model = model,
@@ -1685,8 +1709,8 @@ internal fun ActivityConversationListRow(
                         color = if (hiddenForMePreview != null) colors.foregroundHint else bodyColor,
                         inlineContent = inlineContent,
                         lineHeight = bodyLine,
-                        maxLines = layout.previewLines,
-                        reserveLines = layout.reservePreviewLines,
+                        maxLines = effectivePreviewLines,
+                        reserveLines = effectiveReservePreviewLines,
                         prefixLength = prefixLength,
                         restExtraWidth = doneRoom,
                         marksWithStatusPixel = statusPixelMarks.takeIf { statusWordShown },
