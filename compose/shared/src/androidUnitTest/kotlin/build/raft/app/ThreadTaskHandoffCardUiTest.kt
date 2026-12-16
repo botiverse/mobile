@@ -737,7 +737,7 @@ class ThreadTaskHandoffCardUiTest {
             onNodeWithTag(TaskHandbackAnswersTag, useUnmergedTree = true).assertExists()
             onNodeWithTag("$TaskHandbackAnswerButtonTag-0", useUnmergedTree = true).performClick()
             waitForIdle()
-            assertEquals(listOf(Triple(f.otter.id, 12L, "Ship Friday")), calls)
+            assertEquals(listOf<Triple<String, Long, String?>>(Triple(f.otter.id, 12L, "Ship Friday")), calls)
 
             // Assign back opens optional note; cancel closes it; confirming submits trimmed note.
             onNodeWithTag(TaskHandbackAssignBackTag, useUnmergedTree = true).performClick()
@@ -753,7 +753,7 @@ class ThreadTaskHandoffCardUiTest {
             onNodeWithTag(TaskHandbackNoteConfirmTag, useUnmergedTree = true).performClick()
             waitForIdle()
             assertEquals(
-                listOf(
+                listOf<Triple<String, Long, String?>>(
                     Triple(f.otter.id, 12L, "Ship Friday"),
                     Triple(f.otter.id, 12L, "Need another day"),
                 ),

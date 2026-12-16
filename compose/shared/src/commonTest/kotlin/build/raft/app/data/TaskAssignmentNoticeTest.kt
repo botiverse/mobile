@@ -323,14 +323,28 @@ class TaskAssignmentNoticeTest {
     }
 
     @Test
-    fun taskHandbackAnswersFeatureFlagIsRegisteredAndDefaultsOff() {
+    fun taskHandbackAnswersFeatureFlagIsRegisteredAndDefaultsOff() = kotlinx.coroutines.runBlocking {
         assertTrue(TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
-        val flags = SharedServerFeatureFlags()
+        assertFalse(TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
         val server = build.raft.app.model.ServerId("srv-1")
-        assertFalse(flags.isTaskHandbackAnswersEnabled(server))
-        flags.applyServerSnapshot(server, mapOf(TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY to true))
-        assertTrue(flags.isTaskHandbackAnswersEnabled(server))
-        flags.applyServerSnapshot(server, mapOf(TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY to false))
-        assertFalse(flags.isTaskHandbackAnswersEnabled(server))
+        fun makeFlags(body: String) =
+            SharedServerFeatureFlags(
+                object : RaftFeatureFlagsApi {
+                    override suspend fun evaluate(serverId: build.raft.app.model.ServerId, keys: List<String>): HomeNetworkResponse =
+                        HomeNetworkResponse(code = 200, bodyText = body)
+                },
+            )
+        val missing = makeFlags("""{"evaluations":[]}""")
+        assertFalse(missing.isTaskHandbackAnswersEnabled(server))
+        missing.prefetch(server)
+        assertFalse(missing.isTaskHandbackAnswersEnabled(server))
+
+        val enabled = makeFlags("""{"evaluations":[{"key":"$TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY","enabled":true}]}""")
+        enabled.prefetch(server)
+        assertTrue(enabled.isTaskHandbackAnswersEnabled(server))
+
+        val disabled = makeFlags("""{"evaluations":[{"key":"$TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY","enabled":false}]}""")
+        disabled.prefetch(server)
+        assertFalse(disabled.isTaskHandbackAnswersEnabled(server))
     }
 }
