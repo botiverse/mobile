@@ -799,6 +799,7 @@ class CanonicalMessageV2GenerationEngine(
             partitionRegistryMutex.withLock {
                 partitionGenerationByKey[partition] = (partitionGenerationByKey[partition] ?: 0L) + 1L
             }
+            CanonicalMessageV2DegradedActionMetadataRegistry.clearPartition(partition)
             store.clearPartition(partition)
             coordinator.invalidate(partition)
             val observers = synchronized(stateLock) {
@@ -898,6 +899,7 @@ class CanonicalMessageV2GenerationEngine(
                 partitionGenerationByKey[partition] = (partitionGenerationByKey[partition] ?: 0L) + 1L
             }
         }
+        CanonicalMessageV2DegradedActionMetadataRegistry.clearPrincipal(cleanEnv, cleanPrincipal)
         val observers = synchronized(stateLock) {
             targetPartitions.forEach { partition ->
                 cursorByScope.keys.removeAll { it.partition == partition }
@@ -1116,6 +1118,7 @@ class CanonicalMessageV2GenerationEngine(
 
     private suspend fun invalidateEvictedScopes(scopes: Set<SyncScopeKey>) {
         if (scopes.isEmpty()) return
+        CanonicalMessageV2DegradedActionMetadataRegistry.clearScopes(scopes)
         scopes.forEach(coordinator::invalidate)
         val observers = synchronized(stateLock) {
             scopes.forEach(cursorByScope::remove)

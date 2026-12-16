@@ -7,11 +7,13 @@ import build.raft.app.data.ArtifactLinkTarget
 import build.raft.app.data.RaftStoreThreading
 import build.raft.app.data.SharedAppLinkPreviewStore
 import build.raft.app.data.SharedArtifactSummaryStore
+import build.raft.app.data.SharedTasksDataStore
 import build.raft.app.data.appLinkBatchReadMode
 import build.raft.app.data.appLinkCardReadLocale
 import build.raft.app.data.appLinkViewerKey
 import build.raft.app.data.runtimeFormRequestLanguageTag
 import build.raft.app.links.planRaftMessageLinks
+import build.raft.app.model.ChannelId
 
 internal const val DurableCardPrewarmMaxMessages = 12
 
@@ -63,8 +65,9 @@ internal fun selectDurableCardPrewarmMessages(
 }
 
 /**
- * Hydrates display-only disk-cached App-link cards and Artifact summaries into memory before a
- * thread's durable first frame is published, eliminating cold-start post-open card growth.
+ * Hydrates display-only disk-cached App-link cards, Artifact summaries, and channel offline task
+ * projections into memory before a thread's durable first frame is published, eliminating
+ * cold-start post-open card and task-chip height growth (#proj-mobile:#687).
  */
 internal suspend fun prewarmThreadDurableMessageCards(
     appLinkPreviewStore: SharedAppLinkPreviewStore,
@@ -74,12 +77,24 @@ internal suspend fun prewarmThreadDurableMessageCards(
     provenance: ReplyCacheProvenance,
     payload: RaftThreadScreenPayload,
     localeTag: String? = runtimeFormRequestLanguageTag(),
+    tasksDataStore: SharedTasksDataStore? = null,
 ) {
     RaftStoreThreading.runOffStoreDispatcher {
-        val selected = selectDurableCardPrewarmMessages(payload)
-        if (selected.isEmpty()) return@runOffStoreDispatcher
         val serverId = provenance.serverId.trim().takeIf { it.isNotEmpty() } ?: return@runOffStoreDispatcher
         val principalId = provenance.principalId.trim().takeIf { it.isNotEmpty() } ?: return@runOffStoreDispatcher
+        if (tasksDataStore != null && payload.supportsChannelTasks()) {
+            val taskChannelId = payload.resolvedTaskLookupChannelId()?.trim()?.takeIf { it.isNotEmpty() }
+            val environmentId = provenance.environmentId.trim().trimEnd('/')
+            if (taskChannelId != null && environmentId.isNotEmpty()) {
+                tasksDataStore.prewarmOfflineChannelProjectionIfEmpty(
+                    serverId = serverId,
+                    channelId = ChannelId(taskChannelId),
+                    expectedOwnerIdentity = "$environmentId|$principalId",
+                )
+            }
+        }
+        val selected = selectDurableCardPrewarmMessages(payload)
+        if (selected.isEmpty()) return@runOffStoreDispatcher
         val viewerKey = appLinkViewerKey(principalId, serverId)
         val mode = appLinkBatchReadMode(appLinkCardReadLocale(localeTag))
         appLinkPreviewStore.prewarmFromDisk(

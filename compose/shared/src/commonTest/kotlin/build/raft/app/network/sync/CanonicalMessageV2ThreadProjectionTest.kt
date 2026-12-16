@@ -1,5 +1,6 @@
 package build.raft.app.network.sync
 
+import build.raft.app.model.MessageMention
 import build.raft.app.thread.ThreadMessageDeliverySent
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -113,6 +114,29 @@ class CanonicalMessageV2ThreadProjectionTest {
         assertEquals(2, diagnostics.size)
         assertTrue(diagnostics.any { "canonical_v2_message_sender" in it }, diagnostics.toString())
         assertTrue(diagnostics.any { "canonical_v2_message_type" in it }, diagnostics.toString())
+    }
+
+    @Test
+    fun projectsStoredMentionsLikeTheRestParser() {
+        val item = assertNotNull(
+            envelope(
+                fact = fact().copy(
+                    mentions = listOf(
+                        CanonicalMentionV2(id = "u1", name = "Ada", type = "user"),
+                        CanonicalMentionV2(id = " a1 ", name = "Reef", type = " agent "),
+                        CanonicalMentionV2(id = "", name = "BlankId", type = "user"),
+                        CanonicalMentionV2(id = "u2", name = "BlankType", type = "  "),
+                    ),
+                ),
+            ).toThreadMessageItem(currentUserId = "u1"),
+        )
+        assertEquals(
+            listOf(
+                MessageMention(type = "user", id = "u1", name = "Ada"),
+                MessageMention(type = "agent", id = "a1", name = "Reef"),
+            ),
+            item.mentions,
+        )
     }
 
     private fun fact() = CanonicalMessageNodeV2(

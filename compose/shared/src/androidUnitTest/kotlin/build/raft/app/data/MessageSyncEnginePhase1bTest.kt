@@ -2057,6 +2057,56 @@ class MessageSyncEnginePhase1bTest {
         assertTrue(clearedProjected.metadata.isEmpty(), "Removed metadata / card must not return: ${clearedProjected.metadata}")
         assertTrue(clearedProjected.attachments.isEmpty(), "Removed attachments must not return")
         assertTrue(clearedProjected.reactions.isEmpty(), "Removed reactions must not return")
+
+        // 7. #proj-mobile:#687: schema-v6 degrades non-v6 actionMetadata kinds (`message-card`,
+        // `task-assignment`, `system-notice`, ...) to `actionMetadata = null` on write. A reactive
+        // V2 replyCount update on such a row preserves its live non-v6 card metadata (while
+        // retraction still clears it).
+        val messageCardMeta = mapOf(
+            "messageCard.card" to """{"version":1,"root":"r","elements":{}}""",
+            "messageCard.revision" to "1",
+        )
+        val liveMessageCardRow =
+            answeredOnScreen.copy(
+                id = "m-card-687",
+                seq = 51L,
+                body = "Build green",
+                metadata = messageCardMeta,
+                replyCount = 0,
+            )
+        val replyBumpEnvelope =
+            clearedEnvelope.copy(
+                fact = clearedEnvelope.fact.copy(
+                    id = "m-card-687",
+                    seq = 51L,
+                    content = "Build green",
+                    bodyRevision = null,
+                    editedAt = null,
+                    deletedAt = null,
+                    actionMetadata = null,
+                    replyCount = 2,
+                ),
+            )
+        val replyBumpedProjected =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = livePayload.copy(messages = listOf(liveMessageCardRow)),
+                projection = UnifiedScopeProjection(scope = threadScope, canonicalEnvelopes = listOf(replyBumpEnvelope), coverageSummary = coverage),
+                currentUserId = userA,
+            ).messages.single()
+        assertEquals(2, replyBumpedProjected.replyCount)
+        assertEquals(messageCardMeta, replyBumpedProjected.metadata)
+
+        val retractedCardEnvelope =
+            replyBumpEnvelope.copy(
+                fact = replyBumpEnvelope.fact.copy(deletedAt = "2026-12-14T09:40:00.000Z"),
+            )
+        val retractedCardProjected =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = livePayload.copy(messages = listOf(replyBumpedProjected)),
+                projection = UnifiedScopeProjection(scope = threadScope, canonicalEnvelopes = listOf(retractedCardEnvelope), coverageSummary = coverage),
+                currentUserId = userA,
+            ).messages.single()
+        assertTrue(retractedCardProjected.metadata.isEmpty(), "Retraction must still clear messageCard metadata")
     }
 }
 

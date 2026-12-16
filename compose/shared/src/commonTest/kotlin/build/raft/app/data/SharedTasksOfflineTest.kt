@@ -17,6 +17,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -144,6 +145,122 @@ class SharedTasksOfflineTest {
         viewModel.dispatch(SharedTasksRouteIntent.UpdateStatus(currentTask(viewModel, "task-1"), TaskStatus.InProgress))
         runCurrent()
         assertEquals(listOf(TaskStatus.Done), device.storedStatuses(scope))
+    }
+
+    @Test
+    fun prewarmOfflineChannelProjectionHydratesChannelAndServerFallbackWithoutOverridingLive() = runTest {
+        val device = Device(backgroundScope)
+        loadOnce(device, listOf(task("task-1"), task("task-2")))
+
+        // Cold process: fresh store has no bound owner or in-memory snapshot until prewarm reads offlineLists.
+        val coldStore = device.dataStore(backgroundScope)
+        assertNull(coldStore.projectionForOwner("$Environment|user-1", "server-1", scope))
+        coldStore.bindCurrentOwnerIdentity()
+        assertEquals(
+            SharedTasksDataStoreStatus.Idle,
+            assertNotNull(coldStore.projectionForOwner("$Environment|user-1", "server-1", scope)).status,
+        )
+        // Wrong owner identity is refused.
+        assertFalse(
+            coldStore.prewarmOfflineChannelProjectionIfEmpty(
+                serverId = "server-1",
+                channelId = channel,
+                expectedOwnerIdentity = "$Environment|other-user",
+            ),
+        )
+        assertTrue(
+            coldStore.prewarmOfflineChannelProjectionIfEmpty(
+                serverId = "server-1",
+                channelId = channel,
+                expectedOwnerIdentity = "$Environment|user-1",
+            ),
+        )
+        val standInSlice = assertNotNull(coldStore.projectionForOwner("$Environment|user-1", "server-1", scope))
+        assertEquals(SharedTasksDataStoreStatus.Partial, standInSlice.status)
+        assertFalse(standInSlice.isExactScopeLoaded)
+        assertEquals(listOf("task-1", "task-2"), standInSlice.tasks.map { it.id.value })
+        assertFalse(
+            coldStore.isExactChannelSnapshotFresh(
+                serverId = "server-1",
+                channelId = channel,
+                maxAge = kotlin.time.Duration.INFINITE,
+                expectedOwnerIdentity = "$Environment|user-1",
+            ),
+        )
+        // Calling again while already populated is a no-op.
+        assertFalse(
+            coldStore.prewarmOfflineChannelProjectionIfEmpty(
+                serverId = "server-1",
+                channelId = channel,
+                expectedOwnerIdentity = "$Environment|user-1",
+            ),
+        )
+
+        // Realtime task delete removes the task from the offline stand-in too.
+        coldStore.removeTaskForCurrentOwner("server-1", TaskId("task-2"))
+        assertEquals(
+            listOf("task-1"),
+            assertNotNull(coldStore.projectionForOwner("$Environment|user-1", "server-1", scope)).tasks.map { it.id.value },
+        )
+
+        // Live channel snapshot replaces the offline stand-in completely (stale task-1 does not leak).
+        coldStore.publishSnapshot(
+            serverId = "server-1",
+            scope = scope,
+            snapshot = TaskSnapshot(tasks = listOf(task("task-live")), summaryCounts = mapOf(TaskStatus.Todo to 1)),
+        )
+        val liveSlice = assertNotNull(coldStore.projectionForOwner("$Environment|user-1", "server-1", scope))
+        assertEquals(SharedTasksDataStoreStatus.Loaded, liveSlice.status)
+        assertTrue(liveSlice.isExactScopeLoaded)
+        assertEquals(listOf("task-live"), liveSlice.tasks.map { it.id.value })
+
+        // Server-board fallback filters strictly to the requested channel when no channel list was cached.
+        val otherChannel = ChannelId("channel-2")
+        val otherTask = task("task-other").copy(channelId = otherChannel)
+        device.lists.write(
+            owner = TasksOfflineOwner(Environment, "user-1"),
+            serverId = "server-1",
+            scope = SharedTasksScope.Server,
+            tasks = listOf(task("task-1"), otherTask),
+            observedAt = device.lists.now(),
+        )
+        val fallbackStore = device.dataStore(backgroundScope)
+        assertTrue(
+            fallbackStore.prewarmOfflineChannelProjectionIfEmpty(
+                serverId = "server-1",
+                channelId = otherChannel,
+                expectedOwnerIdentity = "$Environment|user-1",
+            ),
+        )
+        val fallbackSlice =
+            assertNotNull(
+                fallbackStore.projectionForOwner(
+                    "$Environment|user-1",
+                    "server-1",
+                    SharedTasksScope.Channel(otherChannel),
+                ),
+            )
+        assertEquals(SharedTasksDataStoreStatus.Partial, fallbackSlice.status)
+        assertEquals(listOf("task-other"), fallbackSlice.tasks.map { it.id.value })
+
+        // Revoking server access clears the offline stand-in and prevents re-seeding.
+        fallbackStore.dropServer("server-1")
+        assertTrue(
+            assertNotNull(
+                fallbackStore.projectionForOwner(
+                    "$Environment|user-1",
+                    "server-1",
+                    SharedTasksScope.Channel(otherChannel),
+                ),
+            ).tasks.isEmpty(),
+        )
+        assertFalse(
+            fallbackStore.prewarmOfflineChannelProjectionIfEmpty(
+                serverId = "server-1",
+                channelId = otherChannel,
+                expectedOwnerIdentity = "$Environment|user-1",
+            ),
+        )
     }
 
     @Test
