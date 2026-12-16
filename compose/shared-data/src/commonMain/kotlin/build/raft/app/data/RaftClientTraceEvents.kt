@@ -179,8 +179,9 @@ private fun sanitizeRaftClientTraceElement(element: JsonElement): JsonElement =
 
 /**
  * Strips every content-safety drop attribute (`raw_payload`, `token`, `draft_before`, `draftBefore`,
- * `draft_after`, `draftAfter`, `contact_hints`, `contactHints`) from trace attributes, including
- * dotted leaf keys and nested objects/arrays. Mirrors `slock` `sanitizeTraceContentSafetyAttrs`.
+ * `draft_after`, `draftAfter`, `contact_hints`, `contactHints`, `conversation_text`,
+ * `conversationText`) from trace attributes, including dotted leaf keys and nested objects/arrays.
+ * Mirrors `slock` `sanitizeTraceContentSafetyAttrs`.
  */
 @RaftCoreInternalApi
 fun sanitizeRaftClientTraceAttrs(attrs: JsonObject): JsonObject {

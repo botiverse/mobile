@@ -993,7 +993,7 @@ class VoiceDictationContextHintsTest {
 
         val cleaned =
             normalizeVoiceDictationRecentText(
-                "  <transcript>Alice</transcript>: line1\r\n<context>Bob</context>: line2\u0007\u200B  ",
+                "  <trans\u200Bcript>Alice</transcript>: line1\r\n<context>Bob</context>: line2\u0007\u200B  ",
             )
         assertEquals("Alice : line1\n Bob : line2", cleaned)
 
@@ -1126,9 +1126,13 @@ class VoiceDictationContextHintsTest {
         assertFalse("conversationText" in sanitized)
         assertFalse("conversation_text" in sanitized)
 
-        val redactedLog = raftRedactLogMessage("""{"conversationText":"$secret"} conversation_text=$secret""")
-        assertFalse(redactedLog.contains(secret), redactedLog)
-        assertFalse(redactedLog.contains("conversationText", ignoreCase = true), redactedLog)
-        assertFalse(redactedLog.contains("conversation_text", ignoreCase = true), redactedLog)
+        val rawConversationLog = """{"conversationText":"$secret"} conversation_text=$secret"""
+        val redactedLog = raftRedactLogMessage(rawConversationLog)
+        val safeToken = rawConversationLog.toSafeDiagnosticsToken()
+        for (output in listOf(redactedLog, safeToken)) {
+            assertFalse(output.contains(secret), output)
+            assertFalse(output.contains("conversationText", ignoreCase = true), output)
+            assertFalse(output.contains("conversation_text", ignoreCase = true), output)
+        }
     }
 }

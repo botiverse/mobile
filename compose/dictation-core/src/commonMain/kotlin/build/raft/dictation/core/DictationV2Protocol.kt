@@ -160,7 +160,7 @@ private val dictationStartLanguagePattern = Regex("^[a-z]{2}(?:-[a-zA-Z0-9]{2,8}
  *   plus `"codec": "opus"` only when [codec] is [DictationAudioCodec.Opus]. Strictly omits `language`
  *   and `context` when [reusable] is `false`.
  * - Reusable v3 (`reusable == true`): additionally carries normalized `language` (primary subtag, e.g. `"zh"`)
- *   and `context` (`draft_before`, `draft_after`, `contact_hints`) when provided.
+ *   and `context` (`text`, `draft_before`, `draft_after`, `contact_hints`) when provided.
  */
 fun buildDictationV2StartFrame(
     sampleRateHz: Int,

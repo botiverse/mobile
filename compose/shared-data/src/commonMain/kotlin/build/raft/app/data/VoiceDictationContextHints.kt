@@ -73,8 +73,9 @@ fun normalizeVoiceDictationRecentText(raw: String?): String? {
         } else {
             raw
         }
-    val withoutTags = VOICE_DICTATION_RECENT_PROMPT_TAG_RE.replace(crNormalized, " ")
-    val cleaned = stripControlAndFormatCodePoints(withoutTags, preserveNewline = true).trim()
+    // Strip Cc/Cf BEFORE prompt-tag removal so zero-width chars cannot split and bypass tag matching.
+    val stripped = stripControlAndFormatCodePoints(crNormalized, preserveNewline = true)
+    val cleaned = VOICE_DICTATION_RECENT_PROMPT_TAG_RE.replace(stripped, " ").trim()
     if (cleaned.isEmpty()) return null
 
     val starts = IntArray(cleaned.length)

@@ -227,22 +227,40 @@ internal fun buildLocalVoiceDictationRecentTextSnapshot(
     ) {
         return null
     }
-    val includeOrigin =
-        originMessage != null && originMessage.id != timelineMessages.firstOrNull()?.id
-    val rawCount = timelineMessages.size + if (includeOrigin) 1 else 0
-    if (rawCount == 0) return null
-
-    // Scan a bounded tail (up to 64 items) so very long loaded timelines stay O(1) at mic press
-    // while still skipping long runs of system notices or code-only messages.
-    val maxScan = 64
-    val timelineStart = (timelineMessages.size - maxScan).coerceAtLeast(0)
-    val mapped = ArrayList<VoiceDictationLocalRecentMessage>(minOf(rawCount, maxScan + 1))
-    if (includeOrigin && timelineStart == 0 && originMessage != null) {
-        mapped.add(originMessage.toVoiceDictationLocalRecentMessage())
+    // Scan backwards skipping obviously excluded rows until we collect up to 64 candidate chat
+    // rows, so long runs of system notices/deleted rows never starve recent human prose while
+    // keeping mic-press collection strictly bounded.
+    val maxCandidates = 64
+    val reversedCandidates = ArrayList<VoiceDictationLocalRecentMessage>(minOf(timelineMessages.size + 1, maxCandidates))
+    var originSeenInTimeline = false
+    val originId = originMessage?.id
+    for (index in timelineMessages.lastIndex downTo 0) {
+        val item = timelineMessages[index]
+        if (originId != null && item.id == originId) originSeenInTimeline = true
+        if (
+            !item.deletedAt.isNullOrBlank() ||
+            item.hiddenForMe ||
+            item.messageType.equals("system", ignoreCase = true) ||
+            item.deliveryState == ThreadMessageDeliveryFailed ||
+            item.isVoiceCallRecordMessage() ||
+            item.body.isBlank()
+        ) {
+            continue
+        }
+        reversedCandidates.add(item.toVoiceDictationLocalRecentMessage())
+        if (reversedCandidates.size >= maxCandidates) break
     }
-    for (index in timelineStart until timelineMessages.size) {
-        mapped.add(timelineMessages[index].toVoiceDictationLocalRecentMessage())
+    if (
+        originMessage != null &&
+        !originSeenInTimeline &&
+        reversedCandidates.size < maxCandidates &&
+        timelineMessages.none { it.id == originMessage.id }
+    ) {
+        reversedCandidates.add(originMessage.toVoiceDictationLocalRecentMessage())
     }
+    if (reversedCandidates.isEmpty()) return null
+    reversedCandidates.reverse()
+    val mapped = reversedCandidates
     return VoiceDictationLocalRecentTextSnapshot(
         serverId = cleanServerId,
         currentServerId = cleanCurrentServerId,
