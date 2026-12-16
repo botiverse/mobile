@@ -1100,6 +1100,70 @@ final class RaftIosDisplayLinkJankTrackerTests: XCTestCase {
         tracker.uninstall()
     }
 
+    func testNavTransitionPropagatesOptionalFromAndToSurfaces() {
+        let driver = FakeFrameDriver()
+        let traces = CapturedFrameTraces()
+        var logs: [RaftIosDisplayLinkJankLogRecord] = []
+        var currentNow = 3500.0
+        let tracker = RaftIosDisplayLinkJankTracker(
+            config: .default,
+            sessionConfig: .default,
+            nowProvider: { currentNow },
+            maxFpsProvider: { 120 },
+            deviceModelProvider: { "iPhone17,2" },
+            osVersionProvider: { "18.4.1" },
+            driver: driver,
+            logSink: { level, tag, message in
+                logs.append(RaftIosDisplayLinkJankLogRecord(level: level, tag: tag, message: message))
+            },
+            traceSink: traces.makeSink()
+        )
+        tracker.install()
+
+        let token = tracker.beginNavTransition(
+            kind: "push",
+            fromPage: "compose_slock_app_shell",
+            toPage: "compose_thread",
+            fromSurface: "tasks",
+            toSurface: "task_conversation",
+            interactive: false
+        )
+        XCTAssertNotEqual(token, 0)
+        currentNow = 3500.120
+        tracker.endNavTransition(token: token, outcome: "completed")
+
+        XCTAssertEqual(traces.navTransitionPayloads.count, 1)
+        XCTAssertEqual(traces.navTransitionPayloads[0].fromSurface, "tasks")
+        XCTAssertEqual(traces.navTransitionPayloads[0].toSurface, "task_conversation")
+        let pushLog = logs.last { $0.message.hasPrefix("nav_transition_frames ") }
+        let pf = fields(from: pushLog?.message ?? "")
+        XCTAssertEqual(pf["fromSurface"], "tasks")
+        XCTAssertEqual(pf["toSurface"], "task_conversation")
+
+        // Blank/nil surfaces are omitted from both log line and trace payload.
+        currentNow = 3501.0
+        let popToken = tracker.beginNavTransition(
+            kind: "pop",
+            fromPage: "compose_thread",
+            toPage: "compose_slock_app_shell",
+            fromSurface: "   ",
+            toSurface: nil,
+            interactive: true
+        )
+        currentNow = 3501.080
+        tracker.endNavTransition(token: popToken, outcome: "completed")
+
+        XCTAssertEqual(traces.navTransitionPayloads.count, 2)
+        XCTAssertNil(traces.navTransitionPayloads[1].fromSurface)
+        XCTAssertNil(traces.navTransitionPayloads[1].toSurface)
+        let popLog = logs.last { $0.message.hasPrefix("nav_transition_frames ") }
+        let popFields = fields(from: popLog?.message ?? "")
+        XCTAssertNil(popFields["fromSurface"])
+        XCTAssertNil(popFields["toSurface"])
+
+        tracker.uninstall()
+    }
+
     func testHardwareDeviceModelReturnsNonEmptyCodeAndNeverGenericMarketingName() {
         let model = RaftIosFrameMetricsDeviceInfo.hardwareDeviceModel()
         XCTAssertNotNil(model)

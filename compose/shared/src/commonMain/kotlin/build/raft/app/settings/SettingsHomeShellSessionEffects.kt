@@ -1211,11 +1211,52 @@ internal fun AppShellCanonicalFinalSinkEffect(
 @NonRestartableComposable
 internal fun AppShellStackRootTabEffect(
     selectedTabState: MutableState<String>,
+    windowId: String = "",
 ) {
     var selectedTab by selectedTabState
     val stackRootTab = build.raft.app.nav.LocalRaftStackRootTab.current
+    val cleanWindowId = windowId.trim()
     SideEffect {
         stackRootTab?.tab = selectedTab
+    }
+    DisposableEffect(cleanWindowId) {
+        onDispose {
+            if (cleanWindowId.isNotEmpty()) {
+                build.raft.app.nav.RaftAppShellTraceSurfaceRegistry.forget(cleanWindowId)
+            }
+        }
+    }
+}
+
+/**
+ * Sole writer of the shell's allowlisted nav-transition surface (`from_surface` / `to_surface`)
+ * into [build.raft.app.nav.RaftStackRootTab.traceSurface] and
+ * [build.raft.app.nav.RaftAppShellTraceSurfaceRegistry] (#proj-mobile:#685). Runs outside
+ * `RaftAppShellReadyContent` to preserve its JVM method budget; kept as the single writer on every
+ * composition path so an unrelated parent recomposition never clobbers a refined surface.
+ */
+@Composable
+internal fun AppShellTraceSurfaceEffect(
+    windowId: String,
+    selectedTab: String,
+    selectedHomeDestination: String? = null,
+    railInlineSecondaryDestination: String? = null,
+    mobileAppTabsController: build.raft.app.shell.AppShellMobileAppTabController? = null,
+) {
+    val stackRootTab = build.raft.app.nav.LocalRaftStackRootTab.current
+    val cleanWindowId = windowId.trim()
+    val resolvedSurface =
+        build.raft.app.nav.appShellTraceSurfaceOf(
+            selectedTab = selectedTab,
+            selectedHomeDestination = selectedHomeDestination,
+            railInlineSecondaryDestination = railInlineSecondaryDestination,
+            mobileAppTabVisible = mobileAppTabsController?.state?.isOverlayVisible == true,
+        )
+    SideEffect {
+        stackRootTab?.traceSurface = resolvedSurface
+        if (cleanWindowId.isNotEmpty()) {
+            build.raft.app.nav.RaftAppShellTraceSurfaceRegistry.publish(cleanWindowId, resolvedSurface)
+        }
     }
 }
 

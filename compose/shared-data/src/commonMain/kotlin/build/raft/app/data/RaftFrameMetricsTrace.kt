@@ -98,7 +98,29 @@ private val ALLOWED_FRAME_TRACE_LISTS: Set<String> =
 
 private val ALLOWED_NAV_KINDS: Set<String> = setOf("push", "pop", "predictive_back")
 private val ALLOWED_NAV_OUTCOMES: Set<String> = setOf("completed", "cancelled", "interrupted")
-private val ALLOWED_NAV_SURFACES: Set<String> = setOf("channel", "dm", "reply_thread", "task_conversation")
+private val ALLOWED_NAV_SURFACES: Set<String> =
+    setOf(
+        // Conversation surfaces (`compose_thread`)
+        "channel",
+        "dm",
+        "reply_thread",
+        "task_conversation",
+        // App shell surfaces (`compose_slock_app_shell` / `compose_app_shell_server_page`)
+        "home",
+        "activity",
+        "tasks",
+        "search",
+        "saved",
+        "drafts",
+        "artifacts",
+        "members",
+        "computers",
+        "apps",
+        "app_tab",
+        "assistant",
+        "more",
+        "settings",
+    )
 private val ALLOWED_RESUME_REASONS: Set<String> = setOf("window", "hidden", "paused", "superseded")
 private val ALLOWED_SCROLL_REASONS: Set<String> = setOf("stopped", "paused", "paused_skipped")
 

@@ -155,6 +155,8 @@ struct RaftIosNavTransitionFrameTracePayload: Equatable {
     let outcome: String
     let fromPage: String
     let toPage: String
+    let fromSurface: String?
+    let toSurface: String?
     let firstFrameMs: Int64
     let durationMs: Int64
     let frames: Int
@@ -922,6 +924,8 @@ final class RaftIosNavTransitionSessionTracker {
         let navKind: String
         let fromPage: String
         let toPage: String
+        let fromSurface: String?
+        let toSurface: String?
         let startTime: Double
     }
 
@@ -953,6 +957,8 @@ final class RaftIosNavTransitionSessionTracker {
         kind: String,
         fromPage: String,
         toPage: String,
+        fromSurface: String? = nil,
+        toSurface: String? = nil,
         interactive: Bool,
         now: Double,
         maxFramesPerSecond: Int,
@@ -980,6 +986,8 @@ final class RaftIosNavTransitionSessionTracker {
         let safeKind = RaftIosDisplayLinkJankEngine.sanitizeIdentifier(kind, fallback: "other")
         let safeFrom = RaftIosDisplayLinkJankEngine.sanitizeIdentifier(fromPage, fallback: "other")
         let safeTo = RaftIosDisplayLinkJankEngine.sanitizeIdentifier(toPage, fallback: "other")
+        let safeFromSurface = Self.sanitizeOptionalSurface(fromSurface)
+        let safeToSurface = Self.sanitizeOptionalSurface(toSurface)
         let fps = maxFramesPerSecond > 0 ? maxFramesPerSecond : config.defaultRefreshRateHz
         accumulator.begin(startTime: startTime, initialBudgetSeconds: 1.0 / Double(fps))
         active = ActiveTransition(
@@ -987,9 +995,18 @@ final class RaftIosNavTransitionSessionTracker {
             navKind: safeKind,
             fromPage: safeFrom,
             toPage: safeTo,
+            fromSurface: safeFromSurface,
+            toSurface: safeToSurface,
             startTime: startTime
         )
         return (token, interrupted)
+    }
+
+    private static func sanitizeOptionalSurface(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return RaftIosDisplayLinkJankEngine.sanitizeIdentifier(trimmed, fallback: "other")
     }
 
     func onFrame(
@@ -1045,12 +1062,19 @@ final class RaftIosNavTransitionSessionTracker {
         guard let current = active else { return nil }
         active = nil
         let summary = accumulator.summary(now: now)
+        var surfaceExtras = ""
+        if let fromSurface = current.fromSurface {
+            surfaceExtras += " fromSurface=\(fromSurface)"
+        }
+        if let toSurface = current.toSurface {
+            surfaceExtras += " toSurface=\(toSurface)"
+        }
         let logRecord = RaftIosDisplayLinkJankLogRecord(
             level: "warn",
             tag: RaftIosDisplayLinkJankEngine.tag,
             message:
                 "nav_transition_frames kind=\(current.navKind) outcome=\(outcome) " +
-                "from=\(current.fromPage) to=\(current.toPage) " +
+                "from=\(current.fromPage) to=\(current.toPage)\(surfaceExtras) " +
                 "firstFrameMs=\(summary.firstFrameMs) \(summary.wireFields())"
         )
         let payload = RaftIosNavTransitionFrameTracePayload(
@@ -1058,6 +1082,8 @@ final class RaftIosNavTransitionSessionTracker {
             outcome: outcome,
             fromPage: current.fromPage,
             toPage: current.toPage,
+            fromSurface: current.fromSurface,
+            toSurface: current.toSurface,
             firstFrameMs: summary.firstFrameMs,
             durationMs: summary.durationMs,
             frames: summary.frames,

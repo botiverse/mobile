@@ -1036,8 +1036,10 @@ private fun RaftAppShellReadyContent(
     val selectedTabState = remember { mutableStateOf(launchSelection.selectedTab) }
     var selectedTab by selectedTabState
     // Navigation 3 (Android, stack on): the host saves the tab under the stack's pages with them.
+    val shellHostWindowId = pager.pageData.params.optString("slockWindowId").trim()
     AppShellStackRootTabEffect(
         selectedTabState = selectedTabState,
+        windowId = shellHostWindowId,
     )
     // Navigation 3 (Android, stack on): the window's shell tabs for the server pages pushed over
     // the shell (AppShellServerStackPage.kt); null when the shell is not a stack root.
@@ -1344,6 +1346,10 @@ private fun RaftAppShellReadyContent(
                 authSessionResetGenerationState = authSessionResetGenerationState,
             )
         }
+        AppShellTraceSurfaceEffect(
+            windowId = shellHostWindowId,
+            selectedTab = selectedTab,
+        )
         return
     }
     val shellScope = rememberRaftAppShellScope(adaptivePane)
@@ -1838,6 +1844,13 @@ private fun RaftAppShellReadyContent(
             flagRevision = serverSetupFlagRevision,
         )
     val mobileAppTabsController = remember(readySession?.user?.id) { AppShellMobileAppTabController() }
+    AppShellTraceSurfaceEffect(
+        windowId = shellHostWindowId,
+        selectedTab = selectedTab,
+        selectedHomeDestination = selectedHomeDestination,
+        railInlineSecondaryDestination = railInlineSecondaryDestination,
+        mobileAppTabsController = mobileAppTabsController,
+    )
     val setupAdmissionHost =
         if (readySession != null && !readyServerId.isNullOrBlank()) {
             rememberServerSetupAdmissionHost(

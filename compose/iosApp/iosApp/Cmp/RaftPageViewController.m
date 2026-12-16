@@ -133,6 +133,7 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     RaftIosWindowInsetsPublisher *_raftWindowInsetsPublisher;
     NSNumber *_darkTheme;
     NSTimeInterval _raftPageInitUptime;
+    NSString *_raftStaticTraceSurface;
 }
 
 - (instancetype)initWithPageName:(NSString *)pageName pageData:(NSDictionary *)pageData {
@@ -152,6 +153,18 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
             name:UIKeyboardDidShowNotification object:nil];
         _pageName = [pageName copy] ?: @"";
         _pageData = [[self p_mergeHostContextIntoPageData:pageData] copy];
+        if (![_pageName isEqualToString:RaftAppShellPageName]) {
+            NSString *payloadJson = [_pageData[@"payload"] isKindOfClass:NSString.class]
+                ? (NSString *)_pageData[@"payload"] : nil;
+            NSString *serverPageTab = [_pageData[@"tab"] isKindOfClass:NSString.class]
+                ? (NSString *)_pageData[@"tab"] : nil;
+            _raftStaticTraceSurface =
+                [[SharedRaftIosHostHooks.shared navTraceSurfacePageName:_pageName
+                                                      threadPayloadJson:payloadJson
+                                                          serverPageTab:serverPageTab
+                                                        shellInitialTab:nil
+                                                               windowId:nil] copy];
+        }
         _raftAdaptivePanePublisher = [[RaftIosAdaptivePanePublisher alloc] init];
         // Pages draw their own top bar; every pushed page can be swiped back from anywhere (the
         // FD push swizzle reads both). Compose horizontal scrollers that can still scroll in the
@@ -509,6 +522,21 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
                                              animated:self.raftUsesNativeNavBar ? animated : NO];
 }
 
+- (nullable NSString *)raftTraceSurface {
+    if (!self.raftIsAppShellPage) {
+        return _raftStaticTraceSurface;
+    }
+    NSString *windowId = [_pageData[RaftHostWindowIdKey] isKindOfClass:NSString.class]
+        ? (NSString *)_pageData[RaftHostWindowIdKey] : nil;
+    NSString *shellInitialTab = [_pageData[@"slockInitialTab"] isKindOfClass:NSString.class]
+        ? (NSString *)_pageData[@"slockInitialTab"] : nil;
+    return [SharedRaftIosHostHooks.shared navTraceSurfacePageName:_pageName
+                                                threadPayloadJson:nil
+                                                    serverPageTab:nil
+                                                  shellInitialTab:shellInitialTab
+                                                         windowId:windowId];
+}
+
 - (void)raftTrackNavTransitionIfNeededAnimated:(BOOL)animated {
     if (!animated) {
         return;
@@ -539,6 +567,8 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
         beginNavTransitionWithKind:navKind
                           fromPage:fromPageController.raftPageName ?: @""
                             toPage:self.raftPageName ?: @""
+                       fromSurface:[fromPageController raftTraceSurface]
+                         toSurface:[self raftTraceSurface]
                        interactive:coordinator.isInteractive];
     if (token == 0) {
         return;
@@ -974,9 +1004,13 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     // the whole session. The shared registry is main-thread only.
     NSString *windowId = [_pageData[RaftHostWindowIdKey] isKindOfClass:NSString.class]
         ? [_pageData[RaftHostWindowIdKey] copy] : nil;
+    BOOL isAppShell = [_pageName isEqualToString:RaftAppShellPageName];
     if (windowId.length > 0) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [SharedRaftIosHostHooks.shared forgetPageWindowInsetsWindowId:windowId];
+            if (isAppShell) {
+                [SharedRaftIosHostHooks.shared forgetAppShellNavTraceSurfaceWindowId:windowId];
+            }
         });
     }
 }

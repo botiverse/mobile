@@ -1,7 +1,14 @@
 package build.raft.app
 
+import build.raft.app.nav.RaftAppShellTraceSurfaceRegistry
+import build.raft.app.nav.appShellTraceSurfaceOf
+import build.raft.app.nav.raftPageTraceSurfaceOf
 import build.raft.app.network.installIosRaftUserAgentDevice
+import build.raft.app.settings.RAFT_APP_SHELL_PAGE
+import build.raft.app.shell.RAFT_APP_SHELL_SERVER_PAGE_TAB
 import build.raft.app.shell.RaftHostWindowInsets
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import build.raft.app.data.RaftAppAppearanceRuntime
 import build.raft.app.data.RaftFrameMetricsTraceReporter
 import build.raft.app.data.RaftStoreThreading
@@ -108,6 +115,38 @@ object RaftIosHostHooks {
      */
     fun forgetPageWindowInsets(windowId: String) {
         RaftHostWindowInsets.remove(windowId)
+    }
+
+    /**
+     * Resolves the allowlisted nav-transition surface (`from_surface` / `to_surface`) for an iOS
+     * page controller (#proj-mobile:#685): live shell tab from [RaftAppShellTraceSurfaceRegistry]
+     * (falling back to [shellInitialTab]) for `compose_slock_app_shell`, or static route surface
+     * for `compose_thread` / `compose_app_shell_server_page`. Main thread only.
+     */
+    fun navTraceSurface(
+        pageName: String,
+        threadPayloadJson: String?,
+        serverPageTab: String?,
+        shellInitialTab: String?,
+        windowId: String?,
+    ): String? {
+        if (pageName == RAFT_APP_SHELL_PAGE) {
+            return RaftAppShellTraceSurfaceRegistry.surfaceForWindow(windowId)
+                ?: appShellTraceSurfaceOf(
+                    selectedTab = shellInitialTab?.trim()?.takeIf { it.isNotEmpty() } ?: "home",
+                )
+        }
+        val pageData =
+            buildMap {
+                threadPayloadJson?.takeIf { it.isNotBlank() }?.let { put("payload", JsonPrimitive(it)) }
+                serverPageTab?.takeIf { it.isNotBlank() }?.let { put(RAFT_APP_SHELL_SERVER_PAGE_TAB, JsonPrimitive(it)) }
+            }
+        return raftPageTraceSurfaceOf(pageName, JsonObject(pageData))
+    }
+
+    /** Drops the per-window app-shell trace surface when its view controller goes away. Main thread only. */
+    fun forgetAppShellNavTraceSurface(windowId: String) {
+        RaftAppShellTraceSurfaceRegistry.forget(windowId)
     }
 
     /**
@@ -228,6 +267,8 @@ object RaftIosHostHooks {
         endFrameIntervalNanos: Long,
         deviceModel: String?,
         osVersion: String?,
+        fromSurface: String? = null,
+        toSurface: String? = null,
     ) {
         RaftFrameMetricsTraceReporter.reportNavTransition(
             navKind = navKind,
@@ -244,6 +285,8 @@ object RaftIosHostHooks {
             endFrameIntervalNanos = endFrameIntervalNanos,
             deviceModel = deviceModel,
             osVersion = osVersion,
+            fromSurface = fromSurface,
+            toSurface = toSurface,
         )
     }
 

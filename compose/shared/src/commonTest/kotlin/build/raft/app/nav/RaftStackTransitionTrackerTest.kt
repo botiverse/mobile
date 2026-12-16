@@ -1,8 +1,23 @@
 package build.raft.app.nav
 
+import build.raft.app.HomeDestinationActivity
+import build.raft.app.HomeDestinationDrafts
+import build.raft.app.HomeDestinationSaved
+import build.raft.app.HomeDestinationSearch
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.WireThreadLaunchPayload
 import build.raft.app.parseRaftJsonObjectOrNull
+import build.raft.app.settings.AppShellInitialTabKey
+import build.raft.app.settings.AppShellRailAppsKey
+import build.raft.app.settings.AppShellRailArtifactsKey
+import build.raft.app.settings.AppShellRailAssistantKey
+import build.raft.app.settings.AppShellRailComputersKey
+import build.raft.app.settings.AppShellRailDraftsKey
+import build.raft.app.settings.AppShellRailSavedKey
+import build.raft.app.settings.AppShellRailSearchKey
+import build.raft.app.settings.HOME_ACTIVITY_PAGE
+import build.raft.app.shell.RAFT_APP_SHELL_SERVER_PAGE
+import build.raft.app.shell.RAFT_APP_SHELL_SERVER_PAGE_TAB
 import build.raft.app.thread.THREAD_PAGE
 import build.raft.app.thread.threadLaunchPageData
 import kotlin.test.Test
@@ -230,6 +245,120 @@ class RaftStackTransitionTrackerTest {
             ),
             recorder.events,
         )
+    }
+
+    @Test fun `in-place shell tab switches update fromSurface on push and toSurface on predictive back and pop`() {
+        var liveRootSurface: String? = "home"
+        val liveTracker =
+            RaftStackTransitionTracker(
+                listener = recorder,
+                liveSurfaceForKey = { key -> if (key == SHELL) liveRootSurface else null },
+            )
+        liveTracker.onStack(listOf(SHELL), mapOf(SHELL to liveRootSurface))
+
+        // User switches shell tab from home -> tasks without changing the stack keys.
+        liveRootSurface = "tasks"
+        // Push a task conversation from tasks tab: surfacesByKey carries the live shell surface.
+        liveTracker.onStack(listOf(SHELL, TASK), mapOf(SHELL to liveRootSurface, TASK to "task_conversation"))
+        liveTracker.onSettled(TASK)
+
+        // Underlying shell tab changes while covered (e.g., programmatic tab switch -> activity).
+        liveRootSurface = "activity"
+        liveTracker.onBackPreview(TASK)
+        liveTracker.onStack(listOf(SHELL), mapOf(SHELL to liveRootSurface))
+        liveTracker.onSettled(SHELL)
+
+        // Direct pop from a channel pushed off home tab.
+        liveRootSurface = "home"
+        liveTracker.onStack(listOf(SHELL, CHAT), mapOf(SHELL to liveRootSurface, CHAT to "channel"))
+        liveTracker.onSettled(CHAT)
+        liveTracker.onStack(listOf(SHELL), mapOf(SHELL to liveRootSurface))
+        liveTracker.onSettled(SHELL)
+
+        assertEquals(
+            listOf(
+                "start push compose_slock_app_shell>compose_thread [tasks>task_conversation]",
+                "end completed",
+                "start predictive_back compose_thread>compose_slock_app_shell [task_conversation>activity]",
+                "end completed",
+                "start push compose_slock_app_shell>compose_thread [home>channel]",
+                "end completed",
+                "start pop compose_thread>compose_slock_app_shell [channel>home]",
+                "end completed",
+            ),
+            recorder.events,
+        )
+    }
+
+    @Test fun `appShellTraceSurfaceOf and server stack page classify all allowlisted shell destinations`() {
+        assertEquals("home", appShellTraceSurfaceOf(selectedTab = "home"))
+        assertEquals("activity", appShellTraceSurfaceOf(selectedTab = "activity"))
+        assertEquals("activity", appShellTraceSurfaceOf(selectedTab = "inbox"))
+        assertEquals("activity", appShellTraceSurfaceOf(selectedTab = HOME_ACTIVITY_PAGE))
+        assertEquals("tasks", appShellTraceSurfaceOf(selectedTab = "tasks"))
+        assertEquals("search", appShellTraceSurfaceOf(selectedTab = "search"))
+        assertEquals("artifacts", appShellTraceSurfaceOf(selectedTab = "artifacts"))
+        assertEquals("members", appShellTraceSurfaceOf(selectedTab = "members"))
+        assertEquals("computers", appShellTraceSurfaceOf(selectedTab = "computers"))
+        assertEquals("apps", appShellTraceSurfaceOf(selectedTab = "apps"))
+        assertEquals("assistant", appShellTraceSurfaceOf(selectedTab = "assistant"))
+        assertEquals("more", appShellTraceSurfaceOf(selectedTab = "more"))
+        assertEquals("settings", appShellTraceSurfaceOf(selectedTab = "settings"))
+        assertEquals("app_tab", appShellTraceSurfaceOf(selectedTab = "app:secret-client-123"))
+        assertEquals("other", appShellTraceSurfaceOf(selectedTab = "dms"))
+        assertEquals("other", appShellTraceSurfaceOf(selectedTab = "unknown_tab"))
+        assertNull(appShellTraceSurfaceOf(selectedTab = null))
+        assertNull(appShellTraceSurfaceOf(selectedTab = "  "))
+
+        // Home inline secondary destinations override Home only when selectedTab == "home".
+        assertEquals("activity", appShellTraceSurfaceOf(selectedTab = "home", selectedHomeDestination = HomeDestinationActivity))
+        assertEquals("saved", appShellTraceSurfaceOf(selectedTab = "home", selectedHomeDestination = HomeDestinationSaved))
+        assertEquals("search", appShellTraceSurfaceOf(selectedTab = "home", selectedHomeDestination = HomeDestinationSearch))
+        assertEquals("drafts", appShellTraceSurfaceOf(selectedTab = "home", selectedHomeDestination = HomeDestinationDrafts))
+        assertEquals("tasks", appShellTraceSurfaceOf(selectedTab = "tasks", selectedHomeDestination = HomeDestinationSaved))
+
+        // Wide-rail inline secondary destinations take precedence over the underlying tab.
+        assertEquals("search", appShellTraceSurfaceOf(selectedTab = "home", railInlineSecondaryDestination = AppShellRailSearchKey))
+        assertEquals("saved", appShellTraceSurfaceOf(selectedTab = "home", railInlineSecondaryDestination = AppShellRailSavedKey))
+        assertEquals("drafts", appShellTraceSurfaceOf(selectedTab = "home", railInlineSecondaryDestination = AppShellRailDraftsKey))
+        assertEquals("computers", appShellTraceSurfaceOf(selectedTab = "home", railInlineSecondaryDestination = AppShellRailComputersKey))
+        assertEquals("apps", appShellTraceSurfaceOf(selectedTab = "home", railInlineSecondaryDestination = AppShellRailAppsKey))
+        assertEquals("artifacts", appShellTraceSurfaceOf(selectedTab = "home", railInlineSecondaryDestination = AppShellRailArtifactsKey))
+        assertEquals("assistant", appShellTraceSurfaceOf(selectedTab = "home", railInlineSecondaryDestination = AppShellRailAssistantKey))
+
+        // Visible mobile App tab overlay always reports "app_tab" (never leaks client ID).
+        assertEquals(
+            "app_tab",
+            appShellTraceSurfaceOf(
+                selectedTab = "home",
+                selectedHomeDestination = HomeDestinationSaved,
+                railInlineSecondaryDestination = AppShellRailSearchKey,
+                mobileAppTabVisible = true,
+            ),
+        )
+
+        // Initial seed and pushed server stack pages.
+        val rootTab = RaftStackRootTab()
+        rootTab.seedFromShellPageData(JsonObject(mapOf(AppShellInitialTabKey to JsonPrimitive("tasks"))))
+        assertEquals("tasks", rootTab.tab)
+        assertEquals("tasks", rootTab.traceSurface)
+        assertEquals("home", appShellInitialTraceSurfaceOf(JsonObject(emptyMap())))
+        assertEquals("members", raftPageTraceSurfaceOf(RAFT_APP_SHELL_SERVER_PAGE, JsonObject(mapOf(RAFT_APP_SHELL_SERVER_PAGE_TAB to JsonPrimitive("members")))))
+        assertEquals("more", raftPageTraceSurfaceOf(RAFT_APP_SHELL_SERVER_PAGE, JsonObject(mapOf(RAFT_APP_SHELL_SERVER_PAGE_TAB to JsonPrimitive("more")))))
+        assertNull(raftPageTraceSurfaceOf(RAFT_APP_SHELL_SERVER_PAGE, JsonObject(mapOf(RAFT_APP_SHELL_SERVER_PAGE_TAB to JsonPrimitive("secret")))))
+
+        // Per-window registry used by multi-controller hosts (iOS).
+        RaftAppShellTraceSurfaceRegistry.clearForTests()
+        try {
+            RaftAppShellTraceSurfaceRegistry.publish("ios:page:1", "tasks")
+            assertEquals("tasks", RaftAppShellTraceSurfaceRegistry.surfaceForWindow("ios:page:1"))
+            RaftAppShellTraceSurfaceRegistry.publish("ios:page:1", "activity")
+            assertEquals("activity", RaftAppShellTraceSurfaceRegistry.surfaceForWindow("ios:page:1"))
+            RaftAppShellTraceSurfaceRegistry.forget("ios:page:1")
+            assertNull(RaftAppShellTraceSurfaceRegistry.surfaceForWindow("ios:page:1"))
+        } finally {
+            RaftAppShellTraceSurfaceRegistry.clearForTests()
+        }
     }
 
     private companion object {
