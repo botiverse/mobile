@@ -67,8 +67,9 @@ class SharedTasksUseCase(
         assignee: MemberProfile?,
         expectedRevision: Long?,
         reason: String? = null,
+        answers: List<String> = emptyList(),
     ): DataResult<TaskActionResult> =
-        repository.assignTask(serverId, taskId, assignee, expectedRevision, reason)
+        repository.assignTask(serverId, taskId, assignee, expectedRevision, reason, answers)
 
     /** Edit a task's title or description; see [SharedTasksRepository.amendTask]. */
     suspend fun amendTask(

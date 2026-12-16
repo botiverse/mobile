@@ -5076,6 +5076,69 @@ private fun SharedThreadRouteContentContent(
         val taskConversationBar = threadTaskConversationHead.taskConversationBar
         val taskConversationFloat = threadTaskConversationHead.taskConversationFloat
         val taskConversationHeadRow = threadTaskConversationHead.taskConversationHeadRow
+        val taskHandbackAnswersEnabled =
+            build.raft.app.rememberTaskHandbackAnswersEnabled(
+                flags = sharedStores.serverFeatureFlags,
+                serverId = headerProjectionServerId ?: currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId),
+            )
+        val taskHandbackCanWriteChannel =
+            threadTaskConversationHead.canWriteChannel && taskConversationTasksState?.standIn != true
+        val threadTaskHandbackHost =
+            remember(
+                taskHandbackAnswersEnabled,
+                taskConversationTask,
+                taskHandbackCanWriteChannel,
+                taskConversationTasksViewModel,
+                tasksViewModel,
+                linkedTasksProjection,
+                unableToUpdateTaskLabel,
+                bridge,
+            ) {
+                ThreadTaskHandbackHost(
+                    enabled = taskHandbackAnswersEnabled,
+                    task = taskConversationTask,
+                    canWriteChannel = taskHandbackCanWriteChannel,
+                    onAssignBack =
+                        taskConversationTasksViewModel?.let { vm ->
+                            { task, giver, giverDisplayName, expectedRevision, reason ->
+                                val targetMember =
+                                    MemberProfile(
+                                        id = MemberId(giver.id),
+                                        displayName = giverDisplayName.ifBlank { giver.displayName ?: giver.name ?: giver.id },
+                                        handle = giver.name?.trim()?.takeIf { it.isNotEmpty() } ?: giver.id,
+                                        kind =
+                                            if (giver.type == build.raft.app.data.TaskAssignmentPartyType.Agent) {
+                                                MemberKind.Agent
+                                            } else {
+                                                MemberKind.Human
+                                            },
+                                    )
+                                vm.handBackTask(
+                                    task = task,
+                                    assignee = targetMember,
+                                    expectedRevision = expectedRevision,
+                                    reason = reason,
+                                )
+                            }
+                        },
+                    onAssignBackFailed = { title, error -> bridge.errorToast(title, error) },
+                    onAssignLinkedTaskWithAnswers =
+                        tasksViewModel?.let { vm ->
+                            { taskId, assignee, reason, answers ->
+                                val intent = linkedTasksProjection.assignUpdateIntent(taskId, assignee, reason, answers)
+                                if (intent != null) {
+                                    vm.dispatch(intent)
+                                } else {
+                                    bridge.toast(unableToUpdateTaskLabel)
+                                }
+                            }
+                        },
+                )
+            }
+        val effectiveThreadProvidedValues =
+            remember(threadProvidedValues, threadTaskHandbackHost) {
+                threadProvidedValues + (LocalThreadTaskHandbackHost provides threadTaskHandbackHost)
+            }
         val threadSettingsLinks =
             rememberThreadSettingsLinks(
                 bridge = bridge,
@@ -5150,7 +5213,7 @@ private fun SharedThreadRouteContentContent(
                 parentProjections = billingDirectoryProjections,
             )
         rememberThreadPageContentScaffoldSlots(
-            providedValues = threadProvidedValues,
+            providedValues = effectiveThreadProvidedValues,
             foregroundBanner = foregroundBannerSlot,
             postScaffoldOverlays = {
                 // Read through the local inside RaftForegroundBannerHost so standalone phone

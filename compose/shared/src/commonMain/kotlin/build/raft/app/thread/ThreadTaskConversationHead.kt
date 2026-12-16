@@ -79,6 +79,7 @@ internal class ThreadTaskConversationHead(
     val taskConversationBar: (@Composable () -> Unit)?,
     val taskConversationFloat: (@Composable () -> Unit)?,
     val taskConversationHeadRow: TaskConversationHeadRow,
+    val canWriteChannel: Boolean = true,
 )
 
 @Immutable
@@ -148,6 +149,7 @@ internal class ThreadTaskHeadHost(
     var onMoveToBacklog: (TaskSummary, String?) -> Unit = { _, _ -> }
     var onAssign: (TaskSummary, MemberProfile?) -> Unit = { _, _ -> }
     var onAssignWithReason: (TaskSummary, MemberProfile?, String?) -> Unit = { _, _, _ -> }
+    var onAssignWithAnswers: (TaskSummary, MemberProfile?, String?, List<String>) -> Unit = { _, _, _, _ -> }
     var onOpenSource: (TaskSummary) -> Unit = {}
     var onOpenCreator: (TaskHeadPerson) -> Unit = {}
     var onOpenEarlierDiscussion: (TaskSummary, TaskConversationDetailsState) -> Unit = { _, _ -> }
@@ -167,6 +169,9 @@ internal class ThreadTaskHeadHost(
     }
     val dispatchAssignWithReason: (MemberProfile?, String?) -> Unit = { member, reason ->
         snapshotState.value?.task?.let { onAssignWithReason(it, member, reason) }
+    }
+    val dispatchAssignWithAnswers: (MemberProfile?, String?, List<String>) -> Unit = { member, reason, answers ->
+        snapshotState.value?.task?.let { onAssignWithAnswers(it, member, reason, answers) }
     }
     val dispatchOpenSource: () -> Unit = {
         snapshotState.value?.task?.let { onOpenSource(it) }
@@ -250,6 +255,7 @@ internal class ThreadTaskHeadHost(
             onMoveToBacklog = dispatchMoveToBacklog,
             onAssign = dispatchAssign,
             onAssignWithReason = dispatchAssignWithReason,
+            onAssignWithAnswers = dispatchAssignWithAnswers,
             onOpenSource = dispatchOpenSource,
             onOpenCreator = dispatchOpenCreator,
             onOpenEarlierDiscussion = dispatchOpenEarlierDiscussion,
@@ -519,6 +525,9 @@ internal fun rememberThreadTaskConversationHead(
         host.onAssignWithReason = { task, member, reason ->
             taskConversationTasksViewModel?.let { TaskHeadEdits(it::dispatch).assign(task, member, reason) }
         }
+        host.onAssignWithAnswers = { task, member, reason, answers ->
+            taskConversationTasksViewModel?.let { TaskHeadEdits(it::dispatch).assign(task, member, reason, answers) }
+        }
         host.onOpenSource = { task ->
             openTaskInChannel(task, task.taskHeadSourceMessageId(), "source")
         }
@@ -578,5 +587,6 @@ internal fun rememberThreadTaskConversationHead(
         taskConversationBar = taskConversationBar,
         taskConversationFloat = taskConversationFloat,
         taskConversationHeadRow = taskConversationHeadRow,
+        canWriteChannel = taskConversationChannelWritable,
     )
 }

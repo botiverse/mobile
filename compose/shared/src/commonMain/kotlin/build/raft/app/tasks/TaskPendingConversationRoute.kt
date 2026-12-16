@@ -1001,6 +1001,12 @@ private fun TaskPendingConversationRoute(pageVisible: Boolean) {
             remember(liveTask, resolvedServerId, directory, pendingMembers) {
                 resolveTaskDmPeerName(liveTask, resolvedServerId, directory, pendingMembers)
             }
+        val taskHandbackAnswersEnabled =
+            rememberTaskHandbackAnswersEnabled(
+                flags = sharedStores.serverFeatureFlags,
+                serverId = resolvedServerId?.takeIf { it.isNotBlank() }?.let(::ServerId),
+            )
+        CompositionLocalProvider(LocalTaskHandbackAnswersEnabled provides taskHandbackAnswersEnabled) {
         TaskPendingConversationPage(
             task = liveTask,
             details = rememberTaskConversationDetails(liveTask, detailsRepository, resolvedServerId),
@@ -1091,6 +1097,7 @@ private fun TaskPendingConversationRoute(pageVisible: Boolean) {
             onUpdateStatus = { status -> edits?.updateStatus(liveTask, status) },
             onAssign = { member -> edits?.assign(liveTask, member) },
             onAssignWithReason = { member, reason -> edits?.assign(liveTask, member, reason) },
+            onAssignWithAnswers = { member, reason, answers -> edits?.assign(liveTask, member, reason, answers) },
             serverId = resolvedServerId,
             onMoveToBacklog = { reason -> edits?.moveToBacklog(liveTask, reason) },
             onAmend = channelTasks.taskHeadAmend(liveTask),
@@ -1098,6 +1105,7 @@ private fun TaskPendingConversationRoute(pageVisible: Boolean) {
             loadingDiscussion = needsSummaryHydration,
             discussionElsewhere = discussionElsewhere,
         )
+        }
     }
     }
 }

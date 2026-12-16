@@ -264,4 +264,73 @@ class TaskAssignmentNoticeTest {
             projected(json(otter, null, includePreviousAssignee = true, previousAssignee = xx))?.claimOrUnassignLine(),
         )
     }
+
+    @Test
+    fun answersRoundTripThroughWireMetadataAndDrawnAnswersEnforcesBounds() {
+        val raw =
+            """{"kind":"task-assignment","taskNumber":51,"actor":${partyJson(otter)},"assignee":${partyJson(xx)},"reason":"When to ship?","answers":["Ship Friday","Wait for Monday"]}"""
+        val direct = checkNotNull(read(raw))
+        assertEquals(listOf("Ship Friday", "Wait for Monday"), direct.answers)
+        assertEquals(direct, projected(raw, coerceInputValues = true))
+        assertEquals(direct, projected(raw, coerceInputValues = false))
+
+        val metadata = direct.toMessageMetadata()
+        assertTrue(metadata.keys.all(::isTaskAssignmentNoticeMetadataKey))
+        assertEquals(direct, taskAssignmentNoticeOf(metadata))
+
+        val malformedAnswers =
+            """{"kind":"task-assignment","taskNumber":51,"actor":${partyJson(otter)},"assignee":${partyJson(xx)},"reason":"When?","answers":["ok",123]}"""
+        assertNull(checkNotNull(read(malformedAnswers)).answers, "non-string element discards malformed answers list")
+
+        val tooLong = "x".repeat(TASK_ASSIGN_ANSWER_MAX_LENGTH + 1)
+        assertEquals(
+            listOf("A", "B", "C", "D"),
+            drawnTaskHandoffAnswers(listOf("  A ", "", "   ", tooLong, "B", "C", "D", "E")),
+        )
+    }
+
+    @Test
+    fun taskHandoffTimelineTracksLatestHasNewerAndReturned() {
+        fun line(id: String, notice: TaskAssignmentNotice?) = TaskAssignmentTimelineLine(id, notice)
+        val first = line("h1", TaskAssignmentNotice(51, otter, xx, "When to ship?", answers = listOf("Ship Friday", "Wait for Monday")))
+        val onlyOne = taskHandoffTimeline(listOf(first))
+        assertEquals(true, onlyOne["h1"]?.latest)
+        assertNull(onlyOne["h1"]?.returned)
+
+        // A window ending before the conversation's tail has no latest handoff.
+        val partialWindow = taskHandoffTimeline(listOf(first), hasNewer = true)
+        assertEquals(false, partialWindow["h1"]?.latest)
+
+        // Straight back from assignee to actor records `returned` on the earlier card.
+        val backWithAnswer = line("h2", TaskAssignmentNotice(51, xx, otter, "Ship Friday"))
+        val returnedTimeline = taskHandoffTimeline(listOf(first, backWithAnswer))
+        assertEquals(false, returnedTimeline["h1"]?.latest)
+        assertEquals(TaskHandoffReturned("Ship Friday"), returnedTimeline["h1"]?.returned)
+        assertEquals(true, returnedTimeline["h2"]?.latest)
+        assertEquals(true, returnedTimeline["h2"]?.back)
+        assertNull(returnedTimeline["h2"]?.returned)
+
+        // Returned without a reason still records returned (reason = null).
+        val backNoReason = line("h3", TaskAssignmentNotice(51, xx, otter, null))
+        val returnedNoReason = taskHandoffTimeline(listOf(first, backNoReason))
+        assertEquals(TaskHandoffReturned(null), returnedNoReason["h1"]?.returned)
+
+        // Handed onward to a third party is not a return.
+        val onward = line("h4", TaskAssignmentNotice(51, xx, bob, "Bob reviews"))
+        val onwardTimeline = taskHandoffTimeline(listOf(first, onward))
+        assertEquals(false, onwardTimeline["h1"]?.latest)
+        assertNull(onwardTimeline["h1"]?.returned)
+    }
+
+    @Test
+    fun taskHandbackAnswersFeatureFlagIsRegisteredAndDefaultsOff() {
+        assertTrue(TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+        val flags = SharedServerFeatureFlags()
+        val server = build.raft.app.model.ServerId("srv-1")
+        assertFalse(flags.isTaskHandbackAnswersEnabled(server))
+        flags.applyServerSnapshot(server, mapOf(TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY to true))
+        assertTrue(flags.isTaskHandbackAnswersEnabled(server))
+        flags.applyServerSnapshot(server, mapOf(TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY to false))
+        assertFalse(flags.isTaskHandbackAnswersEnabled(server))
+    }
 }

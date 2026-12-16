@@ -30,7 +30,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.time.TimeSource
@@ -212,10 +214,19 @@ class SharedTasksDataSource(
         assignee: MemberProfile?,
         expectedRevision: Long?,
         reason: String?
+    ): DataResult<TaskActionResult> = assignTask(serverId, taskId, assignee, expectedRevision, reason, answers = emptyList())
+
+    override suspend fun assignTask(
+        serverId: ServerId,
+        taskId: TaskId,
+        assignee: MemberProfile?,
+        expectedRevision: Long?,
+        reason: String?,
+        answers: List<String>,
     ): DataResult<TaskActionResult> {
         invalidateInFlightCounts()
         return try {
-            typedApi.assignTask(serverId, taskId, assignee, expectedRevision, reason)
+            typedApi.assignTask(serverId, taskId, assignee, expectedRevision, reason, answers)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (_: Throwable) {
@@ -1027,6 +1038,36 @@ fun taskAssignReasonOrNull(assignee: MemberProfile?, reason: String?): String? {
 }
 
 /**
+ * The suggested handoff answers an assignee write sends (`slock#19241` `checkTaskAssignAnswers`).
+ * Sent only alongside a non-blank normalized [reason] on a handoff to [assignee]: collapses
+ * whitespace runs to one space, trims, drops blanks and case-insensitive duplicates, and caps at
+ * [TASK_ASSIGN_ANSWERS_MAX] items of at most [TASK_ASSIGN_ANSWER_MAX_LENGTH] characters.
+ */
+fun taskAssignAnswersOrNull(
+    assignee: MemberProfile?,
+    reason: String?,
+    answers: List<String>?,
+): List<String>? {
+    if (assignee == null || answers.isNullOrEmpty()) return null
+    if (taskAssignReasonOrNull(assignee, reason) == null) return null
+    val seen = LinkedHashSet<String>()
+    val normalized = ArrayList<String>(minOf(answers.size, TASK_ASSIGN_ANSWERS_MAX))
+    for (raw in answers) {
+        val clean =
+            raw.replace(Regex("[\\s\u0085]+"), " ")
+                .trim()
+                .takeIf { it.isNotEmpty() }
+                ?.take(TASK_ASSIGN_ANSWER_MAX_LENGTH)
+                ?: continue
+        if (seen.add(clean.lowercase())) {
+            normalized.add(clean)
+            if (normalized.size >= TASK_ASSIGN_ANSWERS_MAX) break
+        }
+    }
+    return normalized.takeIf { it.isNotEmpty() }
+}
+
+/**
  * The statuses a task can be created in (slock `TASK_CREATE_STATUSES`, web Create Task's Status
  * field), in that order: Backlog, Todo, In Progress. Todo is the field's default.
  */
@@ -1099,6 +1140,7 @@ fun buildSharedTaskAssignBody(
     assignee: MemberProfile?,
     expectedRevision: Long?,
     reason: String? = null,
+    answers: List<String> = emptyList(),
 ): String {
     val root = buildJsonObject {
         if (assignee == null) {
@@ -1119,7 +1161,11 @@ fun buildSharedTaskAssignBody(
         if (expectedRevision != null) {
             put("expectedRevision", expectedRevision)
         }
-        taskAssignReasonOrNull(assignee, reason)?.let { put("reason", it) }
+        val normalizedReason = taskAssignReasonOrNull(assignee, reason)
+        normalizedReason?.let { put("reason", it) }
+        taskAssignAnswersOrNull(assignee, normalizedReason, answers)?.let { list ->
+            put("answers", JsonArray(list.map(::JsonPrimitive)))
+        }
     }
     return root.toString()
 }
@@ -1318,12 +1364,18 @@ fun buildSharedTaskAssignBody(
         assignee: MemberProfile?,
         expectedRevision: Long?,
         reason: String? = null,
+        answers: List<String> = emptyList(),
     ): DataResult<TaskActionResult> =
         transport
             .assignTask(
                 serverId,
                 taskId,
-                buildSharedTaskAssignBody(assignee = assignee, expectedRevision = expectedRevision, reason = reason)
+                buildSharedTaskAssignBody(
+                    assignee = assignee,
+                    expectedRevision = expectedRevision,
+                    reason = reason,
+                    answers = answers,
+                )
             )
             .toTaskAssignActionResult(diagnostics = diagnosticsLogger)
 

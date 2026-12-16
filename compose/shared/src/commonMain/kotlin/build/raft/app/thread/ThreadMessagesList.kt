@@ -1648,10 +1648,14 @@ private fun ThreadMessagesListContent(
             threadSystemMessageFolds(renderPayload.messages)
         }
     // Task hand-off cards (web useThreadTimelineRows `handoffTimeline`, botiverse/slock #15631):
-    // who held the task before each hand-off and whether it goes back.
+    // who held the task before each hand-off, whether it goes back, and whether it is the latest
+    // or was returned straight back (`hasNewer` suppresses `latest` on partial windows, #19242).
     val taskHandoffTimelineById =
-        remember(renderPayload.messages) {
-            threadTaskHandoffTimeline(renderPayload.messages)
+        remember(renderPayload.messages, renderPayload.canLoadMoreAfter) {
+            threadTaskHandoffTimeline(
+                messages = renderPayload.messages,
+                hasNewer = renderPayload.canLoadMoreAfter,
+            )
         }
     val expandedSystemMessageGroupsState = remember(threadInstanceKey) { mutableStateOf(emptySet<String>()) }
     var expandedSystemMessageGroups by expandedSystemMessageGroupsState

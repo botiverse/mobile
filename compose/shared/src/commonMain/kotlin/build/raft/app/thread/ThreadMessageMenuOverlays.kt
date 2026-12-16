@@ -894,6 +894,7 @@ internal fun ThreadMessageMenuOverlays(
         )
     }
     menuState.taskHandoffReasonTarget?.let { target ->
+        val assignLinkedTaskWithAnswers = LocalThreadTaskHandbackHost.current.onAssignLinkedTaskWithAnswers
         TaskHandoffReasonDialog(
             assigneeName = target.assignee.displayName,
             targetKey = Triple(target.taskId, target.assignee.kind, target.assignee.id),
@@ -907,6 +908,13 @@ internal fun ThreadMessageMenuOverlays(
                     target.assignee.tasksIdentityFilterId(),
                 )
             },
+            onConfirmWithAnswers =
+                assignLinkedTaskWithAnswers?.let { assignWithAnswers ->
+                    { reason, answers ->
+                        menuState.taskHandoffReasonTarget = null
+                        assignWithAnswers(target.taskId, target.assignee, reason, answers)
+                    }
+                },
         )
     }
 }

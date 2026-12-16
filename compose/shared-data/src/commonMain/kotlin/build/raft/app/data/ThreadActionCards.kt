@@ -694,6 +694,7 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     val previousAssignee: JsonElement? = null,
     val previousAssigneePresent: Boolean = previousAssignee != null,
     val reason: JsonElement? = null,
+    val answers: JsonElement? = null,
     /*
      * A task-wording line (`kind: "task-amend"`, TaskAmendNotice.kt, botiverse/slock #18333):
      * reuses [taskNumber], [actor], [title]; [changed] and [foldKey] stay lenient JsonElements.
@@ -822,6 +823,7 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
                 put("assignee", assignee ?: JsonNull)
                 if (previousAssigneePresent) put("previousAssignee", previousAssignee ?: JsonNull)
                 reason?.let { put("reason", it) }
+                answers?.let { put("answers", it) }
             }
         )
     )
@@ -911,7 +913,7 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
                         "presentation" -> (value as? JsonObject)?.let { put(key, sanitizeWireActionCardPresentation(it)) }
                         "card", "actions", "for", "answererCanClose", "closedBy", "handledBy", "seatOutcome",
                         "change", "actor", "artifactId", "title", "taskNumber", "assignee", "previousAssignee",
-                        "reason", "changed", "foldKey", "status", "backlogReason",
+                        "reason", "answers", "changed", "foldKey", "status", "backlogReason",
                         "delegatedReceipt", "delegatedReceipts", "joinedChannels", "joinedNotForwarded",
                         "notice", "computerName", "agents", "detail", "window", "model", "untilMs", "noticeAtMs", "lines",
                         "source", "sourceHash", "registryVersion", "snapshot",

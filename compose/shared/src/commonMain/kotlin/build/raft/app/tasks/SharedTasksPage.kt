@@ -237,6 +237,8 @@ internal fun SharedTasksScreen(
     followedTaskUnread: SharedFollowedTaskUnreadState = SharedFollowedTaskUnreadState(),
     /** Optional live store so rows subscribe individually instead of recomposing [SharedTasksScreen] (`#proj-mobile:#638`). */
     followedTaskUnreadStore: SharedFollowedTaskUnreadStore? = null,
+    /** Server flag `task_handback_answers_v0` for attaching suggested answers on task handoff. */
+    taskHandbackAnswersEnabled: Boolean = false,
 ) {
     val followedTaskUnreadContext =
         remember(serverId, followedTaskUnread, followedTaskUnreadStore) {
@@ -250,6 +252,7 @@ internal fun SharedTasksScreen(
         LocalSharedTasksOpenTaskId provides openTaskId,
         LocalTaskChannelWriteCheck provides canWriteTaskChannel,
         LocalSharedFollowedTaskUnread provides followedTaskUnreadContext,
+        LocalTaskHandbackAnswersEnabled provides taskHandbackAnswersEnabled,
     ) {
     SharedTasksPanel(
         state = state,
@@ -1965,6 +1968,14 @@ private fun SharedTasksLoadedBodyContent(
                         val currentAssignee = current.assignee?.let { it.kind to it.id }
                         if (current.status != TaskStatus.Done && currentAssignee != (target.kind to target.id)) {
                             onIntent(SharedTasksRouteIntent.AssignTask(current, target, reason))
+                        }
+                    },
+                    onConfirmWithAnswers = { reason, answers ->
+                        handoffReasonTarget = null
+                        val current = state.currentTaskSummary(task.id.value) ?: task
+                        val currentAssignee = current.assignee?.let { it.kind to it.id }
+                        if (current.status != TaskStatus.Done && currentAssignee != (target.kind to target.id)) {
+                            onIntent(SharedTasksRouteIntent.AssignTask(current, target, reason, answers))
                         }
                     },
                 )
