@@ -692,7 +692,7 @@ class RaftPaneGridLeadingColumn(
      */
     val mainMinDp: Float = RAFT_PANE_GRID_MAIN_MIN_WIDTH_DP,
     /**
-     * Told, after each frame, the narrowest width the row right of the leading column can be with
+     * Told, after each composition, the narrowest width the row right of the leading column can be with
      * nothing clipped ([raftPaneGridRowMinRoomDp]: [mainMinDp] plus the content minimum of every
      * non-thread column open right of it; web `RowPlan.minRoom`, slock#19288). Null: nobody asks.
      */

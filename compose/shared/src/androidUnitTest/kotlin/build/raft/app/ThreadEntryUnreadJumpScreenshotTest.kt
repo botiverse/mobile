@@ -407,7 +407,7 @@ class ThreadEntryUnreadJumpScreenshotTest {
                     LocalThreadActionCardSpecHost provides ThreadActionCardSpecHost(viewerUserId = VIEWER_USER_ID),
                     LocalThreadOutlineApi provides null,
                 ) {
-                    RaftDesignSystemTheme(forceDark = false, pointerInput = pointerInput) {
+                    RaftDesignSystemTheme(forceDark = false) {
                         CompositionLocalProvider(LocalThreadOutlineState provides null) {
                             Box(Modifier.fillMaxSize().background(RaftColor.Canvas)) {
                                 ThreadMessagesList(

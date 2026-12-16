@@ -85,7 +85,7 @@ class ResultsListFoldUiTest {
                                 Modifier
                                     .fillMaxSize()
                                     .testTag("results-list-row")
-                                    .raftClickable { selected = true }
+                                    .raftClickable(onClick = { selected = true })
                             ) {
                                 RaftText("Activity Row")
                             }
