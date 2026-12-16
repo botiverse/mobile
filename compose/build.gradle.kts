@@ -638,6 +638,26 @@ val raftSkipScreenshots =
         .map { it.equals("true", ignoreCase = true) }
         .getOrElse(false)
 
+val raftSkipSharedScreenshots =
+    providers.gradleProperty("raft.unitTest.skipSharedScreenshots")
+        .map { it.equals("true", ignoreCase = true) }
+        .getOrElse(false)
+
+val raftOnlyScreenshots =
+    providers.gradleProperty("raft.unitTest.onlyScreenshots")
+        .map { it.equals("true", ignoreCase = true) }
+        .getOrElse(false)
+
+val raftScreenshotShardIndex =
+    providers.gradleProperty("raft.unitTest.screenshotShardIndex")
+        .map(String::toInt)
+        .getOrElse(0)
+
+val raftScreenshotShardCount =
+    providers.gradleProperty("raft.unitTest.screenshotShardCount")
+        .map(String::toInt)
+        .getOrElse(1)
+
 val raftUnitTestIncludeClassesFile =
     providers.gradleProperty("raft.unitTest.includeClassesFile")
         .orNull
@@ -656,6 +676,16 @@ fun raftRequestedRoborazziTask(): String? =
         simple.startsWith("verifyRoborazzi") ||
             simple.startsWith("recordRoborazzi") ||
             simple.startsWith("compareRoborazzi")
+    }
+
+fun raftRequestedSharedRoborazziTask(): String? =
+    gradle.startParameter.taskNames.firstOrNull { name ->
+        val simple = name.substringAfterLast(':')
+        val isRoborazzi =
+            simple.startsWith("verifyRoborazzi") ||
+                simple.startsWith("recordRoborazzi") ||
+                simple.startsWith("compareRoborazzi")
+        isRoborazzi && (!name.contains(':') || name.startsWith(":shared:") || name.startsWith("shared:"))
     }
 
 // [source] without comments (Kotlin block comments nest) and with string, char and backtick literals
@@ -820,9 +850,9 @@ fun raftScreenshotTestClasses(roots: List<File>): Set<String> {
 // front so both skipRobolectric (when allowSelectedRobolectric=true, in either selection_mode=selected
 // or selection_mode=full) and includeTestsMatching share the exact same validated class lists.
 fun raftParseProjectClassListFile(propertyName: String, rawPath: String): Map<String, List<String>> {
-    raftRequestedRoborazziTask()?.let { roborazziTask ->
+    raftRequestedSharedRoborazziTask()?.let { roborazziTask ->
         throw GradleException(
-            "$propertyName cannot be combined with Roborazzi task $roborazziTask"
+            "$propertyName cannot be combined with :shared Roborazzi task $roborazziTask"
         )
     }
     val listFile = file(rawPath)
@@ -868,9 +898,9 @@ val raftAllowedRobolectricClassesByProject: Map<String, List<String>> =
     }
 
 if (raftAllowSelectedRobolectric) {
-    raftRequestedRoborazziTask()?.let { roborazziTask ->
+    raftRequestedSharedRoborazziTask()?.let { roborazziTask ->
         throw GradleException(
-            "raft.unitTest.allowSelectedRobolectric=true cannot be combined with Roborazzi task $roborazziTask"
+            "raft.unitTest.allowSelectedRobolectric=true cannot be combined with :shared Roborazzi task $roborazziTask"
         )
     }
     if (raftUnitTestIncludeClassesFile == null && raftUnitTestAllowedRobolectricClassesFile == null) {
@@ -989,6 +1019,82 @@ if (raftSkipScreenshots) {
                         failOnNoDiscoveredTests.set(false)
                     }
             }
+        }
+    }
+}
+
+// Parallel sharded :shared screenshot verification (#proj-mobile:#688): when test.yml
+// offloads :shared:verifyRoborazziDebug to the 2-shard android-screenshots job, the android
+// job passes -Praft.unitTest.skipSharedScreenshots=true (still allowing :designsystem:verifyRoborazziDesktop
+// when design system tests are enabled) while each android-screenshots shard runs
+// :shared:verifyRoborazziDebug with -Praft.unitTest.onlyScreenshots=true and deterministic
+// shard partitioning over the exact same raftScreenshotTestClasses set.
+if (raftSkipSharedScreenshots && !raftSkipScreenshots) {
+    raftRequestedSharedRoborazziTask()?.let { roborazziTask ->
+        throw GradleException(
+            "raft.unitTest.skipSharedScreenshots=true cannot be combined with :shared Roborazzi task $roborazziTask"
+        )
+    }
+    if (raftOnlyScreenshots) {
+        throw GradleException("raft.unitTest.skipSharedScreenshots=true cannot be combined with raft.unitTest.onlyScreenshots=true")
+    }
+    val sharedRoots = raftAndroidUnitTestRoots.getValue(":shared")
+    project(":shared") {
+        val screenshotClasses by lazy {
+            raftScreenshotTestClasses(sharedRoots.map { file(it) }).also { classes ->
+                logger.lifecycle("raft.unitTest.skipSharedScreenshots: :shared unit tests skip ${classes.size} screenshot test classes (verified by android-screenshots)")
+            }
+        }
+        afterEvaluate {
+            tasks.withType(org.gradle.api.tasks.testing.Test::class.java)
+                .matching { it.name.endsWith("UnitTest") }
+                .configureEach {
+                    systemProperty("roborazzi.test.verify", "false")
+                    filter {
+                        screenshotClasses.forEach { excludeTestsMatching(it) }
+                        isFailOnNoMatchingTests = false
+                    }
+                    failOnNoDiscoveredTests.set(false)
+                }
+        }
+    }
+}
+
+if (raftOnlyScreenshots) {
+    if (raftSkipScreenshots || raftSkipSharedScreenshots || raftSkipRobolectric || raftAllowSelectedRobolectric ||
+        raftUnitTestIncludeClassesFile != null || raftUnitTestAllowedRobolectricClassesFile != null
+    ) {
+        throw GradleException("raft.unitTest.onlyScreenshots=true cannot be combined with skip*/selected-class filters")
+    }
+    if (raftScreenshotShardCount < 1 || raftScreenshotShardIndex !in 0 until raftScreenshotShardCount) {
+        throw GradleException(
+            "Invalid screenshot shard parameters: index=$raftScreenshotShardIndex count=$raftScreenshotShardCount"
+        )
+    }
+    val sharedRoots = raftAndroidUnitTestRoots.getValue(":shared")
+    project(":shared") {
+        val shardScreenshots by lazy {
+            val allScreenshots = raftScreenshotTestClasses(sharedRoots.map { file(it) }).sorted()
+            val selected = allScreenshots.filterIndexed { index, _ -> index % raftScreenshotShardCount == raftScreenshotShardIndex }
+            if (selected.isEmpty()) {
+                throw GradleException(
+                    "raft.unitTest.onlyScreenshots: shard ${raftScreenshotShardIndex + 1}/$raftScreenshotShardCount matched 0 of ${allScreenshots.size} screenshot classes"
+                )
+            }
+            logger.lifecycle(
+                "raft.unitTest.onlyScreenshots: :shared shard ${raftScreenshotShardIndex + 1}/$raftScreenshotShardCount runs ${selected.size}/${allScreenshots.size} screenshot test classes"
+            )
+            selected
+        }
+        afterEvaluate {
+            tasks.withType(org.gradle.api.tasks.testing.Test::class.java)
+                .matching { it.name.endsWith("UnitTest") }
+                .configureEach {
+                    filter {
+                        shardScreenshots.forEach { includeTestsMatching(it) }
+                        isFailOnNoMatchingTests = true
+                    }
+                }
         }
     }
 }

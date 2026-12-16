@@ -195,6 +195,36 @@ change_touches_shared_visual_resolvers() {
   return 1
 }
 
+# Android-compiled UI, Compose resource, and screenshot golden paths that can change
+# :shared Roborazzi goldens (or :designsystem vcase goldens when designsystem goldens /
+# desktopVcase sources change) on ordinary PRs (#proj-mobile:#688). Runs sharded
+# :shared:verifyRoborazziDebug in parallel with the PR Android unit tier while keeping
+# pure non-UI PRs (shared-data, core, sync, socket, dictation, androidApp, iosApp, docs)
+# on the fast jvm tier without Roborazzi.
+change_touches_pr_screenshot_paths() {
+  local changed_paths_file="$1"
+  local path
+  while IFS= read -r path || test -n "$path"; do
+    path="${path%$'\r'}"
+    case "$path" in
+      compose/shared/src/commonMain/*|\
+      compose/shared/src/androidMain/*|\
+      compose/shared/src/jvmCommonMain/*|\
+      compose/shared/src/visualFixtures*/*|\
+      compose/ui-cmp/src/commonMain/*|\
+      compose/ui-cmp/src/androidMain/*|\
+      compose/*/src/commonMain/composeResources/*|\
+      compose/shared/src/androidUnitTest/screenshots/*|\
+      compose/shared/src/androidUnitTest/*Screenshot*.kt|\
+      compose/designsystem/screenshots/*|\
+      compose/designsystem/src/desktopVcase/*)
+        return 0
+        ;;
+    esac
+  done < "$changed_paths_file"
+  return 1
+}
+
 # Pure i18n catalog sync PRs (#6842, #proj-mobile:a5178758): PRs whose non-doc/test
 # changes are exclusively composeResources locale catalogs (values*/strings.xml or
 # files/plurals/*.json), with no production *Main code changes. Runs :shared
@@ -376,6 +406,7 @@ emit_plan() {
   local android_unit_scope=all
   local run_designsystem_tests=true
   local run_roborazzi=true
+  local run_shared_screenshots=false
   reason=""
 
   case "$full_ci" in
@@ -456,10 +487,13 @@ emit_plan() {
           pull-request-diff-unavailable-fail-closed) run_android=true ;;
           pull-request-paths:*) reason="pull-request-paths:$(platform_summary)" ;;
         esac
-        # artin 2026-11-22 & 2026-11-24 (#proj-mobile:#340): compile
-        # everything, run plain JVM / UI logic unit tests; Roborazzi screenshot
-        # goldens never run on ordinary PRs (they run in the merge queue, on
-        # main, nightly, release, full-ci, scope=full and record_screenshots).
+        # #proj-mobile:#340 + #proj-mobile:#688: ordinary PRs keep the fast jvm
+        # Android unit tier (selected plain JVM + top-25 behavioral Robolectric)
+        # by default, and enable sharded :shared Roborazzi screenshot verification
+        # (run_roborazzi=true, run_shared_screenshots=true) whenever the PR touches
+        # Android-compiled UI, Compose resources, screenshot goldens/tests, or
+        # shared visual resolvers. :designsystem vcase tests stay off unless
+        # compose/designsystem/ or design tokens changed.
         android_unit_scope=jvm
         run_roborazzi=false
         if change_touches_build_or_deps "$changed_paths_file"; then
@@ -467,9 +501,12 @@ emit_plan() {
         elif ! change_touches_designsystem_or_tokens "$changed_paths_file"; then
           run_designsystem_tests=false
         fi
-        if change_touches_shared_visual_resolvers "$changed_paths_file" || \
-           change_is_i18n_catalog_pr "$changed_paths_file"; then
+        if change_touches_shared_visual_resolvers "$changed_paths_file"; then
           android_unit_scope=all
+          run_roborazzi=true
+        elif change_touches_pr_screenshot_paths "$changed_paths_file" || \
+             change_is_i18n_catalog_pr "$changed_paths_file" || \
+             change_has_deterministic_all "$changed_paths_file"; then
           run_roborazzi=true
         fi
       fi
@@ -686,7 +723,7 @@ emit_plan() {
     ios_lanes='["github-xcode27.1"]'
   fi
 
-  # Recording goldens needs every screenshot test, whatever the scope.
+  # Recording goldens needs every screenshot test in the single android job, whatever the scope.
   if test "$record_screenshots" = true; then
     android_unit_scope=all
     run_designsystem_tests=true
@@ -697,8 +734,17 @@ emit_plan() {
     run_designsystem_tests=false
     run_roborazzi=false
   fi
-  if test "$run_roborazzi" = true && test "$android_unit_scope" != all; then
-    echo "invalid CI plan: Roborazzi requires android_unit_scope=all" >&2
+  if test "$run_roborazzi" = true && test "$record_screenshots" != true; then
+    run_shared_screenshots=true
+  else
+    run_shared_screenshots=false
+  fi
+  if test "$run_roborazzi" = true && test "$run_android" != true; then
+    echo "invalid CI plan: Roborazzi requires Android" >&2
+    return 1
+  fi
+  if test "$run_shared_screenshots" = true && test "$run_roborazzi" != true; then
+    echo "invalid CI plan: sharded shared screenshots require Roborazzi" >&2
     return 1
   fi
 
@@ -715,6 +761,7 @@ emit_plan() {
   printf 'android_unit_scope=%s\n' "$android_unit_scope"
   printf 'run_designsystem_tests=%s\n' "$run_designsystem_tests"
   printf 'run_roborazzi=%s\n' "$run_roborazzi"
+  printf 'run_shared_screenshots=%s\n' "$run_shared_screenshots"
   printf 'reason=%s\n' "$reason"
 }
 

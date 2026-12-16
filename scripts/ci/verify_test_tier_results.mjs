@@ -2,6 +2,7 @@
 
 const DEVICE_SUITE_JOB = "android-device";
 const ATTACHMENT_JOB = "android-minimum-supported-attachment-runtime";
+const SCREENSHOTS_JOB = "android-screenshots";
 const IOS_DEFAULT_LANE = "github-xcode27.0";
 const IOS_XCODE271_LANE = "github-xcode27.1";
 const QUEUE_REUSE_JOB = "queue-ci-reuse";
@@ -24,6 +25,7 @@ export function verifyTierResults(needs) {
   const runIosXcode271 = requireBoolean(outputs.run_ios_xcode271, "run_ios_xcode271");
   const runIosTests = requireBoolean(outputs.run_ios_tests, "run_ios_tests");
   const runRoborazzi = requireBoolean(outputs.run_roborazzi, "run_roborazzi");
+  const runSharedScreenshots = requireBoolean(outputs.run_shared_screenshots, "run_shared_screenshots");
   const runDeviceSuite = requireBoolean(outputs.run_device_suite, "run_device_suite");
   // Stamp merge queue (2026-11-19). queueCandidate: Stamp's managed draft PR; Stamp accepts the
   // run only when every job succeeded, so the emulator jobs the plan does not select run as
@@ -57,6 +59,8 @@ export function verifyTierResults(needs) {
   if (runIos && !runIosXcode270 && !runIosXcode271) throw new Error("iOS run without an iOS lane");
   if (runIosTests && !runIos) throw new Error("iOS tests require iOS");
   if (runRoborazzi && !runAndroid) throw new Error("Roborazzi requires Android");
+  if (runSharedScreenshots && !runRoborazzi) throw new Error("sharded shared screenshots require Roborazzi");
+  if (runSharedScreenshots && !runAndroid) throw new Error("sharded shared screenshots require Android");
 
   // The `ios` job is a matrix over ios_lanes, and needs.ios.result is success only when every
   // leg succeeded. Pin the lane list to the booleans so a planned 27.1 lane cannot be dropped
@@ -77,6 +81,7 @@ export function verifyTierResults(needs) {
 
   const expected = new Map([
     ["android", runAndroid],
+    [SCREENSHOTS_JOB, runSharedScreenshots],
     ["ios", runIos],
     // On a queue candidate the emulator jobs always run: for real when planned, else as no-ops.
     [DEVICE_SUITE_JOB, runDeviceSuite || queueCandidate],
@@ -99,6 +104,7 @@ export function verifyTierResults(needs) {
     ios_lanes: iosLanes,
     run_ios_tests: runIosTests,
     run_roborazzi: runRoborazzi,
+    run_shared_screenshots: runSharedScreenshots,
     run_device_suite: runDeviceSuite,
     attachment_api_levels: attachmentLevels,
     queue_candidate: queueCandidate,
@@ -107,7 +113,7 @@ export function verifyTierResults(needs) {
   };
 }
 
-function fixture({ android, ios, iosXcode270 = ios, iosXcode271 = false, iosTests = false, roborazzi = false, deviceSuite, attachmentLevels, queueCandidate = false, queueReuse = false }) {
+function fixture({ android, ios, iosXcode270 = ios, iosXcode271 = false, iosTests = false, roborazzi = false, sharedScreenshots = roborazzi, deviceSuite, attachmentLevels, queueCandidate = false, queueReuse = false }) {
   const levels = attachmentLevels ?? [];
   const lanes = [...(iosXcode270 ? [IOS_DEFAULT_LANE] : []), ...(iosXcode271 ? [IOS_XCODE271_LANE] : [])];
   const needs = {
@@ -121,6 +127,7 @@ function fixture({ android, ios, iosXcode270 = ios, iosXcode271 = false, iosTest
         ios_lanes: JSON.stringify(lanes),
         run_ios_tests: String(iosTests),
         run_roborazzi: String(roborazzi),
+        run_shared_screenshots: String(sharedScreenshots),
         run_device_suite: String(deviceSuite),
         attachment_api_levels: JSON.stringify(levels),
         queue_candidate: String(queueCandidate),
@@ -130,6 +137,7 @@ function fixture({ android, ios, iosXcode270 = ios, iosXcode271 = false, iosTest
     },
   };
   needs.android = { result: android ? "success" : "skipped" };
+  needs[SCREENSHOTS_JOB] = { result: sharedScreenshots ? "success" : "skipped" };
   needs.ios = { result: ios ? "success" : "skipped" };
   needs[DEVICE_SUITE_JOB] = { result: deviceSuite || queueCandidate ? "success" : "skipped" };
   needs[ATTACHMENT_JOB] = { result: levels.length > 0 || queueCandidate ? "success" : "skipped" };
@@ -149,9 +157,10 @@ function expectFailure(needs, message) {
 function selfTest() {
   const none = { android: false, ios: false, deviceSuite: false, attachmentLevels: [] };
   verifyTierResults(fixture(none));
-  // ordinary PR Android tier (no Roborazzi) and post-merge main push (with Roborazzi)
+  // ordinary PR Android tier (no Roborazzi), UI PR / main push (sharded Roborazzi), and record_screenshots (single android job)
   verifyTierResults(fixture({ ...none, android: true, roborazzi: false }));
   verifyTierResults(fixture({ ...none, android: true, roborazzi: true }));
+  verifyTierResults(fixture({ ...none, android: true, roborazzi: true, sharedScreenshots: false }));
   verifyTierResults(fixture({ ...none, ios: true }));
   verifyTierResults(fixture({ ...none, android: true, ios: true, roborazzi: true }));
   // release-* push: both iOS lanes, Roborazzi on, no device suite
@@ -184,6 +193,22 @@ function selfTest() {
   const failedAndroid = fixture({ ...none, android: true });
   failedAndroid.android.result = "failure";
   expectFailure(failedAndroid, "selected Android failure");
+
+  const failedScreenshots = fixture({ ...none, android: true, roborazzi: true });
+  failedScreenshots[SCREENSHOTS_JOB].result = "failure";
+  expectFailure(failedScreenshots, "selected Android screenshots shard failure");
+
+  const skippedScreenshots = fixture({ ...none, android: true, roborazzi: true });
+  skippedScreenshots[SCREENSHOTS_JOB].result = "skipped";
+  expectFailure(skippedScreenshots, "selected Android screenshots job skipped");
+
+  const unplannedScreenshots = fixture({ ...none, android: true, roborazzi: false });
+  unplannedScreenshots[SCREENSHOTS_JOB].result = "success";
+  expectFailure(unplannedScreenshots, "unplanned Android screenshots job");
+
+  const screenshotsWithoutRoborazzi = fixture({ ...none, android: true, roborazzi: false });
+  screenshotsWithoutRoborazzi.plan.outputs.run_shared_screenshots = "true";
+  expectFailure(screenshotsWithoutRoborazzi, "sharded shared screenshots without Roborazzi");
 
   const missingIos = fixture({ ...none, ios: true });
   missingIos.ios.result = "skipped";
