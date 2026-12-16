@@ -215,7 +215,9 @@ fun RaftScrubber(
             }
         }
         if (active) {
-            val centre = maxWidth * (if (rtl) 1f - fraction else fraction)
+            // `offset` and `CenterStart` both follow the layout direction, so right to left this
+            // already measures from the right edge (unlike the Canvas above).
+            val centre = maxWidth * fraction
             Box(
                 Modifier
                     .offset(x = centre - thumb / 2)
