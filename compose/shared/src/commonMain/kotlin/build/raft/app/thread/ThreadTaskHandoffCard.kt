@@ -116,7 +116,6 @@ import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftMessageActionCardActions
 import build.raft.designsystem.components.RaftMessageActionCardDefaults
 import build.raft.designsystem.components.RaftMessageActionCardHeaderDescription
-import build.raft.designsystem.components.RaftMessageActionCardStatusTone
 import build.raft.designsystem.components.RaftMessageActionCardWaitingOn
 import build.raft.designsystem.components.RaftPreviewCardState
 import build.raft.designsystem.components.RaftStatusDot
@@ -131,6 +130,7 @@ import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
+import build.raft.designsystem.tokens.RaftUiPalette
 import kotlinx.coroutines.launch
 
 /*
@@ -163,6 +163,7 @@ internal val LocalThreadTaskTitlesByNumber = compositionLocalOf<Map<Int, String>
 internal data class ThreadTaskHandbackHost(
     val enabled: Boolean = false,
     val task: TaskSummary? = null,
+    val resolveTask: ((taskNumber: Int) -> TaskSummary?)? = null,
     val canWriteChannel: Boolean = true,
     val onAssignBack: (
         suspend (
@@ -552,7 +553,9 @@ internal fun ThreadTaskHandoffCard(
     val handbackHost = LocalThreadTaskHandbackHost.current
     val handbackOn = handbackHost.enabled && !shareCaptureActive
     val drawnAnswers = remember(notice.answers) { drawnTaskHandoffAnswers(notice.answers) }
-    val handbackTask = handbackHost.task
+    val handbackTask =
+        handbackHost.task?.takeIf { it.taskNumber == notice.taskNumber }
+            ?: handbackHost.resolveTask?.invoke(notice.taskNumber)?.takeIf { it.taskNumber == notice.taskNumber }
     val stillHolds =
         handbackOn &&
             returned == null &&
@@ -636,7 +639,7 @@ internal fun ThreadTaskHandoffCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    RaftStatusDot(size = RaftStatusSize.Md, color = RaftMessageActionCardStatusTone.Neutral.color)
+                    RaftStatusDot(size = RaftStatusSize.Md, color = RaftUiPalette.inactive)
                     RaftText(
                         text = stringResource(Res.string.thread_action_card_status_waiting),
                         style = typography.caption.copy(fontWeight = FontWeight.SemiBold),
@@ -707,13 +710,13 @@ internal fun ThreadTaskHandoffCard(
                     }
                 }
                 if (showReturned && returned != null) {
-                    val answered = returned.reason != null && returned.reason in drawnAnswers
+                    val matchedAnswer = returned.reason?.takeIf { it in drawnAnswers }
                     val completionText =
                         when {
-                            answered && assigneeIsViewer ->
-                                stringResource(Res.string.task_handback_answered_you, returned.reason)
-                            answered ->
-                                stringResource(Res.string.task_handback_answered, to.name, returned.reason)
+                            matchedAnswer != null && assigneeIsViewer ->
+                                stringResource(Res.string.task_handback_answered_you, matchedAnswer)
+                            matchedAnswer != null ->
+                                stringResource(Res.string.task_handback_answered, to.name, matchedAnswer)
                             assigneeIsViewer ->
                                 stringResource(Res.string.task_handback_returned_you)
                             else ->
@@ -938,7 +941,9 @@ private fun TaskHandbackHolderActions(
                     if (onAssignBackFailed != null) {
                         onAssignBackFailed(failedTitle, error)
                     } else {
-                        fallbackErrorToast(failedTitle, error.traceId, RaftToastIntent.Error)
+                        val fallbackMessage =
+                            error.serverMessage?.trim()?.takeIf { it.isNotEmpty() }?.let { "$failedTitle: $it" } ?: failedTitle
+                        fallbackErrorToast(fallbackMessage, error.traceId, RaftToastIntent.Error)
                     }
                 } else {
                     note = null

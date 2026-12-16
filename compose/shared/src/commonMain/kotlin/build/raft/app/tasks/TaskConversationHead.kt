@@ -1820,7 +1820,11 @@ internal fun TaskConversationHeadRoute(
                         handoffTarget = null
                         val currentId = task.assignee?.let { it.kind to it.id }
                         if (currentId != (target.kind to target.id)) {
-                            onAssignWithReason?.invoke(target, reason)
+                            if (onAssignWithReason != null) {
+                                onAssignWithReason.invoke(target, reason)
+                            } else {
+                                onAssignWithAnswers?.invoke(target, reason, emptyList())
+                            }
                         }
                     },
                     onConfirmWithAnswers =
@@ -1979,7 +1983,11 @@ internal fun TaskConversationHeadRoute(
                     handoffTarget = null
                     val currentId = task.assignee?.let { it.kind to it.id }
                     if (currentId != (target.kind to target.id)) {
-                        onAssignWithReason?.invoke(target, reason)
+                        if (onAssignWithReason != null) {
+                            onAssignWithReason.invoke(target, reason)
+                        } else {
+                            onAssignWithAnswers?.invoke(target, reason, emptyList())
+                        }
                     }
                 },
                 onConfirmWithAnswers =

@@ -157,6 +157,7 @@ import build.raft.app.data.authLossTokenFingerprint
 import build.raft.app.data.runCatchingPreservingCancellation
 import build.raft.app.data.threadMessageBodyOwnerKey
 import build.raft.app.model.ConversationKind
+import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.MemberPresenceUpdated
@@ -4610,6 +4611,12 @@ private fun SharedThreadRouteContentContent(
             } else {
                 SharedConversationDirectoryState()
             }
+        val taskOpenHandbackAnswersEnabled =
+            build.raft.app.rememberTaskHandbackAnswersEnabled(
+                flags = sharedStores.serverFeatureFlags,
+                serverId = server,
+            )
+        CompositionLocalProvider(build.raft.app.LocalTaskHandbackAnswersEnabled provides taskOpenHandbackAnswersEnabled) {
         TaskOpenSurfaceHost(
             flow = taskOpenSurfaceFlow,
             detailsRepository = taskConversation.detailsRepository,
@@ -4719,6 +4726,7 @@ private fun SharedThreadRouteContentContent(
                 }
             },
         )
+        }
     }
     ThreadTaskOpenSurfaceSection()
     // web TaskConversationDialog binds to a conversation created elsewhere (`task:updated`): the open
@@ -5091,45 +5099,70 @@ private fun SharedThreadRouteContentContent(
                 taskConversationTasksViewModel,
                 tasksViewModel,
                 linkedTasksProjection,
+                renderSlice.writeActionsEnabled,
+                threadLimitLocked,
                 unableToUpdateTaskLabel,
                 bridge,
             ) {
                 ThreadTaskHandbackHost(
                     enabled = taskHandbackAnswersEnabled,
                     task = taskConversationTask,
+                    resolveTask = { taskNumber ->
+                        linkedTasksProjection.lookup.values.firstOrNull { it.taskNumber == taskNumber }
+                    },
                     canWriteChannel = taskHandbackCanWriteChannel,
                     onAssignBack =
-                        taskConversationTasksViewModel?.let { vm ->
+                        if (taskConversationTasksViewModel != null || tasksViewModel != null) {
                             { task, giver, giverDisplayName, expectedRevision, reason ->
-                                val targetMember =
-                                    MemberProfile(
-                                        id = MemberId(giver.id),
-                                        displayName = giverDisplayName.ifBlank { giver.displayName ?: giver.name ?: giver.id },
-                                        handle = giver.name?.trim()?.takeIf { it.isNotEmpty() } ?: giver.id,
-                                        kind =
-                                            if (giver.type == build.raft.app.data.TaskAssignmentPartyType.Agent) {
-                                                MemberKind.Agent
-                                            } else {
-                                                MemberKind.Human
-                                            },
+                                val vm =
+                                    if (taskConversationTask?.id == task.id) {
+                                        taskConversationTasksViewModel ?: tasksViewModel
+                                    } else {
+                                        tasksViewModel ?: taskConversationTasksViewModel
+                                    }
+                                if (vm == null) {
+                                    build.raft.app.data.ScreenError(code = "task_handback_no_store", retryable = false, traceId = null)
+                                } else {
+                                    val targetMember =
+                                        MemberProfile(
+                                            id = MemberId(giver.id),
+                                            displayName = giverDisplayName.ifBlank { giver.displayName ?: giver.name ?: giver.id },
+                                            handle = giver.name?.trim()?.takeIf { it.isNotEmpty() } ?: giver.id,
+                                            kind =
+                                                if (giver.type == build.raft.app.data.TaskAssignmentPartyType.Agent) {
+                                                    MemberKind.Agent
+                                                } else {
+                                                    MemberKind.Human
+                                                },
+                                        )
+                                    vm.handBackTask(
+                                        task = task,
+                                        assignee = targetMember,
+                                        expectedRevision = expectedRevision,
+                                        reason = reason,
                                     )
-                                vm.handBackTask(
-                                    task = task,
-                                    assignee = targetMember,
-                                    expectedRevision = expectedRevision,
-                                    reason = reason,
-                                )
+                                }
                             }
+                        } else {
+                            null
                         },
                     onAssignBackFailed = { title, error -> bridge.errorToast(title, error) },
                     onAssignLinkedTaskWithAnswers =
                         tasksViewModel?.let { vm ->
                             { taskId, assignee, reason, answers ->
-                                val intent = linkedTasksProjection.assignUpdateIntent(taskId, assignee, reason, answers)
-                                if (intent != null) {
-                                    vm.dispatch(intent)
-                                } else {
-                                    bridge.toast(unableToUpdateTaskLabel)
+                                if (
+                                    threadEventAllowed(
+                                        writeActionsEnabled = renderSlice.writeActionsEnabled,
+                                        action = "setTaskAssignee",
+                                        limitLocked = threadLimitLocked,
+                                    )
+                                ) {
+                                    val intent = linkedTasksProjection.assignUpdateIntent(taskId, assignee, reason, answers)
+                                    if (intent != null) {
+                                        vm.dispatch(intent)
+                                    } else {
+                                        bridge.toast(unableToUpdateTaskLabel)
+                                    }
                                 }
                             }
                         },

@@ -72,11 +72,13 @@ internal fun rememberTaskHandbackAnswersEnabled(
  * [TASK_ASSIGN_ANSWER_MAX_LENGTH], and keeps at most [TASK_ASSIGN_ANSWERS_MAX] entries (matching
  * web `TaskHandoffReasonPanel`).
  */
+private val TaskHandoffWhitespaceRegex = Regex("[\\s\\u0085]+")
+
 internal fun normalizeTaskHandoffDialogAnswers(raw: List<String>): List<String> {
     val seen = LinkedHashSet<String>()
     val result = ArrayList<String>(raw.size.coerceAtMost(TASK_ASSIGN_ANSWERS_MAX))
     for (entry in raw) {
-        val trimmed = entry.replace('\n', ' ').trim().take(TASK_ASSIGN_ANSWER_MAX_LENGTH)
+        val trimmed = entry.replace(TaskHandoffWhitespaceRegex, " ").trim().take(TASK_ASSIGN_ANSWER_MAX_LENGTH)
         if (trimmed.isEmpty()) continue
         if (!seen.add(trimmed.lowercase())) continue
         result.add(trimmed)
@@ -134,7 +136,7 @@ internal fun TaskHandoffReasonDialog(
             return@submit
         }
         answersNeedReason = false
-        if (onConfirmWithAnswers != null) {
+        if (showAnswers && onConfirmWithAnswers != null) {
             onConfirmWithAnswers(trimmedReason, pickedAnswers)
         } else {
             onConfirm(trimmedReason)

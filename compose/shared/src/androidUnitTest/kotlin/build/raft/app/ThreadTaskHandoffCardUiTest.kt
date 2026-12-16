@@ -670,6 +670,7 @@ class ThreadTaskHandoffCardUiTest {
                     handle = party.name.orEmpty(),
                     kind = if (party.type == TaskAssignmentPartyType.Agent) MemberKind.Agent else MemberKind.Human,
                 ),
+            updatedAtLabel = "2026-11-10T08:00:00.000Z",
             revision = revision,
             readOnlyReason = readOnlyReason,
         )
@@ -808,7 +809,7 @@ class ThreadTaskHandoffCardUiTest {
             onNodeWithTag(TaskHandbackWaitingTag, useUnmergedTree = true).assertExists()
             onNodeWithTag(TaskHandbackAnswersListTag, useUnmergedTree = true)
                 .assertTextEquals("Answers: Ship Friday · Wait for Monday")
-            onNodeWithText("Waiting on xxchan to answer", substring = true, useUnmergedTree = true).assertExists()
+            onNodeWithText("Waiting\u00A0on xxchan to\u00A0answer", substring = true, useUnmergedTree = true).assertExists()
             onNodeWithTag(TaskHandbackAnswersTag, useUnmergedTree = true).assertDoesNotExist()
             onNodeWithTag(TaskHandbackAssignBackTag, useUnmergedTree = true).assertDoesNotExist()
         }

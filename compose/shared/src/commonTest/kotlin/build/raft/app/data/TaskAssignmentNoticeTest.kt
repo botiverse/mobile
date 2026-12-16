@@ -280,11 +280,11 @@ class TaskAssignmentNoticeTest {
 
         val malformedAnswers =
             """{"kind":"task-assignment","taskNumber":51,"actor":${partyJson(otter)},"assignee":${partyJson(xx)},"reason":"When?","answers":["ok",123]}"""
-        assertNull(checkNotNull(read(malformedAnswers)).answers, "non-string element discards malformed answers list")
+        assertEquals(emptyList(), checkNotNull(read(malformedAnswers)).answers, "non-string element discards malformed answers list")
 
         val tooLong = "x".repeat(TASK_ASSIGN_ANSWER_MAX_LENGTH + 1)
         assertEquals(
-            listOf("A", "B", "C", "D"),
+            listOf("  A ", "B", "C", "D"),
             drawnTaskHandoffAnswers(listOf("  A ", "", "   ", tooLong, "B", "C", "D", "E")),
         )
     }

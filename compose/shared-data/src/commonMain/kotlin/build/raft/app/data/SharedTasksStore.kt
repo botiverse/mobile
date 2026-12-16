@@ -1912,7 +1912,12 @@ sealed interface TasksPresentationIntent {
                     null
                 }
                 is DataResult.Empty -> null
-                is DataResult.Error -> result.error
+                is DataResult.Error -> {
+                    if (result.error.code == TASKS_ASSIGN_CONFLICT) {
+                        load(SharedTasksRouteIntent.Refresh)
+                    }
+                    result.error
+                }
                 is DataResult.NoPermission ->
                     ScreenError(
                         code = result.blocker.code,
