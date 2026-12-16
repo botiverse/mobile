@@ -4,6 +4,7 @@ import build.raft.app.data.realtime.PerReceiverReadStateCheckpoint
 import build.raft.app.data.realtime.PerReceiverStateVersionStore
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
+import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MemberId
 import build.raft.app.model.MessageId
 import build.raft.app.model.MessageMention
@@ -1381,5 +1382,261 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         drift.notePatched(row, InboxRefreshTrigger.MessageNew)
         val unread = drift.check(local = listOf(row, otherRow), served = listOf(row.copy(unreadCount = 1), otherRow)).single()
         assertNull(unread.fields()["read_before"], "absent when the message was not read at the patch")
+    }
+
+    @Test
+    fun servedJointNoAnchorScopesMatchesOnlyJointRowsBehindAcceptedRead() {
+        val served = channelRow.copy(readStateVersion = 2L, readStateMaxReadSeq = "8", readStateLatestActivitySeq = "11")
+        val jointServed = served.copy(channelKind = ConversationKind.Joint, channelType = "joint")
+        val jointThreadServed =
+            threadRow.copy(
+                parentChannelKind = ConversationKind.Joint,
+                parentChannelType = "joint",
+                readStateVersion = 2L,
+                readStateMaxReadSeq = "8",
+                readStateLatestActivitySeq = "20",
+            )
+        val mentionActionRow =
+            jointServed.copy(
+                key = "mention:channel-1",
+                kind = InboxItemKind.MentionAction,
+            )
+        val newerRead = ActivityLedgerReadState(maxReadSeq = 9L, readStateVersion = 3L)
+
+        // Joint channel & joint thread rows with newer real read -> tagged joint_no_anchor (never read-behind).
+        assertEquals(setOf("channel-1"), servedJointNoAnchorScopes(listOf(jointServed)) { newerRead })
+        assertTrue(servedReadBehindScopes(listOf(jointServed)) { newerRead }.isEmpty())
+        assertEquals(setOf("thread-1"), servedJointNoAnchorScopes(listOf(jointThreadServed)) { newerRead })
+        assertTrue(servedReadBehindScopes(listOf(jointThreadServed)) { newerRead }.isEmpty())
+
+        // Non-joint conversation and non-conversation rows -> never joint_no_anchor.
+        assertTrue(servedJointNoAnchorScopes(listOf(served)) { newerRead }.isEmpty())
+        assertTrue(servedJointNoAnchorScopes(listOf(mentionActionRow)) { newerRead }.isEmpty())
+
+        // Zero/rewound-to-0 cursor (maxReadSeq == 0), older/equal version, null ledger, or missing frontier -> not tagged.
+        assertTrue(servedJointNoAnchorScopes(listOf(jointServed)) { ActivityLedgerReadState(maxReadSeq = 0L, readStateVersion = 3L) }.isEmpty())
+        assertTrue(servedJointNoAnchorScopes(listOf(jointServed)) { ActivityLedgerReadState(maxReadSeq = 9L, readStateVersion = 2L) }.isEmpty())
+        assertTrue(servedJointNoAnchorScopes(listOf(jointServed)) { null }.isEmpty())
+        assertTrue(servedJointNoAnchorScopes(listOf(jointServed.copy(readStateVersion = null))) { newerRead }.isEmpty())
+        assertTrue(servedJointNoAnchorScopes(listOf(jointServed.copy(readStateLatestActivitySeq = null))) { newerRead }.isEmpty())
+    }
+
+    @Test
+    fun jointNoAnchorTagsListRowSyncRowServedAheadExpiryAndSettlingFollowup() {
+        var now = 0L
+        val drift = ActivityInPlaceDriftCheck(nowMillis = { now }, nextCheckId = { "chk-joint" })
+        val joint = channelRow.copy(channelKind = ConversationKind.Joint, channelType = "joint", latestActivitySeq = "11", unreadCount = 0)
+        val jointServedUnread = joint.copy(unreadCount = 1)
+        val jointAhead = joint.copy(latestActivitySeq = "12", unreadCount = 1)
+
+        // 1. List check tagged vs untagged.
+        drift.notePatched(joint, InboxRefreshTrigger.MessageNew)
+        val listTagged =
+            drift.check(
+                local = listOf(joint, otherRow),
+                served = listOf(jointServedUnread, otherRow),
+                jointNoAnchor = setOf("channel-1"),
+            ).single()
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, listTagged.readAnchor)
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, listTagged.fields()["read_anchor"])
+        assertEquals(
+            ActivityInPlaceReadAnchorJointNoAnchor,
+            listTagged.stateTransitionTraceAttrs().getValue("inbox.inplace.read_anchor").jsonPrimitive.content,
+        )
+
+        drift.notePatched(joint, InboxRefreshTrigger.MessageNew)
+        val listUntagged =
+            drift.check(
+                local = listOf(joint, otherRow),
+                served = listOf(jointServedUnread, otherRow),
+            ).single()
+        assertNull(listUntagged.readAnchor)
+        assertNull(listUntagged.fields()["read_anchor"])
+        assertNull(listUntagged.stateTransitionTraceAttrs()["inbox.inplace.read_anchor"])
+
+        // 2. List served_ahead + expiry preserve read_anchor from the served_ahead answer.
+        drift.notePatched(joint, InboxRefreshTrigger.MessageNew)
+        val listServedAhead =
+            drift.check(
+                local = listOf(joint, otherRow),
+                served = listOf(jointAhead, otherRow),
+                jointNoAnchor = setOf("channel-1"),
+            ).single()
+        assertEquals("served_ahead", listServedAhead.result)
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, listServedAhead.readAnchor)
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, listServedAhead.fields()["read_anchor"])
+        now += ActivityServedAheadFollowupTtlMillis + 1L
+        val listExpired = drift.expireServedAheadFollowups().single()
+        assertEquals("served_ahead_expired", listExpired.result)
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, listExpired.readAnchor)
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, listExpired.fields()["read_anchor"])
+
+        // 3. Follow-up is tagged by the settling answer, not the original served_ahead answer (including servedRow == null after Done holds).
+        drift.notePatched(joint, InboxRefreshTrigger.MessageNew)
+        val saTagged =
+            drift.check(
+                local = listOf(joint, otherRow),
+                served = listOf(jointAhead, otherRow),
+                jointNoAnchor = setOf("channel-1"),
+            ).single()
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, saTagged.readAnchor)
+        val settledUntagged =
+            drift.check(
+                local = listOf(jointAhead, otherRow),
+                served = listOf(jointAhead, otherRow),
+                jointNoAnchor = emptySet(),
+            ).single()
+        assertEquals("served_ahead_followup", settledUntagged.result)
+        assertNull(settledUntagged.readAnchor)
+        assertNull(settledUntagged.fields()["read_anchor"])
+
+        drift.notePatched(joint, InboxRefreshTrigger.MessageNew)
+        val saUntagged =
+            drift.check(
+                local = listOf(joint, otherRow),
+                served = listOf(jointAhead, otherRow),
+                jointNoAnchor = emptySet(),
+            ).single()
+        assertNull(saUntagged.readAnchor)
+        val settledTagged =
+            drift.check(
+                local = listOf(jointAhead, otherRow),
+                served = listOf(jointAhead, otherRow),
+                jointNoAnchor = setOf("channel-1"),
+            ).single()
+        assertEquals("served_ahead_followup", settledTagged.result)
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, settledTagged.readAnchor)
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, settledTagged.fields()["read_anchor"])
+
+        // servedRow == null after Done hold removes the row from `served` while unheld `answered` was in jointNoAnchor.
+        drift.notePatched(joint, InboxRefreshTrigger.MessageNew)
+        val saBeforeDone =
+            drift.check(
+                local = listOf(joint, otherRow),
+                served = listOf(jointAhead, otherRow),
+                jointNoAnchor = emptySet(),
+            ).single()
+        assertEquals("served_ahead", saBeforeDone.result)
+        val settledAbsentTagged =
+            drift.check(
+                local = listOf(otherRow),
+                served = listOf(otherRow),
+                jointNoAnchor = setOf("channel-1"),
+            ).single()
+        assertEquals("served_ahead_followup", settledAbsentTagged.result)
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, settledAbsentTagged.readAnchor)
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, settledAbsentTagged.fields()["read_anchor"])
+
+        // 4. Row check & sync_row check + settleServedAheadFollowupForRow + selectedReadFollowup.
+        val (rowCheck, _) =
+            drift.checkRow(
+                local = joint,
+                served = jointServedUnread,
+                trigger = InboxRefreshTrigger.MessageNew,
+                backend = "risingwave",
+                audit = null,
+                merged = null,
+                mergeNote = "",
+                jointNoAnchor = true,
+            )
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, rowCheck?.readAnchor)
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, rowCheck?.fields()?.get("read_anchor"))
+        assertNull(drift.notJudged(joint, ActivityAuditNotJudgedCause.Moved).readAnchor)
+
+        drift.notePatched(joint, InboxRefreshTrigger.MessageNew)
+        val syncSa = drift.checkSyncRow("channel-1", joint, jointAhead, readBehind = false, jointNoAnchor = true)
+        assertEquals("served_ahead", syncSa?.result)
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, syncSa?.readAnchor)
+        val syncSettled =
+            drift.settleServedAheadFollowupForRow(
+                scopeId = "channel-1",
+                localRow = jointAhead,
+                servedRow = jointAhead,
+                jointNoAnchor = true,
+            )
+        assertEquals("served_ahead_followup", syncSettled?.result)
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, syncSettled?.readAnchor)
+
+        val selectedFollowup =
+            buildSelectedReadFollowupCheck(
+                entityId = joint.key,
+                trigger = InboxRefreshTrigger.MessageNew,
+                reread = null,
+                initialScope = ActivityInPlaceScopeList,
+                initialPosition = "11",
+                initialServedUnread = 1,
+                served = jointServedUnread,
+                localUnreadNow = 0,
+                selectedNow = true,
+                backend = "risingwave",
+                readStateArrived = false,
+                ageMillis = 30_000L,
+                nowMillis = now,
+                jointNoAnchor = true,
+            )
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, selectedFollowup.readAnchor)
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, selectedFollowup.fields()["read_anchor"])
+    }
+
+    @Test
+    fun jointRowListChecksEndToEndCarryJointNoAnchorIncludingServedAheadAndExpiry() = runTest {
+        val jointInitial =
+            channelRow.copy(
+                channelKind = ConversationKind.Joint,
+                channelType = "joint",
+                latestActivitySeq = "10",
+                lastMessageAt = "2026-07-13T02:00:00Z",
+                unreadCount = 0,
+            )
+        val jointServedBehind =
+            jointInitial.copy(
+                latestActivitySeq = "11",
+                lastMessageAt = "2026-07-13T03:00:00Z",
+                unreadCount = 2,
+                readStateVersion = 2L,
+                readStateMaxReadSeq = "8",
+                readStateLatestActivitySeq = "11",
+            )
+        val jointServedAhead =
+            jointServedBehind.copy(
+                latestActivitySeq = "12",
+                readStateLatestActivitySeq = "12",
+            )
+        // Accepted read at v3 > served v2, with no per-device message anchor on mobile.
+        acceptChannelRead(version = 3L)
+
+        // Ordinary list conflict check carries inbox.inplace.read_anchor=joint_no_anchor.
+        val fList = loadedStore(listOf(listOf(otherRow, jointInitial), listOf(jointServedBehind, otherRow)))
+        fList.store.dispatch(live("m-11", channelId = "channel-1", seq = 11L))
+        untilReconcile()
+        val listCheck = fList.sent.single().check
+        assertEquals(ActivityInPlaceScopeList, listCheck.scope)
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, listCheck.readAnchor)
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, listCheck.fields()["read_anchor"])
+        assertEquals(
+            ActivityInPlaceReadAnchorJointNoAnchor,
+            listCheck.stateTransitionTraceAttrs().getValue("inbox.inplace.read_anchor").jsonPrimitive.content,
+        )
+
+        // served_ahead and its expiry on SurfaceHidden both carry inbox.inplace.read_anchor=joint_no_anchor.
+        val fServedAhead = loadedStore(listOf(listOf(otherRow, jointInitial), listOf(jointServedAhead, otherRow)))
+        fServedAhead.store.dispatch(live("m-11", channelId = "channel-1", seq = 11L))
+        untilReconcile()
+        val saCheck = fServedAhead.sent.single().check
+        assertEquals("served_ahead", saCheck.result)
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, saCheck.readAnchor)
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, saCheck.fields()["read_anchor"])
+
+        fServedAhead.store.dispatch(SharedActivityIntent.SurfaceHidden)
+        runCurrent()
+        assertEquals(2, fServedAhead.sent.size)
+        val expiredCheck = fServedAhead.sent.last().check
+        assertEquals("served_ahead_expired", expiredCheck.result)
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, expiredCheck.readAnchor)
+        assertEquals(ActivityInPlaceReadAnchorJointNoAnchor, expiredCheck.fields()["read_anchor"])
+        assertEquals(
+            ActivityInPlaceReadAnchorJointNoAnchor,
+            expiredCheck.stateTransitionTraceAttrs().getValue("inbox.inplace.read_anchor").jsonPrimitive.content,
+        )
     }
 }
