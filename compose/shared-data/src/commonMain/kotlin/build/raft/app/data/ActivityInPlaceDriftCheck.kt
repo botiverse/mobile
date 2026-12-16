@@ -174,6 +174,12 @@ data class ActivityInPlaceCheck(
      * `served_ahead_followup`.
      */
     val converged: Boolean? = null,
+    /**
+     * `inbox.inplace.read_anchor` (`#triage:#880`, `slock#19257`): `"joint_no_anchor"` on checks
+     * of a joint row whose answer is behind the accepted read with no local message anchor to
+     * place it; null on all other rows (not sent).
+     */
+    val readAnchor: String? = null,
 )
 
 /** Mobile: why the judging list read ran, and whether it was the first one after a return to the foreground. */
@@ -241,6 +247,9 @@ enum class ActivityAuditNotJudgedCause(val wireValue: String) {
 @RaftCoreInternalApi const val ActivityInPlaceScopeList = "list"
 @RaftCoreInternalApi const val ActivityInPlaceScopeRow = "row"
 @RaftCoreInternalApi const val ActivityInPlaceScopeSyncRow = "sync_row"
+
+/** `#triage:#880` (`slock#19257`): `inbox.inplace.read_anchor` for a joint row no read here places. */
+@RaftCoreInternalApi const val ActivityInPlaceReadAnchorJointNoAnchor = "joint_no_anchor"
 
 @RaftCoreInternalApi const val ActivityForegroundSyncUpdatedTraceEvent = "activity:foreground_sync_updated"
 
@@ -469,6 +478,7 @@ enum class ActivityAuditFollowupOrigin(val wireValue: String) {
         field?.let { put("inbox.inplace.field", it.wireValue) }
         checkId?.let { put("inbox.inplace.check_id", it) }
         converged?.let { put("inbox.inplace.converged", if (it) "true" else "false") }
+        readAnchor?.let { put("inbox.inplace.read_anchor", it) }
     }
 
 /**
@@ -500,6 +510,38 @@ enum class ActivityAuditFollowupOrigin(val wireValue: String) {
     }
     return behind
 }
+
+/**
+ * `#triage:#880` (web `inboxServedReadBehind.ts` `jointNoAnchor`, `slock#19257`): scopes of joint
+ * conversation rows in [served] whose read cursor is older than the accepted read ([ledgerOf])
+ * with a real read (`maxReadSeq > 0`). Because mobile's [ActivityLedgerReadState] carries only
+ * `maxReadSeq` + `readStateVersion` (no per-device message id/time anchor), no local read places
+ * these rows: they are not held back as read-behind ([servedReadBehindScopes] skips them), and
+ * their `activity:inplace_check` verdicts carry `inbox.inplace.read_anchor=joint_no_anchor`
+ * (and `;read_anchor=joint_no_anchor` in `outcomeDetail`). Changes nothing shown.
+ */
+@RaftCoreInternalApi fun servedJointNoAnchorScopes(
+    served: List<InboxItem>,
+    ledgerOf: (scopeId: String) -> ActivityLedgerReadState?
+): Set<String> {
+    val noAnchor = HashSet<String>()
+    served.forEach { item ->
+        if (!item.isConversationRow() || !item.isJointActivityRow()) return@forEach
+        val scopeId = item.inPlaceScopeId() ?: return@forEach
+        val servedVersion = item.readStateVersion ?: return@forEach
+        if (item.readStateLatestActivitySeq == null) return@forEach
+        val ledger = ledgerOf(scopeId) ?: return@forEach
+        if (ledger.readStateVersion <= servedVersion || ledger.maxReadSeq <= 0L) return@forEach
+        noAnchor += scopeId
+    }
+    return noAnchor
+}
+
+private fun readAnchorOrNull(jointNoAnchor: Boolean): String? =
+    if (jointNoAnchor) ActivityInPlaceReadAnchorJointNoAnchor else null
+
+private fun readAnchorDetail(readAnchor: String?): String =
+    readAnchor?.let { ";read_anchor=$it" } ?: ""
 
 /** Web `inboxItemChannelId`: the conversation a row is (a thread's own channel); none for other rows. */
 @RaftCoreInternalApi fun InboxItem.inPlaceScopeId(): String? =
@@ -552,6 +594,7 @@ private fun InboxItem.isConversationRow(): Boolean =
         val sampleRate: Int,
         val scope: String?,
         val reread: String?,
+        val readAnchor: String?,
         val recordedAt: Long,
         val until: Long,
     ) {
@@ -703,6 +746,7 @@ private fun InboxItem.isConversationRow(): Boolean =
         sampleRate: Int,
         scope: String?,
         reread: String?,
+        readAnchor: String? = null,
         now: Long,
     ) {
         servedAheadFollowups.remove(scopeId)
@@ -717,6 +761,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                 sampleRate = sampleRate,
                 scope = scope,
                 reread = reread,
+                readAnchor = readAnchor,
                 recordedAt = now,
                 until = now + ActivityServedAheadFollowupTtlMillis,
             )
@@ -759,6 +804,7 @@ private fun InboxItem.isConversationRow(): Boolean =
         scope: String = ActivityInPlaceScopeSyncRow,
         backend: String? = null,
         read: ActivityInPlaceRead? = null,
+        jointNoAnchor: Boolean = false,
     ): ActivityInPlaceCheck? {
         val pending = servedAheadFollowups[scopeId] ?: return null
         val now = nowMillis()
@@ -807,6 +853,7 @@ private fun InboxItem.isConversationRow(): Boolean =
             scope = scope,
             backend = backend,
             read = read,
+            readAnchor = readAnchorOrNull(jointNoAnchor),
         )
     }
 
@@ -840,6 +887,7 @@ private fun InboxItem.isConversationRow(): Boolean =
         ahead: Set<String>,
         orderOf: (key: String) -> SharedOrder,
         readBehind: Set<String>,
+        jointNoAnchor: Set<String>,
         backend: String?,
         read: ActivityInPlaceRead,
         liveMoved: (InboxItem) -> Boolean,
@@ -871,6 +919,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                             scope = ActivityInPlaceScopeList,
                             backend = backend,
                             read = read,
+                            readAnchor = readAnchorOrNull(scopeId in jointNoAnchor),
                         )
                 }
                 servedRow == null && localRow != null -> {
@@ -887,6 +936,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                             scope = ActivityInPlaceScopeList,
                             backend = backend,
                             read = read,
+                            readAnchor = readAnchorOrNull(scopeId in jointNoAnchor),
                         )
                 }
                 servedRow != null -> {
@@ -934,6 +984,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                             scope = ActivityInPlaceScopeList,
                             backend = backend,
                             read = read,
+                            readAnchor = readAnchorOrNull(scopeId in jointNoAnchor),
                         )
                 }
             }
@@ -951,6 +1002,7 @@ private fun InboxItem.isConversationRow(): Boolean =
         scope: String?,
         backend: String?,
         read: ActivityInPlaceRead?,
+        readAnchor: String? = null,
     ): ActivityInPlaceCheck =
         ActivityInPlaceCheck(
             entityId = entityId,
@@ -962,7 +1014,7 @@ private fun InboxItem.isConversationRow(): Boolean =
             outcomeDetail =
                 "trigger=${pending.trigger.wireValue};existed=${if (pending.rowExisted) 1 else 0}" +
                     ";result=served_ahead_followup;converged=${if (converged) "true" else "false"}" +
-                    ";field=${field.wireValue};check_id=${pending.checkId}$detail" +
+                    ";field=${field.wireValue};check_id=${pending.checkId}${readAnchorDetail(readAnchor)}$detail" +
                     ";followup_rule=$ActivityServedAheadFollowupRule" +
                     (pending.reread?.let { ";reread=$it" } ?: "") +
                     ";age_ms=${now - pending.recordedAt}" +
@@ -976,6 +1028,7 @@ private fun InboxItem.isConversationRow(): Boolean =
             field = field,
             checkId = pending.checkId,
             converged = converged,
+            readAnchor = readAnchor,
         )
 
     private fun expiredServedAheadCheck(
@@ -996,7 +1049,7 @@ private fun InboxItem.isConversationRow(): Boolean =
             outcomeDetail =
                 "trigger=${pending.trigger.wireValue};existed=${if (pending.rowExisted) 1 else 0}" +
                     ";result=served_ahead_expired;cause=${cause.wireValue}" +
-                    ";field=${pending.field.wireValue};check_id=${pending.checkId}" +
+                    ";field=${pending.field.wireValue};check_id=${pending.checkId}${readAnchorDetail(pending.readAnchor)}" +
                     ";followup_rule=$ActivityServedAheadFollowupRule" +
                     (pending.reread?.let { ";reread=$it" } ?: "") +
                     ";age_ms=${now - pending.recordedAt}" +
@@ -1010,6 +1063,7 @@ private fun InboxItem.isConversationRow(): Boolean =
             resumed = read?.resumed,
             field = pending.field,
             checkId = pending.checkId,
+            readAnchor = pending.readAnchor,
         )
     }
 
@@ -1020,6 +1074,7 @@ private fun InboxItem.isConversationRow(): Boolean =
         backend: String? = null,
         read: ActivityInPlaceRead = ActivityInPlaceRead(),
         liveMoved: (InboxItem) -> Boolean = { false },
+        jointNoAnchor: Set<String> = emptySet(),
     ): List<ActivityInPlaceCheck> {
         if (!hasPendingWork) return emptyList()
         val now = nowMillis()
@@ -1033,6 +1088,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                 ahead = ahead,
                 orderOf = orderOf,
                 readBehind = readBehind,
+                jointNoAnchor = jointNoAnchor,
                 backend = backend,
                 read = read,
                 liveMoved = liveMoved,
@@ -1110,6 +1166,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                 val field = classifyInPlaceDriftField(driftList) ?: ActivityInPlaceDriftField.Position
                 val entityId = localRow?.key ?: servedRow?.key ?: scopeId
                 val rawDrift = if (driftList.isEmpty()) "ahead" else driftList.joinToString("+")
+                val readAnchor = readAnchorOrNull(scopeId in jointNoAnchor)
                 rememberServedAheadFollowup(
                     scopeId = scopeId,
                     checkId = checkId,
@@ -1121,6 +1178,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                     sampleRate = 1,
                     scope = ActivityInPlaceScopeList,
                     reread = expected.reread,
+                    readAnchor = readAnchor,
                     now = now,
                 )
                 checks +=
@@ -1134,6 +1192,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                         outcomeDetail =
                             "trigger=${expected.trigger.wireValue};existed=${if (expected.existed) 1 else 0};result=served_ahead" +
                                 "$detail;served_ahead_drift=$rawDrift;field=${field.wireValue};check_id=$checkId" +
+                                readAnchorDetail(readAnchor) +
                                 webListSuffix(expected, now, readBehindAlways = false) + read.detail,
                         timestampMillis = now,
                         scope = ActivityInPlaceScopeList,
@@ -1143,6 +1202,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                         resumed = read.resumed,
                         field = field,
                         checkId = checkId,
+                        readAnchor = readAnchor,
                     )
                 continue
             }
@@ -1155,6 +1215,7 @@ private fun InboxItem.isConversationRow(): Boolean =
             val sampled = agrees && !awaitsFullJudgment(entityId)
             if (sampled && noopChecks++ % ActivityInPlaceNoopSample != 0L) continue
             val conflictField = if (agrees) null else classifyInPlaceDriftField(driftList)
+            val readAnchor = readAnchorOrNull(scopeId in jointNoAnchor)
             checks += withUpToAnswerMark(
                 ActivityInPlaceCheck(
                     entityId = entityId,
@@ -1166,6 +1227,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                     outcomeDetail =
                         "trigger=${expected.trigger.wireValue};existed=${if (expected.existed) 1 else 0};result=$result$detail" +
                             (conflictField?.let { ";field=${it.wireValue}" } ?: "") +
+                            readAnchorDetail(readAnchor) +
                             webListSuffix(expected, now, readBehindAlways = false) + read.detail,
                     timestampMillis = now,
                     scope = ActivityInPlaceScopeList,
@@ -1174,6 +1236,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                     fetchReason = read.fetchReason ?: "none",
                     resumed = read.resumed,
                     field = conflictField,
+                    readAnchor = readAnchor,
                 )
             )
         }
@@ -1192,6 +1255,7 @@ private fun InboxItem.isConversationRow(): Boolean =
         localRow: InboxItem?,
         servedRow: InboxItem,
         readBehind: Boolean = false,
+        jointNoAnchor: Boolean = false,
     ): ActivityInPlaceCheck? {
         val expected = expectations[scopeId] ?: return null
         val now = nowMillis()
@@ -1243,6 +1307,7 @@ private fun InboxItem.isConversationRow(): Boolean =
             val checkId = nextCheckId()
             val field = classifyInPlaceDriftField(driftList) ?: ActivityInPlaceDriftField.Unread
             val entityId = localRow?.key ?: servedRow.key
+            val readAnchor = readAnchorOrNull(jointNoAnchor)
             rememberServedAheadFollowup(
                 scopeId = scopeId,
                 checkId = checkId,
@@ -1254,6 +1319,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                 sampleRate = 1,
                 scope = ActivityInPlaceScopeSyncRow,
                 reread = expected.reread,
+                readAnchor = readAnchor,
                 now = now,
             )
             return ActivityInPlaceCheck(
@@ -1266,6 +1332,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                 outcomeDetail =
                     "trigger=${expected.trigger.wireValue};existed=${if (expected.existed) 1 else 0};result=served_ahead" +
                         "$detail;served_ahead_drift=${driftList.joinToString("+")};field=${field.wireValue};check_id=$checkId" +
+                        readAnchorDetail(readAnchor) +
                         webListSuffix(expected, now, readBehindAlways = false) + read.detail,
                 timestampMillis = now,
                 scope = ActivityInPlaceScopeSyncRow,
@@ -1275,6 +1342,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                 resumed = read.resumed,
                 field = field,
                 checkId = checkId,
+                readAnchor = readAnchor,
             )
         }
         val agrees =
@@ -1284,6 +1352,7 @@ private fun InboxItem.isConversationRow(): Boolean =
         val sampled = agrees && !awaitsFullJudgment(entityId)
         if (sampled && noopChecks++ % ActivityInPlaceNoopSample != 0L) return null
         val conflictField = if (agrees) null else classifyInPlaceDriftField(driftList)
+        val readAnchor = readAnchorOrNull(jointNoAnchor)
         return withUpToAnswerMark(ActivityInPlaceCheck(
             entityId = entityId,
             trigger = expected.trigger,
@@ -1294,6 +1363,7 @@ private fun InboxItem.isConversationRow(): Boolean =
             outcomeDetail =
                 "trigger=${expected.trigger.wireValue};existed=${if (expected.existed) 1 else 0};result=$result$detail" +
                     (conflictField?.let { ";field=${it.wireValue}" } ?: "") +
+                    readAnchorDetail(readAnchor) +
                     webListSuffix(expected, now, readBehindAlways = false) + read.detail,
             timestampMillis = now,
             scope = ActivityInPlaceScopeSyncRow,
@@ -1302,6 +1372,7 @@ private fun InboxItem.isConversationRow(): Boolean =
             fetchReason = read.fetchReason ?: "none",
             resumed = read.resumed,
             field = conflictField,
+            readAnchor = readAnchor,
         ))
     }
 
@@ -1377,7 +1448,8 @@ private fun InboxItem.isConversationRow(): Boolean =
         backend: String?,
         audit: ActivityRowAudit?,
         merged: InboxItem?,
-        mergeNote: String
+        mergeNote: String,
+        jointNoAnchor: Boolean = false,
     ): Pair<ActivityInPlaceCheck?, ActivityAuditFollowupAsk?> {
         val localSeq = local.latestActivitySeq
         val servedSeq = served.latestActivitySeq
@@ -1403,6 +1475,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                 if (localSeq != judgedSeq) add("position")
             }
         val servedAhead = localSeq != null && servedSeq != null && compareActivitySeq(servedSeq, localSeq) > 0
+        val readAnchor = readAnchorOrNull(jointNoAnchor)
         if (servedAhead && drift.isNotEmpty()) {
             val checkId = nextCheckId()
             val field = classifyInPlaceDriftField(drift) ?: ActivityInPlaceDriftField.Position
@@ -1418,6 +1491,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                     sampleRate = 1,
                     scope = ActivityInPlaceScopeRow,
                     reread = ActivityInPlaceRereadPosition,
+                    readAnchor = readAnchor,
                     now = now,
                 )
             }
@@ -1433,6 +1507,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                 now = now,
                 field = field,
                 checkId = checkId,
+                readAnchor = readAnchor,
             ) to null
         }
         val agrees = drift.isEmpty()
@@ -1457,6 +1532,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                 notJudgedCause = null,
                 now = now,
                 field = conflictField,
+                readAnchor = readAnchor,
             )
         return withUpToAnswerMark(check) to if (upToAnswer && audit != null) ActivityAuditFollowupAsk(ActivityAuditFollowupOrigin.Behind, detail) else null
     }
@@ -1492,6 +1568,7 @@ private fun InboxItem.isConversationRow(): Boolean =
         now: Long,
         field: ActivityInPlaceDriftField? = null,
         checkId: String? = null,
+        readAnchor: String? = null,
     ): ActivityInPlaceCheck =
         ActivityInPlaceCheck(
             entityId = entityId,
@@ -1501,7 +1578,7 @@ private fun InboxItem.isConversationRow(): Boolean =
             outcome = outcome,
             sampleRate = sampleRate,
             outcomeDetail =
-                "trigger=${trigger.wireValue};existed=1;result=$result$detail;reread=$ActivityInPlaceRereadPosition;age_ms=0;read_state=0",
+                "trigger=${trigger.wireValue};existed=1;result=$result$detail${readAnchorDetail(readAnchor)};reread=$ActivityInPlaceRereadPosition;age_ms=0;read_state=0",
             timestampMillis = now,
             scope = "row",
             reread = ActivityInPlaceRereadPosition,
@@ -1509,6 +1586,7 @@ private fun InboxItem.isConversationRow(): Boolean =
             notJudgedCause = notJudgedCause,
             field = field,
             checkId = checkId,
+            readAnchor = readAnchor,
         )
 
     /**
@@ -1643,6 +1721,7 @@ private fun String.outcomeDetailField(key: String): String? {
     readStateArrived: Boolean,
     ageMillis: Long,
     nowMillis: Long,
+    jointNoAnchor: Boolean = false,
 ): ActivityInPlaceCheck {
     val followupTrigger = if (trigger == InboxRefreshTrigger.PositionAudit) InboxRefreshTrigger.Other else trigger
     val servedSeq = served.latestActivitySeq
@@ -1692,6 +1771,7 @@ private fun String.outcomeDetailField(key: String): String? {
         }
     }
 
+    val readAnchor = readAnchorOrNull(jointNoAnchor)
     val rereadPart = reread?.let { ";reread=$it" } ?: ""
     val initialScopePart = initialScope?.let { ";initial_scope=$it" } ?: ""
     val outcomeDetail =
@@ -1699,7 +1779,7 @@ private fun String.outcomeDetailField(key: String): String? {
             ";unread=$reportedLocalUnread/$servedUnread" +
             ";mention=$reportedLocalMention/${if (servedMention) 1 else 0}" +
             ";position=${initialPosition ?: "-"}/${servedSeq ?: "-"}" +
-            "$extraDetail$rereadPart$initialScopePart" +
+            "$extraDetail${readAnchorDetail(readAnchor)}$rereadPart$initialScopePart" +
             ";initial_served_unread=$initialServedUnread" +
             ";selected_followup=1;followup_reason=$ActivitySelectedReadFollowupReason" +
             ";age_ms=${ageMillis.coerceAtLeast(0L)}" +
@@ -1721,5 +1801,6 @@ private fun String.outcomeDetailField(key: String): String? {
         fetchReason = null,
         resumed = null,
         field = if (outcome == ActivityInPlaceCheckOutcome.Conflict) ActivityInPlaceDriftField.Unread else null,
+        readAnchor = readAnchor,
     )
 }

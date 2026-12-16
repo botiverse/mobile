@@ -3951,6 +3951,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 it.isActivityPositionRow() && it.activityRowScopeId() == scopeId
                             }
                         val selectedNow = inPlaceCheckSelectedLocked(triggerCheck.entityId)
+                        val jointNoAnchor =
+                            scopeId in servedJointNoAnchorScopes(listOf(rawServed), acceptedReadStateLookupLocked(_state.value))
                         val followupCheck =
                             buildSelectedReadFollowupCheck(
                                 entityId = triggerCheck.entityId,
@@ -3966,6 +3968,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 readStateArrived = entry.readStateArrived,
                                 ageMillis = now - scheduledAtMillis,
                                 nowMillis = now,
+                                jointNoAnchor = jointNoAnchor,
                             )
                         emitInPlaceCheckLocked(serverId, followupCheck, allowSelectedFollowup = false)
                     }
@@ -4782,6 +4785,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         }
         val servedByKey = heldConversations.filter { it.isActivityPositionRow() }.associateBy(InboxItem::key)
         val ledgerOf = acceptedReadStateLookupLocked(current)
+        // #triage:#880 (slock#19257): computed on the unheld answer rows before local holds, as list checks do.
+        val jointNoAnchor = servedJointNoAnchorScopes(answered, ledgerOf)
         val judged = mutableSetOf<String>()
         val followups = mutableListOf<ActivityAuditFollowupDue>()
         var delta = 0
@@ -4807,6 +4812,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     val audit = entry.audit?.let { audited -> ActivityRowAudit(moved = item.auditMovedFrom(audited), followup = entry.followup) }
                     // #raft-architecture:#67 (class B1), web: the served row as the ledger adjudicates it.
                     val judgedRow = ledgerAdjudicated(listOf(row), ledgerOf).single()
+                    val rowJointNoAnchor = scopeId in jointNoAnchor
                     inPlaceDriftCheck.settleServedAheadFollowupForRow(
                         scopeId = scopeId,
                         localRow = item,
@@ -4815,9 +4821,19 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         scope = ActivityInPlaceScopeRow,
                         backend = backend,
                         read = null,
+                        jointNoAnchor = rowJointNoAnchor,
                     )?.let { emitInPlaceCheckLocked(serverId, it) }
                     val (check, followup) =
-                        inPlaceDriftCheck.checkRow(item, judgedRow, entry.trigger.trigger, backend, audit, next.row, next.note)
+                        inPlaceDriftCheck.checkRow(
+                            item,
+                            judgedRow,
+                            entry.trigger.trigger,
+                            backend,
+                            audit,
+                            next.row,
+                            next.note,
+                            jointNoAnchor = rowJointNoAnchor,
+                        )
                     check?.let { emitInPlaceCheckLocked(serverId, it) }
                     if (followup != null) followups += ActivityAuditFollowupDue(scopeId, next.row, audited = item, followup)
                     delta += next.row.unreadCount - item.unreadCount
@@ -5358,10 +5374,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             diagnosticsLogger("activity_inplace_check_skipped reason=read_changed")
             return
         }
-        val readBehind = servedReadBehindScopes(answered, acceptedReadStateLookupLocked(current))
+        val ledgerOf = acceptedReadStateLookupLocked(current)
+        val readBehind = servedReadBehindScopes(answered, ledgerOf)
+        val jointNoAnchor = servedJointNoAnchorScopes(answered, ledgerOf)
         val read = ActivityInPlaceRead(fetchReason = loadFetchLabel.first?.wireValue, resumed = loadResumed)
         val liveMoved: (InboxItem) -> Boolean = { it.isActivityPositionRow() && rowPositions.isLiveMovedRow(it) }
-        for (check in inPlaceDriftCheck.check(current.items, served, readBehind, backend, read, liveMoved)) {
+        for (check in inPlaceDriftCheck.check(current.items, served, readBehind, backend, read, liveMoved, jointNoAnchor)) {
             emitInPlaceCheckLocked(serverId, check)
         }
         syncServedAheadExpiryTimerLocked()
@@ -9502,7 +9520,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             val index = listedIndex(change.id)
                             if (readStateLookup != null && inPlaceDriftCheck.hasPendingWork) {
                                 val localRow = if (index >= 0) items[index] else null
-                                val readBehind = change.id in servedReadBehindScopes(listOf(parsed), readStateLookup)
+                                val parsedList = listOf(parsed)
+                                val readBehind = change.id in servedReadBehindScopes(parsedList, readStateLookup)
+                                val jointNoAnchor = change.id in servedJointNoAnchorScopes(parsedList, readStateLookup)
                                 val syncRead = ActivityInPlaceRead(fetchReason = "sync_inbox_rows", resumed = false)
                                 // #raft-architecture:#67 (class B1), web: the served row as the ledger adjudicates it
                                 // (a newer read that covers its activity), as the merge keeps it.
@@ -9514,10 +9534,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                     readBehind = readBehind,
                                     scope = ActivityInPlaceScopeSyncRow,
                                     read = syncRead,
+                                    jointNoAnchor = jointNoAnchor,
                                 )?.let { check ->
                                     emitInPlaceCheckLocked(serverId, check)
                                 }
-                                inPlaceDriftCheck.checkSyncRow(change.id, localRow, judged, readBehind)?.let { check ->
+                                inPlaceDriftCheck.checkSyncRow(change.id, localRow, judged, readBehind, jointNoAnchor = jointNoAnchor)?.let { check ->
                                     emitInPlaceCheckLocked(serverId, check)
                                 }
                             }
