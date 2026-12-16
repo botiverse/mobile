@@ -6964,7 +6964,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             nextState.stale -> {
                 val retryAfterMillis =
                     (result as? DataResult.Content)?.data?.staleRetryAfterMillis
-                        ?: (result as? DataResult.Error)?.error?.rwRetryAfterMillis
+                        ?: (result as? DataResult.Error)?.error?.staleRetryAfterMillis
                 staleRecovery.schedule(retryAfterMillis) { recoverStaleActivity() }
             }
             result is DataResult.Content || result is DataResult.Empty -> staleRecovery.reset()
@@ -7227,9 +7227,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     nextState
                 }
                 is DataResult.Error -> {
-                    // Task #164: an overload while rows are shown keeps them and marks them stale;
-                    // with nothing shown the page keeps its load-failed state with Retry.
-                    val stale = current.stale || (!append && result.error.isRwOverloaded && current.snapshot != null)
+                    // Task #164 & #wg-mobile-sync:#543: an overload (503 rw_overloaded) or rate
+                    // limit (429) while rows are shown keeps them and marks them stale; with
+                    // nothing shown the page keeps its load-failed state with Retry.
+                    val stale = current.stale || (!append && result.error.isRwOverloadedOrRateLimited && current.snapshot != null)
                     // botiverse/slock #12066: a server without the read warehouse (`503 rw_unconfigured`)
                     // will not catch up on its own; the page says Activity is temporarily unavailable.
                     val unavailable = if (append) current.unavailable else result.error.isRwUnconfigured

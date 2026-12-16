@@ -2741,6 +2741,18 @@ internal class RaftSharedStoreProvider private constructor(
     }
 
     /**
+     * Shares one random `afterDrop` reconnect wait across Activity/Home (`SharedHomeShellStore`),
+     * Activity unread summary (`ProcessActivityUnreadStore`), and followed-task unread
+     * (`SharedFollowedTaskUnreadStore`) so they fire as one catch-up wave (`#wg-mobile-sync:#543`).
+     */
+    internal val afterDropCatchUpScheduler: RaftAfterDropCatchUpScheduler by lazy {
+        RaftAfterDropCatchUpScheduler(
+            scope = threadSendScope,
+            logger = sharedInfoLogger("SlockRealtime", "after_drop_catch_up"),
+        )
+    }
+
+    /**
      * The user switched to [serverId] by bringing up its own shell window. That window's selection
      * may not change (a reused window already holds [serverId]), so the selection collector below
      * does not see the switch: tell the reconnect jitter directly, so the connect that follows
@@ -2983,7 +2995,9 @@ internal class RaftSharedStoreProvider private constructor(
                 if (before != null) {
                     // Sign-out, account or environment switch: nothing waiting may run for the old
                     // binding, and the successor's first connects fetch at once.
-                    reconnectRefetchJitter.reset(reason = if (context == null) "signed_out" else "binding_changed")
+                    val resetReason = if (context == null) "signed_out" else "binding_changed"
+                    reconnectRefetchJitter.reset(reason = resetReason)
+                    afterDropCatchUpScheduler.reset(reason = resetReason)
                     machinesSyncRefreshCoalescer.invalidateAll()
                     machineStatusAgentRefresher.cancelAll()
                     computersLiveRefreshCoordinator.cancelAll()
@@ -3135,6 +3149,7 @@ internal class RaftSharedStoreProvider private constructor(
                             raftHostShowsContent(scope.shellInstanceId)
                     }
             },
+            afterDropCatchUpScheduler = afterDropCatchUpScheduler,
         )
     }
 
@@ -3945,6 +3960,7 @@ internal class RaftSharedStoreProvider private constructor(
                 build.raft.app.data.realtime.ProcessRaftSocketDowntime.clearServer(grant.serverId)
                 build.raft.app.data.realtime.RealtimeSyncResumeRefresh.resetServer(grant.serverId)
                 reconnectRefetchJitter.dropServer(grant.serverId, reason = "server_access_lost")
+                afterDropCatchUpScheduler.cancelServer(grant.serverId)
                 machinesSyncRefreshCoalescer.invalidate(grant.serverId)
                 machineStatusAgentRefresher.cancel(grant.serverId)
                 computersLiveRefreshCoordinator.cancel(grant.serverId)
@@ -4034,12 +4050,13 @@ internal class RaftSharedStoreProvider private constructor(
                     )
                     // Task #164: realtime is back; a stale unread / Activity read tries again now.
                     RaftStaleReadRecoverySignals.onRealtimeRoomsJoined()
+                    val afterDrop = RaftRealtimeConnectionCauses.connectedAfterDrop(grant.serverId)
                     // #198: pages and stores of this server re-check what they show; after a drop the app
                     // did not cause (a deploy), some of them spread that out.
                     RaftFreshnessSignal.onReconnected(
                         grant.serverId,
                         transportEpoch,
-                        afterDrop = RaftRealtimeConnectionCauses.connectedAfterDrop(grant.serverId),
+                        afterDrop = afterDrop,
                     )
                     // Missed `server:features-changed` notices are not replayed: refetch on every (re)connect.
                     serverFeatureFlagChangeRefresher.onReconnected(ServerId(grant.serverId))
@@ -4052,7 +4069,7 @@ internal class RaftSharedStoreProvider private constructor(
                     // Nor are `notification:badge` frames: reconcile `GET /api/me/badge` on (re)connect.
                     versionedBadgeSync.onReconnected()
                     // Catch up any Activity unread summary foreground read skipped while the socket was down.
-                    activityUnreadSummaryStore.onRealtimeReconnected(ServerId(grant.serverId))
+                    activityUnreadSummaryStore.onRealtimeReconnected(ServerId(grant.serverId), afterDrop = afterDrop)
                     // Safety net for `actor:invalidated` missed while offline (`slock#18482`):
                     // allow kept external joint-channel actors to re-resolve once on reconnect.
                     val reconnectedServer = ServerId(grant.serverId)
@@ -6476,6 +6493,7 @@ internal class RaftSharedStoreProvider private constructor(
                     onLoadSettled = { serverId, reason, syncOk ->
                         onActivityUnreadSettled?.invoke(serverId, reason, syncOk)
                     },
+                    afterDropCatchUpScheduler = afterDropCatchUpScheduler,
                 ).also { store -> store.followAppLifecycle() }
             // ONE sink instance shared by the legacy and every scoped realtime
             // owner — the single production presence write edge.

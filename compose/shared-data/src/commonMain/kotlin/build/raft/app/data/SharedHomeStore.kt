@@ -2765,7 +2765,7 @@ private data class HomeNotificationAuthority(
         val summary = (result as? DataResult.Content)?.data
         // Task #164: a remembered summary may predate the reply that asked for this read, and an
         // overload has none: both leave the marks as they are and raise the stale flag.
-        if (summary?.stale == true || result.isRwOverloadedError) {
+        if (summary?.stale == true || result.isRwOverloadedOrRateLimitedError) {
             diagnosticsLogger("home_followed_thread_refresh result=stale")
             markHomeUnreadStale()
             return

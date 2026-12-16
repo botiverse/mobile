@@ -1738,6 +1738,7 @@ private fun RaftAppShellReadyContent(
                 refreshActivityForFreshness = homeActivityStore::refreshForFreshness,
                 refreshActivityForSilentPull = homeActivityStore::refreshSilentForFreshness,
                 refreshHiddenServerActivityUnread = homeStore::requestHiddenServerActivityUnreadRefreshIfMultiServer,
+                afterDropCatchUpScheduler = sharedStores.afterDropCatchUpScheduler,
             )
         }
     AppShellHomeShellStoreEffects(

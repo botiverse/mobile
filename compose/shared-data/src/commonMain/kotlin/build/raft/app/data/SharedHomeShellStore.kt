@@ -92,6 +92,13 @@ class SharedHomeShellStore(
      * servers' reads on Web/Desktop clear `serverActivityUnread[otherServer]`.
      */
     private val refreshHiddenServerActivityUnread: () -> Unit = {},
+    /**
+     * Shared random `afterDrop` reconnect jitter scheduler (`#wg-mobile-sync:#543` / `#proj-o11y:#79`):
+     * when non-null, unsolicited-drop reconnect catch-ups (`event.afterDrop == true`) join one
+     * shared delay batch with Activity unread summary and followed-task unread instead of firing
+     * immediately on reconnect.
+     */
+    private val afterDropCatchUpScheduler: RaftAfterDropCatchUpScheduler? = null,
 ) {
     private val freshnessLock = SynchronizedObject()
     private val freshnessGate =
@@ -107,6 +114,11 @@ class SharedHomeShellStore(
     private var freshnessServerId: String? = null
     private var freshnessHostVisible: Boolean = false
     private var freshnessCatchUpInFlight: Boolean = false
+    private var pendingAfterDropServerId: String? = null
+
+    private companion object {
+        const val HOME_SHELL_AFTER_DROP_SOURCE = "home_shell"
+    }
     private var onFreshnessCatchUpTriggered: (
         trigger: RaftFreshnessTrigger,
         serverId: String,
@@ -288,8 +300,16 @@ class SharedHomeShellStore(
                             }
                         }
                 }
-                if (previousServerId != null && normalizedServerId != previousServerId && !freshnessCatchUpInFlight) {
-                    freshnessGate.reset()
+                if (previousServerId != null && normalizedServerId != previousServerId) {
+                    val droppedAfterDrop = pendingAfterDropServerId
+                    if (droppedAfterDrop != null) {
+                        pendingAfterDropServerId = null
+                        freshnessCatchUpInFlight = false
+                        afterDropCatchUpScheduler?.cancel(HOME_SHELL_AFTER_DROP_SOURCE, droppedAfterDrop)
+                    }
+                    if (!freshnessCatchUpInFlight) {
+                        freshnessGate.reset()
+                    }
                 }
                 val nowRouteVisible = isFreshnessRouteVisibleLocked()
                 if (!wasRouteVisible && nowRouteVisible && normalizedServerId != null) {
@@ -313,6 +333,12 @@ class SharedHomeShellStore(
             freshnessHostVisible = false
             freshnessServerId = null
             onFreshnessCatchUpTriggered = { _, _, _, _ -> }
+            val droppedAfterDrop = pendingAfterDropServerId
+            if (droppedAfterDrop != null) {
+                pendingAfterDropServerId = null
+                freshnessCatchUpInFlight = false
+                afterDropCatchUpScheduler?.cancel(HOME_SHELL_AFTER_DROP_SOURCE, droppedAfterDrop)
+            }
             if (!freshnessCatchUpInFlight) {
                 freshnessGate.reset()
             }
@@ -350,6 +376,13 @@ class SharedHomeShellStore(
             synchronized(freshnessLock) {
                 val serverId = freshnessServerId ?: return
                 if (!isFreshnessRouteVisibleLocked()) return
+                val droppedAfterDrop = pendingAfterDropServerId
+                if (droppedAfterDrop != null) {
+                    pendingAfterDropServerId = null
+                    freshnessCatchUpInFlight = false
+                    afterDropCatchUpScheduler?.cancel(HOME_SHELL_AFTER_DROP_SOURCE, droppedAfterDrop)
+                    freshnessGate.onCatchUpCompleted(succeeded = false, visible = false)
+                }
                 if (!freshnessGate.tryStartSilentPull(serverId)) return
                 freshnessCatchUpInFlight = true
                 serverId
@@ -365,15 +398,52 @@ class SharedHomeShellStore(
     }
 
     private fun onFreshnessEvent(event: RaftFreshnessEvent) {
+        val scheduler = afterDropCatchUpScheduler
+        val delayedAfterDrop = event.trigger == RaftFreshnessTrigger.Reconnect && event.afterDrop && scheduler != null
         val fired: Pair<RaftFreshnessTrigger, String>? =
             synchronized(freshnessLock) {
                 val serverId = freshnessServerId ?: return
+                val pendingDrop = pendingAfterDropServerId
+                if (pendingDrop != null) {
+                    pendingAfterDropServerId = null
+                    freshnessCatchUpInFlight = false
+                    if (!delayedAfterDrop || pendingDrop != serverId) {
+                        scheduler?.cancel(HOME_SHELL_AFTER_DROP_SOURCE, pendingDrop)
+                    }
+                    freshnessGate.onCatchUpCompleted(succeeded = false, visible = false)
+                }
                 val trigger = freshnessGate.onEvent(event, serverId, visible = isFreshnessRouteVisibleLocked()) ?: return
                 freshnessCatchUpInFlight = true
+                if (delayedAfterDrop && trigger == RaftFreshnessTrigger.Reconnect) {
+                    pendingAfterDropServerId = serverId
+                }
                 trigger to serverId
             }
         if (fired != null) {
-            startFreshnessCatchUp(fired.first, fired.second)
+            if (delayedAfterDrop && fired.first == RaftFreshnessTrigger.Reconnect) {
+                val targetServerId = fired.second
+                scheduler?.schedule(HOME_SHELL_AFTER_DROP_SOURCE, targetServerId) {
+                    val runNow =
+                        synchronized(freshnessLock) {
+                            if (pendingAfterDropServerId != targetServerId) {
+                                false
+                            } else {
+                                pendingAfterDropServerId = null
+                                val stillVisible = freshnessServerId == targetServerId && isFreshnessRouteVisibleLocked()
+                                if (!stillVisible) {
+                                    freshnessCatchUpInFlight = false
+                                    freshnessGate.onCatchUpCompleted(succeeded = false, visible = false)
+                                }
+                                stillVisible
+                            }
+                        }
+                    if (runNow) {
+                        startFreshnessCatchUp(RaftFreshnessTrigger.Reconnect, targetServerId)
+                    }
+                }
+            } else {
+                startFreshnessCatchUp(fired.first, fired.second)
+            }
         }
     }
 
@@ -521,6 +591,11 @@ class SharedHomeShellStore(
             freshnessObserveJob = null
             freshnessCatchUpJob?.cancel()
             freshnessCatchUpJob = null
+            val droppedAfterDrop = pendingAfterDropServerId
+            pendingAfterDropServerId = null
+            if (droppedAfterDrop != null) {
+                afterDropCatchUpScheduler?.cancel(HOME_SHELL_AFTER_DROP_SOURCE, droppedAfterDrop)
+            }
             freshnessCatchUpInFlight = false
             homeCatchUpGeneration += 1L
             _homeCatchUpInFlight.value = false

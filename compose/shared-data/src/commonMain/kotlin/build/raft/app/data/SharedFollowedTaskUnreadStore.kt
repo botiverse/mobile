@@ -270,6 +270,12 @@ import kotlinx.coroutines.launch
     private val realtimeThrottleMillis: Long = HOME_FOLLOWED_THREAD_REFRESH_DELAY_MS,
     /** Whether a task conversation is currently open and seen on screen (`slock#19098` `liveReplyUnread`). */
     private val isConversationSeenOpen: (serverId: String, conversationId: String) -> Boolean = { _, _ -> false },
+    /**
+     * Shared random `afterDrop` reconnect jitter scheduler (`#wg-mobile-sync:#543` / `#proj-o11y:#79`):
+     * when non-null, `onRealtimeReconnected(..., afterDrop = true)` joins the shared delay batch
+     * with Activity/Home and Activity unread summary.
+     */
+    private val afterDropCatchUpScheduler: RaftAfterDropCatchUpScheduler? = null,
 ) {
     private data class ConfirmedReadWatermark(
         val taskId: String?,
@@ -369,10 +375,15 @@ import kotlinx.coroutines.launch
     private val mutableState = MutableStateFlow(SharedFollowedTaskUnreadState())
     val state: StateFlow<SharedFollowedTaskUnreadState> = mutableState.asStateFlow()
 
+    companion object {
+        private const val FOLLOWED_TASK_UNREAD_AFTER_DROP_SOURCE = "followed_task_unread"
+    }
+
     private val slots = mutableMapOf<String, ServerSlot>()
 
     fun load(serverId: String?) {
         val cleanServerId = serverId?.trim()?.takeIf(String::isNotEmpty) ?: return
+        afterDropCatchUpScheduler?.cancel(FOLLOWED_TASK_UNREAD_AFTER_DROP_SOURCE, cleanServerId)
         val slot = slots.getOrPut(cleanServerId) { ServerSlot() }
         slot.realtimeThrottleJob?.cancel()
         slot.realtimeThrottleJob = null
@@ -448,12 +459,31 @@ import kotlinx.coroutines.launch
         )
     }
 
+    /**
+     * Reconnect catch-up (`#wg-mobile-sync:#543`): after an unsolicited socket drop (`afterDrop = true`),
+     * joins the shared random delay batch with Activity/Home and Activity unread summary; otherwise
+     * refreshes immediately.
+     */
+    fun onRealtimeReconnected(serverId: String?, afterDrop: Boolean = false) {
+        val target = serverId?.trim()?.takeIf(String::isNotEmpty) ?: return
+        val scheduler = afterDropCatchUpScheduler
+        if (afterDrop && scheduler != null) {
+            scheduler.schedule(FOLLOWED_TASK_UNREAD_AFTER_DROP_SOURCE, target) {
+                refresh(target, reason = InboxFetchReason.Reconnect)
+            }
+        } else {
+            scheduler?.cancel(FOLLOWED_TASK_UNREAD_AFTER_DROP_SOURCE, target)
+            refresh(target, reason = InboxFetchReason.Reconnect)
+        }
+    }
+
     /** Immediate refresh for foreground return, reconnect, or page visibility. */
     fun refresh(
         serverId: String?,
         reason: InboxFetchReason = InboxFetchReason.Visibility,
     ) {
         val target = serverId?.trim()?.takeIf(String::isNotEmpty) ?: return
+        afterDropCatchUpScheduler?.cancel(FOLLOWED_TASK_UNREAD_AFTER_DROP_SOURCE, target)
         if (!appForeground.value) return
         val slot = slots.getOrPut(target) { ServerSlot() }
         slot.realtimeThrottleJob?.cancel()
@@ -569,6 +599,7 @@ import kotlinx.coroutines.launch
     }
 
     fun clear() {
+        afterDropCatchUpScheduler?.cancel(FOLLOWED_TASK_UNREAD_AFTER_DROP_SOURCE)
         slots.values.forEach { slot ->
             slot.generation += 1L
             slot.loadJob?.cancel()

@@ -990,13 +990,14 @@ data class HomeNetworkResponse(
             // botiverse/slock #12066: `503 rw_unconfigured` (no read warehouse on this server) also
             // keeps the counts shown, and says they are temporarily unavailable.
             staleness.unconfigured = response.isRwUnconfigured()
-            staleness.stale = staleReason != null || response.isRwOverloaded() || staleness.unconfigured
+            staleness.stale = staleReason != null || response.isRwOverloaded() || response.isRateLimited() || staleness.unconfigured
             if (staleness.stale) staleness.retryAfterMillis = response.raftRetryAfterMillis()
             if (staleness.stale) {
                 diagnosticsLogger(
                     "home_endpoint_stale category=$category code=${response.code} " +
                         "reason=${staleReason?.wireValue ?: when {
                             staleness.unconfigured -> RwUnconfiguredErrorCode
+                            response.code == 429 -> RateLimitedErrorCode
                             response.code == 503 -> RwOverloadedErrorCode
                             else -> "unknown"
                         }}"
@@ -1071,8 +1072,9 @@ private fun <T> HomeNetworkResponse.toHomeApiFailure(serverMessage: String?): Da
                 serverCode =
                     RAFT_NETWORK_LIFECYCLE_RETIRED_CODE.takeIf { isLifecycleRetired() }
                         ?: RwOverloadedErrorCode.takeIf { isRwOverloaded() }
+                        ?: RateLimitedErrorCode.takeIf { isRateLimited() }
                         ?: RwUnconfiguredErrorCode.takeIf { isRwUnconfigured() },
-                retryAfterSeconds = raftRetryAfterSecondsIfRwOverloaded()
+                retryAfterSeconds = raftRetryAfterSecondsIfOverloadedOrRateLimited()
             )
         )
     }

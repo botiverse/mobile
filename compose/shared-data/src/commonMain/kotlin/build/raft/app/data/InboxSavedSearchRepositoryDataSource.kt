@@ -807,6 +807,16 @@ private fun <T> HomeNetworkResponse.toInboxLikeDataError(serverMessage: String?,
                     serverMessage = serverMessage
                 )
             )
+        429 ->
+            DataResult.Error(
+                ScreenError(
+                    code = publicCode ?: "http_429",
+                    retryable = true,
+                    serverMessage = serverMessage,
+                    serverCode = RateLimitedErrorCode,
+                    retryAfterSeconds = raftRetryAfterSecondsIfOverloadedOrRateLimited()
+                )
+            )
         in 500..599 ->
             DataResult.Error(
                 ScreenError(

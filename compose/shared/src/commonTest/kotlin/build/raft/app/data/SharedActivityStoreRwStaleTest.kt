@@ -529,11 +529,90 @@ class SharedActivityStoreRwStaleTest {
         )
     }
 
+    @Test
+    fun rateLimit429WithRetryAfterKeepsCachedRowsStaleAndSchedulesRetry() = runTest {
+        val observedRetryAfters = mutableListOf<Long?>()
+        val rateLimited =
+            HomeNetworkResponse(
+                code = 429,
+                bodyText = null,
+                errorBodyText = """{"error":"Too many requests"}""",
+                responseHeaders = mapOf("Retry-After" to listOf("4")),
+            )
+        val network = ScriptedInboxNetwork(this, listOf(fresh("general" to 3, "random" to 2), rateLimited, fresh("general" to 1)))
+        val store =
+            store(
+                network = network,
+                staleRecoveryDelay = { attempt, retryAfterMillis ->
+                    observedRetryAfters += retryAfterMillis
+                    raftStaleRecoveryDelayMillis(attempt, retryAfterMillis, FixedMidRandom)
+                },
+            )
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+
+        val staleState = store.state.value
+        assertEquals(listOf("channel:general", "channel:random"), staleState.items.map(InboxItem::key))
+        assertEquals(5, staleState.totalUnreadCount, "429 keeps cached counts instead of zeroing")
+        assertTrue(staleState.stale, "429 marks kept rows stale like 503 rw_overloaded")
+        assertEquals(listOf<Long?>(4_000L), observedRetryAfters, "Retry-After header is forwarded")
+        assertEquals(2, network.requestTimes.size, "429 does not blindly retry immediately")
+
+        advanceTimeBy(3_999)
+        runCurrent()
+        assertEquals(2, network.requestTimes.size, "waits full Retry-After window")
+
+        advanceTimeBy(1)
+        runCurrent()
+        val recovered = store.state.value
+        assertEquals(3, network.requestTimes.size, "scheduled recovery retry fires after Retry-After")
+        assertFalse(recovered.stale, "fresh answer clears stale")
+        assertEquals(1, recovered.totalUnreadCount)
+    }
+
+    @Test
+    fun rateLimit429WithoutRetryAfterFallsBackToCappedBackoffAndRecovers() = runTest {
+        val observedRetryAfters = mutableListOf<Long?>()
+        val rateLimited = HomeNetworkResponse(code = 429, bodyText = null, errorBodyText = """{"error":"Too many requests"}""")
+        val network = ScriptedInboxNetwork(this, listOf(fresh("general" to 3), rateLimited, fresh("general" to 2)))
+        val store =
+            store(
+                network = network,
+                staleRecoveryDelay = { attempt, retryAfterMillis ->
+                    observedRetryAfters += retryAfterMillis
+                    raftStaleRecoveryDelayMillis(attempt, retryAfterMillis, FixedMidRandom)
+                },
+            )
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+
+        assertTrue(store.state.value.stale)
+        assertEquals(listOf("channel:general"), store.state.value.items.map(InboxItem::key))
+        assertEquals(listOf<Long?>(null), observedRetryAfters)
+
+        advanceTimeBy(RaftStaleRecoveryBackoffMillis.first() - 1)
+        runCurrent()
+        assertEquals(2, network.requestTimes.size)
+
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(3, network.requestTimes.size)
+        assertFalse(store.state.value.stale)
+        assertEquals(2, store.state.value.totalUnreadCount)
+    }
+
     private fun TestScope.store(
         network: ScriptedInboxNetwork,
         storage: InMemoryPersistStorage? = null,
         diagnostics: MutableList<String>? = null,
         recoveryDelayMillis: Long = RecoveryDelayMillis,
+        staleRecoveryDelay: (attempt: Int, retryAfterMillis: Long?) -> Long = { _, _ -> recoveryDelayMillis },
     ): SharedActivityStore {
         val session = InMemoryRaftAuthSessionStore(sampleSession())
         return activityStore(
@@ -541,7 +620,7 @@ class SharedActivityStoreRwStaleTest {
             inboxRepository = RealInboxRepository(session, network, parseDispatcher = UnconfinedTestDispatcher(testScheduler)),
             authStore = session,
             persistSlices = listOfNotNull(storage?.let(::createSharedActivityPersistSlice)),
-            staleRecoveryDelayMillis = { _, _ -> recoveryDelayMillis },
+            staleRecoveryDelayMillis = staleRecoveryDelay,
             diagnosticsLogger = { line -> diagnostics?.add(line) },
         )
     }
@@ -571,5 +650,11 @@ class SharedActivityStoreRwStaleTest {
 
     private companion object {
         const val RecoveryDelayMillis = 15_000L
+
+        val FixedMidRandom =
+            object : kotlin.random.Random() {
+                override fun nextBits(bitCount: Int): Int = 0
+                override fun nextDouble(): Double = 0.5
+            }
     }
 }
