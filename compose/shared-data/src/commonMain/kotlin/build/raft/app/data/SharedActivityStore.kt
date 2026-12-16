@@ -4392,15 +4392,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
 
     /**
      * #raft-architecture:#67 (class A): a reply newer than a read hold's reach is activity after the read (web releases
-     * the hold on it, `releaseActivityReadHoldForMessage`): only a read hold, no Done hold, and the reply's seq above
-     * what the read covered.
+     * the hold on it, `releaseActivityReadHoldForMessage`): only a read hold, no Done hold, and for non-joint rows the
+     * reply's seq above what the read covered (for joint rows, by message id + server createdAt, never seq).
      */
     private fun replyPassesReadHoldLocked(current: SharedActivityState, key: String, reply: Message?): Boolean {
         val owner = overlayOwner(current) ?: return false
         if (doneOverlay.contains(owner, key)) return false
-        val seq = reply?.seq?.takeIf { it >= 0L }?.toString() ?: return false
-        val held = readOverlay.heldRead(owner, key) as? ActivityHeldRead.Through ?: return false
-        return compareActivitySeq(seq, held.seq) > 0
+        return readOverlay.replyPassesReadHold(owner, key, reply)
     }
 
     private fun hasLocalRowHoldLocked(current: SharedActivityState, key: String): Boolean {

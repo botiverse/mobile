@@ -14,13 +14,6 @@
       "botiverse/mobile#4187 (another device's Done, aligned with web applyRemoteDone)"
     ]
   },
-  "knownGaps": [
-    {
-      "client": "app",
-      "reason": "The app follows this case after it is synced.",
-      "followUp": "#raft-architecture:#67 (Lagoon)"
-    }
-  ],
   "given": {
     "rows": [
       {
