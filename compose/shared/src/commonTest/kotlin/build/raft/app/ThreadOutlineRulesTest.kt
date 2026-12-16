@@ -9,6 +9,7 @@ import build.raft.app.thread.threadOutlineCurrentIndex
 import build.raft.app.thread.threadOutlineItems
 import build.raft.app.thread.threadOutlineOriginJumpStep
 import build.raft.app.thread.threadOutlineReserveRailInset
+import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.designsystem.theme.RaftScale
 import androidx.compose.ui.unit.dp
 import kotlin.test.Test
@@ -107,10 +108,12 @@ class ThreadOutlineRulesTest {
                 message("r3", 12),
                 message("r4", 13),
             )
-        // Compact or narrow never reserves the rail inset.
+        // Compact, touch, or narrow (< 600dp) never reserves the rail inset (rd#1684 / slock#19288).
+        assertEquals(600.dp, ThreadOutlineMinListWidth)
         assertFalse(
             threadOutlineReserveRailInset(
                 scale = RaftScale.Compact,
+                pointerInput = RaftPointerInput.Fine,
                 listWidth = ThreadOutlineMinListWidth,
                 serverItems = emptyList(),
                 serverLoaded = false,
@@ -122,6 +125,19 @@ class ThreadOutlineRulesTest {
         assertFalse(
             threadOutlineReserveRailInset(
                 scale = RaftScale.Wide,
+                pointerInput = RaftPointerInput.Touch,
+                listWidth = 800.dp,
+                serverItems = emptyList(),
+                serverLoaded = false,
+                leadingMessageId = "lead",
+                origin = null,
+                loadedMessages = fourHuman,
+            )
+        )
+        assertFalse(
+            threadOutlineReserveRailInset(
+                scale = RaftScale.Wide,
+                pointerInput = RaftPointerInput.Fine,
                 listWidth = ThreadOutlineMinListWidth - 1.dp,
                 serverItems = emptyList(),
                 serverLoaded = false,
@@ -130,10 +146,11 @@ class ThreadOutlineRulesTest {
                 loadedMessages = fourHuman,
             )
         )
-        // Wide + >= min width pre-reserves on Frame 1 before serverLoaded when >=4 non-leading human rows exist.
+        // Wide + Fine pointer + >= 600dp pre-reserves on Frame 1 before serverLoaded when >=4 non-leading human rows exist.
         assertTrue(
             threadOutlineReserveRailInset(
                 scale = RaftScale.Wide,
+                pointerInput = RaftPointerInput.Fine,
                 listWidth = ThreadOutlineMinListWidth,
                 serverItems = emptyList(),
                 serverLoaded = false,
@@ -159,6 +176,7 @@ class ThreadOutlineRulesTest {
         assertFalse(
             threadOutlineReserveRailInset(
                 scale = RaftScale.Wide,
+                pointerInput = RaftPointerInput.Fine,
                 listWidth = ThreadOutlineMinListWidth,
                 serverItems = emptyList(),
                 serverLoaded = false,
@@ -172,6 +190,7 @@ class ThreadOutlineRulesTest {
         assertTrue(
             threadOutlineReserveRailInset(
                 scale = RaftScale.Wide,
+                pointerInput = RaftPointerInput.Fine,
                 listWidth = ThreadOutlineMinListWidth,
                 serverItems = serverFour,
                 serverLoaded = true,
@@ -183,6 +202,7 @@ class ThreadOutlineRulesTest {
         assertFalse(
             threadOutlineReserveRailInset(
                 scale = RaftScale.Wide,
+                pointerInput = RaftPointerInput.Fine,
                 listWidth = ThreadOutlineMinListWidth,
                 serverItems = serverFour.take(4), // lead + 3 replies (< 4)
                 serverLoaded = true,

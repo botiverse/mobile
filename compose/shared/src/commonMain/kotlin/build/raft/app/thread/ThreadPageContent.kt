@@ -7,6 +7,7 @@ import build.raft.app.assistant.LocalThreadAssistantPanelEmbed
 import build.raft.app.assistant.ThreadAssistantPanelMessagesReport
 import build.raft.app.resources.*
 import build.raft.app.settings.settingsBillingOffersUpgrade
+import build.raft.app.shell.LocalRaftResultsListFoldBack
 import build.raft.app.shell.showsChannelDetails
 import build.raft.app.taskHeadFloatOutsidePress
 import build.raft.app.thread.accepts
@@ -1296,18 +1297,22 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                     avatarServerId = forwardServerId?.value,
                     headerStatus = threadHeaderStatus.text,
                     headerStatusShowDelayMillis = threadHeaderStatus.showDelayMillis,
-                    showBack = !threadInSplitDetailPane(),
+                    showBack = !threadInSplitDetailPane() || LocalRaftResultsListFoldBack.current != null,
                     // Task v2 & reply thread pull-down: header Back closes the covering panel first, then leaves the page.
                     onBack =
-                        when {
-                            originalPullController.isOpen -> {
-                                {
-                                    originalPullController.state.close()
-                                    Unit
+                        run {
+                            val foldBack = LocalRaftResultsListFoldBack.current
+                            when {
+                                originalPullController.isOpen -> {
+                                    {
+                                        originalPullController.state.close()
+                                        Unit
+                                    }
                                 }
+                                sideCards.anyOpen && !sideCardsBeside -> sideCardsStore::closeAll
+                                foldBack != null -> foldBack
+                                else -> onBack
                             }
-                            sideCards.anyOpen && !sideCardsBeside -> sideCardsStore::closeAll
-                            else -> onBack
                         },
                     nativeBackIntercepts = originalPullController.isOpen || (sideCards.anyOpen && !sideCardsBeside),
                     onOpenInChannel = {

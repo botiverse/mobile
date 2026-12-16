@@ -2,7 +2,9 @@ package build.raft.designsystem
 
 import build.raft.designsystem.components.RaftRowPlanColumn
 import build.raft.designsystem.components.raftPaneGridLeadingCrowdsRow
+import build.raft.designsystem.components.raftPaneGridRowMinRoomDp
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -57,5 +59,18 @@ class RaftPaneGridLeadingCrowdsRowTest {
     fun nothingOpenOrNoRowCrowdsNothing() {
         assertFalse(raftPaneGridLeadingCrowdsRow(500f, 241f, emptyList()))
         assertFalse(raftPaneGridLeadingCrowdsRow(0f, 241f, listOf(cards)))
+    }
+
+    @Test
+    fun rowMinRoomSumsMainAndNonThreadOpenColumns() {
+        // Conversation / task alone: 360; direct Artifact without row: 480.
+        assertEquals(360f, raftPaneGridRowMinRoomDp(emptyList()))
+        assertEquals(480f, raftPaneGridRowMinRoomDp(emptyList(), mainMinDp = 480f))
+        // Thread folds first, so a thread-only column adds nothing.
+        assertEquals(360f, raftPaneGridRowMinRoomDp(listOf(thread)))
+        // Task + Artifact side column: 360 + 480 = 840.
+        assertEquals(840f, raftPaneGridRowMinRoomDp(listOf(artifact)))
+        // Conversation + Tasks/Files + Profile: 360 + 280 + 320 = 960.
+        assertEquals(960f, raftPaneGridRowMinRoomDp(listOf(cards, profile)))
     }
 }

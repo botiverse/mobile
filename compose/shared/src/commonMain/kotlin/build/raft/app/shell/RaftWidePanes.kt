@@ -633,6 +633,8 @@ internal fun RaftArtifactColumnCell(
     /** Another Artifact opened from the viewer: in its place, above the profile column's pages as they are now. */
     openArtifact: (String, JsonObject) -> Unit,
     openSupporting: (String, JsonObject) -> Unit,
+    /** When true (folded results list, slock#19288), the viewer leads with Back instead of trailing Close. */
+    covering: Boolean = false,
     page: @Composable (entry: RaftPaneEntry, active: Boolean) -> Unit,
 ) {
     val currentPane by rememberUpdatedState(pane)
@@ -665,7 +667,7 @@ internal fun RaftArtifactColumnCell(
             // The page lays out at the column's width (its content keeps 480 and clips), which decides Desktop Mode.
             BoxWithConstraints(Modifier.fillMaxSize().testTag(RAFT_ARTIFACT_COLUMN_PAGE_TEST_TAG)) {
                 CompositionLocalProvider(
-                    LocalRaftSidePanePage provides sidePane,
+                    LocalRaftSidePanePage provides (if (covering) null else sidePane),
                     LocalRaftArtifactViewerInColumn provides true,
                     LocalRaftArtifactViewerColumnWidthDp provides maxWidth.value,
                     LocalRaftArtifactColumnExpand provides columnExpand,

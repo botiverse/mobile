@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -130,28 +131,58 @@ internal fun RaftAdaptiveListDetailSplit(
     onCollapsedChange: ((Boolean) -> Unit)? = null,
     maxShare: Float? = null,
     onGivesWayChange: ((Boolean) -> Unit)? = null,
+    resultsListFold: Boolean = false,
+    detailMainMinDp: Float = RAFT_RESULTS_LIST_MAIN_MIN_DP,
+    onResultsListFoldedChange: ((Boolean) -> Unit)? = null,
+    onFoldBack: (() -> Unit)? = null,
     onResizingChange: (Boolean) -> Unit = {},
     log: (String) -> Unit = {},
 ) {
     val density = LocalDensity.current
     val pointerInput = RaftTheme.pointerInput
     val windowSize = LocalWindowInfo.current.containerSize
+    val windowWidthDp = with(density) { windowSize.width.toDp().value }
+    val windowHeightDp = with(density) { windowSize.height.toDp().value }
     var rowWidthDp by remember { mutableStateOf<Float?>(null) }
+    var measuredRowMinDp by remember(resultsListFold, detailMainMinDp) { mutableStateOf(detailMainMinDp) }
     val shareCap = maxShare?.let { share -> rowWidthDp?.let { raftListPaneShareCapDp(it, share, kind.minDp) } }
-    val listWidthDp = widths.renderedDp(kind, rowWidthDp).let { if (shareCap != null) minOf(it, shareCap) else it }
+    val baseListWidthDp = widths.renderedDp(kind, rowWidthDp).let { if (shareCap != null) minOf(it, shareCap) else it }
     val listMaxDp = raftListPaneWidthDp(kind, kind.maxDp, rowWidthDp).let { if (shareCap != null) minOf(it, shareCap) else it }
     val listFillsRow = dualPane && fillListWhenNothingPicked && !hasSelection
+    // rd#1684 / slock#19288 / #proj-mobile:#698: Activity and Search results lists fold away before
+    // the opened item's row clips, and always fold on a touch tablet in portrait under 1280dp.
+    val touchPortrait = raftIsTouchPortraitTablet(pointerInput, windowWidthDp, windowHeightDp)
+    val foldDecision =
+        if (resultsListFold && dualPane && !listFillsRow) {
+            val roomForFold = rowWidthDp?.let { (it - RAFT_LIST_PANE_DIVIDER_DP).coerceAtLeast(0f) } ?: 0f
+            raftResultsListFoldDecision(
+                itemOpen = hasSelection,
+                touchPortrait = touchPortrait,
+                roomDp = roomForFold,
+                widthDp = baseListWidthDp,
+                minDp = kind.minDp,
+                rowMinDp = measuredRowMinDp,
+            )
+        } else {
+            RaftResultsListFoldDecision(folded = false, widthDp = baseListWidthDp)
+        }
+    val resultsListFolded = foldDecision.folded
+    val listWidthDp = foldDecision.widthDp
+    val foldReport by rememberUpdatedState(onResultsListFoldedChange)
+    DisposableEffect(Unit) { onDispose { foldReport?.invoke(false) } }
+    SideEffect { foldReport?.invoke(resultsListFolded) }
     // #4394: with nothing open the list shows even when collapsed (else the page is only "Select a
     // conversation"); [collapsed] is kept, so it hides again once something opens.
     val listCollapsed = dualPane && !listFillsRow && collapsed && hasSelection
     val split = dualPane && !listFillsRow && !listCollapsed
-    // #338 step 3: while only the conversation's composer fits above the keyboard, the list steps aside (still
-    // composed, its scroll kept) so the composer runs the window's width; back at once with the keyboard down.
-    val listAside = split && hasSelection && LocalRaftWideKeyboardComposerOnly.current
+    // #338 step 3 & #proj-mobile:#698: while only the conversation's composer fits above the
+    // keyboard, or while the results list folds before clipping, the list steps aside (still
+    // composed, its scroll & filter kept) so the detail runs the full width right of the rail.
+    val listAside = split && hasSelection && (LocalRaftWideKeyboardComposerOnly.current || resultsListFolded)
     // #337: whether the list gives way to the columns open right of the detail (raftSidebarGivesWay), told to the
     // host after each frame while the list stands beside the detail or is collapsed; false once it can't.
     val givesWayReport by rememberUpdatedState(onGivesWayChange)
-    val reportsGivingWay = onGivesWayChange != null && dualPane && !listFillsRow
+    val reportsGivingWay = onGivesWayChange != null && !resultsListFold && dualPane && !listFillsRow
     DisposableEffect(Unit) { onDispose { givesWayReport?.invoke(false) } }
     if (onGivesWayChange != null && !reportsGivingWay) SideEffect { onGivesWayChange(false) }
     val onCrowdsRowChange: ((Boolean) -> Unit)? =
@@ -162,12 +193,18 @@ internal fun RaftAdaptiveListDetailSplit(
                 givesWayReport?.invoke(
                     raftSidebarGivesWay(
                         pointerInput = pointerInput,
-                        windowWidthDp = with(density) { windowSize.width.toDp().value },
-                        windowHeightDp = with(density) { windowSize.height.toDp().value },
+                        windowWidthDp = windowWidthDp,
+                        windowHeightDp = windowHeightDp,
                         crowdsRow = crowds,
                     )
                 )
             }
+        }
+    val onRowMinRoomChange: ((Float) -> Unit)? =
+        if (resultsListFold && dualPane && !listFillsRow) {
+            { minRoom -> if (measuredRowMinDp != minRoom) measuredRowMinDp = minRoom }
+        } else {
+            null
         }
     Box(
         modifier =
@@ -191,6 +228,8 @@ internal fun RaftAdaptiveListDetailSplit(
                             else -> RaftPaneGridLeadingMode.Hidden
                         },
                     onCrowdsRowChange = onCrowdsRowChange,
+                    mainMinDp = detailMainMinDp,
+                    onRowMinRoomChange = onRowMinRoomChange,
                     aside = listAside,
                 ) {
                     if (dualPane && !listCollapsed) {
@@ -202,7 +241,10 @@ internal fun RaftAdaptiveListDetailSplit(
         ) {
             Box(Modifier.fillMaxSize()) {
                 if (split || listCollapsed || hasSelection) {
-                    detailPane(Modifier.fillMaxSize().padding(bottom = detailBottomInset))
+                    val foldBack = onFoldBack?.takeIf { resultsListFolded }
+                    CompositionLocalProvider(LocalRaftResultsListFoldBack provides foldBack) {
+                        detailPane(Modifier.fillMaxSize().padding(bottom = detailBottomInset))
+                    }
                 } else if (!dualPane) {
                     RaftFocusRegionHost(region = RaftFocusRegion.ListPane, modifier = Modifier.fillMaxSize()) {
                         listPane(active)

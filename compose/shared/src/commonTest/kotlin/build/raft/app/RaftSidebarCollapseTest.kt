@@ -7,8 +7,12 @@ import build.raft.app.data.RaftCollapsibleColumn
 import build.raft.app.settings.AppShellRailSavedKey
 import build.raft.app.settings.AppShellRailSearchKey
 import build.raft.app.shell.RaftSidebarCollapseState
+import build.raft.app.shell.RAFT_RESULTS_LIST_ARTIFACT_MIN_DP
+import build.raft.app.shell.RAFT_RESULTS_LIST_MAIN_MIN_DP
 import build.raft.app.shell.appShellCollapsibleColumn
 import build.raft.app.shell.expandRailClickedColumn
+import build.raft.app.shell.raftResultsListFallbackRowMinDp
+import build.raft.app.shell.raftResultsListFoldDecision
 import build.raft.app.shell.raftSidebarGivesWay
 import build.raft.app.shell.raftSidebarToggleShortcut
 import build.raft.app.shell.raftSidebarToggleShortcutLabel
@@ -189,5 +193,91 @@ class RaftSidebarCollapseTest {
         assertFalse(raftSidebarGivesWay(RaftPointerInput.Touch, 1180f, 820f, crowdsRow = true))
         assertFalse(raftSidebarGivesWay(RaftPointerInput.Fine, 820f, 1180f, crowdsRow = true))
         assertFalse(raftSidebarGivesWay(RaftPointerInput.Touch, 1280f, 1600f, crowdsRow = true))
+    }
+
+    @Test
+    fun resultsListFoldsOnTouchPortraitAndBeforeRowClipsWithArtifact480Min() {
+        // Nothing open: never folds, even on touch portrait.
+        assertFalse(
+            raftResultsListFoldDecision(
+                itemOpen = false,
+                touchPortrait = true,
+                roomDp = 687f,
+                widthDp = 380f,
+                minDp = 320f,
+                rowMinDp = RAFT_RESULTS_LIST_MAIN_MIN_DP,
+            ).folded
+        )
+        // Touch tablet in portrait (<1280dp, e.g. iPad Mini 744x1133): always folds whenever an item is open.
+        assertTrue(
+            raftResultsListFoldDecision(
+                itemOpen = true,
+                touchPortrait = true,
+                roomDp = 960f,
+                widthDp = 380f,
+                minDp = 320f,
+                rowMinDp = RAFT_RESULTS_LIST_MAIN_MIN_DP,
+            ).folded
+        )
+        // Fine pointer / landscape at 800dp room:
+        // - Direct Artifact (480dp): 320 + 480 = 800 fits side-by-side at list=320; 799 folds!
+        assertEquals(480f, raftResultsListFallbackRowMinDp(isArtifactDetail = true))
+        assertEquals(360f, raftResultsListFallbackRowMinDp(isArtifactDetail = false))
+        val exactArtifact =
+            raftResultsListFoldDecision(
+                itemOpen = true,
+                touchPortrait = false,
+                roomDp = 800f,
+                widthDp = 380f,
+                minDp = 320f,
+                rowMinDp = RAFT_RESULTS_LIST_ARTIFACT_MIN_DP,
+            )
+        assertFalse(exactArtifact.folded)
+        assertEquals(320f, exactArtifact.widthDp)
+        assertTrue(
+            raftResultsListFoldDecision(
+                itemOpen = true,
+                touchPortrait = false,
+                roomDp = 799f,
+                widthDp = 380f,
+                minDp = 320f,
+                rowMinDp = RAFT_RESULTS_LIST_ARTIFACT_MIN_DP,
+            ).folded
+        )
+        // Same 799dp room with a thread/task (360dp): stands side-by-side at full 380dp.
+        val threadFits =
+            raftResultsListFoldDecision(
+                itemOpen = true,
+                touchPortrait = false,
+                roomDp = 799f,
+                widthDp = 380f,
+                minDp = 320f,
+                rowMinDp = RAFT_RESULTS_LIST_MAIN_MIN_DP,
+            )
+        assertFalse(threadFits.folded)
+        assertEquals(380f, threadFits.widthDp)
+        // Task + Artifact side column (360 + 480 = 840dp) on 1024dp landscape (967dp room): 967 - 320 = 647 < 840 -> folds.
+        assertTrue(
+            raftResultsListFoldDecision(
+                itemOpen = true,
+                touchPortrait = false,
+                roomDp = 967f,
+                widthDp = 380f,
+                minDp = 320f,
+                rowMinDp = 840f,
+            ).folded
+        )
+        // Wide desktop 1220dp room: 1220 - 840 = 380 -> unfolds at full 380dp.
+        val desktopFits =
+            raftResultsListFoldDecision(
+                itemOpen = true,
+                touchPortrait = false,
+                roomDp = 1220f,
+                widthDp = 380f,
+                minDp = 320f,
+                rowMinDp = 840f,
+            )
+        assertFalse(desktopFits.folded)
+        assertEquals(380f, desktopFits.widthDp)
     }
 }

@@ -19,6 +19,7 @@ import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.SharedAdaptiveWorkspaceStore
 import build.raft.app.data.closeDetailCompletely
+import build.raft.app.shell.LocalRaftResultsListFoldBack
 import build.raft.app.shell.RaftArtifactColumnCell
 import build.raft.app.shell.RaftArtifactColumnPane
 import build.raft.app.shell.RaftChildPage
@@ -177,6 +178,7 @@ internal fun RaftActivityArtifactDetailPane(
             region = RaftFocusRegion.SupportingPane,
             modifier = modifier.testTag(ActivityWideArtifactTags.Viewer),
         ) {
+            val foldBack = LocalRaftResultsListFoldBack.current
             RaftArtifactColumnCell(
                 pane = { state.pane },
                 active = active,
@@ -186,6 +188,7 @@ internal fun RaftActivityArtifactDetailPane(
                 openSupporting = { name, data ->
                     currentOnOpenSupporting?.invoke(name, data) ?: shellHost.navigator.openPage(name, data)
                 },
+                covering = foldBack != null,
                 page = page,
             )
         }

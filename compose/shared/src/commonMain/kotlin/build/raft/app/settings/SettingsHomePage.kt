@@ -162,6 +162,7 @@ import build.raft.app.shell.raftServerMenuModel
 import build.raft.app.shell.raftShellStoreScope
 import build.raft.app.shell.raftSideColumnBackAction
 import build.raft.app.shell.raftSideColumnFallbackBack
+import build.raft.app.shell.raftResultsListFallbackRowMinDp
 import build.raft.app.shell.raftSidebarToggleShortcut
 import build.raft.app.shell.raftSidebarToggleShortcutLabel
 import build.raft.app.raftTraceToPlatformLog
@@ -571,7 +572,6 @@ import build.raft.app.shell.appShellBottomTabTapAction
 import build.raft.app.shell.appShellChatDetailShown
 import build.raft.app.shell.appShellChildPagePrewarmPolicy
 import build.raft.app.shell.appShellCloseDroppedRailAppPanel
-import build.raft.app.shell.appShellCollapsibleColumn
 import build.raft.app.shell.expandRailClickedColumn
 import build.raft.app.shell.appShellForegroundVisibleHomeConversationId
 import build.raft.app.appShellHomeCarriesAssistantRow
@@ -5886,7 +5886,7 @@ private fun RaftAppShellReadyContent(
     val appShellTopBar = remember { RaftAppShellTopBarState().apply { drawn = !railWithoutTopBar } }
     // web SidebarToggleRailItem: the column the rail's toggle and ⌘\ / Ctrl+\ collapse here, if any.
     val collapsibleColumn =
-        appShellCollapsibleColumn(
+        sidebarCollapse.activeCollapsibleColumn(
             navRailActive = navRailActive,
             selectedTab = selectedTab,
             selectedHomeDestination = selectedHomeDestination,
@@ -6139,8 +6139,21 @@ private fun RaftAppShellReadyContent(
                     // even when the underlying tab is already selected (Activity -> Search
                     // -> Activity must land back on Activity).
                     railInlineSecondaryDestination = null
-                    // #proj-mobile:#630: the tab's collapsed list comes back; on the tab you are on, what is open stays.
-                    val listExpanded = sidebarCollapse.expandRailClickedColumn(navRailActive, key, selectedHomeDestination)
+                    // #proj-mobile:#630 & #698: the tab's collapsed list comes back; if Activity's
+                    // results list is folded over an open item, tapping Activity again returns to
+                    // the list cleanly.
+                    val closedFoldedActivity =
+                        if (navRailActive && key == "activity" && retainedAppShellSelectedTab(selectedTab) == "activity" && sidebarCollapse.resultsListFolded) {
+                            if (activityArtifactState.isOpen) {
+                                activityArtifactState.close()
+                            } else {
+                                closeActivityTaskDetail()
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    val listExpanded = closedFoldedActivity || sidebarCollapse.expandRailClickedColumn(navRailActive, key, selectedHomeDestination)
                     if (listExpanded) bridge.log("app_shell_sidebar_toggle tab=$key hidden=false from=rail_item")
                     onAppShellTabSelected(key)
                     // Then the tab's place (RaftRailPlaces.kt): Chat's conversation, a list with nothing open.
@@ -7610,8 +7623,10 @@ private fun RaftAppShellReadyContent(
                             }
                         }
                         if (enabled) {
-                            // task #37 / artin task #20: per-kind list width and the split live in
-                            // RaftAdaptiveListDetailSplit.kt.
+                            // task #37 / artin task #20 / #proj-mobile:#698: per-kind list width and
+                            // the split live in RaftAdaptiveListDetailSplit.kt.
+                            val useResultsListFold = listKind == RaftListPaneKind.List
+                            val isDirectArtifact = overrideDetailPane != null
                             RaftAdaptiveListDetailSplit(
                                 kind = listKind,
                                 widths = adaptiveListPaneWidths,
@@ -7634,16 +7649,38 @@ private fun RaftAppShellReadyContent(
                                 // Web: Activity's list with an item open is at most half the row, so the
                                 // conversation or Artifact is never narrower than the list (stdrc).
                                 maxShare = 0.5f.takeIf { collapseColumn == RaftCollapsibleColumn.ActivityList && hasSelection },
-                                // #337: on a portrait tablet the list collapses while it would squeeze the
-                                // conversation under 360 beside the columns open right of it (not saved).
+                                // #337: on a portrait tablet the sidebar collapses while it would squeeze
+                                // the conversation under 360 beside the columns open right of it (not saved).
                                 onGivesWayChange =
-                                    collapseColumn?.let { column ->
+                                    collapseColumn?.takeIf { !useResultsListFold }?.let { column ->
                                         { givesWay ->
                                             if (givesWay != sidebarCollapse.isGivingWay(column)) {
                                                 sidebarCollapse.setGivingWay(column, givesWay)
                                                 bridge.log("app_shell_sidebar_gives_way column=$column givesWay=$givesWay")
                                             }
                                         }
+                                    },
+                                resultsListFold = useResultsListFold,
+                                detailMainMinDp = raftResultsListFallbackRowMinDp(isArtifactDetail = isDirectArtifact),
+                                onResultsListFoldedChange =
+                                    if (useResultsListFold && active) {
+                                        { folded ->
+                                            if (sidebarCollapse.setResultsListFolded(folded)) {
+                                                bridge.log("app_shell_results_list_fold kind=$listKind folded=$folded")
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                onFoldBack =
+                                    if (useResultsListFold) {
+                                        if (isDirectArtifact) {
+                                            { activityArtifactState.close() }
+                                        } else {
+                                            { latestCloseActivityTaskDetail() }
+                                        }
+                                    } else {
+                                        null
                                     },
                                 onResizingChange = { adaptiveListPaneResizing = it },
                                 log = { bridge.log(it) },

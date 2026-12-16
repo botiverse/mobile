@@ -2683,6 +2683,7 @@ private fun ThreadMessagesListContent(
                         if (outlineListWidth > 0.dp) {
                             threadOutlineReserveRailInset(
                                 scale = RaftTheme.scale,
+                                pointerInput = RaftTheme.pointerInput,
                                 listWidth = outlineListWidth,
                                 serverItems = outlineState.serverItems,
                                 serverLoaded = outlineState.loaded,

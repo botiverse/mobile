@@ -2,6 +2,7 @@ package build.raft.app.shell
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.input.key.Key
@@ -59,6 +60,30 @@ internal class RaftSidebarCollapseState(private val store: KeyValueChatLayoutPre
         state.value = givesWay
         if (!givesWay) keptOpen.getValue(column).value = false
     }
+
+    /** Unpersisted layout state while Activity's or Search's results list folds away beside an open item (rd#1684 / slock#19288). */
+    private val resultsListFoldedState = mutableStateOf(false)
+
+    val resultsListFolded: Boolean get() = resultsListFoldedState.value
+
+    fun setResultsListFolded(folded: Boolean): Boolean {
+        if (resultsListFoldedState.value == folded) return false
+        resultsListFoldedState.value = folded
+        return true
+    }
+
+    fun activeCollapsibleColumn(
+        navRailActive: Boolean,
+        selectedTab: String,
+        selectedHomeDestination: String?,
+        railInlineSecondaryDestination: String?,
+    ): RaftCollapsibleColumn? =
+        appShellCollapsibleColumn(
+            navRailActive = navRailActive,
+            selectedTab = selectedTab,
+            selectedHomeDestination = selectedHomeDestination,
+            railInlineSecondaryDestination = railInlineSecondaryDestination,
+        )?.takeUnless { it == RaftCollapsibleColumn.ActivityList && resultsListFolded }
 }
 
 /**
@@ -67,6 +92,69 @@ internal class RaftSidebarCollapseState(private val store: KeyValueChatLayoutPre
  * useSideRoom `TOUCH_PORTRAIT`).
  */
 internal const val RAFT_PORTRAIT_TABLET_MAX_WIDTH_DP = 1280f
+
+/** Narrowest content width for a conversation, reply thread, or task beside a results list (web MAIN_COLUMN_MIN_WIDTH). */
+internal const val RAFT_RESULTS_LIST_MAIN_MIN_DP = 360f
+
+/** Narrowest content width for an Artifact opened directly from Activity or Search (web CHANNEL_SIDE_SECTION_MIN_WIDTH.artifact, slock#19288). */
+internal const val RAFT_RESULTS_LIST_ARTIFACT_MIN_DP = 480f
+
+/** Whether this window is a touch tablet held in portrait under [RAFT_PORTRAIT_TABLET_MAX_WIDTH_DP] (web TOUCH_PORTRAIT_QUERY). */
+internal fun raftIsTouchPortraitTablet(
+    pointerInput: RaftPointerInput,
+    windowWidthDp: Float,
+    windowHeightDp: Float,
+): Boolean =
+    pointerInput == RaftPointerInput.Touch &&
+        windowHeightDp > windowWidthDp &&
+        windowWidthDp < RAFT_PORTRAIT_TABLET_MAX_WIDTH_DP
+
+/**
+ * Fallback row minimum when no row plan is laid out (before first layout, or an Artifact opened
+ * straight from Activity or Search with no conversation row; web `fallbackRowMin`, slock#19288).
+ */
+internal fun raftResultsListFallbackRowMinDp(isArtifactDetail: Boolean): Float =
+    if (isArtifactDetail) RAFT_RESULTS_LIST_ARTIFACT_MIN_DP else RAFT_RESULTS_LIST_MAIN_MIN_DP
+
+/** Result of [raftResultsListFoldDecision] (web `ResultsListFold`, slock#19288 / rd#1684). */
+internal data class RaftResultsListFoldDecision(
+    val folded: Boolean,
+    val widthDp: Float,
+)
+
+/**
+ * Activity / Search results list fold rule (`rd#1684` "A list beside the item it opened",
+ * `slock#19288` `decideResultsListFold`, `#proj-mobile:#698`):
+ * - With nothing open (`!itemOpen`), the list always shows.
+ * - On a touch tablet in portrait under 1280dp (`touchPortrait`), the list always folds whenever
+ *   an item is open.
+ * - Otherwise, the list stands beside the item only while the row right of it keeps every open
+ *   column at its content minimum (`roomDp - minDp >= rowMinDp`), giving way down to `minDp`;
+ *   otherwise it folds. Never saved to preferences.
+ */
+internal fun raftResultsListFoldDecision(
+    itemOpen: Boolean,
+    touchPortrait: Boolean,
+    roomDp: Float,
+    widthDp: Float,
+    minDp: Float,
+    rowMinDp: Float,
+): RaftResultsListFoldDecision {
+    if (!itemOpen) return RaftResultsListFoldDecision(folded = false, widthDp = widthDp)
+    if (touchPortrait || (roomDp > 0f && roomDp - minDp < rowMinDp)) {
+        return RaftResultsListFoldDecision(folded = true, widthDp = widthDp)
+    }
+    val fitted = if (roomDp > 0f) minOf(widthDp, roomDp - rowMinDp).coerceAtLeast(minDp) else widthDp
+    return RaftResultsListFoldDecision(folded = false, widthDp = fitted)
+}
+
+/**
+ * Back action provided to an item opened from Activity or Search while the results list is folded
+ * beside it (web `ContentSlotBackContext`, slock#19288 / `#proj-mobile:#698`). When non-null, the
+ * item's head shows Back in place of `×`, returning to the results list without losing its scroll
+ * or filter state.
+ */
+internal val LocalRaftResultsListFoldBack = compositionLocalOf<(() -> Unit)?> { null }
 
 /**
  * Whether the list column left of the main area gives way to the row (#337, Reef's patrol item 7): on a touch tablet
@@ -85,10 +173,7 @@ internal fun raftSidebarGivesWay(
     windowHeightDp: Float,
     crowdsRow: Boolean,
 ): Boolean =
-    crowdsRow &&
-        pointerInput == RaftPointerInput.Touch &&
-        windowHeightDp > windowWidthDp &&
-        windowWidthDp < RAFT_PORTRAIT_TABLET_MAX_WIDTH_DP
+    crowdsRow && raftIsTouchPortraitTablet(pointerInput, windowWidthDp, windowHeightDp)
 
 @Composable
 internal fun rememberRaftSidebarCollapseState(store: KeyValueChatLayoutPreferenceStore?): RaftSidebarCollapseState =

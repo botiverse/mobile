@@ -95,11 +95,11 @@ import kotlinx.coroutines.launch
 // in a short rail at the list's right edge. Over it a card lists them, a line each, with a
 // tooltip for the rest of the text, its author and time; a row jumps the list there.
 //
-// Mobile scope (artin 2026-11-08): the rail in wide windows only (the app's wide breakpoint, a
-// tablet or the desktop app). A mouse or trackpad opens the card on hover, as the web does; a
-// finger on a tablet taps the rail. Where the rail doesn't show (a phone, a list too narrow for
-// it), the reply thread's ⋯ has Timeline, as the web's on touch: a half-height bottom sheet of
-// the same rows (web OutlineList).
+// Mobile scope (rd#1684 / #proj-raft-ui:#371 / #proj-mobile:#698): the rail is fine-pointer
+// (mouse/trackpad) only and requires a wide list at least 600dp wide (below 600dp the 36dp
+// inset steals too much body width). On touch screens (phones and touch tablets without a
+// mouse/trackpad) or lists narrower than 600dp, the rail never shows and the reply thread's ⋯
+// menu offers Timeline (a half-height bottom sheet of the same rows, web OutlineList).
 
 /** Fewer messages from people than this in a thread (its first message aside), and it has no outline. */
 internal const val ThreadOutlineMinItems = 4
@@ -131,8 +131,8 @@ internal fun threadOutlineOriginJumpStep(
         else -> ThreadOutlineOriginJumpStep.Wait
     }
 
-/** web MIN_LIST_WIDTH: narrower than a thread beside the conversation, where it mostly lives. */
-internal val ThreadOutlineMinListWidth: Dp = 360.dp
+/** web OUTLINE_RAIL_MIN_LIST_WIDTH (`slock#19288` / `rd#1684`): narrower lists use ⋯ → Timeline. */
+internal val ThreadOutlineMinListWidth: Dp = 600.dp
 
 /** web LIVE_PREVIEW_CHARS / LIVE_SOURCE_CHARS: a live row's preview is made as the server makes it. */
 private const val ThreadOutlineLivePreviewChars = 400
@@ -265,11 +265,20 @@ internal fun threadOutlineHasOutline(items: List<ThreadOutlineItem>, leadingMess
     items.count { it.id != leadingMessageId } >= ThreadOutlineMinItems
 
 /**
- * Whether the rail shows: a wide window (the app's wide breakpoint, [RaftScale.Wide]; never a
- * phone), a list at least [ThreadOutlineMinListWidth] wide, and a thread with an outline.
+ * Whether the rail shows (`rd#1684` / `slock#19288` / `#proj-mobile:#698`): a wide window
+ * ([RaftScale.Wide]), a fine pointer ([RaftPointerInput.Fine] — mouse or trackpad; never a touch
+ * screen), a list at least [ThreadOutlineMinListWidth] (600dp) wide, and a thread with an outline.
  */
-internal fun threadOutlineRailShown(scale: RaftScale, listWidth: Dp, hasOutline: Boolean): Boolean =
-    scale == RaftScale.Wide && listWidth >= ThreadOutlineMinListWidth && hasOutline
+internal fun threadOutlineRailShown(
+    scale: RaftScale,
+    pointerInput: RaftPointerInput,
+    listWidth: Dp,
+    hasOutline: Boolean,
+): Boolean =
+    scale == RaftScale.Wide &&
+        pointerInput == RaftPointerInput.Fine &&
+        listWidth >= ThreadOutlineMinListWidth &&
+        hasOutline
 
 /**
  * Whether the message list should reserve [ThreadOutlineRailInset] on its end edge right away:
@@ -283,6 +292,7 @@ internal fun threadOutlineRailShown(scale: RaftScale, listWidth: Dp, hasOutline:
  */
 internal fun threadOutlineReserveRailInset(
     scale: RaftScale,
+    pointerInput: RaftPointerInput,
     listWidth: Dp,
     serverItems: List<ThreadOutlineItem>,
     serverLoaded: Boolean,
@@ -290,7 +300,7 @@ internal fun threadOutlineReserveRailInset(
     origin: RaftThreadMessageItem?,
     loadedMessages: List<RaftThreadMessageItem>,
 ): Boolean {
-    if (scale != RaftScale.Wide || listWidth < ThreadOutlineMinListWidth) return false
+    if (scale != RaftScale.Wide || pointerInput != RaftPointerInput.Fine || listWidth < ThreadOutlineMinListWidth) return false
     if (serverLoaded) {
         return threadOutlineHasOutline(
             threadOutlineItems(serverItems, serverLoaded = true, leadingMessageId, origin, loadedMessages),
@@ -460,7 +470,7 @@ internal fun ThreadOutlineHost(
             threadOutlineItems(state.serverItems, state.loaded, leadingMessageId, origin, messages)
         }
     val hasOutline = threadOutlineHasOutline(items, leadingMessageId)
-    val railShown = threadOutlineRailShown(RaftTheme.scale, listWidth, hasOutline)
+    val railShown = threadOutlineRailShown(RaftTheme.scale, RaftTheme.pointerInput, listWidth, hasOutline)
     SideEffect { state.railShown = railShown }
     DisposableEffect(state) { onDispose { state.railShown = false } }
     // The sheet closes with the thread, and once the rail takes over (the window grew).

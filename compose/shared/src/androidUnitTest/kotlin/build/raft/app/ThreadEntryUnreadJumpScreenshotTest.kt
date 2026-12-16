@@ -27,6 +27,7 @@ import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.PagerManager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.app.data.AppLocale
 import build.raft.app.data.InMemoryRaftKeyValueStore
 import build.raft.app.data.RAFT_ACTIVITY_UNREAD_MMKV_NAMESPACE
@@ -335,6 +336,7 @@ class ThreadEntryUnreadJumpScreenshotTest {
                 ),
             composerPlaceholder = "Reply in thread",
             outlineApi = outlineApi,
+            pointerInput = RaftPointerInput.Fine,
             jumpInputs =
                 ThreadJumpInputs(
                     channelId = REPLY_THREAD_ID,
@@ -405,7 +407,7 @@ class ThreadEntryUnreadJumpScreenshotTest {
                     LocalThreadActionCardSpecHost provides ThreadActionCardSpecHost(viewerUserId = VIEWER_USER_ID),
                     LocalThreadOutlineApi provides null,
                 ) {
-                    RaftDesignSystemTheme {
+                    RaftDesignSystemTheme(forceDark = false) {
                         CompositionLocalProvider(LocalThreadOutlineState provides null) {
                             Box(Modifier.fillMaxSize().background(RaftColor.Canvas)) {
                                 ThreadMessagesList(
@@ -460,6 +462,7 @@ class ThreadEntryUnreadJumpScreenshotTest {
         jumpInputs: ThreadJumpInputs,
         headerDisplay: ThreadHeaderDisplayModel? = null,
         outlineApi: RaftThreadOutlineApi? = null,
+        pointerInput: RaftPointerInput? = null,
         verify: (View) -> Unit,
     ) {
         StringDesc.localeType = locale.stringDescLocaleType
@@ -479,7 +482,7 @@ class ThreadEntryUnreadJumpScreenshotTest {
                     LocalThreadActionCardSpecHost provides ThreadActionCardSpecHost(viewerUserId = VIEWER_USER_ID),
                     LocalThreadOutlineApi provides outlineApi,
                 ) {
-                    RaftDesignSystemTheme {
+                    RaftDesignSystemTheme(forceDark = false, pointerInput = pointerInput) {
                         val outlineChannelId =
                             payload.sourceThreadId?.takeIf { payload.surfaceKind == RaftThreadSurfaceKind.ReplyThread }
                         val outlineState = rememberThreadOutlineState(outlineChannelId)
