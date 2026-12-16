@@ -354,6 +354,10 @@ class SharedActivityStoreJointRowLiveTest {
         // Different message in the exact same millisecond calls off Done so nothing hides silently (slock#19239).
         val sameMsDifferent = swiped.copy(lastMessageId = MessageId("m-10b"), lastMessageAt = SERVED_AT, latestActivitySeq = "9")
         assertEquals(true, activitySwipeDoneHasNewerActivity(swiped, sameMsDifferent))
+
+        // Anchorless unchanged joint row stays reflexive (not newer than itself).
+        val anchorless = swiped.copy(lastMessageId = null, latestActivityMessageId = null)
+        assertEquals(false, activitySwipeDoneHasNewerActivity(anchorless, anchorless))
     }
 
     @Test

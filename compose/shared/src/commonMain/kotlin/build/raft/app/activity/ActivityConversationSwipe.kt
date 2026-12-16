@@ -677,7 +677,9 @@ internal fun activitySwipeDoneHasNewerActivity(swiped: InboxItem, current: Inbox
         return when {
             // Different message whose order cannot be told (same ms or missing time) calls off Done so
             // no message is ever hidden silently (matches web swipeDoneHasNewerActivity, slock#19239).
-            swipedAt != null && currentAt != null -> currentAt >= swipedAt
+            // Anchorless rows (both anchors null) still require strictly newer time so (row, row) stays false.
+            swipedAt != null && currentAt != null ->
+                if (currentAnchor != swipedAnchor) currentAt >= swipedAt else currentAt > swipedAt
             else -> currentAnchor != swipedAnchor || current.jointLatestMessageAt() != swiped.jointLatestMessageAt()
         }
     }
