@@ -75,7 +75,7 @@ internal class RaftSidebarCollapseState(private val store: KeyValueChatLayoutPre
     fun activeCollapsibleColumn(
         navRailActive: Boolean,
         selectedTab: String,
-        selectedHomeDestination: String,
+        selectedHomeDestination: String?,
         railInlineSecondaryDestination: String?,
     ): RaftCollapsibleColumn? =
         appShellCollapsibleColumn(
