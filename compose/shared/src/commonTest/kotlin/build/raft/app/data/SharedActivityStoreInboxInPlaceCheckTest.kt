@@ -3,6 +3,7 @@ package build.raft.app.data
 import build.raft.app.data.realtime.PerReceiverReadStateCheckpoint
 import build.raft.app.data.realtime.PerReceiverStateVersionStore
 import build.raft.app.model.ChannelId
+import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberId
 import build.raft.app.model.MessageId
 import build.raft.app.model.MessageMention
@@ -524,6 +525,10 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         }
         val noFrontier = channelRow.copy(readStateVersion = null)
         assertTrue(servedReadBehindScopes(listOf(noFrontier)) { cases.first().first }.isEmpty(), "a row served without its read frontier")
+        // #raft-architecture:#67 (Tenny 78c9b8a8): joint rows carry no anchor in ActivityLedgerReadState
+        // and are never judged read-behind by seq.
+        val jointServed = served.copy(channelKind = ConversationKind.Joint, channelType = "joint")
+        assertTrue(servedReadBehindScopes(listOf(jointServed)) { cases.first().first }.isEmpty(), "a joint row is not judged read-behind by seq")
     }
 
     private enum class SecondAnswer { Reached, Ahead, ReadChangedUnderIt, BehindTheRead }
