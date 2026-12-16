@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,7 +33,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
@@ -109,9 +107,6 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import build.raft.designsystem.components.RaftButton
-import build.raft.designsystem.components.RaftButtonSize
-import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftDropdownMenu
 import build.raft.designsystem.components.RaftEmptyState
 import build.raft.designsystem.components.RaftEmptyStateDefaults
@@ -1250,92 +1245,10 @@ internal fun RaftDraftRow(
     val openLabel = stringResource(Res.string.common_open)
     val deleteLabel = stringResource(Res.string.common_delete)
     val deleteAction = onDelete?.takeIf { model.canDelete }
-    val inlineDeleteAction = onDelete?.takeIf { model.isFailedSend }
     var pressed by remember(model.key) { mutableStateOf(false) }
     var menuOpen by remember(model.key) { mutableStateOf(false) }
     val hoverSource = rememberRaftInteractionSource()
     val hover = rememberRaftStateOverlay(hoverSource, RaftHoverTier.Cell, selected = selected || pressed || menuOpen)
-    val rowMainContent: @Composable RowScope.() -> Unit = {
-        ActivityConversationLeading(model.leading, model.leadingLabel, agentStatusResolver)
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                modifier = Modifier.height(titleLine),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RaftText(
-                    text = model.title,
-                    modifier = Modifier.weight(1f),
-                    style = typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.foregroundMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (model.editedAt != null) {
-                    RaftRelativeTimestampText(
-                        value = model.editedAt,
-                        timeContext = timeContext,
-                        style = typography.monoMeta.copy(fontFeatureSettings = "tnum"),
-                        color = colors.foregroundHint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        clampFuture = true,
-                        toggleEnabled = false,
-                        modifier = Modifier.widthIn(max = 96.dp),
-                    )
-                }
-            }
-            val markWidth = with(density) { (RaftDraftMarkSize + 4.dp).toSp() }
-            val markHeight = with(density) { RaftDraftMarkSize.toSp() }
-            val markIcon = if (model.isFailedSend) RaftLucideIconName.TriangleAlert else RaftLucideIconName.Pencil
-            val markColor = if (model.isFailedSend) colors.dangerStrong else colors.foregroundHint
-            val inlineContent =
-                remember(markWidth, markHeight, markIcon, markColor) {
-                    mapOf(
-                        RaftDraftMarkInlineId to
-                            InlineTextContent(Placeholder(markWidth, markHeight, PlaceholderVerticalAlign.TextCenter)) {
-                                RaftLucideIcon(
-                                    markIcon,
-                                    Modifier.padding(end = 4.dp).size(RaftDraftMarkSize),
-                                    color = raftArgbHex(markColor),
-                                )
-                            }
-                    )
-                }
-            val danger = colors.dangerStrong
-            val body =
-                remember(model.isFailedSend, failedSendLabel, danger, model.prefix, model.preview) {
-                    buildAnnotatedString {
-                        appendInlineContent(RaftDraftMarkInlineId, alternateText = " ")
-                        if (model.isFailedSend) {
-                            withStyle(SpanStyle(color = danger, fontWeight = FontWeight.Medium)) {
-                                append(failedSendLabel)
-                            }
-                            if (model.prefix != null || model.preview.isNotEmpty()) {
-                                append(" ")
-                            }
-                        }
-                        model.prefix?.let { append("$it ") }
-                        append(model.preview)
-                    }
-                }
-            ActivityExcerptBesideMarks(
-                text = body,
-                // Screen readers hear "Draft:" (or "Failed to send:") where the mark icon is.
-                accessibilityText =
-                    listOfNotNull(
-                        if (model.isFailedSend) failedSendLabel else draftLabel,
-                        model.prefix,
-                        model.preview.takeIf { it.isNotEmpty() },
-                    ).joinToString(" "),
-                style = typography.callout,
-                color = colors.foregroundMuted,
-                inlineContent = inlineContent,
-                lineHeight = bodyLine,
-                marks = {},
-            )
-        }
-    }
     Box(
         modifier =
             modifier
@@ -1362,69 +1275,107 @@ internal fun RaftDraftRow(
                 .raftSafeAreaHorizontalPadding(),
         contentAlignment = Alignment.CenterStart,
     ) {
-        if (inlineDeleteAction != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .activityRowGestures(
+                        gestureKey = "draft-open:${model.key}",
+                        captureMenuAnchor = deleteAction != null,
+                        onClick = onOpen,
+                        onOpenMenu = { if (deleteAction != null) menuOpen = true },
+                        onPressedChange = { pressed = it },
+                    )
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        onClick(label = openLabel) {
+                            onOpen()
+                            true
+                        }
+                    }
+                    .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ActivityConversationLeading(model.leading, model.leadingLabel, agentStatusResolver)
+            Column(modifier = Modifier.weight(1f)) {
                 Row(
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .activityRowGestures(
-                                gestureKey = "draft-open:${model.key}",
-                                captureMenuAnchor = deleteAction != null,
-                                onClick = onOpen,
-                                onOpenMenu = { if (deleteAction != null) menuOpen = true },
-                                onPressedChange = { pressed = it },
-                            )
-                            .semantics(mergeDescendants = true) {
-                                role = Role.Button
-                                onClick(label = openLabel) {
-                                    onOpen()
-                                    true
+                    modifier = Modifier.height(titleLine),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RaftText(
+                        text = model.title,
+                        modifier = Modifier.weight(1f),
+                        style = typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.foregroundMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (model.editedAt != null) {
+                        RaftRelativeTimestampText(
+                            value = model.editedAt,
+                            timeContext = timeContext,
+                            style = typography.monoMeta.copy(fontFeatureSettings = "tnum"),
+                            color = colors.foregroundHint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            clampFuture = true,
+                            toggleEnabled = false,
+                            modifier = Modifier.widthIn(max = 96.dp),
+                        )
+                    }
+                }
+                val markWidth = with(density) { (RaftDraftMarkSize + 4.dp).toSp() }
+                val markHeight = with(density) { RaftDraftMarkSize.toSp() }
+                val markIcon = if (model.isFailedSend) RaftLucideIconName.TriangleAlert else RaftLucideIconName.Pencil
+                val markColor = if (model.isFailedSend) colors.dangerStrong else colors.foregroundHint
+                val inlineContent =
+                    remember(markWidth, markHeight, markIcon, markColor) {
+                        mapOf(
+                            RaftDraftMarkInlineId to
+                                InlineTextContent(Placeholder(markWidth, markHeight, PlaceholderVerticalAlign.TextCenter)) {
+                                    RaftLucideIcon(
+                                        markIcon,
+                                        Modifier.padding(end = 4.dp).size(RaftDraftMarkSize),
+                                        color = raftArgbHex(markColor),
+                                    )
+                                }
+                        )
+                    }
+                val danger = colors.dangerStrong
+                val body =
+                    remember(model.isFailedSend, failedSendLabel, danger, model.prefix, model.preview) {
+                        buildAnnotatedString {
+                            appendInlineContent(RaftDraftMarkInlineId, alternateText = " ")
+                            if (model.isFailedSend) {
+                                withStyle(SpanStyle(color = danger, fontWeight = FontWeight.Medium)) {
+                                    append(failedSendLabel)
+                                }
+                                if (model.prefix != null || model.preview.isNotEmpty()) {
+                                    append(" ")
                                 }
                             }
-                            .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    content = rowMainContent,
-                )
-                RaftButton(
-                    text = deleteLabel,
-                    onClick = inlineDeleteAction,
-                    variant = RaftButtonVariant.Ghost,
-                    size = RaftButtonSize.Compact,
-                    modifier =
-                        Modifier
-                            .padding(end = 16.dp)
-                            .testTag("draft-row-delete-${model.key}"),
+                            model.prefix?.let { append("$it ") }
+                            append(model.preview)
+                        }
+                    }
+                ActivityExcerptBesideMarks(
+                    text = body,
+                    // Screen readers hear "Draft:" (or "Failed to send:") where the mark icon is.
+                    accessibilityText =
+                        listOfNotNull(
+                            if (model.isFailedSend) failedSendLabel else draftLabel,
+                            model.prefix,
+                            model.preview.takeIf { it.isNotEmpty() },
+                        ).joinToString(" "),
+                    style = typography.callout,
+                    color = colors.foregroundMuted,
+                    inlineContent = inlineContent,
+                    lineHeight = bodyLine,
+                    marks = {},
                 )
             }
-        } else {
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .activityRowGestures(
-                            gestureKey = "draft-open:${model.key}",
-                            captureMenuAnchor = deleteAction != null,
-                            onClick = onOpen,
-                            onOpenMenu = { if (deleteAction != null) menuOpen = true },
-                            onPressedChange = { pressed = it },
-                        )
-                        .semantics(mergeDescendants = true) {
-                            role = Role.Button
-                            onClick(label = openLabel) {
-                                onOpen()
-                                true
-                            }
-                        }
-                        .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                content = rowMainContent,
-            )
         }
         if (deleteAction != null) {
             RaftDropdownMenu(
