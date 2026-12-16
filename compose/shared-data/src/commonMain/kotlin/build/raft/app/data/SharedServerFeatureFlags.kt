@@ -532,6 +532,17 @@ const val MOBILE_THREAD_OPEN_GAP_HOLD_V0_FEATURE_FLAG_KEY: String = "mobile_thre
 const val MOBILE_THREAD_MERGE_SYNC_CORE_V0_FEATURE_FLAG_KEY: String = "mobile_thread_merge_sync_core_v0"
 
 /**
+ * Thread replies SyncCore normalized render-time join and declarative hydration
+ * (#raft-architecture:#87, Steps 2–3): reads thread reply previews from the session-scoped
+ * `SyncCoreThreadRepliesStore` into normalized `replyMetadataByParentId` (with synchronous 0-RTT
+ * `peekPageProjections` and `inlineReplies` stripped from `ThreadTimelineSlice`) instead of
+ * relying on denormalized `RaftThreadMessageItem.inlineReplies`. Per server, default OFF
+ * (unresolved or missing evaluates false); decoupled from [MOBILE_THREAD_MERGE_SYNC_CORE_V0_FEATURE_FLAG_KEY]
+ * and remotely killable without a release.
+ */
+const val MOBILE_THREAD_REPLIES_SYNC_CORE_V0_FEATURE_FLAG_KEY: String = "mobile_thread_replies_sync_core_v0"
+
+/**
  * Sync Core silent background prefetch, Phase 1 (#proj-mobile:#604, RFC v2; default OFF): while a channel
  * is open, the latest page of the task conversations and reply threads in its viewport is fetched in the
  * background ([SyncCoreBackgroundPrefetchQueue], `X-Raft-Prefetch: p1`) into the stores their open reads,
@@ -699,6 +710,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MOBILE_THREAD_OPEN_GAP_HOLD_V0_FEATURE_FLAG_KEY,
     // Thread screen merge via :message-sync-core (#wg-mobile-feedback:#378, default OFF; killable without release).
     MOBILE_THREAD_MERGE_SYNC_CORE_V0_FEATURE_FLAG_KEY,
+    // Thread replies SyncCore normalized read path (#raft-architecture:#87, default OFF; decoupled from #378).
+    MOBILE_THREAD_REPLIES_SYNC_CORE_V0_FEATURE_FLAG_KEY,
     // Sync Core silent background prefetch, Phase 1 (#proj-mobile:#604, default OFF).
     MOBILE_SYNC_CORE_PREFETCH_V0_FEATURE_FLAG_KEY,
     // Agent status chips above the composer (#proj-mobile:#640, default OFF; on for internal servers).
@@ -1370,6 +1383,10 @@ class SharedServerFeatureFlags(
     /** Thread screen merge via `:message-sync-core` ([MOBILE_THREAD_MERGE_SYNC_CORE_V0_FEATURE_FLAG_KEY]): per server, default OFF. */
     @RaftCoreInternalApi fun isThreadMergeSyncCoreEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, MOBILE_THREAD_MERGE_SYNC_CORE_V0_FEATURE_FLAG_KEY)
+
+    /** Thread replies SyncCore normalized read path ([MOBILE_THREAD_REPLIES_SYNC_CORE_V0_FEATURE_FLAG_KEY]): per server, default OFF. */
+    @RaftCoreInternalApi fun isThreadRepliesSyncCoreEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, MOBILE_THREAD_REPLIES_SYNC_CORE_V0_FEATURE_FLAG_KEY)
 
     /** `sync:resume` held-message refresh arm ([MOBILE_SYNC_RESUME_REFRESH_FEATURE_FLAG_KEY]): per server, default OFF. */
     @RaftCoreInternalApi fun isSyncResumeRefreshEnabled(serverId: ServerId?): Boolean =

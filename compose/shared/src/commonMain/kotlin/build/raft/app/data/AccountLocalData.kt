@@ -85,8 +85,8 @@ internal class AccountLocalData(
         jointActorRefStore?.clearAll()
         jointConnectionsCache().clearMemory()
         agentDetailCache.clearMemory()
-        threadRepliesSyncStore?.clearMemory()
         replyWindowCache?.clearMemory()
+        threadRepliesSyncStore?.clearMemory()
         threadPayloadStore.clearAll()
         build.raft.app.raftFilePreviewAttachmentUrlCache().clear()
         clearViewerMemoryCaches()
@@ -131,16 +131,16 @@ internal class AccountLocalData(
             )
         homeSavedStateCache.clear()
         threadPayloadStore.clearAll()
-        threadRepliesSyncStore?.clearMemory()
         replyWindowCache?.clearMemory()
+        threadRepliesSyncStore?.clearMemory()
         serverIds.forEach { serverId ->
             val cleanServer = serverId.trim()
             if (cleanServer.isNotEmpty()) {
                 offlineResourceCache.wipeServer(cleanServer, cleanAccount)
                 homeRowHints.dropServer(cleanServer, cleanAccount)
                 activityFirstPages.dropServer(cleanServer, cleanAccount)
-                threadRepliesSyncStore?.dropServer(cleanServer, cleanAccount)
                 replyWindowCache?.dropServer(cleanServer, cleanAccount)
+                threadRepliesSyncStore?.dropServer(cleanServer, cleanAccount)
             }
         }
         clearViewerMemoryCaches()
@@ -192,8 +192,8 @@ internal class AccountLocalData(
         homeRowHints.dropServer(serverId, accountId)
         activityFirstPages.dropServer(serverId, accountId)
         notificationPreferences.dropServer(serverId, accountId)
-        threadRepliesSyncStore?.dropServer(serverId, accountId)
         replyWindowCache?.dropServer(serverId, accountId)
+        threadRepliesSyncStore?.dropServer(serverId, accountId)
         besideMemory?.dropServer(serverId, accountId)
         artifactsHomeFilters?.dropServer(serverId, accountId)
         artifactsHomeSettledSeen?.dropServer(serverId, accountId)

@@ -285,7 +285,12 @@ internal class ThreadRealtimeFolding(
                     val owner = visiblePayloadOwnerScopeId
                     if (!sessionServerId.isNullOrBlank() && !currentUserId.isNullOrBlank() &&
                         owner != null && owner == readStateOwner && (event.serverId == null || event.serverId?.value == sessionServerId)) {
-                        readStateProjection.observe(currentPayload, owner, event.scopes)
+                        readStateProjection.observe(
+                            payload = currentPayload,
+                            ownerScopeId = owner,
+                            scopes = event.scopes,
+                            replyMetadataByParentId = currentState().replyMetadataByParentId,
+                        )
                         val emitted = reducePayloadPatch(cachePayload = true) { payload ->
                             readStateProjection.project(payload, owner)
                         }
@@ -360,22 +365,60 @@ internal class ThreadRealtimeFolding(
                             "envelope=${envelope?.let { "${it.parentScopeServerId}:${it.parentScopeKind}:${it.parentScopeId}" }.orEmpty()}"
                     )
                 }
-                if (event is ThreadReplyUpdated && acceptedRepliesProjection != null) {
-                    dataSource.recordReplyWindows(listOf(acceptedRepliesProjection))
-                    if (repliesPageIdentity != null) {
-                        dataSource.mirrorLiveThreadReplyUpdatedToSyncCore(repliesPageIdentity, event)
+                val currentProvenance = dataSource.currentReplyCacheProvenance()
+                val syncCoreRepliesEnabled =
+                    dataSource.hasThreadRepliesSyncStore &&
+                        dataSource.isThreadRepliesSyncCoreEnabledFor(currentSession?.currentServerId)
+                if (event is ThreadReplyUpdated) {
+                    if (syncCoreRepliesEnabled) {
+                        if (repliesPageIdentity != null) {
+                            dataSource.mirrorLiveThreadReplyUpdatedToSyncCore(
+                                page = repliesPageIdentity,
+                                event = event,
+                                writeThrough = true,
+                                expectedProvenance = currentProvenance,
+                            )
+                        }
+                    } else if (acceptedRepliesProjection != null) {
+                        dataSource.recordReplyWindows(listOf(acceptedRepliesProjection))
+                        if (repliesPageIdentity != null) {
+                            dataSource.mirrorLiveThreadReplyUpdatedToSyncCore(
+                                page = repliesPageIdentity,
+                                event = event,
+                                writeThrough = false,
+                                expectedProvenance = currentProvenance,
+                            )
+                        }
                     }
                 }
-                if (event is ThreadUpdated && acceptedRepliesProjection != null) {
-                    dataSource.recordReplyWindows(listOf(acceptedRepliesProjection))
-                    if (repliesPageIdentity != null) {
-                        dataSource.mirrorLiveThreadUpdatedToSyncCore(repliesPageIdentity, event)
+                if (event is ThreadUpdated) {
+                    if (syncCoreRepliesEnabled) {
+                        if (repliesPageIdentity != null) {
+                            dataSource.mirrorLiveThreadUpdatedToSyncCore(
+                                page = repliesPageIdentity,
+                                event = event,
+                                writeThrough = true,
+                                expectedProvenance = currentProvenance,
+                            )
+                        }
+                    } else if (acceptedRepliesProjection != null) {
+                        dataSource.recordReplyWindows(listOf(acceptedRepliesProjection))
+                        if (repliesPageIdentity != null) {
+                            dataSource.mirrorLiveThreadUpdatedToSyncCore(
+                                page = repliesPageIdentity,
+                                event = event,
+                                writeThrough = false,
+                                expectedProvenance = currentProvenance,
+                            )
+                        }
                     }
-                    event.latestReply?.let { reply ->
-                        dataSource.seedAcceptedRealtimeThreadReplyAuthorProfile(
-                            serverId = currentSession?.currentServerId,
-                            reply = reply
-                        )
+                    if (acceptedRepliesProjection != null) {
+                        event.latestReply?.let { reply ->
+                            dataSource.seedAcceptedRealtimeThreadReplyAuthorProfile(
+                                serverId = currentSession?.currentServerId,
+                                reply = reply
+                            )
+                        }
                     }
                 }
                 if (event is ThreadUpdated) {

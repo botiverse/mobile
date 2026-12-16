@@ -454,6 +454,7 @@ internal data class ThreadPendingLocalDeletes(
 /** Projects [pending] optimistic deletes onto [this] timeline slice (zero work when empty). */
 internal fun ThreadTimelineSlice.withPendingLocalDeletes(
     pending: ThreadPendingLocalDeletes,
+    replyMetadataByParentId: Map<String, ThreadReplyMetadata> = emptyMap(),
 ): ThreadTimelineSlice {
     if (pending.isEmpty) return this
     var changed = false
@@ -462,7 +463,11 @@ internal fun ThreadTimelineSlice.withPendingLocalDeletes(
             for (message in messages) {
                 if (message.id in pending.hiddenForMe && !message.hiddenForMe) {
                     changed = true
-                    if (message.keepsHiddenForMePlaceholder()) {
+                    val replyMeta = replyMetadataByParentId[message.id]
+                    val hasRepliesHint =
+                        (replyMeta?.replyCount ?: 0) > 0 ||
+                            (replyMeta?.inlineReplies?.replyCount ?: 0) > 0
+                    if (message.keepsHiddenForMePlaceholder(serverHint = hasRepliesHint)) {
                         add(message.asHiddenForMePlaceholder())
                     }
                     continue

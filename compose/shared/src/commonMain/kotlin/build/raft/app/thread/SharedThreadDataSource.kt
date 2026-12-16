@@ -108,6 +108,7 @@ import build.raft.app.network.sync.ThreadDurableEnteredPage
 import build.raft.app.network.sync.ThreadDurableRequestStamp
 import build.raft.app.network.sync.ThreadRepliesAcceptedProjection
 import build.raft.app.network.sync.ThreadRepliesPageIdentity
+import build.raft.app.network.sync.ThreadReplyScopeProjection
 import build.raft.app.network.sync.UnifiedScopeProjection
 import build.raft.messagesync.core.ScopeGapFetchPlan
 import build.raft.messagesync.core.ViewportGapRequest
@@ -220,6 +221,8 @@ internal class SharedThreadDataSource(
     private val isThreadOpenGapHoldEnabled: (serverId: String?) -> Boolean = { false },
     /** #wg-mobile-feedback:#378: per-server `mobile_thread_merge_sync_core_v0` gate (default OFF). */
     private val isThreadMergeSyncCoreEnabled: (serverId: String?) -> Boolean = { false },
+    /** #raft-architecture:#87: per-server `mobile_thread_replies_sync_core_v0` gate (default OFF). */
+    private val isThreadRepliesSyncCoreEnabled: (serverId: String?) -> Boolean = { false },
     /** RFC v9 §6.3 Guardrail 3: blocks cached display on same-account re-login before channel-list reconciliation. */
     private val isDurableReadBlockedByReLoginReconcile: (environmentId: String, serverId: String, principalId: String) -> Boolean = { _, _, _ -> false },
     /** Unified Message Sync Engine Phase 1b: ingests accepted channel thread summary previews off-Main. */
@@ -289,6 +292,21 @@ internal class SharedThreadDataSource(
         )
     }
 
+    internal fun seedSyncCoreReplyAuthorProfiles(
+        serverId: String?,
+        projections: Collection<ThreadReplyScopeProjection>,
+        source: String = "sync_core_thread_replies",
+    ) {
+        if (projections.isEmpty()) return
+        val scopedServerId = serverId?.trim()?.takeIf { it.isNotBlank() }?.let(::ServerId) ?: return
+        serverMembersStore?.seedThreadReplyAuthorProfiles(
+            serverId = scopedServerId,
+            projections = projections,
+            source = source,
+            diagnosticsLogger = diagnosticsLogger,
+        )
+    }
+
     constructor(
         networkApi: SharedThreadNetworkApi,
         sessionStore: RaftAuthSessionStore,
@@ -331,6 +349,7 @@ internal class SharedThreadDataSource(
         isUnifiedMessageStoreEnabled: (serverId: String?) -> Boolean = { false },
         isThreadOpenGapHoldEnabled: (serverId: String?) -> Boolean = { false },
         isThreadMergeSyncCoreEnabled: (serverId: String?) -> Boolean = { false },
+        isThreadRepliesSyncCoreEnabled: (serverId: String?) -> Boolean = { false },
         isDurableReadBlockedByReLoginReconcile: (environmentId: String, serverId: String, principalId: String) -> Boolean = { _, _, _ -> false },
         onIngestChannelSummaries: ((ReplyCacheProvenance, Collection<ThreadRepliesAcceptedProjection>) -> Unit)? = null,
         onReplyThreadMaterialized: ((ReplyCacheProvenance, oldThreadId: String, resolvedThreadId: String) -> Unit)? = null,
@@ -374,6 +393,7 @@ internal class SharedThreadDataSource(
         isUnifiedMessageStoreEnabled = isUnifiedMessageStoreEnabled,
         isThreadOpenGapHoldEnabled = isThreadOpenGapHoldEnabled,
         isThreadMergeSyncCoreEnabled = isThreadMergeSyncCoreEnabled,
+        isThreadRepliesSyncCoreEnabled = isThreadRepliesSyncCoreEnabled,
         isDurableReadBlockedByReLoginReconcile = isDurableReadBlockedByReLoginReconcile,
         onIngestChannelSummaries = onIngestChannelSummaries,
         onReplyThreadMaterialized = onReplyThreadMaterialized,
@@ -1039,6 +1059,8 @@ internal class SharedThreadDataSource(
 
     internal fun isThreadMergeSyncCoreEnabledFor(serverId: String?): Boolean = isThreadMergeSyncCoreEnabled(serverId)
 
+    internal fun isThreadRepliesSyncCoreEnabledFor(serverId: String?): Boolean = isThreadRepliesSyncCoreEnabled(serverId)
+
     internal fun refreshHeldFactsMergeFor(serverId: String?): ThreadHeldFactsMerge =
         if (isThreadMergeSyncCoreEnabledFor(serverId)) {
             ThreadHeldFactsMerge.SyncCore
@@ -1193,12 +1215,40 @@ internal class SharedThreadDataSource(
     internal fun mirrorLiveThreadUpdatedToSyncCore(
         page: ThreadRepliesPageIdentity,
         event: ThreadUpdated,
-    ) = durableCacheGateway.mirrorLiveThreadUpdatedToSyncCore(page, event, writeThrough = false)
+        writeThrough: Boolean = false,
+        expectedProvenance: ReplyCacheProvenance? = null,
+    ) =
+        durableCacheGateway.mirrorLiveThreadUpdatedToSyncCore(
+            page = page,
+            event = event,
+            writeThrough = writeThrough,
+            expectedProvenance = expectedProvenance,
+        )
 
     internal fun mirrorLiveThreadReplyUpdatedToSyncCore(
         page: ThreadRepliesPageIdentity,
         event: ThreadReplyUpdated,
-    ) = durableCacheGateway.mirrorLiveThreadReplyUpdatedToSyncCore(page, event, writeThrough = false)
+        writeThrough: Boolean = false,
+        expectedProvenance: ReplyCacheProvenance? = null,
+    ) =
+        durableCacheGateway.mirrorLiveThreadReplyUpdatedToSyncCore(
+            page = page,
+            event = event,
+            writeThrough = writeThrough,
+            expectedProvenance = expectedProvenance,
+        )
+
+    internal fun peekSyncCoreReplyProjectionsIfCurrent(
+        page: ThreadRepliesPageIdentity,
+        expectedProvenance: ReplyCacheProvenance,
+    ): Map<String, ThreadReplyScopeProjection> =
+        durableCacheGateway.peekSyncCoreReplyProjectionsIfCurrent(page, expectedProvenance)
+
+    internal fun observeSyncCoreReplyProjectionsIfCurrent(
+        page: ThreadRepliesPageIdentity,
+        expectedProvenance: ReplyCacheProvenance,
+    ): StateFlow<Map<String, ThreadReplyScopeProjection>>? =
+        durableCacheGateway.observeSyncCoreReplyProjectionsIfCurrent(page, expectedProvenance)
 
     internal fun seedLocalCacheReplyWindowsIfCurrent(
         page: ThreadRepliesPageIdentity,

@@ -649,7 +649,7 @@ internal fun threadMessageMenuShowsReplyInThread(
     if (!capabilities.reply) return false
     val inlineReplies =
         threadInlineReplyPresentationForMessage(
-            model = message.inlineReplies,
+            model = replyMetadata.inlineReplies ?: message.inlineReplies,
             replyMetadata = replyMetadata,
             hasDraft = hasReplyDraft,
             showReplyAction = slice.showReplyActions,

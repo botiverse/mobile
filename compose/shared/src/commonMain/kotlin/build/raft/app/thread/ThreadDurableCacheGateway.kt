@@ -38,6 +38,7 @@ import build.raft.app.network.sync.ThreadRepliesAuthoritativeSnapshot
 import build.raft.app.network.sync.ThreadRepliesPageIdentity
 import build.raft.app.network.sync.ThreadRepliesReadModel
 import build.raft.app.network.sync.ThreadRepliesScopeIdentity
+import build.raft.app.network.sync.ThreadReplyScopeProjection
 import build.raft.app.network.sync.UnifiedScopeProjection
 import build.raft.app.network.sync.initialThreadRepliesReadModel
 import build.raft.app.network.sync.toThreadMessageItem
@@ -674,9 +675,11 @@ internal class ThreadDurableCacheGateway(
         page: ThreadRepliesPageIdentity,
         event: ThreadUpdated,
         writeThrough: Boolean = false,
+        expectedProvenance: ReplyCacheProvenance? = null,
     ) {
         val syncStore = durableLastKnownReader?.threadRepliesSyncStore ?: return
         val provenance = currentReplyCacheProvenance() ?: return
+        if (expectedProvenance != null && provenance != expectedProvenance) return
         if (page.principalId != provenance.principalId || page.serverId != provenance.serverId) return
         syncStore.ingestLiveThreadUpdated(
             environmentId = provenance.environmentId,
@@ -690,9 +693,11 @@ internal class ThreadDurableCacheGateway(
         page: ThreadRepliesPageIdentity,
         event: ThreadReplyUpdated,
         writeThrough: Boolean = false,
+        expectedProvenance: ReplyCacheProvenance? = null,
     ) {
         val syncStore = durableLastKnownReader?.threadRepliesSyncStore ?: return
         val provenance = currentReplyCacheProvenance() ?: return
+        if (expectedProvenance != null && provenance != expectedProvenance) return
         if (page.principalId != provenance.principalId || page.serverId != provenance.serverId) return
         syncStore.ingestLiveThreadReplyUpdated(
             environmentId = provenance.environmentId,
@@ -757,6 +762,24 @@ internal class ThreadDurableCacheGateway(
             threadChannelId = threadChannelId,
             model = model,
         )
+    }
+
+    internal fun peekSyncCoreReplyProjectionsIfCurrent(
+        page: ThreadRepliesPageIdentity,
+        expectedProvenance: ReplyCacheProvenance,
+    ): Map<String, ThreadReplyScopeProjection> {
+        val syncStore = durableLastKnownReader?.threadRepliesSyncStore ?: return emptyMap()
+        if (!isCurrentReplyCacheProvenance(expectedProvenance)) return emptyMap()
+        return syncStore.peekPageProjections(expectedProvenance.environmentId, page)
+    }
+
+    internal fun observeSyncCoreReplyProjectionsIfCurrent(
+        page: ThreadRepliesPageIdentity,
+        expectedProvenance: ReplyCacheProvenance,
+    ): StateFlow<Map<String, ThreadReplyScopeProjection>>? {
+        val syncStore = durableLastKnownReader?.threadRepliesSyncStore ?: return null
+        if (!isCurrentReplyCacheProvenance(expectedProvenance)) return null
+        return syncStore.observePageProjections(expectedProvenance.environmentId, page)
     }
 
     internal suspend fun touchDurableUserAccess(scope: SyncScopeKey) {

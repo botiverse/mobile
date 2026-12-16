@@ -1357,10 +1357,11 @@ private fun ThreadMessageCardContent(
         LocalThreadPendingReactionVisuals.current.any { (key, visual) ->
             key.messageId == message.id && visual.reaction.count > 0
         }
+    val inlineRepliesModel = replyMetadata.inlineReplies ?: message.inlineReplies
     val inlineReplyPresentation =
-        remember(message.inlineReplies, replyMetadata, hasReplyDraft, showReplyAction) {
+        remember(inlineRepliesModel, replyMetadata, hasReplyDraft, showReplyAction) {
             threadInlineReplyPresentationForMessage(
-                model = message.inlineReplies,
+                model = inlineRepliesModel,
                 replyMetadata = replyMetadata,
                 hasDraft = hasReplyDraft,
                 showReplyAction = showReplyAction,

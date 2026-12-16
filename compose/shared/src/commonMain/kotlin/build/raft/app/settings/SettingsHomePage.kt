@@ -9699,6 +9699,7 @@ private fun rememberHomeActivityReplyThreadPrewarmDataSource(
             isUnifiedMessageStoreEnabled = sharedStores::isUnifiedMessageStoreEnabled,
             isThreadOpenGapHoldEnabled = sharedStores::isThreadOpenGapHoldEnabled,
             isThreadMergeSyncCoreEnabled = sharedStores::isThreadMergeSyncCoreEnabled,
+            isThreadRepliesSyncCoreEnabled = sharedStores::isThreadRepliesSyncCoreEnabled,
             isDurableReadBlockedByReLoginReconcile = sharedStores::isDurableReadBlockedByReLoginReconcile,
             onIngestChannelSummaries = sharedStores::ingestChannelSummaryPreviewsAsync,
             onReplyThreadMaterialized = sharedStores::clearStaleThreadPreviewsOnMaterializedIdAsync,
