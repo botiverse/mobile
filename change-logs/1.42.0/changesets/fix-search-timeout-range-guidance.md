@@ -2,6 +2,7 @@
 type: fixed
 area: search
 platforms: [android, ios, desktop]
+pull_request: 6957
 rollout: full
 ---
 
