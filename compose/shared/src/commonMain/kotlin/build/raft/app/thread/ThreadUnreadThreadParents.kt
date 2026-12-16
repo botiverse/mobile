@@ -5,8 +5,8 @@ import build.raft.app.data.DataResult
 import build.raft.app.data.InboxFetchReason
 import build.raft.app.data.RaftStaleReadRecovery
 import build.raft.app.data.ThreadListSnapshot
-import build.raft.app.data.isRwOverloadedError
-import build.raft.app.data.rwRetryAfterMillis
+import build.raft.app.data.isRwOverloadedOrRateLimitedError
+import build.raft.app.data.staleRetryAfterMillis
 import build.raft.app.data.withInboxFetchReason
 import build.raft.app.resolve
 import build.raft.app.resolveThreadRouteIdentity
@@ -83,7 +83,7 @@ internal class ThreadUnreadThreadParents(
             // Task #164: the read warehouse being behind is temporary. Ids it could not resolve
             // (an overload, or a remembered list that may predate them) may be asked again by the
             // next trigger; every other answer stays final for this page, as before.
-            val rwStale = result?.isRwOverloadedError == true ||
+            val rwStale = result?.isRwOverloadedOrRateLimitedError == true ||
                 (result as? DataResult.Content)?.data?.staleReason != null
             if (threads == null) {
                 if (rwStale) {
@@ -129,7 +129,7 @@ internal class ThreadUnreadThreadParents(
     private fun scheduleUnreadThreadParentsRecovery(ids: Set<String>, result: DataResult<ThreadListSnapshot>?) {
         val retryAfterMillis =
             (result as? DataResult.Content)?.data?.staleRetryAfterMillis
-                ?: (result as? DataResult.Error)?.error?.rwRetryAfterMillis
+                ?: (result as? DataResult.Error)?.error?.staleRetryAfterMillis
         unreadThreadParentsRecovery.schedule(retryAfterMillis) {
             resolve(ids, fetchReason = InboxFetchReason.Visibility)
             true

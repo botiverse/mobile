@@ -726,16 +726,15 @@ class SharedHomeShellStore(
     }
 
     fun clear() {
+        val droppedAfterDrop: String?
         synchronized(freshnessLock) {
             freshnessObserveJob?.cancel()
             freshnessObserveJob = null
             freshnessCatchUpJob?.cancel()
             freshnessCatchUpJob = null
-            val droppedAfterDrop = pendingAfterDropServerId
+            droppedAfterDrop = pendingAfterDropServerId
             pendingAfterDropServerId = null
-            if (droppedAfterDrop != null) {
-                afterDropCatchUpScheduler?.cancel(HOME_SHELL_AFTER_DROP_SOURCE, droppedAfterDrop)
-            }
+            pendingAfterDropToken += 1L
             freshnessCatchUpInFlight = false
             homeCatchUpGeneration += 1L
             _homeCatchUpInFlight.value = false
@@ -743,6 +742,9 @@ class SharedHomeShellStore(
             freshnessServerId = null
             onFreshnessCatchUpTriggered = { _, _, _, _ -> }
             freshnessGate.reset()
+        }
+        if (droppedAfterDrop != null) {
+            afterDropCatchUpScheduler?.cancel(afterDropSource, droppedAfterDrop)
         }
         jobs.forEach(Job::cancel)
     }
