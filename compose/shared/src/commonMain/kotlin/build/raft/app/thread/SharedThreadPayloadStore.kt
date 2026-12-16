@@ -76,7 +76,7 @@ internal data class OpenThreadHeldSnapshot(
  */
 internal fun RaftThreadScreenPayload.isBehindDeliveredMessage(delivered: ThreadDeliveredMessage?): Boolean {
     if (delivered == null) return false
-    if (messages.any { it.id == delivered.messageId }) return false
+    if (delivered.messageId.isNotBlank() && messages.any { it.id == delivered.messageId }) return false
     val newest = newestServerSeqOrNull() ?: return false
     return newest < delivered.seq
 }

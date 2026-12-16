@@ -18,6 +18,7 @@ import build.raft.app.data.withReadMutationSenderGuard
 import build.raft.app.data.RaftMessageDbDispatcher
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.HomeChannelRow
+import build.raft.app.data.HomeConversationRow
 import build.raft.app.data.HomeSnapshot
 import build.raft.app.data.HomeSnapshotLookup
 import build.raft.app.data.ThreadActionResult
@@ -757,6 +758,81 @@ internal class SharedThreadDataSource(
             )
         }
         return frontierMaxReadSeq?.let { ThreadPreReadUnreadSeed(serverMaxReadSeq = it) }
+    }
+
+    /**
+     * #proj-mobile:#687: newest server message Home already knows for [routeIdentity], so a stale
+     * durable stand-in is marked `durableTailGapKnown` even after cold start when no in-process
+     * realtime `message:new` arrived for this conversation. Joint channels/threads/tasks are
+     * excluded because cross-server seq namespaces are not directly comparable.
+     */
+    internal fun immediateHomeDeliveredMessageOrNull(
+        serverId: String?,
+        routeIdentity: ThreadRouteIdentity,
+        parentChannelId: String? = null,
+        isJointConversation: Boolean = false,
+    ): ThreadDeliveredMessage? {
+        if (
+            isJointConversation ||
+                routeIdentity.channelKind?.trim()?.equals("joint", ignoreCase = true) == true ||
+                routeIdentity.parentConversationKind == ConversationKind.Joint
+        ) {
+            return null
+        }
+        val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val snapshot = immediateHomeSnapshotLookupProvider?.invoke(ServerId(cleanServerId))?.snapshot ?: return null
+        val targetId = routeIdentity.timelineChannelId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        fun HomeConversationRow.isJointRow(): Boolean =
+            kind == ConversationKind.Joint ||
+                !jointChannelId.isNullOrBlank() ||
+                channelType?.trim()?.equals("joint", ignoreCase = true) == true
+        val resolvedParentId =
+            snapshot.followedThreadUnread[targetId]?.parentChannelId?.value?.trim()?.takeIf { it.isNotEmpty() }
+                ?: parentChannelId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: routeIdentity.parentKey?.substringBefore(':')?.trim()?.takeIf { it.isNotEmpty() }
+        val parentIsJoint =
+            resolvedParentId != null &&
+                snapshot.channels.any { row ->
+                    (row.channelId.value == resolvedParentId || row.threadId.value == resolvedParentId) &&
+                        row.isJointRow()
+                }
+        if (routeIdentity.surfaceKind == RaftThreadSurfaceKind.ReplyThread) {
+            if (parentIsJoint) return null
+            val latestSeq = snapshot.unreadLatestActivitySeqs[targetId]?.takeIf { it > 0L } ?: return null
+            return ThreadDeliveredMessage(messageId = "", seq = latestSeq)
+        }
+        val row: HomeConversationRow? =
+            snapshot.channels.firstOrNull { it.channelId.value == targetId || it.threadId.value == targetId }
+                ?: snapshot.directMessages.firstOrNull { it.channelId.value == targetId || it.threadId.value == targetId }
+        if (row != null) {
+            if (row.isJointRow()) return null
+            val latestSeq =
+                listOfNotNull(
+                    row.lastMessageSeq?.takeIf { it > 0L },
+                    snapshot.unreadLatestActivitySeqs[targetId]?.takeIf { it > 0L },
+                ).maxOrNull() ?: return null
+            val latestMessageId =
+                if (row.lastMessageSeq == latestSeq) row.lastMessageId?.value?.trim().orEmpty() else ""
+            return ThreadDeliveredMessage(messageId = latestMessageId, seq = latestSeq)
+        }
+        val lounge =
+            snapshot.directMessages.firstNotNullOfOrNull { dm ->
+                dm.lounge?.takeIf { it.channelId.value == targetId }
+            }
+                ?: snapshot.standaloneLounges.firstOrNull { it.lounge.channelId.value == targetId }?.lounge
+        if (lounge != null) {
+            val latestSeq =
+                listOfNotNull(
+                    lounge.lastMessageSeq?.takeIf { it > 0L },
+                    snapshot.unreadLatestActivitySeqs[targetId]?.takeIf { it > 0L },
+                ).maxOrNull() ?: return null
+            val latestMessageId =
+                if (lounge.lastMessageSeq == latestSeq) lounge.lastMessageId?.value?.trim().orEmpty() else ""
+            return ThreadDeliveredMessage(messageId = latestMessageId, seq = latestSeq)
+        }
+        if (parentIsJoint) return null
+        val fallbackSeq = snapshot.unreadLatestActivitySeqs[targetId]?.takeIf { it > 0L } ?: return null
+        return ThreadDeliveredMessage(messageId = "", seq = fallbackSeq)
     }
 
     internal suspend fun captureReplyCacheProducerContext(): ReplyCacheProducerContext? =

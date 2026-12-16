@@ -65,6 +65,15 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 
+internal enum class ThreadDurableStandInSource {
+    /** Backed by canonical SQLite durable rows only. */
+    Durable,
+    /** Backed by canonical SQLite durable rows with newer Activity/preview seeds appended at the tail. */
+    DurableWithAppendedSeed,
+    /** Activity open seed / preview stubs only (`standInEmpty` / 0 canonical SQLite rows). */
+    ActivitySeedOnly,
+}
+
 @Serializable
 internal data class RaftThreadScreenPayload(
     val instanceId: String = "",
@@ -100,11 +109,19 @@ internal data class RaftThreadScreenPayload(
     val durableHasNewerStored: Boolean = false,
     /**
      * #proj-mobile:#601: the durable stand-in is known to miss newer messages below its newest row (a
-     * message realtime or a resume delivered that it does not hold, or a reply preview past its stored
-     * tail), so its tail is not the conversation's latest. Meaningful only with [durableLastKnown].
+     * message realtime or a resume delivered that it does not hold, a newer Home seq, an Activity/reply
+     * preview past its stored tail, or fewer local replies than knownReplyCount), so its tail is not the
+     * conversation's latest. Meaningful only with [durableLastKnown].
      */
     @Transient
     val durableTailGapKnown: Boolean = false,
+    /**
+     * #proj-mobile:#687: distinguishes canonical SQLite durable frames from Activity/preview-only
+     * cold seeds and durable frames with newer Activity/preview seeds appended to the tail.
+     * Meaningful only with [durableLastKnown].
+     */
+    @Transient
+    val durableStandInSource: ThreadDurableStandInSource = ThreadDurableStandInSource.Durable,
     /**
      * True while the last main timeline load (not a page of older/newer messages) failed transiently —
      * a network error or an unusable answer. Set and cleared only by the refresh result, so recovery

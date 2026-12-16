@@ -867,4 +867,224 @@ class ThreadOpenTraceTest {
         durableSession.onFrame(rows, durableInputs)
         assertEquals(ThreadOpenEnd.Timeout, durableSession.end)
     }
+
+    @Test
+    fun durableTraceEmitsSeedOnlyAndSeedAppendedWhileKeepingCacheDurable() {
+        var now = 0L
+        val rows = FakeFrameRows(listOf(FakeRow("m1", offset = 0, size = 100)))
+
+        val seedOnly =
+            ThreadOpenTraceSession(
+                surfaceKind = "thread",
+                openKind = "latest",
+                sampleRate = 1.0,
+                recordCondition = "trace_sample",
+                viewKey = "view-seed-only",
+                nowMs = { now },
+                nowEpochMs = { 1_794_391_200_000L + now },
+                random = Random(21),
+            )
+        seedOnly.onFrame(
+            rows,
+            ThreadOpenFrameInputs().apply {
+                density = 2f
+                status = "content"
+                messageRows = 1
+                durableLastKnown = true
+                durableSeedOnly = true
+                durableSeedAppended = false
+                positioned = true
+            },
+        )
+        seedOnly.finish(ThreadOpenEnd.Left, t = 20L)
+        assertEquals("durable", seedOnly.summaryAttrs()["cache"])
+        assertEquals(true, seedOnly.summaryAttrs()["seed_only"])
+        assertEquals(false, seedOnly.summaryAttrs()["seed_appended"])
+
+        val seedAppended =
+            ThreadOpenTraceSession(
+                surfaceKind = "channel",
+                openKind = "latest",
+                sampleRate = 1.0,
+                recordCondition = "trace_sample",
+                viewKey = "view-seed-appended",
+                nowMs = { now },
+                nowEpochMs = { 1_794_391_200_000L + now },
+                random = Random(22),
+            )
+        seedAppended.onFrame(
+            rows,
+            ThreadOpenFrameInputs().apply {
+                density = 2f
+                status = "content"
+                messageRows = 2
+                durableLastKnown = true
+                durableSeedOnly = false
+                durableSeedAppended = true
+                positioned = true
+            },
+        )
+        seedAppended.finish(ThreadOpenEnd.Left, t = 20L)
+        assertEquals("durable", seedAppended.summaryAttrs()["cache"])
+        assertEquals(false, seedAppended.summaryAttrs()["seed_only"])
+        assertEquals(true, seedAppended.summaryAttrs()["seed_appended"])
+
+        val memory =
+            ThreadOpenTraceSession(
+                surfaceKind = "channel",
+                openKind = "latest",
+                sampleRate = 1.0,
+                recordCondition = "trace_sample",
+                viewKey = "view-memory-no-seed-attrs",
+                nowMs = { now },
+                nowEpochMs = { 1_794_391_200_000L + now },
+                random = Random(23),
+            )
+        memory.onFrame(
+            rows,
+            ThreadOpenFrameInputs().apply {
+                density = 2f
+                status = "content"
+                messageRows = 2
+                durableLastKnown = false
+                positioned = true
+            },
+        )
+        memory.finish(ThreadOpenEnd.Left, t = 20L)
+        assertEquals("memory", memory.summaryAttrs()["cache"])
+        assertFalse("seed_only" in memory.summaryAttrs())
+        assertFalse("seed_appended" in memory.summaryAttrs())
+    }
+
+    @Test
+    fun chromeOnlyMovementCountsInLegacyShiftButZeroInContentShift() {
+        var now = 0L
+        val session =
+            ThreadOpenTraceSession(
+                surfaceKind = "channel",
+                openKind = "focused",
+                sampleRate = 1.0,
+                recordCondition = "trace_sample",
+                viewKey = "view-chrome-only-shift",
+                nowMs = { now },
+                nowEpochMs = { 1_794_391_200_000L + now },
+                random = Random(24),
+            )
+        val inputs =
+            ThreadOpenFrameInputs().apply {
+                density = 2f
+                status = "content"
+                messageRows = 2
+                durableLastKnown = true
+                backgroundRefreshing = true
+                positioned = true
+            }
+        session.onFrame(
+            FakeFrameRows(
+                rows =
+                    listOf(
+                        FakeRow("m1", offset = 100, size = 100),
+                        FakeRow(ThreadBottomScrollPaddingListItemKey, offset = 200, size = 32),
+                    ),
+            ),
+            inputs,
+        )
+
+        // Anchor m1 stays at offset 100 while bottom padding moves +300px (+150dp) off below.
+        now = 16L
+        inputs.ownerScrollCount = 1
+        inputs.ownerTag = ThreadViewportOwnerTag.ReadingAnchor
+        session.onFrame(
+            FakeFrameRows(
+                rows =
+                    listOf(
+                        FakeRow("m1", offset = 100, size = 100),
+                        FakeRow(ThreadBottomScrollPaddingListItemKey, offset = 500, size = 32),
+                    ),
+            ),
+            inputs,
+        )
+        session.finish(ThreadOpenEnd.Left, t = 32L)
+
+        // Legacy shift_* stays unchanged for trend continuity; content_shift_* reports 0.
+        assertEquals(1, session.shiftCount)
+        assertEquals(150.0, session.summaryAttrs()["shift_sum_dp"])
+        assertEquals(150.0, session.shiftAttrs(0)["delta_dp"])
+        assertEquals(0, session.contentShiftCount)
+        assertEquals(0.0, session.summaryAttrs()["content_shift_sum_dp"])
+        assertEquals(0.0, session.summaryAttrs()["content_shift_max_dp"])
+        assertEquals(0, session.summaryAttrs()["content_shifts_after_positioned"])
+        assertEquals(0.0, session.shiftAttrs(0)["content_delta_dp"])
+    }
+
+    @Test
+    fun contentRowMovementTracksContentShiftParallelToLegacyShift() {
+        var now = 0L
+        val session =
+            ThreadOpenTraceSession(
+                surfaceKind = "thread",
+                openKind = "latest",
+                sampleRate = 1.0,
+                recordCondition = "trace_sample",
+                viewKey = "view-content-shift-merge",
+                nowMs = { now },
+                nowEpochMs = { 1_794_391_200_000L + now },
+                random = Random(25),
+            )
+        val inputs =
+            ThreadOpenFrameInputs().apply {
+                density = 2f
+                status = "content"
+                messageRows = 2
+                durableLastKnown = true
+                backgroundRefreshing = true
+                positioned = true
+            }
+        session.onFrame(
+            FakeFrameRows(
+                rows =
+                    listOf(
+                        FakeRow("m1", offset = 100, size = 100),
+                        FakeRow(ThreadBottomScrollPaddingListItemKey, offset = 200, size = 32),
+                    ),
+                totalItems = 2,
+            ),
+            inputs,
+        )
+
+        // Content row m1 moves +120px (+60dp) across frame 1 and +100px (+50dp) across frame 2 with same cause.
+        now = 16L
+        session.onFrame(
+            FakeFrameRows(
+                rows =
+                    listOf(
+                        FakeRow("m1", offset = 220, size = 100),
+                        FakeRow(ThreadBottomScrollPaddingListItemKey, offset = 360, size = 32),
+                    ),
+                totalItems = 3,
+            ),
+            inputs,
+        )
+        now = 32L
+        session.onFrame(
+            FakeFrameRows(
+                rows =
+                    listOf(
+                        FakeRow("m1", offset = 320, size = 100),
+                        FakeRow(ThreadBottomScrollPaddingListItemKey, offset = 520, size = 32),
+                    ),
+                totalItems = 4,
+            ),
+            inputs,
+        )
+        session.finish(ThreadOpenEnd.Left, t = 48L)
+
+        assertEquals(1, session.shiftCount)
+        assertEquals(1, session.contentShiftCount)
+        assertEquals(1, session.contentShiftsAfterPositioned)
+        assertEquals(110.0, session.summaryAttrs()["content_shift_sum_dp"])
+        assertEquals(110.0, session.summaryAttrs()["content_shift_max_dp"])
+        assertEquals(110.0, session.shiftAttrs(0)["content_delta_dp"])
+        assertEquals(160.0, session.summaryAttrs()["shift_sum_dp"])
+    }
 }

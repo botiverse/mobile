@@ -440,6 +440,28 @@ internal suspend fun applyUnifiedLocalThreadOpen(
             mergedTimeline.messages.size >= effectiveKnownReplyCount
 
     val hasContent = mergedTimeline.messages.isNotEmpty() || resolvedOrigin != null
+    val previewAppended =
+        previewStubPastStoredTail(
+            mergedMessages = mergedTimeline.messages,
+            previewSuppliedIds = mergedTimeline.previewSuppliedIds,
+            canonicalMessageIds = canonicalMessages.map { it.id },
+        )
+    val previewOnly = canonicalMessages.isEmpty() && mergedTimeline.messages.isNotEmpty()
+    // #proj-mobile:#687: when durable SQLite reaches the start of a reply thread yet holds fewer
+    // replies than knownReplyCount, newer replies are missing below the stored tail.
+    val knownReplyCountGap =
+        isReplyThread &&
+            baseReachedOldest &&
+            canonicalMessages.isNotEmpty() &&
+            effectiveKnownReplyCount != null &&
+            effectiveKnownReplyCount > 0 &&
+            mergedTimeline.messages.size < effectiveKnownReplyCount
+    val resolvedStandInSource =
+        when {
+            previewOnly -> ThreadDurableStandInSource.ActivitySeedOnly
+            previewAppended -> ThreadDurableStandInSource.DurableWithAppendedSeed
+            else -> baseDurablePayload?.durableStandInSource ?: ThreadDurableStandInSource.Durable
+        }
     return workingBase.copy(
         status = if (hasContent) "content" else workingBase.status,
         originMessage = resolvedOrigin,
@@ -448,15 +470,14 @@ internal suspend fun applyUnifiedLocalThreadOpen(
         originNeedsSilentHydration = originNeedsSilentHydration,
         messages = mergedTimeline.messages,
         durableLastKnown = true,
-        // #proj-mobile:#601: a preview stub newer than every stored message sits past an unproven gap
-        // (seq is sparse: nothing proves the messages between), so the stored tail is not the latest.
+        // #proj-mobile:#601 / #687: a preview stub newer than every stored message sits past an
+        // unproven gap (seq is sparse: nothing proves the messages between), and a complete-prefix
+        // reply window shorter than knownReplyCount is missing newer replies.
         durableTailGapKnown =
             (baseDurablePayload?.durableTailGapKnown == true) ||
-                previewStubPastStoredTail(
-                    mergedMessages = mergedTimeline.messages,
-                    previewSuppliedIds = mergedTimeline.previewSuppliedIds,
-                    canonicalMessageIds = canonicalMessages.map { it.id },
-                ),
+                previewAppended ||
+                knownReplyCountGap,
+        durableStandInSource = resolvedStandInSource,
         durableReachedOldest = baseReachedOldest,
         canLoadMoreBefore =
             if (isReplyThread && (baseReachedOldest || knownRepliesCoveredLocally)) {

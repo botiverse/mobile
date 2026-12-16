@@ -1352,6 +1352,7 @@ private fun ThreadMessagesListContent(
                             scrollInProgress = listState.isScrollInProgress,
                             ownerLive = !listState.isRetired && !stackPageLeavingRef.value,
                             placementSettled = readingAnchorPlacementSettledState.value,
+                            listScrollable = listState.canScrollForward || listState.canScrollBackward,
                         )
                     },
                     preferredMessageId = {
@@ -2058,6 +2059,7 @@ private fun ThreadMessagesListContent(
                     scrollInProgress = listState.isScrollInProgress,
                     ownerLive = !listState.isRetired && !stackPageLeavingRef.value,
                     placementSettled = readingAnchorPlacementSettledState.value,
+                    listScrollable = listState.canScrollForward || listState.canScrollBackward,
                 )
             val readingAnchorHoldsTarget =
                 if (!readingAnchorOwns) {
