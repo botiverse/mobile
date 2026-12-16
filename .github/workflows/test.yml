@@ -403,6 +403,10 @@ jobs:
         shell: bash
         run: scripts/check_system_notice_v1_vector.sh
 
+      - name: Guard Web/mobile sticker pack & stickerText.v1 vector
+        shell: bash
+        run: scripts/check_sticker_pack_v1_vector.sh
+
       - name: Guard server/mobile Activity-unread fixture
         shell: bash
         run: scripts/check_server_activity_unread_fixture.sh
