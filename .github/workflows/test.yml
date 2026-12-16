@@ -379,6 +379,10 @@ jobs:
         shell: bash
         run: scripts/check_canonical_message_v2_reaction_vector.sh
 
+      - name: Guard Web/mobile canonical-action-metadata v7 vector
+        shell: bash
+        run: scripts/check_canonical_action_metadata_v7_vector.sh
+
       - name: Guard Web/mobile human pixel-avatar vector
         shell: bash
         run: scripts/check_human_pixel_avatar_vector.sh

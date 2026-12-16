@@ -7,7 +7,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/** Commit-A structural gate for the complete schema-v6 ledger; no decoder/normalizer behavior lives here. */
+/** Commit-A structural gate for the complete schema-v7 ledger; no decoder/normalizer behavior lives here. */
 class CanonicalMessageV2ManifestGateTest {
     private val manifestBytes: ByteArray by lazy {
         checkNotNull(javaClass.getResourceAsStream("/$CANONICAL_MESSAGE_FULL_V2_MANIFEST_RESOURCE")) {
@@ -45,14 +45,6 @@ class CanonicalMessageV2ManifestGateTest {
         assertShape("messageRef", MessageRefV2::class.java)
         assertShape("replyScopeRef", ReplyScopeRefV2::class.java)
         assertShape("\$.replyMembership", ReplyMembershipV2::class.java)
-        assertShape("\$.fact.actionMetadata{action-card}", CanonicalActionMetadataV2.ActionCard::class.java, true)
-        assertShape("actionCard.action", CanonicalActionCardActionV2::class.java)
-        assertShape("actionCard.result", CanonicalActionCardResultV2::class.java)
-        assertShape("\$.fact.actionMetadata{forwarded-bundle}", CanonicalActionMetadataV2.ForwardedBundle::class.java, true)
-        assertShape("forwardedBundle.items[]", CanonicalForwardedBundleItemV2::class.java)
-        assertShape("forwardedBundle.items[].author", CanonicalForwardedAuthorSnapshotV2::class.java)
-        assertShape("forwardedBundle.items[].target", CanonicalForwardedTargetSnapshotV2::class.java)
-        assertShape("forwardedBundle.items[].attachments[]", CanonicalForwardedAttachmentSnapshotV2::class.java)
         assertShape("viewerOverlay", VersionedViewerOverlayV1::class.java)
         assertShape("viewerOverlay.payload{reactions}", ViewerOverlayPayloadV1.Reactions::class.java, true)
     }

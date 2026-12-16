@@ -119,24 +119,6 @@ data class RaftMessageCard(
             .ifEmpty { meta.systemNotice()?.toMessageMetadata().orEmpty() }
 }
 
-/**
- * Whether [key] belongs to one of the non-`action-card` `actionMetadata` projections that
- * schema-v6 V2 degrades to `actionMetadata = null` on write (`#proj-mobile:#687`). Used by
- * reactive V2 merge so a degraded V2 envelope never wipes live card/notice metadata off screen
- * while still allowing removed `actionCard.*` or ad-hoc keys to clear.
- */
-@RaftCoreInternalApi fun isCanonicalV2UnpersistedActionMetadataKey(key: String): Boolean =
-    key.startsWith(MessageCardMetadataPrefix) ||
-        isMessageUiMetadataKey(key) ||
-        isVoiceCallRecordMetadataKey(key) ||
-        isChannelAnnouncementNoticeMetadataKey(key) ||
-        isTaskAssignmentNoticeMetadataKey(key) ||
-        isTaskAmendNoticeMetadataKey(key) ||
-        isTaskStatusNoticeMetadataKey(key) ||
-        isDeliveryHoldNoticeMetadataKey(key) ||
-        isDelegatedReceiptMetadataKey(key) ||
-        isSystemNoticeMetadataKey(key)
-
 /** The card revision a projected message carries; null when it is not a card message. */
 @RaftCoreInternalApi fun messageCardRevisionOf(metadata: Map<String, String>): Int? = metadata[MessageCardMetadataRevision]?.toIntOrNull()
 

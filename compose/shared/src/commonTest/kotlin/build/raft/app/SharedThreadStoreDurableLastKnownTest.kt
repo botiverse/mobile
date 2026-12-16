@@ -15,6 +15,7 @@ import build.raft.app.data.ThreadReplyCacheIdentitySnapshot
 import build.raft.app.data.WireMessage
 import build.raft.app.data.buildSharedThreadPayloadFromMessagesPage
 import build.raft.app.network.sync.CanonicalActionMetadataV2
+import build.raft.app.network.sync.toJsonObject
 import build.raft.app.network.sync.CanonicalConversationContextV2
 import build.raft.app.network.sync.CanonicalMessageEnvelopeV2
 import build.raft.app.network.sync.CanonicalMessageNodeV2
@@ -894,7 +895,7 @@ class SharedThreadStoreDurableLastKnownTest {
                         messageType = "chat",
                         createdAt = "2026-05-19T16:00:00Z",
                         senderName = "Owner A",
-                        actionMetadata = actionMetadata,
+                        actionMetadata = actionMetadata?.toJsonObject(),
                     ),
                     context = CanonicalConversationContextV2.TopLevel(TopLevelScopeRefV2.Channel("server-1", "channel-1")),
                 ),

@@ -8,7 +8,6 @@ import build.raft.app.network.sync.CanonicalMessageFoldInput
 import build.raft.app.network.sync.CanonicalMessageFoldKind
 import build.raft.app.network.sync.CanonicalMessageV2BaselineCoordinator
 import build.raft.app.network.sync.CanonicalMessageV2DecodeResult
-import build.raft.app.network.sync.CanonicalMessageV2DegradedActionMetadataRegistry
 import build.raft.app.network.sync.CanonicalMessageV2EnvelopeConversion
 import build.raft.app.network.sync.CanonicalMessageV2GenerationEngine
 import build.raft.app.network.sync.CanonicalMessageV2ProductionCanary
@@ -17,6 +16,7 @@ import build.raft.app.network.sync.CanonicalMessageV2SnapshotCommitObserver
 import build.raft.app.network.sync.ProductionFace
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
 import build.raft.app.network.sync.SyncScopeKey
+import build.raft.app.network.sync.canonicalActionMetadataKindOrNull
 import build.raft.app.network.sync.decodeCanonicalMessageV2
 import build.raft.app.network.sync.decodeCanonicalMessageWire
 import build.raft.app.network.sync.encodeCanonicalMessageV2
@@ -196,60 +196,49 @@ class CanonicalMessageV2ActionCardResultTest {
     }
 
     @Test
-    fun aKeyItsKindDoesNotTakeIsDroppedNotTheCard() = runTest {
-        // A channel result carrying feedback / app keys, a feedback result carrying channel / app keys, and a
-        // key no kind has: each keeps only its own kind's keys.
+    fun opaqueStoragePreservesExtraResultKeysAndRenderDegradesBadFieldTypesGracefully() = runTest {
+        // Under schema v7, storage keeps actionMetadata as opaque JSON without kind allowlists;
+        // render-time decoding (`WireActionCardMetadataSerializer`) drops incompatible field types
+        // and unknown result kinds cleanly without dropping the card or message row.
         val channel = convert(
             doneChannelCreateCard.withResult(
                 """{"kind":"channel","id":"$CHANNEL_ID","name":"launch","ticketId":"t","clientId":"c","somethingNew":1}""",
             ),
         )
-        assertEquals(CanonicalActionCardResultV2(kind = "channel", id = CHANNEL_ID, name = "launch"), channel.card().result)
+        val channelItem = assertNotNull(channel.toThreadMessageItem(currentUserId = null))
+        assertEquals("channel", channelItem.metadata["actionCard.resultKind"])
+        assertEquals(CHANNEL_ID, channelItem.metadata["actionCard.resultId"])
+        assertEquals("launch", channelItem.metadata["actionCard.resultName"])
 
-        val feedback = convert(
-            doneFeedbackCard.withResult(
-                """{"kind":"product-feedback","ticketId":"$TICKET","reference":null,"source":"web",""" +
-                    """"id":"x","channelId":"y","addedHumanIds":["u"],"clientId":"c","somethingNew":{"a":1}}""",
-            ),
-        )
-        assertEquals(CanonicalActionCardResultV2(kind = "product-feedback", ticketId = TICKET, source = "web"), feedback.card().result)
-        val bytes = encodeCanonicalMessageV2(feedback, partition.serverId)
-        assertFalse("\"reference\"" in bytes, "wire null on an optional key is absent, never null")
-        assertFalse("somethingNew" in bytes)
-
-        // A wrong type drops only that key; a kind the App does not know keeps only its kind.
         val typed = convert(
             doneAppRegistrationCard.withResult(
                 """{"kind":"integration-app-registration","clientId":7,"clientName":"Acme CRM","scopes":"all","unsafeDemoUrlOverride":"yes"}""",
             ),
         )
-        assertEquals(CanonicalActionCardResultV2(kind = "integration-app-registration", clientName = "Acme CRM"), typed.card().result)
-        val future = convert(doneChannelCreateCard.withResult("""{"kind":"future-kind","id":"x","name":"y"}"""))
-        assertEquals(CanonicalActionCardResultV2(kind = "future-kind"), future.card().result)
+        val typedItem = assertNotNull(typed.toThreadMessageItem(currentUserId = null))
+        assertEquals("integration-app-registration", typedItem.metadata["actionCard.resultKind"])
+        assertEquals("Acme CRM", typedItem.metadata["actionCard.resultName"])
 
-        // A result without a kind is dropped; the done card stays.
+        val future = convert(doneChannelCreateCard.withResult("""{"kind":"future-kind","id":"x","name":"y"}"""))
+        val futureItem = assertNotNull(future.toThreadMessageItem(currentUserId = null))
+        assertEquals("future-kind", futureItem.metadata["actionCard.resultKind"])
+
         val kindless = convert(doneFeedbackCard.withResult("""{"ticketId":"$TICKET"}"""))
-        assertEquals("executed", kindless.card().state)
-        assertNull(kindless.card().result)
+        val kindlessItem = assertNotNull(kindless.toThreadMessageItem(currentUserId = null))
+        assertEquals("executed", kindlessItem.metadata["actionCard.state"])
+        assertNull(kindlessItem.metadata["actionCard.resultKind"])
     }
 
     @Test
-    fun theDiskStaysExactAndAPlainResultKeepsItsSchema6Bytes() = runTest {
+    fun schemaV7DiskRejectsMissingOrBlankActionMetadataKindAndNonObjects() = runTest {
         val channel = convert(doneChannelCreateCard)
         val bytes = encodeCanonicalMessageV2(channel, partition.serverId)
-        assertTrue(
-            """"result":{"kind":"channel","id":"$CHANNEL_ID","name":"launch","channelId":null,"channelName":null,"addedHumanIds":[],"addedAgentIds":[]}""" in bytes,
-            bytes,
-        )
-        val feedbackBytes = encodeCanonicalMessageV2(convert(doneFeedbackCard), partition.serverId)
-        // Reverse: stored bytes a producer could never write are still refused on read.
+        assertTrue(""""schemaVersion":7""" in bytes, bytes)
+        assertTrue(""""kind":"action-card"""" in bytes, bytes)
         listOf(
-            bytes.replace("\"name\":\"launch\",", "\"name\":\"launch\",\"ticketId\":\"t\","),
-            feedbackBytes.replace("\"source\":\"android\"", "\"source\":null"),
-            feedbackBytes.replace("\"source\":\"android\"", "\"source\":\"android\",\"somethingNew\":1"),
-            feedbackBytes.replace("\"source\":\"android\"", "\"source\":\"android\",\"clientId\":\"c\""),
-            feedbackBytes.replace("\"executedByUserId\":\"user-1\"", "\"executedByUserId\":null"),
-            feedbackBytes.replace(",\"addedAgentIds\":[]", ""),
+            bytes.replace(""""kind":"action-card",""", ""),
+            bytes.replace(""""kind":"action-card"""", """"kind":"  """"),
+            bytes.replace(""""kind":"action-card"""", """"kind":123"""),
         ).forEach { tampered ->
             assertIs<CanonicalMessageV2DecodeResult.Rejected>(decodeCanonicalMessageV2(tampered, partition.serverId), tampered)
         }
@@ -283,7 +272,9 @@ class CanonicalMessageV2ActionCardResultTest {
             rawMessages = page,
         )
         val envelope = assertIs<CanonicalMessageV2PageConversion.Converted>(conversion, conversion.toString()).envelopes.single()
-        val bundle = assertIs<CanonicalActionMetadataV2.ForwardedBundle>(envelope.fact.actionMetadata)
+        val bundle = assertIs<CanonicalActionMetadataV2.ForwardedBundle>(
+            lenientCardJson.decodeFromJsonElement(CanonicalActionMetadataV2.serializer(), assertNotNull(envelope.fact.actionMetadata)),
+        )
         val item = bundle.items.single()
         assertEquals("Ship it", item.content)
         assertEquals("Ada", item.author?.name)
@@ -292,14 +283,14 @@ class CanonicalMessageV2ActionCardResultTest {
     }
 
     @Test
-    fun unrecognizedActionMetadataKindsWriteWithoutHolesAndRecordKinds() = runTest {
+    fun schemaV7PersistsEveryActionMetadataKindOpaquelyWithoutHolesAndFallsBackUnknownKinds() = runTest {
         val page = Json.parseToJsonElement(
             "[" + listOf(
                 node("m1", 1, null),
-                node("m2", 2, """{"kind":"message-card","revision":1,"card":{"version":1,"root":"r","elements":{}}}"""),
+                node("m2", 2, """{"kind":"message-card","revision":1,"card":{"version":1,"root":"r","elements":{"r":{"type":"Text","props":{"text":"hello"}}}}}"""),
                 node("m3", 3, """{"kind":"task-assignment","taskNumber":7,"actor":{"type":"agent","id":"a1"},"assignee":{"type":"agent","id":"a2"}}"""),
                 node("m4", 4, """{"kind":"task-status","version":1,"taskNumber":7,"status":"done","actor":{"kind":"agent","id":"$AGENT_ID","fallback":"Reef"},"title":"Ship"}"""),
-                node("m5", 5, """{"kind":"system-notice","version":1,"lines":[]}"""),
+                node("m5", 5, """{"kind":"system-notice","version":1,"lines":[{"key":"systemNotice.test.plain","text":{"en":"Channel updated"}}]}"""),
                 node("m6", 6, """{"kind":"future-unknown-kind","version":1,"payload":{"a":1}}"""),
             ).joinToString(",") + "]",
         ) as JsonArray
@@ -316,92 +307,77 @@ class CanonicalMessageV2ActionCardResultTest {
         assertNull(rows.firstRefusal)
         assertEquals(listOf("m1", "m2", "m3", "m4", "m5", "m6"), rows.envelopes.map { it.fact.id })
         assertEquals(
-            mapOf(
-                "m2" to "message-card",
-                "m3" to "task-assignment",
-                "m4" to "task-status",
-                "m5" to "system-notice",
-                "m6" to "future-unknown-kind",
-            ),
-            rows.degradedActionMetadataKindByFactId,
+            listOf(null, "message-card", "task-assignment", "task-status", "system-notice", "future-unknown-kind"),
+            rows.envelopes.map { it.fact.actionMetadata?.canonicalActionMetadataKindOrNull() },
         )
 
-        // Every degraded row is persisted as an ordinary schema-v6 row (`actionMetadata = null`),
-        // round-trips strictly through the v6 codec, and renders its plain fallback content.
+        // Every row round-trips strictly through the v7 codec; known kinds project their metadata
+        // and unknown kinds fall back cleanly to `message.content`.
         rows.envelopes.forEach { envelope ->
-            assertNull(envelope.fact.actionMetadata)
             val bytes = encodeCanonicalMessageV2(envelope, partition.serverId)
             val decoded = assertIs<CanonicalMessageV2DecodeResult.Accepted>(decodeCanonicalMessageV2(bytes, partition.serverId), bytes)
             assertEquals(envelope, decoded.envelope)
             val projected = assertNotNull(decoded.envelope.toThreadMessageItem(currentUserId = "user-1"))
             assertEquals("card ${envelope.fact.id}", projected.body)
+            when (envelope.fact.id) {
+                "m1", "m6" -> assertTrue(projected.metadata.isEmpty(), "expected fallback text for ${envelope.fact.id}")
+                "m2" -> assertNotNull(projected.metadata["messageCard.card"])
+                "m3" -> assertNotNull(taskAssignmentNoticeOf(projected.metadata))
+                "m4" -> assertNotNull(taskStatusNoticeOf(projected.metadata))
+                "m5" -> assertNotNull(systemNoticeOf(projected.metadata))
+            }
         }
     }
 
     @Test
-    fun enterPageWithUnknownActionMetadataKindCommitsAtHeadAndRecordsRegistry() = runTest {
-        CanonicalMessageV2DegradedActionMetadataRegistry.clearForTests()
-        try {
-            val pageJson =
-                """{"messages":[""" +
-                    listOf(
-                        node("m1", 1, null),
-                        node("m2", 2, """{"kind":"message-card","revision":1,"card":{"version":1,"root":"r","elements":{}}}"""),
-                        node("m3", 3, """{"kind":"future-unknown-kind","version":2}"""),
-                    ).joinToString(",") +
-                    """],"hasMore":false}"""
-            val network = RecordingNetworkClient(pageJson)
-            val store = RecordingStore()
-            val engine = CanonicalMessageV2GenerationEngine(
-                coordinator = CanonicalMessageV2BaselineCoordinator(),
-                store = store,
-                snapshotCommitObserver = CanonicalMessageV2SnapshotCommitObserver {},
-            )
-            val canary = CanonicalMessageV2ProductionCanary(generationEngine = engine)
-            canary.noteTransportEpoch(partition, 1L)
-            canary.noteRoomsJoined(partition, 1L)
-            val logs = mutableListOf<String>()
-            val loader = CanonicalMessageV2EnteredScopeLoader(
-                canary = canary,
-                generationEngine = engine,
-                fetcher = CanonicalMessageV2RestSnapshotFetcher(network, logs::add),
-                logger = logs::add,
-            )
+    fun enterPageWithUnknownActionMetadataKindCommitsAtHeadAndRetainsOpaquePayload() = runTest {
+        val pageJson =
+            """{"messages":[""" +
+                listOf(
+                    node("m1", 1, null),
+                    node("m2", 2, """{"kind":"message-card","revision":1,"card":{"version":1,"root":"r","elements":{}}}"""),
+                    node("m3", 3, """{"kind":"future-unknown-kind","version":2}"""),
+                ).joinToString(",") +
+                """],"hasMore":false}"""
+        val network = RecordingNetworkClient(pageJson)
+        val store = RecordingStore()
+        val engine = CanonicalMessageV2GenerationEngine(
+            coordinator = CanonicalMessageV2BaselineCoordinator(),
+            store = store,
+            snapshotCommitObserver = CanonicalMessageV2SnapshotCommitObserver {},
+        )
+        val canary = CanonicalMessageV2ProductionCanary(generationEngine = engine)
+        canary.noteTransportEpoch(partition, 1L)
+        canary.noteRoomsJoined(partition, 1L)
+        val logs = mutableListOf<String>()
+        val loader = CanonicalMessageV2EnteredScopeLoader(
+            canary = canary,
+            generationEngine = engine,
+            fetcher = CanonicalMessageV2RestSnapshotFetcher(network, logs::add),
+            logger = logs::add,
+        )
 
-            val ticket = assertNotNull(loader.beginEnter(partition, "channel-1", replyParent = null))
-            val enteredPage = assertNotNull(enteredPageFromBody("channel-1", pageJson))
-            loader.persistEnteredPage(ticket, enteredPage) { true }
+        val ticket = assertNotNull(loader.beginEnter(partition, "channel-1", replyParent = null))
+        val enteredPage = assertNotNull(enteredPageFromBody("channel-1", pageJson))
+        loader.persistEnteredPage(ticket, enteredPage) { true }
 
-            val scope = SyncScopeKey(partition, "channel-1", "channel")
-            assertEquals(CanonicalMessageV2ScopeContinuity.Continuous, canary.continuityOf(scope))
-            assertEquals(listOf("m1", "m2", "m3"), store.snapshots.single().envelopes.map { it.fact.id })
-            assertEquals("message-card", CanonicalMessageV2DegradedActionMetadataRegistry.recordedKind(partition, "channel-1", "m2"))
-            assertEquals("future-unknown-kind", CanonicalMessageV2DegradedActionMetadataRegistry.recordedKind(partition, "channel-1", "m3"))
-            assertNull(CanonicalMessageV2DegradedActionMetadataRegistry.recordedKind(partition, "channel-1", "m1"))
-            assertEquals(
-                mapOf("message-card" to 1L, "future-unknown-kind" to 1L),
-                CanonicalMessageV2DegradedActionMetadataRegistry.countsByKind(),
-            )
-            assertTrue(
-                logs.any { "degraded_action_kinds=future-unknown-kind:1,message-card:1" in it },
-                logs.toString(),
-            )
-
-            engine.clearPartition(partition)
-            assertTrue(CanonicalMessageV2DegradedActionMetadataRegistry.recordedFactsInScope(partition, "channel-1").isEmpty())
-        } finally {
-            CanonicalMessageV2DegradedActionMetadataRegistry.clearForTests()
-        }
+        val scope = SyncScopeKey(partition, "channel-1", "channel")
+        assertEquals(CanonicalMessageV2ScopeContinuity.Continuous, canary.continuityOf(scope))
+        val committed = store.snapshots.single().envelopes
+        assertEquals(listOf("m1", "m2", "m3"), committed.map { it.fact.id })
+        assertEquals("message-card", committed[1].fact.actionMetadata?.canonicalActionMetadataKindOrNull())
+        assertEquals("future-unknown-kind", committed[2].fact.actionMetadata?.canonicalActionMetadataKindOrNull())
+        val fallbackItem = assertNotNull(committed[2].toThreadMessageItem(currentUserId = "user-1"))
+        assertTrue(fallbackItem.metadata.isEmpty())
+        assertEquals("card m3", fallbackItem.body)
     }
 
     @Test
-    fun malformedKnownOrKindlessActionMetadataStillFailsWriteGate() = runTest {
+    fun kindlessOrNonObjectActionMetadataStillFailsWriteGate() = runTest {
         val malformed = listOf(
-            """{"kind":"action-card"}""",
-            """{"kind":"action-card","action":{"type":"  "}}""",
-            """{"kind":"forwarded-bundle","forwardedItems":"not-an-array"}""",
             """{}""",
             """{"kind":"   "}""",
+            """{"kind":42}""",
             """"not-an-object"""",
         )
         malformed.forEach { bad ->
@@ -413,20 +389,27 @@ class CanonicalMessageV2ActionCardResultTest {
     }
 
     @Test
-    fun realtimeFrameWithUnknownActionMetadataKindConvertsWithoutBreakingContinuity() = runTest {
+    fun realtimeFrameWithUnknownActionMetadataKindPersistsOpaquelyWithoutBreakingContinuity() = runTest {
         val conversion = foldInput(
             """{"kind":"future-widget","version":1}""",
             ProductionFace.EnrichedUpdated,
             CanonicalMessageFoldKind.Updated,
         ).toCanonicalMessageV2Conversion(partition, replyCount = 0, allowPartial = true)
         val converted = assertIs<CanonicalMessageV2EnvelopeConversion.Converted>(conversion, conversion.toString())
-        assertNull(converted.envelope.fact.actionMetadata)
-        assertEquals("future-widget", converted.degradedActionMetadataKind)
+        assertEquals("future-widget", converted.envelope.fact.actionMetadata?.canonicalActionMetadataKindOrNull())
+        val item = assertNotNull(converted.envelope.toThreadMessageItem(currentUserId = "user-1"))
+        assertTrue(item.metadata.isEmpty())
+        assertEquals("card m1", item.body)
     }
+
+    private val lenientCardJson = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 
     private fun List<CanonicalMessageEnvelopeV2>.card(id: String) = single { it.fact.id == id }.card()
 
-    private fun CanonicalMessageEnvelopeV2.card() = assertIs<CanonicalActionMetadataV2.ActionCard>(fact.actionMetadata)
+    private fun CanonicalMessageEnvelopeV2.card(): CanonicalActionMetadataV2.ActionCard =
+        assertIs<CanonicalActionMetadataV2.ActionCard>(
+            lenientCardJson.decodeFromJsonElement(CanonicalActionMetadataV2.serializer(), assertNotNull(fact.actionMetadata)),
+        )
 
     private fun String.withResult(result: String): String {
         val card = Json.parseToJsonElement(this).jsonObject

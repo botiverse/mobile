@@ -43,6 +43,7 @@ import build.raft.app.data.WECHAT_CONNECTED_NOTICE_PREFIX
 import build.raft.app.data.WeChatDisconnectResult
 import build.raft.app.data.WeChatStatusResult
 import build.raft.app.data.delegatedReceiptOf
+import build.raft.app.data.isDelegatedReceiptRetractablePending
 import build.raft.app.data.weChatNoticeBindingId
 import build.raft.app.get
 import build.raft.app.model.ConversationKind
@@ -227,6 +228,33 @@ private fun delegatedReceiptPlace(line: DelegatedReceiptLine, body: String): Pai
     return place to preview
 }
 
+private val EmptyDelegatedReceiptsFlow = MutableStateFlow<Map<String, DelegatedReceipt>>(emptyMap())
+
+/**
+ * Merges ONLY viewer-scoped `retractable` flags from [refreshed] onto [current] so a cached
+ * on-display refresh never shadows a newer `deletedAt` retraction (or updated channel lists)
+ * arriving via V2 on a multi-line receipt.
+ */
+internal fun mergeRefreshedDelegatedReceiptRetractable(
+    current: DelegatedReceipt,
+    refreshed: DelegatedReceipt?,
+): DelegatedReceipt {
+    if (refreshed == null) return current
+    val refreshedById = refreshed.lines.associateBy(DelegatedReceiptLine::messageId)
+    val mergedLines =
+        current.lines.map { line ->
+            val live = refreshedById[line.messageId]
+            when {
+                line.retracted -> if (line.retractable) line.copy(retractable = false) else line
+                live == null -> line
+                live.retracted -> line.copy(deletedAt = live.deletedAt, retractable = false)
+                else -> if (line.retractable == live.retractable) line else line.copy(retractable = live.retractable)
+            }
+        }
+    return if (mergedLines == current.lines) current else current.copy(lines = mergedLines)
+}
+
+@OptIn(build.raft.app.RaftCoreInternalApi::class)
 @Composable
 private fun DelegatedReceiptLines(
     message: RaftThreadMessageItem,
@@ -235,24 +263,38 @@ private fun DelegatedReceiptLines(
     onOpenUrl: ((String) -> Unit)?,
     modifier: Modifier,
 ) {
+    val metadataHost = LocalThreadMessageActionMetadataHost.current
+    val needsRetractableRefresh = isDelegatedReceiptRetractablePending(message.metadata)
+    val refreshedReceipts by (metadataHost?.delegatedReceipts ?: EmptyDelegatedReceiptsFlow).collectAsState()
+    LaunchedEffect(message.id, needsRetractableRefresh, metadataHost) {
+        if (needsRetractableRefresh && metadataHost != null) {
+            metadataHost.ensureDelegatedReceipt(message.id)
+        }
+    }
+    val effectiveReceipt =
+        if (needsRetractableRefresh) {
+            mergeRefreshedDelegatedReceiptRetractable(receipt, refreshedReceipts[message.id])
+        } else {
+            receipt
+        }
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     Column(modifier, verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs)) {
-        receipt.lines.forEach { line ->
+        effectiveReceipt.lines.forEach { line ->
             DelegatedReceiptCard(message, line, serverSlug, onOpenUrl)
         }
-        if (receipt.joinedChannels.isNotEmpty()) {
-            val channels = receipt.joinedChannels.joinToString(", ") { "#${it.name}" }
+        if (effectiveReceipt.joinedChannels.isNotEmpty()) {
+            val channels = effectiveReceipt.joinedChannels.joinToString(", ") { "#${it.name}" }
             RaftText(
                 stringResource(
-                    if (receipt.joinedChannels.size == 1) Res.string.assistant_receipt_joined_one else Res.string.assistant_receipt_joined_other,
+                    if (effectiveReceipt.joinedChannels.size == 1) Res.string.assistant_receipt_joined_one else Res.string.assistant_receipt_joined_other,
                     channels,
                 ),
                 style = typography.footnote,
                 color = colors.foregroundHint,
             )
         }
-        receipt.joinedNotForwarded.forEach { channel ->
+        effectiveReceipt.joinedNotForwarded.forEach { channel ->
             RaftText(
                 stringResource(Res.string.assistant_receipt_joined_not_forwarded, "#${channel.name}"),
                 style = typography.footnote,

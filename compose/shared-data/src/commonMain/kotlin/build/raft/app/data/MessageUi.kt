@@ -72,15 +72,49 @@ import kotlinx.serialization.json.booleanOrNull
 
 private const val MAX_ENVELOPE_UTF8_BYTES: Int = MESSAGE_UI_MAX_SOURCE_BYTES + MESSAGE_UI_MAX_SNAPSHOT_BYTES + 16 * 1024
 private const val MessageUiMetadataKey: String = "messageUi.json"
+@RaftCoreInternalApi const val MessageUiSnapshotOmittedKey: String = "messageUi.snapshotOmitted"
 private const val MESSAGE_UI_CACHE_SIZE: Int = 64
 private val SOURCE_HASH_REGEX = Regex("^[0-9a-f]{64}$")
 
-/** Whether [key] is the projected `Message.metadata` key carrying a `message-ui` payload. */
-@RaftCoreInternalApi fun isMessageUiMetadataKey(key: String): Boolean = key == MessageUiMetadataKey
+/** Whether [key] is a projected `Message.metadata` key carrying `message-ui` state. */
+@RaftCoreInternalApi fun isMessageUiMetadataKey(key: String): Boolean =
+    key == MessageUiMetadataKey || key == MessageUiSnapshotOmittedKey
 
 /** Fast O(1) check whether a projected message's [metadata] carries a `message-ui` payload. */
 @RaftCoreInternalApi fun hasMessageUiMetadata(metadata: Map<String, String>): Boolean =
     MessageUiMetadataKey in metadata
+
+/**
+ * Whether this projected `message-ui` came from durable canonical cache with a >64 KiB `snapshot`
+ * omitted (`#raft-architecture:#79`) and should fetch the snapshot from the server on display
+ * instead of rendering [ResolvedMessageUi.Unsupported].
+ */
+@RaftCoreInternalApi fun isMessageUiSnapshotOmitted(metadata: Map<String, String>): Boolean =
+    metadata[MessageUiSnapshotOmittedKey] == "true"
+
+/** Reads `sourceHash` from a projected `messageUi.json` envelope, or `null` if absent/invalid. */
+@RaftCoreInternalApi fun messageUiSourceHashOf(metadata: Map<String, String>): String? {
+    val raw = metadata[MessageUiMetadataKey] ?: return null
+    val obj = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
+    return obj.strictString("sourceHash")?.takeIf { SOURCE_HASH_REGEX.matches(it) }
+}
+
+/**
+ * Whether an opaque canonical `message-ui` JSON object has a valid outer v1 header with `snapshot`
+ * absent (stripped on storage when >64 KiB, `#raft-architecture:#79`). Only when this is true
+ * should display fetch the snapshot on demand; incompatible versions or registries still degrade
+ * immediately to [ResolvedMessageUi.Unsupported].
+ */
+@RaftCoreInternalApi fun isMessageUiWithOmittedSnapshot(actionMetadata: JsonObject): Boolean {
+    if (actionMetadata.strictString("kind") != MESSAGE_UI_KIND) return false
+    if ("snapshot" in actionMetadata && actionMetadata["snapshot"] !is JsonNull) return false
+    if (actionMetadata.strictInt("version") != MESSAGE_UI_VERSION) return false
+    if (actionMetadata.strictString("registryVersion") != MESSAGE_UI_REGISTRY_VERSION) return false
+    val source = actionMetadata.strictString("source") ?: return false
+    if (messageUiSourceProblem(source) != null) return false
+    val sourceHash = actionMetadata.strictString("sourceHash") ?: return false
+    return SOURCE_HASH_REGEX.matches(sourceHash)
+}
 
 /**
  * Iteratively (explicit [ArrayDeque], zero recursion) checks that [root]'s JSON nesting depth

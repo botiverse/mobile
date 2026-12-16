@@ -673,6 +673,19 @@ internal fun rememberThreadProvidedValues(
                     flags = sharedStores.serverFeatureFlags,
                     serverId = headerProjectionServerId ?: currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId),
                 ),
+            LocalThreadMessageActionMetadataHost provides
+                rememberThreadMessageActionMetadataHost(
+                    sharedStores = sharedStores,
+                    storeScope = storeScope,
+                    serverId = headerProjectionServerId?.value ?: currentServerId,
+                    surfaceKind = renderedThread.surfaceKind,
+                    defaultChannelId = renderedThread.actionCardRereadChannelId(),
+                    parentChannelId = renderedThread.parentChannelId,
+                    originMessageId =
+                        renderedThread.originMessage?.id
+                            ?: renderedThread.parentMessageId
+                            ?: renderedThread.originParentMessageId,
+                ),
             LocalThreadQuoteReplyHost provides quoteReplyHost,
             LocalThreadVoiceDictationHost provides voiceDictationHost,
             LocalThreadSyncCorePrefetchGate provides

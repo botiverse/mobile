@@ -153,9 +153,96 @@ fun readDelegatedReceipt(actionMetadata: JsonElement?): DelegatedReceipt? {
  * like a card message's card, and is read back where the line is drawn.
  */
 private const val DelegatedReceiptMetadataKey = "delegatedReceipt.json"
+@RaftCoreInternalApi const val DelegatedReceiptRetractablePendingKey = "delegatedReceipt.retractablePending"
 
-/** Whether [key] is the receipt's metadata string (left out of a system line's details). */
-@RaftCoreInternalApi fun isDelegatedReceiptMetadataKey(key: String): Boolean = key == DelegatedReceiptMetadataKey
+/** Whether [key] is a receipt metadata key (left out of a system line's details). */
+@RaftCoreInternalApi fun isDelegatedReceiptMetadataKey(key: String): Boolean =
+    key == DelegatedReceiptMetadataKey || key == DelegatedReceiptRetractablePendingKey
+
+/**
+ * Whether this projected `delegated-receipt` came from durable canonical cache with viewer-scoped
+ * `retractable` stripped (`#raft-architecture:#79`) and has at least one non-retracted line whose
+ * `retractable` state should be recomputed from the server when displayed online.
+ */
+@RaftCoreInternalApi fun isDelegatedReceiptRetractablePending(metadata: Map<String, String>): Boolean =
+    metadata[DelegatedReceiptRetractablePendingKey] == "true"
+
+/**
+ * Whether a stored `delegated-receipt` `actionMetadata` object has any non-deleted line missing an
+ * explicit `retractable` boolean (because durable v7 strips viewer-scoped `retractable` on write).
+ */
+@RaftCoreInternalApi fun delegatedReceiptNeedsRetractableRecompute(actionMetadata: JsonObject): Boolean {
+    val kind = (actionMetadata["kind"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+    if (kind != DELEGATED_RECEIPT_KIND) return false
+    fun entryNeedsRecompute(element: JsonElement?): Boolean {
+        val obj = element as? JsonObject ?: return false
+        val messageId = (obj["messageId"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+        val channelId = (obj["channelId"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+        if (messageId.isNullOrEmpty() || channelId.isNullOrEmpty()) return false
+        val deletedAt = (obj["deletedAt"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+        if (!deletedAt.isNullOrEmpty()) return false
+        return "retractable" !in obj
+    }
+    val many = actionMetadata["delegatedReceipts"]
+    return if (many is kotlinx.serialization.json.JsonArray) {
+        many.any(::entryNeedsRecompute)
+    } else {
+        entryNeedsRecompute(actionMetadata["delegatedReceipt"])
+    }
+}
+
+/**
+ * Merges viewer-scoped `retractable` booleans from a live [held] projected receipt onto an
+ * [incoming] durable V2 receipt whose `retractable` was stripped on write (`#raft-architecture:#79`).
+ * Any line whose `deletedAt` is now non-null on [incoming] forces `retractable = false`.
+ */
+@RaftCoreInternalApi fun mergeDelegatedReceiptRetractableFromHeld(
+    held: Map<String, String>,
+    incoming: Map<String, String>,
+): Map<String, String> {
+    if (!isDelegatedReceiptRetractablePending(incoming) || isDelegatedReceiptRetractablePending(held)) {
+        return incoming
+    }
+    val heldReceipt = delegatedReceiptOf(held) ?: return incoming
+    val incomingRaw = incoming[DelegatedReceiptMetadataKey] ?: return incoming
+    val incomingObj = runCatching { Json.parseToJsonElement(incomingRaw) as? JsonObject }.getOrNull() ?: return incoming
+    val heldRetractableById = heldReceipt.lines.associate { it.messageId to it.retractable }
+    var allLinesResolved = true
+    fun patchEntry(element: JsonElement): JsonElement {
+        val obj = element as? JsonObject ?: return element
+        val messageId = (obj["messageId"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull ?: return obj
+        val deletedAt = (obj["deletedAt"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+        if (!deletedAt.isNullOrEmpty()) {
+            return JsonObject(obj + ("retractable" to JsonPrimitive(false)))
+        }
+        val heldRetractable = heldRetractableById[messageId]
+        if (heldRetractable == null) {
+            allLinesResolved = false
+            return obj
+        }
+        return JsonObject(obj + ("retractable" to JsonPrimitive(heldRetractable)))
+    }
+    val patchedObj =
+        JsonObject(
+            buildMap {
+                incomingObj.forEach { (key, value) ->
+                    when {
+                        key == "delegatedReceipt" && value is JsonObject -> put(key, patchEntry(value))
+                        key == "delegatedReceipts" && value is kotlinx.serialization.json.JsonArray ->
+                            put(key, kotlinx.serialization.json.JsonArray(value.map(::patchEntry)))
+                        else -> put(key, value)
+                    }
+                }
+            },
+        )
+    return buildMap {
+        putAll(incoming)
+        put(DelegatedReceiptMetadataKey, patchedObj.toString())
+        if (allLinesResolved) {
+            remove(DelegatedReceiptRetractablePendingKey)
+        }
+    }
+}
 
 /** The metadata string a receipt `actionMetadata` projects to; empty for anything else. */
 @RaftCoreInternalApi fun delegatedReceiptMessageMetadata(actionMetadata: JsonObject): Map<String, String> =

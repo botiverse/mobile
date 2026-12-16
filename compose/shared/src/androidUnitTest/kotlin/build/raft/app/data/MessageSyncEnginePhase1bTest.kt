@@ -43,6 +43,7 @@ import build.raft.app.network.sync.SyncScopeKey
 import build.raft.app.network.sync.ThreadRepliesAcceptedProjection
 import build.raft.app.network.sync.ThreadRepliesPageIdentity
 import build.raft.app.network.sync.ThreadRepliesReadModel
+import build.raft.app.network.sync.toJsonObject
 import build.raft.app.network.sync.ThreadRepliesScopeIdentity
 import build.raft.app.network.sync.ThreadRepliesSyncWindowEnvelope
 import build.raft.app.network.sync.ThreadRepliesSyncWindowProducer
@@ -1583,7 +1584,7 @@ class MessageSyncEnginePhase1bTest {
                             executedByUserId = executedAt?.let { userA },
                             confirmationVersion = 1,
                             presentation = presentationObj,
-                        ),
+                        ).toJsonObject(),
                 ),
                 context =
                     CanonicalConversationContextV2.Thread(
@@ -1728,7 +1729,7 @@ class MessageSyncEnginePhase1bTest {
                                 kotlinx.serialization.json.buildJsonObject {
                                     put("card", kotlinx.serialization.json.Json.parseToJsonElement(askedPresentationJson))
                                 },
-                        ),
+                        ).toJsonObject(),
                 ),
                 context =
                     CanonicalConversationContextV2.Thread(
@@ -1787,7 +1788,11 @@ class MessageSyncEnginePhase1bTest {
                     executedAt = executedAt,
                     bodyRevision = bodyRevision,
                 )
-            val baseCard = base.fact.actionMetadata as build.raft.app.network.sync.CanonicalActionMetadataV2.ActionCard
+            val baseCard =
+                kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromJsonElement(
+                    build.raft.app.network.sync.CanonicalActionMetadataV2.serializer(),
+                    requireNotNull(base.fact.actionMetadata),
+                ) as build.raft.app.network.sync.CanonicalActionMetadataV2.ActionCard
             return base.copy(
                 fact =
                     base.fact.copy(
@@ -1796,7 +1801,7 @@ class MessageSyncEnginePhase1bTest {
                             baseCard.copy(
                                 confirmationVersion = confirmationVersion,
                                 sourceServerId = sourceServerId,
-                            ),
+                            ).toJsonObject(),
                     ),
             )
         }
@@ -2058,13 +2063,13 @@ class MessageSyncEnginePhase1bTest {
         assertTrue(clearedProjected.attachments.isEmpty(), "Removed attachments must not return")
         assertTrue(clearedProjected.reactions.isEmpty(), "Removed reactions must not return")
 
-        // 7. #proj-mobile:#687: schema-v6 degrades non-v6 actionMetadata kinds (`message-card`,
-        // `task-assignment`, `system-notice`, ...) to `actionMetadata = null` on write. A reactive
-        // V2 replyCount update on such a row preserves its live non-v6 card metadata (while
-        // retraction still clears it).
+        // 7. #raft-architecture:#79: schema v7 persists `message-card` opaquely in `actionMetadata`,
+        // protects newer card revisions from older reactive V2 copies, preserves live >64 KiB
+        // `message-ui` snapshots and viewer-scoped `delegated-receipt.retractable`, and clears
+        // metadata on retraction.
         val messageCardMeta = mapOf(
             "messageCard.card" to """{"version":1,"root":"r","elements":{}}""",
-            "messageCard.revision" to "1",
+            "messageCard.revision" to "2",
         )
         val liveMessageCardRow =
             answeredOnScreen.copy(
@@ -2074,7 +2079,7 @@ class MessageSyncEnginePhase1bTest {
                 metadata = messageCardMeta,
                 replyCount = 0,
             )
-        val replyBumpEnvelope =
+        val olderCardRevisionEnvelope =
             clearedEnvelope.copy(
                 fact = clearedEnvelope.fact.copy(
                     id = "m-card-687",
@@ -2083,22 +2088,25 @@ class MessageSyncEnginePhase1bTest {
                     bodyRevision = null,
                     editedAt = null,
                     deletedAt = null,
-                    actionMetadata = null,
+                    actionMetadata =
+                        kotlinx.serialization.json.Json.parseToJsonElement(
+                            """{"kind":"message-card","revision":1,"card":{"version":1,"root":"r","elements":{}}}""",
+                        ) as kotlinx.serialization.json.JsonObject,
                     replyCount = 2,
                 ),
             )
         val replyBumpedProjected =
             applyUnifiedScopeProjectionToPayload(
                 currentPayload = livePayload.copy(messages = listOf(liveMessageCardRow)),
-                projection = UnifiedScopeProjection(scope = threadScope, canonicalEnvelopes = listOf(replyBumpEnvelope), coverageSummary = coverage),
+                projection = UnifiedScopeProjection(scope = threadScope, canonicalEnvelopes = listOf(olderCardRevisionEnvelope), coverageSummary = coverage),
                 currentUserId = userA,
             ).messages.single()
         assertEquals(2, replyBumpedProjected.replyCount)
         assertEquals(messageCardMeta, replyBumpedProjected.metadata)
 
         val retractedCardEnvelope =
-            replyBumpEnvelope.copy(
-                fact = replyBumpEnvelope.fact.copy(deletedAt = "2026-12-14T09:40:00.000Z"),
+            olderCardRevisionEnvelope.copy(
+                fact = olderCardRevisionEnvelope.fact.copy(deletedAt = "2026-12-14T09:40:00.000Z"),
             )
         val retractedCardProjected =
             applyUnifiedScopeProjectionToPayload(

@@ -10,7 +10,6 @@ import build.raft.app.network.sync.CANONICAL_MESSAGE_V2_REPLY_PARENT_SCOPE_KINDS
 import build.raft.app.network.sync.CanonicalMessageFoldInput
 import build.raft.app.network.sync.CanonicalMessageFoldKind
 import build.raft.app.network.sync.CanonicalMessageV2CommitResult
-import build.raft.app.network.sync.CanonicalMessageV2DegradedActionMetadataRegistry
 import build.raft.app.network.sync.CanonicalMessageV2EnvelopeConversion
 import build.raft.app.network.sync.CanonicalMessageV2GenerationEngine
 import build.raft.app.network.sync.CanonicalMessageV2LiveCoverageTracker
@@ -20,7 +19,6 @@ import build.raft.app.network.sync.CanonicalMessageV2ThreadParent
 import build.raft.app.network.sync.DurablePartitionKey
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
 import build.raft.app.network.sync.SyncScopeKey
-import build.raft.app.network.sync.formatDegradedActionMetadataKindsSummary
 import build.raft.app.network.sync.v2ScopeOrNull
 import build.raft.app.network.sync.toCanonicalMessageV2Conversion
 import build.raft.app.network.sync.unknownFieldsByFactId
@@ -228,24 +226,6 @@ import kotlinx.coroutines.withContext
             }
             if (reason == null) {
                 written += facts.size
-                val degradedKinds = buildMap {
-                    facts.values.forEach { converted ->
-                        converted.degradedActionMetadataKind?.let { kind ->
-                            put(converted.envelope.fact.id, kind)
-                        }
-                    }
-                }
-                if (degradedKinds.isNotEmpty()) {
-                    CanonicalMessageV2DegradedActionMetadataRegistry.recordBatch(
-                        partition = partition,
-                        scopeId = scope.scopeId,
-                        kindsByFactId = degradedKinds,
-                    )
-                    logger(
-                        "canonical_v2_resume degraded server=${partition.serverId} scope=${scope.scopeId} " +
-                            "scopeKind=${scope.scopeKind}${formatDegradedActionMetadataKindsSummary(degradedKinds)}",
-                    )
-                }
             } else {
                 skip(reason, facts.size)
                 logger("canonical_v2_resume skipped server=${partition.serverId} scope=${scope.scopeId} scopeKind=${scope.scopeKind} rows=${facts.size} reason=$reason")

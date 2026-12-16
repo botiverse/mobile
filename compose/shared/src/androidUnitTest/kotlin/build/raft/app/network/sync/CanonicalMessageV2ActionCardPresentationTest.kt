@@ -34,7 +34,7 @@ class CanonicalMessageV2ActionCardPresentationTest {
     fun aDurableCardRestoresWithItsPresentationAndANarrowerCopyNeverTakesItAway() = withFreshDatabase { database ->
         val store = SqlDelightCanonicalMessageV2Store(database = database, now = { 1L })
         val reader = CanonicalMessageV2DurableLastKnownReader(store)
-        suspend fun storedCard() = assertIs<CanonicalActionMetadataV2.ActionCard>(
+        suspend fun storedCard() = decodeStoredActionCard(
             assertNotNull(reader.read(partitionA, "channel-a")).envelopes.single().fact.actionMetadata,
         )
         runBlocking {
@@ -44,7 +44,7 @@ class CanonicalMessageV2ActionCardPresentationTest {
                 assertNotNull(restored.toThreadMessageItem(currentUserId = null)).metadata,
                 sourceServerId = "server-a",
             )
-            assertEquals(V2ActionCardPresentation, (restored.fact.actionMetadata as CanonicalActionMetadataV2.ActionCard).presentation)
+            assertEquals(V2ActionCardPresentation, decodeStoredActionCard(restored.fact.actionMetadata).presentation)
 
             // A copy without the optional keys (and an older credential) keeps the stored ones; state still flows.
             val narrower = card(confirmationVersion = 2).copy(
@@ -106,7 +106,7 @@ class CanonicalMessageV2ActionCardPresentationTest {
             serverId = "server-a",
             principalId = "principal-a",
         )
-        suspend fun storedCard() = assertIs<CanonicalActionMetadataV2.ActionCard>(
+        suspend fun storedCard() = decodeStoredActionCard(
             assertNotNull(reader.read(partitionA, "channel-a")).envelopes.single().fact.actionMetadata,
         )
         runBlocking {
@@ -308,6 +308,13 @@ class CanonicalMessageV2ActionCardPresentationTest {
 
     private fun cursor(latest: Long) = PersistedCursor(latest, 1, latest, hasLoadedOldest = true, epoch = "epoch-v2")
 
+    private val cardDecodeJson = Json { ignoreUnknownKeys = true }
+
+    private fun decodeStoredActionCard(actionMetadata: JsonObject?): CanonicalActionMetadataV2.ActionCard =
+        assertIs<CanonicalActionMetadataV2.ActionCard>(
+            cardDecodeJson.decodeFromJsonElement(CanonicalActionMetadataV2.serializer(), assertNotNull(actionMetadata)),
+        )
+
     private fun envelope(seq: Long, actionMetadata: CanonicalActionMetadataV2) = CanonicalMessageEnvelopeV2(
         fact = CanonicalMessageNodeV2(
             id = "message-$seq",
@@ -318,7 +325,7 @@ class CanonicalMessageV2ActionCardPresentationTest {
             messageType = "chat",
             createdAt = "2026-10-20T08:00:00.000Z",
             senderName = "Friday",
-            actionMetadata = actionMetadata,
+            actionMetadata = actionMetadata.toJsonObject(),
         ),
         context = CanonicalConversationContextV2.TopLevel(TopLevelScopeRefV2.Channel("server-a", "channel-a")),
     )
