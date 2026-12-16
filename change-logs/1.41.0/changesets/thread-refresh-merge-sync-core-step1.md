@@ -7,7 +7,7 @@ rollout: flag:mobile_thread_merge_sync_core_v0
 
 ## zh-CN
 
-在特性开关 `mobile_thread_merge_sync_core_v0`（默认关闭）后接入消息同步核心（`:message-sync-core`）用于会话刷新合并（Step 1）：保留原有合并路径作为回退，开启后刷新路径可防旧版消息正文与卡片版本回退；同时修复加载更早消息、表情回应变更与断层补齐在挂起后重放时未将最终结果写回内存缓存的问题。
+在特性开关 `mobile_thread_merge_sync_core_v0`（默认关闭）后接入消息同步核心（`:message-sync-core`）用于会话刷新合并（Step 1）：保留原有合并路径作为回退，开启后刷新路径可防旧版消息正文与卡片版本回退；同时修复加载更早消息、回应变更与断层补齐在挂起后重放时未将最终结果写回内存缓存的问题。
 
 ## en
 
