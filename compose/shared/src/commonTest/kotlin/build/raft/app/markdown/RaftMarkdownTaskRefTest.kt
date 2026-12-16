@@ -80,9 +80,9 @@ class RaftMarkdownTaskRefTest {
         val knownTaskNumbers = setOf(7, 55, 57, 58)
         val isTagValid: (ThreadMarkdownTag) -> Boolean = { tag ->
             tag.isKnownThreadMarkdownTag(
-                knownChannels = knownChannels,
-                knownMentions = emptySet(),
-                knownDirectMessages = emptySet(),
+                knownChannelNames = knownChannels,
+                knownMentionNames = emptySet(),
+                knownDirectMessagePeerNames = emptySet(),
                 knownTaskNumbers = knownTaskNumbers,
             )
         }
