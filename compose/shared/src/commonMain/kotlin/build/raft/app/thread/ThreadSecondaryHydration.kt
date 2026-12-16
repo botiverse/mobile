@@ -568,6 +568,7 @@ internal class ThreadSecondaryHydration(
         var replySummaries: ThreadReplySummariesSnapshot? = null
         var replySummariesObservedAt: TimeSource.Monotonic.ValueTimeMark? = null
         val latest: RaftThreadScreenPayload
+        val enriched: RaftThreadScreenPayload
         val replyProjectedEnriched: RaftThreadScreenPayload
         try {
             if (!dataSource.isCurrentReplyCacheProvenance(expectedProvenance)) {
@@ -630,7 +631,7 @@ internal class ThreadSecondaryHydration(
                 dropForOwnerChange("after_saved_status")
                 return
             }
-            val enriched =
+            enriched =
                 when (enrichedResult) {
                     is DataResult.Content -> enrichedResult.data
                     is DataResult.Empty,

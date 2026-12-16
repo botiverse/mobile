@@ -225,7 +225,7 @@ internal class ThreadDeclarativeReplyHydrator(
         val networkAllowedWithoutLock = isNetworkHydrationAllowedWithoutLock(effectiveState, desiredBinding)
 
         val jobsToCancel = mutableListOf<Job>()
-        val capturedEpoch: Long
+        var capturedEpoch = 0L
         var launchNeeded = false
         synchronized(lock) {
             if (cleared) return
@@ -241,27 +241,25 @@ internal class ThreadDeclarativeReplyHydrator(
                 jobsToCancel += takeActiveJobsLocked()
             }
             reconcileUnreadJumpTargetLocked(payload, projections)
+            capturedEpoch = epoch
             if (workerJob?.isActive == true) {
                 pendingEvaluation = true
-                capturedEpoch = epoch
-            } else if (!hasActionableHydrationWorkLocked(payload, projections, now, networkAllowedWithoutLock)) {
-                capturedEpoch = epoch
-            } else {
+            } else if (hasActionableHydrationWorkLocked(payload, projections, now, networkAllowedWithoutLock)) {
                 launchNeeded = true
-                capturedEpoch = epoch
             }
         }
         jobsToCancel.forEach { it.cancel() }
         if (!launchNeeded) return
+        val workerEpoch = capturedEpoch
 
         val newWorker =
             scope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    runDrainLoop(desiredBinding, capturedEpoch)
+                    runDrainLoop(desiredBinding, workerEpoch)
                 } finally {
                     val shouldRestart =
                         synchronized(lock) {
-                            if (epoch == capturedEpoch && activeBinding == desiredBinding) {
+                            if (epoch == workerEpoch && activeBinding == desiredBinding) {
                                 workerJob = null
                                 val restart = pendingEvaluation && !cleared
                                 pendingEvaluation = false
@@ -277,7 +275,7 @@ internal class ThreadDeclarativeReplyHydrator(
             }
         var installed = false
         synchronized(lock) {
-            if (!cleared && epoch == capturedEpoch && activeBinding == desiredBinding && workerJob?.isActive != true) {
+            if (!cleared && epoch == workerEpoch && activeBinding == desiredBinding && workerJob?.isActive != true) {
                 workerJob = newWorker
                 installed = true
             }
@@ -793,26 +791,26 @@ internal class ThreadDeclarativeReplyHydrator(
         binding: PageBinding,
         bindingEpoch: Long,
     ): PlannedNetworkBatch {
-        val currentInFlight: Set<String>
-        val filteredExpectations: List<ThreadReplyHydrationExpectation>
-        synchronized(lock) {
-            if (!isBindingCurrentLocked(binding, bindingEpoch)) {
-                return PlannedNetworkBatch(emptyList(), null, emptyMap())
-            }
-            currentInFlight = inFlightParentIds
-            filteredExpectations =
-                expectations.filter { expectation ->
-                    val settledCount = settledMissingAtCountByParentId[expectation.parentMessageId]
-                    if (settledCount == null) {
-                        true
-                    } else if (expectation.expectedReplyCount > settledCount || expectation.isUnreadJumpTarget) {
-                        settledMissingAtCountByParentId.remove(expectation.parentMessageId)
-                        true
-                    } else {
-                        false
-                    }
+        val (currentInFlight, filteredExpectations) =
+            synchronized(lock) {
+                if (!isBindingCurrentLocked(binding, bindingEpoch)) {
+                    null
+                } else {
+                    val filtered =
+                        expectations.filter { expectation ->
+                            val settledCount = settledMissingAtCountByParentId[expectation.parentMessageId]
+                            if (settledCount == null) {
+                                true
+                            } else if (expectation.expectedReplyCount > settledCount || expectation.isUnreadJumpTarget) {
+                                settledMissingAtCountByParentId.remove(expectation.parentMessageId)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    inFlightParentIds to filtered
                 }
-        }
+            } ?: return PlannedNetworkBatch(emptyList(), null, emptyMap())
         if (filteredExpectations.isEmpty()) {
             return PlannedNetworkBatch(emptyList(), null, emptyMap())
         }
