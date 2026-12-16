@@ -182,6 +182,7 @@ class ActivityReconnectJitterAndRateLimitTest {
             )
         homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedTab("activity"))
         homeShellStore.setFreshnessScope(serverId = "server-1", visible = true)
+        runCurrent()
 
         freshness.tryEmit(
             RaftFreshnessEvent(
@@ -231,6 +232,7 @@ class ActivityReconnectJitterAndRateLimitTest {
             )
         homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedTab("activity"))
         homeShellStore.setFreshnessScope(serverId = "server-1", visible = true)
+        runCurrent()
 
         // Production reconnect emits Reconnect twice with the same transportEpoch: connected, then rooms:joined.
         freshness.tryEmit(
@@ -309,6 +311,7 @@ class ActivityReconnectJitterAndRateLimitTest {
 
         val shellA = makeShell(windowATimes)
         val shellB = makeShell(windowBTimes)
+        runCurrent()
 
         freshness.tryEmit(
             RaftFreshnessEvent(
@@ -356,6 +359,7 @@ class ActivityReconnectJitterAndRateLimitTest {
             )
         homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedTab("activity"))
         homeShellStore.setFreshnessScope(serverId = "server-1", visible = true)
+        runCurrent()
 
         freshness.tryEmit(
             RaftFreshnessEvent(
