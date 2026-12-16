@@ -4,6 +4,7 @@ package build.raft.app.data
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import build.raft.app.RaftThreadSurfaceKind
+import build.raft.app.SharedThreadReplyCountFact
 import build.raft.app.SharedThreadStoreTest
 import build.raft.app.SharedThreadStoreTestFakes
 import build.raft.app.TestThreadEnvironmentId
@@ -11,6 +12,7 @@ import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.ConversationPermissions
 import build.raft.app.model.ConversationSummary
+import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
@@ -18,6 +20,7 @@ import build.raft.app.model.Message
 import build.raft.app.model.MessageId
 import build.raft.app.model.Presence
 import build.raft.app.model.ThreadId
+import build.raft.app.model.ThreadUpdated
 import build.raft.app.network.sync.CanonicalConversationContextV2
 import build.raft.app.network.sync.CanonicalMessageEnvelopeV2
 import build.raft.app.network.sync.CanonicalMessageNodeV2
@@ -29,23 +32,37 @@ import build.raft.app.network.sync.CanonicalMessageV2SegmentSource
 import build.raft.app.network.sync.CanonicalMessageV2SnapshotCommitObserver
 import build.raft.app.network.sync.CanonicalMessageV2ThreadParent
 import build.raft.app.network.sync.DurablePartitionKey
+import build.raft.app.network.sync.InlineThreadReplyPreviewLimit
 import build.raft.app.network.sync.MessagePreviewRecord
 import build.raft.app.network.sync.MessagePreviewSource
 import build.raft.app.network.sync.MessageRefV2
 import build.raft.app.network.sync.MessageSyncScopeChangeEvent
 import build.raft.app.network.sync.MessageSyncScopeChangeReason
+import build.raft.app.network.sync.RaftInMemoryThreadReplyWindowStorage
+import build.raft.app.network.sync.RaftThreadReplyWindowCache
 import build.raft.app.network.sync.ReplyMembershipV2
+import build.raft.app.network.sync.ReplyPreview
 import build.raft.app.network.sync.ReplyScopeRefV2
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
 import build.raft.app.network.sync.SqlDelightCanonicalMessageV2Store
 import build.raft.app.network.sync.SyncScopeKey
+import build.raft.app.network.sync.ThreadRepliesAcceptedProjection
+import build.raft.app.network.sync.ThreadRepliesPageIdentity
+import build.raft.app.network.sync.ThreadRepliesScopeIdentity
+import build.raft.app.network.sync.ThreadRepliesSyncWindowEnvelope
+import build.raft.app.network.sync.ThreadRepliesSyncWindowProducer
 import build.raft.app.network.sync.TopLevelScopeRefV2
 import build.raft.app.network.sync.UnifiedScopeProjection
+import build.raft.app.network.sync.initialThreadRepliesReadModel
 import build.raft.app.shared.data.local.RaftDatabase
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.SharedThreadDataSource
 import build.raft.app.thread.SharedThreadIntent
+import build.raft.app.thread.SharedThreadPayloadStore
 import build.raft.app.thread.SharedThreadStore
+import build.raft.app.thread.threadInlineReplyPresentation
+import build.raft.app.thread.toThreadReplyMetadata
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -60,7 +77,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.time.TimeSource
 
 /**
  * Unified Message Sync Engine Phase 2a (RFC v9) end-to-end verification against real in-memory
@@ -124,6 +143,7 @@ class MessageSyncEnginePhase2aTest {
         editedAt: String? = null,
         deletedAt: String? = null,
         replyCount: Int = 0,
+        childReplyScope: ReplyScopeRefV2? = null,
     ): CanonicalMessageEnvelopeV2 =
         CanonicalMessageEnvelopeV2(
             fact =
@@ -142,6 +162,7 @@ class MessageSyncEnginePhase2aTest {
                     replyCount = replyCount,
                 ),
             context = CanonicalConversationContextV2.TopLevel(TopLevelScopeRefV2.Channel(serverId, channelId)),
+            childReplyScope = childReplyScope,
         )
 
     private fun replyEnvelope(
@@ -897,4 +918,841 @@ class MessageSyncEnginePhase2aTest {
             jobOff.cancelAndJoin()
         }
     }
+
+    @Test
+    fun locallyCoveredAnchorJumpRestoresInlineReplyPreviewsWhenHostAlreadySeededWithZeroNewlySeeded() = withFreshDatabase { db ->
+        // Hands 69e907e3 / #wg-mobile-feedback:#386: channel already opened (`cached=N seeded=N`),
+        // then jumping to a mid-channel message inside a proven local segment used to log
+        // `cached=N seeded=0` and leave `inlineReplies == null` (chip only, no reply preview).
+        val store = SqlDelightCanonicalMessageV2Store(database = db, now = { 10_000L })
+        val part = partition()
+        val scopeKey = SyncScopeKey(part, "channel-1", "channel")
+        val owner = ownerIdentity()
+        val storage = RaftInMemoryThreadReplyWindowStorage()
+        val cacheJob = SupervisorJob()
+        val cacheScope = CoroutineScope(Dispatchers.Unconfined + cacheJob)
+        val replyWindowCache = RaftThreadReplyWindowCache(storage = storage, scope = cacheScope)
+        val page =
+            ThreadRepliesPageIdentity(
+                serverId = serverA,
+                principalId = userA,
+                parentScopeKind = "channel",
+                parentScopeId = "channel-1",
+            )
+        val cachedReplies =
+            listOf(
+                ReplyPreview("r18", 18L, "reply 18", userA, "user", "Owner A", null, "2026-12-03T10:18:00.000Z"),
+                ReplyPreview("r19", 19L, "reply 19", userA, "user", "Owner A", null, "2026-12-03T10:19:00.000Z"),
+                ReplyPreview("r20", 20L, "reply 20", userA, "user", "Owner A", null, "2026-12-03T10:20:00.000Z"),
+            )
+        replyWindowCache.record(
+            listOf(
+                ThreadRepliesAcceptedProjection(
+                    identity = ThreadRepliesScopeIdentity(page, parentMessageId = "m5", threadChannelId = "thread-5"),
+                    model = initialThreadRepliesReadModel(cachedReplies, replyCount = 20, limit = InlineThreadReplyPreviewLimit),
+                    revision = 1L,
+                )
+            )
+        )
+        val reader = CanonicalMessageV2DurableLastKnownReader(store = store, replyWindowCache = replyWindowCache)
+
+        store.applyCoverage(
+            scope = scopeKey,
+            envelopes =
+                (1L..10L).map { seq ->
+                    if (seq == 5L) {
+                        channelEnvelope(
+                            id = "m5",
+                            seq = 5L,
+                            replyCount = 20,
+                            childReplyScope = ReplyScopeRefV2(serverA, "thread-5"),
+                        )
+                    } else {
+                        channelEnvelope(id = "m$seq", seq = seq)
+                    }
+                },
+            coverage = CanonicalMessageV2Coverage(1L, 10L, reachesOldest = true, headAtVerify = false, source = CanonicalMessageV2SegmentSource.Older),
+            revAtRequest = 0L,
+            userDriven = true,
+        )
+        store.applyCoverage(
+            scope = scopeKey,
+            envelopes =
+                (50L..60L).map { seq ->
+                    if (seq == 55L) {
+                        channelEnvelope(
+                            id = "m55",
+                            seq = 55L,
+                            replyCount = 1,
+                            childReplyScope = ReplyScopeRefV2(serverA, "thread-55"),
+                        )
+                    } else {
+                        channelEnvelope(id = "m$seq", seq = seq)
+                    }
+                },
+            coverage = CanonicalMessageV2Coverage(50L, 60L, reachesOldest = false, headAtVerify = true, source = CanonicalMessageV2SegmentSource.Latest),
+            revAtRequest = 0L,
+            userDriven = true,
+        )
+
+        val logs = CopyOnWriteArrayList<String>()
+        val repo =
+            SharedThreadStoreTestFakes.FakeConversationRepository(
+                threadResult = DataResult.Content(channelSnapshot(seqs = (50L..60L).toList(), canLoadMoreBefore = true, canLoadMoreAfter = false)),
+            )
+        val job = SupervisorJob()
+        val coro = CoroutineScope(Dispatchers.Default + job)
+        val threadStore =
+            SharedThreadStore(
+                dataSource =
+                    SharedThreadDataSource(
+                        networkApi = SharedThreadStoreTest.FakeThreadApi(),
+                        sessionStore = InMemoryRaftAuthSessionStore(owner.session),
+                        conversationRepository = repo,
+                        cacheEnvironmentIdProvider = { env },
+                        replyCacheIdentityAuthority = { owner },
+                        durableLastKnownReader = reader,
+                        durableDbDispatcher = Dispatchers.Unconfined,
+                        diagnosticsLogger = logs::add,
+                        isUnifiedMessageStoreEnabled = { true },
+                    ),
+                scope = coro,
+                diagnosticsLogger = logs::add,
+            )
+        try {
+            threadStore.accept(SharedThreadIntent.Start(RaftThreadScreenPayload(instanceId = "ch-1", sourceThreadId = "channel-1", status = "loading")))
+            awaitCondition {
+                logs.any { "thread_reply_windows_seed" in it && "seeded=1" in it } &&
+                    logs.any { "thread_secondary_refresh_result" in it }
+            }
+            repo.getThreadReplySummariesRequests.clear()
+
+            threadStore.accept(SharedThreadIntent.JumpToMessage(messageId = "m5", switchToTab = null, unreadThreadPill = false))
+
+            val payload = threadStore.state.value.payload
+            assertEquals("m5", payload.focusedMessageId)
+            assertEquals(0, repo.getMessageContextRequests.size, "proven segment jump must not call getMessageContext")
+            assertEquals(0, repo.getThreadReplySummariesRequests.size, "already-fresh cached reply window needs no extra summary fetch")
+            assertTrue(logs.any { "unified_gap_covered_locally direction=anchor" in it }, "expected anchor local cover log: $logs")
+            assertTrue(logs.any { "thread_reply_windows_seed" in it && "seeded=0 projected=1" in it }, "expected seeded=0 projected=1 log: $logs")
+
+            val jumpedParent = assertNotNull(payload.messages.firstOrNull { it.id == "m5" })
+            assertEquals(20, jumpedParent.replyCount)
+            assertEquals(listOf("r18", "r19", "r20"), jumpedParent.inlineReplies?.replies?.map { it.messageId })
+            val presentation =
+                assertNotNull(
+                    threadInlineReplyPresentation(
+                        model = jumpedParent.inlineReplies,
+                        replyMetadata = jumpedParent.toThreadReplyMetadata(),
+                        hasDraft = false,
+                    )
+                )
+            assertEquals(20, presentation.replyCount)
+            assertEquals(listOf("r18", "r19", "r20"), presentation.replies.map { it.messageId })
+        } finally {
+            threadStore.clear()
+            job.cancelAndJoin()
+            cacheJob.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun locallyCoveredAnchorJumpSynthesizesInlineRepliesFromLocalChildThreadWhenReplyWindowCacheEmpty() = withFreshDatabase { db ->
+        val store = SqlDelightCanonicalMessageV2Store(database = db, now = { 10_000L })
+        val part = partition()
+        val channelScope = SyncScopeKey(part, "channel-1", "channel")
+        val childScope = SyncScopeKey(part, "thread-5", "thread")
+        val owner = ownerIdentity()
+        val reader = CanonicalMessageV2DurableLastKnownReader(store = store)
+
+        store.applyCoverage(
+            scope = channelScope,
+            envelopes =
+                (1L..10L).map { seq ->
+                    if (seq == 5L) {
+                        channelEnvelope(
+                            id = "m5",
+                            seq = 5L,
+                            replyCount = 2,
+                            childReplyScope = ReplyScopeRefV2(serverA, "thread-5"),
+                        )
+                    } else {
+                        channelEnvelope(id = "m$seq", seq = seq)
+                    }
+                },
+            coverage = CanonicalMessageV2Coverage(1L, 10L, reachesOldest = true, headAtVerify = false, source = CanonicalMessageV2SegmentSource.Older),
+            revAtRequest = 0L,
+            userDriven = true,
+        )
+        store.applyCoverage(
+            scope = channelScope,
+            envelopes = (50L..60L).map { seq -> channelEnvelope(id = "m$seq", seq = seq) },
+            coverage = CanonicalMessageV2Coverage(50L, 60L, reachesOldest = false, headAtVerify = true, source = CanonicalMessageV2SegmentSource.Latest),
+            revAtRequest = 0L,
+            userDriven = true,
+        )
+        // Child thread replies exist locally in unified SQLite even with no replyWindowCache row.
+        store.applyCoverage(
+            scope = childScope,
+            envelopes =
+                listOf(
+                    replyEnvelope(threadId = "thread-5", parentChannelId = "channel-1", parentMessageId = "m5", id = "r1", seq = 1L, content = "first local reply"),
+                    replyEnvelope(threadId = "thread-5", parentChannelId = "channel-1", parentMessageId = "m5", id = "r2", seq = 2L, content = "second local reply"),
+                ),
+            coverage = CanonicalMessageV2Coverage(1L, 2L, reachesOldest = true, headAtVerify = true, source = CanonicalMessageV2SegmentSource.Latest),
+            revAtRequest = 0L,
+            userDriven = true,
+            threadParent = CanonicalMessageV2ThreadParent(parentScopeId = "channel-1", parentScopeKind = "channel", rootMessageId = "m5"),
+        )
+
+        val logs = CopyOnWriteArrayList<String>()
+        val repo =
+            SharedThreadStoreTestFakes.FakeConversationRepository(
+                threadResult = DataResult.Content(channelSnapshot(seqs = (50L..60L).toList(), canLoadMoreBefore = true, canLoadMoreAfter = false)),
+            )
+        val job = SupervisorJob()
+        val coro = CoroutineScope(Dispatchers.Default + job)
+        val threadStore =
+            SharedThreadStore(
+                dataSource =
+                    SharedThreadDataSource(
+                        networkApi = SharedThreadStoreTest.FakeThreadApi(),
+                        sessionStore = InMemoryRaftAuthSessionStore(owner.session),
+                        conversationRepository = repo,
+                        cacheEnvironmentIdProvider = { env },
+                        replyCacheIdentityAuthority = { owner },
+                        durableLastKnownReader = reader,
+                        durableDbDispatcher = Dispatchers.Unconfined,
+                        diagnosticsLogger = logs::add,
+                        isUnifiedMessageStoreEnabled = { true },
+                    ),
+                scope = coro,
+                diagnosticsLogger = logs::add,
+            )
+        try {
+            threadStore.accept(SharedThreadIntent.Start(RaftThreadScreenPayload(instanceId = "ch-1", sourceThreadId = "channel-1", status = "loading")))
+            awaitCondition { logs.any { "thread_secondary_refresh_result" in it } }
+            repo.getThreadReplySummariesRequests.clear()
+
+            threadStore.accept(SharedThreadIntent.JumpToMessage(messageId = "m5", switchToTab = null, unreadThreadPill = false))
+
+            val payload = threadStore.state.value.payload
+            assertEquals("m5", payload.focusedMessageId)
+            assertEquals(0, repo.getMessageContextRequests.size)
+            assertEquals(0, repo.getThreadReplySummariesRequests.size)
+            assertTrue(logs.any { "unified_gap_covered_locally direction=anchor" in it }, "expected anchor local cover log: $logs")
+
+            val jumpedParent = assertNotNull(payload.messages.firstOrNull { it.id == "m5" })
+            assertEquals(2, jumpedParent.replyCount)
+            assertEquals(listOf("r1", "r2"), jumpedParent.inlineReplies?.replies?.map { it.messageId })
+        } finally {
+            threadStore.clear()
+            job.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun locallyCoveredAnchorJumpHydratesMissingOrBehindInlineRepliesViaSecondaryRefreshWithoutAlteringAnchorOrUnreadCount() =
+        withFreshDatabase { db ->
+            val store = SqlDelightCanonicalMessageV2Store(database = db, now = { 10_000L })
+            val part = partition()
+            val scopeKey = SyncScopeKey(part, "channel-1", "channel")
+            val owner = ownerIdentity()
+
+            // --- Part A: NO local child-thread rows & NO cached summary (DiRenJie regression case) ---
+            store.applyCoverage(
+                scope = scopeKey,
+                envelopes =
+                    (1L..10L).map { seq ->
+                        if (seq == 5L) {
+                            channelEnvelope(id = "m5", seq = 5L, replyCount = 20)
+                        } else {
+                            channelEnvelope(id = "m$seq", seq = seq)
+                        }
+                    },
+                coverage = CanonicalMessageV2Coverage(1L, 10L, reachesOldest = true, headAtVerify = false, source = CanonicalMessageV2SegmentSource.Older),
+                revAtRequest = 0L,
+                userDriven = true,
+            )
+            store.applyCoverage(
+                scope = scopeKey,
+                envelopes = (50L..60L).map { seq -> channelEnvelope(id = "m$seq", seq = seq) },
+                coverage = CanonicalMessageV2Coverage(50L, 60L, reachesOldest = false, headAtVerify = true, source = CanonicalMessageV2SegmentSource.Latest),
+                revAtRequest = 0L,
+                userDriven = true,
+            )
+
+            val readerNoCache = CanonicalMessageV2DurableLastKnownReader(store = store)
+            val logsA = CopyOnWriteArrayList<String>()
+            val serverRepliesA =
+                listOf(
+                    ReplyPreview("r19", 19L, "unread reply 19", userA, "user", "Owner A", null, "2026-12-03T10:19:00.000Z"),
+                    ReplyPreview("r20", 20L, "unread reply 20", userA, "user", "Owner A", null, "2026-12-03T10:20:00.000Z"),
+                )
+            val repoA =
+                SharedThreadStoreTestFakes.FakeConversationRepository(
+                    threadResult = DataResult.Content(channelSnapshot(seqs = (50L..60L).toList(), canLoadMoreBefore = true, canLoadMoreAfter = false)),
+                    threadReplySummariesProvider = { _, parentIds ->
+                        if (MessageId("m5") in parentIds) {
+                            DataResult.Content(
+                                ThreadReplySummariesSnapshot(
+                                    threads =
+                                        listOf(
+                                            InboxItem(
+                                                key = "thread:thread-5",
+                                                kind = InboxItemKind.Thread,
+                                                channelId = ChannelId("thread-5"),
+                                                channelName = "reply thread",
+                                                threadChannelId = ChannelId("thread-5"),
+                                                parentChannelId = ChannelId("channel-1"),
+                                                parentMessageId = MessageId("m5"),
+                                                replyCount = 20,
+                                                unreadCount = 2,
+                                                latestReplies = serverRepliesA,
+                                            )
+                                        ),
+                                    followedThreadKeys = setOf("thread:thread-5"),
+                                )
+                            )
+                        } else {
+                            DataResult.Content(ThreadReplySummariesSnapshot(threads = emptyList()))
+                        }
+                    },
+                )
+            val jobA = SupervisorJob()
+            val coroA = CoroutineScope(Dispatchers.Default + jobA)
+            val storeA =
+                SharedThreadStore(
+                    dataSource =
+                        SharedThreadDataSource(
+                            networkApi = SharedThreadStoreTest.FakeThreadApi(),
+                            sessionStore = InMemoryRaftAuthSessionStore(owner.session),
+                            conversationRepository = repoA,
+                            cacheEnvironmentIdProvider = { env },
+                            replyCacheIdentityAuthority = { owner },
+                            durableLastKnownReader = readerNoCache,
+                            durableDbDispatcher = Dispatchers.Unconfined,
+                            diagnosticsLogger = logsA::add,
+                            isUnifiedMessageStoreEnabled = { true },
+                        ),
+                    scope = coroA,
+                    diagnosticsLogger = logsA::add,
+                )
+            try {
+                storeA.accept(SharedThreadIntent.Start(RaftThreadScreenPayload(instanceId = "ch-1", sourceThreadId = "channel-1", status = "loading")))
+                awaitCondition { logsA.any { "thread_secondary_refresh_result" in it } }
+                repoA.getThreadReplySummariesRequests.clear()
+
+                val summaryStarted = CompletableDeferred<Unit>()
+                val releaseSummary = CompletableDeferred<Unit>()
+                repoA.threadReplySummariesStarted = summaryStarted
+                repoA.releaseThreadReplySummaries = releaseSummary
+
+                storeA.accept(
+                    SharedThreadIntent.JumpToMessage(
+                        messageId = "m5",
+                        switchToTab = null,
+                        prewarmThreadChannelId = "thread-5",
+                        unreadThreadPill = true,
+                    )
+                )
+                val anchorNonceBefore = storeA.state.value.payload.focusedMessageRequestNonce
+                assertEquals("m5", storeA.state.value.payload.focusedMessageId)
+                assertTrue(anchorNonceBefore > 0)
+                assertEquals(0, repoA.getMessageContextRequests.size)
+                assertTrue(logsA.any { "unified_gap_covered_locally direction=anchor" in it }, "expected anchor local cover log: $logsA")
+
+                withTimeout(5_000L) { summaryStarted.await() }
+                assertTrue(repoA.getThreadReplySummariesRequests.any { (_, ids) -> MessageId("m5") in ids })
+                releaseSummary.complete(Unit)
+
+                awaitCondition {
+                    storeA.state.value.payload.messages.firstOrNull { it.id == "m5" }?.inlineReplies?.replies?.size == 2
+                }
+                val afterA = storeA.state.value.payload
+                assertEquals("m5", afterA.focusedMessageId, "secondary reply hydration must not change focused anchor")
+                assertEquals(anchorNonceBefore, afterA.focusedMessageRequestNonce, "secondary reply hydration must not re-fire anchor scroll nonce")
+                assertEquals(0, repoA.getMessageContextRequests.size)
+                val parentA = assertNotNull(afterA.messages.firstOrNull { it.id == "m5" })
+                assertEquals(20, parentA.replyCount)
+                assertEquals(2, parentA.unreadReplyCount)
+                assertEquals(listOf("r19", "r20"), parentA.inlineReplies?.replies?.map { it.messageId })
+            } finally {
+                storeA.clear()
+                jobA.cancelAndJoin()
+            }
+
+            // --- Part B: Stale SQLite replyCount=1 + cached 1-reply window lifted to replyCount=2 by freshnessLedger ---
+            val scopeKeyB = SyncScopeKey(part, "channel-2", "channel")
+            store.applyCoverage(
+                scope = scopeKeyB,
+                envelopes =
+                    (1L..10L).map { seq ->
+                        if (seq == 5L) {
+                            channelEnvelope(
+                                channelId = "channel-2",
+                                id = "b5",
+                                seq = 5L,
+                                replyCount = 1,
+                                childReplyScope = ReplyScopeRefV2(serverA, "thread-b5"),
+                            )
+                        } else {
+                            channelEnvelope(channelId = "channel-2", id = "b$seq", seq = seq)
+                        }
+                    },
+                coverage = CanonicalMessageV2Coverage(1L, 10L, reachesOldest = true, headAtVerify = false, source = CanonicalMessageV2SegmentSource.Older),
+                revAtRequest = 0L,
+                userDriven = true,
+            )
+            store.applyCoverage(
+                scope = scopeKeyB,
+                envelopes =
+                    (50L..60L).map { seq ->
+                        if (seq == 55L) {
+                            channelEnvelope(
+                                channelId = "channel-2",
+                                id = "b55",
+                                seq = 55L,
+                                replyCount = 1,
+                                childReplyScope = ReplyScopeRefV2(serverA, "thread-b55"),
+                            )
+                        } else {
+                            channelEnvelope(channelId = "channel-2", id = "b$seq", seq = seq)
+                        }
+                    },
+                coverage = CanonicalMessageV2Coverage(50L, 60L, reachesOldest = false, headAtVerify = true, source = CanonicalMessageV2SegmentSource.Latest),
+                revAtRequest = 0L,
+                userDriven = true,
+            )
+
+            val storageB = RaftInMemoryThreadReplyWindowStorage()
+            val cacheJobB = SupervisorJob()
+            val cacheScopeB = CoroutineScope(Dispatchers.Unconfined + cacheJobB)
+            val replyWindowCacheB = RaftThreadReplyWindowCache(storage = storageB, scope = cacheScopeB)
+            val pageB =
+                ThreadRepliesPageIdentity(
+                    serverId = serverA,
+                    principalId = userA,
+                    parentScopeKind = "channel",
+                    parentScopeId = "channel-2",
+                )
+            val r1 = ReplyPreview("rb1", 1L, "older reply 1", userA, "user", "Owner A", null, "2026-12-03T10:01:00.000Z")
+            val r2 = ReplyPreview("rb2", 2L, "newer reply 2", userA, "user", "Owner A", null, "2026-12-03T10:02:00.000Z")
+            replyWindowCacheB.record(
+                listOf(
+                    ThreadRepliesAcceptedProjection(
+                        identity = ThreadRepliesScopeIdentity(pageB, parentMessageId = "b5", threadChannelId = "thread-b5"),
+                        model = initialThreadRepliesReadModel(listOf(r1), replyCount = 1, limit = InlineThreadReplyPreviewLimit),
+                        revision = 1L,
+                    )
+                )
+            )
+            val readerB = CanonicalMessageV2DurableLastKnownReader(store = store, replyWindowCache = replyWindowCacheB)
+            val payloadStoreB = SharedThreadPayloadStore()
+            val repoB =
+                SharedThreadStoreTestFakes.FakeConversationRepository(
+                    threadResult =
+                        DataResult.Content(
+                            channelSnapshot(
+                                channelId = "channel-2",
+                                seqs = (50L..60L).toList(),
+                                canLoadMoreBefore = true,
+                                canLoadMoreAfter = false,
+                                idPrefix = "b",
+                            )
+                        ),
+                    threadReplySummariesProvider = { _, parentIds ->
+                        if (MessageId("b5") in parentIds) {
+                            DataResult.Content(
+                                ThreadReplySummariesSnapshot(
+                                    threads =
+                                        listOf(
+                                            InboxItem(
+                                                key = "thread:thread-b5",
+                                                kind = InboxItemKind.Thread,
+                                                channelId = ChannelId("thread-b5"),
+                                                channelName = "reply thread",
+                                                threadChannelId = ChannelId("thread-b5"),
+                                                parentChannelId = ChannelId("channel-2"),
+                                                parentMessageId = MessageId("b5"),
+                                                replyCount = 2,
+                                                unreadCount = 1,
+                                                latestReplies = listOf(r1, r2),
+                                            )
+                                        ),
+                                    followedThreadKeys = setOf("thread:thread-b5"),
+                                )
+                            )
+                        } else {
+                            DataResult.Content(ThreadReplySummariesSnapshot(threads = emptyList()))
+                        }
+                    },
+                )
+            val logsB = CopyOnWriteArrayList<String>()
+            val jobB = SupervisorJob()
+            val coroB = CoroutineScope(Dispatchers.Default + jobB)
+            val storeB =
+                SharedThreadStore(
+                    dataSource =
+                        SharedThreadDataSource(
+                            payloadStore = payloadStoreB,
+                            networkApi = SharedThreadStoreTest.FakeThreadApi(),
+                            sessionStore = InMemoryRaftAuthSessionStore(owner.session),
+                            conversationRepository = repoB,
+                            cacheEnvironmentIdProvider = { env },
+                            replyCacheIdentityAuthority = { owner },
+                            durableLastKnownReader = readerB,
+                            durableDbDispatcher = Dispatchers.Unconfined,
+                            diagnosticsLogger = logsB::add,
+                            isUnifiedMessageStoreEnabled = { true },
+                        ),
+                    scope = coroB,
+                    diagnosticsLogger = logsB::add,
+                )
+            try {
+                storeB.accept(SharedThreadIntent.Start(RaftThreadScreenPayload(instanceId = "ch-2", sourceThreadId = "channel-2", status = "loading")))
+                awaitCondition {
+                    logsB.any { "thread_reply_windows_seed" in it && "seeded=1" in it } &&
+                        logsB.any { "thread_secondary_refresh_result" in it }
+                }
+                repoB.getThreadReplySummariesRequests.clear()
+
+                // Record fresher replyCount=2 in ledger while SQLite & reply-window cache still hold 1.
+                payloadStoreB.recordReplyCountFacts(
+                    serverId = serverA,
+                    threadId = "channel-2",
+                    environmentId = env,
+                    principalId = userA,
+                    facts = listOf("b5" to SharedThreadReplyCountFact("thread-b5", 2, TimeSource.Monotonic.markNow())),
+                )
+
+                val summaryStartedB = CompletableDeferred<Unit>()
+                val releaseSummaryB = CompletableDeferred<Unit>()
+                repoB.threadReplySummariesStarted = summaryStartedB
+                repoB.releaseThreadReplySummaries = releaseSummaryB
+
+                storeB.accept(SharedThreadIntent.JumpToMessage(messageId = "b5", switchToTab = null, unreadThreadPill = false))
+
+                // Frame 1 immediately shows the cached reply preview and lifted replyCount=2, then triggers secondary refresh.
+                val frame1 = storeB.state.value.payload
+                val anchorNonceB = frame1.focusedMessageRequestNonce
+                val frame1Parent = assertNotNull(frame1.messages.firstOrNull { it.id == "b5" })
+                assertEquals("b5", frame1.focusedMessageId)
+                assertEquals(2, frame1Parent.replyCount)
+                assertEquals(listOf("rb1"), frame1Parent.inlineReplies?.replies?.map { it.messageId })
+                assertEquals(1, frame1Parent.inlineReplies?.replyCount)
+
+                withTimeout(5_000L) { summaryStartedB.await() }
+                releaseSummaryB.complete(Unit)
+
+                awaitCondition {
+                    storeB.state.value.payload.messages.firstOrNull { it.id == "b5" }?.inlineReplies?.replies?.size == 2
+                }
+                val afterB = storeB.state.value.payload
+                val parentB = assertNotNull(afterB.messages.firstOrNull { it.id == "b5" })
+                assertEquals("b5", afterB.focusedMessageId)
+                assertEquals(anchorNonceB, afterB.focusedMessageRequestNonce)
+                assertEquals(2, parentB.replyCount)
+                assertEquals(1, parentB.unreadReplyCount)
+                assertEquals(listOf("rb1", "rb2"), parentB.inlineReplies?.replies?.map { it.messageId })
+                assertEquals(0, repoB.getMessageContextRequests.size)
+            } finally {
+                storeB.clear()
+                jobB.cancelAndJoin()
+                cacheJobB.cancelAndJoin()
+            }
+        }
+
+    @Test
+    fun locallyCoveredAnchorJumpHydratesUnreadPillOnAuthoritativeOwnerAndPreservesAuthoritativeDeletionOnNonPillJump() =
+        withFreshDatabase { db ->
+            val store = SqlDelightCanonicalMessageV2Store(database = db, now = { 10_000L })
+            val part = partition()
+            val owner = ownerIdentity()
+
+            // --- Part 1: Unread-pill jump to a parent already owned authoritatively in threadRepliesSyncHost ---
+            val scope1 = SyncScopeKey(part, "channel-1", "channel")
+            store.applyCoverage(
+                scope = scope1,
+                envelopes =
+                    (1L..10L).map { seq ->
+                        if (seq == 5L) {
+                            channelEnvelope(
+                                id = "m5",
+                                seq = 5L,
+                                replyCount = 20,
+                                childReplyScope = ReplyScopeRefV2(serverA, "thread-5"),
+                            )
+                        } else {
+                            channelEnvelope(id = "m$seq", seq = seq)
+                        }
+                    },
+                coverage = CanonicalMessageV2Coverage(1L, 10L, reachesOldest = true, headAtVerify = false, source = CanonicalMessageV2SegmentSource.Older),
+                revAtRequest = 0L,
+                userDriven = true,
+            )
+            store.applyCoverage(
+                scope = scope1,
+                envelopes = (50L..60L).map { seq -> channelEnvelope(id = "m$seq", seq = seq) },
+                coverage = CanonicalMessageV2Coverage(50L, 60L, reachesOldest = false, headAtVerify = true, source = CanonicalMessageV2SegmentSource.Latest),
+                revAtRequest = 0L,
+                userDriven = true,
+            )
+
+            val r18 = ReplyPreview("r18", 18L, "reply 18", userA, "user", "Owner A", null, "2026-12-03T10:18:00.000Z")
+            val r19 = ReplyPreview("r19", 19L, "reply 19", userA, "user", "Owner A", null, "2026-12-03T10:19:00.000Z")
+            val r20 = ReplyPreview("r20", 20L, "reply 20", userA, "user", "Owner A", null, "2026-12-03T10:20:00.000Z")
+            val logs1 = CopyOnWriteArrayList<String>()
+            val repo1 =
+                SharedThreadStoreTestFakes.FakeConversationRepository(
+                    threadResult = DataResult.Content(channelSnapshot(seqs = (50L..60L).toList(), canLoadMoreBefore = true, canLoadMoreAfter = false)),
+                    threadReplySummariesProvider = { _, parentIds ->
+                        if (MessageId("m5") in parentIds) {
+                            DataResult.Content(
+                                ThreadReplySummariesSnapshot(
+                                    threads =
+                                        listOf(
+                                            InboxItem(
+                                                key = "thread:thread-5",
+                                                kind = InboxItemKind.Thread,
+                                                channelId = ChannelId("thread-5"),
+                                                channelName = "reply thread",
+                                                threadChannelId = ChannelId("thread-5"),
+                                                parentChannelId = ChannelId("channel-1"),
+                                                parentMessageId = MessageId("m5"),
+                                                replyCount = 20,
+                                                unreadCount = 2,
+                                                latestReplies = listOf(r18, r19, r20),
+                                            )
+                                        ),
+                                    followedThreadKeys = setOf("thread:thread-5"),
+                                )
+                            )
+                        } else {
+                            DataResult.Content(ThreadReplySummariesSnapshot(threads = emptyList()))
+                        }
+                    },
+                )
+            val reader1 = CanonicalMessageV2DurableLastKnownReader(store = store)
+            val job1 = SupervisorJob()
+            val coro1 = CoroutineScope(Dispatchers.Default + job1)
+            val store1 =
+                SharedThreadStore(
+                    dataSource =
+                        SharedThreadDataSource(
+                            networkApi = SharedThreadStoreTest.FakeThreadApi(),
+                            sessionStore = InMemoryRaftAuthSessionStore(owner.session),
+                            conversationRepository = repo1,
+                            cacheEnvironmentIdProvider = { env },
+                            replyCacheIdentityAuthority = { owner },
+                            durableLastKnownReader = reader1,
+                            durableDbDispatcher = Dispatchers.Unconfined,
+                            diagnosticsLogger = logs1::add,
+                            isUnifiedMessageStoreEnabled = { true },
+                        ),
+                    scope = coro1,
+                    diagnosticsLogger = logs1::add,
+                )
+            try {
+                store1.accept(SharedThreadIntent.Start(RaftThreadScreenPayload(instanceId = "ch-1", sourceThreadId = "channel-1", status = "loading")))
+                awaitCondition { logs1.any { "thread_secondary_refresh_result" in it } }
+                repo1.getThreadReplySummariesRequests.clear()
+
+                // Live ThreadUpdated while viewing [50..60] creates an authoritative (fromLocalCache=false) owner for m5.
+                store1.accept(
+                    SharedThreadIntent.ApplyRealtimeEvent(
+                        event =
+                            ThreadUpdated(
+                                parentMessageId = MessageId("m5"),
+                                threadChannelId = ChannelId("thread-5"),
+                                replyCount = 20,
+                                lastReplyAt = "2026-12-03T10:20:00.000Z",
+                                participantIds = emptyList(),
+                                latestReply = r20,
+                                syncCoreReplyWindow =
+                                    ThreadRepliesSyncWindowEnvelope(
+                                        producer = ThreadRepliesSyncWindowProducer,
+                                        rootKind = "message",
+                                        rootServerId = serverA,
+                                        rootMessageId = "m5",
+                                        relationKind = "replies",
+                                        parentScopeServerId = serverA,
+                                        parentScopeKind = "channel",
+                                        parentScopeId = "channel-1",
+                                        backing = "sync-scope",
+                                        windowKind = "sync-scope-window",
+                                    ),
+                            )
+                    )
+                )
+
+                val summaryStarted1 = CompletableDeferred<Unit>()
+                val releaseSummary1 = CompletableDeferred<Unit>()
+                repo1.threadReplySummariesStarted = summaryStarted1
+                repo1.releaseThreadReplySummaries = releaseSummary1
+
+                store1.accept(
+                    SharedThreadIntent.JumpToMessage(
+                        messageId = "m5",
+                        switchToTab = null,
+                        prewarmThreadChannelId = "thread-5",
+                        unreadThreadPill = true,
+                    )
+                )
+                // Frame 1 immediately shows r20 from the live authoritative owner while unread badge hydrates.
+                val frame1 = store1.state.value.payload
+                val anchorNonce1 = frame1.focusedMessageRequestNonce
+                val frame1Parent = assertNotNull(frame1.messages.firstOrNull { it.id == "m5" })
+                assertEquals("m5", frame1.focusedMessageId)
+                assertEquals(listOf("r20"), frame1Parent.inlineReplies?.replies?.map { it.messageId })
+                assertEquals(0, repo1.getMessageContextRequests.size)
+
+                withTimeout(5_000L) { summaryStarted1.await() }
+                releaseSummary1.complete(Unit)
+
+                awaitCondition {
+                    store1.state.value.payload.messages.firstOrNull { it.id == "m5" }?.unreadReplyCount == 2
+                }
+                val after1 = store1.state.value.payload
+                val parent1 = assertNotNull(after1.messages.firstOrNull { it.id == "m5" })
+                assertEquals("m5", after1.focusedMessageId)
+                assertEquals(anchorNonce1, after1.focusedMessageRequestNonce)
+                assertEquals(20, parent1.replyCount)
+                assertEquals(2, parent1.unreadReplyCount)
+                assertTrue(parent1.isThreadFollowed)
+                assertEquals(listOf("r18", "r19", "r20"), parent1.inlineReplies?.replies?.map { it.messageId })
+            } finally {
+                store1.clear()
+                job1.cancelAndJoin()
+            }
+
+            // --- Part 2: Authoritative deletion (5 -> 4) & remembered read thread on non-pill jump ---
+            val scope3 = SyncScopeKey(part, "channel-3", "channel")
+            store.applyCoverage(
+                scope = scope3,
+                envelopes =
+                    (1L..10L).map { seq ->
+                        if (seq == 5L) {
+                            channelEnvelope(
+                                channelId = "channel-3",
+                                id = "c5",
+                                seq = 5L,
+                                replyCount = 5, // stale SQLite count before reply deletion
+                                childReplyScope = ReplyScopeRefV2(serverA, "thread-c5"),
+                            )
+                        } else {
+                            channelEnvelope(channelId = "channel-3", id = "c$seq", seq = seq)
+                        }
+                    },
+                coverage = CanonicalMessageV2Coverage(1L, 10L, reachesOldest = true, headAtVerify = false, source = CanonicalMessageV2SegmentSource.Older),
+                revAtRequest = 0L,
+                userDriven = true,
+            )
+            store.applyCoverage(
+                scope = scope3,
+                envelopes = (50L..60L).map { seq -> channelEnvelope(channelId = "channel-3", id = "c$seq", seq = seq) },
+                coverage = CanonicalMessageV2Coverage(50L, 60L, reachesOldest = false, headAtVerify = true, source = CanonicalMessageV2SegmentSource.Latest),
+                revAtRequest = 0L,
+                userDriven = true,
+            )
+
+            val rc2 = ReplyPreview("rc2", 2L, "reply 2", userA, "user", "Owner A", null, "2026-12-03T10:02:00.000Z")
+            val rc3 = ReplyPreview("rc3", 3L, "reply 3", userA, "user", "Owner A", null, "2026-12-03T10:03:00.000Z")
+            val rc4 = ReplyPreview("rc4", 4L, "reply 4", userA, "user", "Owner A", null, "2026-12-03T10:04:00.000Z")
+            val logs3 = CopyOnWriteArrayList<String>()
+            val repo3 =
+                SharedThreadStoreTestFakes.FakeConversationRepository(
+                    threadResult =
+                        DataResult.Content(
+                            channelSnapshot(
+                                channelId = "channel-3",
+                                seqs = (50L..60L).toList(),
+                                canLoadMoreBefore = true,
+                                canLoadMoreAfter = false,
+                                idPrefix = "c",
+                            )
+                        ),
+                    threadReplySummariesProvider = { _, parentIds ->
+                        if (MessageId("c5") in parentIds) {
+                            DataResult.Content(
+                                ThreadReplySummariesSnapshot(
+                                    threads =
+                                        listOf(
+                                            InboxItem(
+                                                key = "thread:thread-c5",
+                                                kind = InboxItemKind.Thread,
+                                                channelId = ChannelId("thread-c5"),
+                                                channelName = "reply thread",
+                                                threadChannelId = ChannelId("thread-c5"),
+                                                parentChannelId = ChannelId("channel-3"),
+                                                parentMessageId = MessageId("c5"),
+                                                replyCount = 4, // authoritative deletion lowered 5 -> 4
+                                                unreadCount = 0,
+                                                latestReplies = listOf(rc2, rc3, rc4),
+                                            )
+                                        ),
+                                    followedThreadKeys = emptySet(),
+                                )
+                            )
+                        } else {
+                            DataResult.Content(ThreadReplySummariesSnapshot(threads = emptyList()))
+                        }
+                    },
+                )
+            val reader3 = CanonicalMessageV2DurableLastKnownReader(store = store)
+            val job3 = SupervisorJob()
+            val coro3 = CoroutineScope(Dispatchers.Default + job3)
+            val store3 =
+                SharedThreadStore(
+                    dataSource =
+                        SharedThreadDataSource(
+                            networkApi = SharedThreadStoreTest.FakeThreadApi(),
+                            sessionStore = InMemoryRaftAuthSessionStore(owner.session),
+                            conversationRepository = repo3,
+                            cacheEnvironmentIdProvider = { env },
+                            replyCacheIdentityAuthority = { owner },
+                            durableLastKnownReader = reader3,
+                            durableDbDispatcher = Dispatchers.Unconfined,
+                            diagnosticsLogger = logs3::add,
+                            isUnifiedMessageStoreEnabled = { true },
+                        ),
+                    scope = coro3,
+                    diagnosticsLogger = logs3::add,
+                )
+            try {
+                store3.accept(SharedThreadIntent.Start(RaftThreadScreenPayload(instanceId = "ch-3", sourceThreadId = "channel-3", status = "loading")))
+                awaitCondition { logs3.any { "thread_secondary_refresh_result" in it } }
+
+                // First jump to c5 hydrates authoritative deletion (replyCount = 4, unreadCount = 0).
+                val secondaryResultsBeforeC5 = logs3.count { "thread_secondary_refresh_result" in it }
+                store3.accept(SharedThreadIntent.JumpToMessage(messageId = "c5", switchToTab = null, unreadThreadPill = false))
+                awaitCondition {
+                    store3.state.value.payload.messages.firstOrNull { it.id == "c5" }?.inlineReplies?.replyCount == 4 &&
+                        logs3.count { "thread_secondary_refresh_result" in it } > secondaryResultsBeforeC5
+                }
+                assertEquals(4, store3.state.value.payload.messages.first { it.id == "c5" }.replyCount)
+
+                // Pill jump away to c55 remembers c5 in unreadThreadParents via loadedChannelThreadParents.
+                val secondaryResultsBeforeC55 = logs3.count { "thread_secondary_refresh_result" in it }
+                store3.accept(SharedThreadIntent.JumpToMessage(messageId = "c55", switchToTab = null, unreadThreadPill = true))
+                assertTrue(store3.state.value.payload.messages.any { it.id == "c55" })
+                assertTrue("thread-c5" in store3.state.value.unreadThreadParents)
+                awaitCondition { logs3.count { "thread_secondary_refresh_result" in it } > secondaryResultsBeforeC55 }
+                repo3.getThreadReplySummariesRequests.clear()
+
+                // Non-pill jump back to c5 must preserve authoritative replyCount=4 (not stale SQLite 5)
+                // and must NOT trigger a redundant getThreadReplySummaries fetch.
+                store3.accept(SharedThreadIntent.JumpToMessage(messageId = "c5", switchToTab = null, unreadThreadPill = false))
+                val jumped3 = store3.state.value.payload
+                val parent3 = assertNotNull(jumped3.messages.firstOrNull { it.id == "c5" })
+                assertEquals("c5", jumped3.focusedMessageId)
+                assertEquals(4, parent3.replyCount)
+                assertEquals(listOf("rc2", "rc3", "rc4"), parent3.inlineReplies?.replies?.map { it.messageId })
+                assertEquals(0, repo3.getMessageContextRequests.size)
+                assertEquals(0, repo3.getThreadReplySummariesRequests.size)
+            } finally {
+                store3.clear()
+                job3.cancelAndJoin()
+            }
+        }
 }

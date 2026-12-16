@@ -60,6 +60,11 @@ import kotlinx.atomicfu.locks.synchronized
     val fromLocalCache: Boolean = false,
 )
 
+@RaftCoreInternalApi data class SeededThreadReplyWindowsResult(
+    val seededCount: Int,
+    val projections: Map<String, ThreadRepliesAcceptedProjection>,
+)
+
 @RaftCoreInternalApi typealias ThreadRepliesAuthoritativeCommit =
     () -> Map<String, ThreadRepliesAcceptedProjection>?
 
@@ -88,6 +93,7 @@ private data class ThreadRepliesDomainEvent(
     private val onAuthoritativeRebaselineAborted: ((ThreadRepliesPageIdentity, Long) -> Unit)? = null,
 ) {
     private class ScopeOwner(
+        val identity: ThreadRepliesScopeIdentity,
         val lock: SynchronizedObject = SynchronizedObject(),
         var activeCore: SyncCore = newThreadRepliesSyncCore(),
         var revision: Long = 0L,
@@ -107,8 +113,8 @@ private data class ThreadRepliesDomainEvent(
     private val pendingLock = SynchronizedObject()
     private val pendingByPage = mutableMapOf<String, PendingRebaseline>()
 
-    private fun owner(scopeId: String): ScopeOwner =
-        synchronized(ownersLock) { owners.getOrPut(scopeId, ::ScopeOwner) }
+    private fun owner(identity: ThreadRepliesScopeIdentity): ScopeOwner =
+        synchronized(ownersLock) { owners.getOrPut(identity.scopeId) { ScopeOwner(identity = identity) } }
 
     private fun ownerOrNull(scopeId: String): ScopeOwner? =
         synchronized(ownersLock) { owners[scopeId] }
@@ -177,7 +183,7 @@ private data class ThreadRepliesDomainEvent(
                 epoch = null,
                 event = ThreadRepliesDomainEvent(reply, event.replyCount.coerceAtLeast(0)),
             )
-        val scopeOwner = owner(identity.scopeId)
+        val scopeOwner = owner(identity)
         var revision = 0L
         val model =
             synchronized(scopeOwner.lock) {
@@ -335,7 +341,7 @@ private data class ThreadRepliesDomainEvent(
                     ),
                 )
             if (outcome !is SyncIngestOutcome.Applied) return null
-            val scopeOwner = owner(identity.scopeId)
+            val scopeOwner = owner(identity)
             val revision =
                 synchronized(scopeOwner.lock) {
                     scopeOwner.activeCore = replacement
@@ -353,8 +359,8 @@ private data class ThreadRepliesDomainEvent(
      * Seeds last-known windows from the durable reply-window cache (Hands dd79da45) so the first
      * frame and the first network commit of a cold-started screen carry the replies blocks. Only
      * scopes this host has never seen are seeded: anything accepted in this screen (authoritative
-     * summary or realtime frame) is newer by construction. Returns the seeded projections, keyed
-     * by parent message id.
+     * summary or realtime frame) is newer by construction. Returns the newly seeded projections,
+     * keyed by parent message id.
      */
     fun seedCachedWindows(
         page: ThreadRepliesPageIdentity,
@@ -376,6 +382,127 @@ private data class ThreadRepliesDomainEvent(
             }
         }
         return seeded
+    }
+
+    /**
+     * Seeds last-known windows from the durable reply-window cache for scopes this host has never
+     * seen, and returns the host's current accepted projection for every scope represented in
+     * [windows] or already owned in [page] for [parentMessageIds].
+     *
+     * Unlike [seedCachedWindows], scopes already owned in memory (from an earlier cold seed,
+     * authoritative summary, or realtime frame) are returned with their current accepted model so
+     * mid-channel durable jumps and disk pages never lose inline reply previews when `seededCount == 0`.
+     */
+    fun seedAndReadAcceptedWindows(
+        page: ThreadRepliesPageIdentity,
+        windows: Map<String, RaftCachedThreadReplyWindow>,
+        parentMessageIds: Collection<String> = emptyList(),
+    ): SeededThreadReplyWindowsResult {
+        if (!page.isValid()) return SeededThreadReplyWindowsResult(0, emptyMap())
+        var seededCount = 0
+        val projections = linkedMapOf<String, ThreadRepliesAcceptedProjection>()
+        synchronized(linearizationLock) {
+            windows.forEach { (parentMessageId, window) ->
+                val identity =
+                    ThreadRepliesScopeIdentity(page, parentMessageId, window.threadChannelId)
+                        .takeIf(ThreadRepliesScopeIdentity::isValid)
+                        ?: return@forEach
+                val model = window.model
+                if (seedOwnerIfAbsent(identity, model)) {
+                    seededCount += 1
+                    projections[parentMessageId] =
+                        ThreadRepliesAcceptedProjection(identity, model, revision = 0L, fromLocalCache = true)
+                } else {
+                    val existingOwner = ownerOrNull(identity.scopeId) ?: return@forEach
+                    synchronized(existingOwner.lock) {
+                        var accepted = existingOwner.activeCore.threadRepliesState(identity.scopeId)
+                        if (
+                            existingOwner.seededFromCache &&
+                            model.replies.isNotEmpty() &&
+                            (
+                                accepted.replies.isEmpty() ||
+                                    model.snapshotSeq > accepted.snapshotSeq ||
+                                    model.replyCount > accepted.replyCount ||
+                                    model.replies.size > accepted.replies.size
+                                )
+                        ) {
+                            val merged = mergeMonotonicSeedModel(accepted, model)
+                            if (merged.replies.isNotEmpty()) {
+                                val watermark = maxOf(merged.snapshotSeq, merged.replies.maxOfOrNull { it.seq } ?: 0L)
+                                val replacement = newThreadRepliesSyncCore()
+                                val outcome =
+                                    replacement.ingestSnapshot(
+                                        THREAD_REPLIES_SYNC_DOMAIN,
+                                        SyncSnapshot(
+                                            scopeId = identity.scopeId,
+                                            watermark = watermark.toSyncSeq(),
+                                            epoch = null,
+                                            state = merged,
+                                        ),
+                                    )
+                                if (outcome is SyncIngestOutcome.Applied) {
+                                    existingOwner.activeCore = replacement
+                                    accepted = merged
+                                }
+                            }
+                        }
+                        if (accepted.replies.isNotEmpty()) {
+                            projections[parentMessageId] =
+                                ThreadRepliesAcceptedProjection(
+                                    identity = existingOwner.identity,
+                                    model = accepted,
+                                    revision = existingOwner.revision,
+                                    fromLocalCache = existingOwner.seededFromCache,
+                                )
+                        }
+                    }
+                }
+            }
+            val missingParentIds =
+                parentMessageIds
+                    .asSequence()
+                    .map(String::trim)
+                    .filter { it.isNotEmpty() && it !in projections }
+                    .toSet()
+            if (missingParentIds.isNotEmpty()) {
+                val matchingOwners =
+                    synchronized(ownersLock) {
+                        owners.values.filter { scopeOwner ->
+                            scopeOwner.identity.page == page &&
+                                scopeOwner.identity.parentMessageId in missingParentIds
+                        }
+                    }
+                matchingOwners.forEach { scopeOwner ->
+                    synchronized(scopeOwner.lock) {
+                        val accepted = scopeOwner.activeCore.threadRepliesState(scopeOwner.identity.scopeId)
+                        if (accepted.replies.isNotEmpty()) {
+                            val candidate =
+                                ThreadRepliesAcceptedProjection(
+                                    identity = scopeOwner.identity,
+                                    model = accepted,
+                                    revision = scopeOwner.revision,
+                                    fromLocalCache = scopeOwner.seededFromCache,
+                                )
+                            val existing = projections[scopeOwner.identity.parentMessageId]
+                            val prefersCandidate =
+                                when {
+                                    existing == null -> true
+                                    candidate.fromLocalCache != existing.fromLocalCache -> !candidate.fromLocalCache
+                                    candidate.revision != existing.revision -> candidate.revision > existing.revision
+                                    else -> candidate.model.snapshotSeq > existing.model.snapshotSeq
+                                }
+                            if (prefersCandidate) {
+                                projections[scopeOwner.identity.parentMessageId] = candidate
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return SeededThreadReplyWindowsResult(
+            seededCount = seededCount,
+            projections = projections,
+        )
     }
 
     /**
@@ -402,7 +529,7 @@ private data class ThreadRepliesDomainEvent(
             if (identity.scopeId in owners) {
                 false
             } else {
-                owners[identity.scopeId] = ScopeOwner(activeCore = core, seededFromCache = true)
+                owners[identity.scopeId] = ScopeOwner(identity = identity, activeCore = core, seededFromCache = true)
                 true
             }
         }
@@ -483,5 +610,24 @@ private fun threadRepliesSyncDomain(): SyncDomainConfig =
 private fun SyncCore.threadRepliesState(scopeId: String): ThreadRepliesReadModel =
     state(THREAD_REPLIES_SYNC_DOMAIN, scopeId) as? ThreadRepliesReadModel
         ?: initialThreadRepliesReadModel(emptyList(), 0, InlineThreadReplyPreviewLimit)
+
+private fun mergeMonotonicSeedModel(
+    existing: ThreadRepliesReadModel,
+    incoming: ThreadRepliesReadModel,
+): ThreadRepliesReadModel {
+    val targetCount = maxOf(existing.replyCount, incoming.replyCount)
+    val rebuilt =
+        initialThreadRepliesReadModel(
+            replies = existing.replies + incoming.replies,
+            replyCount = targetCount,
+            limit = InlineThreadReplyPreviewLimit,
+        )
+    val finalSnapshotSeq = maxOf(rebuilt.snapshotSeq, existing.snapshotSeq, incoming.snapshotSeq)
+    return if (rebuilt.snapshotSeq == finalSnapshotSeq) {
+        rebuilt
+    } else {
+        rebuilt.copy(snapshotSeq = finalSnapshotSeq)
+    }
+}
 
 private val ThreadRepliesAllowedParentScopeKinds = setOf("channel", "private", "joint", "dm")

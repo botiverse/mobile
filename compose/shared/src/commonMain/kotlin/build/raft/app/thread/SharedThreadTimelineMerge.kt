@@ -402,35 +402,54 @@ internal fun RaftThreadScreenPayload.withSecondaryTimelineProjectionFrom(
 
 /**
  * Fills the replies block of messages that have none yet from windows seeded out of the durable
- * reply-window cache. A message whose own thread channel names a different scope keeps its state.
+ * reply-window cache or already accepted in [ThreadRepliesSyncHost]. A message whose own thread
+ * channel names a different scope keeps its state.
  */
 internal fun RaftThreadScreenPayload.withSeededReplyWindows(
     seeded: Map<String, ThreadRepliesAcceptedProjection>,
 ): RaftThreadScreenPayload {
     if (seeded.isEmpty()) return this
-    fun RaftThreadMessageItem.fill(): RaftThreadMessageItem {
-        val projection = seeded[id] ?: return this
-        val ownThreadChannelId = threadChannelId?.trim()?.takeIf { it.isNotBlank() }
-        if (ownThreadChannelId != null && ownThreadChannelId != projection.identity.threadChannelId) return this
-        val mergedModel = mergeMonotonicInlineReplies(inlineReplies, projection.model) ?: return this
-        val nextCount = maxOf(replyCount, mergedModel.replyCount)
-        val nextThreadId = ownThreadChannelId ?: projection.identity.threadChannelId
-        if (nextThreadId == threadChannelId && nextCount == replyCount && mergedModel == inlineReplies) {
-            return this
-        }
-        return copy(
-            threadChannelId = nextThreadId,
-            replyCount = nextCount,
-            inlineReplies = mergedModel,
-        )
-    }
-    val filledMessages = messages.map { it.fill() }
-    val filledOrigin = originMessage?.fill()
+    val filledMessages = messages.withSeededReplyWindows(seeded)
+    val filledOrigin = originMessage?.withSeededReplyWindow(seeded)
     return if (filledMessages == messages && filledOrigin == originMessage) {
         this
     } else {
         copy(messages = filledMessages, originMessage = filledOrigin)
     }
+}
+
+internal fun List<RaftThreadMessageItem>.withSeededReplyWindows(
+    seeded: Map<String, ThreadRepliesAcceptedProjection>,
+): List<RaftThreadMessageItem> =
+    if (seeded.isEmpty()) this else map { it.withSeededReplyWindow(seeded) }
+
+private fun RaftThreadMessageItem.withSeededReplyWindow(
+    seeded: Map<String, ThreadRepliesAcceptedProjection>,
+): RaftThreadMessageItem {
+    val projection = seeded[id] ?: return this
+    val ownThreadChannelId = threadChannelId?.trim()?.takeIf { it.isNotBlank() }
+    if (ownThreadChannelId != null && ownThreadChannelId != projection.identity.threadChannelId) return this
+    val mergedModel =
+        if (projection.fromLocalCache) {
+            mergeMonotonicInlineReplies(inlineReplies, projection.model) ?: return this
+        } else {
+            projection.model
+        }
+    val nextCount =
+        if (projection.fromLocalCache) {
+            maxOf(replyCount, mergedModel.replyCount)
+        } else {
+            mergedModel.replyCount
+        }
+    val nextThreadId = ownThreadChannelId ?: projection.identity.threadChannelId
+    if (nextThreadId == threadChannelId && nextCount == replyCount && mergedModel == inlineReplies) {
+        return this
+    }
+    return copy(
+        threadChannelId = nextThreadId,
+        replyCount = nextCount,
+        inlineReplies = mergedModel,
+    )
 }
 
 /**
