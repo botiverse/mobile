@@ -343,6 +343,63 @@ class SettingsRepositoryDataSourceTest {
     }
 
     @Test
+    fun languageRegionTimezoneFallsBackToDeviceTimeZoneWhenUnset() = runBlocking {
+        val shanghaiRepo =
+            RealSettingsRepository(
+                sampleStore(),
+                FakeSettingsNetworkClient(
+                    accountJson = """{"id":"user-1","email":"user@slock.ai","name":"slock-user"}""",
+                    translationJson = """{"translationEnabled":false,"translationAvailable":false,"canManageTranslation":false}"""
+                ),
+                deviceTimeZoneIdProvider = { "Asia/Shanghai" },
+            )
+        val shanghaiResult = shanghaiRepo.getLanguageRegionSettings()
+        assertTrue(shanghaiResult is DataResult.Content)
+        assertEquals("Asia/Shanghai", shanghaiResult.data.timezone.selectedKey)
+        assertEquals("UTC+08:00 Asia/Shanghai", shanghaiResult.data.timezone.selectedLabel)
+
+        val customZoneRepo =
+            RealSettingsRepository(
+                sampleStore(),
+                FakeSettingsNetworkClient(
+                    accountJson = """{"id":"user-1","email":"user@slock.ai","name":"slock-user"}""",
+                    translationJson = """{"translationEnabled":false,"translationAvailable":false,"canManageTranslation":false}"""
+                ),
+                deviceTimeZoneIdProvider = { "Asia/Chongqing" },
+            )
+        val customResult = customZoneRepo.getLanguageRegionSettings()
+        assertTrue(customResult is DataResult.Content)
+        assertEquals("Asia/Chongqing", customResult.data.timezone.selectedKey)
+        assertTrue(customResult.data.timezone.options.any { it.key == "Asia/Chongqing" })
+
+        val invalidDeviceRepo =
+            RealSettingsRepository(
+                sampleStore(),
+                FakeSettingsNetworkClient(
+                    accountJson = """{"id":"user-1","email":"user@slock.ai","name":"slock-user"}""",
+                    translationJson = """{"translationEnabled":false,"translationAvailable":false,"canManageTranslation":false}"""
+                ),
+                deviceTimeZoneIdProvider = { "Not/A_Zone" },
+            )
+        val invalidResult = invalidDeviceRepo.getLanguageRegionSettings()
+        assertTrue(invalidResult is DataResult.Content)
+        assertEquals("UTC", invalidResult.data.timezone.selectedKey)
+
+        val explicitSavedRepo =
+            RealSettingsRepository(
+                sampleStore(),
+                FakeSettingsNetworkClient(
+                    accountJson = """{"id":"user-1","email":"user@slock.ai","name":"slock-user","preferredTimezone":"America/New_York"}""",
+                    translationJson = """{"translationEnabled":false,"translationAvailable":false,"canManageTranslation":false}"""
+                ),
+                deviceTimeZoneIdProvider = { "Asia/Shanghai" },
+            )
+        val explicitResult = explicitSavedRepo.getLanguageRegionSettings()
+        assertTrue(explicitResult is DataResult.Content)
+        assertEquals("America/New_York", explicitResult.data.timezone.selectedKey)
+    }
+
+    @Test
     fun languageRegionPreferenceUpdatesUseAuthMePatchBodies() = runBlocking {
         val network =
             FakeSettingsNetworkClient(
