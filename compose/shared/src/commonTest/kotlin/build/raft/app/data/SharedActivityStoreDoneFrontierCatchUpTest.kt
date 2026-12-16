@@ -238,6 +238,9 @@ class SharedActivityStoreDoneFrontierCatchUpTest {
                         latestActivitySeq = "12",
                         readStateLatestActivitySeq = "12",
                         doneFrontierSeq = "12",
+                        lastMessageId = MessageId("msg-12"),
+                        latestActivityMessageId = MessageId("msg-12"),
+                        lastMessageAt = "2026-07-13T03:00:00Z",
                     ),
                 ),
             )

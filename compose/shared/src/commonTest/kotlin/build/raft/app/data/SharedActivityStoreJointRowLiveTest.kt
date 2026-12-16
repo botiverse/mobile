@@ -310,12 +310,22 @@ class SharedActivityStoreJointRowLiveTest {
         val olderHigherSeq = hidden.copy(latestActivitySeq = "200", readStateLatestActivitySeq = "200", lastMessageId = MessageId("m-9"), lastMessageAt = SERVED_AT)
         assertEquals(ActivityDoneHoldOutcome.Held, doneOverlay.evaluateDoneHold(owner, olderHigherSeq))
 
-        // Same message with HIGHER seq (250 > 100) stays Held.
-        assertEquals(ActivityDoneHoldOutcome.Held, doneOverlay.evaluateDoneHold(owner, hidden.copy(latestActivitySeq = "250", readStateLatestActivitySeq = "250")))
+        // Same message with unchanged, older, or missing readStateLatestActivitySeq stays Held even if latestActivitySeq moved.
+        assertEquals(ActivityDoneHoldOutcome.Held, doneOverlay.evaluateDoneHold(owner, hidden.copy(latestActivitySeq = "250", readStateLatestActivitySeq = "100")))
+        assertEquals(ActivityDoneHoldOutcome.Held, doneOverlay.evaluateDoneHold(owner, hidden.copy(latestActivitySeq = "250", readStateLatestActivitySeq = "40")))
+        assertEquals(ActivityDoneHoldOutcome.Held, doneOverlay.evaluateDoneHold(owner, hidden.copy(latestActivitySeq = "250", readStateLatestActivitySeq = null)))
 
         // Newer message with LOWER seq (9 < 100) lifts the Done hold.
         val newerLowerSeq = hidden.copy(latestActivitySeq = "9", readStateLatestActivitySeq = "9", lastMessageId = MessageId("m-11"), lastMessageAt = "2026-07-13T04:00:00Z")
         assertEquals(ActivityDoneHoldOutcome.LiftedMarkerNewer(meta = null, newerActivity = false), doneOverlay.evaluateDoneHold(owner, newerLowerSeq))
+
+        // Same message with forward readStateLatestActivitySeq (250 > 100) lifts the Done hold (web slock#19240 `jointDoneHoldShows`).
+        val sameMsgForwardGen = doneOverlay.remember(owner, hidden)!!
+        doneOverlay.confirm(owner, hidden.key, sameMsgForwardGen)
+        assertEquals(
+            ActivityDoneHoldOutcome.LiftedMarkerNewer(meta = null, newerActivity = false),
+            doneOverlay.evaluateDoneHold(owner, hidden.copy(latestActivitySeq = "250", readStateLatestActivitySeq = "250")),
+        )
 
         // Anchorless joint row under Done hold reopens on equal timestamp (matches web slock#19240 `jointRowMoved`).
         val anchorlessDone = hidden.copy(lastMessageId = null, latestActivityMessageId = null)

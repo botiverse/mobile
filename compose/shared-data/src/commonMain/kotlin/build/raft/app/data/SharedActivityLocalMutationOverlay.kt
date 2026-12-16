@@ -122,9 +122,10 @@ import kotlin.time.TimeSource
      */
     val storageFrontier: Boolean = false,
     /**
-     * #raft-architecture:#67 (Tenny 52bcc443): a joint row. Its [seq] is the served (storage) sequence, which a socket
-     * patch never moves, and [anchor] is the message the row showed, a live one included: served activity is newer
-     * only when it is past [seq] and is another message (see [isNewerThan]).
+     * #raft-architecture:#67: a joint row. Its [seq] is the served (storage) read-state frontier sequence,
+     * which a socket patch never moves, and [anchor] is the message the row showed, a live one included.
+     * Across different messages, joint ordering uses [anchor] and server [at], never [seq] (see [isNewerThan]
+     * and [ActivityLocalMutationOverlay.evaluateDoneHold]).
      */
     val joint: Boolean = false,
     /**
@@ -189,7 +190,6 @@ import kotlin.time.TimeSource
  * reply then carries a newer seq but not a newer reply.
  */
 @RaftCoreInternalApi fun ActivityOverlayMarker.isNewerThan(held: ActivityOverlayMarker): Boolean {
-    val threadAdvanced = !held.isThread || replyCount > held.replyCount
     // #raft-architecture:#67 (Tenny 9bcb5389, slock#19240 `jointRowMoved`): order joint rows strictly
     // by message id + server createdAt, never by seq. Same non-null message id stays covered (`false`);
     // strictly older server createdAt stays covered (`false`); strictly newer or unknown order (same ms,
@@ -200,6 +200,7 @@ import kotlin.time.TimeSource
         if (held.at != null && at != null && at < held.at) return false
         return true
     }
+    val threadAdvanced = !held.isThread || replyCount > held.replyCount
     if (held.seq != null && seq != null) {
         return compareActivitySeq(seq, held.seq) > 0 && (threadAdvanced || held.storageFrontier)
     }
@@ -643,7 +644,21 @@ private const val ActivityKeptUnknown = "unknown"
                 return@synchronized ActivityDoneHoldOutcome.Expired
             }
             val servedMarker = item.activityOverlayMarker()
-            if (!servedMarker.isNewerThan(entry.marker)) {
+            val showsOverHold =
+                if ((entry.marker.joint || servedMarker.joint) &&
+                    entry.marker.anchor != null &&
+                    servedMarker.anchor == entry.marker.anchor
+                ) {
+                    // #raft-architecture:#67 (slock#19240 `jointDoneHoldShows`): same latest message on a joint
+                    // row lifts the Done hold iff the read-state marker moved forward (a joint row's Done is not
+                    // re-Done at the new frontier); an unchanged, older, or missing marker is a lagging answer.
+                    entry.marker.seq != null &&
+                        servedMarker.seq != null &&
+                        compareActivitySeq(servedMarker.seq, entry.marker.seq) > 0
+                } else {
+                    servedMarker.isNewerThan(entry.marker)
+                }
+            if (!showsOverHold) {
                 return@synchronized ActivityDoneHoldOutcome.Held
             }
             val meta = entry.localDoneMeta
