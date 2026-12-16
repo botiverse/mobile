@@ -558,6 +558,11 @@ class ActivityConversationListTest {
             assertTrue(wide.reservePreviewLines, "Wide $input reservePreviewLines")
             assertEquals(8.dp, wide.padY, "Wide $input padY")
             assertEquals(if (input == RaftPointerInput.Fine) 0.dp else 56.dp, wide.minHeight, "Wide $input minHeight")
+            assertEquals(2 to false, activityRowPreviewLinesForWidth(wide, 320.dp), "Wide $input at 320dp")
+            assertEquals(2 to false, activityRowPreviewLinesForWidth(wide, 379.dp), "Wide $input at 379dp")
+            assertEquals(1 to true, activityRowPreviewLinesForWidth(wide, 380.dp), "Wide $input at 380dp")
+            assertEquals(1 to true, activityRowPreviewLinesForWidth(wide, 420.dp), "Wide $input at 420dp")
+            assertEquals(2 to false, activityRowPreviewLinesForWidth(phone, 420.dp), "Compact $input stays 2 lines")
         }
     }
 
