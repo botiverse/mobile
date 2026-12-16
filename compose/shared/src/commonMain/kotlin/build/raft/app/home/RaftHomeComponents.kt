@@ -217,6 +217,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -2945,12 +2946,6 @@ private fun RaftStructuralHomeShellContent(
         }
     }
     val pullRefreshing = contentRefreshing && standardPullToRefreshEnabled && pullRefreshActive
-    val homeHeaderStatus =
-        rememberRaftHeaderSyncStatusUi(
-            serverId = currentServerId,
-            updating = headerSyncUpdating && !showLoadingSkeletons,
-            pullRefreshing = pullRefreshing,
-        )
     // artin 2026-08-06 ruling (task #113): app update does NOT go through the
     // notification center — it keeps its independent top banner. The Bell
     // trigger and center only see non-app-update notifications.
@@ -3087,82 +3082,29 @@ private fun RaftStructuralHomeShellContent(
         Column(modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.weight(1f).fillMaxWidth().background(listSurface)) {
             Column(modifier = Modifier.fillMaxSize()) {
-                if (!serverSwitcherInTopBar && nativeHomeHead) {
-                    // PROTOTYPE (native nav bar): the server switcher is the bar's title menu and
-                    // the bell its button; only the bar's space is kept here.
-                    HomeNativeNavBarHead(
-                        serverName = currentServerName,
-                        serverIdentity = currentHomeHeaderServer,
-                        serverSwitcherOpen = serverSwitcherExpanded,
-                        notifications = visibleNotifications,
-                        headerStatus = homeHeaderStatus.text,
-                        headerStatusShowDelayMillis = homeHeaderStatus.showDelayMillis,
-                        topSafeArea = topSafeArea,
-                        onServerSwitcherToggle = onServerBadgeClickWithDismiss,
-                        onNotificationToggle = { notificationCenterExpanded = !notificationCenterExpanded },
-                    )
-                } else if (!serverSwitcherInTopBar) traceMarkdownSection(RaftHomeTraceNames.TITLEBAR_RENDER, notifications.size) {
-                    // Capture only (prototype off): the same title menu / bell actions in the
-                    // script bridge, so the capture script drives Home alike in both modes.
-                    if (LocalRaftNativeNavBarScript.current != null) {
-                        HomeNativeNavBarHead(
-                            serverName = currentServerName,
-                            serverIdentity = currentHomeHeaderServer,
-                            serverSwitcherOpen = serverSwitcherExpanded,
-                            notifications = visibleNotifications,
-                            headerStatus = homeHeaderStatus.text,
-                            headerStatusShowDelayMillis = homeHeaderStatus.showDelayMillis,
-                            topSafeArea = topSafeArea,
-                            onServerSwitcherToggle = onServerBadgeClickWithDismiss,
-                            onNotificationToggle = { notificationCenterExpanded = !notificationCenterExpanded },
-                        )
-                    }
-                    HomeTitlebar(
-                        serverName = currentServerName,
-                        serverIdentity = currentHomeHeaderServer.takeIf { homeServerAvatarEnabled },
-                        serverPublicPageLive = currentHomeHeaderServer.publicPageLive,
-                        hasOtherServerUnread = serverSwitcherHasOtherUnread,
-                        serverSwitcherOpen = serverSwitcherExpanded,
-                        notifications = visibleNotifications,
-                        notificationCenterExpanded = notificationCenterExpanded,
-                        headerStatus = homeHeaderStatus.text,
-                        headerStatusShowDelayMillis = homeHeaderStatus.showDelayMillis,
-                        topSafeArea = topSafeArea,
-                        bellInColumn = bellInColumn,
-                        onServerBadgeClick = onServerBadgeClickWithDismiss,
-                        onBlankClick = {
-                            dismissNotificationCenterForFocusLoss()
-                            listScope.launch {
-                                listState.animateScrollToTopExpressive()
-                            }
-                        },
-                        onNotificationToggle = { notificationCenterExpanded = !notificationCenterExpanded }
-                    )
-                }
-                if (serverSwitcherInTopBar && !raftUnderAppShellTopBar()) {
-                    // iPhone Duo's inner screen (raft-design #859): no top bar, so the sidebar has
-                    // its 56dp head with the destination's name, its seam on the rail header's.
-                    // The server switcher is the rail's tile, not this head.
-                    RaftTopPageHeader(
-                        title = stringResource(Res.string.tab_home),
-                        backgroundColor = RaftColor.Canvas,
-                        topSafeAreaOverride = topSafeArea,
-                        contentStartPadding = RaftMainTabHeaderStartPadding,
-                        titleStyle = RaftMainTabHeaderTitleStyle,
-                        headerStatus = homeHeaderStatus.text,
-                        headerStatusShowDelayMillis = homeHeaderStatus.showDelayMillis,
-                        onTitleClick = {
-                            dismissNotificationCenterForFocusLoss()
-                            listScope.launch { listState.animateScrollToTopExpressive() }
-                        },
-                        // Web Sidebar: with no top bar, who is working sits on the Chat sidebar's head
-                        // (raft-design people-and-agents/working-agents.md, "Where working shows").
-                        trailingContent = {
-                            RaftWorkingNowSummary(onFrame = false, modifier = Modifier.offset(x = HomeWorkingNowContentInset))
-                        },
-                        showBodyTopBanner = false,
-                    )
-                }
+                HomeScreenHeaderSlot(
+                    currentServerId = currentServerId,
+                    currentServerName = currentServerName,
+                    currentHomeHeaderServer = currentHomeHeaderServer,
+                    serverSwitcherInTopBar = serverSwitcherInTopBar,
+                    nativeHomeHead = nativeHomeHead,
+                    homeServerAvatarEnabled = homeServerAvatarEnabled,
+                    serverSwitcherHasOtherUnread = serverSwitcherHasOtherUnread,
+                    serverSwitcherExpanded = serverSwitcherExpanded,
+                    visibleNotifications = visibleNotifications,
+                    notificationCenterExpanded = notificationCenterExpanded,
+                    headerSyncUpdating = headerSyncUpdating,
+                    showLoadingSkeletons = showLoadingSkeletons,
+                    pullRefreshing = pullRefreshing,
+                    topSafeArea = topSafeArea,
+                    bellInColumn = bellInColumn,
+                    onServerBadgeClickWithDismiss = onServerBadgeClickWithDismiss,
+                    onNotificationToggle = { notificationCenterExpanded = !notificationCenterExpanded },
+                    onTitleBlankClick = {
+                        dismissNotificationCenterForFocusLoss()
+                        listScope.launch { listState.animateScrollToTopExpressive() }
+                    },
+                )
                 RaftAppShellBodyTopBanner()
                 // Task #164 (stdrc O2): under the head, above the list; the counts stay as they are.
                 // A read warehouse that is only behind shows no notice (artin): the counts keep the
@@ -6823,6 +6765,118 @@ private fun List<RaftHomePinnedRow>.sortedPinnedRows(mode: RaftSidebarSortMode):
         RaftSidebarSortMode.Az ->
             sortedWith(compareBy<RaftHomePinnedRow> { it.sortLabel.trim().lowercase() }.thenBy { it.key })
     }
+/**
+ * Live Home freshness catch-up indicator flow provided by AppShell and collected exclusively
+ * inside [HomeScreenHeaderSlot] so catch-up start/stop flips never recompose [SharedHomeScreen],
+ * [HomeScreenPayload], or the Home conversation list (#proj-mobile:#687).
+ */
+internal val LocalHomeHeaderCatchUpFlow =
+    compositionLocalOf<kotlinx.coroutines.flow.StateFlow<Boolean>?> { null }
+
+@Composable
+private fun HomeScreenHeaderSlot(
+    currentServerId: String,
+    currentServerName: String,
+    currentHomeHeaderServer: RaftServerSwitcherItem,
+    serverSwitcherInTopBar: Boolean,
+    nativeHomeHead: Boolean,
+    homeServerAvatarEnabled: Boolean,
+    serverSwitcherHasOtherUnread: Boolean,
+    serverSwitcherExpanded: Boolean,
+    visibleNotifications: List<RaftHomeNotificationItem>,
+    notificationCenterExpanded: Boolean,
+    headerSyncUpdating: Boolean,
+    showLoadingSkeletons: Boolean,
+    pullRefreshing: Boolean,
+    topSafeArea: Dp,
+    bellInColumn: Boolean,
+    onServerBadgeClickWithDismiss: () -> Unit,
+    onNotificationToggle: () -> Unit,
+    onTitleBlankClick: () -> Unit,
+) {
+    val catchUpFlow = LocalHomeHeaderCatchUpFlow.current
+    val catchUpInFlight =
+        if (catchUpFlow != null) {
+            catchUpFlow.collectAsState().value
+        } else {
+            false
+        }
+    val homeHeaderStatus =
+        rememberRaftHeaderSyncStatusUi(
+            serverId = currentServerId,
+            updating = (headerSyncUpdating || catchUpInFlight) && !showLoadingSkeletons,
+            pullRefreshing = pullRefreshing,
+        )
+    if (!serverSwitcherInTopBar && nativeHomeHead) {
+        // PROTOTYPE (native nav bar): the server switcher is the bar's title menu and
+        // the bell its button; only the bar's space is kept here.
+        HomeNativeNavBarHead(
+            serverName = currentServerName,
+            serverIdentity = currentHomeHeaderServer,
+            serverSwitcherOpen = serverSwitcherExpanded,
+            notifications = visibleNotifications,
+            headerStatus = homeHeaderStatus.text,
+            headerStatusShowDelayMillis = homeHeaderStatus.showDelayMillis,
+            topSafeArea = topSafeArea,
+            onServerSwitcherToggle = onServerBadgeClickWithDismiss,
+            onNotificationToggle = onNotificationToggle,
+        )
+    } else if (!serverSwitcherInTopBar) traceMarkdownSection(RaftHomeTraceNames.TITLEBAR_RENDER, visibleNotifications.size) {
+        // Capture only (prototype off): the same title menu / bell actions in the
+        // script bridge, so the capture script drives Home alike in both modes.
+        if (LocalRaftNativeNavBarScript.current != null) {
+            HomeNativeNavBarHead(
+                serverName = currentServerName,
+                serverIdentity = currentHomeHeaderServer,
+                serverSwitcherOpen = serverSwitcherExpanded,
+                notifications = visibleNotifications,
+                headerStatus = homeHeaderStatus.text,
+                headerStatusShowDelayMillis = homeHeaderStatus.showDelayMillis,
+                topSafeArea = topSafeArea,
+                onServerSwitcherToggle = onServerBadgeClickWithDismiss,
+                onNotificationToggle = onNotificationToggle,
+            )
+        }
+        HomeTitlebar(
+            serverName = currentServerName,
+            serverIdentity = currentHomeHeaderServer.takeIf { homeServerAvatarEnabled },
+            serverPublicPageLive = currentHomeHeaderServer.publicPageLive,
+            hasOtherServerUnread = serverSwitcherHasOtherUnread,
+            serverSwitcherOpen = serverSwitcherExpanded,
+            notifications = visibleNotifications,
+            notificationCenterExpanded = notificationCenterExpanded,
+            headerStatus = homeHeaderStatus.text,
+            headerStatusShowDelayMillis = homeHeaderStatus.showDelayMillis,
+            topSafeArea = topSafeArea,
+            bellInColumn = bellInColumn,
+            onServerBadgeClick = onServerBadgeClickWithDismiss,
+            onBlankClick = onTitleBlankClick,
+            onNotificationToggle = onNotificationToggle,
+        )
+    }
+    if (serverSwitcherInTopBar && !raftUnderAppShellTopBar()) {
+        // iPhone Duo's inner screen (raft-design #859): no top bar, so the sidebar has
+        // its 56dp head with the destination's name, its seam on the rail header's.
+        // The server switcher is the rail's tile, not this head.
+        RaftTopPageHeader(
+            title = stringResource(Res.string.tab_home),
+            backgroundColor = RaftColor.Canvas,
+            topSafeAreaOverride = topSafeArea,
+            contentStartPadding = RaftMainTabHeaderStartPadding,
+            titleStyle = RaftMainTabHeaderTitleStyle,
+            headerStatus = homeHeaderStatus.text,
+            headerStatusShowDelayMillis = homeHeaderStatus.showDelayMillis,
+            onTitleClick = onTitleBlankClick,
+            // Web Sidebar: with no top bar, who is working sits on the Chat sidebar's head
+            // (raft-design people-and-agents/working-agents.md, "Where working shows").
+            trailingContent = {
+                RaftWorkingNowSummary(onFrame = false, modifier = Modifier.offset(x = HomeWorkingNowContentInset))
+            },
+            showBodyTopBanner = false,
+        )
+    }
+}
+
 /**
  * PROTOTYPE (native nav bar): Home's head on the host bar. The title is the server's name after
  * its avatar, with a chevron; a tap opens (or closes) the same server switcher every other Home

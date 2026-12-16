@@ -4,6 +4,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import build.raft.app.data.ProcessRaftHostNetworkState
 import build.raft.app.data.RaftHeaderSyncStatus
 import build.raft.app.data.realtime.ProcessRaftSocketDowntime
@@ -15,6 +17,9 @@ import build.raft.app.resources.header_status_waiting_for_network
 import build.raft.app.resources.stringResource
 import build.raft.designsystem.components.RaftHeaderStatusTitleDefaults
 import build.raft.designsystem.components.rememberRaftHeaderStatus
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 
 /**
  * Resolved UI parameters for [build.raft.designsystem.components.RaftHeaderStatusTitle] and the
@@ -50,10 +55,24 @@ internal fun rememberRaftHeaderSyncStatusUi(
     pullRefreshing: Boolean = false,
 ): RaftHeaderSyncStatusUi {
     val hostOnline by ProcessRaftHostNetworkState.online.collectAsState()
-    val disconnectedServerIds by ProcessRaftSocketDowntime.disconnectedServerIds.collectAsState()
-    val delayOverride = LocalRaftHeaderStatusShowDelayOverride.current
     val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
-    val socketConnecting = cleanServerId != null && cleanServerId in disconnectedServerIds
+    val socketConnectingFlow =
+        remember(cleanServerId) {
+            if (cleanServerId == null) {
+                flowOf(false)
+            } else {
+                ProcessRaftSocketDowntime.disconnectedServerIds
+                    .map { cleanServerId in it }
+                    .distinctUntilChanged()
+            }
+        }
+    val socketConnecting by
+        key(cleanServerId) {
+            socketConnectingFlow.collectAsState(
+                initial = cleanServerId != null && cleanServerId in ProcessRaftSocketDowntime.disconnectedServerIds.value,
+            )
+        }
+    val delayOverride = LocalRaftHeaderStatusShowDelayOverride.current
     val resolved =
         resolveRaftHeaderSyncStatus(
             hostOnline = hostOnline,

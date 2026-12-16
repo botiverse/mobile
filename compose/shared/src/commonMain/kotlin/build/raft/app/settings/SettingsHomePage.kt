@@ -471,6 +471,7 @@ import build.raft.app.shell.RaftAppShellSurface
 import build.raft.app.shell.RaftAppShellTopBar
 import build.raft.app.shell.RaftAppShellTopBarHistory
 import build.raft.app.shell.RaftAppShellTopBarState
+import build.raft.app.LocalHomeHeaderCatchUpFlow
 import build.raft.app.shell.rememberRaftHeaderSyncStatusUi
 import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftAppTopBarNotificationOverlay
@@ -4228,14 +4229,319 @@ private fun RaftAppShellReadyContent(
         authoritativeHomeStartAllowed,
     ) {
         var suppressedVisibleRefreshCount = 0
+        // Decode normal realtime frames off Dispatchers.Main.immediate in strict FIFO arrival order
+        // so foreground socket reconnect bursts never parse JSON on the UI thread (#proj-mobile:#687).
+        val decodePipeline =
+            ShellRealtimeDecodePipeline(
+                deliverScope = appShellCoroutineScope,
+                mapper = realtimeEventMapper,
+                log = raftLogger("SlockRealtimeDecode"),
+            ) { eventData, fromRawIngest, event ->
+                val serverId = resolveSharedShellRealtimeServerId(eventData, event, latestReadySession) ?: return@ShellRealtimeDecodePipeline
+                val witness = eventData.realtimeConnectionWitnessOrNull() ?: return@ShellRealtimeDecodePipeline
+                val grant = realtimeCallbackGate.resolveExistingGrant(witness, serverId) ?: return@ShellRealtimeDecodePipeline
+                // Task #168: the connection that delivered this frame, when the host names it. The durable
+                // canary decides reconnects by it, so frame/signal order across coroutines does not matter.
+                val frameTransportEpoch =
+                    eventData
+                        .optLong(RaftRealtimeNotifyContract.KeyPresenceTransportEpoch, 0L)
+                        .takeIf { it > 0L }
+                val activeSelectedServerId = selectedServerStore.selectedServerId.value
+                val processAccepted =
+                    sharedStores.processRealtimeDomainEventOwner().acceptProcessMutation(
+                        grant,
+                        event,
+                        source = if (fromRawIngest) "process_raw_ingest" else "process_realtime",
+                        presenceTransportEpoch = frameTransportEpoch
+                    )
+                if (!processAccepted) return@ShellRealtimeDecodePipeline
+                RealtimeCursorPolicy.appliedSeqForEvent(event)
+                    .takeIf { appliedSeq -> appliedSeq > 0L }
+                    ?.let { appliedSeq ->
+                        bridge.realtimeCursorAdvance(
+                            serverId = serverId,
+                            appliedSeq = appliedSeq,
+                            authorityScopeLeaseId = grant.scopeLeaseId,
+                            authorityPrincipalId = grant.principalId,
+                            authorityAuthGeneration = grant.authGeneration,
+                            authorityConnectionFamilyId = grant.connectionFamilyId,
+                        )
+                    }
+                if (event is ServerMembershipRemoved && !selectedServerStore.isSelected(serverId)) {
+                    bridge.realtimeDisconnect(
+                        reason = GeneratedRealtimeContract.DisconnectReason.ServerMembershipRemoved,
+                        serverId = serverId,
+                        shellInstanceId = "process-realtime-host-owner",
+                        explicitClose = true,
+                    )
+                    bridge.log("shared_realtime_server_membership_removed serverId=$serverId selected=false")
+                    authGateViewModel.accept(SharedAuthGateIntent.Restore)
+                    return@ShellRealtimeDecodePipeline
+                }
+                if (event is ServerDeleted && !selectedServerStore.isSelected(serverId)) {
+                    bridge.realtimeDisconnect(
+                        reason = GeneratedRealtimeContract.DisconnectReason.ServerDeleted,
+                        serverId = serverId,
+                        shellInstanceId = "process-realtime-host-owner",
+                        explicitClose = true,
+                    )
+                    bridge.log("shared_realtime_server_deleted serverId=$serverId selected=false")
+                    authGateViewModel.accept(SharedAuthGateIntent.Restore)
+                    return@ShellRealtimeDecodePipeline
+                }
+                val shellGrant = realtimeAuthority?.grant(serverId) ?: return@ShellRealtimeDecodePipeline
+                if (!shouldRouteRealtimeEventToShell(activeSelectedServerId, serverId)) {
+                    if (shouldProjectBackgroundServerUnread(latestReadySession, activeSelectedServerId, serverId)) {
+                        appShellRealtimeDomainEventOwner.acceptHomeUnreadProjection(
+                            shellGrant,
+                            event,
+                            source = "app_shell_background_server",
+                            transportEpoch = frameTransportEpoch,
+                        )
+                    } else {
+                        bridge.log(
+                            "shared_realtime_event_skip reason=server_mismatch " +
+                                "eventServerId=$serverId shellServerId=${activeSelectedServerId.orEmpty()}"
+                        )
+                    }
+                    return@ShellRealtimeDecodePipeline
+                }
+                if (event is ServerMembershipRemoved) {
+                    applySelectedServerTerminalRealtimeTransition(
+                        grant = grant,
+                        eventServerId = event.serverId.value,
+                        isSelected = { candidate -> selectedServerStore.isSelected(candidate) },
+                        runIfCurrentGrant = sharedStores.realtimeAuthorityProvider::runIfCurrentGrant,
+                        disconnectAndReset = {
+                            raftLogWarn(
+                                "SlockRealtimeDomain",
+                                "shared_realtime_server_membership_removed serverId=${event.serverId.value}"
+                            )
+                            bridge.realtimeDisconnect(
+                                reason = "server_membership_removed",
+                                serverId = event.serverId.value,
+                                shellInstanceId = storeScope.shellInstanceId,
+                                explicitClose = true
+                            )
+                            latestResetAppShellSessionState()
+                        },
+                        clearSelectedServer = {
+                            shellAuthStore.updateSelectedServer(serverId = null, serverSlug = null)
+                        },
+                        restoreAuthGate = {
+                            authGateViewModel.accept(SharedAuthGateIntent.Restore)
+                        },
+                    )
+                    return@ShellRealtimeDecodePipeline
+                }
+                if (event is ServerDeleted) {
+                    applySelectedServerTerminalRealtimeTransition(
+                        grant = grant,
+                        eventServerId = event.serverId.value,
+                        isSelected = { candidate -> selectedServerStore.isSelected(candidate) },
+                        runIfCurrentGrant = sharedStores.realtimeAuthorityProvider::runIfCurrentGrant,
+                        disconnectAndReset = {
+                            raftLogWarn(
+                                "SlockRealtimeDomain",
+                                "shared_realtime_server_deleted serverId=${event.serverId.value}"
+                            )
+                            bridge.realtimeDisconnect(
+                                reason = "server_deleted",
+                                serverId = event.serverId.value,
+                                shellInstanceId = storeScope.shellInstanceId,
+                                explicitClose = true
+                            )
+                            latestResetAppShellSessionState()
+                        },
+                        clearSelectedServer = {
+                            shellAuthStore.updateSelectedServer(serverId = null, serverSlug = null)
+                        },
+                        restoreAuthGate = {
+                            authGateViewModel.accept(SharedAuthGateIntent.Restore)
+                        },
+                    )
+                    return@ShellRealtimeDecodePipeline
+                }
+                val projected = appShellRealtimeDomainEventOwner.accept(
+                    shellGrant,
+                    event,
+                    source = "app_shell",
+                    transportEpoch = frameTransportEpoch,
+                )
+                if (!projected) return@ShellRealtimeDecodePipeline
+                sharedStores.realtimeAuthorityProvider.runIfCurrentGrant(grant) {
+                    if (event is build.raft.app.model.ThreadUpdated) {
+                        sharedStores.captureThreadReplyCacheIdentity(storeScope)?.let { identity ->
+                            build.raft.app.thread.foldProcessWideThreadUpdatedIntoReplyCaches(
+                                event = event,
+                                serverId = identity.serverId,
+                                principalId = identity.principalId,
+                                environmentId = identity.environmentId,
+                                ownerScopeId =
+                                    build.raft.app.sharedThreadTimelineOwnerScopeId(
+                                        identity.environmentId,
+                                        identity.principalId,
+                                        identity.serverId,
+                                    ),
+                                payloadCache = sharedStores.threadPayloadStore,
+                                replyWindowCache = sharedStores.threadDurableLastKnownReader.replyWindowCache,
+                            )
+                        }
+                    }
+                    if (event is build.raft.app.model.ThreadReplyUpdated) {
+                        sharedStores.captureThreadReplyCacheIdentity(storeScope)?.let { identity ->
+                            build.raft.app.thread.foldProcessWideThreadReplyUpdatedIntoReplyCache(
+                                event = event,
+                                serverId = identity.serverId,
+                                principalId = identity.principalId,
+                                replyWindowCache = sharedStores.threadDurableLastKnownReader.replyWindowCache,
+                            )
+                        }
+                    }
+                    if (event is RealtimeRefreshRequired && event.scope == RealtimeRefreshScope.Announcements) {
+                        // task #226: announcement:new — refetch the latest active
+                        // announcement so the modal pops live.
+                        latestAnnouncementStore.refresh()
+                    }
+                    // task #459: `message:new` is a data-sync trigger only — the store
+                    // accept above is its whole job. Attention comes from the
+                    // server-qualified `notification:push` stream (server PR #4233):
+                    // identity is typed on the payload, so there is nothing to defer.
+                    if (event is NotificationPushReceived) {
+                        if (!sharedStores.isActiveAppShellPager(pager.pagerId)) {
+                            return@runIfCurrentGrant
+                        }
+                        val pushDeliveryId =
+                            if (build.raft.app.network.raftProcessIsForeground()) {
+                                build.raft.app.data.normalizePushDeliveryId(event.deliveryId)
+                            } else {
+                                null
+                            }
+                        if (pushDeliveryId != null) {
+                            build.raft.app.data.RaftPushDeliveryTrace.recordReceived(
+                                deliveryId = pushDeliveryId,
+                                serverId = event.serverId.value,
+                                transport = build.raft.app.data.RaftPushDeliveryTransport.MobileSocket,
+                                appState = build.raft.app.data.RaftPushDeliveryAppState.Foreground,
+                                category =
+                                    build.raft.app.data.normalizePushDeliveryCategory(
+                                        category = event.category,
+                                        kind = event.kind.pushDeliveryCategoryKindHint(),
+                                        mentioned = event.mentioned == true,
+                                    ),
+                            )
+                        }
+                        // One banner per notification, however many of the user's sockets delivered it.
+                        if (!build.raft.app.data.RaftNotificationPushDedupe.firstForBanner(event.raftDedupeKey())) {
+                            if (pushDeliveryId != null) {
+                                build.raft.app.data.RaftPushDeliveryTrace.recordPresented(
+                                    deliveryId = pushDeliveryId,
+                                    serverId = event.serverId.value,
+                                    transport = build.raft.app.data.RaftPushDeliveryTransport.MobileSocket,
+                                    appState = build.raft.app.data.RaftPushDeliveryAppState.Foreground,
+                                    presented = false,
+                                    suppressReason = build.raft.app.data.RaftPushDeliverySuppressReason.Dedup,
+                                )
+                            }
+                            return@runIfCurrentGrant
+                        }
+                        if (event.phoneAlert == false) {
+                            if (pushDeliveryId != null) {
+                                build.raft.app.data.RaftPushDeliveryTrace.recordPresented(
+                                    deliveryId = pushDeliveryId,
+                                    serverId = event.serverId.value,
+                                    transport = build.raft.app.data.RaftPushDeliveryTransport.MobileSocket,
+                                    appState = build.raft.app.data.RaftPushDeliveryAppState.Foreground,
+                                    presented = false,
+                                    suppressReason = build.raft.app.data.RaftPushDeliverySuppressReason.PhoneAlertFalse,
+                                )
+                            }
+                            return@runIfCurrentGrant
+                        }
+                        if (latestForegroundMessageBannersEnabled) {
+                            var suppressedReason: String? = null
+                            val banner =
+                                raftNotificationPushBannerOrNull(
+                                event = event,
+                                currentServerId = activeSelectedServerId,
+                                visibleConversationKey =
+                                    appShellVisibleForegroundConversationKey(
+                                        selectedTab = latestSelectedTab,
+                                        selectedHomeDestination = latestSelectedHomeDestination,
+                                        selectedConversationId = latestSelectedHomeConversationId
+                                    ),
+                                visibleRouteIdentity = foregroundBannerStore.visibleRouteIdentity(),
+                                visibleRouteIdentities = foregroundBannerStore.visibleRouteIdentities(),
+                                conversationDirectory = latestAppShellConversationDirectory,
+                                onSuppressed = { reason ->
+                                    suppressedReason = reason
+                                    bridge.log(
+                                        "notification_push_banner_suppressed reason=$reason " +
+                                            "serverId=${event.serverId.value} messageId=${event.messageId.value} kind=${event.kind.name}"
+                                    )
+                                }
+                                )
+                                    ?.redactedForPushPreview(
+                                        mode =
+                                            PushPreviewMode.fromWire(pushPreviewModeStore.readPushPreviewModeSync())
+                                                ?: PushPreviewMode.Hidden,
+                                        senderName = event.senderName,
+                                        mentioned = event.mentioned == true,
+                                        strings = latestPushPreviewBannerStrings
+                                    )
+                            if (banner != null) {
+                                if (pushDeliveryId != null) {
+                                    build.raft.app.data.RaftPushDeliveryTrace.recordPresented(
+                                        deliveryId = pushDeliveryId,
+                                        serverId = event.serverId.value,
+                                        transport = build.raft.app.data.RaftPushDeliveryTransport.MobileSocket,
+                                        appState = build.raft.app.data.RaftPushDeliveryAppState.Foreground,
+                                        presented = true,
+                                    )
+                                }
+                                bridge.log(
+                                    "notification_push_banner_shown serverId=${event.serverId.value} " +
+                                        "messageId=${event.messageId.value} kind=${event.kind.name}"
+                                )
+                                foregroundBannerStore.show(banner)
+                            } else if (pushDeliveryId != null) {
+                                val mappedReason =
+                                    if (suppressedReason == "visible_conversation") {
+                                        build.raft.app.data.RaftPushDeliverySuppressReason.VisibleConversation
+                                    } else {
+                                        build.raft.app.data.RaftPushDeliverySuppressReason.Unknown
+                                    }
+                                build.raft.app.data.RaftPushDeliveryTrace.recordPresented(
+                                    deliveryId = pushDeliveryId,
+                                    serverId = event.serverId.value,
+                                    transport = build.raft.app.data.RaftPushDeliveryTransport.MobileSocket,
+                                    appState = build.raft.app.data.RaftPushDeliveryAppState.Foreground,
+                                    presented = false,
+                                    suppressReason = mappedReason,
+                                )
+                            }
+                        } else {
+                            if (pushDeliveryId != null) {
+                                build.raft.app.data.RaftPushDeliveryTrace.recordPresented(
+                                    deliveryId = pushDeliveryId,
+                                    serverId = event.serverId.value,
+                                    transport = build.raft.app.data.RaftPushDeliveryTransport.MobileSocket,
+                                    appState = build.raft.app.data.RaftPushDeliveryAppState.Foreground,
+                                    presented = false,
+                                    suppressReason = build.raft.app.data.RaftPushDeliverySuppressReason.AlertsDisabled,
+                                )
+                            }
+                            foregroundBannerStore.dismiss()
+                        }
+                    }
+                }
+            }
         // Events arrive as immutable kotlinx JsonObjects, so they are shared with the launched
         // coroutine as-is: no snapshot copy, no Kuikly JSONObject round trip.
         val onRealtimeEvent: (JsonObject, Boolean) -> Unit = onRealtimeEvent@{ eventData, fromRawIngest ->
             if (!latestAuthoritativeHomeStartAllowed) return@onRealtimeEvent
-            if (
-                eventData.optString(RaftRealtimeNotifyContract.KeyAction) ==
-                    RaftRealtimeNotifyContract.ActionPresenceTransportConnected
-            ) {
+            val notifyAction = eventData.optString(RaftRealtimeNotifyContract.KeyAction)
+            if (notifyAction == RaftRealtimeNotifyContract.ActionPresenceTransportConnected) {
                 val serverId =
                     eventData
                         .optString(RaftRealtimeNotifyContract.KeyServerId)
@@ -4278,419 +4584,115 @@ private fun RaftAppShellReadyContent(
                 }
                 return@onRealtimeEvent
             }
+            if (notifyAction == RaftRealtimeNotifyContract.ActionAppLifecycle) {
                 val appearanceGenerationAtDelivery = latestVisibleAppearanceGeneration
                 appShellCoroutineScope.launch {
-                    if (
-                        eventData.optString(RaftRealtimeNotifyContract.KeyAction) ==
-                        RaftRealtimeNotifyContract.ActionAppLifecycle
-                    ) {
-                        val event = eventData.optString(RaftRealtimeNotifyContract.KeyLifecycleEvent)
-                        val foregroundEpoch =
-                            eventData
-                                .optLong(RaftRealtimeNotifyContract.KeyForegroundEpoch, 0L)
-                                .takeIf { it > 0L }
-                        if (!appLifecycleEventTargetsShell(
-                                eventShellInstanceId = eventData.optString(RaftRealtimeNotifyContract.KeyShellInstanceId),
-                                routeShellInstanceId = storeScope.shellInstanceId
-                            )
-                        ) {
-                            return@launch
-                        }
-                        if (eventData.optString(RaftRealtimeNotifyContract.KeyPageName) != RAFT_APP_SHELL_PAGE) {
-                            return@launch
-                        }
-                        if (
-                            event == RaftRealtimeNotifyContract.LifecycleHiddenPause ||
-                            event == RaftRealtimeNotifyContract.LifecycleHidden ||
-                            event == RaftRealtimeNotifyContract.LifecycleHiddenKeepAlive
-                        ) {
-                            visibleRefreshGate.onLifecycleHidden(
-                                appearanceGeneration = appearanceGenerationAtDelivery,
-                                foregroundEpoch = foregroundEpoch
-                            )
-                            return@launch
-                        }
-                        val visibleLifecycleEvent =
-                            event == RaftRealtimeNotifyContract.LifecycleVisibleResume ||
-                                event == RaftRealtimeNotifyContract.LifecycleVisibleShow
-                        if (visibleLifecycleEvent) {
-                            foregroundEpoch?.let(visibleRefreshGate::observeLifecycleForegroundEpoch)
-                            if (
-                                raftMultiShellHostEnabled() &&
-                                raftProcessRealtimeOwnerGeneration() != realtimeReconciledOwnerGeneration
-                            ) {
-                                realtimeShellForegroundTick += 1
-                            }
-                            // Web: reset notice, usage-limit cards, and seat-join blocks refresh when the window returns.
-                            if (latestReadySession != null) {
-                                notificationStores.refreshIfStaleOnVisible()
-                            }
-                        }
-                        if (visibleLifecycleEvent && !latestPageVisible) {
-                            bridge.log(
-                                "app_shell_visible_refresh_skip reason=app_lifecycle_$event " +
-                                    "cause=page_not_visible tab=$latestSelectedTab " +
-                                    "homeDestination=${latestSelectedHomeDestination.orEmpty()}"
-                            )
-                            suppressedVisibleRefreshCount++
-                            return@launch
-                        }
-                        if (
-                            appShellLifecycleCanRefreshVisibleRoute(latestPageVisible, event) &&
-                            latestReadySession != null
-                        ) {
-                            val fgResumeMark = TimeSource.Monotonic.markNow()
-                            val plan =
-                                appShellForegroundResumePlan(
-                                    pageVisible = latestPageVisible,
-                                    selectedTab = latestSelectedTab,
-                                    selectedHomeDestination = latestSelectedHomeDestination
-                                )
-                            val refreshedVisibleRoute =
-                                if (plan?.refreshVisibleRoute == true) {
-                                    refreshVisibleAppShellRoute(
-                                        reason = "app_lifecycle_$event",
-                                        signal = AppShellVisibleRefreshSignal.Lifecycle,
-                                        appearanceGeneration = appearanceGenerationAtDelivery,
-                                        foregroundEpoch = foregroundEpoch
-                                    )
-                                } else {
-                                    false
-                                }
-                            if (refreshedVisibleRoute && plan?.refreshActivityUnreadSummary == true) {
-                                latestReadySession
-                                    ?.currentServerId
-                                    ?.trim()
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?.let { serverId ->
-                                        sharedStores.activityUnreadSummaryStore.onForeground(
-                                            serverId = ServerId(serverId),
-                                            epoch = foregroundEpoch ?: 0L,
-                                            reason = "app_shell_$event"
-                                        )
-                                    }
-                            }
-                            if (refreshedVisibleRoute && plan?.refreshServerMembers == true) {
-                                sharedStores.foregroundReconciler.onForeground("app_shell_$event")
-                            }
-                            raftLogInfo(
-                                "SlockForegroundPerf",
-                                "fg_resume event=$event serverId=${eventData.optString(RaftRealtimeNotifyContract.KeyServerId)} epoch=${foregroundEpoch ?: 0L} routeRefreshed=$refreshedVisibleRoute suppressedVisibleRefresh=$suppressedVisibleRefreshCount elapsedMs=${fgResumeMark.elapsedNow().inWholeMilliseconds}"
-                            )
-                            suppressedVisibleRefreshCount = 0
-                        }
-                        return@launch
-                    }
-                    if (eventData.optString("action") == AppShellRealtimeAuthRefreshAction) {
-                        latestRealtimeAuthRefreshHandler(eventData)
-                        return@launch
-                    }
-                    val event =
-                        decodeSharedShellRealtimeEvent(
-                            eventData,
-                            realtimeEventMapper,
-                            raftLogger("SlockRealtimeDecode")
-                        ) ?: return@launch
-                    val serverId = resolveSharedShellRealtimeServerId(eventData, event, latestReadySession) ?: return@launch
-                    val witness = eventData.realtimeConnectionWitnessOrNull() ?: return@launch
-                    val grant = realtimeCallbackGate.resolveExistingGrant(witness, serverId) ?: return@launch
-                    // Task #168: the connection that delivered this frame, when the host names it. The durable
-                    // canary decides reconnects by it, so frame/signal order across coroutines does not matter.
-                    val frameTransportEpoch =
+                    val event = eventData.optString(RaftRealtimeNotifyContract.KeyLifecycleEvent)
+                    val foregroundEpoch =
                         eventData
-                            .optLong(RaftRealtimeNotifyContract.KeyPresenceTransportEpoch, 0L)
+                            .optLong(RaftRealtimeNotifyContract.KeyForegroundEpoch, 0L)
                             .takeIf { it > 0L }
-                    val activeSelectedServerId = selectedServerStore.selectedServerId.value
-                    val processAccepted =
-                        sharedStores.processRealtimeDomainEventOwner().acceptProcessMutation(
-                            grant,
-                            event,
-                            source = if (fromRawIngest) "process_raw_ingest" else "process_realtime",
-                            presenceTransportEpoch = frameTransportEpoch
+                    if (!appLifecycleEventTargetsShell(
+                            eventShellInstanceId = eventData.optString(RaftRealtimeNotifyContract.KeyShellInstanceId),
+                            routeShellInstanceId = storeScope.shellInstanceId
                         )
-                    if (!processAccepted) return@launch
-                    RealtimeCursorPolicy.appliedSeqForEvent(event)
-                        .takeIf { appliedSeq -> appliedSeq > 0L }
-                        ?.let { appliedSeq ->
-                            bridge.realtimeCursorAdvance(
-                                serverId = serverId,
-                                appliedSeq = appliedSeq,
-                                authorityScopeLeaseId = grant.scopeLeaseId,
-                                authorityPrincipalId = grant.principalId,
-                                authorityAuthGeneration = grant.authGeneration,
-                                authorityConnectionFamilyId = grant.connectionFamilyId,
+                    ) {
+                        return@launch
+                    }
+                    if (eventData.optString(RaftRealtimeNotifyContract.KeyPageName) != RAFT_APP_SHELL_PAGE) {
+                        return@launch
+                    }
+                    if (
+                        event == RaftRealtimeNotifyContract.LifecycleHiddenPause ||
+                        event == RaftRealtimeNotifyContract.LifecycleHidden ||
+                        event == RaftRealtimeNotifyContract.LifecycleHiddenKeepAlive
+                    ) {
+                        visibleRefreshGate.onLifecycleHidden(
+                            appearanceGeneration = appearanceGenerationAtDelivery,
+                            foregroundEpoch = foregroundEpoch
+                        )
+                        return@launch
+                    }
+                    val visibleLifecycleEvent =
+                        event == RaftRealtimeNotifyContract.LifecycleVisibleResume ||
+                            event == RaftRealtimeNotifyContract.LifecycleVisibleShow
+                    if (visibleLifecycleEvent) {
+                        foregroundEpoch?.let(visibleRefreshGate::observeLifecycleForegroundEpoch)
+                        if (
+                            raftMultiShellHostEnabled() &&
+                            raftProcessRealtimeOwnerGeneration() != realtimeReconciledOwnerGeneration
+                        ) {
+                            realtimeShellForegroundTick += 1
+                        }
+                        // Web: reset notice, usage-limit cards, and seat-join blocks refresh when the window returns.
+                        if (latestReadySession != null) {
+                            notificationStores.refreshIfStaleOnVisible()
+                        }
+                    }
+                    if (visibleLifecycleEvent && !latestPageVisible) {
+                        bridge.log(
+                            "app_shell_visible_refresh_skip reason=app_lifecycle_$event " +
+                                "cause=page_not_visible tab=$latestSelectedTab " +
+                                "homeDestination=${latestSelectedHomeDestination.orEmpty()}"
+                        )
+                        suppressedVisibleRefreshCount++
+                        return@launch
+                    }
+                    if (
+                        appShellLifecycleCanRefreshVisibleRoute(latestPageVisible, event) &&
+                        latestReadySession != null
+                    ) {
+                        val fgResumeMark = TimeSource.Monotonic.markNow()
+                        val plan =
+                            appShellForegroundResumePlan(
+                                pageVisible = latestPageVisible,
+                                selectedTab = latestSelectedTab,
+                                selectedHomeDestination = latestSelectedHomeDestination
                             )
-                        }
-                    if (event is ServerMembershipRemoved && !selectedServerStore.isSelected(serverId)) {
-                        bridge.realtimeDisconnect(
-                            reason = GeneratedRealtimeContract.DisconnectReason.ServerMembershipRemoved,
-                            serverId = serverId,
-                            shellInstanceId = "process-realtime-host-owner",
-                            explicitClose = true,
-                        )
-                        bridge.log("shared_realtime_server_membership_removed serverId=$serverId selected=false")
-                        authGateViewModel.accept(SharedAuthGateIntent.Restore)
-                        return@launch
-                    }
-                    if (event is ServerDeleted && !selectedServerStore.isSelected(serverId)) {
-                        bridge.realtimeDisconnect(
-                            reason = GeneratedRealtimeContract.DisconnectReason.ServerDeleted,
-                            serverId = serverId,
-                            shellInstanceId = "process-realtime-host-owner",
-                            explicitClose = true,
-                        )
-                        bridge.log("shared_realtime_server_deleted serverId=$serverId selected=false")
-                        authGateViewModel.accept(SharedAuthGateIntent.Restore)
-                        return@launch
-                    }
-                    val shellGrant = realtimeAuthority?.grant(serverId) ?: return@launch
-                    if (!shouldRouteRealtimeEventToShell(activeSelectedServerId, serverId)) {
-                        if (shouldProjectBackgroundServerUnread(latestReadySession, activeSelectedServerId, serverId)) {
-                            appShellRealtimeDomainEventOwner.acceptHomeUnreadProjection(
-                                shellGrant,
-                                event,
-                                source = "app_shell_background_server",
-                                transportEpoch = frameTransportEpoch,
-                            )
-                        } else {
-                            bridge.log(
-                                "shared_realtime_event_skip reason=server_mismatch " +
-                                    "eventServerId=$serverId shellServerId=${activeSelectedServerId.orEmpty()}"
-                            )
-                        }
-                        return@launch
-                    }
-                    if (event is ServerMembershipRemoved) {
-                        applySelectedServerTerminalRealtimeTransition(
-                            grant = grant,
-                            eventServerId = event.serverId.value,
-                            isSelected = { candidate -> selectedServerStore.isSelected(candidate) },
-                            runIfCurrentGrant = sharedStores.realtimeAuthorityProvider::runIfCurrentGrant,
-                            disconnectAndReset = {
-                                raftLogWarn(
-                                    "SlockRealtimeDomain",
-                                    "shared_realtime_server_membership_removed serverId=${event.serverId.value}"
+                        val refreshedVisibleRoute =
+                            if (plan?.refreshVisibleRoute == true) {
+                                refreshVisibleAppShellRoute(
+                                    reason = "app_lifecycle_$event",
+                                    signal = AppShellVisibleRefreshSignal.Lifecycle,
+                                    appearanceGeneration = appearanceGenerationAtDelivery,
+                                    foregroundEpoch = foregroundEpoch
                                 )
-                                bridge.realtimeDisconnect(
-                                    reason = "server_membership_removed",
-                                    serverId = event.serverId.value,
-                                    shellInstanceId = storeScope.shellInstanceId,
-                                    explicitClose = true
-                                )
-                                latestResetAppShellSessionState()
-                            },
-                            clearSelectedServer = {
-                                shellAuthStore.updateSelectedServer(serverId = null, serverSlug = null)
-                            },
-                            restoreAuthGate = {
-                                authGateViewModel.accept(SharedAuthGateIntent.Restore)
-                            },
-                        )
-                        return@launch
-                    }
-                    if (event is ServerDeleted) {
-                        applySelectedServerTerminalRealtimeTransition(
-                            grant = grant,
-                            eventServerId = event.serverId.value,
-                            isSelected = { candidate -> selectedServerStore.isSelected(candidate) },
-                            runIfCurrentGrant = sharedStores.realtimeAuthorityProvider::runIfCurrentGrant,
-                            disconnectAndReset = {
-                                raftLogWarn(
-                                    "SlockRealtimeDomain",
-                                    "shared_realtime_server_deleted serverId=${event.serverId.value}"
-                                )
-                                bridge.realtimeDisconnect(
-                                    reason = "server_deleted",
-                                    serverId = event.serverId.value,
-                                    shellInstanceId = storeScope.shellInstanceId,
-                                    explicitClose = true
-                                )
-                                latestResetAppShellSessionState()
-                            },
-                            clearSelectedServer = {
-                                shellAuthStore.updateSelectedServer(serverId = null, serverSlug = null)
-                            },
-                            restoreAuthGate = {
-                                authGateViewModel.accept(SharedAuthGateIntent.Restore)
-                            },
-                        )
-                        return@launch
-                    }
-                    val projected = appShellRealtimeDomainEventOwner.accept(
-                        shellGrant,
-                        event,
-                        source = "app_shell",
-                        transportEpoch = frameTransportEpoch,
-                    )
-                    if (!projected) return@launch
-                    sharedStores.realtimeAuthorityProvider.runIfCurrentGrant(grant) {
-                        if (event is build.raft.app.model.ThreadUpdated) {
-                            sharedStores.captureThreadReplyCacheIdentity(storeScope)?.let { identity ->
-                                build.raft.app.thread.foldProcessWideThreadUpdatedIntoReplyCaches(
-                                    event = event,
-                                    serverId = identity.serverId,
-                                    principalId = identity.principalId,
-                                    environmentId = identity.environmentId,
-                                    ownerScopeId =
-                                        build.raft.app.sharedThreadTimelineOwnerScopeId(
-                                            identity.environmentId,
-                                            identity.principalId,
-                                            identity.serverId,
-                                        ),
-                                    payloadCache = sharedStores.threadPayloadStore,
-                                    replyWindowCache = sharedStores.threadDurableLastKnownReader.replyWindowCache,
-                                )
-                            }
-                        }
-                        if (event is build.raft.app.model.ThreadReplyUpdated) {
-                            sharedStores.captureThreadReplyCacheIdentity(storeScope)?.let { identity ->
-                                build.raft.app.thread.foldProcessWideThreadReplyUpdatedIntoReplyCache(
-                                    event = event,
-                                    serverId = identity.serverId,
-                                    principalId = identity.principalId,
-                                    replyWindowCache = sharedStores.threadDurableLastKnownReader.replyWindowCache,
-                                )
-                            }
-                        }
-                        if (event is RealtimeRefreshRequired && event.scope == RealtimeRefreshScope.Announcements) {
-                            // task #226: announcement:new — refetch the latest active
-                            // announcement so the modal pops live.
-                            latestAnnouncementStore.refresh()
-                        }
-                    // task #459: `message:new` is a data-sync trigger only — the store
-                    // accept above is its whole job. Attention comes from the
-                    // server-qualified `notification:push` stream (server PR #4233):
-                    // identity is typed on the payload, so there is nothing to defer.
-                        if (event is NotificationPushReceived) {
-                            if (!sharedStores.isActiveAppShellPager(pager.pagerId)) {
-                                return@runIfCurrentGrant
-                            }
-                            val pushDeliveryId =
-                                if (build.raft.app.network.raftProcessIsForeground()) {
-                                    build.raft.app.data.normalizePushDeliveryId(event.deliveryId)
-                                } else {
-                                    null
-                                }
-                            if (pushDeliveryId != null) {
-                                build.raft.app.data.RaftPushDeliveryTrace.recordReceived(
-                                    deliveryId = pushDeliveryId,
-                                    serverId = event.serverId.value,
-                                    transport = build.raft.app.data.RaftPushDeliveryTransport.MobileSocket,
-                                    appState = build.raft.app.data.RaftPushDeliveryAppState.Foreground,
-                                    category =
-                                        build.raft.app.data.normalizePushDeliveryCategory(
-                                            category = event.category,
-                                            kind = event.kind.pushDeliveryCategoryKindHint(),
-                                            mentioned = event.mentioned == true,
-                                        ),
-                                )
-                            }
-                            // One banner per notification, however many of the user's sockets delivered it.
-                            if (!build.raft.app.data.RaftNotificationPushDedupe.firstForBanner(event.raftDedupeKey())) {
-                                if (pushDeliveryId != null) {
-                                    build.raft.app.data.RaftPushDeliveryTrace.recordPresented(
-                                        deliveryId = pushDeliveryId,
-                                        serverId = event.serverId.value,
-                                        transport = build.raft.app.data.RaftPushDeliveryTransport.MobileSocket,
-                                        appState = build.raft.app.data.RaftPushDeliveryAppState.Foreground,
-                                        presented = false,
-                                        suppressReason = build.raft.app.data.RaftPushDeliverySuppressReason.Dedup,
-                                    )
-                                }
-                                return@runIfCurrentGrant
-                            }
-                            if (event.phoneAlert == false) {
-                                if (pushDeliveryId != null) {
-                                    build.raft.app.data.RaftPushDeliveryTrace.recordPresented(
-                                        deliveryId = pushDeliveryId,
-                                        serverId = event.serverId.value,
-                                        transport = build.raft.app.data.RaftPushDeliveryTransport.MobileSocket,
-                                        appState = build.raft.app.data.RaftPushDeliveryAppState.Foreground,
-                                        presented = false,
-                                        suppressReason = build.raft.app.data.RaftPushDeliverySuppressReason.PhoneAlertFalse,
-                                    )
-                                }
-                                return@runIfCurrentGrant
-                            }
-                            if (latestForegroundMessageBannersEnabled) {
-                                var suppressedReason: String? = null
-                                val banner =
-                                    raftNotificationPushBannerOrNull(
-                                    event = event,
-                                    currentServerId = activeSelectedServerId,
-                                    visibleConversationKey =
-                                        appShellVisibleForegroundConversationKey(
-                                            selectedTab = latestSelectedTab,
-                                            selectedHomeDestination = latestSelectedHomeDestination,
-                                            selectedConversationId = latestSelectedHomeConversationId
-                                        ),
-                                    visibleRouteIdentity = foregroundBannerStore.visibleRouteIdentity(),
-                                    visibleRouteIdentities = foregroundBannerStore.visibleRouteIdentities(),
-                                    conversationDirectory = latestAppShellConversationDirectory,
-                                    onSuppressed = { reason ->
-                                        suppressedReason = reason
-                                        bridge.log(
-                                            "notification_push_banner_suppressed reason=$reason " +
-                                                "serverId=${event.serverId.value} messageId=${event.messageId.value} kind=${event.kind.name}"
-                                        )
-                                    }
-                                    )
-                                        ?.redactedForPushPreview(
-                                            mode =
-                                                PushPreviewMode.fromWire(pushPreviewModeStore.readPushPreviewModeSync())
-                                                    ?: PushPreviewMode.Hidden,
-                                            senderName = event.senderName,
-                                            mentioned = event.mentioned == true,
-                                            strings = latestPushPreviewBannerStrings
-                                        )
-                                if (banner != null) {
-                                    if (pushDeliveryId != null) {
-                                        build.raft.app.data.RaftPushDeliveryTrace.recordPresented(
-                                            deliveryId = pushDeliveryId,
-                                            serverId = event.serverId.value,
-                                            transport = build.raft.app.data.RaftPushDeliveryTransport.MobileSocket,
-                                            appState = build.raft.app.data.RaftPushDeliveryAppState.Foreground,
-                                            presented = true,
-                                        )
-                                    }
-                                    bridge.log(
-                                        "notification_push_banner_shown serverId=${event.serverId.value} " +
-                                            "messageId=${event.messageId.value} kind=${event.kind.name}"
-                                    )
-                                    foregroundBannerStore.show(banner)
-                                } else if (pushDeliveryId != null) {
-                                    val mappedReason =
-                                        if (suppressedReason == "visible_conversation") {
-                                            build.raft.app.data.RaftPushDeliverySuppressReason.VisibleConversation
-                                        } else {
-                                            build.raft.app.data.RaftPushDeliverySuppressReason.Unknown
-                                        }
-                                    build.raft.app.data.RaftPushDeliveryTrace.recordPresented(
-                                        deliveryId = pushDeliveryId,
-                                        serverId = event.serverId.value,
-                                        transport = build.raft.app.data.RaftPushDeliveryTransport.MobileSocket,
-                                        appState = build.raft.app.data.RaftPushDeliveryAppState.Foreground,
-                                        presented = false,
-                                        suppressReason = mappedReason,
-                                    )
-                                }
                             } else {
-                                if (pushDeliveryId != null) {
-                                    build.raft.app.data.RaftPushDeliveryTrace.recordPresented(
-                                        deliveryId = pushDeliveryId,
-                                        serverId = event.serverId.value,
-                                        transport = build.raft.app.data.RaftPushDeliveryTransport.MobileSocket,
-                                        appState = build.raft.app.data.RaftPushDeliveryAppState.Foreground,
-                                        presented = false,
-                                        suppressReason = build.raft.app.data.RaftPushDeliverySuppressReason.AlertsDisabled,
+                                false
+                            }
+                        if (refreshedVisibleRoute && plan?.refreshActivityUnreadSummary == true) {
+                            latestReadySession
+                                ?.currentServerId
+                                ?.trim()
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { serverId ->
+                                    sharedStores.activityUnreadSummaryStore.onForeground(
+                                        serverId = ServerId(serverId),
+                                        epoch = foregroundEpoch ?: 0L,
+                                        reason = "app_shell_$event"
                                     )
                                 }
-                                foregroundBannerStore.dismiss()
-                            }
                         }
+                        if (refreshedVisibleRoute && plan?.refreshServerMembers == true) {
+                            sharedStores.foregroundReconciler.onForeground("app_shell_$event")
+                        }
+                        raftLogInfo(
+                            "SlockForegroundPerf",
+                            "fg_resume event=$event serverId=${eventData.optString(RaftRealtimeNotifyContract.KeyServerId)} epoch=${foregroundEpoch ?: 0L} routeRefreshed=$refreshedVisibleRoute suppressedVisibleRefresh=$suppressedVisibleRefreshCount elapsedMs=${fgResumeMark.elapsedNow().inWholeMilliseconds}"
+                        )
+                        suppressedVisibleRefreshCount = 0
                     }
                 }
+                return@onRealtimeEvent
             }
+            if (notifyAction == AppShellRealtimeAuthRefreshAction) {
+                appShellCoroutineScope.launch {
+                    latestRealtimeAuthRefreshHandler(eventData)
+                }
+                return@onRealtimeEvent
+            }
+            decodePipeline.submit(eventData, fromRawIngest)
+        }
         val callbackRef = realtimeEvents.addListener { eventData -> onRealtimeEvent(eventData, false) }
         // task #354: the canonical AppShell ingest also consumes the Android
         // raw-ingest topic — large raw server events are routed only there so
@@ -4700,6 +4702,7 @@ private fun RaftAppShellReadyContent(
         onDispose {
             realtimeEvents.removeListener(callbackRef)
             realtimeEvents.removeListener(rawIngestRef)
+            decodePipeline.close()
         }
     }
 
@@ -7710,7 +7713,9 @@ private fun RaftAppShellReadyContent(
                                 homeAssistantAnswers.values.mapNotNull { it.assistant?.agentId }.toSet()
                             }
                         val homeListPane: @Composable (Boolean) -> Unit = { listActive ->
-                            val homeCatchUpInFlightForList by homeShellStore.homeCatchUpInFlight.collectAsState()
+                            CompositionLocalProvider(
+                                LocalHomeHeaderCatchUpFlow provides homeShellStore.homeCatchUpInFlight,
+                            ) {
                             SharedHomeScreen(
                                 bridge = bridge,
                                 state = homeState,
@@ -7732,7 +7737,6 @@ private fun RaftAppShellReadyContent(
                                 homeServerAvatarEnabled = true,
                                 // artin task #8: on a wide screen the top bar holds the server.
                                 serverSwitcherInTopBar = navRailActive,
-                                homeCatchUpInFlight = homeCatchUpInFlightForList,
                                 // The phone bar or the wide rail carries Search and Activity (nav
                                 // spec §5): the list keeps only Saved, never a second copy.
                                 searchAndActivityOnShellNav = appShellNavCarriesSearchAndActivity(navRailActive),
@@ -7934,6 +7938,7 @@ private fun RaftAppShellReadyContent(
                                     }
                                 }
                             )
+                            }
                         }
                         adaptiveSplitListDetail(
                             desktopModeOnLargeScreen,

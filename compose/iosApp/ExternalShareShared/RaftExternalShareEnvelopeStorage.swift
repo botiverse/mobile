@@ -374,8 +374,9 @@ final class RaftExternalShareEnvelopeStorage {
     func pendingToken() -> String? {
         lock.lock()
         defer { lock.unlock() }
-        guard let root = try? rootURL() else { return nil }
+        guard let root = try? rootURL(createIfMissing: false) else { return nil }
         let pending = root.appendingPathComponent(RaftExternalShareContract.pendingFileName)
+        guard fileManager.fileExists(atPath: pending.path) else { return nil }
         guard
             let token = try? String(contentsOf: pending, encoding: .utf8)
                 .trimmingCharacters(in: .whitespacesAndNewlines),
@@ -435,7 +436,7 @@ final class RaftExternalShareEnvelopeStorage {
         )
     }
 
-    private func rootURL() throws -> URL {
+    private func rootURL(createIfMissing: Bool = true) throws -> URL {
         let group = appGroupRootOverride ?? fileManager.containerURL(
             forSecurityApplicationGroupIdentifier: RaftExternalShareContract.appGroupIdentifier
         )
@@ -443,11 +444,13 @@ final class RaftExternalShareEnvelopeStorage {
             throw RaftExternalShareStorageError.rejected("external_share_app_group_unavailable")
         }
         let root = group.appendingPathComponent(RaftExternalShareContract.rootDirectoryName, isDirectory: true)
-        try fileManager.createDirectory(
-            at: root,
-            withIntermediateDirectories: true,
-            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
-        )
+        if createIfMissing {
+            try fileManager.createDirectory(
+                at: root,
+                withIntermediateDirectories: true,
+                attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+            )
+        }
         return root
     }
 

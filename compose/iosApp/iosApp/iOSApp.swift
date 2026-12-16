@@ -1100,13 +1100,17 @@ final class RaftIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
         ) { _ in
             RaftIosPushHost.refreshOsPermission()
             RaftIosPushHost.reconcileForegroundBadgeIfNeeded()
-            // Review N1: close delivered alerts that an applied retract covers (a late alert posted after it).
-            RaftIosRetractWatermarks.removeCoveredDelivered { removed in
-                if removed > 0 {
-                    RaftIosDiagnosticsRecord("info", "SlockIosPush", "retract_watermark_swept removed=\(removed)")
+            // Offload UserDefaults watermark reads and delivered-notification IPCs off the main
+            // thread so foreground return frames never wait on notification bookkeeping (#proj-mobile:#687).
+            DispatchQueue.global(qos: .utility).async {
+                // Review N1: close delivered alerts that an applied retract covers (a late alert posted after it).
+                RaftIosRetractWatermarks.removeCoveredDelivered { removed in
+                    if removed > 0 {
+                        RaftIosDiagnosticsRecord("info", "SlockIosPush", "retract_watermark_swept removed=\(removed)")
+                    }
+                    // #proj-mobile:#405: backfill presented events for sampled APNs alerts delivered while hidden.
+                    RaftIosPushDeliveryObservability.backfillDeliveredNotifications()
                 }
-                // #proj-mobile:#405: backfill presented events for sampled APNs alerts delivered while hidden.
-                RaftIosPushDeliveryObservability.backfillDeliveredNotifications()
             }
         }
         RaftIosDesktopShortcutHost.install()
@@ -1410,10 +1414,9 @@ struct iOSApp: App {
             RaftIosDiagnosticsRecord("info", "RaftIosMenuGuard", message)
         }
         // Install scene-independent iOS hosts here (all idempotent) so SwiftUI's default
-        // WindowGroup lifecycle runs theme bridging, topband diagnostics, and CADisplayLink
-        // ScopeDB frame metrics (#proj-mobile:#352) even when RaftIosSceneDelegate is inert.
+        // WindowGroup lifecycle runs theme bridging and CADisplayLink ScopeDB frame metrics
+        // (#proj-mobile:#352) even when RaftIosSceneDelegate is inert.
         RaftIosAppearanceHost.attach()
-        RaftIosTopBandDiagnostics.install()
         RaftIosFrameMetricsHost.install()
         #if RAFT_QA_SESSION_BOOTSTRAP
         // Debug Simulator QA harness only: start consuming the launch's QA session envelope before

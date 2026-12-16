@@ -59,7 +59,6 @@
 		A13000010000000000000002 /* RaftIosAdaptivePanePublisher.swift in Sources */ = {isa = PBXBuildFile; fileRef = A13000020000000000000001 /* RaftIosAdaptivePanePublisher.swift */; };
 		A13000010000000000000003 /* RaftIosAdaptivePanePublisherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A13000020000000000000002 /* RaftIosAdaptivePanePublisherTests.swift */; };
 		A53100010000000000000001 /* RaftIosTabBarController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A53100020000000000000001 /* RaftIosTabBarController.swift */; };
-		A53100010000000000000099 /* RaftIosTopBandDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = A53100020000000000000099 /* RaftIosTopBandDiagnostics.swift */; };
 		A54100010000000000000001 /* RaftIosComposeScrollEdgeEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = A54100020000000000000001 /* RaftIosComposeScrollEdgeEffects.swift */; };
 		A54100010000000000000002 /* RaftIosComposeScrollEdgeEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = A54100020000000000000001 /* RaftIosComposeScrollEdgeEffects.swift */; };
 		A54100010000000000000003 /* RaftIosComposeScrollEdgeEffectsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A54100020000000000000002 /* RaftIosComposeScrollEdgeEffectsTests.swift */; };
@@ -226,7 +225,6 @@
 		A13000020000000000000001 /* RaftIosAdaptivePanePublisher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosAdaptivePanePublisher.swift; sourceTree = "<group>"; };
 		A13000020000000000000002 /* RaftIosAdaptivePanePublisherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosAdaptivePanePublisherTests.swift; sourceTree = "<group>"; };
 		A53100020000000000000001 /* RaftIosTabBarController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosTabBarController.swift; sourceTree = "<group>"; };
-		A53100020000000000000099 /* RaftIosTopBandDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosTopBandDiagnostics.swift; sourceTree = "<group>"; };
 		A54100020000000000000001 /* RaftIosComposeScrollEdgeEffects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosComposeScrollEdgeEffects.swift; sourceTree = "<group>"; };
 		A54100020000000000000002 /* RaftIosComposeScrollEdgeEffectsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosComposeScrollEdgeEffectsTests.swift; sourceTree = "<group>"; };
 		A54200020000000000000001 /* RaftIosNativeMenuTouchGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosNativeMenuTouchGuard.swift; sourceTree = "<group>"; };
@@ -524,7 +522,6 @@
 				A61500020000000000000001 /* RaftIosNotificationRetraction.swift */,
 				A13000020000000000000001 /* RaftIosAdaptivePanePublisher.swift */,
 				A53100020000000000000001 /* RaftIosTabBarController.swift */,
-				A53100020000000000000099 /* RaftIosTopBandDiagnostics.swift */,
 				A54100020000000000000001 /* RaftIosComposeScrollEdgeEffects.swift */,
 				A54200020000000000000001 /* RaftIosNativeMenuTouchGuard.swift */,
 				A54300020000000000000001 /* RaftIosDisplayLinkJankTracker.swift */,
@@ -1039,7 +1036,6 @@
 				A61500010000000000000001 /* RaftIosNotificationRetraction.swift in Sources */,
 				A13000010000000000000001 /* RaftIosAdaptivePanePublisher.swift in Sources */,
 				A53100010000000000000001 /* RaftIosTabBarController.swift in Sources */,
-				A53100010000000000000099 /* RaftIosTopBandDiagnostics.swift in Sources */,
 				A54100010000000000000001 /* RaftIosComposeScrollEdgeEffects.swift in Sources */,
 				A54200010000000000000001 /* RaftIosNativeMenuTouchGuard.swift in Sources */,
 				A54300010000000000000001 /* RaftIosDisplayLinkJankTracker.swift in Sources */,

@@ -1641,12 +1641,7 @@ internal fun SharedActivityPanelContent(
         }
     val activityPullRefreshing =
         if (toAnswerUiState.showing) toAnswerUiState.pullRefreshing else state.pullRefreshing
-    val activityHeaderStatus =
-        rememberRaftHeaderSyncStatusUi(
-            serverId = serverScrollKey ?: toAnswerUiState.state.serverId,
-            updating = activityUpdating,
-            pullRefreshing = activityPullRefreshing,
-        )
+    val activityHeaderServerId = serverScrollKey ?: toAnswerUiState.state.serverId
     val pageListStates =
         key(serverScrollKey) {
             listOf(
@@ -1730,7 +1725,10 @@ internal fun SharedActivityPanelContent(
                     onChange = { swipeHostState.updateOpenRow(it) },
                 )
     ) {
-        SharedActivityHeader(
+        SharedActivityHeaderWithSyncStatus(
+            serverId = activityHeaderServerId,
+            updating = activityUpdating,
+            pullRefreshing = activityPullRefreshing,
             // Object rows (workspace Artifacts) count apart from the conversations' (web ThreadsInbox),
             // and a row hidden behind the 8 s Undo toast is already projected out at the store.
             totalCount = headerTotalCount,
@@ -1738,9 +1736,6 @@ internal fun SharedActivityPanelContent(
             onClose = onClose,
             mainTab = mainTab,
             topSafeAreaPadding = topSafeAreaPadding,
-            refreshing = false,
-            headerStatus = activityHeaderStatus.text,
-            headerStatusShowDelayMillis = activityHeaderStatus.showDelayMillis,
             onTitleClick = {
                 scrollToTopScope.launch { scrollSelectedPageToTop() }
             },
@@ -2031,6 +2026,53 @@ private fun SharedActivityBodyContent(
                 )
         }
     }
+}
+
+/**
+ * Isolates [rememberRaftHeaderSyncStatusUi] (`ProcessRaftHostNetworkState`,
+ * `ProcessRaftSocketDowntime`) from [SharedInboxPanel] so socket reconnect and network-online
+ * transitions during foreground return only recompose the Activity header, never the filter bar
+ * or conversation list (#proj-mobile:#687).
+ */
+@Composable
+private fun SharedActivityHeaderWithSyncStatus(
+    serverId: String?,
+    updating: Boolean,
+    pullRefreshing: Boolean,
+    totalCount: Int,
+    totalUnreadCount: Int,
+    onClose: (() -> Unit)?,
+    topSafeAreaPadding: Dp,
+    onTitleClick: (() -> Unit)?,
+    mainTab: Boolean,
+    subtitleOverride: String?,
+    toAnswerEnabled: Boolean,
+    toAnswerCount: Int,
+    onSelectUnreadFilter: (() -> Unit)?,
+    onSelectToAnswerFilter: (() -> Unit)?,
+) {
+    val headerStatus =
+        rememberRaftHeaderSyncStatusUi(
+            serverId = serverId,
+            updating = updating,
+            pullRefreshing = pullRefreshing,
+        )
+    SharedActivityHeader(
+        totalCount = totalCount,
+        totalUnreadCount = totalUnreadCount,
+        onClose = onClose,
+        topSafeAreaPadding = topSafeAreaPadding,
+        refreshing = false,
+        headerStatus = headerStatus.text,
+        headerStatusShowDelayMillis = headerStatus.showDelayMillis,
+        onTitleClick = onTitleClick,
+        mainTab = mainTab,
+        subtitleOverride = subtitleOverride,
+        toAnswerEnabled = toAnswerEnabled,
+        toAnswerCount = toAnswerCount,
+        onSelectUnreadFilter = onSelectUnreadFilter,
+        onSelectToAnswerFilter = onSelectToAnswerFilter,
+    )
 }
 
 @Composable

@@ -3,6 +3,13 @@ import UIKit
 import shared
 
 enum RaftIosExternalShareLaunch {
+    private static let pendingProbeQueue = DispatchQueue(
+        label: "build.raft.app.externalSharePendingProbe",
+        qos: .userInitiated
+    )
+    private static let acceptGenerationLock = NSLock()
+    private static var acceptGeneration: UInt64 = 0
+
     @discardableResult
     static func accept(_ url: URL, shellInstanceId: String? = nil, source: String) -> Bool {
         let configuredScheme = Bundle.main.object(forInfoDictionaryKey: "SlockOAuthCallbackScheme") as? String
@@ -10,17 +17,43 @@ enum RaftIosExternalShareLaunch {
             from: url,
             configuredScheme: configuredScheme
         ) else { return false }
+        acceptGenerationLock.lock()
+        acceptGeneration &+= 1
+        acceptGenerationLock.unlock()
         submit(token: token, shellInstanceId: shellInstanceId, source: source)
         return true
     }
 
     static func resumePendingIfNeeded(shellInstanceId: String? = nil) {
-        guard let token = RaftExternalShareEnvelopeStorage.shared.pendingToken() else { return }
-        submit(token: token, shellInstanceId: shellInstanceId, source: "pending_resume")
+        let observedGeneration = currentAcceptGeneration()
+        pendingProbeQueue.async {
+            guard currentAcceptGeneration() == observedGeneration else { return }
+            guard let token = RaftExternalShareEnvelopeStorage.shared.pendingToken() else { return }
+            submit(
+                token: token,
+                shellInstanceId: shellInstanceId,
+                source: "pending_resume",
+                expectedAcceptGeneration: observedGeneration
+            )
+        }
     }
 
-    private static func submit(token: String, shellInstanceId: String?, source: String) {
+    private static func currentAcceptGeneration() -> UInt64 {
+        acceptGenerationLock.lock()
+        defer { acceptGenerationLock.unlock() }
+        return acceptGeneration
+    }
+
+    private static func submit(
+        token: String,
+        shellInstanceId: String?,
+        source: String,
+        expectedAcceptGeneration: UInt64? = nil
+    ) {
         let deliver = {
+            if let expectedAcceptGeneration, currentAcceptGeneration() != expectedAcceptGeneration {
+                return
+            }
             let admitted = RaftExternalShareLaunchIngress.shared.submit(
                 token: token,
                 targetShellInstanceId: shellInstanceId

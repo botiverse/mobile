@@ -10,7 +10,6 @@ import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -104,8 +103,11 @@ object RaftAppSettingsSnapshotReport {
     private val lock = SynchronizedObject()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var signedIn = false
-    private var sendJob: Job? = null
+    private var running = false
+    private var runGeneration = 0L
     private var lastRunStartedAtMillis: Long? = null
+    private var lastSentUtcDay: String? = null
+    private var recheckPending = false
 
     @RaftCoreInternalApi fun onSignedIn() {
         synchronized(lock) { signedIn = true }
@@ -133,18 +135,119 @@ object RaftAppSettingsSnapshotReport {
 
     private fun maybeSend() {
         val now = now()
-        synchronized(lock) {
-            if (!signedIn || sendJob?.isActive == true) return
-            val last = lastRunStartedAtMillis
-            if (last != null && now - last < RunGapMillis) return
-            val store = preferenceStore() ?: return
-            if (store.getString(SentDayKey) == utcDay(now)) return
-            // Not a run: wait for the flag (onIosNativeNavFlagRead) without starting the gap.
-            if (!raftAppSettingsSnapshotReady(store)) return
-            lastRunStartedAtMillis = now
-            sendJob = scope.launch { attempt(store) }
+        val today = utcDay(now)
+        val generation: Long =
+            synchronized(lock) {
+                if (!signedIn) return
+                if (lastSentUtcDay == today) return
+                if (running) {
+                    recheckPending = true
+                    return
+                }
+                val last = lastRunStartedAtMillis
+                if (last != null && now - last < RunGapMillis) return
+                running = true
+                recheckPending = false
+                runGeneration += 1L
+                runGeneration
+            }
+        try {
+            scope.launch { checkAndAttempt(generation) }
+        } catch (error: Throwable) {
+            synchronized(lock) {
+                if (runGeneration == generation) {
+                    running = false
+                }
+            }
+            throw error
         }
     }
+
+    /**
+     * Reads [SharedPreferenceStore] off the caller's thread (main on Android/iOS foreground return,
+     * `#proj-mobile:#687`) and caches the sent UTC day in memory so subsequent returns today exit
+     * without launching a coroutine or hitting disk.
+     */
+    private suspend fun checkAndAttempt(generation: Long) {
+        try {
+            while (true) {
+                val startedAt = now()
+                val today = utcDay(startedAt)
+                if (!shouldContinueAttempt(generation, startedAt, today)) return
+                val store = preferenceStore()
+                if (store == null) {
+                    if (consumeRecheckOrStop(generation)) continue else return
+                }
+                if (store.getString(SentDayKey) == today) {
+                    synchronized(lock) { lastSentUtcDay = today }
+                    if (consumeRecheckOrStop(generation)) continue else return
+                }
+                // Not a run: wait for the flag (onIosNativeNavFlagRead) without starting the gap.
+                if (!raftAppSettingsSnapshotReady(store)) {
+                    if (consumeRecheckOrStop(generation)) continue else return
+                }
+                val admitted =
+                    synchronized(lock) {
+                        if (!signedIn || lastSentUtcDay == today) {
+                            false
+                        } else {
+                            val last = lastRunStartedAtMillis
+                            if (last != null && startedAt - last < RunGapMillis) {
+                                false
+                            } else {
+                                lastRunStartedAtMillis = startedAt
+                                recheckPending = false
+                                true
+                            }
+                        }
+                    }
+                if (admitted) {
+                    attempt(store)
+                }
+                if (consumeRecheckOrStop(generation)) continue else return
+            }
+        } finally {
+            synchronized(lock) {
+                if (runGeneration == generation) {
+                    running = false
+                }
+            }
+        }
+    }
+
+    private fun shouldContinueAttempt(generation: Long, nowMillis: Long, today: String): Boolean =
+        synchronized(lock) {
+            if (!signedIn || lastSentUtcDay == today) {
+                recheckPending = false
+                if (runGeneration == generation) running = false
+                false
+            } else {
+                val last = lastRunStartedAtMillis
+                if (last != null && nowMillis - last < RunGapMillis) {
+                    recheckPending = false
+                    if (runGeneration == generation) running = false
+                    false
+                } else {
+                    true
+                }
+            }
+        }
+
+    private fun consumeRecheckOrStop(generation: Long): Boolean =
+        synchronized(lock) {
+            val nowMillis = now()
+            val today = utcDay(nowMillis)
+            val last = lastRunStartedAtMillis
+            val inGap = last != null && nowMillis - last < RunGapMillis
+            if (recheckPending && signedIn && lastSentUtcDay != today && !inGap) {
+                recheckPending = false
+                true
+            } else {
+                recheckPending = false
+                if (runGeneration == generation) running = false
+                false
+            }
+        }
 
     private suspend fun attempt(store: SharedPreferenceStore) {
         repeat(MaxAttemptsPerRun) { index ->
@@ -163,7 +266,10 @@ object RaftAppSettingsSnapshotReport {
                 RaftProductEventOnceResult.Delivered,
                 RaftProductEventOnceResult.NotShared -> {
                     store.putString(SentDayKey, day)
-                    synchronized(lock) { lastRunStartedAtMillis = null }
+                    synchronized(lock) {
+                        lastSentUtcDay = day
+                        lastRunStartedAtMillis = null
+                    }
                     build.raft.app.raftLogInfo("RaftAppSettingsSnapshot", "app_settings_snapshot_reported result=$result")
                     return
                 }

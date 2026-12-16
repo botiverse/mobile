@@ -17,6 +17,7 @@ import build.raft.app.model.RealtimeRefreshRequired
 import build.raft.app.model.RealtimeRefreshScope
 import build.raft.app.model.ServerId
 import build.raft.app.settings.AppShellPresenceTransportCursor
+import build.raft.app.settings.ShellRealtimeDecodePipeline
 import build.raft.app.settings.canRefreshRealtimeServer
 import build.raft.app.settings.decodeSharedShellRealtimeEvent
 import build.raft.app.settings.nextAppShellPresenceTransportCursor
@@ -28,6 +29,14 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -176,6 +185,117 @@ class SettingsHomePageRealtimeTest {
         assertTrue(canRefreshRealtimeServer(session, "server-2"))
         assertFalse(canRefreshRealtimeServer(session, "server-unknown"))
         assertFalse(canRefreshRealtimeServer(null, "server-1"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun shellRealtimeDecodePipelineDecodesOnDecodeDispatcherAndPreservesFifoOrder() = runTest {
+        val decodeScheduler = TestCoroutineScheduler()
+        val decodeDispatcher = StandardTestDispatcher(decodeScheduler)
+        val deliverDispatcher = StandardTestDispatcher(testScheduler)
+        val deliverScope = CoroutineScope(SupervisorJob() + deliverDispatcher)
+        val delivered = mutableListOf<Pair<String, Boolean>>()
+        val pipeline =
+            ShellRealtimeDecodePipeline(
+                deliverScope = deliverScope,
+                decodeDispatcher = decodeDispatcher,
+                mapper = RealtimeEventMapper(),
+                log = {},
+            ) { _, fromRawIngest, event ->
+                val refresh = assertIs<RealtimeRefreshRequired>(event)
+                delivered += refresh.reason to fromRawIngest
+            }
+        try {
+            pipeline.submit(
+                buildJsonObject {
+                    put("eventName", RealtimeSocketEvents.AnnouncementNew)
+                    put("rawPayload", "{}")
+                },
+                fromRawIngest = false,
+            )
+            // Unrecognized event should be skipped cleanly without breaking subsequent frames.
+            pipeline.submit(
+                buildJsonObject {
+                    put("eventName", "unknown:noop")
+                    put("rawPayload", "{}")
+                },
+                fromRawIngest = false,
+            )
+            pipeline.submit(
+                buildJsonObject {
+                    put("eventName", RealtimeSocketEvents.ChannelUpdated)
+                    put("rawPayload", """{"serverId":"srv-1"}""")
+                },
+                fromRawIngest = true,
+            )
+            // Submit must not decode or deliver synchronously on the caller thread.
+            assertTrue(delivered.isEmpty())
+
+            // Advancing only the decode scheduler decodes off the deliver dispatcher without running onDecoded yet.
+            decodeScheduler.advanceUntilIdle()
+            assertTrue(delivered.isEmpty())
+
+            // Advancing the deliver scheduler delivers decoded frames in strict FIFO arrival order.
+            advanceUntilIdle()
+            assertEquals(
+                listOf(
+                    RealtimeSocketEvents.AnnouncementNew to false,
+                    RealtimeSocketEvents.ChannelUpdated to true,
+                ),
+                delivered,
+            )
+        } finally {
+            pipeline.close()
+            deliverScope.cancel()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun shellRealtimeDecodePipelineCloseCancelsPendingAndQueuedDeliveries() = runTest {
+        val decodeScheduler = TestCoroutineScheduler()
+        val decodeDispatcher = StandardTestDispatcher(decodeScheduler)
+        val deliverDispatcher = StandardTestDispatcher(testScheduler)
+        val deliverScope = CoroutineScope(SupervisorJob() + deliverDispatcher)
+        val delivered = mutableListOf<String>()
+        val pipeline =
+            ShellRealtimeDecodePipeline(
+                deliverScope = deliverScope,
+                decodeDispatcher = decodeDispatcher,
+                mapper = RealtimeEventMapper(),
+                log = {},
+            ) { _, _, event ->
+                delivered += event::class.simpleName.orEmpty()
+            }
+        try {
+            pipeline.submit(
+                buildJsonObject {
+                    put("eventName", RealtimeSocketEvents.AnnouncementNew)
+                    put("rawPayload", "{}")
+                },
+                fromRawIngest = false,
+            )
+            // Decode runs and queues delivery onto deliverScope, but deliverDispatcher has not run yet.
+            decodeScheduler.advanceUntilIdle()
+            assertTrue(delivered.isEmpty())
+
+            // Closing must cancel already-queued deliveries on deliverScope and drop subsequent submits
+            // even while deliverScope itself stays active.
+            pipeline.close()
+            pipeline.submit(
+                buildJsonObject {
+                    put("eventName", RealtimeSocketEvents.ChannelUpdated)
+                    put("rawPayload", """{"serverId":"srv-1"}""")
+                },
+                fromRawIngest = true,
+            )
+            decodeScheduler.advanceUntilIdle()
+            advanceUntilIdle()
+            assertTrue(delivered.isEmpty(), "Expected no post-close deliveries, got $delivered")
+        } finally {
+            pipeline.close()
+            deliverScope.cancel()
+        }
     }
 
     private fun sampleSession(): StoredAuthSession =

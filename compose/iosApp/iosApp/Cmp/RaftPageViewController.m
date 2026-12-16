@@ -662,7 +662,6 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     [self raftPublishWindowInsets];
     [RaftIosComposeScrollEdgeEffects hideInView:self.view];
     [RaftIosNativeMenuTouchGuardInstaller installIfNeededInWindow:self.view.window];
-    [RaftIosTopBandDiagnostics notePageAppear];
     [RaftIosDisplayLinkJankTracker noteRoute:self.raftPageName operation:@"page_appear"];
     BOOL reappeared = _raftHasHostAppeared;
     _raftHasHostAppeared = YES;
