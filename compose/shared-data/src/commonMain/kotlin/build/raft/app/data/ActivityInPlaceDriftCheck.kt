@@ -1,7 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
-import build.raft.app.core.isJointActivityRow
+import build.raft.app.isJointActivityRow
 
 import build.raft.app.model.InboxItemKind
 import kotlin.random.Random
