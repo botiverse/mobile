@@ -1059,7 +1059,19 @@ data class ThreadListSnapshot(
 
 data class ThreadReplySummariesSnapshot(
     val threads: List<InboxItem>,
-    val followedThreadKeys: Set<String> = emptySet()
+    val followedThreadKeys: Set<String> = emptySet(),
+    /**
+     * Whether an authoritative channel-summary response (`threadSummariesByParentMessageId` or
+     * `GET /channels/:id/threads`, which always carries `latestReplies`) succeeded for this
+     * snapshot. `false` when `/channels/:id/threads` failed and only `/channels/threads/followed`
+     * fallback rows were available.
+     */
+    val channelSummariesAuthoritative: Boolean = false,
+    /**
+     * Parent message IDs backed by an authoritative channel-summary response, excluding rows
+     * sourced solely from `/channels/threads/followed` (which omits `latestReplies`).
+     */
+    val channelSummaryParentIds: Set<String> = emptySet(),
 )
 
 enum class ThreadReplySummariesAuthority {

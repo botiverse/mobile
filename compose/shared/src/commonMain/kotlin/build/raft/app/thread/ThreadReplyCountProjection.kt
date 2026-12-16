@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.ReplyCacheProvenance
 import build.raft.app.SharedThreadReplyCountFact
 import build.raft.app.data.ThreadReplySummariesSnapshot
@@ -10,6 +11,7 @@ import build.raft.app.model.ThreadReplyUpdated
 import build.raft.app.model.ThreadUpdated
 import build.raft.app.network.sync.RaftThreadReplyWindowCache
 import build.raft.app.network.sync.ReplyPreview
+import build.raft.app.network.sync.SyncCoreThreadRepliesStore
 import build.raft.app.network.sync.ThreadRepliesAcceptedProjection
 import build.raft.app.network.sync.ThreadRepliesPageIdentity
 import build.raft.app.network.sync.ThreadRepliesScopeIdentity
@@ -31,6 +33,8 @@ internal class ThreadReplyCountProjection(
     private val payloadCache: SharedThreadPayloadStore,
     private val recordReplyWindows: (Collection<ThreadRepliesAcceptedProjection>) -> Unit,
     private val foldLiveReplyWindow: (ThreadRepliesScopeIdentity, ReplyPreview, Int) -> Unit = { _, _, _ -> },
+    private val mirrorOffPageThreadUpdated: (ThreadRepliesPageIdentity, ThreadUpdated, Boolean) -> Unit = { _, _, _ -> },
+    private val ingestConfirmedLocalReply: (ReplyCacheProvenance, ThreadRepliesPageIdentity, String, String, ReplyPreview, Int) -> Unit = { _, _, _, _, _, _ -> },
 ) {
     private val replyCacheProvenanceLock: SynchronizedObject get() = provenanceOwner.replyCacheProvenanceLock
     private val replyCacheProvenance: StateFlow<ReplyCacheProvenance?> get() = provenanceOwner.replyCacheProvenanceState
@@ -210,8 +214,12 @@ internal class ThreadReplyCountProjection(
         // channel renders the expanded inline thread on Frame 1 without waiting for reply-summaries.
         if (acceptedWindow != null) {
             acceptedWindow.takeIf { it.identity.isValid() }?.let { recordReplyWindows(listOf(it)) }
+            durableScopeIdentity?.let { id ->
+                mirrorOffPageThreadUpdated(id.page, event, false)
+            }
         } else if (durableScopeIdentity != null && latestReply != null) {
             foldLiveReplyWindow(durableScopeIdentity, latestReply, event.replyCount)
+            mirrorOffPageThreadUpdated(durableScopeIdentity.page, event, false)
         }
         return patched
     }
@@ -237,47 +245,85 @@ internal class ThreadReplyCountProjection(
         threadChannelId: String,
         reply: ReplyPreview,
         replyCountAtLeast: Int,
-    ): Boolean =
-        synchronized(replyCacheProvenanceLock) {
-            if (replyCacheProvenance.value?.isCurrentOrSuccessorForLocalSend(provenance) != true) {
-                return@synchronized false
+        parentScopeKind: String? = null,
+    ): Boolean {
+        var resolvedProvenance: ReplyCacheProvenance? = null
+        var resolvedReplyCountAtLeast = replyCountAtLeast
+        var cachedScopeKind: String? = null
+        val patched =
+            synchronized(replyCacheProvenanceLock) {
+                if (replyCacheProvenance.value?.isCurrentOrSuccessorForLocalSend(provenance) != true) {
+                    return@synchronized false
+                }
+                val current = replyCacheProvenance.value ?: return@synchronized false
+                resolvedProvenance = current
+                val ownerScopeId = current.threadPayloadOwnerScopeId ?: return@synchronized false
+                val generation = payloadCache.captureGeneration(current.serverId, parentScopeId, ownerScopeId)
+                val cached =
+                    payloadCache.get(
+                        current.serverId,
+                        parentScopeId,
+                        current.environmentId,
+                        current.principalId,
+                        ownerScopeId,
+                    ) ?: return@synchronized false
+                cachedScopeKind =
+                    (
+                        if (cached.surfaceKind == RaftThreadSurfaceKind.DirectMessage) {
+                            cached.surfaceKind
+                        } else {
+                            cached.channelKind.ifBlank { cached.surfaceKind }
+                        }
+                    ).toThreadRepliesParentScopeKind()
+                val next = cached.withSentReplyOnParent(parentMessageId, threadChannelId, reply, replyCountAtLeast)
+                if (next == cached) return@synchronized false
+                if (!payloadCache.putIfCurrent(generation, next, ownerScopeId)) return@synchronized false
+                // The cache read re-applies reply-count facts; record the new total as the newest one so an
+                // older summary/realtime fact cannot pull the parent back to its pre-send count.
+                val nextParent = (next.messages + listOfNotNull(next.originMessage)).firstOrNull { it.id == parentMessageId }
+                if (nextParent != null) {
+                    resolvedReplyCountAtLeast = maxOf(resolvedReplyCountAtLeast, nextParent.replyCount)
+                    payloadCache.recordReplyCountFacts(
+                        serverId = current.serverId,
+                        threadId = parentScopeId,
+                        environmentId = current.environmentId,
+                        principalId = current.principalId,
+                        facts =
+                            listOf(
+                                parentMessageId to
+                                    SharedThreadReplyCountFact(
+                                        threadChannelId = nextParent.threadChannelId ?: threadChannelId,
+                                        replyCount = nextParent.replyCount,
+                                        observedAt = TimeSource.Monotonic.markNow(),
+                                    )
+                            ),
+                    )
+                }
+                true
             }
-            val current = replyCacheProvenance.value ?: return@synchronized false
-            val ownerScopeId = current.threadPayloadOwnerScopeId ?: return@synchronized false
-            val generation = payloadCache.captureGeneration(current.serverId, parentScopeId, ownerScopeId)
-            val cached =
-                payloadCache.get(
-                    current.serverId,
-                    parentScopeId,
-                    current.environmentId,
-                    current.principalId,
-                    ownerScopeId,
-                ) ?: return@synchronized false
-            val next = cached.withSentReplyOnParent(parentMessageId, threadChannelId, reply, replyCountAtLeast)
-            if (next == cached) return@synchronized false
-            if (!payloadCache.putIfCurrent(generation, next, ownerScopeId)) return@synchronized false
-            // The cache read re-applies reply-count facts; record the new total as the newest one so an
-            // older summary/realtime fact cannot pull the parent back to its pre-send count.
-            val nextParent = (next.messages + listOfNotNull(next.originMessage)).firstOrNull { it.id == parentMessageId }
-            if (nextParent != null) {
-                payloadCache.recordReplyCountFacts(
-                    serverId = current.serverId,
-                    threadId = parentScopeId,
-                    environmentId = current.environmentId,
-                    principalId = current.principalId,
-                    facts =
-                        listOf(
-                            parentMessageId to
-                                SharedThreadReplyCountFact(
-                                    threadChannelId = nextParent.threadChannelId ?: threadChannelId,
-                                    replyCount = nextParent.replyCount,
-                                    observedAt = TimeSource.Monotonic.markNow(),
-                                )
-                        ),
+        val activeProvenance = resolvedProvenance
+        val cleanScopeKind = (cachedScopeKind ?: parentScopeKind)?.trim()?.takeIf { it.isNotEmpty() }
+        if (activeProvenance != null && cleanScopeKind != null) {
+            val page =
+                ThreadRepliesPageIdentity(
+                    serverId = activeProvenance.serverId,
+                    principalId = activeProvenance.principalId,
+                    parentScopeKind = cleanScopeKind,
+                    parentScopeId = parentScopeId,
+                ).takeIf(ThreadRepliesPageIdentity::isValid)
+            if (page != null) {
+                ingestConfirmedLocalReply(
+                    activeProvenance,
+                    page,
+                    parentMessageId,
+                    threadChannelId,
+                    reply,
+                    resolvedReplyCountAtLeast,
                 )
             }
-            true
         }
+        return patched
+    }
 }
 
 /**
@@ -294,6 +340,7 @@ internal fun foldProcessWideThreadUpdatedIntoReplyCaches(
     ownerScopeId: String?,
     payloadCache: SharedThreadPayloadStore,
     replyWindowCache: RaftThreadReplyWindowCache?,
+    threadRepliesSyncStore: SyncCoreThreadRepliesStore? = null,
 ): Boolean {
     val envelope = event.syncCoreReplyWindow ?: return false
     if (envelope.producer != ThreadRepliesSyncWindowProducer) return false
@@ -339,7 +386,16 @@ internal fun foldProcessWideThreadUpdatedIntoReplyCaches(
             }
         }
     }
-    replyWindowCache?.foldLiveReply(identity, latestReply, event.replyCount)
+    if (threadRepliesSyncStore != null) {
+        threadRepliesSyncStore.ingestLiveThreadUpdated(
+            environmentId = environmentId,
+            page = identity.page,
+            event = event,
+            writeThrough = true,
+        )
+    } else {
+        replyWindowCache?.foldLiveReply(identity, latestReply, event.replyCount)
+    }
     return true
 }
 
@@ -353,8 +409,10 @@ internal fun foldProcessWideThreadReplyUpdatedIntoReplyCache(
     serverId: String,
     principalId: String,
     replyWindowCache: RaftThreadReplyWindowCache?,
+    environmentId: String = "",
+    threadRepliesSyncStore: SyncCoreThreadRepliesStore? = null,
 ): Boolean {
-    val cache = replyWindowCache ?: return false
+    if (threadRepliesSyncStore == null && replyWindowCache == null) return false
     val identity =
         ThreadRepliesScopeIdentity(
             page =
@@ -367,6 +425,16 @@ internal fun foldProcessWideThreadReplyUpdatedIntoReplyCache(
             parentMessageId = event.parentMessageId.value,
             threadChannelId = event.threadChannelId.value,
         ).takeIf(ThreadRepliesScopeIdentity::isValid) ?: return false
+    if (threadRepliesSyncStore != null && environmentId.isNotBlank()) {
+        threadRepliesSyncStore.ingestLiveThreadReplyUpdated(
+            environmentId = environmentId,
+            page = identity.page,
+            event = event,
+            writeThrough = true,
+        )
+        return true
+    }
+    val cache = replyWindowCache ?: return false
     cache.applyReplyUpdate(
         identity = identity,
         messageId = event.messageId.value,

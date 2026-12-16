@@ -671,6 +671,10 @@ internal class RaftSharedStoreProvider private constructor(
     private val homeActivityStoreScope: CoroutineScope,
     val threadSendScope: CoroutineScope
 ) : RaftDataStoreProvider {
+    /** Session-scoped SyncCore thread replies store (`#raft-architecture:#87`), backed by [threadDurableLastKnownReader]. */
+    internal val syncCoreThreadRepliesStore: build.raft.app.network.sync.SyncCoreThreadRepliesStore?
+        get() = threadDurableLastKnownReader.threadRepliesSyncStore
+
     /**
      * Composer attachment uploads, owned by their draft (server + conversation draft key) for the
      * life of the process rather than by the conversation page: leaving the conversation does not
@@ -1374,6 +1378,7 @@ internal class RaftSharedStoreProvider private constructor(
             jointConnectionsCache = { jointConnectionsCache },
             agentDetailCache = agentDetailCache,
             replyWindowCache = threadDurableLastKnownReader.replyWindowCache,
+            threadRepliesSyncStore = threadDurableLastKnownReader.threadRepliesSyncStore,
             threadPayloadStore = threadPayloadStore,
             clearViewerMemoryCaches = {
                 // App link previews and consent answers, and Artifact summaries: per viewer, session only.
@@ -6639,6 +6644,11 @@ internal class RaftSharedStoreProvider private constructor(
                     scope = CoroutineScope(SupervisorJob()),
                     diagnosticsLogger = sharedInfoLogger("ThreadReplyWindowCache"),
                 )
+            val syncCoreThreadRepliesStore =
+                build.raft.app.network.sync.SyncCoreThreadRepliesStore(
+                    replyWindowCache = threadReplyWindowCache,
+                    diagnosticsLogger = sharedInfoLogger("SyncCoreThreadRepliesStore"),
+                )
             // Read side of the same partition the canary writes: same store instance, no
             // baseline-coordinator side effects (task #1123).
             val threadDurableLastKnownReader =
@@ -6646,6 +6656,7 @@ internal class RaftSharedStoreProvider private constructor(
                     store = canonicalMessageV2Store,
                     logger = sharedInfoLogger("ThreadDurableLastKnown", "thread_durable_last_known"),
                     replyWindowCache = threadReplyWindowCache,
+                    threadRepliesSyncStore = syncCoreThreadRepliesStore,
                     previewKnownReplyCountFallback = canonicalMessageV2GenerationEngine::cachedPreviewKnownReplyCount,
                 )
             val accountReLoginReconciliationGate = AccountReLoginReconciliationGate(sharedPreferenceStore)
@@ -6727,6 +6738,7 @@ internal class RaftSharedStoreProvider private constructor(
                             onPreservedOutboxDetected = preservedOutboxReLoginCoordinator::onPreservedEntriesDetected,
                             onBindingRetiredExtra = { retired ->
                                 serverFeatureFlags.clearAll()
+                                syncCoreThreadRepliesStore.clearMemory()
                                 lastRetiredAuthBindingRef.value = retired
                                 val wasClearedOnSignOut =
                                     synchronized(signOutClearedLocalDataBindingsLock) {

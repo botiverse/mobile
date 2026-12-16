@@ -89,6 +89,7 @@ import build.raft.app.model.RealtimeEvent
 import build.raft.app.model.ServerId
 import build.raft.app.model.ThreadId
 import build.raft.app.data.TaskConversationChannelRef
+import build.raft.app.model.ThreadReplyUpdated
 import build.raft.app.model.ThreadUpdated
 import build.raft.app.model.SyncResumeResponse
 import build.raft.app.network.sync.CanonicalMessageV2EnterBaseline
@@ -538,6 +539,19 @@ internal class SharedThreadDataSource(
             payloadCache = payloadCache,
             recordReplyWindows = ::recordReplyWindows,
             foldLiveReplyWindow = ::foldLiveReplyWindow,
+            mirrorOffPageThreadUpdated = { page, event, writeThrough ->
+                durableCacheGateway.mirrorLiveThreadUpdatedToSyncCore(page, event, writeThrough)
+            },
+            ingestConfirmedLocalReply = { provenance, page, parentMessageId, threadChannelId, reply, replyCountAtLeast ->
+                durableCacheGateway.ingestConfirmedLocalReplyToSyncCore(
+                    provenance = provenance,
+                    page = page,
+                    parentMessageId = parentMessageId,
+                    threadChannelId = threadChannelId,
+                    reply = reply,
+                    replyCountAtLeast = replyCountAtLeast,
+                )
+            },
         )
     /** Reply-thread resolutions (sole owner of their cache) and prewarm; see [ThreadReplyThreadPrewarm]. */
     private val replyThreadPrewarm: ThreadReplyThreadPrewarm =
@@ -634,6 +648,7 @@ internal class SharedThreadDataSource(
         ThreadPayloadFetch(
             provenanceOwner = provenanceOwner,
             payloadCache = payloadCache,
+            durableCacheGateway = durableCacheGateway,
             replyThreadPrewarm = replyThreadPrewarm,
             conversationAccessResolution = conversationAccessResolution,
             conversationFetch = conversationFetch,
@@ -1147,6 +1162,63 @@ internal class SharedThreadDataSource(
 
     internal fun recordReplyWindows(projections: Collection<ThreadRepliesAcceptedProjection>) =
         durableCacheGateway.recordReplyWindows(projections)
+
+    internal val hasThreadRepliesSyncStore: Boolean
+        get() = durableCacheGateway.threadRepliesSyncStore != null
+
+    internal fun beginSyncCoreReplyRebaseline(
+        page: ThreadRepliesPageIdentity,
+        expectedProvenance: ReplyCacheProvenance,
+    ): Long? = durableCacheGateway.beginSyncCoreReplyRebaseline(page, expectedProvenance)
+
+    internal fun abortSyncCoreReplyRebaseline(
+        page: ThreadRepliesPageIdentity,
+        expectedProvenance: ReplyCacheProvenance,
+        generation: Long,
+    ) = durableCacheGateway.abortSyncCoreReplyRebaseline(page, expectedProvenance, generation)
+
+    internal fun commitSyncCoreReplyRebaseline(
+        page: ThreadRepliesPageIdentity,
+        expectedProvenance: ReplyCacheProvenance,
+        generation: Long,
+        snapshots: List<build.raft.app.network.sync.ThreadRepliesAuthoritativeSnapshot>,
+    ): Boolean = durableCacheGateway.commitSyncCoreReplyRebaseline(page, expectedProvenance, generation, snapshots)
+
+    internal fun ingestAuthoritativeReplySummariesIfCurrent(
+        page: ThreadRepliesPageIdentity,
+        expectedProvenance: ReplyCacheProvenance,
+        snapshots: List<build.raft.app.network.sync.ThreadRepliesAuthoritativeSnapshot>,
+    ) = durableCacheGateway.ingestAuthoritativeReplySummariesIfCurrent(page, expectedProvenance, snapshots)
+
+    internal fun mirrorLiveThreadUpdatedToSyncCore(
+        page: ThreadRepliesPageIdentity,
+        event: ThreadUpdated,
+    ) = durableCacheGateway.mirrorLiveThreadUpdatedToSyncCore(page, event, writeThrough = false)
+
+    internal fun mirrorLiveThreadReplyUpdatedToSyncCore(
+        page: ThreadRepliesPageIdentity,
+        event: ThreadReplyUpdated,
+    ) = durableCacheGateway.mirrorLiveThreadReplyUpdatedToSyncCore(page, event, writeThrough = false)
+
+    internal fun seedLocalCacheReplyWindowsIfCurrent(
+        page: ThreadRepliesPageIdentity,
+        expectedProvenance: ReplyCacheProvenance,
+        windows: Map<String, RaftCachedThreadReplyWindow>,
+    ) = durableCacheGateway.seedLocalCacheReplyWindowsIfCurrent(page, expectedProvenance, windows)
+
+    internal fun seedLocalChildSynthesizedRepliesIfCurrent(
+        page: ThreadRepliesPageIdentity,
+        expectedProvenance: ReplyCacheProvenance,
+        parentMessageId: String,
+        threadChannelId: String,
+        model: build.raft.app.network.sync.ThreadRepliesReadModel,
+    ) = durableCacheGateway.seedLocalChildSynthesizedRepliesIfCurrent(
+        page = page,
+        expectedProvenance = expectedProvenance,
+        parentMessageId = parentMessageId,
+        threadChannelId = threadChannelId,
+        model = model,
+    )
 
     internal fun foldLiveReplyWindow(
         identity: ThreadRepliesScopeIdentity,
@@ -1702,6 +1774,7 @@ internal class SharedThreadDataSource(
         onSupersededCanonicalResult: (suspend (DataResult<RaftThreadScreenPayload>) -> Unit)? = null,
         onCanonicalRefetchCapped: (() -> Unit)? = null,
         foldsRealtimeIntoSupersededResult: ((Set<String>) -> Boolean)? = null,
+        onAuthoritativeReplySnapshot: ((ThreadSnapshot) -> Unit)? = null,
     ): DataResult<RaftThreadScreenPayload> =
         payloadFetch.fetchThreadPayloadForContext(
             basePayload,
@@ -1714,6 +1787,7 @@ internal class SharedThreadDataSource(
             onSupersededCanonicalResult,
             onCanonicalRefetchCapped,
             foldsRealtimeIntoSupersededResult,
+            onAuthoritativeReplySnapshot,
         )
 
     suspend fun prewarmReplyThreadOnCurrentServer(
@@ -1815,9 +1889,15 @@ internal class SharedThreadDataSource(
     internal suspend fun fetchFollowedThreadPayloadForContext(
         basePayload: RaftThreadScreenPayload,
         expectedContext: ReplyCacheProducerContext?,
+        ingestSyncCoreDirectly: Boolean = true,
         onSummaries: (ThreadReplySummariesSnapshot, TimeSource.Monotonic.ValueTimeMark) -> Unit = { _, _ -> },
     ): DataResult<RaftThreadScreenPayload> =
-        payloadFetch.fetchFollowedThreadPayloadForContext(basePayload, expectedContext, onSummaries)
+        payloadFetch.fetchFollowedThreadPayloadForContext(
+            basePayload = basePayload,
+            expectedContext = expectedContext,
+            ingestSyncCoreDirectly = ingestSyncCoreDirectly,
+            onSummaries = onSummaries,
+        )
 
     fun cacheReplyCountProjection(
         threadId: String,
@@ -1848,14 +1928,16 @@ internal class SharedThreadDataSource(
         threadChannelId: String,
         reply: ReplyPreview,
         replyCountAtLeast: Int,
+        parentScopeKind: String? = null,
     ): Boolean =
         replyCountProjection.applySentReplyToParentConversation(
-            provenance,
-            parentScopeId,
-            parentMessageId,
-            threadChannelId,
-            reply,
-            replyCountAtLeast,
+            provenance = provenance,
+            parentScopeId = parentScopeId,
+            parentMessageId = parentMessageId,
+            threadChannelId = threadChannelId,
+            reply = reply,
+            replyCountAtLeast = replyCountAtLeast,
+            parentScopeKind = parentScopeKind,
         )
 
     /**

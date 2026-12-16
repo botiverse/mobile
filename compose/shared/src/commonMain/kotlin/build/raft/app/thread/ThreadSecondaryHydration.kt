@@ -2,9 +2,11 @@
 
 package build.raft.app.thread
 
+import build.raft.app.RaftTaskConversationChannelKind
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.ReplyCacheProducerContext
 import build.raft.app.ReplyCacheProvenance
+import build.raft.app.normalizedThreadChannelKind
 import build.raft.app.data.DataResult
 import build.raft.app.data.InboxFetchReason
 import build.raft.app.data.MviStaleToken
@@ -85,7 +87,9 @@ internal class ThreadSecondaryHydration(
         previous: RaftThreadScreenPayload,
         page: ThreadRepliesPageIdentity?,
         generation: Long?,
-        expectedProvenance: ReplyCacheProvenance?
+        expectedProvenance: ReplyCacheProvenance?,
+        syncCoreGeneration: Long?,
+        rawAuthoritativeSummaries: ThreadReplySummariesSnapshot?,
     ) -> RaftThreadScreenPayload,
 ) {
     private val storeReducePayloadPatch = reducePayloadPatch
@@ -175,8 +179,18 @@ internal class ThreadSecondaryHydration(
         page: ThreadRepliesPageIdentity?,
         generation: Long?,
         expectedProvenance: ReplyCacheProvenance? = null,
+        syncCoreGeneration: Long? = null,
+        rawAuthoritativeSummaries: ThreadReplySummariesSnapshot? = null,
     ): RaftThreadScreenPayload =
-        storeWithAcceptedThreadRepliesRebaseline(this, previous, page, generation, expectedProvenance)
+        storeWithAcceptedThreadRepliesRebaseline(
+            this,
+            previous,
+            page,
+            generation,
+            expectedProvenance,
+            syncCoreGeneration,
+            rawAuthoritativeSummaries,
+        )
 
     fun queueAuxiliaryHydration(
         routePayload: RaftThreadScreenPayload,
@@ -507,11 +521,32 @@ internal class ThreadSecondaryHydration(
                 val generation = ++nextThreadRepliesRebaselineGeneration
                 generation.takeIf { threadRepliesSyncHost.beginAuthoritativeRebaseline(page, generation) }
             }
+        val syncCoreRepliesRebaselineGeneration =
+            if (
+                beforeFetch.surfaceKind == RaftThreadSurfaceKind.ReplyThread ||
+                beforeFetch.channelKind.normalizedThreadChannelKind() == RaftTaskConversationChannelKind
+            ) {
+                null
+            } else {
+                repliesPageIdentity?.let { page ->
+                    dataSource.beginSyncCoreReplyRebaseline(page, expectedProvenance)
+                }
+            }
+        var rebaselineFinalized = false
         fun abortRebaseline() {
+            if (rebaselineFinalized) return
+            rebaselineFinalized = true
             if (repliesPageIdentity != null && repliesRebaselineGeneration != null) {
                 threadRepliesSyncHost.abortAuthoritativeRebaseline(
                     repliesPageIdentity,
                     repliesRebaselineGeneration,
+                )
+            }
+            if (repliesPageIdentity != null && syncCoreRepliesRebaselineGeneration != null) {
+                dataSource.abortSyncCoreReplyRebaseline(
+                    repliesPageIdentity,
+                    expectedProvenance,
+                    syncCoreRepliesRebaselineGeneration,
                 )
             }
         }
@@ -523,94 +558,106 @@ internal class ThreadSecondaryHydration(
                     "durationMs=${startedAt.elapsedNow().inWholeMilliseconds}"
             )
         }
-        if (!dataSource.isCurrentReplyCacheProvenance(expectedProvenance)) {
-            dropForOwnerChange("before_summary")
-            return
-        }
         var replySummaries: ThreadReplySummariesSnapshot? = null
         var replySummariesObservedAt: TimeSource.Monotonic.ValueTimeMark? = null
-        val followedPayload =
-            if (beforeFetch.surfaceKind == RaftThreadSurfaceKind.ReplyThread) {
-                // ReplyThread loads are already scoped to a single canonical stream,
-                // and RealConversationRepository.getReplyThread does not attach
-                // followed-channel summaries. Re-running it here only duplicates the
-                // complete messages/context request after the first result is visible.
-                diagnosticsLogger?.invoke(
-                    "thread_secondary_followed_result threadId=${routePayload.sourceThreadId.orEmpty()} " +
-                        "result=skipped:reply_thread durationMs=0"
-                )
-                beforeFetch
-            } else {
-                val followedStartedAt = TimeSource.Monotonic.markNow()
-                val followedResult =
-                    withInboxFetchReason(fetchReason) {
-                        dataSource.fetchFollowedThreadPayloadForContext(
-                            basePayload = beforeFetch,
-                            expectedContext = producerContext,
-                        ) { snapshot, observedAt ->
-                            replySummaries = snapshot
-                            replySummariesObservedAt = observedAt
+        val latest: RaftThreadScreenPayload
+        val replyProjectedEnriched: RaftThreadScreenPayload
+        try {
+            if (!dataSource.isCurrentReplyCacheProvenance(expectedProvenance)) {
+                dropForOwnerChange("before_summary")
+                return
+            }
+            val followedPayload =
+                if (beforeFetch.surfaceKind == RaftThreadSurfaceKind.ReplyThread) {
+                    // ReplyThread loads are already scoped to a single canonical stream,
+                    // and RealConversationRepository.getReplyThread does not attach
+                    // followed-channel summaries. Re-running it here only duplicates the
+                    // complete messages/context request after the first result is visible.
+                    diagnosticsLogger?.invoke(
+                        "thread_secondary_followed_result threadId=${routePayload.sourceThreadId.orEmpty()} " +
+                            "result=skipped:reply_thread durationMs=0"
+                    )
+                    beforeFetch
+                } else {
+                    val followedStartedAt = TimeSource.Monotonic.markNow()
+                    val followedResult =
+                        withInboxFetchReason(fetchReason) {
+                            dataSource.fetchFollowedThreadPayloadForContext(
+                                basePayload = beforeFetch,
+                                expectedContext = producerContext,
+                                ingestSyncCoreDirectly = syncCoreRepliesRebaselineGeneration == null,
+                            ) { snapshot, observedAt ->
+                                replySummaries = snapshot
+                                replySummariesObservedAt = observedAt
+                            }
                         }
+                    diagnosticsLogger?.invoke(
+                        "thread_secondary_followed_result threadId=${routePayload.sourceThreadId.orEmpty()} " +
+                            "result=${followedResult.threadDiagnosticsResult()} " +
+                            "durationMs=${followedStartedAt.elapsedNow().inWholeMilliseconds}"
+                    )
+                    when (followedResult) {
+                        is DataResult.Content -> followedResult.data
+                        is DataResult.Empty,
+                        is DataResult.Error,
+                        is DataResult.NoPermission -> beforeFetch
                     }
-                diagnosticsLogger?.invoke(
-                    "thread_secondary_followed_result threadId=${routePayload.sourceThreadId.orEmpty()} " +
-                        "result=${followedResult.threadDiagnosticsResult()} " +
-                        "durationMs=${followedStartedAt.elapsedNow().inWholeMilliseconds}"
-                )
-                when (followedResult) {
-                    is DataResult.Content -> followedResult.data
+                }
+            if (!dataSource.isCurrentReplyCacheProvenance(expectedProvenance)) {
+                dropForOwnerChange("after_summary")
+                return
+            }
+            val enrichedResult = dataSource.enrichSavedStatus(followedPayload, producerContext)
+            if (!dataSource.isCurrentReplyCacheProvenance(expectedProvenance)) {
+                dropForOwnerChange("after_saved_status")
+                return
+            }
+            val enriched =
+                when (enrichedResult) {
+                    is DataResult.Content -> enrichedResult.data
                     is DataResult.Empty,
                     is DataResult.Error,
-                    is DataResult.NoPermission -> beforeFetch
+                    is DataResult.NoPermission -> {
+                        dropForOwnerChange("saved_status_rejected")
+                        return
+                    }
                 }
-            }
-        if (!dataSource.isCurrentReplyCacheProvenance(expectedProvenance)) {
-            dropForOwnerChange("after_summary")
-            return
-        }
-        val enrichedResult = dataSource.enrichSavedStatus(followedPayload, producerContext)
-        if (!dataSource.isCurrentReplyCacheProvenance(expectedProvenance)) {
-            dropForOwnerChange("after_saved_status")
-            return
-        }
-        val enriched =
-            when (enrichedResult) {
-                is DataResult.Content -> enrichedResult.data
-                is DataResult.Empty,
-                is DataResult.Error,
-                is DataResult.NoPermission -> {
-                    dropForOwnerChange("saved_status_rejected")
-                    return
-                }
-            }
-        val latest = storeState.value.payload
-        if (
-            !staleTokenStillCurrent(staleToken, "thread_secondary_refresh", "after_fetch", routePayload, latest) ||
-            !routeStillCurrent(routePayload, "thread_secondary_refresh", "after_fetch", latest)
-        ) {
-            abortRebaseline()
-            diagnosticsLogger?.invoke(
-                "thread_secondary_refresh_result threadId=${routePayload.sourceThreadId.orEmpty()} " +
-                    "ignored=true reason=stale_route durationMs=${startedAt.elapsedNow().inWholeMilliseconds}"
-            )
-            return
-        }
-        val replyProjectedEnriched =
-            if (replySummaries != null) {
-                enriched
-                    .withRouteContext(routePayload)
-                    .withAcceptedThreadRepliesRebaseline(
-                        previous = latest,
-                        page = repliesPageIdentity,
-                        generation = repliesRebaselineGeneration,
-                        expectedProvenance = expectedProvenance,
-                    )
-            } else {
+            latest = storeState.value.payload
+            if (
+                !staleTokenStillCurrent(staleToken, "thread_secondary_refresh", "after_fetch", routePayload, latest) ||
+                !routeStillCurrent(routePayload, "thread_secondary_refresh", "after_fetch", latest)
+            ) {
                 abortRebaseline()
-                enriched
-                    .withRouteContext(routePayload)
-                    .withAcceptedThreadRepliesProjection(emptyMap(), latest)
+                diagnosticsLogger?.invoke(
+                    "thread_secondary_refresh_result threadId=${routePayload.sourceThreadId.orEmpty()} " +
+                        "ignored=true reason=stale_route durationMs=${startedAt.elapsedNow().inWholeMilliseconds}"
+                )
+                return
             }
+            replyProjectedEnriched =
+                if (replySummaries != null) {
+                    rebaselineFinalized = true
+                    enriched
+                        .withRouteContext(routePayload)
+                        .withAcceptedThreadRepliesRebaseline(
+                            previous = latest,
+                            page = repliesPageIdentity,
+                            generation = repliesRebaselineGeneration,
+                            expectedProvenance = expectedProvenance,
+                            syncCoreGeneration = syncCoreRepliesRebaselineGeneration,
+                            rawAuthoritativeSummaries = replySummaries,
+                        )
+                } else {
+                    abortRebaseline()
+                    enriched
+                        .withRouteContext(routePayload)
+                        .withAcceptedThreadRepliesProjection(emptyMap(), latest)
+                }
+        } finally {
+            if (!rebaselineFinalized) {
+                abortRebaseline()
+            }
+        }
         if (!dataSource.isCurrentReplyCacheProvenance(expectedProvenance)) {
             dropForOwnerChange("after_rebaseline")
             return

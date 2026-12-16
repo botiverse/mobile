@@ -10,6 +10,7 @@ import build.raft.app.network.sync.CanonicalMessageV2GenerationEngine
 import build.raft.app.network.sync.DurablePartitionKey
 import build.raft.app.network.sync.RaftThreadReplyWindowCache
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
+import build.raft.app.network.sync.SyncCoreThreadRepliesStore
 
 /**
  * The lifetime of an account's local data: what signing out ([onSignOut]) and losing access to a server
@@ -50,6 +51,7 @@ internal class AccountLocalData(
     private val jointConnectionsCache: () -> RaftJointConnectionsCache,
     private val agentDetailCache: RaftAgentDetailCache,
     private val replyWindowCache: RaftThreadReplyWindowCache?,
+    private val threadRepliesSyncStore: SyncCoreThreadRepliesStore? = null,
     private val threadPayloadStore: SharedThreadPayloadStore,
     /** Session-only viewer caches (app link previews, artifact summaries); only the ones that exist. */
     private val clearViewerMemoryCaches: () -> Unit,
@@ -83,6 +85,7 @@ internal class AccountLocalData(
         jointActorRefStore?.clearAll()
         jointConnectionsCache().clearMemory()
         agentDetailCache.clearMemory()
+        threadRepliesSyncStore?.clearMemory()
         replyWindowCache?.clearMemory()
         threadPayloadStore.clearAll()
         build.raft.app.raftFilePreviewAttachmentUrlCache().clear()
@@ -128,6 +131,7 @@ internal class AccountLocalData(
             )
         homeSavedStateCache.clear()
         threadPayloadStore.clearAll()
+        threadRepliesSyncStore?.clearMemory()
         replyWindowCache?.clearMemory()
         serverIds.forEach { serverId ->
             val cleanServer = serverId.trim()
@@ -135,6 +139,7 @@ internal class AccountLocalData(
                 offlineResourceCache.wipeServer(cleanServer, cleanAccount)
                 homeRowHints.dropServer(cleanServer, cleanAccount)
                 activityFirstPages.dropServer(cleanServer, cleanAccount)
+                threadRepliesSyncStore?.dropServer(cleanServer, cleanAccount)
                 replyWindowCache?.dropServer(cleanServer, cleanAccount)
             }
         }
@@ -187,6 +192,7 @@ internal class AccountLocalData(
         homeRowHints.dropServer(serverId, accountId)
         activityFirstPages.dropServer(serverId, accountId)
         notificationPreferences.dropServer(serverId, accountId)
+        threadRepliesSyncStore?.dropServer(serverId, accountId)
         replyWindowCache?.dropServer(serverId, accountId)
         besideMemory?.dropServer(serverId, accountId)
         artifactsHomeFilters?.dropServer(serverId, accountId)

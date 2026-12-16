@@ -1,0 +1,583 @@
+{
+  "$comment": [
+    "BEHAVIOR VECTORS for SyncCore thread-replies authority merge, monotonicity, and anti-loop",
+    "hydration guardrails (#raft-architecture:#87).",
+    "",
+    "Lives beside threadRepliesReadModel.vectors.json so the merge rules (authority precedence,",
+    "same-tier monotonicity, live-edit retention, and confirmed-count anti-loop bounds) stay pinned",
+    "by executable vectors ready for future cross-platform promotion.",
+    "",
+    "Step operations:",
+    "  - merge: apply mergeThreadReplyProjection(held, incoming, rebaseline, cap)",
+    "  - live_frame: apply applyLiveReplyFrameToProjection(held, identity, reply, replyCount, cap)",
+    "  - live_edit: apply applyLiveReplyEditToProjection(held, messageId, seq, content, updatedAt, attachmentCount)",
+    "",
+    "Invariants verified on every case:",
+    "  1. STRICT AUTHORITY PRECEDENCE: LocalChildSynthesized < LocalCache < Authoritative.",
+    "     Lower authority NEVER overwrites higher authority and returns the exact held reference.",
+    "  2. SAME-TIER MONOTONICITY: unordered summaries never regress confirmed authoritative state;",
+    "     provisional live windows may backfill older slots without inflating snapshotSeq past the",
+    "     snapshot seam (preserving RFC 043 out-of-order convergence).",
+    "  3. ANTI-LOOP CONFIRMED COUNT: authoritative system-only empty windows (replies = []) and",
+    "     retracted/hiddenForMe short windows (replies.size < min(replyCount, cap)) record",
+    "     authoritativeConfirmedReplyCount = replyCount so planMissingReplyHydration returns [].",
+    "  4. REFERENCE STABILITY: every no-op step returns the exact held object reference."
+  ],
+  "cap": 3,
+  "cases": [
+    {
+      "name": "stale_local_cache_arriving_after_authoritative_is_noop",
+      "why": "Mandatory authority invariant: a delayed LocalCache load must NEVER overwrite an Authoritative projection and must return the exact held reference.",
+      "steps": [
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "replies": [5, 6, 7],
+          "replyCount": 7
+        },
+        {
+          "op": "merge",
+          "authority": "LocalCache",
+          "replies": [4, 5],
+          "replyCount": 5,
+          "expectUnchanged": true
+        }
+      ],
+      "expect": {
+        "authority": "Authoritative",
+        "replies": [5, 6, 7],
+        "replyCount": 7,
+        "snapshotSeq": 7,
+        "authoritativeConfirmedReplyCount": 7
+      },
+      "hydrationChecks": [
+        { "expectedReplyCount": 7, "expectPlanned": false },
+        { "expectedReplyCount": 8, "expectPlanned": true }
+      ]
+    },
+    {
+      "name": "higher_count_local_cache_still_cannot_overwrite_authoritative",
+      "why": "Even if a stale or corrupted LocalCache carries a higher count or extra rows, lower authority NEVER supersedes Authoritative.",
+      "steps": [
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "replies": [5, 6],
+          "replyCount": 6
+        },
+        {
+          "op": "merge",
+          "authority": "LocalCache",
+          "replies": [5, 6, 7],
+          "replyCount": 7,
+          "expectUnchanged": true
+        }
+      ],
+      "expect": {
+        "authority": "Authoritative",
+        "replies": [5, 6],
+        "replyCount": 6,
+        "snapshotSeq": 6,
+        "authoritativeConfirmedReplyCount": 6
+      }
+    },
+    {
+      "name": "local_child_synthesized_arriving_after_local_cache_is_noop",
+      "why": "LocalChildSynthesized has lower authority than LocalCache and must never overwrite it.",
+      "steps": [
+        {
+          "op": "merge",
+          "authority": "LocalCache",
+          "replies": [5, 6, 7],
+          "replyCount": 7
+        },
+        {
+          "op": "merge",
+          "authority": "LocalChildSynthesized",
+          "replies": [6, 7, 8],
+          "replyCount": 8,
+          "expectUnchanged": true
+        }
+      ],
+      "expect": {
+        "authority": "LocalCache",
+        "replies": [5, 6, 7],
+        "replyCount": 7,
+        "snapshotSeq": 7,
+        "authoritativeConfirmedReplyCount": null
+      }
+    },
+    {
+      "name": "local_child_synthesized_arriving_after_authoritative_is_noop",
+      "why": "LocalChildSynthesized has lower authority than Authoritative and must return the exact held reference.",
+      "steps": [
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "replies": [5, 6, 7],
+          "replyCount": 7
+        },
+        {
+          "op": "merge",
+          "authority": "LocalChildSynthesized",
+          "replies": [5, 6, 7],
+          "replyCount": 7,
+          "expectUnchanged": true
+        }
+      ],
+      "expect": {
+        "authority": "Authoritative",
+        "replies": [5, 6, 7],
+        "replyCount": 7,
+        "snapshotSeq": 7,
+        "authoritativeConfirmedReplyCount": 7
+      }
+    },
+    {
+      "name": "authoritative_supersedes_local_cache_including_deleted_reply_lower_count",
+      "why": "Authoritative server summary supersedes LocalCache even when a reply was deleted on the server (lower count and smaller window).",
+      "steps": [
+        {
+          "op": "merge",
+          "authority": "LocalCache",
+          "replies": [5, 6, 7],
+          "replyCount": 7
+        },
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "replies": [5, 6],
+          "replyCount": 6,
+          "expectUnchanged": false
+        }
+      ],
+      "expect": {
+        "authority": "Authoritative",
+        "replies": [5, 6],
+        "replyCount": 6,
+        "snapshotSeq": 6,
+        "authoritativeConfirmedReplyCount": 6
+      },
+      "hydrationChecks": [
+        { "expectedReplyCount": 6, "expectPlanned": false }
+      ]
+    },
+    {
+      "name": "empty_local_cache_does_not_clobber_local_child_synthesized",
+      "why": "An empty LocalCache row must not erase non-empty previews already synthesized from local child-thread rows.",
+      "steps": [
+        {
+          "op": "merge",
+          "authority": "LocalChildSynthesized",
+          "replies": [1, 2],
+          "replyCount": 2
+        },
+        {
+          "op": "merge",
+          "authority": "LocalCache",
+          "replies": [],
+          "replyCount": 2,
+          "expectUnchanged": true
+        }
+      ],
+      "expect": {
+        "authority": "LocalChildSynthesized",
+        "replies": [1, 2],
+        "replyCount": 2,
+        "snapshotSeq": 2,
+        "authoritativeConfirmedReplyCount": null
+      }
+    },
+    {
+      "name": "authoritative_system_only_empty_window_confirms_count_and_stops_hydration",
+      "why": "System-only threads have replyCount > 0 with replies = []. Recording authoritativeConfirmedReplyCount prevents infinite hydration loops.",
+      "steps": [
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "replies": [],
+          "replyCount": 3
+        }
+      ],
+      "expect": {
+        "authority": "Authoritative",
+        "replies": [],
+        "replyCount": 3,
+        "snapshotSeq": 0,
+        "authoritativeConfirmedReplyCount": 3
+      },
+      "hydrationChecks": [
+        { "expectedReplyCount": 3, "expectPlanned": false },
+        { "expectedReplyCount": 4, "expectPlanned": true },
+        { "expectedReplyCount": 3, "isUnreadJumpTarget": true, "expectPlanned": false }
+      ]
+    },
+    {
+      "name": "authoritative_retracted_or_hidden_short_window_confirms_count_and_stops_hydration",
+      "why": "When retracted or hiddenForMe replies leave replies.size < min(replyCount, cap), authoritativeConfirmedReplyCount must still stop declarative hydration loops.",
+      "steps": [
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "replies": [5],
+          "replyCount": 5
+        }
+      ],
+      "expect": {
+        "authority": "Authoritative",
+        "replies": [5],
+        "replyCount": 5,
+        "snapshotSeq": 5,
+        "authoritativeConfirmedReplyCount": 5
+      },
+      "hydrationChecks": [
+        { "expectedReplyCount": 5, "expectPlanned": false },
+        { "expectedReplyCount": 6, "expectPlanned": true },
+        { "expectedReplyCount": 5, "isUnreadJumpTarget": true, "expectPlanned": false }
+      ]
+    },
+    {
+      "name": "stale_unordered_authoritative_summary_does_not_regress_confirmed_authoritative",
+      "why": "Same-tier monotonicity: a delayed authoritative HTTP response with lower watermark/count must not regress a confirmed authoritative projection.",
+      "steps": [
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "replies": [5, 6, 7],
+          "replyCount": 7
+        },
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "replies": [4, 5, 6],
+          "replyCount": 6,
+          "expectUnchanged": true
+        }
+      ],
+      "expect": {
+        "authority": "Authoritative",
+        "replies": [5, 6, 7],
+        "replyCount": 7,
+        "snapshotSeq": 7,
+        "authoritativeConfirmedReplyCount": 7
+      }
+    },
+    {
+      "name": "stale_http_summary_backfills_provisional_live_frame_and_preserves_seam",
+      "why": "Backfilling an older HTTP summary under an out-of-order live frame must NEVER inflate snapshotSeq past the snapshot's seam, or the intervening live reply (seq 8) would be silently dropped.",
+      "steps": [
+        {
+          "op": "live_frame",
+          "seq": 9,
+          "replyCount": 9
+        },
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "replies": [5, 6, 7],
+          "replyCount": 7,
+          "expectUnchanged": false
+        },
+        {
+          "op": "live_frame",
+          "seq": 8,
+          "replyCount": 9,
+          "expectUnchanged": false
+        }
+      ],
+      "expect": {
+        "authority": "Authoritative",
+        "replies": [7, 8, 9],
+        "replyCount": 9,
+        "snapshotSeq": 7,
+        "authoritativeConfirmedReplyCount": 7
+      },
+      "hydrationChecks": [
+        { "expectedReplyCount": 9, "expectPlanned": true }
+      ]
+    },
+    {
+      "name": "provisional_live_frame_plus_contiguous_older_summary_bridges_confirmed_count",
+      "why": "When an older confirmed summary at count=5 backfills a provisional live frame at count=6 (seq 6 > seam 5), the window is complete and confirmed bridges to 6.",
+      "steps": [
+        {
+          "op": "live_frame",
+          "seq": 6,
+          "replyCount": 6
+        },
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "replies": [3, 4, 5],
+          "replyCount": 5,
+          "expectUnchanged": false
+        }
+      ],
+      "expect": {
+        "authority": "Authoritative",
+        "replies": [4, 5, 6],
+        "replyCount": 6,
+        "snapshotSeq": 5,
+        "authoritativeConfirmedReplyCount": 6
+      },
+      "hydrationChecks": [
+        { "expectedReplyCount": 6, "expectPlanned": false }
+      ]
+    },
+    {
+      "name": "contiguous_live_frame_advances_confirmed_count_without_triggering_refetch",
+      "why": "A contiguous live reply (+1) on top of a confirmed authoritative window advances confirmed count to avoid redundant targeted HTTP fetches.",
+      "steps": [
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "replies": [5, 6, 7],
+          "replyCount": 7
+        },
+        {
+          "op": "live_frame",
+          "seq": 8,
+          "replyCount": 8,
+          "expectUnchanged": false
+        }
+      ],
+      "expect": {
+        "authority": "Authoritative",
+        "replies": [6, 7, 8],
+        "replyCount": 8,
+        "snapshotSeq": 7,
+        "authoritativeConfirmedReplyCount": 8
+      },
+      "hydrationChecks": [
+        { "expectedReplyCount": 8, "expectPlanned": false }
+      ]
+    },
+    {
+      "name": "gapped_live_frame_holds_confirmed_count_and_accepts_intervening_backfill_only",
+      "why": "A live count jump (5 -> 7) keeps confirmed at 5 so hydration detects the gap; a summary older than confirmed (count=4) is rejected as a no-op, while an intervening summary (count=6) backfills seq 6 and bridges confirmed to 7.",
+      "steps": [
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "replies": [3, 4, 5],
+          "replyCount": 5
+        },
+        {
+          "op": "live_frame",
+          "seq": 7,
+          "replyCount": 7,
+          "expectUnchanged": false
+        },
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "replies": [2, 3, 4],
+          "replyCount": 4,
+          "expectUnchanged": true
+        },
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "replies": [4, 5, 6],
+          "replyCount": 6,
+          "expectUnchanged": false
+        }
+      ],
+      "expect": {
+        "authority": "Authoritative",
+        "replies": [5, 6, 7],
+        "replyCount": 7,
+        "snapshotSeq": 6,
+        "authoritativeConfirmedReplyCount": 7
+      },
+      "hydrationChecks": [
+        { "expectedReplyCount": 7, "expectPlanned": false }
+      ]
+    },
+    {
+      "name": "first_live_reply_on_new_thread_confirms_count_1_without_refetch",
+      "why": "The very first live reply on a brand-new thread (replyCount = 1) already holds the full window and needs no hydration request.",
+      "steps": [
+        {
+          "op": "live_frame",
+          "seq": 1,
+          "replyCount": 1
+        }
+      ],
+      "expect": {
+        "authority": "Authoritative",
+        "replies": [1],
+        "replyCount": 1,
+        "snapshotSeq": 0,
+        "authoritativeConfirmedReplyCount": 1
+      },
+      "hydrationChecks": [
+        { "expectedReplyCount": 1, "expectPlanned": false }
+      ]
+    },
+    {
+      "name": "replayed_live_frame_on_local_cache_is_noop_and_keeps_local_cache_authority",
+      "why": "A reconnect-replayed live frame below a LocalCache window's seam must be a reference-stable no-op and must not spuriously upgrade LocalCache to Authoritative.",
+      "steps": [
+        {
+          "op": "merge",
+          "authority": "LocalCache",
+          "replies": [5, 6, 7],
+          "replyCount": 7
+        },
+        {
+          "op": "live_frame",
+          "seq": 4,
+          "replyCount": 7,
+          "expectUnchanged": true
+        }
+      ],
+      "expect": {
+        "authority": "LocalCache",
+        "replies": [5, 6, 7],
+        "replyCount": 7,
+        "snapshotSeq": 7,
+        "authoritativeConfirmedReplyCount": null
+      }
+    },
+    {
+      "name": "authoritative_summary_at_same_watermark_enriches_provisional_live_frame",
+      "why": "An authoritative summary at the same watermark/count enriches a single-reply provisional live window into the full latest-N window and confirms it.",
+      "steps": [
+        {
+          "op": "live_frame",
+          "seq": 7,
+          "replyCount": 7
+        },
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "replies": [5, 6, 7],
+          "replyCount": 7,
+          "expectUnchanged": false
+        }
+      ],
+      "expect": {
+        "authority": "Authoritative",
+        "replies": [5, 6, 7],
+        "replyCount": 7,
+        "snapshotSeq": 7,
+        "authoritativeConfirmedReplyCount": 7
+      },
+      "hydrationChecks": [
+        { "expectedReplyCount": 7, "expectPlanned": false }
+      ]
+    },
+    {
+      "name": "live_reply_edit_preserved_when_older_or_newer_http_summary_has_stale_text",
+      "why": "Accepted live reply edits (newer updatedAt) must survive both equal-watermark and advancing HTTP summaries carrying an older copy of the same reply.",
+      "steps": [
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "replies": [
+            { "seq": 5, "content": "r-5", "createdAt": "2026-12-16T10:00:00Z" },
+            { "seq": 6, "content": "r-6", "createdAt": "2026-12-16T10:01:00Z" },
+            { "seq": 7, "content": "r-7", "createdAt": "2026-12-16T10:02:00Z" }
+          ],
+          "replyCount": 7
+        },
+        {
+          "op": "live_edit",
+          "messageId": "m-7",
+          "seq": 7,
+          "content": "r-7-edited",
+          "updatedAt": "2026-12-16T10:05:00Z",
+          "attachmentCount": 2,
+          "expectUnchanged": false
+        },
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "replies": [
+            { "seq": 5, "content": "r-5", "createdAt": "2026-12-16T10:00:00Z" },
+            { "seq": 6, "content": "r-6", "createdAt": "2026-12-16T10:01:00Z" },
+            { "seq": 7, "content": "r-7", "createdAt": "2026-12-16T10:02:00Z" }
+          ],
+          "replyCount": 7,
+          "expectUnchanged": true
+        },
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "replies": [
+            { "seq": 6, "content": "r-6", "createdAt": "2026-12-16T10:01:00Z" },
+            { "seq": 7, "content": "r-7", "createdAt": "2026-12-16T10:02:00Z" },
+            { "seq": 8, "content": "r-8", "createdAt": "2026-12-16T10:06:00Z" }
+          ],
+          "replyCount": 8,
+          "expectUnchanged": false
+        }
+      ],
+      "expect": {
+        "authority": "Authoritative",
+        "replies": [6, 7, 8],
+        "replyCount": 8,
+        "snapshotSeq": 8,
+        "authoritativeConfirmedReplyCount": 8,
+        "replyContents": {
+          "m-6": "r-6",
+          "m-7": "r-7-edited",
+          "m-8": "r-8"
+        },
+        "replyAttachmentCounts": {
+          "m-7": 2
+        }
+      }
+    },
+    {
+      "name": "rebaseline_allows_confirmed_deletion_and_retains_newer_edit",
+      "why": "A generation-fenced authoritative rebaseline may lower replyCount after server-side deletion while retaining newer live edits on surviving replies.",
+      "steps": [
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "replies": [
+            { "seq": 5, "content": "r-5", "createdAt": "2026-12-16T10:00:00Z" },
+            { "seq": 6, "content": "r-6", "createdAt": "2026-12-16T10:01:00Z" },
+            { "seq": 7, "content": "r-7", "createdAt": "2026-12-16T10:02:00Z" }
+          ],
+          "replyCount": 7
+        },
+        {
+          "op": "live_edit",
+          "messageId": "m-6",
+          "seq": 6,
+          "content": "r-6-edited",
+          "updatedAt": "2026-12-16T10:05:00Z",
+          "expectUnchanged": false
+        },
+        {
+          "op": "merge",
+          "authority": "Authoritative",
+          "rebaseline": true,
+          "replies": [
+            { "seq": 5, "content": "r-5", "createdAt": "2026-12-16T10:00:00Z" },
+            { "seq": 6, "content": "r-6", "createdAt": "2026-12-16T10:01:00Z" }
+          ],
+          "replyCount": 6,
+          "expectUnchanged": false
+        }
+      ],
+      "expect": {
+        "authority": "Authoritative",
+        "replies": [5, 6],
+        "replyCount": 6,
+        "snapshotSeq": 6,
+        "authoritativeConfirmedReplyCount": 6,
+        "replyContents": {
+          "m-5": "r-5",
+          "m-6": "r-6-edited"
+        }
+      },
+      "hydrationChecks": [
+        { "expectedReplyCount": 6, "expectPlanned": false }
+      ]
+    }
+  ]
+}

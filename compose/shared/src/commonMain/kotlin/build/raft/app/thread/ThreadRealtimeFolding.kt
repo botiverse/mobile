@@ -362,9 +362,15 @@ internal class ThreadRealtimeFolding(
                 }
                 if (event is ThreadReplyUpdated && acceptedRepliesProjection != null) {
                     dataSource.recordReplyWindows(listOf(acceptedRepliesProjection))
+                    if (repliesPageIdentity != null) {
+                        dataSource.mirrorLiveThreadReplyUpdatedToSyncCore(repliesPageIdentity, event)
+                    }
                 }
                 if (event is ThreadUpdated && acceptedRepliesProjection != null) {
                     dataSource.recordReplyWindows(listOf(acceptedRepliesProjection))
+                    if (repliesPageIdentity != null) {
+                        dataSource.mirrorLiveThreadUpdatedToSyncCore(repliesPageIdentity, event)
+                    }
                     event.latestReply?.let { reply ->
                         dataSource.seedAcceptedRealtimeThreadReplyAuthorProfile(
                             serverId = currentSession?.currentServerId,

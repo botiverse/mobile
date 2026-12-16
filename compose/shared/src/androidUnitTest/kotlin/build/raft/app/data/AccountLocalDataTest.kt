@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import build.raft.app.RaftCoreInternalApi
 import build.raft.app.shell.MobilePhoneTabCountStore
 import build.raft.app.shell.RaftBesideMemoryRepository
 import build.raft.app.shell.RaftBesideState
@@ -13,7 +14,11 @@ import build.raft.app.network.sync.CanonicalMessageV2SnapshotCommitObserver
 import build.raft.app.network.sync.DurablePartitionKey
 import build.raft.app.network.sync.RaftStoredThreadReplyWindowRow
 import build.raft.app.network.sync.RaftThreadReplyWindowCache
+import build.raft.app.network.sync.ReplyPreview
+import build.raft.app.network.sync.SyncCoreThreadRepliesStore
+import build.raft.app.network.sync.ThreadRepliesAuthoritativeSnapshot
 import build.raft.app.network.sync.ThreadRepliesPageIdentity
+import build.raft.app.network.sync.ThreadRepliesScopeIdentity
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
 import build.raft.app.network.sync.SqlDelightCanonicalMessageV2Store
 import kotlinx.coroutines.CoroutineScope
@@ -34,6 +39,7 @@ import kotlin.test.assertNull
  * - losing access to a server drops that server's offline rows, Home hints, Activity pages, notification
  *   preference, reply windows, messages and beside memory, and keeps the account's other servers.
  */
+@OptIn(RaftCoreInternalApi::class)
 class AccountLocalDataTest {
     // One test per kept copy, so a wipe re-added for any one of them turns exactly its test red.
 
@@ -154,6 +160,77 @@ class AccountLocalDataTest {
         read = { server -> mobilePhoneTabCount.tabCount(USER_A, server).takeIf { it != 4 } },
     )
 
+    @Test
+    fun signOutClearsInMemoryThreadRepliesSyncStore() = withDevice { device, _ ->
+        val page = replyPage(S1, USER_A)
+        device.threadRepliesSyncStore.ingestAuthoritativeSummaries(
+            environmentId = "https://api.example/",
+            page = page,
+            snapshots =
+                listOf(
+                    ThreadRepliesAuthoritativeSnapshot(
+                        identity = ThreadRepliesScopeIdentity(page, "parent-1", "thread-1"),
+                        replies =
+                            listOf(
+                                ReplyPreview(
+                                    messageId = "r-1",
+                                    seq = 1L,
+                                    content = "hello",
+                                    senderId = USER_A,
+                                    senderType = "user",
+                                    senderName = "User A",
+                                    createdAt = "2026-12-16T10:00:00Z",
+                                ),
+                            ),
+                        replyCount = 1,
+                    ),
+                ),
+        )
+        assertNotNull(device.threadRepliesSyncStore.observePageProjections("https://api.example/", page).value["parent-1"])
+
+        device.accountLocalData.onSignOut()
+
+        assertNull(device.threadRepliesSyncStore.observePageProjections("https://api.example/", page).value["parent-1"])
+    }
+
+    @Test
+    fun losingAServerDropsSyncCoreThreadRepliesInMemoryForLostServerOnly() = withDevice { device, _ ->
+        val pageS1 = replyPage(S1, USER_A)
+        val pageS2 = replyPage(S2, USER_A)
+        fun seed(page: ThreadRepliesPageIdentity, replyId: String) {
+            device.threadRepliesSyncStore.ingestAuthoritativeSummaries(
+                environmentId = "https://api.example/",
+                page = page,
+                snapshots =
+                    listOf(
+                        ThreadRepliesAuthoritativeSnapshot(
+                            identity = ThreadRepliesScopeIdentity(page, "parent-1", "thread-1"),
+                            replies =
+                                listOf(
+                                    ReplyPreview(
+                                        messageId = replyId,
+                                        seq = 1L,
+                                        content = replyId,
+                                        senderId = USER_A,
+                                        senderType = "user",
+                                        senderName = "User A",
+                                        createdAt = "2026-12-16T10:00:00Z",
+                                    ),
+                                ),
+                            replyCount = 1,
+                        ),
+                    ),
+            )
+        }
+        seed(pageS1, "r-s1")
+        seed(pageS2, "r-s2")
+
+        device.accountLocalData.onServerAccessLost(S1, USER_A, partition(USER_A, S1))
+
+        assertNull(device.threadRepliesSyncStore.observePageProjections("https://api.example/", pageS1).value["parent-1"])
+        assertNotNull(device.threadRepliesSyncStore.observePageProjections("https://api.example/", pageS2).value["parent-1"])
+    }
+
     /** A has the copy for S1 and S2; access to S1 is lost: S1's copy is gone on disk, S2's stays. */
     private fun serverLossDrops(
         write: suspend Device.(serverId: String) -> Unit,
@@ -197,6 +274,8 @@ class AccountLocalDataTest {
         val homeRowHints = HomeRowHintPersistStorage(preferences)
         val activityPages = SharedActivityPersistStorage(preferences)
         val replyWindowStorage = SqlDelightRaftThreadReplyWindowStorage(database, now = { 1L })
+        val replyWindowCache = RaftThreadReplyWindowCache(replyWindowStorage, scope)
+        val threadRepliesSyncStore = SyncCoreThreadRepliesStore(replyWindowCache = replyWindowCache)
         val besideMemory = RaftBesideMemoryRepository(preferences, nowMillis = { 1L })
         val mobilePhoneTabCount = MobilePhoneTabCountStore(preferenceStore = preferences, nowMillis = { 1L })
         private val engine =
@@ -221,7 +300,8 @@ class AccountLocalDataTest {
                 memberAvatarRefStore = RaftMemberAvatarRefStore(preferences),
                 jointConnectionsCache = { RaftKeyedSnapshotCache() },
                 agentDetailCache = RaftKeyedSnapshotCache(),
-                replyWindowCache = RaftThreadReplyWindowCache(replyWindowStorage, scope),
+                replyWindowCache = replyWindowCache,
+                threadRepliesSyncStore = threadRepliesSyncStore,
                 threadPayloadStore = SharedThreadPayloadStore(scope),
                 clearViewerMemoryCaches = {},
                 besideMemory = besideMemory,
