@@ -71,6 +71,9 @@ import kotlin.random.Random
 /** `code` of the server's overload body (`errorResponse.ts` `respondToRisingWaveOverload`). */
 @RaftCoreInternalApi const val RwOverloadedErrorCode = "rw_overloaded"
 
+/** Normalized `serverCode` for HTTP 429 rate-limited unread / Activity reads (`#wg-mobile-sync:#543`). */
+@RaftCoreInternalApi const val RateLimitedErrorCode = "rate_limited"
+
 /**
  * `code` of the server's "RisingWave is not configured" body (`errorResponse.ts`
  * `respondToRisingWaveUnconfigured`, botiverse/slock #12066): a self-hosted server without the read
@@ -183,9 +186,20 @@ val ScreenError.isRwUnconfigured: Boolean
 /** True for a `503 {code:"rw_overloaded", retryable:true}` (the only shape the inbox retries). */
 @RaftCoreInternalApi fun HomeNetworkResponse.isRetryableRwOverload(): Boolean = rwOverloadedErrorOrNull()?.retryable == true
 
+/** True for HTTP `429 Too Many Requests`: rate-limited, keep cached rows marked stale and back off (`#wg-mobile-sync:#543`). */
+@RaftCoreInternalApi fun HomeNetworkResponse.isRateLimited(): Boolean = code == 429
+
 /** The typed error of a failed read whose cause was the read warehouse being overloaded. */
 val ScreenError.isRwOverloaded: Boolean
     get() = serverCode == RwOverloadedErrorCode
+
+/** The typed error of a failed read that was rate-limited (`429`). */
+val ScreenError.isRateLimited: Boolean
+    get() = serverCode == RateLimitedErrorCode || code == "http_429" || code == "home_http_429"
+
+/** Either `503 rw_overloaded` or `429` rate-limiting: keep cached rows marked stale and retry with backoff. */
+val ScreenError.isRwOverloadedOrRateLimited: Boolean
+    get() = isRwOverloaded || isRateLimited
 
 /**
  * A stale answer or an overload: the read warehouse could not give fresh numbers. Other failures
@@ -193,6 +207,10 @@ val ScreenError.isRwOverloaded: Boolean
  */
 val DataResult<*>.isRwOverloadedError: Boolean
     get() = this is DataResult.Error && error.isRwOverloaded
+
+/** Either `503 rw_overloaded` or `429` rate-limiting (`#wg-mobile-sync:#543`). */
+val DataResult<*>.isRwOverloadedOrRateLimitedError: Boolean
+    get() = this is DataResult.Error && error.isRwOverloadedOrRateLimited
 
 /**
  * The server's `Retry-After` as a wait in milliseconds: delta-seconds (what `errorResponse.ts`
@@ -218,9 +236,17 @@ val DataResult<*>.isRwOverloadedError: Boolean
 @RaftCoreInternalApi fun HomeNetworkResponse.raftRetryAfterSecondsIfRwOverloaded(): Long? =
     if (isRwOverloaded()) raftRetryAfterMillis()?.let { (it + 999) / 1_000 } else null
 
+/** A `503 rw_overloaded` or `429` response's `Retry-After`, in whole seconds rounded up (`#wg-mobile-sync:#543`). */
+@RaftCoreInternalApi fun HomeNetworkResponse.raftRetryAfterSecondsIfOverloadedOrRateLimited(): Long? =
+    if (isRwOverloaded() || isRateLimited()) raftRetryAfterMillis()?.let { (it + 999) / 1_000 } else null
+
 /** The wait an overloaded read's error asks for, in milliseconds. */
 val ScreenError.rwRetryAfterMillis: Long?
     get() = if (isRwOverloaded) retryAfterSeconds?.times(1_000) else null
+
+/** The wait an overloaded (`503 rw_overloaded`) or rate-limited (`429`) read's error asks for, in milliseconds. */
+val ScreenError.staleRetryAfterMillis: Long?
+    get() = if (isRwOverloadedOrRateLimited) retryAfterSeconds?.times(1_000) else null
 
 private val HttpDateMonths = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 

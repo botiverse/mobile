@@ -2765,9 +2765,9 @@ private data class HomeNotificationAuthority(
         val summary = (result as? DataResult.Content)?.data
         // Task #164: a remembered summary may predate the reply that asked for this read, and an
         // overload has none: both leave the marks as they are and raise the stale flag.
-        if (summary?.stale == true || result.isRwOverloadedError) {
+        if (summary?.stale == true || result.isRwOverloadedOrRateLimitedError) {
             diagnosticsLogger("home_followed_thread_refresh result=stale")
-            markHomeUnreadStale()
+            markHomeUnreadStale(retryAfterMillis = (result as? DataResult.Error)?.error?.staleRetryAfterMillis)
             return
         }
         if (summary == null) {
@@ -3352,10 +3352,10 @@ private data class HomeNotificationAuthority(
     }
 
     /** Task #164: a read outside the Home load found the unread stale; the next fresh load clears it. */
-    private fun markHomeUnreadStale() {
+    private fun markHomeUnreadStale(retryAfterMillis: Long? = null) {
         val current = _state.value
         if (!current.unreadStale) reduceState(current.copy(unreadStale = true))
-        unreadStaleRecovery.schedule(retryAfterMillis = null) { recoverStaleHomeUnread() }
+        unreadStaleRecovery.schedule(retryAfterMillis = retryAfterMillis) { recoverStaleHomeUnread() }
     }
 
     /**

@@ -146,9 +146,22 @@ import kotlinx.coroutines.sync.withLock
     /** #proj-mobile:#437: notified after a summary load attempt finishes (outside internal lock). */
     private val onLoadSettled: ((serverId: String, reason: String, syncOk: Boolean) -> Unit)? = null,
     private val socketDownForMillis: (serverId: String) -> Long? = ProcessRaftSocketDowntime::downForMillis,
+    /**
+     * Shared random `afterDrop` reconnect jitter scheduler (`#wg-mobile-sync:#543` / `#proj-o11y:#79`):
+     * when non-null, `onRealtimeReconnected(..., afterDrop = true)` joins the shared delay batch
+     * with Activity/Home and followed-task unread.
+     */
+    private val afterDropCatchUpScheduler: RaftAfterDropCatchUpScheduler? = null,
+    /** Delay calculator for `429` / `503 rw_overloaded` stale recovery retries (injectable for tests). */
+    private val staleRetryDelayMillis: (attempt: Int, retryAfterMillis: Long?) -> Long =
+        { attempt, retryAfter -> raftStaleRecoveryDelayMillis(attempt, retryAfter) },
 ) {
     private val mutex = Mutex()
     private val entries = linkedMapOf<ProcessActivityUnreadOwner, Entry>()
+
+    private companion object {
+        const val ACTIVITY_UNREAD_SUMMARY_AFTER_DROP_SOURCE = "activity_unread_summary"
+    }
     private val _projections = MutableStateFlow<Map<ProcessActivityUnreadOwner, ActivityUnreadSummaryProjection>>(emptyMap())
     @RaftCoreInternalApi val projections: StateFlow<Map<ProcessActivityUnreadOwner, ActivityUnreadSummaryProjection>> = _projections
     private var nextRevision = 0L
@@ -212,6 +225,10 @@ import kotlinx.coroutines.sync.withLock
                 )
                 return@forEach
             }
+            mutex.withLock {
+                entries[owner]?.deferredForegroundOnSocketDown = false
+            }
+            afterDropCatchUpScheduler?.cancel(ACTIVITY_UNREAD_SUMMARY_AFTER_DROP_SOURCE, owner.serverId)
             request(
                 serverId = ServerId(owner.serverId),
                 foregroundEpoch = null,
@@ -225,10 +242,34 @@ import kotlinx.coroutines.sync.withLock
     /**
      * Runs a foreground summary refresh that was skipped while [serverId]'s socket was down within
      * the 3-minute admission valve (`#wg-mobile-sync:#439`, `botiverse/slock#18100`).
+     *
+     * When [afterDrop] is true and [afterDropCatchUpScheduler] is configured (`#wg-mobile-sync:#543`),
+     * joins the shared post-drop reconnect delay batch instead of firing immediately.
      */
-    fun onRealtimeReconnected(serverId: ServerId) {
+    fun onRealtimeReconnected(serverId: ServerId, afterDrop: Boolean = false) {
         val normalizedServerId = serverId.value.trim()
         if (normalizedServerId.isBlank()) return
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val shouldRun =
+                mutex.withLock {
+                    val owner = ownerResolver(normalizedServerId) ?: return@withLock false
+                    val entry = entries[owner] ?: return@withLock false
+                    entry.deferredForegroundOnSocketDown
+                }
+            if (!shouldRun) return@launch
+            val scheduler = afterDropCatchUpScheduler
+            if (afterDrop && scheduler != null) {
+                scheduler.schedule(ACTIVITY_UNREAD_SUMMARY_AFTER_DROP_SOURCE, normalizedServerId) {
+                    runDeferredReconnectRefresh(normalizedServerId)
+                }
+            } else {
+                scheduler?.cancel(ACTIVITY_UNREAD_SUMMARY_AFTER_DROP_SOURCE, normalizedServerId)
+                runDeferredReconnectRefresh(normalizedServerId)
+            }
+        }
+    }
+
+    private fun runDeferredReconnectRefresh(normalizedServerId: String) {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val deferredOwner =
                 mutex.withLock {
@@ -344,6 +385,13 @@ import kotlinx.coroutines.sync.withLock
             )
             return
         }
+        afterDropCatchUpScheduler?.cancel(ACTIVITY_UNREAD_SUMMARY_AFTER_DROP_SOURCE, normalizedServerId)
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            mutex.withLock {
+                val owner = ownerResolver(normalizedServerId) ?: return@withLock
+                entries[owner]?.deferredForegroundOnSocketDown = false
+            }
+        }
         if (epoch <= 0L) {
             refresh(serverId, reason = "$reason:missing_epoch")
             return
@@ -383,6 +431,9 @@ import kotlinx.coroutines.sync.withLock
                 entry.factRevision += 1L
                 entry.canonicalDirty = !fact.authoritative
                 if (fact.authoritative) {
+                    entry.staleRetryJob?.cancel()
+                    entry.staleRetryJob = null
+                    entry.staleRetryAttempt = 0
                     entry.latestFactUnread = null
                     entry.latestFactTotal = null
                     entry.factBaselineServerUnread = null
@@ -444,8 +495,14 @@ import kotlinx.coroutines.sync.withLock
     }
 
     suspend fun invalidateAll(reason: String) {
+        afterDropCatchUpScheduler?.cancel(ACTIVITY_UNREAD_SUMMARY_AFTER_DROP_SOURCE)
         mutex.withLock {
             processGeneration += 1L
+            entries.values.forEach { entry ->
+                entry.staleRetryJob?.cancel()
+                entry.staleRetryJob = null
+                entry.staleRetryAttempt = 0
+            }
             entries.clear()
             _projections.value = emptyMap()
             projectionCache?.clearAll()
@@ -828,6 +885,13 @@ import kotlinx.coroutines.sync.withLock
                     val syncOk =
                         (result is DataResult.Content && result.data.staleReason == null) ||
                             result is DataResult.Empty
+                    if (syncOk || result is DataResult.NoPermission) {
+                        entry.staleRetryJob?.cancel()
+                        entry.staleRetryJob = null
+                        entry.staleRetryAttempt = 0
+                    } else if (result is DataResult.Error && result.error.isRwOverloadedOrRateLimited) {
+                        scheduleStaleRetryLocked(owner, entry, result.error.staleRetryAfterMillis)
+                    }
                     settledOutcome = attempt.reason to syncOk
                     val shouldContinue = entry.pending || (factChanged && entry.canonicalDirty)
                     if (!shouldContinue) {
@@ -881,12 +945,21 @@ import kotlinx.coroutines.sync.withLock
                     source = source
                 )
             is DataResult.Error ->
-                previous.copy(
-                    freshness = ActivityUnreadSummaryFreshness.Error,
-                    revision = revision,
-                    errorCode = error.code,
-                    source = source
-                )
+                if (error.isRwOverloadedOrRateLimited && previous.hasValue) {
+                    previous.copy(
+                        freshness = ActivityUnreadSummaryFreshness.Stale,
+                        revision = revision,
+                        errorCode = null,
+                        source = source
+                    )
+                } else {
+                    previous.copy(
+                        freshness = ActivityUnreadSummaryFreshness.Error,
+                        revision = revision,
+                        errorCode = error.code,
+                        source = source
+                    )
+                }
             is DataResult.NoPermission ->
                 previous.copy(
                     freshness = ActivityUnreadSummaryFreshness.Error,
@@ -938,6 +1011,44 @@ import kotlinx.coroutines.sync.withLock
         _projections.value = _projections.value + (owner to entry.projection)
     }
 
+    private fun scheduleStaleRetryLocked(
+        owner: ProcessActivityUnreadOwner,
+        entry: Entry,
+        retryAfterMillis: Long?,
+    ) {
+        if (entry.staleRetryJob?.isActive == true) return
+        val step = entry.staleRetryAttempt
+        val waitMillis = staleRetryDelayMillis(step, retryAfterMillis).coerceAtLeast(0L)
+        entry.staleRetryAttempt = step + 1
+        val expectedProcessGeneration = processGeneration
+        logger(
+            "process_activity_unread_retry_scheduled ${owner.diagnosticsKey} " +
+                "attempt=$step delayMs=$waitMillis retryAfterMs=$retryAfterMillis"
+        )
+        entry.staleRetryJob =
+            scope.launch {
+                if (waitMillis > 0L) delay(waitMillis)
+                val shouldRequest =
+                    mutex.withLock {
+                        val currentEntry = entries[owner]
+                        if (currentEntry !== entry || processGeneration != expectedProcessGeneration) {
+                            return@withLock false
+                        }
+                        entry.staleRetryJob = null
+                        appForeground.value && ownerResolver(owner.serverId) == owner
+                    }
+                if (shouldRequest) {
+                    request(
+                        serverId = ServerId(owner.serverId),
+                        foregroundEpoch = null,
+                        force = true,
+                        reason = "stale_retry",
+                        expectedOwner = owner,
+                    )
+                }
+            }
+    }
+
     private data class Attempt(
         val processGeneration: Long,
         val generation: Long,
@@ -974,7 +1085,9 @@ import kotlinx.coroutines.sync.withLock
         // Raw aggregate counts from the last Content/Empty fetch (include suppressed rows).
         var lastServerUnread: Int? = null,
         var lastServerTotal: Int? = null,
-        var deferredForegroundOnSocketDown: Boolean = false
+        var deferredForegroundOnSocketDown: Boolean = false,
+        var staleRetryJob: Job? = null,
+        var staleRetryAttempt: Int = 0
     )
 }
 

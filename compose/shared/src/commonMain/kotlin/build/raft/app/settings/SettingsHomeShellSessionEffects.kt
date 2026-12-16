@@ -1460,7 +1460,7 @@ internal fun AppShellFollowedTaskUnreadEffect(
                 build.raft.app.data.RaftFreshnessTrigger.Reconnect -> {
                     val targetServerId = event.serverId ?: latestServerId.value
                     if (targetServerId != null && targetServerId == latestServerId.value) {
-                        store.refresh(targetServerId, reason = build.raft.app.data.InboxFetchReason.Reconnect)
+                        store.onRealtimeReconnected(targetServerId, afterDrop = event.afterDrop)
                     }
                 }
                 build.raft.app.data.RaftFreshnessTrigger.Foreground,
