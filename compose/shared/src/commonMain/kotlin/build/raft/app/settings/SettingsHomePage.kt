@@ -54,7 +54,9 @@ import build.raft.app.toRaftAdaptiveDetailIdentity
 import build.raft.app.shell.toRaftAdaptiveDetailOpenRequestOrNull
 import build.raft.app.shell.toRaftAdaptiveDetailPreparedOrNull
 import build.raft.app.shell.toRaftAdaptiveNativeCommitResultOrNull
+import build.raft.app.LocalTaskHandbackAnswersEnabled
 import build.raft.app.rememberAgentLoungeEnabled
+import build.raft.app.rememberTaskHandbackAnswersEnabled
 import build.raft.app.toSharedThreadComposerDraftProjection
 import build.raft.app.toThreadLaunchConversationIdentity
 import build.raft.app.traceId
@@ -7318,6 +7320,11 @@ private fun RaftAppShellReadyContent(
                             val fresh = (tasksState.loadState as? build.raft.app.data.ScreenLoadState.Content)?.data?.tasks.orEmpty().firstOrNull { it.id == taskId }
                             tasksOpenSurfaceFlow.onTaskChanged(fresh)?.let(onTasksPendingConversationArrived)
                         }
+                        val tasksHandbackAnswersEnabled =
+                            rememberTaskHandbackAnswersEnabled(
+                                flags = sharedStores.serverFeatureFlags,
+                                serverId = readyServerId?.takeIf { it.isNotBlank() }?.let(::ServerId),
+                            )
                         // The task opened from the page stands in a column beside the list on the wide
                         // layout (RaftTasksTaskColumn.kt; web TasksRoute), the list still in use.
                         RaftTasksTaskColumnLayout(
@@ -7346,6 +7353,7 @@ private fun RaftAppShellReadyContent(
                             task = {
                                 val columnBottomInset = shellScope.embeddedChildBottomInset(showAppShellBottomTabs)
                                 if (tasksPendingSurface != null) {
+                                    CompositionLocalProvider(LocalTaskHandbackAnswersEnabled provides tasksHandbackAnswersEnabled) {
                                     TaskPendingSurfaceContent(
                                         surface = tasksPendingSurface,
                                         flow = tasksOpenSurfaceFlow,
@@ -7370,6 +7378,7 @@ private fun RaftAppShellReadyContent(
                                         onSend = onTasksPendingSend,
                                         onBack = { closeTasksPendingColumn() },
                                     )
+                                    }
                                 } else {
                                     adaptiveDetailPane(
                                         Modifier.padding(bottom = columnBottomInset),
@@ -7466,6 +7475,7 @@ private fun RaftAppShellReadyContent(
                             )
                         }
                         SharedTasksScreen(
+                            taskHandbackAnswersEnabled = tasksHandbackAnswersEnabled,
                             openTaskId =
                                 when {
                                     tasksDetailColumnOpen -> tasksDetailColumnTaskId

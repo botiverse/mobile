@@ -603,6 +603,14 @@ object RaftEarlyAccessPolicyHost {
 }
 
 /** Web-shared product flags plus mobile-only runtime safety flags evaluated in the primary prefetch batch. */
+/**
+ * Task hand-off card one-tap answers & hand-back actions (`#proj-mobile:#689`, `#wg-task-v2:#43`,
+ * botiverse/slock `#19241` / `#19242` `TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY`): per server,
+ * default OFF (unresolved or missing evaluates false; non-last-known). When OFF, the assignee
+ * picker's hand-off step omits "Add answer" and the hand-off card renders exactly as before.
+ */
+@RaftCoreInternalApi const val TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY: String = "task_handback_answers_v0"
+
 val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY,
     MOBILE_THREAD_PAGE_SIZE_FEATURE_FLAG_KEY,
@@ -703,6 +711,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MESSAGE_GEN_UI_FEATURE_FLAG_KEY,
     // sync:resume held-message refresh arm (#wg-mobile-sync:#536, slock #19142/#19146, default OFF).
     MOBILE_SYNC_RESUME_REFRESH_FEATURE_FLAG_KEY,
+    // Task hand-off card one-tap answers & hand-back actions (#proj-mobile:#689, slock #19242, default OFF).
+    TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY,
 )
 
 /**
@@ -1478,6 +1488,14 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isTaskWaitingOnYouEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, TASK_WAITING_ON_YOU_FEATURE_FLAG_KEY)
+
+    /**
+     * Task hand-off card one-tap answers & hand-back gate (botiverse/slock
+     * `TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY`, `#19242` / `#proj-mobile:#689`): per server,
+     * default OFF (unresolved or missing evaluates false).
+     */
+    @RaftCoreInternalApi fun isTaskHandbackAnswersEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY)
 
     /**
      * Activity "To answer" filter gate (botiverse/slock `TO_ANSWER_LIST_FEATURE_FLAG_KEY`,

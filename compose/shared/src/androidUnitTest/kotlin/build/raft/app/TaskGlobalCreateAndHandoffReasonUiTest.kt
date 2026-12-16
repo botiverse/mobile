@@ -267,6 +267,73 @@ class TaskGlobalCreateAndHandoffReasonUiTest {
             onNodeWithTag(TaskHandoffReasonDialogTestTag, useUnmergedTree = true).assertDoesNotExist()
         }
 
+    @Test
+    fun handoffDialogWithAnswersFlagRequiresReasonAndSubmitsNormalizedAnswers() =
+        runRobolectricComposeUiTest {
+            val dispatched = mutableListOf<SharedTasksRouteIntent>()
+            setContent {
+                Host {
+                    CompositionLocalProvider(LocalTaskHandbackAnswersEnabled provides true) {
+                        val edits = remember { TaskHeadEdits { dispatched += it } }
+                        Box(Modifier.fillMaxSize()) {
+                            TaskConversationHeadRoute(
+                                task = task,
+                                state = TaskConversationHeaderState(ChannelId("conv-42")),
+                                details = TaskConversationDetailsState(),
+                                statusUpdating = false,
+                                assigneeCandidates = listOf(artin, reef),
+                                timeContext = null,
+                                onUpdateStatus = { edits.updateStatus(task, it) },
+                                onAssign = { edits.assign(task, it) },
+                                onAssignWithReason = { member, reason -> edits.assign(task, member, reason) },
+                                onAssignWithAnswers = { member, reason, answers -> edits.assign(task, member, reason, answers) },
+                                onOpenSource = {},
+                                onOpenEarlierDiscussion = {},
+                                scrollState = remember { TaskHeadScrollState() },
+                                placement = TaskHeadPlacement.FirstRow,
+                                viewerUserId = artin.id.value,
+                            )
+                        }
+                    }
+                }
+            }
+
+            onNodeWithTag(TaskHeadAssigneeTestTag, useUnmergedTree = true).performClick()
+            waitForIdle()
+            onNodeWithText("Reef", useUnmergedTree = true).performClick()
+            waitForIdle()
+            onNodeWithTag(TaskHandoffAddAnswerTestTag, useUnmergedTree = true).performClick()
+            onNodeWithTag(TaskHandoffAddAnswerTestTag, useUnmergedTree = true).performClick()
+            waitForIdle()
+            onNodeWithTag("$TaskHandoffAnswerInputTestTag-0", useUnmergedTree = true).performTextInput("  Ship Friday ")
+            onNodeWithTag("$TaskHandoffAnswerInputTestTag-1", useUnmergedTree = true).performTextInput("Wait for Monday")
+            waitForIdle()
+
+            // Submitting answers with a blank reason shows the inline error and refuses submit.
+            onNodeWithTag(TaskHandoffReasonConfirmTestTag, useUnmergedTree = true).performClick()
+            waitForIdle()
+            onNodeWithText("Say what you're waiting on them for, so the answers have a question.", useUnmergedTree = true)
+                .assertIsDisplayed()
+            assertEquals(emptyList(), dispatched)
+
+            // Providing a reason clears the error and submits normalized answers.
+            onNodeWithTag(TaskHandoffReasonInputTestTag, useUnmergedTree = true).performTextInput("When should we ship?")
+            onNodeWithTag(TaskHandoffReasonConfirmTestTag, useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(
+                listOf<SharedTasksRouteIntent>(
+                    SharedTasksRouteIntent.AssignTask(
+                        task = task,
+                        assignee = reef,
+                        reason = "When should we ship?",
+                        answers = listOf("Ship Friday", "Wait for Monday"),
+                    ),
+                ),
+                dispatched,
+            )
+            onNodeWithTag(TaskHandoffReasonDialogTestTag, useUnmergedTree = true).assertDoesNotExist()
+        }
+
     @Composable
     private fun Host(content: @Composable () -> Unit) {
         val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) }) } }

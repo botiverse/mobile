@@ -1589,6 +1589,12 @@ internal fun TaskConversationHeadRoute(
      */
     onAssignWithReason: ((MemberProfile?, String?) -> Unit)? = null,
     /**
+     * Assign/reassign with an optional handoff reason and suggested one-tap hand-back answers
+     * (web `slock#19242`, gated by `task_handback_answers_v0`). Falls back to [onAssignWithReason]
+     * when null.
+     */
+    onAssignWithAnswers: ((MemberProfile?, String?, List<String>) -> Unit)? = null,
+    /**
      * Saves an edit of the title or description (`PATCH /tasks/:id` through the task channel's
      * store, [build.raft.app.data.SharedTasksViewModel.amendTask]). Null: they are plain text.
      */
@@ -1805,7 +1811,7 @@ internal fun TaskConversationHeadRoute(
                     },
                 )
             }
-            handoffTarget?.takeIf { onAssignWithReason != null && assigneeEditable }?.let { target ->
+            handoffTarget?.takeIf { (onAssignWithAnswers != null || onAssignWithReason != null) && assigneeEditable }?.let { target ->
                 TaskHandoffReasonDialog(
                     assigneeName = target.displayName,
                     targetKey = target.kind to target.id,
@@ -1814,9 +1820,23 @@ internal fun TaskConversationHeadRoute(
                         handoffTarget = null
                         val currentId = task.assignee?.let { it.kind to it.id }
                         if (currentId != (target.kind to target.id)) {
-                            onAssignWithReason?.invoke(target, reason)
+                            if (onAssignWithReason != null) {
+                                onAssignWithReason.invoke(target, reason)
+                            } else {
+                                onAssignWithAnswers?.invoke(target, reason, emptyList())
+                            }
                         }
                     },
+                    onConfirmWithAnswers =
+                        onAssignWithAnswers?.let { assignWithAnswers ->
+                            { reason, answers ->
+                                handoffTarget = null
+                                val currentId = task.assignee?.let { it.kind to it.id }
+                                if (currentId != (target.kind to target.id)) {
+                                    assignWithAnswers(target, reason, answers)
+                                }
+                            }
+                        },
                 )
             }
         }
@@ -1954,7 +1974,7 @@ internal fun TaskConversationHeadRoute(
                 },
             )
         }
-        handoffTarget?.takeIf { onAssignWithReason != null && model.bar.assigneeEditable }?.let { target ->
+        handoffTarget?.takeIf { (onAssignWithAnswers != null || onAssignWithReason != null) && model.bar.assigneeEditable }?.let { target ->
             TaskHandoffReasonDialog(
                 assigneeName = target.displayName,
                 targetKey = target.kind to target.id,
@@ -1963,9 +1983,23 @@ internal fun TaskConversationHeadRoute(
                     handoffTarget = null
                     val currentId = task.assignee?.let { it.kind to it.id }
                     if (currentId != (target.kind to target.id)) {
-                        onAssignWithReason?.invoke(target, reason)
+                        if (onAssignWithReason != null) {
+                            onAssignWithReason.invoke(target, reason)
+                        } else {
+                            onAssignWithAnswers?.invoke(target, reason, emptyList())
+                        }
                     }
                 },
+                onConfirmWithAnswers =
+                    onAssignWithAnswers?.let { assignWithAnswers ->
+                        { reason, answers ->
+                            handoffTarget = null
+                            val currentId = task.assignee?.let { it.kind to it.id }
+                            if (currentId != (target.kind to target.id)) {
+                                assignWithAnswers(target, reason, answers)
+                            }
+                        }
+                    },
             )
         }
     }

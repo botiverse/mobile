@@ -121,6 +121,62 @@ class TasksAssignContractTest {
         )
     }
 
+    @Test
+    fun assignBodyIncludesNormalizedAnswersOnlyWithReason() {
+        assertEquals(
+            """{"assignee":{"type":"user","id":"user-1"},"reason":"When to ship?","answers":["Ship Friday","Wait for Monday"]}""",
+            buildSharedTaskAssignBody(
+                assignee = human,
+                expectedRevision = null,
+                reason = "  When to ship? ",
+                answers = listOf("  Ship Friday ", "", "ship friday", "Wait for Monday"),
+            ),
+        )
+        // Answers without a reason are dropped so the request matches the server contract.
+        assertEquals(
+            """{"assignee":{"type":"user","id":"user-1"}}""",
+            buildSharedTaskAssignBody(
+                assignee = human,
+                expectedRevision = null,
+                reason = "   ",
+                answers = listOf("Ship Friday"),
+            ),
+        )
+        // Unassign also drops reason and answers.
+        assertEquals(
+            """{"assignee":null}""",
+            buildSharedTaskAssignBody(
+                assignee = null,
+                expectedRevision = null,
+                reason = "Because",
+                answers = listOf("Yes"),
+            ),
+        )
+    }
+
+    @Test
+    fun typedClientSendsAssignPatchWithReasonAndAnswers() = runBlocking {
+        val transport = RecordingAssignApi()
+        val client = RaftTasksApiClient(transport)
+
+        client.assignTask(
+            ServerId("server-1"),
+            TaskId("task-9"),
+            assignee = agent,
+            expectedRevision = 12L,
+            reason = "Pick one",
+            answers = listOf("Yes", "No"),
+        )
+
+        assertEquals(1, transport.calls.size)
+        val (taskId, body) = transport.calls.single()
+        assertEquals(TaskId("task-9"), taskId)
+        assertEquals(
+            """{"assignee":{"type":"agent","id":"agent-1"},"expectedRevision":12,"reason":"Pick one","answers":["Yes","No"]}""",
+            body,
+        )
+    }
+
     private class RecordingAssignApi : RaftTasksApi {
         val calls = mutableListOf<Pair<TaskId, String>>()
 

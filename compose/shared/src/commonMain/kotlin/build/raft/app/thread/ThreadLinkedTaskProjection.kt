@@ -156,9 +156,15 @@ internal fun ThreadLinkedTasksProjection.assignUpdateIntent(
     taskId: String,
     assignee: MemberProfile?,
     reason: String? = null,
+    answers: List<String> = emptyList(),
 ): SharedTasksRouteIntent.AssignTask? =
     taskById(taskId)?.let { task ->
-        SharedTasksRouteIntent.AssignTask(task, assignee, reason?.trim()?.takeIf { it.isNotEmpty() })
+        SharedTasksRouteIntent.AssignTask(
+            task = task,
+            assignee = assignee,
+            reason = reason?.trim()?.takeIf { it.isNotEmpty() },
+            answers = answers,
+        )
     }
 
 internal data class ThreadLinkedTaskReferences(

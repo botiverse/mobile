@@ -730,6 +730,7 @@ internal fun TaskPendingSurfaceContent(
             onUpdateStatus = { status -> edits?.updateStatus(task, status) },
             onAssign = { member -> edits?.assign(task, member) },
             onAssignWithReason = { member, reason -> edits?.assign(task, member, reason) },
+            onAssignWithAnswers = { member, reason, answers -> edits?.assign(task, member, reason, answers) },
             modifier = modifier,
             serverId = serverId,
             onMoveToBacklog = { reason -> edits?.moveToBacklog(task, reason) },
@@ -831,8 +832,8 @@ internal class TaskHeadEdits(private val dispatch: (SharedTasksRouteIntent) -> U
     fun moveToBacklog(task: TaskSummary, reason: String?) =
         dispatch(SharedTasksRouteIntent.UpdateStatus(task, TaskStatus.Backlog, reason))
 
-    fun assign(task: TaskSummary, assignee: MemberProfile?, reason: String? = null) =
-        dispatch(SharedTasksRouteIntent.AssignTask(task, assignee, reason))
+    fun assign(task: TaskSummary, assignee: MemberProfile?, reason: String? = null, answers: List<String> = emptyList()) =
+        dispatch(SharedTasksRouteIntent.AssignTask(task, assignee, reason, answers))
 }
 
 /**
@@ -927,6 +928,8 @@ internal fun TaskPendingConversationPage(
     onMoveToBacklog: ((reason: String?) -> Unit)? = null,
     /** Assign/reassign with an optional handoff reason ([TaskConversationHeadRoute]). */
     onAssignWithReason: ((MemberProfile?, String?) -> Unit)? = null,
+    /** Assign/reassign with an optional handoff reason and suggested one-tap answers. */
+    onAssignWithAnswers: ((MemberProfile?, String?, List<String>) -> Unit)? = null,
     /** Saves an edit of the title or description ([TaskConversationHeadRoute]); null: plain text. */
     onAmend: (suspend (TaskAmendPatch, Long?) -> TaskAmendResult)? = null,
     /** False: the reader may not write the task's channel; status, assignee and text are plain ([TaskConversationHeadRoute]). */
@@ -1020,6 +1023,7 @@ internal fun TaskPendingConversationPage(
                 onAssign = onAssign,
                 onMoveToBacklog = onMoveToBacklog,
                 onAssignWithReason = onAssignWithReason,
+                onAssignWithAnswers = onAssignWithAnswers,
                 onAmend = onAmend,
                 // Source and Earlier discussion lead into the channel from the conversation page.
                 onOpenSource = null,

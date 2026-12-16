@@ -29,6 +29,7 @@ internal object ThreadTaskHandoffFixtures {
         previousAssignee: TaskAssignmentNoticeParty? = null,
         previousAssigneeRecorded: Boolean = previousAssignee != null,
         taskNumber: Int = 51,
+        answers: List<String> = emptyList(),
     ): RaftThreadMessageItem =
         RaftThreadMessageItem(
             id = id,
@@ -44,6 +45,7 @@ internal object ThreadTaskHandoffFixtures {
                     reason = reason,
                     previousAssignee = previousAssignee,
                     previousAssigneeRecorded = previousAssigneeRecorded,
+                    answers = answers,
                 ).toMessageMetadata(),
             body =
                 when {

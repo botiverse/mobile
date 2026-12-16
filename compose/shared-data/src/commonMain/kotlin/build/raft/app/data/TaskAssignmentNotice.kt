@@ -2,6 +2,8 @@ package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -21,6 +23,12 @@ import kotlinx.serialization.json.doubleOrNull
 
 /** `TASK_ASSIGNMENT_NOTICE_KIND`: the system message's `actionMetadata.kind` (the stored spelling). */
 const val TASK_ASSIGNMENT_NOTICE_KIND: String = "task-assignment"
+
+/** `TASK_ASSIGN_ANSWERS_MAX`: maximum suggested answers on a hand-off (slock #19241). */
+const val TASK_ASSIGN_ANSWERS_MAX: Int = 4
+
+/** `TASK_ASSIGN_ANSWER_MAX_LENGTH`: max length of one suggested answer after trimming (slock #19241). */
+const val TASK_ASSIGN_ANSWER_MAX_LENGTH: Int = 80
 
 /** `TaskAssignmentNoticeParty.type`. */
 enum class TaskAssignmentPartyType(val wireValue: String) {
@@ -65,9 +73,45 @@ data class TaskAssignmentNotice(
      * back to the latest earlier assignment or release line's holder.
      */
     val previousAssigneeRecorded: Boolean = previousAssignee != null,
+    /**
+     * Suggested one-tap answers attached to a hand-off (`slock#19241`: 1..4 short replies,
+     * present only with a non-blank [reason]; empty on older lines or when none were given).
+     */
+    val answers: List<String> = emptyList(),
 )
 
+private val taskAssignmentNoticeJson = Json { ignoreUnknownKeys = true }
+
 private fun JsonElement?.stringOrNull(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+
+/**
+ * Shared `readTaskAssignmentNoticeAnswers` (`slock#19241`): a non-empty JSON array where every
+ * element is a non-blank string; any malformed list is dropped whole (not partially filtered).
+ */
+private fun readTaskAssignmentNoticeAnswers(value: JsonElement?): List<String> {
+    val array = value as? JsonArray ?: return emptyList()
+    if (array.isEmpty()) return emptyList()
+    val parsed = ArrayList<String>(array.size)
+    for (item in array) {
+        val text = item.stringOrNull()?.takeIf { it.isNotBlank() } ?: return emptyList()
+        parsed.add(text)
+    }
+    return parsed
+}
+
+/**
+ * Web `drawnAnswers` (`slock#19242`): the server reads a stored list back without re-checking it,
+ * so the card draws at most [TASK_ASSIGN_ANSWERS_MAX] non-blank answers within
+ * [TASK_ASSIGN_ANSWER_MAX_LENGTH] characters.
+ */
+fun drawnTaskHandoffAnswers(answers: List<String>?): List<String> {
+    if (answers.isNullOrEmpty()) return emptyList()
+    return answers
+        .asSequence()
+        .filter { it.isNotBlank() && it.length <= TASK_ASSIGN_ANSWER_MAX_LENGTH }
+        .take(TASK_ASSIGN_ANSWERS_MAX)
+        .toList()
+}
 
 /** Shared `readTaskAssignmentNoticeParty`: a party (`actor`, `assignee`, …) of a task line's structure; null when malformed. */
 internal fun readTaskAssignmentNoticeParty(value: JsonElement?): TaskAssignmentNoticeParty? {
@@ -91,6 +135,7 @@ fun readTaskAssignmentNotice(actionMetadata: JsonElement?): TaskAssignmentNotice
     val rawAssignee = metadata["assignee"]
     val assignee = if (rawAssignee is JsonNull) null else readTaskAssignmentNoticeParty(rawAssignee) ?: return null
     val reason = metadata["reason"].stringOrNull()?.takeIf { it.isNotBlank() }
+    val answers = if (reason != null) readTaskAssignmentNoticeAnswers(metadata["answers"]) else emptyList()
     // Null (nobody held it) stays apart from absent (an older line).
     val rawPrevious = metadata["previousAssignee"]
     val previousAssignee: TaskAssignmentNoticeParty?
@@ -117,6 +162,7 @@ fun readTaskAssignmentNotice(actionMetadata: JsonElement?): TaskAssignmentNotice
         reason = reason,
         previousAssignee = previousAssignee,
         previousAssigneeRecorded = previousAssigneeRecorded,
+        answers = answers,
     )
 }
 
@@ -134,7 +180,12 @@ val TaskAssignmentNotice.isTaskHandoff: Boolean
 /** A hand-off (web `readTaskHandoffNotice`): the notice when [isTaskHandoff], else null. */
 fun TaskAssignmentNotice?.asTaskHandoff(): TaskAssignmentNotice? = this?.takeIf { it.isTaskHandoff }
 
-/** A hand-off's place in its conversation's timeline (web `TaskHandoffTimeline`, #15631). */
+/** When the next assignment line handed the task straight back to the hand-off's actor (`slock#19242`). */
+data class TaskHandoffReturned(
+    val reason: String?,
+)
+
+/** A hand-off's place in its conversation's timeline (web `TaskHandoffTimeline`, #15631, #19242). */
 data class TaskHandoffTimeline(
     /**
      * Who held the task before the hand-off: its line's `previousAssignee` (null: nobody), or for
@@ -147,6 +198,16 @@ data class TaskHandoffTimeline(
      * the task to the actor was made by the new assignee.
      */
     val back: Boolean,
+    /**
+     * No assignment line follows this hand-off here (and the loaded list is not a historical window
+     * with newer messages past its end): whoever it gave the task to may still hold it.
+     */
+    val latest: Boolean = false,
+    /**
+     * Non-null when the immediately following assignment line gave the task straight back from its
+     * new assignee to whoever handed it over, carrying that line's reason (null when it did not).
+     */
+    val returned: TaskHandoffReturned? = null,
 )
 
 /** One line of a task's conversation as [taskHandoffTimeline] reads it. */
@@ -157,26 +218,61 @@ data class TaskAssignmentTimelineLine(
 )
 
 /**
- * Web `taskHandoffTimeline` (#15631): for each hand-off in a task's conversation, who held the
- * task before it and whether it hands the task back. [lines] are in timeline order.
+ * Web `taskHandoffTimeline` (#15631, #19242): for each hand-off in a task's conversation, who held
+ * the task before it, whether it hands the task back, whether it is the latest assignment line,
+ * and whether the next line handed the task straight back. [lines] are in timeline order.
+ *
+ * [hasNewer]: true when the list is a historical window that ends before the conversation does
+ * (so its last hand-off may not be the latest).
  */
-fun taskHandoffTimeline(lines: List<TaskAssignmentTimelineLine>): Map<String, TaskHandoffTimeline> {
+fun taskHandoffTimeline(
+    lines: List<TaskAssignmentTimelineLine>,
+    hasNewer: Boolean = false,
+): Map<String, TaskHandoffTimeline> {
     val timeline = LinkedHashMap<String, TaskHandoffTimeline>()
     var holder: TaskAssignmentNoticeParty? = null
     // Who gave the task to whom, latest last.
     val given = mutableListOf<Pair<TaskAssignmentNoticeParty, TaskAssignmentNoticeParty>>()
+    var openMessageId: String? = null
+    var openNotice: TaskAssignmentNotice? = null
     for (line in lines) {
         val notice = line.notice ?: continue
+        val prevOpenId = openMessageId
+        val prevOpenNotice = openNotice
+        if (prevOpenId != null && prevOpenNotice != null) {
+            val prevEntry = timeline[prevOpenId]
+            if (prevEntry != null) {
+                val handedBack =
+                    notice.actor.sameParty(prevOpenNotice.assignee) &&
+                        notice.assignee?.sameParty(prevOpenNotice.actor) == true
+                timeline[prevOpenId] =
+                    prevEntry.copy(
+                        latest = false,
+                        returned = if (handedBack) TaskHandoffReturned(notice.reason) else null,
+                    )
+            }
+            openMessageId = null
+            openNotice = null
+        }
         if (notice.isTaskHandoff) {
             val assignee = notice.assignee
             timeline[line.messageId] =
                 TaskHandoffTimeline(
                     previous = if (notice.previousAssigneeRecorded) notice.previousAssignee else holder,
                     back = assignee != null && lastGivenBy(given, notice.actor)?.sameParty(assignee) == true,
+                    latest = true,
+                    returned = null,
                 )
+            openMessageId = line.messageId
+            openNotice = notice
         }
         notice.assignee?.let { given += it to notice.actor }
         holder = notice.assignee
+    }
+    if (openMessageId != null && hasNewer) {
+        timeline[openMessageId]?.let { entry ->
+            timeline[openMessageId] = entry.copy(latest = false)
+        }
     }
     return timeline
 }
@@ -200,6 +296,7 @@ private fun lastGivenBy(
 private const val NoticeMetadataPrefix = "taskAssignment."
 private const val NoticeMetadataTaskNumber = "${NoticeMetadataPrefix}taskNumber"
 private const val NoticeMetadataReason = "${NoticeMetadataPrefix}reason"
+private const val NoticeMetadataAnswers = "${NoticeMetadataPrefix}answers"
 private const val NoticeMetadataPreviousAssigneeNone = "${NoticeMetadataPrefix}previousAssigneeNone"
 private const val ActorPrefix = "${NoticeMetadataPrefix}actor"
 private const val AssigneePrefix = "${NoticeMetadataPrefix}assignee"
@@ -228,6 +325,9 @@ fun TaskAssignmentNotice.toMessageMetadata(): Map<String, String> =
         putParty(ActorPrefix, actor)
         assignee?.let { putParty(AssigneePrefix, it) }
         reason?.let { put(NoticeMetadataReason, it) }
+        if (reason != null && answers.isNotEmpty()) {
+            put(NoticeMetadataAnswers, JsonArray(answers.map(::JsonPrimitive)).toString())
+        }
         when {
             previousAssignee != null -> putParty(PreviousAssigneePrefix, previousAssignee)
             previousAssigneeRecorded -> put(NoticeMetadataPreviousAssigneeNone, "1")
@@ -240,13 +340,25 @@ fun taskAssignmentNoticeOf(metadata: Map<String, String>): TaskAssignmentNotice?
     val actor = metadata.party(ActorPrefix) ?: return null
     val previousParty = metadata.party(PreviousAssigneePrefix)
     val previousNone = metadata[NoticeMetadataPreviousAssigneeNone] == "1"
+    val reason = metadata[NoticeMetadataReason]?.takeIf { it.isNotBlank() }
+    val answers =
+        if (reason != null) {
+            metadata[NoticeMetadataAnswers]
+                ?.takeIf { it.isNotBlank() }
+                ?.let { raw -> runCatching { taskAssignmentNoticeJson.parseToJsonElement(raw) }.getOrNull() }
+                ?.let(::readTaskAssignmentNoticeAnswers)
+                .orEmpty()
+        } else {
+            emptyList()
+        }
     return TaskAssignmentNotice(
         taskNumber = taskNumber,
         actor = actor,
         assignee = metadata.party(AssigneePrefix),
-        reason = metadata[NoticeMetadataReason]?.takeIf { it.isNotBlank() },
+        reason = reason,
         previousAssignee = previousParty,
         previousAssigneeRecorded = previousParty != null || previousNone,
+        answers = answers,
     )
 }
 

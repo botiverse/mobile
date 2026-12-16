@@ -91,6 +91,16 @@ interface SharedTasksRepository {
         reason: String?
     ): DataResult<TaskActionResult> = assignTask(serverId, taskId, assignee, expectedRevision)
 
+    /** Assign with an optional handoff [reason] and suggested [answers] (`slock#19241`). */
+    suspend fun assignTask(
+        serverId: ServerId,
+        taskId: TaskId,
+        assignee: MemberProfile?,
+        expectedRevision: Long?,
+        reason: String?,
+        answers: List<String>,
+    ): DataResult<TaskActionResult> = assignTask(serverId, taskId, assignee, expectedRevision, reason)
+
     /**
      * Edit a task's title or description (`PATCH /tasks/:taskId`, TaskAmendApi.kt). [expectedRevision]
      * is the OCC token; the default (fakes) refuses.
@@ -218,8 +228,18 @@ class SharedTasksDataRepository(
         assignee: MemberProfile?,
         expectedRevision: Long?,
         reason: String?
+    ): DataResult<TaskActionResult> =
+        assignTask(serverId, taskId, assignee, expectedRevision, reason, answers = emptyList())
+
+    override suspend fun assignTask(
+        serverId: ServerId,
+        taskId: TaskId,
+        assignee: MemberProfile?,
+        expectedRevision: Long?,
+        reason: String?,
+        answers: List<String>,
     ): DataResult<TaskActionResult> {
-        val result = remoteDataSource.assignTask(serverId, taskId, assignee, expectedRevision, reason)
+        val result = remoteDataSource.assignTask(serverId, taskId, assignee, expectedRevision, reason, answers)
         if (result is DataResult.Content) {
             localDataSource.upsertTask(serverId, result.data.task)
         }
@@ -346,6 +366,16 @@ interface SharedTasksRemoteDataSource {
         expectedRevision: Long?,
         reason: String?
     ): DataResult<TaskActionResult> = assignTask(serverId, taskId, assignee, expectedRevision)
+
+    /** Assign with an optional handoff [reason] and suggested [answers] (`slock#19241`). */
+    suspend fun assignTask(
+        serverId: ServerId,
+        taskId: TaskId,
+        assignee: MemberProfile?,
+        expectedRevision: Long?,
+        reason: String?,
+        answers: List<String>,
+    ): DataResult<TaskActionResult> = assignTask(serverId, taskId, assignee, expectedRevision, reason)
 
     /**
      * Edit a task's title or description (`PATCH /tasks/:taskId`, TaskAmendApi.kt). [expectedRevision]

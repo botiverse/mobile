@@ -341,8 +341,13 @@ sealed interface SharedTasksRouteIntent {
     /** [reason]: a move into Backlog says what would bring the task back (optional, slock #12962). */
     data class UpdateStatus(val task: TaskSummary, val status: TaskStatus, val reason: String? = null) : SharedTasksRouteIntent
 
-    /** Assign (or, with `assignee == null`, unassign) a task, with an optional handoff [reason]. */
-    data class AssignTask(val task: TaskSummary, val assignee: MemberProfile?, val reason: String? = null) : SharedTasksRouteIntent
+    /** Assign (or, with `assignee == null`, unassign) a task, with an optional handoff [reason] and suggested [answers]. */
+    data class AssignTask(
+        val task: TaskSummary,
+        val assignee: MemberProfile?,
+        val reason: String? = null,
+        val answers: List<String> = emptyList(),
+    ) : SharedTasksRouteIntent
     data class ApplyTaskStatus(val taskId: String, val status: TaskStatus) : SharedTasksRouteIntent
     data class ApplyTaskUpdate(val task: TaskSummary) : SharedTasksRouteIntent
     data object ClearNavigationError : SharedTasksRouteIntent
@@ -944,7 +949,7 @@ sealed interface TasksPresentationIntent {
                                     action.task
                                 }
                             ensureQueryRowInProjection(baseTask)
-                            assignTask(baseTask, action.assignee, action.reason)
+                            assignTask(baseTask, action.assignee, action.reason, action.answers)
                         } finally {
                             val self = coroutineContext[Job]
                             synchronized(mutationJobsLock) {
@@ -1649,7 +1654,12 @@ sealed interface TasksPresentationIntent {
         }
     }
 
-    private suspend fun assignTask(task: TaskSummary, assignee: MemberProfile?, reason: String? = null) {
+    private suspend fun assignTask(
+        task: TaskSummary,
+        assignee: MemberProfile?,
+        reason: String? = null,
+        answers: List<String> = emptyList(),
+    ) {
         val serverId = useCase.currentServerId()
         val sharedStore = sharedTasksDataStore
         val mutationPermit =
@@ -1693,6 +1703,7 @@ sealed interface TasksPresentationIntent {
                         assignee,
                         expectedRevision = mutationTask.revision,
                         reason = reason,
+                        answers = answers,
                     )
             ) {
                 is DataResult.Content -> {
@@ -1845,6 +1856,68 @@ sealed interface TasksPresentationIntent {
                     null
                 }
                 is DataResult.Error -> result.error
+                is DataResult.NoPermission ->
+                    ScreenError(
+                        code = result.blocker.code,
+                        retryable = false,
+                        serverMessage = result.blocker.serverMessage,
+                        serverCode = result.blocker.serverCode,
+                        traceId = result.blocker.traceId,
+                    )
+            }
+        }.await()
+    }
+
+    /**
+     * Hands [task] back from the hand-off card (web `TaskHandoffCardActions.tsx` `assignBack`,
+     * `slock#19242`): non-optimistic, carries [expectedRevision] so a concurrently reassigned task
+     * is refused (409) instead of taken from its new holder. Returns `null` on success (folding the
+     * updated task into the store and shared projection), else the [ScreenError] for the toast.
+     */
+    suspend fun handBackTask(
+        task: TaskSummary,
+        assignee: MemberProfile,
+        expectedRevision: Long?,
+        reason: String? = null,
+    ): ScreenError? {
+        if (state.value.standIn) {
+            diagnosticsLogger("tasks_handback_skip reason=offline_stand_in taskId=${task.id.value}")
+            return ScreenError(code = "tasks_local_projection_missing", retryable = true, traceId = null)
+        }
+        return runtimeScope.async {
+            val serverId =
+                useCase.currentServerId()
+                    ?: return@async ScreenError(code = "selected_server_missing", retryable = false, traceId = null)
+            val result =
+                try {
+                    useCase.assignTask(
+                        serverId = serverId,
+                        taskId = task.id,
+                        assignee = assignee,
+                        expectedRevision = expectedRevision,
+                        reason = reason,
+                    )
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Throwable) {
+                    DataResult.Error(ScreenError(code = "tasks_assign_network", retryable = true))
+                }
+            diagnosticsLogger(
+                "tasks_handback taskId=${task.id.value} expectedRevision=${expectedRevision ?: -1L} " +
+                    "result=${result::class.simpleName}"
+            )
+            when (result) {
+                is DataResult.Content -> {
+                    applySavedTask(serverId, result.data.task)
+                    null
+                }
+                is DataResult.Empty -> null
+                is DataResult.Error -> {
+                    if (result.error.code == TASKS_ASSIGN_CONFLICT) {
+                        load(SharedTasksRouteIntent.Refresh)
+                    }
+                    result.error
+                }
                 is DataResult.NoPermission ->
                     ScreenError(
                         code = result.blocker.code,
