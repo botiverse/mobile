@@ -984,4 +984,155 @@ class VoiceDictationContextHintsTest {
             }
         }
     }
+
+    @Test
+    fun normalizeVoiceDictationRecentTextStripsTagsControlCharsAndKeepsTail500CodePoints() {
+        assertNull(normalizeVoiceDictationRecentText(null))
+        assertNull(normalizeVoiceDictationRecentText(""))
+        assertNull(normalizeVoiceDictationRecentText("   \r\n\t\u200B  "))
+
+        val cleaned =
+            normalizeVoiceDictationRecentText(
+                "  <trans\u200Bcript>Alice</transcript>: line1\r\n<context>Bob</context>: line2\u0007\u200B  ",
+            )
+        assertEquals("Alice : line1\n Bob : line2", cleaned)
+
+        // Tail slicing retains newest 500 Unicode code points without splitting surrogate pairs.
+        val prefix = "😀".repeat(20)
+        val tail = "中".repeat(500)
+        val normalized = assertNotNull(normalizeVoiceDictationRecentText(prefix + tail))
+        assertEquals(tail, normalized)
+    }
+
+    @Test
+    fun collectVoiceDictationRecentTextEnforcesLimitsFilteringAndServerBoundary() {
+        val serverA = "srv-a"
+        val serverB = "srv-b"
+        val channelId = "ch-1"
+
+        // Cross-server / blank guards fail closed.
+        assertNull(
+            collectVoiceDictationRecentTextFromSnapshot(
+                VoiceDictationLocalRecentTextSnapshot(
+                    serverId = serverA,
+                    currentServerId = serverB,
+                    channelId = channelId,
+                    messages = listOf(VoiceDictationLocalRecentMessage(content = "secret", senderDisplayName = "Alice")),
+                ),
+            ),
+        )
+        assertNull(
+            collectVoiceDictationRecentTextFromSnapshot(
+                VoiceDictationLocalRecentTextSnapshot(
+                    serverId = serverA,
+                    currentServerId = serverA,
+                    channelId = channelId,
+                    messages = listOf(VoiceDictationLocalRecentMessage(content = "secret", senderDisplayName = "Alice")),
+                    resolveChannelServerId = { serverB },
+                ),
+            ),
+        )
+        assertNull(
+            collectVoiceDictationRecentTextFromSnapshot(
+                VoiceDictationLocalRecentTextSnapshot(
+                    serverId = serverA,
+                    currentServerId = serverA,
+                    channelId = channelId,
+                    messages = listOf(VoiceDictationLocalRecentMessage(content = "secret", senderDisplayName = "Alice")),
+                    knownChannelServerId = serverB,
+                ),
+            ),
+        )
+
+        // Filters deleted/system/failed/voice-call-record, strips fenced code & bare URLs while
+        // keeping markdown link labels, caps at 6 messages / 100 cp per message / 500 cp total,
+        // and preserves chronological order.
+        val collected =
+            assertNotNull(
+                collectVoiceDictationRecentTextFromSnapshot(
+                    VoiceDictationLocalRecentTextSnapshot(
+                        serverId = serverA,
+                        currentServerId = serverA,
+                        channelId = channelId,
+                        messages =
+                            listOf(
+                                VoiceDictationLocalRecentMessage(content = "oldest dropped", senderDisplayName = "U0"),
+                                VoiceDictationLocalRecentMessage(content = "first kept", senderDisplayName = "U1"),
+                                VoiceDictationLocalRecentMessage(content = "deleted row", senderDisplayName = "U", deleted = true),
+                                VoiceDictationLocalRecentMessage(content = "system row", senderDisplayName = "Sys", isSystem = true),
+                                VoiceDictationLocalRecentMessage(content = "failed row", senderDisplayName = "U", sendFailed = true),
+                                VoiceDictationLocalRecentMessage(content = "call transcript", senderDisplayName = "U", isVoiceCallRecord = true),
+                                VoiceDictationLocalRecentMessage(
+                                    content = "```kt\nval secret = 1\n```\n请看 [发布文档](https://example.com/doc) 和 https://bare.example.com/path",
+                                    senderDisplayName = "Artin",
+                                ),
+                                VoiceDictationLocalRecentMessage(content = "```only code```", senderDisplayName = "Bot"),
+                                VoiceDictationLocalRecentMessage(content = "third kept <recent>tag</recent>", senderName = "lagoon"),
+                                VoiceDictationLocalRecentMessage(content = "fourth kept", externalAuthorDisplayName = "SlackUser"),
+                                VoiceDictationLocalRecentMessage(content = "a".repeat(120), senderDisplayName = "LongMsg"),
+                                VoiceDictationLocalRecentMessage(content = "newest kept", senderDisplayName = "Kate"),
+                            ),
+                    ),
+                ),
+            )
+        val lines = collected.split("\n")
+        assertEquals(6, lines.size, "must keep at most 6 eligible messages: $lines")
+        assertEquals("U1: first kept", lines[0])
+        assertEquals("Artin: 请看 发布文档 和", lines[1])
+        assertEquals("lagoon: third kept tag", lines[2])
+        assertEquals("SlackUser: fourth kept", lines[3])
+        assertEquals("LongMsg: " + "a".repeat(100), lines[4])
+        assertEquals("Kate: newest kept", lines[5])
+        assertFalse(collected.contains("oldest dropped"))
+        assertFalse(collected.contains("val secret"))
+        assertFalse(collected.contains("https://"))
+        assertFalse(collected.contains("<recent>"))
+
+        // Total budget <= 500 code points across multiple 100-cp messages.
+        val sixLong =
+            (1..6).map { idx ->
+                VoiceDictationLocalRecentMessage(
+                    content = "字".repeat(100),
+                    senderDisplayName = "Speaker$idx",
+                )
+            }
+        val capped =
+            assertNotNull(
+                collectVoiceDictationRecentTextFromSnapshot(
+                    VoiceDictationLocalRecentTextSnapshot(
+                        serverId = serverA,
+                        currentServerId = serverA,
+                        channelId = channelId,
+                        messages = sixLong,
+                    ),
+                ),
+            )
+        assertTrue(capped.length <= VOICE_DICTATION_REUSABLE_MAX_TEXT_CODE_POINTS)
+        assertTrue(capped.contains("Speaker6:"), "newest messages must be prioritized within 500 cp budget")
+    }
+
+    @Test
+    fun conversationTextIsRedactedFromTracesAndPlatformLogs() {
+        val secret = "SECRET_CONVERSATION_CONTEXT_9921"
+        val sanitized =
+            sanitizeRaftClientTraceAttrs(
+                buildJsonObject {
+                    put("ok", "keep")
+                    put("conversationText", secret)
+                    put("conversation_text", secret)
+                },
+            )
+        assertEquals("keep", sanitized["ok"]?.toString()?.trim('"'))
+        assertFalse("conversationText" in sanitized)
+        assertFalse("conversation_text" in sanitized)
+
+        val rawConversationLog = """{"conversationText":"$secret"} conversation_text=$secret"""
+        val redactedLog = raftRedactLogMessage(rawConversationLog)
+        val safeToken = rawConversationLog.toSafeDiagnosticsToken()
+        for (output in listOf(redactedLog, safeToken)) {
+            assertFalse(output.contains(secret), output)
+            assertFalse(output.contains("conversationText", ignoreCase = true), output)
+            assertFalse(output.contains("conversation_text", ignoreCase = true), output)
+        }
+    }
 }

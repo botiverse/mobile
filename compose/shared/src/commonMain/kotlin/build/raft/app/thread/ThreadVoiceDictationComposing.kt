@@ -465,6 +465,7 @@ internal fun startThreadComposerVoiceDictation(
     val draftBefore = extractVoiceDictationDraftBeforeCaret(baseText, selStart)
     val draftAfter = extractVoiceDictationDraftAfterCaret(baseText, selEnd)
     val contactHints = host.collectContactHints()
+    val conversationText = if (host.reusablePermitEnabled) host.collectConversationText() else null
 
     host.onDictationInitiated()
     host.controller.start(
@@ -478,6 +479,7 @@ internal fun startThreadComposerVoiceDictation(
         draftBefore = draftBefore,
         draftAfter = draftAfter,
         contactHints = contactHints,
+        conversationText = conversationText,
         deferStartMode = deferStartMode,
         targetKey = targetBlockId,
         reusablePermitEnabled = host.reusablePermitEnabled,

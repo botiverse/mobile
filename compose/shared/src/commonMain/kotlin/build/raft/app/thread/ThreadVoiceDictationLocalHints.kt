@@ -10,7 +10,10 @@ import build.raft.app.data.VoiceDictationLocalChannelHint
 import build.raft.app.data.VoiceDictationLocalDmHint
 import build.raft.app.data.VoiceDictationLocalHintSnapshot
 import build.raft.app.data.VoiceDictationLocalMemberHint
+import build.raft.app.data.VoiceDictationLocalRecentMessage
+import build.raft.app.data.VoiceDictationLocalRecentTextSnapshot
 import build.raft.app.data.collectVoiceDictationContactHintsFromSnapshot
+import build.raft.app.data.collectVoiceDictationRecentTextFromSnapshot
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberKind
 import build.raft.app.model.ServerId
@@ -195,4 +198,130 @@ internal fun collectLocalVoiceDictationContactHints(
             membersState = membersState,
         ) ?: return null
     return collectVoiceDictationContactHintsFromSnapshot(snapshot)
+}
+
+/**
+ * Pure adapter mapping already-loaded in-memory [RaftThreadMessageItem] rows into a server-scoped
+ * [VoiceDictationLocalRecentTextSnapshot] (`#wg-live:#83`, `slock#19250`).
+ *
+ * When a reply thread has an [originMessage] not already at the start of [timelineMessages], it is
+ * placed ahead of the replies so short/empty reply threads still carry the thread root as context
+ * while keeping newest-first priority and strict `<= 6` messages / `<= 500` cp limits.
+ */
+internal fun buildLocalVoiceDictationRecentTextSnapshot(
+    serverId: String,
+    currentServerId: String?,
+    channelId: String?,
+    timelineMessages: List<RaftThreadMessageItem>,
+    originMessage: RaftThreadMessageItem? = null,
+    knownChannelServerId: String? = null,
+): VoiceDictationLocalRecentTextSnapshot? {
+    val cleanServerId = serverId.trim()
+    val cleanCurrentServerId = currentServerId?.trim()
+    val cleanChannelId = channelId?.trim()
+    if (
+        cleanServerId.isEmpty() ||
+        cleanCurrentServerId.isNullOrEmpty() ||
+        cleanCurrentServerId != cleanServerId ||
+        cleanChannelId.isNullOrEmpty()
+    ) {
+        return null
+    }
+    // Scan backwards skipping obviously excluded rows until we collect up to 64 candidate chat
+    // rows, so long runs of system notices/deleted rows never starve recent human prose while
+    // keeping mic-press collection strictly bounded.
+    val maxCandidates = 64
+    val reversedCandidates = ArrayList<VoiceDictationLocalRecentMessage>(minOf(timelineMessages.size + 1, maxCandidates))
+    var originSeenInTimeline = false
+    val originId = originMessage?.id
+    for (index in timelineMessages.lastIndex downTo 0) {
+        val item = timelineMessages[index]
+        if (originId != null && item.id == originId) originSeenInTimeline = true
+        if (
+            !item.deletedAt.isNullOrBlank() ||
+            item.hiddenForMe ||
+            item.messageType.equals("system", ignoreCase = true) ||
+            item.deliveryState == ThreadMessageDeliveryFailed ||
+            item.isVoiceCallRecordMessage() ||
+            item.body.isBlank()
+        ) {
+            continue
+        }
+        reversedCandidates.add(item.toVoiceDictationLocalRecentMessage())
+        if (reversedCandidates.size >= maxCandidates) break
+    }
+    if (
+        originMessage != null &&
+        !originSeenInTimeline &&
+        reversedCandidates.size < maxCandidates &&
+        timelineMessages.none { it.id == originMessage.id }
+    ) {
+        reversedCandidates.add(originMessage.toVoiceDictationLocalRecentMessage())
+    }
+    if (reversedCandidates.isEmpty()) return null
+    reversedCandidates.reverse()
+    val mapped = reversedCandidates
+    return VoiceDictationLocalRecentTextSnapshot(
+        serverId = cleanServerId,
+        currentServerId = cleanCurrentServerId,
+        channelId = cleanChannelId,
+        messages = mapped,
+        knownChannelServerId = knownChannelServerId,
+    )
+}
+
+private fun RaftThreadMessageItem.toVoiceDictationLocalRecentMessage(): VoiceDictationLocalRecentMessage =
+    VoiceDictationLocalRecentMessage(
+        content = body,
+        senderDisplayName = authorName,
+        senderName = authorHandle,
+        externalAuthorDisplayName = externalAuthor?.displayName,
+        deleted = !deletedAt.isNullOrBlank() || hiddenForMe,
+        isSystem = messageType.equals("system", ignoreCase = true),
+        sendFailed = deliveryState == ThreadMessageDeliveryFailed,
+        isVoiceCallRecord = isVoiceCallRecordMessage(),
+    )
+
+/**
+ * Synchronously collects up to 6 recent visible messages (`<= 500` cp total) from the active
+ * conversation's already-loaded in-memory timeline for v3 reusable WS `start.context.text`
+ * (`#wg-live:#83`, `slock#19250`). Performs zero network/DB calls and never crosses Server boundaries.
+ */
+internal fun collectLocalVoiceDictationRecentText(
+    sharedStores: RaftSharedStoreProvider,
+    storeScope: RaftShellStoreScope,
+    serverId: String?,
+    channelId: String?,
+    timelineMessages: List<RaftThreadMessageItem>,
+    originMessage: RaftThreadMessageItem? = null,
+    headerProjectionServerId: String? = null,
+): String? {
+    val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val cleanChannelId = channelId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val homeState = sharedStores.sharedHomeStore(storeScope)?.state?.value
+    val homeSnapshotServerId =
+        (homeState?.content as? SharedHomeContentState.Content)
+            ?.snapshot
+            ?.server
+            ?.id
+            ?.value
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    val currentServerId =
+        sharedStores.currentSelectedServerIdOrNull(storeScope)
+            ?: homeSnapshotServerId
+            ?: sharedStores.authStore.readInMemorySessionSnapshot()?.session?.currentServerId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return null
+    if (currentServerId != cleanServerId) return null
+
+    val snapshot =
+        buildLocalVoiceDictationRecentTextSnapshot(
+            serverId = cleanServerId,
+            currentServerId = currentServerId,
+            channelId = cleanChannelId,
+            timelineMessages = timelineMessages,
+            originMessage = originMessage,
+            knownChannelServerId = headerProjectionServerId?.trim()?.takeIf { it.isNotEmpty() },
+        ) ?: return null
+    return collectVoiceDictationRecentTextFromSnapshot(snapshot)
 }

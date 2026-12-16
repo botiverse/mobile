@@ -125,12 +125,14 @@ private val dictationStreamJson = Json { ignoreUnknownKeys = true }
  * (`holt-live#50` / `#wg-live:#62`). Strictly omitted on single-use `v: 2` streams.
  */
 data class DictationStartContext(
+    val text: String? = null,
     val draftBefore: String? = null,
     val draftAfter: String? = null,
     val contactHints: List<String>? = null,
 ) {
     fun isEmpty(): Boolean =
-        draftBefore.isNullOrEmpty() &&
+        text.isNullOrEmpty() &&
+            draftBefore.isNullOrEmpty() &&
             draftAfter.isNullOrEmpty() &&
             contactHints.isNullOrEmpty()
 }
@@ -158,7 +160,7 @@ private val dictationStartLanguagePattern = Regex("^[a-z]{2}(?:-[a-zA-Z0-9]{2,8}
  *   plus `"codec": "opus"` only when [codec] is [DictationAudioCodec.Opus]. Strictly omits `language`
  *   and `context` when [reusable] is `false`.
  * - Reusable v3 (`reusable == true`): additionally carries normalized `language` (primary subtag, e.g. `"zh"`)
- *   and `context` (`draft_before`, `draft_after`, `contact_hints`) when provided.
+ *   and `context` (`text`, `draft_before`, `draft_after`, `contact_hints`) when provided.
  */
 fun buildDictationV2StartFrame(
     sampleRateHz: Int,
@@ -202,6 +204,7 @@ fun buildDictationV2StartFrame(
             put(
                 "context",
                 buildJsonObject {
+                    normalizedContext.text?.takeIf { it.isNotEmpty() }?.let { put("text", it) }
                     normalizedContext.draftBefore?.takeIf { it.isNotEmpty() }?.let { put("draft_before", it) }
                     normalizedContext.draftAfter?.takeIf { it.isNotEmpty() }?.let { put("draft_after", it) }
                     normalizedContext.contactHints

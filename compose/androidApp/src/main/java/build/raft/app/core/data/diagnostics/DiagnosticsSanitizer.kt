@@ -23,7 +23,11 @@ object DiagnosticsSanitizer {
         if (sanitized.indexOf('@') >= 0) {
             sanitized = replacePreservingPrefix(sanitized, EmailPattern)
         }
-        if (sanitized.contains("draft", ignoreCase = true) || sanitized.contains("contact", ignoreCase = true)) {
+        if (
+            sanitized.contains("draft", ignoreCase = true) ||
+            sanitized.contains("contact", ignoreCase = true) ||
+            sanitized.contains("conversation", ignoreCase = true)
+        ) {
             sanitized = replacePreservingPrefix(sanitized, VoiceContextFieldPattern)
             sanitized = replacePreservingPrefix(sanitized, VoiceContextKeyPattern)
         }
@@ -45,7 +49,7 @@ object DiagnosticsSanitizer {
     private val JwtPattern = Regex("""\b((?:eyJ)[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.)[A-Za-z0-9_-]+\b""")
     private val EmailPattern = Regex("""\b([A-Za-z0-9._%+-]{2})[A-Za-z0-9._%+-]*(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b""")
     private val VoiceContextFieldPattern =
-        Regex("""(?:"?(?:draft_?(?:before|after)|contact_?hints)"?\s*[:=]\s*(?:\[[^\]]*\]|"(?:\\.|[^"\\])*"|[^\s,;}]+))""", RegexOption.IGNORE_CASE)
+        Regex("""(?:"?(?:draft_?(?:before|after)|contact_?hints|conversation_?text)"?\s*[:=]\s*(?:\[[^\]]*\]|"(?:\\.|[^"\\])*"|[^\s,;}]+))""", RegexOption.IGNORE_CASE)
     private val VoiceContextKeyPattern =
-        Regex("""\b(?:draft_?(?:before|after)|contact_?hints)\b""", RegexOption.IGNORE_CASE)
+        Regex("""\b(?:draft_?(?:before|after)|contact_?hints|conversation_?text)\b""", RegexOption.IGNORE_CASE)
 }

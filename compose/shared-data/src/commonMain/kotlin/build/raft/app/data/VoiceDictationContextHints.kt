@@ -30,6 +30,250 @@ const val VOICE_DICTATION_MAX_CONTACT_HINTS: Int = 20
 const val VOICE_DICTATION_MAX_CONTACT_HINT_CODE_POINTS: Int = 64
 
 /**
+ * Lightweight per-utterance recent-conversation text budget sent on v3 reusable WebSocket
+ * `{ "deck": "start" }` frames (`start.context.text`, `#wg-live:#83`, `slock#19250`
+ * `VOICE_DICTATION_REUSABLE_CONTEXT_LIMITS`).
+ */
+@RaftCoreInternalApi
+const val VOICE_DICTATION_REUSABLE_MAX_MESSAGES: Int = 6
+
+@RaftCoreInternalApi
+const val VOICE_DICTATION_REUSABLE_MAX_MESSAGE_CODE_POINTS: Int = 100
+
+@RaftCoreInternalApi
+const val VOICE_DICTATION_REUSABLE_MAX_TEXT_CODE_POINTS: Int = 500
+
+@RaftCoreInternalApi
+const val VOICE_DICTATION_REUSABLE_MAX_SPEAKER_CODE_POINTS: Int = 32
+
+private val VOICE_DICTATION_RECENT_PROMPT_TAG_RE =
+    Regex("</?(?:transcript|context|draft_before|draft_after|recent|terms|language)\\b[^>]*>", RegexOption.IGNORE_CASE)
+private val VOICE_DICTATION_FENCED_CODE_BLOCK_RE = Regex("```[\\s\\S]*?(?:```|$)")
+private val VOICE_DICTATION_MARKDOWN_LINK_RE =
+    Regex("\\[([^\\]\\n]+)\\]\\(https?://[^)\\s]+\\)", RegexOption.IGNORE_CASE)
+private val VOICE_DICTATION_BARE_URL_RE = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
+
+/**
+ * Normalizes lightweight recent-conversation text for v3 reusable `start.context.text`
+ * (`#wg-live:#83`, parity with `normalizeVoiceDictationRecentText` in `@botiverse/raft-shared`):
+ * - Normalizes `\r\n` and `\r` to `\n`.
+ * - Replaces prompt-tag lookalikes (`<transcript>`, `<context>`, `<draft_before>`, `<draft_after>`,
+ *   `<recent>`, `<terms>`, `<language>`) with a space.
+ * - Strips Unicode `Cc` (control) and `Cf` (format) code points EXCEPT `\n` (`U+000A`).
+ * - Trims and retains the newest tail up to [VOICE_DICTATION_REUSABLE_MAX_TEXT_CODE_POINTS] (`500`)
+ *   Unicode code points without splitting UTF-16 surrogate pairs, trimming again after slicing.
+ * - Returns `null` when empty.
+ */
+@RaftCoreInternalApi
+fun normalizeVoiceDictationRecentText(raw: String?): String? {
+    if (raw.isNullOrEmpty()) return null
+    val crNormalized =
+        if ('\r' in raw) {
+            raw.replace("\r\n", "\n").replace('\r', '\n')
+        } else {
+            raw
+        }
+    // Strip Cc/Cf BEFORE prompt-tag removal so zero-width chars cannot split and bypass tag matching.
+    val stripped = stripControlAndFormatCodePoints(crNormalized, preserveNewline = true)
+    val cleaned = VOICE_DICTATION_RECENT_PROMPT_TAG_RE.replace(stripped, " ").trim()
+    if (cleaned.isEmpty()) return null
+
+    val starts = IntArray(cleaned.length)
+    var codePointCount = 0
+    var index = 0
+    while (index < cleaned.length) {
+        starts[codePointCount++] = index
+        index +=
+            if (
+                cleaned[index].isHighSurrogate() &&
+                index + 1 < cleaned.length &&
+                cleaned[index + 1].isLowSurrogate()
+            ) {
+                2
+            } else {
+                1
+            }
+    }
+    if (codePointCount <= VOICE_DICTATION_REUSABLE_MAX_TEXT_CODE_POINTS) {
+        return cleaned
+    }
+    val tailStart = starts[codePointCount - VOICE_DICTATION_REUSABLE_MAX_TEXT_CODE_POINTS]
+    val tail = cleaned.substring(tailStart).trim()
+    return tail.takeIf { it.isNotEmpty() }
+}
+
+/** Snapshot record for one recent conversation message in [VoiceDictationLocalRecentTextSnapshot]. */
+@RaftCoreInternalApi
+data class VoiceDictationLocalRecentMessage(
+    val content: String? = null,
+    val senderDisplayName: String? = null,
+    val senderName: String? = null,
+    val externalAuthorDisplayName: String? = null,
+    val deleted: Boolean = false,
+    val isSystem: Boolean = false,
+    val sendFailed: Boolean = false,
+    val isVoiceCallRecord: Boolean = false,
+)
+
+/**
+ * Pure in-memory snapshot of already-loaded messages in the active conversation for
+ * [collectVoiceDictationRecentTextFromSnapshot]. Strictly scoped to [serverId] (`slock#19250`).
+ */
+@RaftCoreInternalApi
+data class VoiceDictationLocalRecentTextSnapshot(
+    val serverId: String,
+    val currentServerId: String?,
+    val channelId: String?,
+    val messages: List<VoiceDictationLocalRecentMessage>,
+    /** Optional channelId -> serverId memo for defense-in-depth cross-server isolation. */
+    val resolveChannelServerId: ((channelId: String) -> String?)? = null,
+    /** Optional known channel/DM serverId lookup for defense-in-depth cross-server isolation. */
+    val knownChannelServerId: String? = null,
+)
+
+/**
+ * Pure collector building a compact, human-prose recent-conversation context snippet (`<= 6`
+ * messages, `<= 100` cp/message, `<= 500` cp total, chronological order) for v3 reusable WS
+ * `start.context.text` (`#wg-live:#83`, parity with `collectVoiceDictationRecentTextFromSnapshot`
+ * in `botiverse/slock#19250`).
+ *
+ * Strictly scoped to [VoiceDictationLocalRecentTextSnapshot.serverId]: returns `null` if
+ * `serverId`, `currentServerId`, or `channelId` is blank, if `currentServerId != serverId`, or if
+ * `resolveChannelServerId(channelId)` / `knownChannelServerId` belongs to another server.
+ */
+@RaftCoreInternalApi
+fun collectVoiceDictationRecentTextFromSnapshot(
+    snapshot: VoiceDictationLocalRecentTextSnapshot,
+): String? {
+    val targetServerId = snapshot.serverId.trim()
+    val activeServerId = snapshot.currentServerId?.trim()
+    val cleanChannelId = snapshot.channelId?.trim()
+    if (
+        targetServerId.isEmpty() ||
+        activeServerId.isNullOrEmpty() ||
+        activeServerId != targetServerId ||
+        cleanChannelId.isNullOrEmpty()
+    ) {
+        return null
+    }
+    val memoServer = snapshot.resolveChannelServerId?.invoke(cleanChannelId)?.trim()?.takeIf { it.isNotEmpty() }
+    if (memoServer != null && memoServer != targetServerId) {
+        return null
+    }
+    val knownServer = snapshot.knownChannelServerId?.trim()?.takeIf { it.isNotEmpty() }
+    if (knownServer != null && knownServer != targetServerId) {
+        return null
+    }
+    if (snapshot.messages.isEmpty()) {
+        return null
+    }
+
+    val keptLines = ArrayList<String>(VOICE_DICTATION_REUSABLE_MAX_MESSAGES)
+    var totalCodePoints = 0
+    for (i in snapshot.messages.lastIndex downTo 0) {
+        if (keptLines.size >= VOICE_DICTATION_REUSABLE_MAX_MESSAGES) break
+        val msg = snapshot.messages[i]
+        if (msg.deleted || msg.isSystem || msg.sendFailed || msg.isVoiceCallRecord) continue
+        val snippet = cleanVoiceDictationRecentMessageContent(msg.content)
+        if (snippet.isEmpty()) continue
+        val speaker = cleanVoiceDictationRecentSpeakerLabel(msg)
+        val line = if (speaker.isNotEmpty()) "$speaker: $snippet" else snippet
+        val lineLen = countUnicodeCodePoints(line)
+        val added = lineLen + if (keptLines.isNotEmpty()) 1 else 0
+        if (totalCodePoints + added > VOICE_DICTATION_REUSABLE_MAX_TEXT_CODE_POINTS) {
+            if (keptLines.isEmpty()) {
+                val clipped = truncateHeadCodePoints(line, VOICE_DICTATION_REUSABLE_MAX_TEXT_CODE_POINTS)
+                if (clipped.isNotEmpty()) {
+                    keptLines.add(0, clipped)
+                }
+            }
+            break
+        }
+        keptLines.add(0, line)
+        totalCodePoints += added
+    }
+    if (keptLines.isEmpty()) return null
+    return normalizeVoiceDictationRecentText(keptLines.joinToString("\n"))
+}
+
+private fun cleanVoiceDictationRecentMessageContent(raw: String?): String {
+    if (raw.isNullOrEmpty()) return ""
+    var text = VOICE_DICTATION_FENCED_CODE_BLOCK_RE.replace(raw, " ")
+    text = VOICE_DICTATION_MARKDOWN_LINK_RE.replace(text, "$1")
+    text = VOICE_DICTATION_BARE_URL_RE.replace(text, " ")
+    text = VOICE_DICTATION_RECENT_PROMPT_TAG_RE.replace(text, " ")
+    val singleLine = collapseSingleLineReplacingControlChars(text)
+    if (singleLine.isEmpty()) return ""
+    return truncateHeadCodePoints(singleLine, VOICE_DICTATION_REUSABLE_MAX_MESSAGE_CODE_POINTS)
+}
+
+private fun cleanVoiceDictationRecentSpeakerLabel(msg: VoiceDictationLocalRecentMessage): String {
+    val raw =
+        msg.senderDisplayName?.takeIf { it.isNotBlank() }
+            ?: msg.senderName?.takeIf { it.isNotBlank() }
+            ?: msg.externalAuthorDisplayName?.takeIf { it.isNotBlank() }
+            ?: return ""
+    val withoutTags = VOICE_DICTATION_RECENT_PROMPT_TAG_RE.replace(raw, " ")
+    val cleaned = collapseSingleLineReplacingControlChars(withoutTags)
+    if (cleaned.isEmpty()) return ""
+    return truncateHeadCodePoints(cleaned, VOICE_DICTATION_REUSABLE_MAX_SPEAKER_CODE_POINTS)
+}
+
+private fun collapseSingleLineReplacingControlChars(raw: String): String =
+    buildString(raw.length) {
+        var pendingSpace = false
+        var hasContent = false
+        var index = 0
+        while (index < raw.length) {
+            val ch = raw[index]
+            if (ch.isHighSurrogate() && index + 1 < raw.length && raw[index + 1].isLowSurrogate()) {
+                val low = raw[index + 1]
+                val codePoint = 0x10000 + ((ch.code - 0xD800) shl 10) + (low.code - 0xDC00)
+                if (isAstralFormatCodePoint(codePoint)) {
+                    if (hasContent) pendingSpace = true
+                } else {
+                    if (pendingSpace && hasContent) append(' ')
+                    pendingSpace = false
+                    hasContent = true
+                    append(ch)
+                    append(low)
+                }
+                index += 2
+            } else {
+                val isSpaceOrCtrl =
+                    ch.isContactHintWhitespace() ||
+                        ch.category == CharCategory.CONTROL ||
+                        ch.category == CharCategory.FORMAT
+                if (isSpaceOrCtrl) {
+                    if (hasContent) pendingSpace = true
+                } else {
+                    if (pendingSpace && hasContent) append(' ')
+                    pendingSpace = false
+                    hasContent = true
+                    append(ch)
+                }
+                index += 1
+            }
+        }
+    }
+
+private fun truncateHeadCodePoints(text: String, maxCodePoints: Int): String {
+    if (maxCodePoints <= 0 || text.isEmpty()) return ""
+    var count = 0
+    var index = 0
+    while (index < text.length && count < maxCodePoints) {
+        index +=
+            if (text[index].isHighSurrogate() && index + 1 < text.length && text[index + 1].isLowSurrogate()) {
+                2
+            } else {
+                1
+            }
+        count += 1
+    }
+    return if (index >= text.length) text else text.substring(0, index).trim()
+}
+
+/**
  * Normalizes read-only composer text before the caret (`#wg-call:#10`, parity with
  * `normalizeVoiceDictationDraftBefore` in `@botiverse/raft-shared`):
  * - Strips Unicode `Cc` (control) and `Cf` (format) code points EXCEPT `\n` (`U+000A`).

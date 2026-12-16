@@ -526,6 +526,8 @@ internal fun rememberThreadFeatureHosts(
             headerProjectionServerId = headerProjectionServerId,
             renderedThread = renderedThread,
             viewerIsGuest = threadViewerIsGuest,
+            timelineMessages = renderedTimelineSlice.messages,
+            originMessage = renderedTimelineSlice.originMessage,
             onUserDictationStart = onUserDictationStart,
         )
     return ThreadFeatureHosts(
