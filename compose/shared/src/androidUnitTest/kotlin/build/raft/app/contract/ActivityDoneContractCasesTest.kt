@@ -114,8 +114,7 @@ class ActivityDoneContractCaseListsTest {
 }
 
 /**
- * #raft-architecture:#67: runs the joint remote_done case as a hard pass/fail assertion even while
- * the vendored slock JSON still carries an app knownGap until slock drops it.
+ * #raft-architecture:#67: pins the joint remote_done contract case as a direct pass/fail assertion.
  */
 class ActivityDoneJointRowCasesTest {
     @Test

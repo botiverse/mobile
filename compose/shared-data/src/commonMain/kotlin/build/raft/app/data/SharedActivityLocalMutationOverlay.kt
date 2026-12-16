@@ -4,6 +4,7 @@ import build.raft.app.RaftCoreInternalApi
 import build.raft.app.isJointActivityRow
 
 import build.raft.app.model.InboxItemKind
+import build.raft.app.model.Message
 import build.raft.app.model.MessageId
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -121,9 +122,10 @@ import kotlin.time.TimeSource
      */
     val storageFrontier: Boolean = false,
     /**
-     * #raft-architecture:#67 (Tenny 52bcc443): a joint row. Its [seq] is the served (storage) sequence, which a socket
-     * patch never moves, and [anchor] is the message the row showed, a live one included: served activity is newer
-     * only when it is past [seq] and is another message (see [isNewerThan]).
+     * #raft-architecture:#67: a joint row. Its [seq] is the served (storage) read-state frontier sequence,
+     * which a socket patch never moves, and [anchor] is the message the row showed, a live one included.
+     * Across different messages, joint ordering uses [anchor] and server [at], never [seq] (see [isNewerThan]
+     * and [ActivityLocalMutationOverlay.evaluateDoneHold]).
      */
     val joint: Boolean = false,
     /**
@@ -188,12 +190,17 @@ import kotlin.time.TimeSource
  * reply then carries a newer seq but not a newer reply.
  */
 @RaftCoreInternalApi fun ActivityOverlayMarker.isNewerThan(held: ActivityOverlayMarker): Boolean {
-    val threadAdvanced = !held.isThread || replyCount > held.replyCount
-    // #raft-architecture:#67: a joint row read (or Done) after a live patch holds against a served copy that is still
-    // behind (its seq not past the served one held) or that carries the very message shown (the live one, by id).
-    if (held.joint && held.seq != null && seq != null && held.anchor != null) {
-        return compareActivitySeq(seq, held.seq) > 0 && anchor != held.anchor && (threadAdvanced || held.storageFrontier)
+    // #raft-architecture:#67 (Tenny 9bcb5389, slock#19240 `jointRowMoved`): order joint rows strictly
+    // by message id + server createdAt, never by seq. Same non-null message id stays covered (`false`);
+    // strictly older server createdAt stays covered (`false`); strictly newer or unknown order (same ms,
+    // missing timestamp, or anchorless row with no id) counts as newer (`true`) so a hold never hides a
+    // message it cannot place.
+    if (held.joint || joint) {
+        if (held.anchor != null && anchor == held.anchor) return false
+        if (held.at != null && at != null && at < held.at) return false
+        return true
     }
+    val threadAdvanced = !held.isThread || replyCount > held.replyCount
     if (held.seq != null && seq != null) {
         return compareActivitySeq(seq, held.seq) > 0 && (threadAdvanced || held.storageFrontier)
     }
@@ -563,6 +570,30 @@ private const val ActivityKeptUnknown = "unknown"
         }
     }
 
+    /**
+     * #raft-architecture:#67: whether live [reply] passes a local read hold on [key] (web
+     * `releaseActivityReadHoldForMessage` / `activityReadHoldCovers`).
+     * - Non-joint rows: `reply.seq > heldRead.seq`.
+     * - Joint rows: never compare seqs; same non-null message id or strictly older server createdAt
+     *   stays covered (`false`), while strictly newer or unknown order (same ms, missing time, or
+     *   anchorless hold) passes the hold (`true`), matching `slock#19240` `jointLiveReopensDone`.
+     */
+    fun replyPassesReadHold(owner: ActivityOverlayOwner, key: String, reply: Message?): Boolean =
+        synchronized(lock) {
+            val entry = entries[owner]?.get(key) ?: return@synchronized false
+            if (entry.marker.joint) {
+                val replyMessage = reply ?: return@synchronized false
+                if (entry.marker.anchor != null && replyMessage.id == entry.marker.anchor) return@synchronized false
+                val replyAt = parseRaftTimestampEpochMillisOrNull(replyMessage.timestampLabel)
+                val heldAt = entry.marker.at
+                if (replyAt != null && heldAt != null && replyAt < heldAt) return@synchronized false
+                return@synchronized true
+            }
+            val seq = reply?.seq?.takeIf { it >= 0L }?.toString() ?: return@synchronized false
+            val held = heldReadLocked(entry) as? ActivityHeldRead.Through ?: return@synchronized false
+            compareActivitySeq(seq, held.seq) > 0
+        }
+
     /** Whether the read hold on [key] left the row's @ lit (the read did not reach it): a held answer keeps its @. */
     fun keepsMention(owner: ActivityOverlayOwner, key: String): Boolean =
         synchronized(lock) { entries[owner]?.get(key)?.keepsMention == true }
@@ -613,7 +644,21 @@ private const val ActivityKeptUnknown = "unknown"
                 return@synchronized ActivityDoneHoldOutcome.Expired
             }
             val servedMarker = item.activityOverlayMarker()
-            if (!servedMarker.isNewerThan(entry.marker)) {
+            val showsOverHold =
+                if ((entry.marker.joint || servedMarker.joint) &&
+                    entry.marker.anchor != null &&
+                    servedMarker.anchor == entry.marker.anchor
+                ) {
+                    // #raft-architecture:#67 (slock#19240 `jointDoneHoldShows`): same latest message on a joint
+                    // row lifts the Done hold iff the read-state marker moved forward (a joint row's Done is not
+                    // re-Done at the new frontier); an unchanged, older, or missing marker is a lagging answer.
+                    entry.marker.seq != null &&
+                        servedMarker.seq != null &&
+                        compareActivitySeq(servedMarker.seq, entry.marker.seq) > 0
+                } else {
+                    servedMarker.isNewerThan(entry.marker)
+                }
+            if (!showsOverHold) {
                 return@synchronized ActivityDoneHoldOutcome.Held
             }
             val meta = entry.localDoneMeta

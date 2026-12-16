@@ -256,12 +256,104 @@ class SharedActivityStoreJointRowLiveTest {
 
     @Test
     fun aJointRowsReadMarkerStaysOnTheServedSequenceAndKnowsTheLiveMessageById() {
-        val patched = jointChannel.copy(lastMessageId = MessageId("m-11"), unreadCount = 1)
+        val patched = jointChannel.copy(lastMessageId = MessageId("m-11"), lastMessageAt = LIVE_AT, unreadCount = 1)
         val held = patched.activityOverlayMarker()
         assertEquals(Triple("10", MessageId("m-11"), true), Triple(held.seq, held.anchor, held.joint))
-        assertEquals(false, jointChannel.copy(latestActivitySeq = "9", readStateLatestActivitySeq = "9").activityOverlayMarker().isNewerThan(held))
+        // Strictly older message (SERVED_AT < LIVE_AT) stays covered even with a HIGHER seq (50 > 10).
+        assertEquals(false, jointChannel.copy(latestActivitySeq = "50", readStateLatestActivitySeq = "50").activityOverlayMarker().isNewerThan(held))
+        // Same message id stays covered even with a higher seq.
         assertEquals(false, patched.copy(readStateLatestActivitySeq = "50").activityOverlayMarker().isNewerThan(held))
-        assertEquals(true, jointChannel.copy(readStateLatestActivitySeq = "52", lastMessageId = MessageId("m-13")).activityOverlayMarker().isNewerThan(held))
+        // Newer message (04:00Z > LIVE_AT) is newer even with a LOWER seq (9 < 10).
+        assertEquals(
+            true,
+            jointChannel.copy(
+                latestActivitySeq = "9",
+                readStateLatestActivitySeq = "9",
+                lastMessageId = MessageId("m-13"),
+                lastMessageAt = "2026-07-13T04:00:00Z",
+            ).activityOverlayMarker().isNewerThan(held),
+        )
+        // Same millisecond with a different message id counts as newer (never hides silently, slock#19240).
+        assertEquals(
+            true,
+            patched.copy(latestActivitySeq = "9", readStateLatestActivitySeq = "9", lastMessageId = MessageId("m-11b")).activityOverlayMarker().isNewerThan(held),
+        )
+        // Missing timestamp (unknown order) with a different id counts as newer.
+        assertEquals(
+            true,
+            patched.copy(latestActivitySeq = "9", readStateLatestActivitySeq = "9", lastMessageId = MessageId("m-11c"), lastMessageAt = null).activityOverlayMarker().isNewerThan(held),
+        )
+        // Anchorless joint row (no message id, matching web slock#19240 `jointRowMoved`):
+        // equal or missing timestamp is `cannot_tell` and reopens (`true`), while strictly older stays covered (`false`).
+        val anchorless = jointChannel.copy(lastMessageId = null, latestActivityMessageId = null, lastMessageAt = LIVE_AT)
+        val anchorlessHeld = anchorless.activityOverlayMarker()
+        assertEquals(true, anchorless.activityOverlayMarker().isNewerThan(anchorlessHeld), "anchorless equal time reopens like web jointRowMoved")
+        assertEquals(true, anchorless.copy(lastMessageAt = null).activityOverlayMarker().isNewerThan(anchorlessHeld), "anchorless missing time reopens")
+        assertEquals(false, anchorless.copy(lastMessageAt = SERVED_AT, readStateLatestActivitySeq = "99").activityOverlayMarker().isNewerThan(anchorlessHeld), "anchorless strictly older stays covered")
+    }
+
+    @Test
+    fun jointDoneHoldAndReadHoldCoverageDecideByMessageIdAndTimeNeverBySeq() {
+        val owner = ActivityOverlayOwner(serverId = "server-1", userId = "user-1")
+        val doneOverlay = ActivityLocalMutationOverlay(nowMillis = { 1_000L })
+        val hidden =
+            jointChannel.copy(
+                latestActivitySeq = "100",
+                readStateLatestActivitySeq = "100",
+                lastMessageId = MessageId("m-10"),
+                lastMessageAt = LIVE_AT,
+            )
+        val doneGen = doneOverlay.remember(owner, hidden)!!
+        doneOverlay.confirm(owner, hidden.key, doneGen)
+
+        // Older message with HIGHER seq (200 > 100) stays Held under the Done hold.
+        val olderHigherSeq = hidden.copy(latestActivitySeq = "200", readStateLatestActivitySeq = "200", lastMessageId = MessageId("m-9"), lastMessageAt = SERVED_AT)
+        assertEquals(ActivityDoneHoldOutcome.Held, doneOverlay.evaluateDoneHold(owner, olderHigherSeq))
+
+        // Same message with unchanged, older, or missing readStateLatestActivitySeq stays Held even if latestActivitySeq moved.
+        assertEquals(ActivityDoneHoldOutcome.Held, doneOverlay.evaluateDoneHold(owner, hidden.copy(latestActivitySeq = "250", readStateLatestActivitySeq = "100")))
+        assertEquals(ActivityDoneHoldOutcome.Held, doneOverlay.evaluateDoneHold(owner, hidden.copy(latestActivitySeq = "250", readStateLatestActivitySeq = "40")))
+        assertEquals(ActivityDoneHoldOutcome.Held, doneOverlay.evaluateDoneHold(owner, hidden.copy(latestActivitySeq = "250", readStateLatestActivitySeq = null)))
+
+        // Newer message with LOWER seq (9 < 100) lifts the Done hold.
+        val newerLowerSeq = hidden.copy(latestActivitySeq = "9", readStateLatestActivitySeq = "9", lastMessageId = MessageId("m-11"), lastMessageAt = "2026-07-13T04:00:00Z")
+        assertEquals(ActivityDoneHoldOutcome.LiftedMarkerNewer(meta = null, newerActivity = false), doneOverlay.evaluateDoneHold(owner, newerLowerSeq))
+
+        // Same message with forward readStateLatestActivitySeq (250 > 100) lifts the Done hold (web slock#19240 `jointDoneHoldShows`).
+        val sameMsgForwardGen = doneOverlay.remember(owner, hidden)!!
+        doneOverlay.confirm(owner, hidden.key, sameMsgForwardGen)
+        assertEquals(
+            ActivityDoneHoldOutcome.LiftedMarkerNewer(meta = null, newerActivity = false),
+            doneOverlay.evaluateDoneHold(owner, hidden.copy(latestActivitySeq = "250", readStateLatestActivitySeq = "250")),
+        )
+
+        // Anchorless joint row under Done hold reopens on equal timestamp (matches web slock#19240 `jointRowMoved`).
+        val anchorlessDone = hidden.copy(lastMessageId = null, latestActivityMessageId = null)
+        val anchorlessGen = doneOverlay.remember(owner, anchorlessDone)!!
+        doneOverlay.confirm(owner, anchorlessDone.key, anchorlessGen)
+        assertEquals(ActivityDoneHoldOutcome.LiftedMarkerNewer(meta = null, newerActivity = false), doneOverlay.evaluateDoneHold(owner, anchorlessDone))
+
+        // Read hold live-reply coverage (`replyPassesReadHold`) on joint rows: never compares seq.
+        val readOverlay = ActivityLocalMutationOverlay(nowMillis = { 1_000L })
+        val readRow = hidden.copy(unreadCount = 1)
+        val readGen = readOverlay.remember(owner, readRow)!!
+        readOverlay.confirm(owner, readRow.key, readGen)
+
+        assertEquals(false, readOverlay.replyPassesReadHold(owner, readRow.key, message("m-10", channelId = "joint-1", timestamp = LIVE_AT, seq = 999L)), "same id stays covered")
+        assertEquals(false, readOverlay.replyPassesReadHold(owner, readRow.key, message("m-9", channelId = "joint-1", timestamp = SERVED_AT, seq = 999L)), "older reply stays covered despite higher seq")
+        assertEquals(true, readOverlay.replyPassesReadHold(owner, readRow.key, message("m-11", channelId = "joint-1", timestamp = "2026-07-13T04:00:00Z", seq = 9L)), "newer reply passes hold despite lower seq")
+        assertEquals(true, readOverlay.replyPassesReadHold(owner, readRow.key, message("m-10b", channelId = "joint-1", timestamp = LIVE_AT, seq = 9L)), "same-ms different id passes hold")
+        assertEquals(true, readOverlay.replyPassesReadHold(owner, readRow.key, message("m-10c", channelId = "joint-1", timestamp = "", seq = 9L)), "unknown time passes hold")
+
+        // Anchorless joint read hold: equal/unknown time passes hold (reopens), strictly older stays covered.
+        val anchorlessReadOverlay = ActivityLocalMutationOverlay(nowMillis = { 1_000L })
+        val anchorlessReadRow = readRow.copy(lastMessageId = null, latestActivityMessageId = null)
+        val arGen = anchorlessReadOverlay.remember(owner, anchorlessReadRow)!!
+        anchorlessReadOverlay.confirm(owner, anchorlessReadRow.key, arGen)
+        assertEquals(false, anchorlessReadOverlay.replyPassesReadHold(owner, anchorlessReadRow.key, message("m-9", channelId = "joint-1", timestamp = SERVED_AT, seq = 999L)))
+        assertEquals(true, anchorlessReadOverlay.replyPassesReadHold(owner, anchorlessReadRow.key, message("m-10", channelId = "joint-1", timestamp = LIVE_AT, seq = 9L)))
+        // Served-answer side of anchorless joint read hold (`holds()`): equal time releases hold (matches web).
+        assertEquals(false, anchorlessReadOverlay.holds(owner, anchorlessReadRow), "anchorless joint read hold releases on equal time")
     }
 
     @Test

@@ -112,9 +112,7 @@ class ActivityRowContractCaseListsTest {
 }
 
 /**
- * #raft-architecture:#67: these cases run through the store whatever their `knownGaps` say, as a pass or a failure
- * here, not only as a line in the log. The joint keep case's vendored copy still lists an app gap (slock drops it
- * once this passes).
+ * #raft-architecture:#67: pins the read-hold and joint-row contract cases as direct pass/fail assertions.
  */
 class ActivityRowReadHoldCasesTest {
     @Test

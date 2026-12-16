@@ -11,13 +11,6 @@
       "packages/web/src/store/applyReadStateUpdate.ts (clearActivityRowReadThrough)"
     ]
   },
-  "knownGaps": [
-    {
-      "client": "app",
-      "reason": "The app follows this case set (ActivityRowPosition.kt) after it is synced.",
-      "followUp": "#raft-architecture:#67 (Lagoon)"
-    }
-  ],
   "given": {
     "row": {
       "unreadCount": 1,
