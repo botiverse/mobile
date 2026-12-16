@@ -896,6 +896,7 @@ class VoiceDictationV2Controller(
         draftBefore: String? = null,
         draftAfter: String? = null,
         contactHints: List<String>? = null,
+        conversationText: String? = null,
         mode: VoiceDictationSessionMode = VoiceDictationSessionMode.Tap,
         deferStartMode: Boolean = false,
         /** The segmented quote block id the dictation writes into; `null` for the plain composer. */
@@ -931,6 +932,7 @@ class VoiceDictationV2Controller(
         val normalizedDraftBefore = normalizeVoiceDictationDraftBefore(draftBefore)
         val normalizedDraftAfter = normalizeVoiceDictationDraftAfter(draftAfter)
         val normalizedContactHints = normalizeVoiceDictationContactHints(contactHints)
+        val normalizedConversationText = normalizeVoiceDictationRecentText(conversationText)
         val owner =
             VoiceDictationV2Owner(
                 serverId = cleanServerId,
@@ -984,11 +986,13 @@ class VoiceDictationV2Controller(
         }
         val startContext =
             if (
+                normalizedConversationText != null ||
                 normalizedDraftBefore != null ||
                 normalizedDraftAfter != null ||
                 !normalizedContactHints.isNullOrEmpty()
             ) {
                 DictationStartContext(
+                    text = normalizedConversationText,
                     draftBefore = normalizedDraftBefore,
                     draftAfter = normalizedDraftAfter,
                     contactHints = normalizedContactHints,

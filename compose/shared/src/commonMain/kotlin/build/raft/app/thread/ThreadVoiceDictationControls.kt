@@ -560,6 +560,7 @@ internal class ThreadVoiceDictationHost(
     val sampleFeedbackEnabled: Boolean = false,
     val onSubmitFeedback: (suspend (serverId: String, request: VoiceDictationFeedbackRequest) -> VoiceFeedbackSubmitOutcome)? = null,
     val collectContactHints: () -> List<String>? = { null },
+    val collectConversationText: () -> String? = { null },
     val lowQuotaDismissState: ThreadVoiceDictationLowQuotaDismissState = ThreadVoiceDictationLowQuotaDismissState(),
     val reusablePermitEnabled: Boolean = false,
     val reusableScopeKey: String? = null,
@@ -602,6 +603,7 @@ internal fun rememberComposerVoiceDictationHost(
     audioRecorderProvider: (() -> RaftVoiceDictationAudioRecorder?)? = null,
     feedbackApi: VoiceFeedbackApi? = null,
     collectContactHints: () -> List<String>? = { null },
+    collectConversationText: () -> String? = { null },
     onSessionTelemetry: ((serverId: String, summary: VoiceDictationSessionSummary) -> Unit)? = null,
     feedbackThrottle: VoiceDictationFeedbackThrottle? = null,
     codecCapabilityProbe: VoiceDictationCodecCapabilityProbe? = SharedVoiceDictationCodecCapabilityProbe,
@@ -952,6 +954,7 @@ internal fun rememberComposerVoiceDictationHost(
         submitFeedbackHandler,
         surfaceEditable,
         collectContactHints,
+        collectConversationText,
         lowQuotaDismissState,
         useProcessWarmup,
         usageMarker,
@@ -1057,6 +1060,7 @@ internal fun rememberComposerVoiceDictationHost(
             sampleFeedbackEnabled = sampleFeedbackEnabled && dictationEligible,
             onSubmitFeedback = submitFeedbackHandler,
             collectContactHints = collectContactHints,
+            collectConversationText = collectConversationText,
             lowQuotaDismissState = lowQuotaDismissState,
             reusablePermitEnabled = reusableEligible,
             reusableScopeKey = reusableScopeKey,
@@ -1084,6 +1088,7 @@ internal fun rememberComposerVoiceDictationHost(
     surfaceEditable: Boolean = true,
     prefetchIfUnresolved: Boolean = false,
     audioRecorderProvider: (() -> RaftVoiceDictationAudioRecorder?)? = null,
+    collectConversationText: () -> String? = { null },
     onSessionTelemetry: ((serverId: String, summary: VoiceDictationSessionSummary) -> Unit)? =
         RaftClientTraceEvents::emitVoiceDictationSession,
     audioSourceProvider: (() -> DictationAudioSource?)? = null,
@@ -1121,6 +1126,7 @@ internal fun rememberComposerVoiceDictationHost(
         audioRecorderProvider = audioRecorderProvider,
         feedbackApi = feedbackApi,
         collectContactHints = collectContactHints,
+        collectConversationText = collectConversationText,
         onSessionTelemetry = onSessionTelemetry,
         audioSourceProvider = audioSourceProvider,
         opusEncoderFactoryProvider = opusEncoderFactoryProvider,
@@ -1144,6 +1150,8 @@ internal fun rememberThreadVoiceDictationHost(
     headerProjectionServerId: ServerId?,
     renderedThread: RaftThreadScreenPayload,
     viewerIsGuest: Boolean,
+    timelineMessages: List<RaftThreadMessageItem> = emptyList(),
+    originMessage: RaftThreadMessageItem? = null,
     audioRecorderProvider: (() -> RaftVoiceDictationAudioRecorder?)? = null,
     audioSourceProvider: (() -> DictationAudioSource?)? = null,
     opusEncoderFactoryProvider: (() -> DictationOpusEncoderFactory?)? = null,
@@ -1157,6 +1165,23 @@ internal fun rememberThreadVoiceDictationHost(
     val effectiveThreadId =
         renderedThread.parentMessageId?.trim()?.takeIf { it.isNotEmpty() }
             ?: renderedThread.sourceThreadId?.trim()?.takeIf { it.isNotEmpty() }
+    val latestTimelineMessages by rememberUpdatedState(timelineMessages)
+    val latestOriginMessage by rememberUpdatedState(originMessage)
+    val headerServerIdString = headerProjectionServerId?.value
+    val collectConversationText: () -> String? =
+        remember(sharedStores, storeScope, effectiveServerId, effectiveChannelId, headerServerIdString) {
+            {
+                collectLocalVoiceDictationRecentText(
+                    sharedStores = sharedStores,
+                    storeScope = storeScope,
+                    serverId = effectiveServerId,
+                    channelId = effectiveChannelId,
+                    timelineMessages = latestTimelineMessages,
+                    originMessage = latestOriginMessage,
+                    headerProjectionServerId = headerServerIdString,
+                )
+            }
+        }
     return rememberComposerVoiceDictationHost(
         sharedStores = sharedStores,
         storeScope = storeScope,
@@ -1169,6 +1194,7 @@ internal fun rememberThreadVoiceDictationHost(
         surfaceEditable = !renderedThread.channelArchived,
         prefetchIfUnresolved = false,
         audioRecorderProvider = audioRecorderProvider,
+        collectConversationText = collectConversationText,
         audioSourceProvider = audioSourceProvider,
         opusEncoderFactoryProvider = opusEncoderFactoryProvider,
         usageMarker = usageMarker,

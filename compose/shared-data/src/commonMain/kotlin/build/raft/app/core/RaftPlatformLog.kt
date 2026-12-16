@@ -473,7 +473,11 @@ private fun String.sanitizeRaftLogMessage(): String {
     if (current.indexOf('@') >= 0) {
         current = EmailPattern.replace(current) { "${it.groupValues[1]}<redacted>" }
     }
-    if (current.contains("draft", ignoreCase = true) || current.contains("contact", ignoreCase = true)) {
+    if (
+        current.contains("draft", ignoreCase = true) ||
+        current.contains("contact", ignoreCase = true) ||
+        current.contains("conversation", ignoreCase = true)
+    ) {
         current = VoiceContextFieldPattern.replace(current, "<redacted>")
         current = VoiceContextKeyPattern.replace(current, "<redacted>")
     }
@@ -495,6 +499,6 @@ private val RawPayloadPattern = Regex("""(?i)\b(raw\s+(?:response|body)\s*[:=]\s
 private val JwtPattern = Regex("""\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9_-])""")
 private val EmailPattern = Regex("""\b([A-Za-z0-9._%+-]{2})[A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b""")
 private val VoiceContextFieldPattern =
-    Regex("""(?:"?(?:draft_?(?:before|after)|contact_?hints)"?\s*[:=]\s*(?:\[[^\]]*\]|"(?:\\.|[^"\\])*"|[^\s,;}]+))""", RegexOption.IGNORE_CASE)
+    Regex("""(?:"?(?:draft_?(?:before|after)|contact_?hints|conversation_?text)"?\s*[:=]\s*(?:\[[^\]]*\]|"(?:\\.|[^"\\])*"|[^\s,;}]+))""", RegexOption.IGNORE_CASE)
 private val VoiceContextKeyPattern =
-    Regex("""\b(?:draft_?(?:before|after)|contact_?hints)\b""", RegexOption.IGNORE_CASE)
+    Regex("""\b(?:draft_?(?:before|after)|contact_?hints|conversation_?text)\b""", RegexOption.IGNORE_CASE)

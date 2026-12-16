@@ -125,12 +125,14 @@ private val dictationStreamJson = Json { ignoreUnknownKeys = true }
  * (`holt-live#50` / `#wg-live:#62`). Strictly omitted on single-use `v: 2` streams.
  */
 data class DictationStartContext(
+    val text: String? = null,
     val draftBefore: String? = null,
     val draftAfter: String? = null,
     val contactHints: List<String>? = null,
 ) {
     fun isEmpty(): Boolean =
-        draftBefore.isNullOrEmpty() &&
+        text.isNullOrEmpty() &&
+            draftBefore.isNullOrEmpty() &&
             draftAfter.isNullOrEmpty() &&
             contactHints.isNullOrEmpty()
 }
@@ -202,6 +204,7 @@ fun buildDictationV2StartFrame(
             put(
                 "context",
                 buildJsonObject {
+                    normalizedContext.text?.takeIf { it.isNotEmpty() }?.let { put("text", it) }
                     normalizedContext.draftBefore?.takeIf { it.isNotEmpty() }?.let { put("draft_before", it) }
                     normalizedContext.draftAfter?.takeIf { it.isNotEmpty() }?.let { put("draft_after", it) }
                     normalizedContext.contactHints

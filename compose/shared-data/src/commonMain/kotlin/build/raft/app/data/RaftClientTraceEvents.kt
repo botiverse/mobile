@@ -142,6 +142,8 @@ val RaftClientTraceVoiceDictationDropKeys: Set<String> =
         "draftAfter",
         "contact_hints",
         "contactHints",
+        "conversation_text",
+        "conversationText",
     )
 
 /** Content-safety trace attribute keys dropped before export (`slock` `TRACE_CONTENT_SAFETY_DROP_FIELD_KEYS`). */

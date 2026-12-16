@@ -138,6 +138,7 @@ class DictationReusablePoolTest {
     fun startFrameIncludesLanguageAndContextOnlyForReusableStreams() {
         val ctx =
             DictationStartContext(
+                text = "Alice: 今天下午看下发布单\nBob: 好的",
                 draftBefore = "Hello",
                 draftAfter = "world",
                 contactHints = listOf("Tenny", "Kate"),
@@ -170,12 +171,26 @@ class DictationReusablePoolTest {
         assertEquals("opus", reusable["codec"]?.jsonPrimitive?.content)
         assertEquals("zh", reusable["language"]?.jsonPrimitive?.content)
         val contextObj = assertNotNull(reusable["context"]?.jsonObject)
+        assertEquals("Alice: 今天下午看下发布单\nBob: 好的", contextObj["text"]?.jsonPrimitive?.content)
         assertEquals("Hello", contextObj["draft_before"]?.jsonPrimitive?.content)
         assertEquals("world", contextObj["draft_after"]?.jsonPrimitive?.content)
         assertEquals(
             listOf("Tenny", "Kate"),
             contextObj["contact_hints"]?.jsonArray?.map { it.jsonPrimitive.content },
         )
+
+        // Text-only context is non-empty and serialized cleanly on reusable start frames.
+        val textOnly =
+            Json.parseToJsonElement(
+                buildDictationV2StartFrame(
+                    sampleRateHz = 16_000,
+                    reusable = true,
+                    context = DictationStartContext(text = "Artin: 检查下语音转写"),
+                ),
+            ).jsonObject
+        val textOnlyCtx = assertNotNull(textOnly["context"]?.jsonObject)
+        assertEquals(setOf("text"), textOnlyCtx.keys)
+        assertEquals("Artin: 检查下语音转写", textOnlyCtx["text"]?.jsonPrimitive?.content)
     }
 
     @Test
@@ -419,7 +434,12 @@ class DictationReusablePoolTest {
                     reusableScopeKey = "srv-1:u-1",
                     reusablePermitEnabled = true,
                     language = "zh-CN",
-                    startContext = DictationStartContext(draftBefore = "Hi", contactHints = listOf("Tenny")),
+                    startContext =
+                        DictationStartContext(
+                            text = "Kate: 看下听写上下文",
+                            draftBefore = "Hi",
+                            contactHints = listOf("Tenny"),
+                        ),
                 ),
             sink = DictationTranscriptSink { transcripts += it.text; DictationApplyResult.Applied },
         )
@@ -433,6 +453,7 @@ class DictationReusablePoolTest {
         val startObj = Json.parseToJsonElement(warmSocket.sentTexts.first()).jsonObject
         assertEquals("start", startObj["deck"]?.jsonPrimitive?.content)
         assertEquals("zh", startObj["language"]?.jsonPrimitive?.content)
+        assertEquals("Kate: 看下听写上下文", startObj["context"]?.jsonObject?.get("text")?.jsonPrimitive?.content)
         assertEquals("Hi", startObj["context"]?.jsonObject?.get("draft_before")?.jsonPrimitive?.content)
 
         val freshTraceId = "fedcba9876543210fedcba9876543210"
