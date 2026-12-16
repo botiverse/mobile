@@ -615,6 +615,12 @@ internal class RaftSharedStoreProvider private constructor(
     private val processServerMembersCore: ProcessServerMembersCore,
     private val processMemberPresenceRegistry: ProcessMemberPresenceRegistry,
     val activityUnreadSummaryStore: ProcessActivityUnreadStore,
+    /**
+     * Shares one random `afterDrop` reconnect wait across Activity/Home (`SharedHomeShellStore`),
+     * Activity unread summary (`ProcessActivityUnreadStore`), and followed-task unread
+     * (`SharedFollowedTaskUnreadStore`) so they fire as one catch-up wave (`#wg-mobile-sync:#543`).
+     */
+    internal val afterDropCatchUpScheduler: RaftAfterDropCatchUpScheduler,
     private val presenceOwnerResolver: (String) -> ProcessServerMembersOwner?,
     private val presenceOwnerFlowResolver: (String) -> Flow<ProcessServerMembersOwner?>,
     private val presenceWriteResolver: (String) -> ProcessPresenceWrite?,
@@ -2737,18 +2743,6 @@ internal class RaftSharedStoreProvider private constructor(
         RaftReconnectRefetchJitter(
             scope = threadSendScope,
             logger = sharedInfoLogger("SlockRealtime", "reconnect_refetch_jitter"),
-        )
-    }
-
-    /**
-     * Shares one random `afterDrop` reconnect wait across Activity/Home (`SharedHomeShellStore`),
-     * Activity unread summary (`ProcessActivityUnreadStore`), and followed-task unread
-     * (`SharedFollowedTaskUnreadStore`) so they fire as one catch-up wave (`#wg-mobile-sync:#543`).
-     */
-    internal val afterDropCatchUpScheduler: RaftAfterDropCatchUpScheduler by lazy {
-        RaftAfterDropCatchUpScheduler(
-            scope = threadSendScope,
-            logger = sharedInfoLogger("SlockRealtime", "after_drop_catch_up"),
         )
     }
 
@@ -6480,6 +6474,11 @@ internal class RaftSharedStoreProvider private constructor(
                         storageName = "Activity unread summary"
                     ).store
                 )
+            val afterDropCatchUpScheduler =
+                RaftAfterDropCatchUpScheduler(
+                    scope = CoroutineScope(SupervisorJob()),
+                    logger = sharedInfoLogger("SlockRealtime", "after_drop_catch_up"),
+                )
             var onActivityUnreadSettled: ((serverId: String, reason: String, syncOk: Boolean) -> Unit)? = null
             val activityUnreadSummaryStore =
                 ProcessActivityUnreadStore(
@@ -7036,6 +7035,7 @@ internal class RaftSharedStoreProvider private constructor(
                 processServerMembersCore = processServerMembersCore,
                 processMemberPresenceRegistry = processMemberPresenceRegistry,
                 activityUnreadSummaryStore = activityUnreadSummaryStore,
+                afterDropCatchUpScheduler = afterDropCatchUpScheduler,
                 presenceOwnerResolver = resolvePresenceOwner,
                 presenceOwnerFlowResolver = resolvePresenceOwnerFlow,
                 presenceWriteResolver = resolvePresenceWrite,

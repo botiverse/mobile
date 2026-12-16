@@ -225,6 +225,9 @@ import kotlinx.coroutines.sync.withLock
                 )
                 return@forEach
             }
+            mutex.withLock {
+                entries[owner]?.deferredForegroundOnSocketDown = false
+            }
             afterDropCatchUpScheduler?.cancel(ACTIVITY_UNREAD_SUMMARY_AFTER_DROP_SOURCE, owner.serverId)
             request(
                 serverId = ServerId(owner.serverId),
@@ -382,6 +385,13 @@ import kotlinx.coroutines.sync.withLock
             )
             return
         }
+        afterDropCatchUpScheduler?.cancel(ACTIVITY_UNREAD_SUMMARY_AFTER_DROP_SOURCE, normalizedServerId)
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            mutex.withLock {
+                val owner = ownerResolver(normalizedServerId) ?: return@withLock
+                entries[owner]?.deferredForegroundOnSocketDown = false
+            }
+        }
         if (epoch <= 0L) {
             refresh(serverId, reason = "$reason:missing_epoch")
             return
@@ -421,6 +431,9 @@ import kotlinx.coroutines.sync.withLock
                 entry.factRevision += 1L
                 entry.canonicalDirty = !fact.authoritative
                 if (fact.authoritative) {
+                    entry.staleRetryJob?.cancel()
+                    entry.staleRetryJob = null
+                    entry.staleRetryAttempt = 0
                     entry.latestFactUnread = null
                     entry.latestFactTotal = null
                     entry.factBaselineServerUnread = null
@@ -872,7 +885,7 @@ import kotlinx.coroutines.sync.withLock
                     val syncOk =
                         (result is DataResult.Content && result.data.staleReason == null) ||
                             result is DataResult.Empty
-                    if (syncOk) {
+                    if (syncOk || result is DataResult.NoPermission) {
                         entry.staleRetryJob?.cancel()
                         entry.staleRetryJob = null
                         entry.staleRetryAttempt = 0

@@ -207,6 +207,221 @@ class ActivityReconnectJitterAndRateLimitTest {
     }
 
     @Test
+    fun duplicateSameEpochAndIgnoredEventsDoNotDropPendingAfterDropActivityCatchUp() = runTest {
+        val sharedScheduler = RaftAfterDropCatchUpScheduler(scope = backgroundScope, delayMillis = { 8_000L })
+        val freshness = MutableSharedFlow<RaftFreshnessEvent>(extraBufferCapacity = 16)
+        val activityRefreshTimes = mutableListOf<Long>()
+        val homeShellStore =
+            SharedHomeShellStore(
+                homeState = MutableStateFlow(SharedHomeState()),
+                activityState = MutableStateFlow(SharedActivityState()),
+                searchSavedState = MutableStateFlow(SharedHomeSearchSavedState()),
+                dispatchHome = {},
+                dispatchActivity = {},
+                dispatchSearchSaved = {},
+                scope = backgroundScope,
+                freshness = freshness,
+                freshnessNowMillis = { testScheduler.currentTime },
+                freshnessLiveConnectionToken = { null },
+                refreshActivityForFreshness = {
+                    activityRefreshTimes += testScheduler.currentTime
+                    true
+                },
+                afterDropCatchUpScheduler = sharedScheduler,
+            )
+        homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedTab("activity"))
+        homeShellStore.setFreshnessScope(serverId = "server-1", visible = true)
+
+        // Production reconnect emits Reconnect twice with the same transportEpoch: connected, then rooms:joined.
+        freshness.tryEmit(
+            RaftFreshnessEvent(
+                trigger = RaftFreshnessTrigger.Reconnect,
+                serverId = "server-1",
+                transportEpoch = 11L,
+                afterDrop = true,
+            )
+        )
+        runCurrent()
+        advanceTimeBy(50)
+        // Same-epoch rooms:joined, another server's Reconnect, and Foreground must not drop the pending wait.
+        freshness.tryEmit(
+            RaftFreshnessEvent(
+                trigger = RaftFreshnessTrigger.Reconnect,
+                serverId = "server-1",
+                transportEpoch = 11L,
+                afterDrop = true,
+            )
+        )
+        freshness.tryEmit(
+            RaftFreshnessEvent(
+                trigger = RaftFreshnessTrigger.Reconnect,
+                serverId = "server-2",
+                transportEpoch = 3L,
+                afterDrop = true,
+            )
+        )
+        freshness.tryEmit(RaftFreshnessEvent(trigger = RaftFreshnessTrigger.Foreground))
+        runCurrent()
+        assertEquals(emptyList(), activityRefreshTimes)
+
+        advanceTimeBy(7_950)
+        runCurrent()
+        assertEquals(listOf(8_000L), activityRefreshTimes, "delayed afterDrop catch-up still fires once at 8s")
+        homeShellStore.clear()
+    }
+
+    @Test
+    fun twoHomeShellStoresOnSameServerShareAfterDropTimerWithoutClobbering() = runTest {
+        var draws = 0
+        val sharedScheduler =
+            RaftAfterDropCatchUpScheduler(
+                scope = backgroundScope,
+                delayMillis = {
+                    draws += 1
+                    6_000L
+                },
+            )
+        val freshness = MutableSharedFlow<RaftFreshnessEvent>(extraBufferCapacity = 16)
+        val windowATimes = mutableListOf<Long>()
+        val windowBTimes = mutableListOf<Long>()
+
+        fun makeShell(times: MutableList<Long>): SharedHomeShellStore =
+            SharedHomeShellStore(
+                homeState = MutableStateFlow(SharedHomeState()),
+                activityState = MutableStateFlow(SharedActivityState()),
+                searchSavedState = MutableStateFlow(SharedHomeSearchSavedState()),
+                dispatchHome = {},
+                dispatchActivity = {},
+                dispatchSearchSaved = {},
+                scope = backgroundScope,
+                freshness = freshness,
+                freshnessNowMillis = { testScheduler.currentTime },
+                freshnessLiveConnectionToken = { null },
+                refreshActivityForFreshness = {
+                    times += testScheduler.currentTime
+                    true
+                },
+                afterDropCatchUpScheduler = sharedScheduler,
+            ).also {
+                it.dispatch(SharedHomeShellIntent.SetSelectedTab("activity"))
+                it.setFreshnessScope(serverId = "server-1", visible = true)
+            }
+
+        val shellA = makeShell(windowATimes)
+        val shellB = makeShell(windowBTimes)
+
+        freshness.tryEmit(
+            RaftFreshnessEvent(
+                trigger = RaftFreshnessTrigger.Reconnect,
+                serverId = "server-1",
+                transportEpoch = 4L,
+                afterDrop = true,
+            )
+        )
+        runCurrent()
+        assertEquals(1, draws)
+        assertEquals(emptyList(), windowATimes)
+        assertEquals(emptyList(), windowBTimes)
+
+        advanceTimeBy(6_000)
+        runCurrent()
+        assertEquals(listOf(6_000L), windowATimes)
+        assertEquals(listOf(6_000L), windowBTimes)
+        shellA.clear()
+        shellB.clear()
+    }
+
+    @Test
+    fun externalSchedulerCancelAndShellResetReleaseFreshnessGateForSubsequentReconnects() = runTest {
+        val sharedScheduler = RaftAfterDropCatchUpScheduler(scope = backgroundScope, delayMillis = { 5_000L })
+        val freshness = MutableSharedFlow<RaftFreshnessEvent>(extraBufferCapacity = 16)
+        val activityRefreshTimes = mutableListOf<Long>()
+        val homeShellStore =
+            SharedHomeShellStore(
+                homeState = MutableStateFlow(SharedHomeState()),
+                activityState = MutableStateFlow(SharedActivityState()),
+                searchSavedState = MutableStateFlow(SharedHomeSearchSavedState()),
+                dispatchHome = {},
+                dispatchActivity = {},
+                dispatchSearchSaved = {},
+                scope = backgroundScope,
+                freshness = freshness,
+                freshnessNowMillis = { testScheduler.currentTime },
+                freshnessLiveConnectionToken = { null },
+                refreshActivityForFreshness = {
+                    activityRefreshTimes += testScheduler.currentTime
+                    true
+                },
+                afterDropCatchUpScheduler = sharedScheduler,
+            )
+        homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedTab("activity"))
+        homeShellStore.setFreshnessScope(serverId = "server-1", visible = true)
+
+        freshness.tryEmit(
+            RaftFreshnessEvent(
+                trigger = RaftFreshnessTrigger.Reconnect,
+                serverId = "server-1",
+                transportEpoch = 2L,
+                afterDrop = true,
+            )
+        )
+        runCurrent()
+        // External cancelServer drops the pending wait and must release freshnessGate so later reconnects work.
+        sharedScheduler.cancelServer("server-1")
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(emptyList(), activityRefreshTimes)
+
+        freshness.tryEmit(
+            RaftFreshnessEvent(
+                trigger = RaftFreshnessTrigger.Reconnect,
+                serverId = "server-1",
+                transportEpoch = 3L,
+                afterDrop = true,
+            )
+        )
+        runCurrent()
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(listOf(10_000L), activityRefreshTimes, "subsequent reconnect fires cleanly after cancelServer")
+
+        // Route hidden during wait defers catch-up until visible again.
+        freshness.tryEmit(
+            RaftFreshnessEvent(
+                trigger = RaftFreshnessTrigger.Reconnect,
+                serverId = "server-1",
+                transportEpoch = 4L,
+                afterDrop = true,
+            )
+        )
+        runCurrent()
+        homeShellStore.setFreshnessScope(serverId = "server-1", visible = false)
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(listOf(10_000L), activityRefreshTimes, "hidden route does not run while off-screen")
+
+        homeShellStore.setFreshnessScope(serverId = "server-1", visible = true)
+        runCurrent()
+        assertEquals(listOf(10_000L, 15_000L), activityRefreshTimes, "deferred afterDrop catch-up drains on return")
+
+        // reset() cancels any pending afterDrop wait without firing stale work.
+        freshness.tryEmit(
+            RaftFreshnessEvent(
+                trigger = RaftFreshnessTrigger.Reconnect,
+                serverId = "server-1",
+                transportEpoch = 5L,
+                afterDrop = true,
+            )
+        )
+        runCurrent()
+        homeShellStore.reset()
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(listOf(10_000L, 15_000L), activityRefreshTimes)
+        homeShellStore.clear()
+    }
+
+    @Test
     fun processActivityUnread429WithRetryAfterKeepsCachedCountStaleAndRetries() = runTest {
         val owner = ProcessActivityUnreadOwner(environmentId = "prod", accountId = "user-1", serverId = "server-1")
         val responses =

@@ -2936,6 +2936,17 @@ private fun <T> HomeNetworkResponse.toConversationDataError(): DataResult<T> {
                     traceId = responseTraceId,
                 )
             )
+        429 ->
+            DataResult.Error(
+                ScreenError(
+                    code = "http_429",
+                    retryable = true,
+                    serverMessage = serverMessage,
+                    serverCode = serverCode ?: RateLimitedErrorCode,
+                    retryAfterSeconds = raftRetryAfterSecondsIfOverloadedOrRateLimited(),
+                    traceId = responseTraceId,
+                )
+            )
         else ->
             DataResult.Error(
                 ScreenError(

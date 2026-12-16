@@ -9,6 +9,7 @@ import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
@@ -300,6 +301,32 @@ class RaftFreshnessGate(
         return null
     }
 
+    /**
+     * Moves an outcome-tracked catch-up that was postponed before running (e.g., an `afterDrop`
+     * reconnect whose route became hidden during the jitter wait) back to [pending] so it fires
+     * as soon as the route becomes visible again.
+     */
+    fun deferInFlightUntilVisible(
+        trigger: RaftFreshnessTrigger,
+        force: Boolean,
+        serverId: String?,
+    ) {
+        val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: inFlightServerId
+        val queued = queuedWhileInFlight
+        val queuedServerId = queuedWhileInFlightServerId
+        val queuedForce = queuedWhileInFlightForce
+        inFlight = false
+        inFlightServerId = null
+        inFlightConnectionToken = null
+        queuedWhileInFlight = null
+        queuedWhileInFlightServerId = null
+        queuedWhileInFlightForce = false
+        recordPending(trigger, force, normalizedServerId)
+        if (queued != null) {
+            recordPending(queued, queuedForce, queuedServerId)
+        }
+    }
+
     fun reset() {
         lastCatchUpAt = null
         lastCatchUpServerId = null
@@ -427,8 +454,13 @@ class RaftFreshnessGate(
 ) {
     private data class EntryKey(val source: String, val serverId: String)
 
+    private data class ScheduledEntry(
+        val action: () -> Unit,
+        val onCancelled: (() -> Unit)? = null,
+    )
+
     private class Batch(val delayMillis: Long) {
-        val entries = LinkedHashMap<EntryKey, () -> Unit>()
+        val entries = LinkedHashMap<EntryKey, ScheduledEntry>()
         var timer: Job? = null
     }
 
@@ -438,8 +470,16 @@ class RaftFreshnessGate(
     /**
      * Queues [action] for `([source], [serverId])` on the active shared delay batch, or starts
      * a new batch with one random delay if none is running. Returns the batch's wait in ms.
+     *
+     * [onCancelled], when provided, is invoked outside the scheduler lock if this entry is later
+     * dropped by [cancelServer] or [reset] (not by owner-initiated [cancel] or normal firing).
      */
-    fun schedule(source: String, serverId: String, action: () -> Unit): Long {
+    fun schedule(
+        source: String,
+        serverId: String,
+        onCancelled: (() -> Unit)? = null,
+        action: () -> Unit,
+    ): Long {
         val cleanSource = source.trim()
         val cleanServerId = serverId.trim()
         if (cleanSource.isEmpty() || cleanServerId.isEmpty()) {
@@ -447,17 +487,18 @@ class RaftFreshnessGate(
             return 0L
         }
         val key = EntryKey(cleanSource, cleanServerId)
+        val entry = ScheduledEntry(action = action, onCancelled = onCancelled)
         var startedBatch: Batch? = null
         val waitMillis =
             synchronized(lock) {
                 val existing = activeBatch
                 if (existing != null) {
-                    existing.entries[key] = action
+                    existing.entries[key] = entry
                     existing.delayMillis
                 } else {
                     val wait = delayMillis().coerceAtLeast(0L)
                     val created = Batch(wait)
-                    created.entries[key] = action
+                    created.entries[key] = entry
                     activeBatch = created
                     startedBatch = created
                     wait
@@ -490,43 +531,70 @@ class RaftFreshnessGate(
         emptied?.timer?.cancel()
     }
 
-    /** Drops every waiting entry for [serverId] (e.g., server access lost). */
+    /** Drops every waiting entry for [serverId] (e.g., server access lost) and notifies their `onCancelled` hooks. */
     fun cancelServer(serverId: String) {
         val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return
         var emptied: Batch? = null
+        val removedCallbacks = mutableListOf<Pair<EntryKey, () -> Unit>>()
         synchronized(lock) {
             val current = activeBatch ?: return
             val keys = current.entries.keys.filter { it.serverId == cleanServerId }
-            keys.forEach { current.entries.remove(it) }
+            keys.forEach { key ->
+                current.entries.remove(key)?.onCancelled?.let { cb -> removedCallbacks += key to cb }
+            }
             if (current.entries.isEmpty()) {
                 activeBatch = null
                 emptied = current
             }
         }
         emptied?.timer?.cancel()
+        notifyCancelled(removedCallbacks)
     }
 
-    /** Cancels all pending delayed catch-ups (sign-out, account/environment switch). */
+    /** Cancels all pending delayed catch-ups (sign-out, account/environment switch) and notifies `onCancelled` hooks. */
     fun reset(reason: String) {
+        val removedCallbacks = mutableListOf<Pair<EntryKey, () -> Unit>>()
         val cancelled =
             synchronized(lock) {
-                activeBatch.also { activeBatch = null }
+                val batch = activeBatch ?: return@synchronized null
+                activeBatch = null
+                batch.entries.forEach { (key, entry) ->
+                    entry.onCancelled?.let { cb -> removedCallbacks += key to cb }
+                }
+                batch.entries.clear()
+                batch
             }
         cancelled?.timer?.cancel()
         if (cancelled != null) {
             logger("after_drop_catch_up_reset reason=$reason")
         }
+        notifyCancelled(removedCallbacks)
+    }
+
+    private fun notifyCancelled(callbacks: List<Pair<EntryKey, () -> Unit>>) {
+        callbacks.forEach { (key, callback) ->
+            try {
+                callback()
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Throwable) {
+                logger(
+                    "after_drop_catch_up_cancel_callback_failed source=${key.source} serverId=${key.serverId} " +
+                        "type=${error::class.simpleName ?: "unknown"}"
+                )
+            }
+        }
     }
 
     private fun startTimer(batch: Batch) {
         val job =
-            scope.launch {
+            scope.launch(start = CoroutineStart.LAZY) {
                 if (batch.delayMillis > 0L) delay(batch.delayMillis)
                 val actions =
                     synchronized(lock) {
                         if (activeBatch !== batch) return@launch
                         activeBatch = null
-                        batch.entries.entries.map { (key, action) -> key to action }
+                        batch.entries.entries.map { (key, entry) -> key to entry.action }
                     }
                 logger(
                     "after_drop_catch_up_fire delayMs=${batch.delayMillis} " +
@@ -545,8 +613,15 @@ class RaftFreshnessGate(
                     }
                 }
             }
-        synchronized(lock) {
-            if (activeBatch === batch) batch.timer = job else job.cancel()
-        }
+        val shouldStart =
+            synchronized(lock) {
+                if (activeBatch === batch) {
+                    batch.timer = job
+                    true
+                } else {
+                    false
+                }
+            }
+        if (shouldStart) job.start() else job.cancel()
     }
 }
