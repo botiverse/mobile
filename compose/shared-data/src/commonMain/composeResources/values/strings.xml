@@ -3117,6 +3117,8 @@
     <string name="search_error_load">Could not load Search</string>
     <string name="search_error_permission_detail">You do not have access to search this workspace right now.</string>
     <string name="search_error_timeout_detail">The server did not respond in time. Retry search after a moment.</string>
+    <string name="search_error_narrow_time_range">Use the Time filter to add or narrow the date range, then try again.</string>
+    <string name="search_error_server_timeout_detail">Add a channel or sender filter, or sort by newest, then try again.</string>
     <string name="search_error_offline_detail">Check your connection, then retry search.</string>
     <string name="search_error_network_detail">The current server could not be reached. Retry search after it reconnects.</string>
     <string name="search_placeholder">Search channels, people, computers, messages…</string>

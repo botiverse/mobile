@@ -3113,6 +3113,8 @@
     <string name="search_error_load">無法載入搜尋</string>
     <string name="search_error_permission_detail">你目前沒有搜尋這個工作區的權限。</string>
     <string name="search_error_timeout_detail">伺服器未及時回應，請稍後再搜尋一次。</string>
+    <string name="search_error_narrow_time_range">請在「時間」篩選中新增或縮小日期範圍，然後再試一次。</string>
+    <string name="search_error_server_timeout_detail">加上頻道或傳送者篩選，或依最新排序後再試一次。</string>
     <string name="search_error_offline_detail">請檢查網路連線後再搜尋一次。</string>
     <string name="search_error_network_detail">無法連線到目前的伺服器，請在恢復連線後再搜尋一次。</string>
     <string name="search_placeholder">搜尋頻道、成員、電腦和訊息…</string>

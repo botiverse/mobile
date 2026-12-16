@@ -3113,6 +3113,8 @@
     <string name="search_error_load">검색을 불러오지 못했어요</string>
     <string name="search_error_permission_detail">지금은 이 워크스페이스를 검색할 권한이 없어요.</string>
     <string name="search_error_timeout_detail">서버가 제시간에 응답하지 않았어요. 잠시 후 다시 검색해 주세요.</string>
+    <string name="search_error_narrow_time_range">기간 필터에서 날짜 범위를 설정하거나 좁힌 후 다시 시도해 주세요.</string>
+    <string name="search_error_server_timeout_detail">채널이나 보낸 사람 필터를 추가하거나 최신순으로 정렬한 뒤 다시 시도해 주세요.</string>
     <string name="search_error_offline_detail">연결을 확인한 후 다시 검색해 주세요.</string>
     <string name="search_error_network_detail">현재 서버에 연결하지 못했어요. 다시 연결되면 검색해 주세요.</string>
     <string name="search_placeholder">채널, 사람, 컴퓨터, 메시지 검색…</string>

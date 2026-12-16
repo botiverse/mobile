@@ -3116,6 +3116,8 @@
     <string name="search_error_load">検索を読み込めませんでした</string>
     <string name="search_error_permission_detail">現在このワークスペースを検索するアクセス権がありません。</string>
     <string name="search_error_timeout_detail">サーバーが時間内に応答しませんでした。しばらくしてから再検索してください。</string>
+    <string name="search_error_narrow_time_range">「期間」で日付の範囲を指定するか、範囲を絞ってからもう一度お試しください。</string>
+    <string name="search_error_server_timeout_detail">チャンネルや送信者で絞り込むか、新しい順に並べ替えてから、もう一度お試しください。</string>
     <string name="search_error_offline_detail">接続を確認してから再検索してください。</string>
     <string name="search_error_network_detail">現在のサーバーに接続できませんでした。再接続後に再検索してください。</string>
     <string name="search_placeholder">チャンネル、メンバー、コンピューター、メッセージを検索…</string>

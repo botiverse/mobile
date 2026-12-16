@@ -3113,6 +3113,8 @@
     <string name="search_error_load">Não foi possível carregar a pesquisa</string>
     <string name="search_error_permission_detail">No momento, você não tem acesso para pesquisar neste espaço de trabalho.</string>
     <string name="search_error_timeout_detail">O servidor não respondeu a tempo. Pesquise novamente daqui a pouco.</string>
+    <string name="search_error_narrow_time_range">Use o filtro Período para definir ou reduzir o intervalo de datas e tente novamente.</string>
+    <string name="search_error_server_timeout_detail">Adicione um filtro de canal ou remetente, ou ordene por mais recentes, e tente de novo.</string>
     <string name="search_error_offline_detail">Verifique sua conexão e pesquise novamente.</string>
     <string name="search_error_network_detail">Não foi possível conectar ao servidor atual. Pesquise novamente quando a conexão voltar.</string>
     <string name="search_placeholder">Pesquisar canais, pessoas, computadores, mensagens…</string>
