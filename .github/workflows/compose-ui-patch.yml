@@ -1,9 +1,9 @@
-name: Compose UI patch (CMP 1.12.2 iOS klibs)
+name: Compose UI patch (CMP 1.13.0 iOS klibs)
 
 # Rebuilds ONLY org.jetbrains.compose.ui:ui-iosarm64 and :ui-iossimulatorarm64 from upstream
-# compose-multiplatform-core v1.12.2 plus third_party/compose-ui-1.12.2/*.patch, as 1.12.2-raft.1.
-# Everything else in the app keeps resolving the official 1.12.2 artifacts.
-# See third_party/compose-ui-1.12.2/README.md. Manual only: never runs on push or pull_request.
+# compose-multiplatform-core v1.13.0 plus third_party/compose-ui-1.13.0/*.patch, as 1.13.0-raft.1.
+# Everything else in the app keeps resolving the official 1.13.0 artifacts.
+# See third_party/compose-ui-1.13.0/README.md. Manual only: never runs on push or pull_request.
 
 on:
   workflow_dispatch:
@@ -21,9 +21,9 @@ on:
           - macos-26-xlarge
           - instabox-macos-large
       xcode_app_path:
-        description: Xcode used to build (upstream CI for v1.12.2 uses Xcode 26.5)
+        description: Xcode used to build (macos-26 image ships Xcode 26.6; instabox-macos-large ships Xcode 27.2)
         type: string
-        default: /Applications/Xcode_26.5.app
+        default: /Applications/Xcode_26.6.app
 
 permissions:
   contents: read
@@ -34,17 +34,17 @@ concurrency:
 
 env:
   UPSTREAM_REPO: https://github.com/JetBrains/compose-multiplatform-core.git
-  UPSTREAM_TAG: v1.12.2
-  UPSTREAM_SHA: 5f017375d926c73f1937408601b6cb28c12a8812
-  UPSTREAM_VERSION: "1.12.2"
-  PATCHED_VERSION: 1.12.2-raft.1
-  # Kotlin compiler of the official 1.12.2 klibs (default/manifest compiler_version); upstream's
+  UPSTREAM_TAG: v1.13.0
+  UPSTREAM_SHA: 81dc27113bb08670ce8db88a70bdb2bff2328c06
+  UPSTREAM_VERSION: "1.13.0"
+  PATCHED_VERSION: 1.13.0-raft.1
+  # Kotlin compiler of the official 1.13.0 klibs (default/manifest compiler_version); upstream's
   # gradle/libs.versions.toml at the tag pins the same, checked below.
-  KOTLIN_VERSION: 2.3.20
+  KOTLIN_VERSION: 2.4.20
   MAVEN_GROUP: org.jetbrains.compose.ui
   ARTIFACTS: ui-iosarm64 ui-iossimulatorarm64
   OFFICIAL_REPO: https://repo1.maven.org/maven2
-  PATCH_DIR: third_party/compose-ui-1.12.2
+  PATCH_DIR: third_party/compose-ui-1.13.0
 
 jobs:
   build:
@@ -55,9 +55,9 @@ jobs:
       UPSTREAM_DIR: ${{ github.workspace }}/upstream
       STAGING_DIR: ${{ github.workspace }}/compose-ui-patch-out/maven
       OFFICIAL_DIR: ${{ github.workspace }}/compose-ui-patch-out/official
-      # The version property makes every compose project 1.12.2, so the project dependencies in the
+      # The version property makes every compose project 1.13.0, so the project dependencies in the
       # generated .pom/.module are written exactly as in the official release.
-      GRADLE_ARGS: -Pjetbrains.publication.version.COMPOSE=1.12.2 --stacktrace --console=plain
+      GRADLE_ARGS: -Pjetbrains.publication.version.COMPOSE=1.13.0 --stacktrace --console=plain
     steps:
       - name: Refuse to publish from a non-default branch
         if: ${{ inputs.publish && github.ref_name != github.event.repository.default_branch }}
@@ -278,4 +278,4 @@ jobs:
           MAVEN_URL: ${{ secrets.COMPOSE_PATCH_MAVEN_URL }}
           MAVEN_USER: ${{ secrets.COMPOSE_PATCH_MAVEN_USER }}
           MAVEN_PASS: ${{ secrets.COMPOSE_PATCH_MAVEN_TOKEN }}
-        run: bash third_party/compose-ui-1.12.2/upload_maven_dir.sh compose-ui-patch-out/maven
+        run: bash third_party/compose-ui-1.13.0/upload_maven_dir.sh compose-ui-patch-out/maven
