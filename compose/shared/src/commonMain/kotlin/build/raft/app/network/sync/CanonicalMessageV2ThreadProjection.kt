@@ -23,6 +23,7 @@ import build.raft.app.data.toMessageMetadata
 import build.raft.app.data.toThreadActionCard
 import build.raft.app.memberKindWireValue
 import build.raft.app.model.MemberKind
+import build.raft.app.model.MessageMention
 import build.raft.app.model.MessageType
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.strictMemberKindOrNull
@@ -116,6 +117,11 @@ internal fun CanonicalMessageEnvelopeV2.toThreadMessageItem(
         attachments = fact.attachments.mapIndexed { index, attachment -> attachment.toAttachmentItem(index) },
         commentRef = null,
         forwardBundle = wireAction.toForwardMessageBundle(),
+        mentions = fact.mentions.mapNotNull { mention ->
+            val type = mention.type.trim()
+            val id = mention.id.trim()
+            if (type.isEmpty() || id.isEmpty()) null else MessageMention(type = type, id = id, name = mention.name)
+        },
         deliveryState = ThreadMessageDeliverySent,
         // RFC 077: a frame stored as retracted restores flagged, without what its owner took back.
         deletedAt = fact.deletedAt,

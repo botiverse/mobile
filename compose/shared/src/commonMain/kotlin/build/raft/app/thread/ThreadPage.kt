@@ -1154,6 +1154,7 @@ private fun ThreadPageScreen(
                             ),
                         provenance = provenance,
                         payload = payload,
+                        tasksDataStore = sharedStores.tasksDataStore,
                     )
                 },
             )

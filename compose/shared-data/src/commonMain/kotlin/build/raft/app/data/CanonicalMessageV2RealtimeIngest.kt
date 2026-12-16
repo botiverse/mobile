@@ -6,6 +6,7 @@ import build.raft.app.network.sync.CanonicalMessageFoldInput
 import build.raft.app.network.sync.CanonicalMessageFoldKind
 import build.raft.app.network.sync.CanonicalMessageV2CanaryOutcome
 import build.raft.app.network.sync.CanonicalMessageV2CommitResult
+import build.raft.app.network.sync.CanonicalMessageV2DegradedActionMetadataRegistry
 import build.raft.app.network.sync.CanonicalMessageV2EnvelopeConversion
 import build.raft.app.network.sync.CanonicalMessageV2GenerationEngine
 import build.raft.app.network.sync.CanonicalMessageV2LiveCoverageTracker
@@ -15,6 +16,7 @@ import build.raft.app.network.sync.diagnosticsLabel
 import build.raft.app.network.sync.CanonicalMessageV2ThreadParent
 import build.raft.app.network.sync.DurablePartitionKey
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
+import build.raft.app.network.sync.degradedActionMetadataLabel
 import build.raft.app.network.sync.frameLabel
 import build.raft.app.network.sync.partialLabel
 import build.raft.app.network.sync.toCanonicalMessageV2Conversion
@@ -434,6 +436,14 @@ import kotlinx.atomicfu.locks.synchronized
         }
         return when (result) {
             CanonicalMessageV2CommitResult.Committed -> {
+                converted.degradedActionMetadataKind?.let { kind ->
+                    CanonicalMessageV2DegradedActionMetadataRegistry.record(
+                        partition = partition,
+                        scopeId = scope.scopeId,
+                        factId = converted.envelope.fact.id,
+                        kind = kind,
+                    )
+                }
                 val recent = recentLooseByFact.remove(key) ?: ArrayDeque()
                 recent.addLast(foldInput)
                 while (recent.size > RECENT_FRAMES_PER_FACT) recent.removeFirst()
@@ -442,7 +452,7 @@ import kotlinx.atomicfu.locks.synchronized
                 logger(
                     "canonical_v2_realtime outcome=loose server=${partition.serverId} scope=${scope.scopeId} " +
                         "scopeKind=${scope.scopeKind} ${foldInput.frameLabel()} tracker=${tracked.label()}" +
-                        converted.partialLabel(),
+                        converted.partialLabel() + converted.degradedActionMetadataLabel(),
                 )
                 CanonicalMessageV2RealtimeIngestOutcome.Loose
             }

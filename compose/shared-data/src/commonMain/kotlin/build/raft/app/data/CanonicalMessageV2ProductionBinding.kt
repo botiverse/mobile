@@ -24,6 +24,8 @@ import build.raft.app.network.sync.CanonicalMessageFoldKind
 import build.raft.app.network.sync.CanonicalMessageV2CanaryOutcome
 import build.raft.app.network.sync.CanonicalMessageV2CommitResult
 import build.raft.app.network.sync.CanonicalMessageV2Coverage
+import build.raft.app.network.sync.CanonicalMessageV2DegradedActionMetadataRegistry
+import build.raft.app.network.sync.CanonicalMessageV2EnvelopeConversion
 import build.raft.app.network.sync.CanonicalMessageV2SegmentAlgebra
 import build.raft.app.network.sync.CanonicalMessageV2SegmentSource
 import build.raft.app.network.sync.CanonicalMessageV2ThreadParent
@@ -45,7 +47,8 @@ import build.raft.app.network.sync.ThreadDurableEnterTicket
 import build.raft.app.network.sync.ThreadDurableEnteredPage
 import build.raft.app.network.sync.ThreadDurableRequestStamp
 import build.raft.app.network.sync.decodeCanonicalMessageWire
-import build.raft.app.network.sync.toCanonicalMessageV2Envelope
+import build.raft.app.network.sync.formatDegradedActionMetadataKindsSummary
+import build.raft.app.network.sync.toCanonicalMessageV2Conversion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
@@ -130,6 +133,7 @@ import kotlinx.serialization.json.intOrNull
     val rejectedSeqs: Set<Long>,
     val rejectedWithoutSeq: Int,
     val firstRefusal: String?,
+    val degradedActionMetadataKindByFactId: Map<String, String> = emptyMap(),
 ) {
     /** A left-out row with no seq cannot be split around: the page proves no range. */
     val claimable: Boolean get() = rejectedWithoutSeq == 0
@@ -258,6 +262,7 @@ import kotlinx.serialization.json.intOrNull
                 partition, threadChannelId, envelopes.map { it.fact.seq } + rows.rejectedSeqs, pageLimit, messageWindow, historyLimited,
             )?.takeIf { rows.claimable },
             excludedSeqs = rows.rejectedSeqs,
+            degradedActionMetadataKindByFactId = rows.degradedActionMetadataKindByFactId,
         )
     }
 
@@ -346,6 +351,7 @@ import kotlinx.serialization.json.intOrNull
             parentMessageId = replyParent?.rootMessageId,
         )
         val envelopes = mutableListOf<CanonicalMessageEnvelopeV2>()
+        val degradedActionMetadataKindByFactId = linkedMapOf<String, String>()
         val rejectedSeqs = mutableSetOf<Long>()
         var rejectedWithoutSeq = 0
         var firstRefusal: String? = null
@@ -379,15 +385,26 @@ import kotlinx.serialization.json.intOrNull
                 )
                 return@forEach reject(raw, "canonical_v2_snapshot_not_full_v6")
             }
-            val envelope = CanonicalMessageFoldInput.from(CanonicalMessageFoldKind.Updated, carry)
-                .toCanonicalMessageV2Envelope(
+            val conversion = CanonicalMessageFoldInput.from(CanonicalMessageFoldKind.Updated, carry)
+                .toCanonicalMessageV2Conversion(
                     partition = partition,
                     replyCount = replyCount,
                     producerContextOverride = context,
-                ) ?: return@forEach reject(raw, "canonical_v2_snapshot_not_full_v6")
-            envelopes += envelope
+                )
+            val converted = conversion as? CanonicalMessageV2EnvelopeConversion.Converted
+                ?: return@forEach reject(raw, "canonical_v2_snapshot_not_full_v6")
+            envelopes += converted.envelope
+            converted.degradedActionMetadataKind?.let { kind ->
+                degradedActionMetadataKindByFactId[converted.envelope.fact.id] = kind
+            }
         }
-        return CanonicalMessageV2PageRows(envelopes, rejectedSeqs, rejectedWithoutSeq, firstRefusal)
+        return CanonicalMessageV2PageRows(
+            envelopes = envelopes,
+            rejectedSeqs = rejectedSeqs,
+            rejectedWithoutSeq = rejectedWithoutSeq,
+            firstRefusal = firstRefusal,
+            degradedActionMetadataKindByFactId = degradedActionMetadataKindByFactId,
+        )
     }
 
     /**
@@ -629,6 +646,7 @@ import kotlinx.serialization.json.intOrNull
             )?.takeIf { rows.claimable }
             val atHead = coverage?.excluding(rows.rejectedSeqs)?.lastOrNull()?.headAtVerify == true
             val leftOut = rows.firstRefusal?.let { " left_out=${rows.rejectedSeqs.size + rows.rejectedWithoutSeq} reason=$it" }.orEmpty()
+            val degradedSummary = formatDegradedActionMetadataKindsSummary(rows.degradedActionMetadataKindByFactId)
             val cursorParent = threadParent?.let {
                 CanonicalMessageV2ThreadParent(it.parentScopeKind, it.parentScopeId, it.rootMessageId)
             }
@@ -657,10 +675,18 @@ import kotlinx.serialization.json.intOrNull
                     val headVoided = atHead && result == CanonicalMessageV2CommitResult.Committed && !commit.baselineAdmitted
                     log(
                         result.wireOutcome(rows.envelopes.size) + leftOut +
+                            (if (result == CanonicalMessageV2CommitResult.Committed) degradedSummary else "") +
                             (if (!atHead) " coverage=${coverage?.let { "not_head" } ?: "none"}" else "") +
                             (if (headVoided) " head_claim=stale_epoch" else ""),
                     )
                     if (result == CanonicalMessageV2CommitResult.Committed) {
+                        if (rows.degradedActionMetadataKindByFactId.isNotEmpty()) {
+                            CanonicalMessageV2DegradedActionMetadataRegistry.recordBatch(
+                                partition = partition,
+                                scopeId = scopeId,
+                                kindsByFactId = rows.degradedActionMetadataKindByFactId,
+                            )
+                        }
                         val baseline = ticket.baseline
                         if (baseline != null && commit.baselineAdmitted) {
                             val committed = generationEngine.currentCursor(scope)
@@ -862,7 +888,19 @@ import kotlinx.serialization.json.intOrNull
                     )
                     when (result) {
                         CanonicalMessageV2CommitResult.Committed -> {
-                            log("committed", rangeOutcome(before, generationEngine.storedSegments(scope)), frame.envelopes.size)
+                            if (loaded.degradedActionMetadataKindByFactId.isNotEmpty()) {
+                                CanonicalMessageV2DegradedActionMetadataRegistry.recordBatch(
+                                    partition = partition,
+                                    scopeId = threadChannelId,
+                                    kindsByFactId = loaded.degradedActionMetadataKindByFactId,
+                                )
+                            }
+                            log(
+                                "committed",
+                                rangeOutcome(before, generationEngine.storedSegments(scope)) +
+                                    formatDegradedActionMetadataKindsSummary(loaded.degradedActionMetadataKindByFactId),
+                                frame.envelopes.size,
+                            )
                             canary.onExternalCommit(frame.scope)
                         }
                         else -> skip(result.wireOutcome(frame.envelopes.size))
@@ -1052,8 +1090,24 @@ import kotlinx.serialization.json.intOrNull
                     excludedSeqs = rows.rejectedSeqs,
                     expectedHeadEpoch = expectedHeadEpoch,
                 )
-                log(result.wireOutcome(write.envelopes.size))
-                if (result == CanonicalMessageV2CommitResult.Committed) reportCommitToCanary(scope, before, write)
+                val committedDegraded =
+                    if (result != CanonicalMessageV2CommitResult.Committed || rows.degradedActionMetadataKindByFactId.isEmpty()) {
+                        emptyMap()
+                    } else {
+                        val committedIds = write.envelopes.mapTo(hashSetOf()) { it.fact.id }
+                        rows.degradedActionMetadataKindByFactId.filterKeys { it in committedIds }
+                    }
+                log(result.wireOutcome(write.envelopes.size) + formatDegradedActionMetadataKindsSummary(committedDegraded))
+                if (result == CanonicalMessageV2CommitResult.Committed) {
+                    if (committedDegraded.isNotEmpty()) {
+                        CanonicalMessageV2DegradedActionMetadataRegistry.recordBatch(
+                            partition = partition,
+                            scopeId = scopeId,
+                            kindsByFactId = committedDegraded,
+                        )
+                    }
+                    reportCommitToCanary(scope, before, write)
+                }
             } catch (poisoned: CanonicalMessageV2ScopePoisoned) {
                 log("poisoned ${poisoned.diagnosticsLabel()}")
             }
@@ -1234,6 +1288,7 @@ import kotlinx.serialization.json.intOrNull
         val pageMin = pageSeqs.min()
         val pageMax = pageSeqs.max()
         val leftOut = rows.firstRefusal?.let { " left_out=${rows.rejectedSeqs.size + rows.rejectedWithoutSeq} reason=$it" }.orEmpty()
+        val degradedSummary = formatDegradedActionMetadataKindsSummary(rows.degradedActionMetadataKindByFactId)
 
         generationEngine.withScopeWriter(scope) {
             if (!stillCurrent()) return@withScopeWriter log("identity_changed")
@@ -1269,12 +1324,19 @@ import kotlinx.serialization.json.intOrNull
                 }
                 val outcome = if (result == CanonicalMessageV2CommitResult.Committed) {
                     "${rangeOutcome(before, generationEngine.storedSegments(scope))} new=$pageMin..$pageMax " +
-                        result.wireOutcome(envelopes.size) + leftOut
+                        result.wireOutcome(envelopes.size) + leftOut + degradedSummary
                 } else {
                     result.wireOutcome(envelopes.size)
                 }
                 log(outcome)
                 if (result == CanonicalMessageV2CommitResult.Committed) {
+                    if (rows.degradedActionMetadataKindByFactId.isNotEmpty()) {
+                        CanonicalMessageV2DegradedActionMetadataRegistry.recordBatch(
+                            partition = partition,
+                            scopeId = channelId,
+                            kindsByFactId = rows.degradedActionMetadataKindByFactId,
+                        )
+                    }
                     val frame = committedFrame
                     // Only a page admitted as the baseline (its head claim not voided by a horizonReset since
                     // [expectedHeadEpoch] was read) makes the window continuous.
@@ -1404,9 +1466,28 @@ import kotlinx.serialization.json.intOrNull
                     expectedHeadEpoch = expectedHeadEpoch,
                 )
                 if (result == CanonicalMessageV2CommitResult.Committed) {
+                    val committedDegraded =
+                        if (rows.degradedActionMetadataKindByFactId.isEmpty()) {
+                            emptyMap()
+                        } else {
+                            val committedIds = write.envelopes.mapTo(hashSetOf()) { it.fact.id }
+                            rows.degradedActionMetadataKindByFactId.filterKeys { it in committedIds }
+                        }
+                    if (committedDegraded.isNotEmpty()) {
+                        CanonicalMessageV2DegradedActionMetadataRegistry.recordBatch(
+                            partition = partition,
+                            scopeId = channelId,
+                            kindsByFactId = committedDegraded,
+                        )
+                    }
                     val after = generationEngine.storedSegments(scope)
                     val headChanged = CanonicalMessageV2SegmentAlgebra.head(before) != CanonicalMessageV2SegmentAlgebra.head(after)
-                    log("committed", if (headChanged) "head_extended" else "island_stored", write.envelopes.size)
+                    log(
+                        "committed",
+                        (if (headChanged) "head_extended" else "island_stored") +
+                            formatDegradedActionMetadataKindsSummary(committedDegraded),
+                        write.envelopes.size,
+                    )
                     reportCommitToCanary(scope, before, write)
                 } else {
                     skip(result.wireOutcome(write.envelopes.size))

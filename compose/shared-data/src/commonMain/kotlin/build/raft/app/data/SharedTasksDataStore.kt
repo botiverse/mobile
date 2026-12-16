@@ -348,6 +348,13 @@ private data class SharedTasksDataStoreState(
     val channelSnapshots: Map<SharedTasksChannelKey, TaskSnapshot> = emptyMap(),
     val channelSnapshotStatuses: Map<SharedTasksChannelKey, SharedTasksDataStoreStatus> = emptyMap(),
     val channelSnapshotRevisions: Map<SharedTasksChannelKey, Long> = emptyMap(),
+    /**
+     * Read-only disk-cached channel snapshots pre-warmed before a durable conversation first frame
+     * (#proj-mobile:#687). Consulted ONLY when both [channelSnapshots] and [serverSnapshots] are
+     * absent; never persisted back, never treated as authoritative, and dropped as soon as any
+     * live channel or server snapshot arrives or access is revoked.
+     */
+    val offlineChannelStandIns: Map<SharedTasksChannelKey, TaskSnapshot> = emptyMap(),
     val projectionRevision: Long = 0L,
     val mutationRevision: Long = 0L,
     val taskMutations: Map<SharedTasksTaskKey, SharedTasksTaskMutation> = emptyMap(),
@@ -796,6 +803,7 @@ private fun SharedTasksDataStoreState.projectTaskMutation(
         serverSnapshots = serverSnapshots + (serverId to serverSnapshot),
         serverSnapshotStatuses = serverSnapshotStatuses + (serverId to serverSnapshotStatus),
         serverSnapshotRevisions = serverSnapshotRevisions + (serverId to nextProjectionRevision),
+        offlineChannelStandIns = offlineChannelStandIns.filterKeys { it.serverId != serverId },
         channelSnapshots =
             channelSnapshots
                 .mapValues { (key, snapshot) ->
@@ -959,6 +967,7 @@ private fun SharedTasksDataStoreState.removeTaskState(
     return copy(
         serverSnapshots = serverSnapshots.removeTaskFromAll(taskId),
         channelSnapshots = channelSnapshots.removeTaskFromAll(taskId),
+        offlineChannelStandIns = offlineChannelStandIns.removeTaskFromAll(taskId),
         serverSnapshotRevisions =
             serverSnapshotRevisions.let { revisions ->
                 if (revisions.containsKey(serverId)) {
@@ -1066,9 +1075,18 @@ private fun SharedTasksDataStoreState.removeTaskFromChannelState(
                 revision
             }
         }
+    val nextOfflineChannelStandIns =
+        offlineChannelStandIns.mapValues { (key, snapshot) ->
+            when {
+                key.serverId != serverId -> snapshot
+                key.channelId == normalizedChannelId -> snapshot.remove(taskId)
+                else -> snapshot
+            }
+        }
     return copy(
         serverSnapshots = nextServerSnapshots,
         channelSnapshots = nextChannelSnapshots,
+        offlineChannelStandIns = nextOfflineChannelStandIns,
         serverSnapshotRevisions = nextServerSnapshotRevisions,
         channelSnapshotRevisions = nextChannelSnapshotRevisions,
         projectionRevision = nextProjectionRevision,
@@ -1253,6 +1271,7 @@ private data class ExactChannelSnapshotFreshness(
                         current.copy(
                             serverSnapshots = current.serverSnapshots - normalizedServerId,
                             serverSnapshotStatuses = current.serverSnapshotStatuses - normalizedServerId,
+                            offlineChannelStandIns = current.offlineChannelStandIns.filterKeys { it.serverId != normalizedServerId },
                         )
                     is SharedTasksScope.Channel -> {
                         val channelId = scope.channelId.value.normalizedTasksStoreId()
@@ -1260,6 +1279,7 @@ private data class ExactChannelSnapshotFreshness(
                         current.copy(
                             channelSnapshots = current.channelSnapshots.filterKeys(keep),
                             channelSnapshotStatuses = current.channelSnapshotStatuses.filterKeys(keep),
+                            offlineChannelStandIns = current.offlineChannelStandIns.filterKeys(keep),
                         )
                     }
                 }
@@ -1277,6 +1297,7 @@ private data class ExactChannelSnapshotFreshness(
                 channelSnapshots = current.channelSnapshots.filterKeys { it.serverId != normalizedServerId },
                 channelSnapshotStatuses = current.channelSnapshotStatuses.filterKeys { it.serverId != normalizedServerId },
                 channelSnapshotRevisions = current.channelSnapshotRevisions.filterKeys { it.serverId != normalizedServerId },
+                offlineChannelStandIns = current.offlineChannelStandIns.filterKeys { it.serverId != normalizedServerId },
                 taskMutations = current.taskMutations.filterKeys { it.serverId != normalizedServerId },
                 statusMutations = current.statusMutations.filterKeys { it.serverId != normalizedServerId },
                 taskProjectionRoutes = current.taskProjectionRoutes.filterKeys { it.serverId != normalizedServerId },
@@ -1327,7 +1348,9 @@ private data class ExactChannelSnapshotFreshness(
      */
     suspend fun currentOwnerSnapshot(): SharedTasksOwnerSnapshot {
         bindCurrentOwnerIdentity()
-        return SharedTasksOwnerSnapshot(identity = ownerIdentity, generation = ownerGeneration)
+        return loadMutex.withLock {
+            SharedTasksOwnerSnapshot(identity = ownerIdentity, generation = ownerGeneration)
+        }
     }
 
     suspend fun clearOwnerData() {
@@ -1413,6 +1436,8 @@ private data class ExactChannelSnapshotFreshness(
                         authoritativeServerSnapshotRevisions =
                             base.authoritativeServerSnapshotRevisions +
                                 (normalizedServerId to nextProjectionRevision),
+                        offlineChannelStandIns =
+                            base.offlineChannelStandIns.filterKeys { it.serverId != normalizedServerId },
                         projectionRevision = nextProjectionRevision
                     )
                 }
@@ -1499,6 +1524,7 @@ private data class ExactChannelSnapshotFreshness(
                                 (channelKey to SharedTasksDataStoreStatus.Loaded),
                         channelSnapshotRevisions =
                             base.channelSnapshotRevisions + (channelKey to channelSnapshotRevision),
+                        offlineChannelStandIns = base.offlineChannelStandIns - channelKey,
                         projectionRevision = nextProjectionRevision
                     )
                 }
@@ -2130,6 +2156,7 @@ private data class ExactChannelSnapshotFreshness(
                         channelSnapshots = current.channelSnapshots.filterKeys(keepChannel),
                         channelSnapshotStatuses = current.channelSnapshotStatuses.filterKeys(keepChannel),
                         channelSnapshotRevisions = current.channelSnapshotRevisions.filterKeys(keepChannel),
+                        offlineChannelStandIns = current.offlineChannelStandIns.filterKeys(keepChannel),
                         statusMutations = nextStatusMutations,
                         taskProjectionRoutes = nextRoutes,
                         canonicalTaskFacts = current.canonicalTaskFacts.filterKeys { it in routedTaskIds },
@@ -2365,6 +2392,87 @@ private data class ExactChannelSnapshotFreshness(
         )
     }
 
+    /**
+     * Pre-warms a read-only offline stand-in for ([serverId], [channelId]) from [offlineLists]
+     * before a durable conversation first frame renders (#proj-mobile:#687), so messages that
+     * already have linked tasks or Task v2 chip lists render them on Frame 1 instead of expanding
+     * once network refreshes finish.
+     *
+     * Guardrails:
+     * - No-op when any live channel snapshot, server snapshot, or offline stand-in is already held.
+     * - Fenced on both owner identity and owner generation across the off-thread disk read.
+     * - Never overwrites live data, never sets `Loaded`, never re-persists to [offlineLists], and
+     *   never marks [isExactChannelSnapshotFresh] true.
+     */
+    @RaftCoreInternalApi suspend fun prewarmOfflineChannelProjectionIfEmpty(
+        serverId: String,
+        channelId: ChannelId,
+        expectedOwnerIdentity: String? = null,
+    ): Boolean {
+        val lists = offlineLists ?: return false
+        val normalizedServerId = serverId.normalizedTasksStoreId() ?: return false
+        val normalizedChannelId = channelId.value.normalizedTasksStoreId() ?: return false
+        val channelScope = SharedTasksScope.Channel(ChannelId(normalizedChannelId))
+        val channelKey = SharedTasksChannelKey(serverId = normalizedServerId, channelId = normalizedChannelId)
+        val ownerSnap = currentOwnerSnapshot()
+        val normalizedExpectedOwner = expectedOwnerIdentity?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalizedExpectedOwner != null && ownerSnap.identity != normalizedExpectedOwner) return false
+        val owner = TasksOfflineOwner.fromOwnerIdentity(ownerSnap.identity) ?: return false
+        val channelListId = channelScope.offlineListId()
+        if (offlineBlocked(normalizedServerId, channelListId)) return false
+        val currentBefore = state.value
+        if (
+            currentBefore.channelSnapshots[channelKey] != null ||
+            currentBefore.serverSnapshots[normalizedServerId] != null ||
+            currentBefore.offlineChannelStandIns[channelKey] != null
+        ) {
+            return false
+        }
+        var usedServerFallback = false
+        val tasks =
+            runCatchingPreservingCancellation {
+                val exact = lists.read(owner, normalizedServerId, channelScope)?.tasks
+                if (!exact.isNullOrEmpty()) {
+                    exact
+                } else if (!offlineBlocked(normalizedServerId, SharedTasksScope.Server.offlineListId())) {
+                    usedServerFallback = true
+                    lists.read(owner, normalizedServerId, SharedTasksScope.Server)
+                        ?.tasks
+                        ?.filter { task -> task.channelId?.value.normalizedTasksStoreId() == normalizedChannelId }
+                        .orEmpty()
+                } else {
+                    emptyList()
+                }
+            }.getOrNull().orEmpty()
+        if (tasks.isEmpty()) return false
+        val standIn = TaskSnapshot(tasks = tasks, summaryCounts = tasks.summaryCounts())
+        // Pre-warm indexes off the UI thread before exposing the stand-in to Compose collectors.
+        standIn.projectionIndex
+        var committed = false
+        loadMutex.withLock {
+            if (ownerGeneration != ownerSnap.generation || ownerIdentity != ownerSnap.identity) return@withLock
+            if (offlineBlocked(normalizedServerId, channelListId)) return@withLock
+            if (usedServerFallback && offlineBlocked(normalizedServerId, SharedTasksScope.Server.offlineListId())) {
+                return@withLock
+            }
+            state.update { current ->
+                if (
+                    current.channelSnapshots[channelKey] != null ||
+                    current.serverSnapshots[normalizedServerId] != null ||
+                    current.offlineChannelStandIns[channelKey] != null
+                ) {
+                    current
+                } else {
+                    committed = true
+                    current.copy(
+                        offlineChannelStandIns = current.offlineChannelStandIns + (channelKey to standIn),
+                    )
+                }
+            }
+        }
+        return committed
+    }
+
     private fun SharedTasksDataStoreState.selectChannelProjection(
         serverId: String?,
         channelId: String?,
@@ -2399,7 +2507,11 @@ private data class ExactChannelSnapshotFreshness(
         val serverStatus = serverSnapshotStatuses[normalizedServerId]
         if (serverSnapshot == null) {
             return if (exactChannelSnapshot == null) {
-                SharedTasksProjectionSlice()
+                offlineChannelStandIns[exactChannelKey]?.projectionSlice(
+                    status = SharedTasksDataStoreStatus.Partial,
+                    isExactScopeLoaded = false,
+                    needsCanonicalRefetch = hasCanonicalConflictForServer(normalizedServerId),
+                ) ?: SharedTasksProjectionSlice()
             } else {
                 exactChannelSnapshot.projectionSlice(
                     status = exactChannelStatus ?: SharedTasksDataStoreStatus.Partial,

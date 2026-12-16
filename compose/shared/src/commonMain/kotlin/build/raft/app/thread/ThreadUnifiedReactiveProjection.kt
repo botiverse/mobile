@@ -4,6 +4,7 @@ package build.raft.app.thread
 
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.data.QuestionAskActionCardType
+import build.raft.app.data.isCanonicalV2UnpersistedActionMetadataKey
 import build.raft.app.data.isOlderActionCardCopy
 import build.raft.app.data.isTerminalState
 import build.raft.app.data.messageMetadataHasActionCard
@@ -371,6 +372,7 @@ private fun mergeReactiveCanonicalMessage(
             deletedBy = incoming.deletedBy ?: existing.deletedBy,
             body = incoming.body,
             bodyRevision = mergedRev,
+            metadata = emptyMap(),
             activityPreviewSeed = false,
             activityPreviewTruncated = false,
         ).withoutRetractedContent()
@@ -475,7 +477,27 @@ private fun mergeReactiveV2ActionCardMetadata(
     v2Card: CanonicalActionMetadataV2.ActionCard?,
     incomingIsOlderActionCard: Boolean,
 ): Map<String, String> {
-    if (v2Card == null || !messageMetadataHasActionCard(incoming.metadata) || !messageMetadataHasActionCard(existing.metadata)) {
+    if (v2Card == null) {
+        // #proj-mobile:#687: schema-v6 V2 only persists `action-card` and `forwarded-bundle`;
+        // non-v6 kinds (`message-card`, `task-assignment`, `task-status`, `system-notice`, ...)
+        // are degraded to `actionMetadata = null` on write, so `incoming.metadata` is empty.
+        // Never wipe already-rendered non-action-card metadata off a live (non-retracted) row
+        // when a reactive V2 update (e.g. replyCount or edit) merges into it, while still
+        // letting removed `actionCard.*` or ad-hoc metadata keys clear cleanly.
+        if (
+            incoming.metadata.isEmpty() &&
+            !incoming.isRetracted &&
+            !messageMetadataHasActionCard(existing.metadata) &&
+            existing.metadata.isNotEmpty()
+        ) {
+            val preserved = existing.metadata.filterKeys(::isCanonicalV2UnpersistedActionMetadataKey)
+            if (preserved.isNotEmpty()) {
+                return if (preserved.size == existing.metadata.size) existing.metadata else preserved
+            }
+        }
+        return incoming.metadata
+    }
+    if (!messageMetadataHasActionCard(incoming.metadata) || !messageMetadataHasActionCard(existing.metadata)) {
         return incoming.metadata
     }
     if (incomingIsOlderActionCard) {

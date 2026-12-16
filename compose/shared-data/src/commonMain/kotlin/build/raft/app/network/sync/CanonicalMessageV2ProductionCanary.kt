@@ -69,6 +69,8 @@ sealed interface CanonicalMessageV2SnapshotLoadResult {
         val coverage: CanonicalMessageV2Coverage? = null,
         /** Phase 2b: page rows that could not be stored; [coverage] is split around them. */
         val excludedSeqs: Set<Long> = emptySet(),
+        /** #proj-mobile:#687: unrecognized `actionMetadata.kind` values degraded to `null` during page decode. */
+        val degradedActionMetadataKindByFactId: Map<String, String> = emptyMap(),
     ) : CanonicalMessageV2SnapshotLoadResult
     data class Unavailable(val diagnostic: String) : CanonicalMessageV2SnapshotLoadResult
 }
@@ -711,10 +713,18 @@ private const val THREAD_JOIN_CONFIRMATION_BUFFER = 16
         ) ?: return CanonicalMessageV2AppendResult.Failed("write_failed")
         return when (result) {
             CanonicalMessageV2CommitResult.Committed -> {
+                converted.degradedActionMetadataKind?.let { kind ->
+                    CanonicalMessageV2DegradedActionMetadataRegistry.record(
+                        partition = scope.partition,
+                        scopeId = scope.scopeId,
+                        factId = envelope.fact.id,
+                        kind = kind,
+                    )
+                }
                 stateMutex.withLock { state.cursor = generationEngine.currentCursor(scope) ?: advanced }
                 logger(
                     "canonical_v2_canary written server=${scope.serverId} scope=${scope.scopeId} source=incremental" +
-                        scope.kindLabel() + converted.partialLabel(),
+                        scope.kindLabel() + converted.partialLabel() + converted.degradedActionMetadataLabel(),
                 )
                 CanonicalMessageV2AppendResult.Committed
             }
@@ -816,13 +826,21 @@ private const val THREAD_JOIN_CONFIRMATION_BUFFER = 16
                 CanonicalMessageV2CanaryOutcome.Held("canonical_v2_write_failed")
             }
             CanonicalMessageV2CommitResult.Committed -> {
+                converted.degradedActionMetadataKind?.let { kind ->
+                    CanonicalMessageV2DegradedActionMetadataRegistry.record(
+                        partition = scope.partition,
+                        scopeId = scope.scopeId,
+                        factId = converted.envelope.fact.id,
+                        kind = kind,
+                    )
+                }
                 stateMutex.withLock {
                     state.cursor = generationEngine.currentCursor(scope) ?: cursor
                     state.recordCommitted(delivery)
                 }
                 logger(
                     "canonical_v2_canary written server=${scope.serverId} scope=${scope.scopeId} source=updated" +
-                        scope.kindLabel() + converted.partialLabel(),
+                        scope.kindLabel() + converted.partialLabel() + converted.degradedActionMetadataLabel(),
                 )
                 CanonicalMessageV2CanaryOutcome.Committed
             }
@@ -1608,10 +1626,16 @@ private fun replyParentMismatchOrNull(
     /**
      * [unknownFields] (task #14a, only with `allowPartial`): the allowed aggregates the frame did not carry;
      * the envelope holds neutral placeholders for them. Empty = a full fact.
+     *
+     * [degradedActionMetadataKind] (#proj-mobile:#687 / #raft-architecture:#79): when the producer carried an
+     * `actionMetadata` object whose `kind` is not in the schema-v6 closed set (`action-card` / `forwarded-bundle`),
+     * the message is still persisted with `actionMetadata = null` (ordinary message, no hole in `rejectedSeqs`) and
+     * the unrecognized `kind` is recorded here so it can be counted and refreshed once schema v7 covers it.
      */
     data class Converted(
         val envelope: CanonicalMessageEnvelopeV2,
         val unknownFields: Set<MessageAggregateField> = emptySet(),
+        val degradedActionMetadataKind: String? = null,
     ) : CanonicalMessageV2EnvelopeConversion
 
     data class NotFull(val detail: String) : CanonicalMessageV2EnvelopeConversion
@@ -1624,6 +1648,135 @@ private fun replyParentMismatchOrNull(
 @RaftCoreInternalApi fun CanonicalMessageV2EnvelopeConversion.Converted.partialLabel(): String =
     if (unknownFields.isEmpty()) ""
     else " partial=" + CANONICAL_MESSAGE_V2_ALLOWED_UNKNOWN_FRAME_AGGREGATES.filter { it in unknownFields }.joinToString(",") { it.name }
+
+/** ` degraded_action_kind=<kind>` when an unrecognized `actionMetadata.kind` was degraded to `null`. */
+@RaftCoreInternalApi fun CanonicalMessageV2EnvelopeConversion.Converted.degradedActionMetadataLabel(): String =
+    degradedActionMetadataKind?.let { " degraded_action_kind=${sanitizeDegradedActionMetadataKind(it)}" }.orEmpty()
+
+/** ` degraded_action_kinds=<kind>:<count>,...` for a page/batch commit with degraded kinds, else `""`. */
+@RaftCoreInternalApi fun formatDegradedActionMetadataKindsSummary(kindsByFactId: Map<String, String>): String {
+    if (kindsByFactId.isEmpty()) return ""
+    val counts = LinkedHashMap<String, Int>()
+    kindsByFactId.values.forEach { raw ->
+        val safe = sanitizeDegradedActionMetadataKind(raw)
+        counts[safe] = (counts[safe] ?: 0) + 1
+    }
+    return " degraded_action_kinds=" + counts.entries.sortedBy { it.key }.joinToString(",") { (k, v) -> "$k:$v" }
+}
+
+private const val DEGRADED_ACTION_KIND_MAX_LEN = 64
+
+private fun sanitizeDegradedActionMetadataKind(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return "unknown"
+    val capped = if (trimmed.length > DEGRADED_ACTION_KIND_MAX_LEN) trimmed.substring(0, DEGRADED_ACTION_KIND_MAX_LEN) else trimmed
+    return buildString(capped.length) {
+        for (ch in capped) {
+            append(if (ch.isLetterOrDigit() || ch == '-' || ch == '_' || ch == '.' || ch == ':') ch else '_')
+        }
+    }
+}
+
+/**
+ * Process-local bounded record of V2 durable rows whose unrecognized `actionMetadata.kind` was degraded to `null`
+ * at the schema-v6 write gate (#proj-mobile:#687 / #raft-architecture:#79). Keeps per-row kinds (bounded LRU) so
+ * scopes can see which rows need refresh when schema v7 lands, plus monotonic per-kind counts for diagnostics.
+ */
+@RaftCoreInternalApi object CanonicalMessageV2DegradedActionMetadataRegistry {
+    private const val MAX_TRACKED_ROWS = 2048
+    private const val MAX_TRACKED_KINDS = 128
+    private const val OVERFLOW_KIND = "other"
+
+    private data class RowKey(
+        val partition: DurablePartitionKey,
+        val scopeId: String,
+        val factId: String,
+    )
+
+    private val lock = SynchronizedObject()
+    private val rows = LinkedHashMap<RowKey, String>()
+    private val counts = LinkedHashMap<String, Long>()
+
+    fun record(partition: DurablePartitionKey, scopeId: String, factId: String, kind: String) {
+        val safeKind = sanitizeDegradedActionMetadataKind(kind)
+        val key = RowKey(partition = partition, scopeId = scopeId, factId = factId)
+        synchronized(lock) {
+            rows.remove(key)
+            rows[key] = safeKind
+            while (rows.size > MAX_TRACKED_ROWS) {
+                rows.remove(rows.keys.first())
+            }
+            val countKey = if (safeKind in counts || counts.size < MAX_TRACKED_KINDS) safeKind else OVERFLOW_KIND
+            counts[countKey] = (counts[countKey] ?: 0L) + 1L
+        }
+    }
+
+    fun recordBatch(partition: DurablePartitionKey, scopeId: String, kindsByFactId: Map<String, String>) {
+        if (kindsByFactId.isEmpty()) return
+        synchronized(lock) {
+            kindsByFactId.forEach { (factId, rawKind) ->
+                val safeKind = sanitizeDegradedActionMetadataKind(rawKind)
+                val key = RowKey(partition = partition, scopeId = scopeId, factId = factId)
+                rows.remove(key)
+                rows[key] = safeKind
+                while (rows.size > MAX_TRACKED_ROWS) {
+                    rows.remove(rows.keys.first())
+                }
+                val countKey = if (safeKind in counts || counts.size < MAX_TRACKED_KINDS) safeKind else OVERFLOW_KIND
+                counts[countKey] = (counts[countKey] ?: 0L) + 1L
+            }
+        }
+    }
+
+    fun recordedKind(partition: DurablePartitionKey, scopeId: String, factId: String): String? =
+        synchronized(lock) { rows[RowKey(partition, scopeId, factId)] }
+
+    fun recordedFactsInScope(partition: DurablePartitionKey, scopeId: String): Map<String, String> =
+        synchronized(lock) {
+            buildMap {
+                rows.forEach { (key, kind) ->
+                    if (key.partition == partition && key.scopeId == scopeId) put(key.factId, kind)
+                }
+            }
+        }
+
+    fun countsByKind(): Map<String, Long> = synchronized(lock) { LinkedHashMap(counts) }
+
+    fun clearPartition(partition: DurablePartitionKey) {
+        synchronized(lock) {
+            val toRemove = rows.keys.filter { it.partition == partition }
+            toRemove.forEach { rows.remove(it) }
+        }
+    }
+
+    fun clearScopes(scopes: Set<SyncScopeKey>) {
+        if (scopes.isEmpty()) return
+        val scopePairs = scopes.mapTo(hashSetOf()) { it.partition to it.scopeId }
+        synchronized(lock) {
+            val toRemove = rows.keys.filter { (it.partition to it.scopeId) in scopePairs }
+            toRemove.forEach { rows.remove(it) }
+        }
+    }
+
+    fun clearPrincipal(environmentId: String? = null, principalId: String? = null) {
+        val cleanEnv = environmentId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanPrincipal = principalId?.trim()?.takeIf { it.isNotEmpty() }
+        synchronized(lock) {
+            val toRemove = rows.keys.filter { key ->
+                (cleanEnv == null || key.partition.environmentId == cleanEnv) &&
+                    (cleanPrincipal == null || key.partition.principalId == cleanPrincipal)
+            }
+            toRemove.forEach { rows.remove(it) }
+        }
+    }
+
+    fun clearForTests() {
+        synchronized(lock) {
+            rows.clear()
+            counts.clear()
+        }
+    }
+}
 
 /**
  * The optional aggregates a realtime frame must carry (explicit wire keys) before it can become a full-V2
@@ -1700,8 +1853,28 @@ private fun replyParentMismatchOrNull(
         ) as? ReactionNormalizationOutcome.Normalized ?: return notFull("invalid=reactions")
         normalized.value.sharedFact
     }
-    val actionMetadata = row.actionMetadata.toCanonicalActionMetadataV2OrNull()
-        ?: if (row.actionMetadata != null) return notFull("invalid=actionMetadata") else null
+    val actionResolution = resolveCanonicalActionMetadataProducer(row.actionMetadata)
+    val actionMetadata: CanonicalActionMetadataV2?
+    val degradedActionMetadataKind: String?
+    when (actionResolution) {
+        CanonicalActionMetadataProducerResolution.None -> {
+            actionMetadata = null
+            degradedActionMetadataKind = null
+        }
+        is CanonicalActionMetadataProducerResolution.Supported -> {
+            actionMetadata = actionResolution.value
+            degradedActionMetadataKind = null
+        }
+        is CanonicalActionMetadataProducerResolution.UnknownKind -> {
+            // #proj-mobile:#687 / #raft-architecture:#79: do not drop rows with unrecognized
+            // `actionMetadata.kind` into `rejectedSeqs` (which leaves durable holes and causes
+            // full-row inserts on reopen). Persist as an ordinary schema-v6 row (`actionMetadata = null`)
+            // and record the kind so the row can be refreshed once schema v7 covers it.
+            actionMetadata = null
+            degradedActionMetadataKind = actionResolution.kind
+        }
+        CanonicalActionMetadataProducerResolution.Invalid -> return notFull("invalid=actionMetadata")
+    }
     val fact = CanonicalMessageNodeV2(
         id = row.id,
         seq = row.seq,
@@ -1749,7 +1922,11 @@ private fun replyParentMismatchOrNull(
         )
     ) {
         is CanonicalMessageV2NormalizationResult.Normalized ->
-            CanonicalMessageV2EnvelopeConversion.Converted(normalized.envelope, unknown)
+            CanonicalMessageV2EnvelopeConversion.Converted(
+                envelope = normalized.envelope,
+                unknownFields = unknown,
+                degradedActionMetadataKind = degradedActionMetadataKind,
+            )
         is CanonicalMessageV2NormalizationResult.Rejected -> notFull("invalid=normalize:${normalized.diagnostic}")
     }
 }
@@ -1836,6 +2013,29 @@ private data class CanonicalForwardedAttachmentProducer(
     val width: Int? = null,
     val height: Int? = null,
 )
+
+private sealed interface CanonicalActionMetadataProducerResolution {
+    data object None : CanonicalActionMetadataProducerResolution
+
+    data class Supported(val value: CanonicalActionMetadataV2) : CanonicalActionMetadataProducerResolution
+
+    data class UnknownKind(val kind: String) : CanonicalActionMetadataProducerResolution
+
+    data object Invalid : CanonicalActionMetadataProducerResolution
+}
+
+private fun resolveCanonicalActionMetadataProducer(element: JsonElement?): CanonicalActionMetadataProducerResolution {
+    if (element == null || element is JsonNull) return CanonicalActionMetadataProducerResolution.None
+    val root = element as? JsonObject ?: return CanonicalActionMetadataProducerResolution.Invalid
+    val kind = (root["kind"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
+        ?: return CanonicalActionMetadataProducerResolution.Invalid
+    if (kind == "action-card" || kind == "forwarded-bundle") {
+        val supported = element.toCanonicalActionMetadataV2OrNull()
+            ?: return CanonicalActionMetadataProducerResolution.Invalid
+        return CanonicalActionMetadataProducerResolution.Supported(supported)
+    }
+    return CanonicalActionMetadataProducerResolution.UnknownKind(kind)
+}
 
 private fun JsonElement?.toCanonicalActionMetadataV2OrNull(): CanonicalActionMetadataV2? {
     val element = this ?: return null
