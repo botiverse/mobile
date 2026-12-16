@@ -27,7 +27,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
@@ -78,7 +77,7 @@ internal object AgentMigrationTargetTestTags {
     const val ScrollList = "agent-migration-target-scroll-list"
     const val Empty = "agent-migration-target-empty"
     const val FilterEmpty = "agent-migration-target-filter-empty"
-    const val RuntimeShowAll = "agent-migration-target-runtime-show-all"
+    const val RuntimeFilterOff = "agent-migration-target-runtime-off"
     const val RuntimeReset = "agent-migration-target-runtime-reset"
     const val ThisDeviceBadge = "agent-migration-target-this-device"
 
@@ -218,10 +217,12 @@ internal fun AgentMigrationTargetSortMenu(
 }
 
 /**
- * Icon-only Runtime filter menu + clear button (web `TargetRuntimeFilter`, slock #17635):
- * shows the chosen runtime marks inside the trigger button (`infoSoft` when non-default), opens
- * a multi-select checklist with per-runtime counts and `{agent} uses` badge (last checked runtime
- * cannot be unchecked), and renders a ghost × button beside it while non-default.
+ * Icon-only Runtime filter menu + clear button (web `TargetRuntimeFilter`, slock #17635, #19230):
+ * off by default so every Computer is listed (at rest its button is the Cpu icon alone, named
+ * "Runtime", unfilled, no ×); once runtimes are chosen, shows up to two runtime marks plus `"+N"`
+ * (`infoSoft`), opens a multi-select checklist with per-runtime counts and `{agent} uses` badge
+ * (unticking the last runtime turns the filter off), and renders a ghost × button beside it while
+ * runtimes are chosen.
  */
 /** Maximum runtime marks shown inside the filter trigger before collapsing the rest into `"+N"` (slock #17656). */
 private const val MAX_FILTER_MARKS = 2
@@ -232,7 +233,6 @@ internal fun AgentMigrationTargetRuntimeFilter(
     chosen: List<String>,
     agentRuntime: String?,
     agentName: String,
-    isDefault: Boolean,
     enabled: Boolean,
     onToggle: (String) -> Unit,
     onReset: () -> Unit,
@@ -248,16 +248,21 @@ internal fun AgentMigrationTargetRuntimeFilter(
             val chosenSet = chosen.toSet()
             choices.filter { it.runtime in chosenSet }.map { it.runtime }
         }
-    val marksToDraw = activeMarks.ifEmpty { listOfNotNull(choices.firstOrNull()?.runtime) }
-    val visibleMarks = marksToDraw.take(MAX_FILTER_MARKS)
-    val moreCount = (marksToDraw.size - visibleMarks.size).coerceAtLeast(0)
-    val oneSelected = marksToDraw.size <= 1
-    // Web TargetRuntimeFilter (slock #17656): accessible name always lists every chosen runtime
-    // ("Runtime: Claude Code, Codex CLI, and Gemini CLI") instead of "All" or "N runtimes".
-    val chosenNames = marksToDraw.map { observeRuntimeCatalogDisplayName(it) }
-    val summary = memberRemovalImpactJoinLocalized(chosenNames)
-    val accessibleLabel = stringResource(Res.string.agent_migration_target_runtime_label, summary)
-    val applied = !isDefault
+    val off = activeMarks.isEmpty()
+    val applied = !off
+    val visibleMarks = activeMarks.take(MAX_FILTER_MARKS)
+    val moreCount = (activeMarks.size - visibleMarks.size).coerceAtLeast(0)
+    val oneSelected = activeMarks.size <= 1
+    // Web TargetRuntimeFilter (slock #17656, #19230): at rest named "Runtime"; once runtimes are
+    // chosen, accessible name lists every chosen runtime ("Runtime: Claude Code and Codex CLI").
+    val accessibleLabel =
+        if (off) {
+            stringResource(Res.string.settings_computers_rack_filter_runtime)
+        } else {
+            val chosenNames = activeMarks.map { observeRuntimeCatalogDisplayName(it) }
+            val summary = memberRemovalImpactJoinLocalized(chosenNames)
+            stringResource(Res.string.agent_migration_target_runtime_label, summary)
+        }
 
     Row(
         modifier = modifier,
@@ -279,21 +284,30 @@ internal fun AgentMigrationTargetRuntimeFilter(
                         .testTag(AgentMigrationTargetTestTags.RuntimeFilterButton),
             ) {
                 val ink = LocalRaftContentColor.current
-                val markSize = if (marksToDraw.size == 1) 20.dp else 16.dp
-                visibleMarks.forEach { runtimeId ->
-                    RaftRuntimeMark(runtimeId = runtimeId, color = ink, size = markSize)
-                }
-                if (moreCount > 0) {
-                    RaftText(
-                        text = "+$moreCount",
-                        style = typography.footnote.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+                if (off) {
+                    RaftSlotIcon(
+                        RaftLucideIconName.Cpu,
+                        size = 18.dp,
                         color = ink,
-                        maxLines = 1,
-                        modifier =
-                            Modifier.clearAndSetSemantics {
-                                testTag = AgentMigrationTargetTestTags.RuntimeMore
-                            },
+                        modifier = Modifier.testTag(AgentMigrationTargetTestTags.RuntimeFilterOff),
                     )
+                } else {
+                    val markSize = if (activeMarks.size == 1) 20.dp else 16.dp
+                    visibleMarks.forEach { runtimeId ->
+                        RaftRuntimeMark(runtimeId = runtimeId, color = ink, size = markSize)
+                    }
+                    if (moreCount > 0) {
+                        RaftText(
+                            text = "+$moreCount",
+                            style = typography.footnote.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+                            color = ink,
+                            maxLines = 1,
+                            modifier =
+                                Modifier.clearAndSetSemantics {
+                                    testTag = AgentMigrationTargetTestTags.RuntimeMore
+                                },
+                        )
+                    }
                 }
             }
             RaftDropdownMenu(
@@ -303,13 +317,11 @@ internal fun AgentMigrationTargetRuntimeFilter(
                 minWidth = 240.dp,
             ) {
                 RaftMenuLabel(text = stringResource(Res.string.agent_migration_target_runtime_heading))
-                val keepOneDesc = stringResource(Res.string.agent_migration_target_runtime_keep_one)
                 val agentLabel = agentName.trim()
                 val agentRuntimeTrimmed = agentRuntime?.trim()?.takeIf { it.isNotEmpty() }
                 choices.forEach { choice ->
                     val checked = choice.runtime in chosen
-                    val isLast = checked && chosen.size <= 1
-                    val rowEnabled = enabled && !isLast
+                    val rowEnabled = enabled
                     val label = observeRuntimeCatalogDisplayName(choice.runtime)
                     val rowInk = if (rowEnabled) colors.foreground else colors.foregroundDisabled
                     val iconInk = if (rowEnabled) colors.foregroundMuted else colors.foregroundDisabled
@@ -331,7 +343,6 @@ internal fun AgentMigrationTargetRuntimeFilter(
                                 .padding(horizontal = 10.dp, vertical = 8.dp)
                                 .semantics {
                                     toggleableState = ToggleableState(checked)
-                                    if (isLast) stateDescription = keepOneDesc
                                 }
                                 .testTag(AgentMigrationTargetTestTags.runtimeOption(choice.runtime)),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

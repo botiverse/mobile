@@ -476,7 +476,6 @@ internal data class AgentMigrationTargetPickerModel(
     val runtimeChoices: List<AgentMigrationRuntimeChoice>,
     val chosenRuntimes: List<String>,
     val shownComputers: List<AgentMigrationComputer>,
-    val hiddenByRuntime: Int,
     val quota: RuntimeQuotaLoads,
     val options: List<AgentMigrationTargetOption>,
     val selectableTargetComputers: List<String>,
@@ -584,16 +583,14 @@ internal fun rememberAgentMigrationTargetPickerModel(
         remember(runtimeChoices, chosenRuntimes) {
             agentMigrationRuntimeFilterIds(runtimeChoices, chosenRuntimes)
         }
-    val prunedToEmpty = runtimeFilter.isNotEmpty() && chosenRuntimes.isEmpty()
     val shownComputers =
-        remember(targets, chosenRuntimeIds, prunedToEmpty) {
-            if (prunedToEmpty) {
-                emptyList()
+        remember(targets, chosenRuntimes, chosenRuntimeIds) {
+            if (chosenRuntimes.isEmpty()) {
+                targets
             } else {
                 targets.filter { agentMigrationTargetHasRuntime(it.runtimes, chosenRuntimeIds) }
             }
         }
-    val hiddenByRuntime = (targets.size - shownComputers.size).coerceAtLeast(0)
 
     data class PendingOption(
         val option: AgentMigrationTargetOption,
@@ -699,7 +696,6 @@ internal fun rememberAgentMigrationTargetPickerModel(
 
     val cloudIncluded =
         hostedOption != null &&
-            !prunedToEmpty &&
             (agentRuntimeKey == null || chosenRuntimes.isEmpty() || agentRuntimeKey in chosenRuntimes)
 
     val orderedOptions =
@@ -743,7 +739,6 @@ internal fun rememberAgentMigrationTargetPickerModel(
         runtimeChoices = runtimeChoices,
         chosenRuntimes = chosenRuntimes,
         shownComputers = shownComputers,
-        hiddenByRuntime = hiddenByRuntime,
         quota = quota,
         options = orderedOptions,
         selectableTargetComputers = selectableTargetComputers,
@@ -774,11 +769,9 @@ internal fun AgentMigrationTargetList(
     eligibility: Map<String, AgentMigrationTargetEligibility>? = null,
     sort: AgentMigrationTargetSort = AgentMigrationTargetSort.Default,
     onSortChange: (AgentMigrationTargetSort) -> Unit = {},
-    runtimeFilter: List<String> = listOfNotNull(agentRuntime?.trim()?.takeIf { it.isNotBlank() }?.let(::agentMigrationRuntimeFilterKey)),
-    runtimesAreDefault: Boolean = true,
+    runtimeFilter: List<String> = emptyList(),
     onToggleRuntime: (String) -> Unit = {},
     onResetRuntimes: () -> Unit = {},
-    onShowAllRuntimes: () -> Unit = {},
     pickerModelOverride: AgentMigrationTargetPickerModel? = null,
     listSettled: Boolean = true,
 ) {
@@ -801,7 +794,6 @@ internal fun AgentMigrationTargetList(
     AgentMigrationGroupedTargetList(
         options = picker.options,
         hasTargets = targets.isNotEmpty() || hostedOption != null,
-        hiddenByRuntime = picker.hiddenByRuntime,
         selected = selected,
         enabled = enabled,
         sort = sort,
@@ -810,10 +802,8 @@ internal fun AgentMigrationTargetList(
         chosenRuntimes = picker.chosenRuntimes,
         agentRuntime = agentRuntime,
         agentName = agentName,
-        runtimesAreDefault = runtimesAreDefault,
         onToggleRuntime = onToggleRuntime,
         onResetRuntimes = onResetRuntimes,
-        onShowAllRuntimes = onShowAllRuntimes,
         initialQuery = initialQuery,
         onSelect = onSelect,
         onOpenDetails = { details = it },
@@ -892,7 +882,6 @@ private data class AgentMigrationRowVerticalBounds(
 private fun AgentMigrationGroupedTargetList(
     options: List<AgentMigrationTargetOption>,
     hasTargets: Boolean,
-    hiddenByRuntime: Int,
     selected: String?,
     enabled: Boolean,
     sort: AgentMigrationTargetSort,
@@ -901,10 +890,8 @@ private fun AgentMigrationGroupedTargetList(
     chosenRuntimes: List<String>,
     agentRuntime: String?,
     agentName: String,
-    runtimesAreDefault: Boolean,
     onToggleRuntime: (String) -> Unit,
     onResetRuntimes: () -> Unit,
-    onShowAllRuntimes: () -> Unit,
     initialQuery: String,
     onSelect: (String) -> Unit,
     onOpenDetails: (String) -> Unit,
@@ -1084,7 +1071,6 @@ private fun AgentMigrationGroupedTargetList(
                         chosen = chosenRuntimes,
                         agentRuntime = agentRuntime,
                         agentName = agentName,
-                        isDefault = runtimesAreDefault,
                         enabled = enabled && hasTargets,
                         onToggle = { runtime ->
                             autoCenterDisabled = true
@@ -1126,7 +1112,7 @@ private fun AgentMigrationGroupedTargetList(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             when {
-                !hasTargets ->
+                !hasTargets || (options.isEmpty() && chosenRuntimes.isEmpty()) ->
                     Box(
                         Modifier
                             .fillMaxWidth()
@@ -1136,7 +1122,6 @@ private fun AgentMigrationGroupedTargetList(
                         RaftText(emptyLabel, style = typography.callout, color = colors.foregroundHint)
                     }
                 options.isEmpty() -> {
-                    val offerShowAll = runtimesAreDefault && hiddenByRuntime > 0
                     FlowRow(
                         modifier =
                             Modifier
@@ -1152,29 +1137,16 @@ private fun AgentMigrationGroupedTargetList(
                             style = typography.callout,
                             color = colors.foregroundHint,
                         )
-                        if (offerShowAll) {
-                            RaftTextLink(
-                                text = stringResource(Res.string.agent_migration_target_runtime_show_all),
-                                onClick = {
-                                    autoCenterDisabled = true
-                                    onShowAllRuntimes()
-                                },
-                                enabled = enabled,
-                                style = typography.callout,
-                                modifier = Modifier.testTag(AgentMigrationTargetTestTags.RuntimeShowAll),
-                            )
-                        } else if (!runtimesAreDefault) {
-                            RaftTextLink(
-                                text = stringResource(Res.string.agent_migration_target_runtime_clear),
-                                onClick = {
-                                    autoCenterDisabled = true
-                                    onResetRuntimes()
-                                },
-                                enabled = enabled,
-                                style = typography.callout,
-                                modifier = Modifier.testTag(AgentMigrationTargetTestTags.RuntimeReset),
-                            )
-                        }
+                        RaftTextLink(
+                            text = stringResource(Res.string.agent_migration_target_runtime_clear),
+                            onClick = {
+                                autoCenterDisabled = true
+                                onResetRuntimes()
+                            },
+                            enabled = enabled,
+                            style = typography.callout,
+                            modifier = Modifier.testTag(AgentMigrationTargetTestTags.RuntimeReset),
+                        )
                     }
                 }
                 else -> {

@@ -4963,8 +4963,6 @@
     <string name="agent_migration_target_runtime_heading">Только компьютеры с</string>
     <string name="agent_migration_target_runtime_label">Среда выполнения: %1$s</string>
     <string name="agent_migration_target_runtime_agent_uses">Использует %1$s</string>
-    <string name="agent_migration_target_runtime_keep_one">Выберите хотя бы одну</string>
-    <string name="agent_migration_target_runtime_show_all">Показать все</string>
     <string name="agent_migration_target_runtime_clear">Сбросить фильтр</string>
     <string name="agent_migration_target_runtime_empty">Нет компьютеров с этими средами</string>
     <string name="agent_migration_target_runtime_signed_out">%1$s (выход выполнен)</string>

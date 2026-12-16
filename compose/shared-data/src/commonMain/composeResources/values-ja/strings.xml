@@ -5179,8 +5179,6 @@
     <string name="agent_migration_target_runtime_heading">次のランタイムがあるコンピューターのみ</string>
     <string name="agent_migration_target_runtime_label">ランタイム：%1$s</string>
     <string name="agent_migration_target_runtime_agent_uses">%1$s が使用中</string>
-    <string name="agent_migration_target_runtime_keep_one">少なくとも 1 つ選択してください</string>
-    <string name="agent_migration_target_runtime_show_all">すべて表示</string>
     <string name="agent_migration_target_runtime_clear">絞り込みを解除</string>
     <string name="agent_migration_target_runtime_empty">これらのランタイムが入ったコンピューターはありません</string>
     <string name="agent_migration_target_runtime_signed_out">%1$s（未ログイン）</string>

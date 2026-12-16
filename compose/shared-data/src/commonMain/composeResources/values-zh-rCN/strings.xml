@@ -5179,8 +5179,6 @@
     <string name="agent_migration_target_runtime_heading">只显示装了</string>
     <string name="agent_migration_target_runtime_label">运行时：%1$s</string>
     <string name="agent_migration_target_runtime_agent_uses">%1$s 在用</string>
-    <string name="agent_migration_target_runtime_keep_one">至少选一个</string>
-    <string name="agent_migration_target_runtime_show_all">显示全部</string>
     <string name="agent_migration_target_runtime_clear">清除筛选</string>
     <string name="agent_migration_target_runtime_empty">没有装这些运行时的 Computer</string>
     <string name="agent_migration_target_runtime_signed_out">%1$s（未登录）</string>
