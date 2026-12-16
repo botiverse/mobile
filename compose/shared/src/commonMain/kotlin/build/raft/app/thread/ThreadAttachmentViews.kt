@@ -183,6 +183,8 @@ internal fun ThreadMessageAttachments(
     /** Images dim under a spinner; only once the send is slow ([rememberDelayedSendingVisible]). */
     pendingIndicatorVisible: Boolean = pending,
     attachmentOpenStates: Map<String, ThreadAttachmentOpenUiState> = emptyMap(),
+    messageBody: String = "",
+    stickerOverlayCaption: String? = null,
     onOpenAttachment: (String) -> Unit,
     onDownloadAttachment: (String) -> Unit = {}
 ) {
@@ -199,8 +201,12 @@ internal fun ThreadMessageAttachments(
     ) {
         val sticker = attachments.raftStickerOrNull(LocalRaftStickerOutbox.current != null)
         if (sticker != null) {
-            val pose = raftStickerPose(sticker.name, sticker.mimeType)
-            RaftStickerMessage(sticker, pose, pending) { onOpenAttachment(sticker.id) }
+            RaftStickerMessage(
+                attachment = sticker,
+                messageBody = messageBody,
+                overlayCaption = stickerOverlayCaption,
+                pending = pending,
+            ) { onOpenAttachment(sticker.id) }
         } else if (imageAttachments.isNotEmpty()) {
             val imageDimensions =
                 remember(imageAttachments) {

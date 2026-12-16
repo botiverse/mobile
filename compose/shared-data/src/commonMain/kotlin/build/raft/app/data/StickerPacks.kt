@@ -1,7 +1,9 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.canonical.message.CanonicalAttachmentStickerWire
 import build.raft.app.resources.RaftBundledFile
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -22,11 +24,18 @@ import kotlinx.serialization.json.longOrNull
 @RaftCoreInternalApi const val STICKER_BUNDLED_FILES_ROOT: String = "files/stickers/"
 
 /** The reference a sticker message carries for one attachment. */
+@Serializable
 @RaftCoreInternalApi data class StickerRef(
     val packId: String,
     val version: Int,
     val stickerId: String,
 )
+
+@RaftCoreInternalApi fun StickerRef.toCanonicalStickerWire(): CanonicalAttachmentStickerWire =
+    CanonicalAttachmentStickerWire(packId = packId, version = version, stickerId = stickerId)
+
+@RaftCoreInternalApi fun CanonicalAttachmentStickerWire.toStickerRefOrNull(): StickerRef? =
+    validateStickerRef(packId = packId, version = version, stickerId = stickerId)
 
 @RaftCoreInternalApi data class StickerPackItem(
     val id: String,
@@ -310,6 +319,16 @@ private val StickerPacksByKey: Map<String, StickerPackManifest> =
 private val StickerPackIdPattern = Regex("""^[a-z0-9]+(?:[.-][a-z0-9]+)*$""")
 private val StickerItemIdPattern = Regex("""^[a-z0-9]+(?:-[a-z0-9]+)*$""")
 
+@RaftCoreInternalApi fun validateStickerRef(packId: String, version: Int, stickerId: String): StickerRef? {
+    if (packId.length > 64 || !StickerPackIdPattern.matches(packId)) return null
+    if (version < 1) return null
+    if (stickerId.length > 64 || !StickerItemIdPattern.matches(stickerId)) return null
+    return StickerRef(packId = packId, version = version, stickerId = stickerId)
+}
+
+@RaftCoreInternalApi fun StickerRef.validatedOrNull(): StickerRef? =
+    validateStickerRef(packId = packId, version = version, stickerId = stickerId)
+
 /**
  * A well-formed reference from untrusted wire JSON, or null. Shape only: whether this build's
  * bundled packs know it is [resolveSticker].
@@ -318,18 +337,15 @@ private val StickerItemIdPattern = Regex("""^[a-z0-9]+(?:-[a-z0-9]+)*$""")
     val obj = value as? JsonObject ?: return null
     val packIdPrim = obj["packId"] as? JsonPrimitive ?: return null
     if (!packIdPrim.isString) return null
-    val packId = packIdPrim.content
-    if (packId.length > 64 || !StickerPackIdPattern.matches(packId)) return null
-
     val versionPrim = obj["version"] as? JsonPrimitive ?: return null
     if (versionPrim.isString) return null
     val versionLong = versionPrim.longOrNull ?: return null
     if (versionLong < 1L || versionLong > Int.MAX_VALUE.toLong()) return null
-
     val stickerIdPrim = obj["stickerId"] as? JsonPrimitive ?: return null
     if (!stickerIdPrim.isString) return null
-    val stickerId = stickerIdPrim.content
-    if (stickerId.length > 64 || !StickerItemIdPattern.matches(stickerId)) return null
-
-    return StickerRef(packId = packId, version = versionLong.toInt(), stickerId = stickerId)
+    return validateStickerRef(
+        packId = packIdPrim.content,
+        version = versionLong.toInt(),
+        stickerId = stickerIdPrim.content,
+    )
 }

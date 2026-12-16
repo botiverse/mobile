@@ -228,6 +228,7 @@ internal class ThreadRoutePendingSender(
                                 asTask = context.asTask,
                                 attachmentIds = context.attachmentIds,
                                 sticker = context.stickerSourceKey != null,
+                                stickerRef = context.stickerRef,
                                 randomId = sendAttemptState.randomId,
                                 mentions = context.mentions,
                             )

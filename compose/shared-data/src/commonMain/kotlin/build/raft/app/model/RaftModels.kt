@@ -1,6 +1,7 @@
 package build.raft.app.model
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.data.StickerRef
 
 import build.raft.app.isRaftHumanPixelAvatarUrl
 import build.raft.app.toRaftAvatarLabel
@@ -1199,6 +1200,7 @@ data class Attachment(
     val rasterPreviewUrl: String? = null,
     val hasThumbnail: Boolean? = null,
     val presentation: String? = null,
+    val sticker: StickerRef? = null,
 )
 
 @Serializable

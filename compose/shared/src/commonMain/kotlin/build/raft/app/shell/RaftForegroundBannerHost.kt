@@ -751,7 +751,21 @@ internal fun raftForegroundMessageBannerProjectionResult(
     val iconKind = projection.resolveForegroundBannerIconKind(conversation)
     val iconName = projection.resolveForegroundBannerIconName(conversation)
     // RFC 086: a card this client draws with acting buttons never shows the reason stored for older clients.
-    val body = markdownToPreviewText(messageNotificationText(message.body, message.metadata), ForegroundBannerPreviewMaxLength).ifBlank { "Sent a new message." }
+    val rawNotificationBody = messageNotificationText(message.body, message.metadata)
+    val stickerAttachment = message.attachments.singleOrNull()?.takeIf { it.presentation == "sticker" }
+    val body =
+        if (stickerAttachment != null) {
+            build.raft.app.data.formatStickerText(
+                build.raft.app.data.StickerTextInput(
+                    body = rawNotificationBody,
+                    sticker = stickerAttachment.sticker,
+                    legacySticker = true,
+                ),
+                locale = build.raft.app.resources.raftCurrentUiLocaleTag(),
+            ).take(ForegroundBannerPreviewMaxLength).ifBlank { "Sent a new message." }
+        } else {
+            markdownToPreviewText(rawNotificationBody, ForegroundBannerPreviewMaxLength).ifBlank { "Sent a new message." }
+        }
     val senderMemberId =
         projection.resolveForegroundBannerSenderMemberId(message)
             ?: message.author.id.value.takeIf { it.isNotBlank() }

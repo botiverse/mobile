@@ -71,6 +71,54 @@ class MessageWireCanonicalDecoderTest {
         assertEquals(ProductionFace.MessageNew, violations.single().face)
     }
 
+    @Test
+    fun attachmentStickerDecodesIntoCanonicalRowAndAppMessage() {
+        val attachments = kotlinx.serialization.json.buildJsonArray {
+            add(
+                buildJsonObject {
+                    put("id", "att-1")
+                    put("filename", "thumbs-up.webp")
+                    put("mimeType", "image/webp")
+                    put("sizeBytes", 52412L)
+                    put("presentation", "sticker")
+                    put(
+                        "sticker",
+                        buildJsonObject {
+                            put("packId", "raft.otters")
+                            put("version", 1)
+                            put("stickerId", "thumbs-up")
+                        },
+                    )
+                }
+            )
+            add(
+                buildJsonObject {
+                    put("id", "att-2")
+                    put("filename", "bad.webp")
+                    put("mimeType", "image/webp")
+                    put("sizeBytes", 10L)
+                    put("presentation", "sticker")
+                    put("sticker", buildJsonObject { put("packId", "INVALID!") })
+                }
+            )
+        }
+        val decoded = assertNotNull(
+            decodeCanonicalMessageWire(requiredRow("attachments" to attachments), ProductionFace.MessageNew)
+        )
+        val firstWire = decoded.row.attachments[0].sticker
+        assertEquals(
+            build.raft.app.canonical.message.CanonicalAttachmentStickerWire("raft.otters", 1, "thumbs-up"),
+            firstWire,
+        )
+        assertNull(decoded.row.attachments[1].sticker)
+        val appMsg = assertNotNull(decoded.row.toAppMessage(diagnostics = {}))
+        assertEquals(
+            build.raft.app.data.StickerRef("raft.otters", 1, "thumbs-up"),
+            appMsg.attachments[0].sticker,
+        )
+        assertNull(appMsg.attachments[1].sticker)
+    }
+
     private fun requiredRow(vararg additions: Pair<String, kotlinx.serialization.json.JsonElement>) = buildJsonObject {
         put("id", "m1")
         put("seq", 7L)

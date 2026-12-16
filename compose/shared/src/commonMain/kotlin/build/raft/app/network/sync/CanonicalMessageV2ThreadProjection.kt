@@ -23,6 +23,7 @@ import build.raft.app.data.delegatedReceiptNeedsRetractableRecompute
 import build.raft.app.data.isMessageUiWithOmittedSnapshot
 import build.raft.app.data.toForwardMessageBundle
 import build.raft.app.data.toMessageItemMetadata
+import build.raft.app.data.toStickerRefOrNull
 import build.raft.app.memberKindWireValue
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MessageMention
@@ -150,6 +151,7 @@ private fun CanonicalAttachmentV2.toAttachmentItem(index: Int): RaftThreadAttach
         height = height,
         hasThumbnail = hasThumbnail,
         presentation = presentation,
+        sticker = sticker?.toStickerRefOrNull(),
     )
 
 /**

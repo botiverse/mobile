@@ -139,6 +139,7 @@ private val threadMessagesJson = Json {
     val rasterPreviewUrl: String? = null,
     val hasThumbnail: Boolean? = null,
     val presentation: String? = null,
+    val sticker: StickerRef? = null,
     val commentCount: Int = 0,
 )
 
@@ -156,6 +157,7 @@ private val threadMessagesJson = Json {
         rasterPreviewUrl = rasterPreviewUrl,
         hasThumbnail = hasThumbnail,
         presentation = presentation,
+        sticker = sticker?.validatedOrNull(),
     )
 
 @RaftCoreInternalApi fun WireMessage.hasUnmodeledLocalSendMetadata(): Boolean =

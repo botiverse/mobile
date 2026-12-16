@@ -337,6 +337,12 @@
         "nullable": false
       },
       {
+        "name": "sticker",
+        "wireType": "object<attachmentSticker>",
+        "nullable": false,
+        "optionalKey": true
+      },
+      {
         "name": "thumbnailUrl",
         "wireType": "string",
         "nullable": true
@@ -416,6 +422,23 @@
         "name": "hostSource",
         "wireType": "object<hostSource>",
         "nullable": true
+      }
+    ],
+    "attachmentSticker": [
+      {
+        "name": "packId",
+        "wireType": "string",
+        "nullable": false
+      },
+      {
+        "name": "stickerId",
+        "wireType": "string",
+        "nullable": false
+      },
+      {
+        "name": "version",
+        "wireType": "number",
+        "nullable": false
       }
     ],
     "commentRefHostSource": [
