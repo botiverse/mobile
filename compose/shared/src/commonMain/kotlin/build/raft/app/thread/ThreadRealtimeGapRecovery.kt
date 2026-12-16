@@ -336,7 +336,7 @@ internal class ThreadRealtimeGapRecovery(
             val expectedOwnerScopeId = visiblePayloadOwnerScopeId
             val unifiedEnabled =
                 localContext != null && dataSource.isUnifiedMessageStoreEnabledFor(localContext.provenance.serverId)
-            val localNewerPage =
+            val rawLocalNewerPage =
                 localContext?.let { context ->
                     dataSource.durableNewerPageIfCurrent(
                         routeIdentity = initial.resolveThreadRouteIdentity(),
@@ -346,11 +346,27 @@ internal class ThreadRealtimeGapRecovery(
                         replyParent = initial.durableReplyParentOrNull(),
                     )
                 }?.takeIf { it.insideProvenSegment }
-                    ?.let { page ->
-                        // dm:@artin:#209: the page's reply parents render their stored reply summaries.
-                        val filled = threadPaging.fillStoredReplySummaries(initial, page.messages)
-                        if (filled == page.messages) page else page.copy(messages = filled)
+            var localNewerHydration = LocalPageReplyPreviewHydrationResult(messages = emptyList())
+            val localNewerPage =
+                if (rawLocalNewerPage != null && localContext != null) {
+                    val hydrated =
+                        threadPaging.hydrateDurablePageMessages(
+                            initial,
+                            rawLocalNewerPage.messages,
+                            localContext,
+                            unifiedEnabled,
+                        ) {
+                            staleTokenStillCurrent(staleToken, "thread_page", "newer_local_replies", initial, currentState().payload)
+                        } ?: return ThreadNewerPageLoadOutcome.Ignored
+                    localNewerHydration = hydrated
+                    if (hydrated.messages == rawLocalNewerPage.messages) {
+                        rawLocalNewerPage
+                    } else {
+                        rawLocalNewerPage.copy(messages = hydrated.messages)
                     }
+                } else {
+                    rawLocalNewerPage
+                }
             val activePendingTarget =
                 realtimeGapRecoveryMutex.withLock {
                     loadNewerState?.takeIf { state -> state.id == loadId }?.pendingTargetSeq
@@ -427,6 +443,7 @@ internal class ThreadRealtimeGapRecovery(
                 }
             if (serveLocalNewerPage != null) {
                 val localNewerPage = serveLocalNewerPage
+                var localNewerSecondaryRefreshPayload: RaftThreadScreenPayload? = null
                 realtimeGapRecoveryMutex.withLock {
                     val active =
                         loadNewerState
@@ -460,52 +477,80 @@ internal class ThreadRealtimeGapRecovery(
                         )
                     var appliedToCurrentRoute = false
                     var committedForCache: RaftThreadScreenPayload? = null
-                    reducePayloadPatch(cachePayload = false) { latestPayload ->
-                        appliedToCurrentRoute = false
-                        committedForCache = null
-                        if (
-                            !staleTokenStillCurrent(staleToken, "thread_page", "newer_local_commit", initial, latestPayload) ||
-                            !routeStillCurrent(initial, "thread_page", "newer_local_commit", latestPayload)
-                        ) {
-                            return@reducePayloadPatch latestPayload
-                        }
-                        appliedToCurrentRoute = true
-                        val nextCanLoadMoreAfter =
-                            if (latestPayload.durableLastKnown && latestPayload.mainLoadFailed) {
-                                localNewerPage.hasNewerStored
-                            } else {
-                                localNewerPage.canLoadMoreAfter
+                    fun commitLocalNewerPatch() {
+                        reducePayloadPatch(cachePayload = false) { latestPayload ->
+                            appliedToCurrentRoute = false
+                            committedForCache = null
+                            if (
+                                !staleTokenStillCurrent(staleToken, "thread_page", "newer_local_commit", initial, latestPayload) ||
+                                !routeStillCurrent(initial, "thread_page", "newer_local_commit", latestPayload)
+                            ) {
+                                return@reducePayloadPatch latestPayload
                             }
-                        if (localNewerPage.messages.isEmpty()) {
-                            latestPayload.copy(
-                                canLoadMoreAfter = nextCanLoadMoreAfter,
-                                durableHasNewerStored = localNewerPage.hasNewerStored,
-                                newerMessagesStatus = "idle",
-                            )
-                        } else {
-                            val merged =
-                                latestPayload
-                                    .mergePagedMessages(
-                                        pageMessages = localNewerPage.messages,
-                                        before = false,
-                                        pageSize = localNewerPage.pageSize,
-                                        heldFacts = heldFacts,
-                                    )
-                                    .preserveStableTimelineFrom(latestPayload, heldFacts = heldFacts)
-                                    .copy(
-                                        canLoadMoreAfter = nextCanLoadMoreAfter,
-                                        durableHasNewerStored = localNewerPage.hasNewerStored,
-                                        newerMessagesStatus = "idle",
-                                    )
-                            if (latestPayload.durableLastKnown) {
-                                merged
+                            val nextCanLoadMoreAfter =
+                                if (latestPayload.durableLastKnown && latestPayload.mainLoadFailed) {
+                                    localNewerPage.hasNewerStored
+                                } else {
+                                    localNewerPage.canLoadMoreAfter
+                                }
+                            if (localNewerPage.messages.isEmpty()) {
+                                appliedToCurrentRoute = true
+                                latestPayload.copy(
+                                    canLoadMoreAfter = nextCanLoadMoreAfter,
+                                    durableHasNewerStored = localNewerPage.hasNewerStored,
+                                    newerMessagesStatus = "idle",
+                                )
                             } else {
-                                committedForCache = merged
-                                merged
-                                    .withRouteContext(initial)
-                                    .preserveStableTimelineFrom(latestPayload, heldFacts = heldFacts)
+                                val merged =
+                                    latestPayload
+                                        .mergePagedMessages(
+                                            pageMessages = localNewerPage.messages,
+                                            before = false,
+                                            pageSize = localNewerPage.pageSize,
+                                            heldFacts = heldFacts,
+                                        )
+                                        .preserveStableTimelineFrom(latestPayload, heldFacts = heldFacts)
+                                        .copy(
+                                            canLoadMoreAfter = nextCanLoadMoreAfter,
+                                            durableHasNewerStored = localNewerPage.hasNewerStored,
+                                            newerMessagesStatus = "idle",
+                                        )
+                                val cacheThreadId = initial.cacheThreadId()
+                                val withFreshReplyFacts =
+                                    if (localContext != null && cacheThreadId != null) {
+                                        dataSource.applyReplyCountFacts(
+                                            threadId = cacheThreadId,
+                                            expected = localContext.provenance,
+                                            payload = merged,
+                                        ) ?: return@reducePayloadPatch latestPayload
+                                    } else {
+                                        merged
+                                    }
+                                appliedToCurrentRoute = true
+                                if (latestPayload.durableLastKnown) {
+                                    withFreshReplyFacts
+                                } else {
+                                    committedForCache = withFreshReplyFacts
+                                    withFreshReplyFacts
+                                        .withRouteContext(initial)
+                                        .preserveStableTimelineFrom(latestPayload, heldFacts = heldFacts)
+                                }
                             }
                         }
+                    }
+                    if (localContext != null) {
+                        dataSource.withCurrentReplyCacheProvenance(localContext.provenance) {
+                            if (visiblePayloadOwnerScopeId == expectedOwnerScopeId) {
+                                commitLocalNewerPatch()
+                            }
+                        }
+                    } else {
+                        commitLocalNewerPatch()
+                    }
+                    if (!appliedToCurrentRoute) {
+                        // Leave loadNewerState intact so finally resets newerMessagesStatus = "idle"
+                        // cleanly if this route is still active.
+                        return@withLock
                     }
                     if (appliedToCurrentRoute) {
                         localNewerPage.scope?.let { readScope ->
@@ -514,12 +559,29 @@ internal class ThreadRealtimeGapRecovery(
                         committedForCache?.let { committed ->
                             dataSource.cacheCanonicalPayload(committed, visiblePayloadOwnerScopeId)
                         }
-                        val appliedIds = currentState().payload.messages.mapTo(mutableSetOf()) { it.id }
+                        val committedPayload = currentState().payload
+                        val appliedIds = committedPayload.messages.mapTo(mutableSetOf()) { it.id }
                         val addedMessageIds =
                             localNewerPage.messages
                                 .map { it.id }
                                 .filter { id -> id.isNotBlank() && id !in existingIds && id in appliedIds }
                                 .distinct()
+                        val pagedMessageIds =
+                            localNewerPage.messages.mapNotNullTo(mutableSetOf()) { it.id.takeIf(String::isNotBlank) }
+                        if (
+                            pagedMessageIds.isNotEmpty() &&
+                            !committedPayload.durableLastKnown &&
+                            !committedPayload.mainLoadFailed &&
+                            committedPayload.hasMissingOrBehindInlineReplies(
+                                scopedMessageIds = pagedMessageIds,
+                                synthesizedFromLocalChildThreadIds = localNewerHydration.synthesizedFromLocalChildThreadIds,
+                                authoritativeReplyParentIds = localNewerHydration.authoritativeReplyParentIds,
+                            ) &&
+                            staleToken.isCurrent(routeStaleToken) &&
+                            routeStillCurrent(initial, "thread_page", "newer_local_secondary", committedPayload)
+                        ) {
+                            localNewerSecondaryRefreshPayload = committedPayload
+                        }
                         outcome =
                             if (addedMessageIds.isEmpty()) {
                                 ThreadNewerPageLoadOutcome.Empty
@@ -548,6 +610,13 @@ internal class ThreadRealtimeGapRecovery(
                                     )
                         }
                     }
+                }
+                localNewerSecondaryRefreshPayload?.let { payloadForSecondary ->
+                    launchSecondaryTimelineRefresh(
+                        payloadForSecondary,
+                        staleToken,
+                        InboxFetchReason.Manual,
+                    )
                 }
             } else if (initial.durableLastKnown && initial.mainLoadFailed) {
                 realtimeGapRecoveryMutex.withLock {
