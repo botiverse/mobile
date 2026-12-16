@@ -310,6 +310,9 @@ internal fun shouldRestoreThreadOlderPageAnchor(
 /** Task v2: whether any of the head at the top of the history boundary row is on screen ([taskHeadRowInView]). */
 internal fun ThreadListViewport.threadTaskHeadRowInView(headHeightPx: Int): Boolean {
     val info = layoutInfo
+    // Before the first layout pass completes, keep the head treated as in view so the top bar does
+    // not flash a collapsed summary for one frame.
+    if (info.visibleItemsInfo.isEmpty()) return true
     val row = info.visibleItemsInfo.firstOrNull { it.key == ThreadOlderMessagesListItemKey }
     return taskHeadRowInView(
         rowOffsetPx = row?.offset,

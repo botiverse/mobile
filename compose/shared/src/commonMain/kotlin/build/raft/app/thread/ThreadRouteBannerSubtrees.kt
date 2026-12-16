@@ -7,45 +7,18 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import build.raft.app.HomeMessageOpenRequest
-import build.raft.app.MemberDetailIdentity
-import build.raft.app.RaftAgentStatusResolver
-import build.raft.app.shell.RaftChildPage
-import build.raft.app.shell.RaftForegroundBannerHandoff
-import build.raft.app.shell.RaftForegroundMessageBannerView
-import build.raft.app.TaskConversationHeadRoute
-import build.raft.app.TaskHeadEdits
-import build.raft.app.TaskHeadPlacement
-import build.raft.app.TaskHeadScrollState
 import build.raft.app.assistant.ThreadAssistantOtter
 import build.raft.app.assistant.ThreadAssistantPanelConversationMissing
 import build.raft.app.assistant.ThreadAssistantPanelSheet
 import build.raft.app.assistant.assistantOtterDmOpenRequest
 import build.raft.app.base.BridgeModule
-import build.raft.app.settings.buildAppShellThreadPayload
 import build.raft.app.data.RaftShellStoreScope
-import build.raft.app.data.SharedConversationDirectoryState
 import build.raft.app.data.SharedConversationIdentityProvider
-import build.raft.app.data.SharedServerChannelMembersSlice
-import build.raft.app.data.SharedTasksViewModel
-import build.raft.app.data.TaskConversationDetailsState
-import build.raft.app.data.TaskConversationDetailsViewModel
-import build.raft.app.data.TaskConversationHeaderState
-import build.raft.app.data.TaskConversationHeaderViewModel
-import build.raft.app.data.TasksUiState
-import build.raft.app.data.taskHeadSourceMessageId
-import build.raft.app.data.valueOrNull
+import build.raft.app.settings.buildAppShellThreadPayload
+import build.raft.app.shell.RaftChildPage
+import build.raft.app.shell.RaftForegroundBannerHandoff
+import build.raft.app.shell.RaftForegroundMessageBannerView
 import build.raft.app.shell.foregroundBannerMemberServerId
-import build.raft.app.model.MemberId
-import build.raft.app.model.MessageId
-import build.raft.app.model.RaftTimeContext
-import build.raft.app.model.ServerId
-import build.raft.app.model.TaskSummary
-import build.raft.app.taskEarlierDiscussionOpenRequest
-import build.raft.app.taskHeadAmend
-import build.raft.app.taskHeadDelete
-import build.raft.app.thread.toRaftTimeCapabilities
-import build.raft.app.toRaftTimeCapabilities
 import build.raft.app.shell.withRaftShellStoreScope
 
 // Subtrees of the banner host's content lambda in `SharedThreadRouteContentContent`, moved verbatim
@@ -126,105 +99,4 @@ internal fun ThreadRouteAssistantPanel(
             )
         }
     }
-}
-
-/**
- * A task conversation's head at [placement]: the page's effects (no room above the conversation),
- * its first row, or pulled down from the bar ([TaskHeadPlacement]).
- */
-@Composable
-@NonRestartableComposable
-internal fun ThreadRouteTaskHead(
-    placement: TaskHeadPlacement,
-    taskConversationTask: TaskSummary,
-    taskConversationHeaderState: TaskConversationHeaderState,
-    taskConversationDetailsState: TaskConversationDetailsState,
-    taskConversationTasksState: TasksUiState?,
-    taskConversationMembersSlice: SharedServerChannelMembersSlice,
-    taskConversationTimeContext: RaftTimeContext,
-    taskConversationTasksViewModel: SharedTasksViewModel?,
-    taskConversationDetailsViewModel: TaskConversationDetailsViewModel?,
-    taskConversationHeaderViewModel: TaskConversationHeaderViewModel?,
-    taskHeadScrollState: TaskHeadScrollState,
-    taskConversationChannelWritable: Boolean,
-    adaptivePageKeyboardUp: Boolean,
-    renderedThread: RaftThreadScreenPayload,
-    renderedTimelineSlice: ThreadTimelineSlice,
-    currentServerId: String?,
-    onOpenMemberProfile: (RaftThreadScreenPayload, ThreadTimelineSlice, MemberDetailIdentity) -> Unit,
-    openTaskInChannel: (TaskSummary, MessageId?, String) -> Unit,
-    onOpenTaskConversationTarget: (HomeMessageOpenRequest?, String) -> Unit,
-    onTaskConversationDirectory: (TaskSummary) -> SharedConversationDirectoryState,
-    viewerUserId: String? = null,
-    agentStatusResolver: RaftAgentStatusResolver? = null,
-) {
-    // The route's names for these, so the moved code reads as it did there.
-    fun openTaskConversationTarget(request: HomeMessageOpenRequest?, action: String) = onOpenTaskConversationTarget(request, action)
-    fun taskConversationDirectory(task: TaskSummary): SharedConversationDirectoryState = onTaskConversationDirectory(task)
-    TaskConversationHeadRoute(
-        task = taskConversationTask,
-        state = taskConversationHeaderState,
-        details = taskConversationDetailsState,
-        statusUpdating = taskConversationTasksState?.isTaskUpdating(taskConversationTask.id.value) == true,
-        assigneeCandidates = taskConversationMembersSlice.members,
-        timeContext = taskConversationTimeContext,
-        onUpdateStatus = { status ->
-            taskConversationTasksViewModel?.let { TaskHeadEdits(it::dispatch).updateStatus(taskConversationTask, status) }
-        },
-        onMoveToBacklog = { reason ->
-            taskConversationTasksViewModel?.let { TaskHeadEdits(it::dispatch).moveToBacklog(taskConversationTask, reason) }
-        },
-        onAssign = { member ->
-            taskConversationTasksViewModel?.let { TaskHeadEdits(it::dispatch).assign(taskConversationTask, member) }
-        },
-        onAssignWithReason = { member, reason ->
-            taskConversationTasksViewModel?.let { TaskHeadEdits(it::dispatch).assign(taskConversationTask, member, reason) }
-        },
-        onOpenSource = {
-            openTaskInChannel(taskConversationTask, taskConversationTask.taskHeadSourceMessageId(), "source")
-        },
-        // The creator's face and name: their profile, as a message author's avatar opens it.
-        onOpenCreator = { person ->
-            onOpenMemberProfile(
-                renderedThread,
-                renderedTimelineSlice,
-                MemberDetailIdentity(MemberId(person.id), person.kind, currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId)),
-            )
-        },
-        onOpenEarlierDiscussion = {
-            val earlier = taskConversationDetailsState.earlierDiscussion.valueOrNull
-            openTaskConversationTarget(
-                taskConversationTask.taskEarlierDiscussionOpenRequest(
-                    serverId = currentServerId.orEmpty(),
-                    threadChannelId = earlier?.threadChannelId,
-                    conversationDirectory = taskConversationDirectory(taskConversationTask),
-                ),
-                "earlier_discussion",
-            )
-        },
-        scrollState = taskHeadScrollState,
-        // Typing on a phone: the pulled-down head goes back up.
-        keyboardUp = adaptivePageKeyboardUp,
-        onRetryHistory = { taskConversationDetailsViewModel?.retryHistory() },
-        // The offline stand-in refuses writes: its status and assignee are plain facts.
-        editable = taskConversationTasksState?.standIn != true,
-        canWriteChannel = taskConversationChannelWritable,
-        placement = placement,
-        serverId = currentServerId,
-        onAmend = taskConversationTasksViewModel.taskHeadAmend(taskConversationTask),
-        // Once deleted the page closes, as on `task:deleted` (web closes the dialog).
-        onDelete =
-            taskConversationTasksViewModel.taskHeadDelete(taskConversationTask) {
-                taskConversationHeaderViewModel?.onTaskDeleted(taskConversationTask.id, null)
-            },
-        viewerUserId = viewerUserId,
-        agentStatusResolver = agentStatusResolver,
-        onOpenAssigneeProfile = { person ->
-            onOpenMemberProfile(
-                renderedThread,
-                renderedTimelineSlice,
-                MemberDetailIdentity(MemberId(person.id), person.kind, currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId)),
-            )
-        },
-    )
 }

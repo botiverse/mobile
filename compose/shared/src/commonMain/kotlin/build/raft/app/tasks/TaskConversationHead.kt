@@ -27,21 +27,17 @@ import androidx.compose.foundation.clickable
 import build.raft.designsystem.components.raftClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -58,8 +54,8 @@ import build.raft.designsystem.components.raftTouchTarget
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -277,10 +273,6 @@ internal data class TaskConversationHeadModel(
 @Immutable
 internal data class TaskHeadEarlierDiscussion(val replyCount: Int?)
 
-/** Web `displayNameFor(type, id)`: the channel member's display name, else null. */
-internal fun List<MemberProfile>.taskHeadDisplayName(kind: MemberKind, id: String): String? =
-    firstOrNull { it.kind == kind && it.id.value == id }?.displayName?.trim()?.takeIf { it.isNotBlank() }
-
 internal fun TaskSummary.taskConversationHeadModel(
     state: TaskConversationHeaderState,
     details: TaskConversationDetailsState,
@@ -296,6 +288,20 @@ internal fun TaskSummary.taskConversationHeadModel(
     /** Signed-in user's id so self-assigned tasks display "You" (web `task.sidePanel.you`). */
     viewerUserId: String? = null,
 ): TaskConversationHeadModel {
+    val membersByKey: Map<Pair<MemberKind, String>, MemberProfile> =
+        if (members.isEmpty()) {
+            emptyMap()
+        } else {
+            HashMap<Pair<MemberKind, String>, MemberProfile>(members.size * 2).apply {
+                for (member in members) {
+                    val key = member.kind to member.id.value
+                    if (key !in this) this[key] = member
+                }
+            }
+        }
+    fun memberDisplayName(kind: MemberKind, id: String): String? =
+        membersByKey[kind to id]?.displayName?.trim()?.takeIf { it.isNotBlank() }
+
     val sourceDisplay = taskHeadSourceDisplay()
     val sourceId = (sourceDisplay as? TaskHeadSourceDisplay.Message)?.messageId
     val sourcePreview = details.source.valueOrNull?.takeIf { it.messageId == sourceId }
@@ -305,11 +311,11 @@ internal fun TaskSummary.taskConversationHeadModel(
     val assigneeHead =
         assignee?.let { member ->
             val resolvedName =
-                members.taskHeadDisplayName(member.kind, member.id.value)
+                memberDisplayName(member.kind, member.id.value)
                     ?: member.displayName.trim().takeIf { it.isNotBlank() }
             val id = member.id.value.trim()
             if (id.isNotEmpty() && resolvedName != null) {
-                val channelMember = members.firstOrNull { it.kind == member.kind && it.id.value == member.id.value }
+                val channelMember = membersByKey[member.kind to member.id.value]
                 TaskHeadAssignee(
                     kind = member.kind,
                     id = id,
@@ -326,13 +332,13 @@ internal fun TaskSummary.taskConversationHeadModel(
         }
     val creatorName =
         creator?.let { member ->
-            members.taskHeadDisplayName(member.kind, member.id.value)
+            memberDisplayName(member.kind, member.id.value)
                 ?: member.displayName.trim().takeIf { it.isNotBlank() }?.let { "@$it" }
         }
     val history =
         when (val load = details.history) {
             is TaskDetailLoad.Loaded ->
-                TaskHeadHistory.Rows(load.value.toTaskHistoryRows().map { it.toHeadRow(members, timeContext) })
+                TaskHeadHistory.Rows(load.value.toTaskHistoryRows().map { it.toHeadRow(membersByKey, timeContext) })
             is TaskDetailLoad.Failed -> TaskHeadHistory.Failed(load.traceId)
             TaskDetailLoad.Idle,
             TaskDetailLoad.Loading -> TaskHeadHistory.Loading
@@ -370,7 +376,7 @@ internal fun TaskSummary.taskConversationHeadModel(
                     } else {
                         TaskHeadSource(
                             authorName =
-                                author?.let { members.taskHeadDisplayName(it.kind, it.id.value) ?: it.displayName.trim().takeIf(String::isNotBlank) },
+                                author?.let { memberDisplayName(it.kind, it.id.value) ?: it.displayName.trim().takeIf(String::isNotBlank) },
                             authorKind = author?.kind,
                             authorAvatarWireValue = author?.avatarWireValueForRenderedAvatar(),
                             preview = sourcePreview?.firstLine,
@@ -384,7 +390,7 @@ internal fun TaskSummary.taskConversationHeadModel(
         creator =
             creator?.let { member ->
                 member.id.value.trim().takeIf { it.isNotEmpty() }?.let { id ->
-                    val channelMember = members.firstOrNull { it.kind == member.kind && it.id.value == member.id.value }
+                    val channelMember = membersByKey[member.kind to member.id.value]
                     TaskHeadPerson(
                         member.kind,
                         id,
@@ -401,7 +407,10 @@ internal fun TaskSummary.taskConversationHeadModel(
     )
 }
 
-private fun TaskHistoryRow.toHeadRow(members: List<MemberProfile>, timeContext: RaftTimeContext?): TaskHeadHistoryRow =
+private fun TaskHistoryRow.toHeadRow(
+    membersByKey: Map<Pair<MemberKind, String>, MemberProfile>,
+    timeContext: RaftTimeContext?,
+): TaskHeadHistoryRow =
     TaskHeadHistoryRow(
         id = id,
         kind = kind,
@@ -411,7 +420,8 @@ private fun TaskHistoryRow.toHeadRow(members: List<MemberProfile>, timeContext: 
         detail = detail,
         assigneeName =
             (detail as? TaskHistoryDetail.Assigned)?.let { assigned ->
-                members.taskHeadDisplayName(if (assigned.assigneeType == "agent") MemberKind.Agent else MemberKind.Human, assigned.assigneeId)
+                val kind = if (assigned.assigneeType == "agent") MemberKind.Agent else MemberKind.Human
+                membersByKey[kind to assigned.assigneeId]?.displayName?.trim()?.takeIf { it.isNotBlank() }
             },
     )
 
@@ -587,27 +597,18 @@ private fun Modifier.taskHeadRuleOutset(outset: Dp): Modifier =
         }
     }
 
-/**
- * A task conversation with no messages to list yet (loading, or empty): the head is still its
- * first row, above [state] (web: the parent slot over the replies' placeholder). In view for as
- * long as it is drawn here. Without a [row], [state] alone.
- */
-@Composable
-internal fun TaskConversationHeadAboveState(row: TaskConversationHeadRow?, state: @Composable () -> Unit) {
-    if (row == null) {
-        state()
-        return
-    }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        SideEffect { row.scrollState.updateHeadInView(true) }
-        val pageHeight = maxHeight
-        // At least the page's height, so the state fills what the head leaves; a taller head scrolls.
-        val fill = if (pageHeight.value.isFinite()) Modifier.heightIn(min = pageHeight) else Modifier
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).then(fill)) {
-            TaskConversationHeadRowContent(row)
-            Box(Modifier.fillMaxWidth().weight(1f)) { state() }
-        }
-    }
+/** Optional test/diagnostic sink observing [TaskConversationHeadRoute] model and content work. */
+internal interface TaskHeadCompositionProbe {
+    fun onRouteEntered(placement: TaskHeadPlacement) {}
+    fun onModelBuilt(placement: TaskHeadPlacement) {}
+    fun onContentComposed(placement: TaskHeadPlacement) {}
+    fun onAssigneeCandidatesOrdered(placement: TaskHeadPlacement) {}
+}
+
+internal val LocalTaskHeadCompositionProbe = staticCompositionLocalOf<TaskHeadCompositionProbe?> { null }
+
+private class TaskHeadPullDownMountGate(val initiallyOpen: Boolean) {
+    var opened: Boolean = initiallyOpen
 }
 
 /** Where [TaskConversationHeadRoute] draws the head. */
@@ -1612,106 +1613,288 @@ internal fun TaskConversationHeadRoute(
      */
     onBackToTop: (() -> Unit)? = null,
 ) {
+    val probe = LocalTaskHeadCompositionProbe.current
+    probe?.onRouteEntered(placement)
+    if (placement == TaskHeadPlacement.Page) {
+        // Another task in this page's head: an edit or delete confirmation of the last one does
+        // not carry over (web keys them by task).
+        var previousTaskId by remember(scrollState) { mutableStateOf(task.id) }
+        LaunchedEffect(task.id) {
+            if (scrollState.edit.isOpen && scrollState.edit.taskId != task.id) scrollState.edit.cancel()
+            if (previousTaskId != task.id) {
+                scrollState.deleteConfirming = false
+                previousTaskId = task.id
+            }
+        }
+        TaskConversationHeadPageEffects(scrollState, keyboardUp)
+        // The page's own placement holds the confirmation (the ⋯ menu asks through [scrollState]).
+        if (scrollState.deleteConfirming && onDelete != null) {
+            RaftDesignSystemTheme {
+                TaskDeleteConfirmDialog(
+                    taskNumber = task.taskNumber,
+                    onDismiss = { scrollState.deleteConfirming = false },
+                    onConfirm = { onDelete().also { if (it == null) scrollState.deleteConfirming = false } },
+                )
+            }
+        }
+        return
+    }
+
     var assigneeSheetOpen by remember(task.id) { mutableStateOf(false) }
     var backlogReasonOpen by remember(task.id) { mutableStateOf(false) }
     var handoffTarget by remember(task.id) { mutableStateOf<MemberProfile?>(null) }
-    val onSelectStatus: (TaskStatus) -> Unit = { status ->
-        if (onMoveToBacklog != null && taskStatusPickAsksBacklogReason(task.status, status)) {
-            backlogReasonOpen = true
-        } else {
-            onUpdateStatus(status)
-        }
-    }
     var assigneeQuery by remember(task.id) { mutableStateOf("") }
-    val effectiveTimeContext = currentRaftDateTimeContext(timeContext)
-    val model =
-        task.taskConversationHeadModel(
-            state = state,
-            details = details,
-            statusUpdating = statusUpdating,
-            members = assigneeCandidates,
-            timeContext = effectiveTimeContext,
-            editable = editable,
-            serverId = serverId,
-            canWriteChannel = canWriteChannel,
-            viewerUserId = viewerUserId,
-        )
-    // The pulled-down head closes when the keyboard comes up, so the text is edited in the head's
-    // row, not there.
-    val editing =
-        onAmend?.takeIf { editable && task.canAmendText(canWriteChannel) && placement != TaskHeadPlacement.PullDown }?.let { send ->
-            TaskHeadEditing(scrollState.edit, task, send)
+
+    if (placement == TaskHeadPlacement.PullDown) {
+        val mountGate = remember(scrollState) { TaskHeadPullDownMountGate(scrollState.floatOpen) }
+        val floatOpen = scrollState.floatOpen
+        val panelActive = floatOpen || mountGate.opened
+        val hasOpenModal = assigneeSheetOpen || backlogReasonOpen || handoffTarget != null
+        if (!panelActive && !hasOpenModal) {
+            return
         }
-    // Another task in this page's head: an edit of the last one does not carry over (web keys it by task).
-    LaunchedEffect(task.id) { if (scrollState.edit.isOpen && scrollState.edit.taskId != task.id) scrollState.edit.cancel() }
-    val onOpenAssignee = {
-        if (model.bar.assigneeEditable) {
-            assigneeQuery = ""
-            assigneeSheetOpen = true
+        SideEffect {
+            if (floatOpen) mountGate.opened = true
         }
-    }
-    RaftDesignSystemTheme {
-        // On a wide window the picker opens in place, from the assignee chip of the head that was
-        // tapped; on a phone it is the bottom sheet, held here rather than in the head, so it stays
-        // when the keyboard of its search puts a pulled-down head back up.
-        val assigneeInPlace = raftComboboxPickerInPlace()
-        val loadedHistory =
-            (details.history as? TaskDetailLoad.Loaded)
-                ?.value
-                ?.takeIf { details.taskId == null || details.taskId == task.id }
-                .orEmpty()
-        val orderedAssigneeCandidates =
-            remember(assigneeCandidates, loadedHistory, task.assignee) {
-                taskConversationAssigneeCandidates(
-                    members = assigneeCandidates,
-                    history = loadedHistory,
-                    current = task.assignee,
-                )
-            }
-        val assigneePicker: @Composable () -> Unit = {
-            TaskConversationAssigneePicker(
-                current = task.assignee,
-                candidates = orderedAssigneeCandidates,
-                query = assigneeQuery,
-                onQueryChange = { assigneeQuery = it },
-                onSelect = { member ->
-                    val currentId = task.assignee?.let { it.kind to it.id }
-                    val nextId = member?.let { it.kind to it.id }
-                    if (currentId != nextId) {
-                        if (onAssignWithReason != null && taskAssigneePickAsksHandoffReason(member, viewerUserId)) {
-                            handoffTarget = member
-                        } else if (onAssignWithReason != null) {
-                            onAssignWithReason(member, null)
-                        } else {
-                            onAssign(member)
-                        }
+        val currentOnUpdateStatusState = rememberUpdatedState(onUpdateStatus)
+        val currentOnMoveToBacklogState = rememberUpdatedState(onMoveToBacklog)
+        val currentTaskStatusState = rememberUpdatedState(task.status)
+        val onSelectStatus: (TaskStatus) -> Unit =
+            remember(task.id) {
+                { status ->
+                    val moveToBacklog = currentOnMoveToBacklogState.value
+                    if (moveToBacklog != null && taskStatusPickAsksBacklogReason(currentTaskStatusState.value, status)) {
+                        backlogReasonOpen = true
+                    } else {
+                        currentOnUpdateStatusState.value(status)
                     }
-                },
-                onDismiss = { assigneeSheetOpen = false },
-            )
-        }
-        val assigneeOpen = assigneeSheetOpen && model.bar.assigneeEditable
-        if (placement == TaskHeadPlacement.PullDown) {
-            // A popup hanging from the pulled-down head keeps it down while the keyboard is up.
-            val hanging = assigneeInPlace && assigneeOpen
-            DisposableEffect(scrollState, hanging) {
-                scrollState.floatPickerOpen = hanging
-                onDispose { if (hanging) scrollState.floatPickerOpen = false }
+                }
             }
-        }
+        val assigneeEditable =
+            remember(task, state, statusUpdating, editable, canWriteChannel) {
+                editable && task.taskConversationHeaderBarModel(state, statusUpdating, canWriteChannel).assigneeEditable
+            }
+        val currentAssigneeEditableState = rememberUpdatedState(assigneeEditable)
+        val onOpenAssignee: () -> Unit =
+            remember(task.id) {
+                {
+                    if (currentAssigneeEditableState.value) {
+                        assigneeQuery = ""
+                        assigneeSheetOpen = true
+                    }
+                }
+            }
+        val assigneeOpen = assigneeSheetOpen && assigneeEditable
+        val pullDownBackToTopAction = onBackToTop ?: LocalTaskHeadPullDownBackToTop.current
         val pullDownBackToTop =
-            if (placement == TaskHeadPlacement.PullDown) {
-                (onBackToTop ?: LocalTaskHeadPullDownBackToTop.current)?.let { action ->
+            remember(scrollState, pullDownBackToTopAction) {
+                pullDownBackToTopAction?.let { action ->
                     {
                         if (scrollState.closeFloat()) {
                             action()
                         }
                     }
                 }
-            } else {
-                null
             }
-        val content: @Composable () -> Unit = {
+        RaftDesignSystemTheme {
+            val assigneeInPlace = raftComboboxPickerInPlace()
+            LaunchedEffect(floatOpen, assigneeInPlace) {
+                // On wide windows an in-place picker hangs from the pulled-down head; if the panel
+                // closes externally (outside tap, scroll, Escape), clear it so the next open starts clean.
+                if (!floatOpen && assigneeInPlace && assigneeSheetOpen) {
+                    assigneeSheetOpen = false
+                }
+            }
+            if (panelActive) {
+                val label = task.taskNumber?.let { stringResource(Res.string.tasks_detail_task_identifier, it) } ?: task.title
+                TaskHeadFloat(
+                    scrollState = scrollState,
+                    label = label,
+                    initialReveal = if (mountGate.initiallyOpen) 1f else 0f,
+                ) {
+                    val effectiveTimeContext = currentRaftDateTimeContext(timeContext)
+                    val model =
+                        remember(
+                            task,
+                            state,
+                            details,
+                            statusUpdating,
+                            assigneeCandidates,
+                            effectiveTimeContext,
+                            editable,
+                            serverId,
+                            canWriteChannel,
+                            viewerUserId,
+                        ) {
+                            probe?.onModelBuilt(TaskHeadPlacement.PullDown)
+                            task.taskConversationHeadModel(
+                                state = state,
+                                details = details,
+                                statusUpdating = statusUpdating,
+                                members = assigneeCandidates,
+                                timeContext = effectiveTimeContext,
+                                editable = editable,
+                                serverId = serverId,
+                                canWriteChannel = canWriteChannel,
+                                viewerUserId = viewerUserId,
+                            )
+                        }
+                    // A popup hanging from the pulled-down head keeps it down while the keyboard is up.
+                    val hanging = assigneeInPlace && assigneeOpen
+                    DisposableEffect(scrollState, hanging) {
+                        scrollState.floatPickerOpen = hanging
+                        onDispose { if (hanging) scrollState.floatPickerOpen = false }
+                    }
+                    probe?.onContentComposed(TaskHeadPlacement.PullDown)
+                    TaskHeadContent(
+                        model = model,
+                        onSelectStatus = onSelectStatus,
+                        onOpenAssignee = onOpenAssignee,
+                        onOpenSource = onOpenSource,
+                        onOpenEarlierDiscussion = onOpenEarlierDiscussion,
+                        onOpenCreator = onOpenCreator,
+                        onRetryHistory = onRetryHistory,
+                        editing = null,
+                        assigneePicker = {
+                            if (assigneeInPlace && assigneeOpen) {
+                                TaskHeadAssigneePickerSlot(
+                                    placement = TaskHeadPlacement.PullDown,
+                                    task = task,
+                                    details = details,
+                                    assigneeCandidates = assigneeCandidates,
+                                    query = assigneeQuery,
+                                    onQueryChange = { assigneeQuery = it },
+                                    viewerUserId = viewerUserId,
+                                    onAssign = onAssign,
+                                    onAssignWithReason = onAssignWithReason,
+                                    onRequestHandoff = { handoffTarget = it },
+                                    onDismiss = { assigneeSheetOpen = false },
+                                )
+                            }
+                        },
+                        agentStatusResolver = agentStatusResolver,
+                        onOpenAssigneeProfile = onOpenAssigneeProfile,
+                        onBackToTop = pullDownBackToTop,
+                    )
+                }
+            }
+            // A phone's sheet (in place on a wide window: composed in the head above).
+            if (assigneeOpen && !assigneeInPlace) {
+                TaskHeadAssigneePickerSlot(
+                    placement = TaskHeadPlacement.PullDown,
+                    task = task,
+                    details = details,
+                    assigneeCandidates = assigneeCandidates,
+                    query = assigneeQuery,
+                    onQueryChange = { assigneeQuery = it },
+                    viewerUserId = viewerUserId,
+                    onAssign = onAssign,
+                    onAssignWithReason = onAssignWithReason,
+                    onRequestHandoff = { handoffTarget = it },
+                    onDismiss = { assigneeSheetOpen = false },
+                )
+            }
+            if (backlogReasonOpen && onMoveToBacklog != null) {
+                TaskBacklogReasonDialog(
+                    taskNumber = task.taskNumber,
+                    onDismiss = { backlogReasonOpen = false },
+                    onConfirm = { reason ->
+                        backlogReasonOpen = false
+                        // Someone else may have parked it meanwhile: then there is nothing left to write.
+                        if (task.status != TaskStatus.Backlog) onMoveToBacklog(reason)
+                    },
+                )
+            }
+            handoffTarget?.takeIf { onAssignWithReason != null && assigneeEditable }?.let { target ->
+                TaskHandoffReasonDialog(
+                    assigneeName = target.displayName,
+                    targetKey = target.kind to target.id,
+                    onDismiss = { handoffTarget = null },
+                    onConfirm = { reason ->
+                        handoffTarget = null
+                        val currentId = task.assignee?.let { it.kind to it.id }
+                        if (currentId != (target.kind to target.id)) {
+                            onAssignWithReason?.invoke(target, reason)
+                        }
+                    },
+                )
+            }
+        }
+        return
+    }
+
+    // TaskHeadPlacement.FirstRow
+    val currentOnUpdateStatusState = rememberUpdatedState(onUpdateStatus)
+    val currentOnMoveToBacklogState = rememberUpdatedState(onMoveToBacklog)
+    val currentTaskStatusState = rememberUpdatedState(task.status)
+    val onSelectStatus: (TaskStatus) -> Unit =
+        remember(task.id) {
+            { status ->
+                val moveToBacklog = currentOnMoveToBacklogState.value
+                if (moveToBacklog != null && taskStatusPickAsksBacklogReason(currentTaskStatusState.value, status)) {
+                    backlogReasonOpen = true
+                } else {
+                    currentOnUpdateStatusState.value(status)
+                }
+            }
+        }
+    val effectiveTimeContext = currentRaftDateTimeContext(timeContext)
+    val model =
+        remember(
+            task,
+            state,
+            details,
+            statusUpdating,
+            assigneeCandidates,
+            effectiveTimeContext,
+            editable,
+            serverId,
+            canWriteChannel,
+            viewerUserId,
+        ) {
+            probe?.onModelBuilt(TaskHeadPlacement.FirstRow)
+            task.taskConversationHeadModel(
+                state = state,
+                details = details,
+                statusUpdating = statusUpdating,
+                members = assigneeCandidates,
+                timeContext = effectiveTimeContext,
+                editable = editable,
+                serverId = serverId,
+                canWriteChannel = canWriteChannel,
+                viewerUserId = viewerUserId,
+            )
+        }
+    val editing =
+        remember(onAmend, editable, task, canWriteChannel, scrollState.edit) {
+            onAmend?.takeIf { editable && task.canAmendText(canWriteChannel) }?.let { send ->
+                TaskHeadEditing(scrollState.edit, task, send)
+            }
+        }
+    // Another task in this page's head: an edit or delete confirmation of the last one does not carry over (web keys them by task).
+    LaunchedEffect(task.id) {
+        if (scrollState.edit.isOpen && scrollState.edit.taskId != task.id) scrollState.edit.cancel()
+        scrollState.deleteConfirming = false
+    }
+    val currentAssigneeEditableState = rememberUpdatedState(model.bar.assigneeEditable)
+    val onOpenAssignee: () -> Unit =
+        remember(task.id) {
+            {
+                if (currentAssigneeEditableState.value) {
+                    assigneeQuery = ""
+                    assigneeSheetOpen = true
+                }
+            }
+        }
+    RaftDesignSystemTheme {
+        // On a wide window the picker opens in place, from the assignee chip of the head that was
+        // tapped; on a phone it is the bottom sheet, held here rather than in the head, so it stays
+        // when the keyboard of its search puts a pulled-down head back up.
+        val assigneeInPlace = raftComboboxPickerInPlace()
+        val assigneeOpen = assigneeSheetOpen && model.bar.assigneeEditable
+        // The panel's frame without the panel: the head reads the same in the row as pulled down.
+        TaskHeadFrame(taskHeadFirstRowInset(), top = 8.dp) {
+            probe?.onContentComposed(TaskHeadPlacement.FirstRow)
             TaskHeadContent(
                 model = model,
                 onSelectStatus = onSelectStatus,
@@ -1721,29 +1904,42 @@ internal fun TaskConversationHeadRoute(
                 onOpenCreator = onOpenCreator,
                 onRetryHistory = onRetryHistory,
                 editing = editing,
-                assigneePicker = { if (assigneeInPlace && assigneeOpen) assigneePicker() },
+                assigneePicker = {
+                    if (assigneeInPlace && assigneeOpen) {
+                        TaskHeadAssigneePickerSlot(
+                            placement = TaskHeadPlacement.FirstRow,
+                            task = task,
+                            details = details,
+                            assigneeCandidates = assigneeCandidates,
+                            query = assigneeQuery,
+                            onQueryChange = { assigneeQuery = it },
+                            viewerUserId = viewerUserId,
+                            onAssign = onAssign,
+                            onAssignWithReason = onAssignWithReason,
+                            onRequestHandoff = { handoffTarget = it },
+                            onDismiss = { assigneeSheetOpen = false },
+                        )
+                    }
+                },
                 agentStatusResolver = agentStatusResolver,
                 onOpenAssigneeProfile = onOpenAssigneeProfile,
-                onBackToTop = pullDownBackToTop,
+                onBackToTop = null,
             )
         }
-        when (placement) {
-            TaskHeadPlacement.PullDown -> {
-                val label = task.taskNumber?.let { stringResource(Res.string.tasks_detail_task_identifier, it) } ?: task.title
-                TaskHeadFloat(scrollState = scrollState, label = label, content = content)
-            }
-            // The panel's frame without the panel: the head reads the same in the row as pulled down.
-            TaskHeadPlacement.FirstRow -> TaskHeadFrame(taskHeadFirstRowInset(), top = 8.dp, content = content)
-            TaskHeadPlacement.Page -> TaskConversationHeadPageEffects(scrollState, keyboardUp)
-        }
         // A phone's sheet (in place on a wide window: composed in the head above).
-        if (assigneeOpen && !assigneeInPlace) assigneePicker()
-        // The page's own placement holds the confirmation (the ⋯ menu asks through [scrollState]).
-        if (placement == TaskHeadPlacement.Page && scrollState.deleteConfirming && onDelete != null) {
-            TaskDeleteConfirmDialog(
-                taskNumber = task.taskNumber,
-                onDismiss = { scrollState.deleteConfirming = false },
-                onConfirm = { onDelete().also { if (it == null) scrollState.deleteConfirming = false } },
+        if (assigneeOpen && !assigneeInPlace) {
+            TaskHeadAssigneePickerSlot(
+                placement = TaskHeadPlacement.FirstRow,
+                task = task,
+                details = details,
+                assigneeCandidates = assigneeCandidates,
+                query = assigneeQuery,
+                onQueryChange = { assigneeQuery = it },
+                viewerUserId = viewerUserId,
+                onAssign = onAssign,
+                onAssignWithReason = onAssignWithReason,
+                onRequestHandoff = { handoffTarget = it },
+                onDismiss = { assigneeSheetOpen = false },
             )
         }
         // Held by the placement whose menu asked (each placement is its own route), beside the assignee sheet.
@@ -1773,6 +1969,57 @@ internal fun TaskConversationHeadRoute(
             )
         }
     }
+}
+
+@Composable
+private fun TaskHeadAssigneePickerSlot(
+    placement: TaskHeadPlacement,
+    task: TaskSummary,
+    details: TaskConversationDetailsState,
+    assigneeCandidates: List<MemberProfile>,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    viewerUserId: String?,
+    onAssign: (MemberProfile?) -> Unit,
+    onAssignWithReason: ((MemberProfile?, String?) -> Unit)?,
+    onRequestHandoff: (MemberProfile) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val probe = LocalTaskHeadCompositionProbe.current
+    val loadedHistory =
+        (details.history as? TaskDetailLoad.Loaded)
+            ?.value
+            ?.takeIf { details.taskId == null || details.taskId == task.id }
+            .orEmpty()
+    val orderedAssigneeCandidates =
+        remember(assigneeCandidates, loadedHistory, task.assignee) {
+            probe?.onAssigneeCandidatesOrdered(placement)
+            taskConversationAssigneeCandidates(
+                members = assigneeCandidates,
+                history = loadedHistory,
+                current = task.assignee,
+            )
+        }
+    TaskConversationAssigneePicker(
+        current = task.assignee,
+        candidates = orderedAssigneeCandidates,
+        query = query,
+        onQueryChange = onQueryChange,
+        onSelect = { member ->
+            val currentId = task.assignee?.let { it.kind to it.id }
+            val nextId = member?.let { it.kind to it.id }
+            if (currentId != nextId) {
+                if (onAssignWithReason != null && taskAssigneePickAsksHandoffReason(member, viewerUserId)) {
+                    if (member != null) onRequestHandoff(member)
+                } else if (onAssignWithReason != null) {
+                    onAssignWithReason(member, null)
+                } else {
+                    onAssign(member)
+                }
+            }
+        },
+        onDismiss = onDismiss,
+    )
 }
 
 /** The pending task page's head reads and their Retry. */
@@ -2107,6 +2354,7 @@ internal fun TaskHeadFloat(
     label: String,
     modifier: Modifier = Modifier,
     reducedMotion: Boolean = rememberRaftReducedMotion(),
+    initialReveal: Float = if (scrollState.floatOpen) 1f else 0f,
     content: @Composable () -> Unit,
 ) {
     RaftPullDownPanel(
@@ -2115,6 +2363,7 @@ internal fun TaskHeadFloat(
         modifier = modifier.onGloballyPositioned { scrollState.floatBottomInRootPx = it.boundsInRoot().bottom },
         paneTitle = label,
         reducedMotion = reducedMotion,
+        initialReveal = initialReveal,
     ) {
         TaskHeadFrame(content = content)
     }

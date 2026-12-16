@@ -77,6 +77,17 @@ internal fun ThreadMessagesListBottomAnchorEffects(
     focusedAnchorState: ThreadFocusedAnchorState,
     /** #proj-mobile:#601: holds the initial positioning of a stale durable stand-in (ThreadOpenGapHold.kt). */
     gapHold: ThreadOpenGapHold? = null,
+    /**
+     * #proj-mobile:#686: when a task conversation renders its head inside the list while initial
+     * messages are still loading, keep [initialBottomAnchorReady] false until messages land or the
+     * load finishes empty so bottom anchoring and open-trace positioning wait for real content.
+     */
+    holdInitialBottomAnchorForEmptyTaskLoad: Boolean = false,
+    /**
+     * #proj-mobile:#686: when a task conversation settles with 0 messages, keep a tall task head
+     * pinned to forward index 0 instead of dispatching FollowLatest to the empty bottom spacer.
+     */
+    pinTopForEmptyTaskHead: Boolean = false,
 ) {
     var allowBottomAutoAnchor by allowBottomAutoAnchorState
     var initialBottomAnchorReady by initialBottomAnchorReadyState
@@ -95,9 +106,32 @@ internal fun ThreadMessagesListBottomAnchorEffects(
         initialBottomAnchorTargetItemIndex,
         initialBottomAnchorTrailingPaddingPx,
         shareSelectionCaptureActive,
-        newerPageCycleActive
+        newerPageCycleActive,
+        holdInitialBottomAnchorForEmptyTaskLoad,
+        pinTopForEmptyTaskHead,
     ) {
         if (shareSelectionCaptureActive || latestItemIndex < 0) return@LaunchedEffect
+        suspend fun pinTaskHeadTop() {
+            if (listState.isScrollInProgress || userScrollGeneration.value != 0) return
+            dispatchViewportEvent(LazyViewportEvent.PinTopImmediate)
+            val pinCommandId = viewportControllerState.pendingCommand?.id
+            if (pinCommandId != null) {
+                awaitViewportCommandSettlement(pinCommandId)
+            }
+        }
+        if (holdInitialBottomAnchorForEmptyTaskLoad) {
+            if (!initialBottomAnchorReady) {
+                pinTaskHeadTop()
+            }
+            return@LaunchedEffect
+        }
+        if (pinTopForEmptyTaskHead) {
+            if (!initialBottomAnchorReady) {
+                pinTaskHeadTop()
+                initialBottomAnchorReady = true
+            }
+            return@LaunchedEffect
+        }
         if (newerPageCycleActive) {
             allowBottomAutoAnchor = false
             return@LaunchedEffect
@@ -271,6 +305,12 @@ internal fun ThreadMessagesListBottomAnchorEffects(
             return@LaunchedEffect
         }
         if (!allowBottomAutoAnchor && !listState.isLatestItemAtRenderedBottom(latestItemIndex, allowSparseTopFit = currentSparseTopAnchoredState.value)) {
+            return@LaunchedEffect
+        }
+        if (allowBottomAutoAnchor && viewportControllerState.intent == LazyViewportIntent.PinnedTop) {
+            if (!listState.isScrollInProgress) {
+                dispatchViewportEvent(LazyViewportEvent.FollowLatest(canOverrideUserDragging = false))
+            }
             return@LaunchedEffect
         }
         listState.awaitThreadMessagesLayoutStability(latestItemIndex)
