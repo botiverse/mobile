@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.ReplyCacheProvenance
 import build.raft.app.SharedThreadFreshnessGeneration
 import build.raft.app.SharedThreadPayloadCacheKey
@@ -390,6 +391,7 @@ internal class ThreadReplyCacheProvenanceOwner(
                     // turn the canonical payload cache into a second pending database.
                     payload.withoutLocalPendingSendMessages()
                 })
+                    .withoutCachedOriginFailure()
                     .withOriginReplyCountAtLeastLoadedReplies()
                     .asLoadedEmptyReplyThreadPayload()
             if (cacheablePayload.hasRenderableThreadContent()) {
@@ -519,3 +521,24 @@ internal class ThreadReplyCacheProvenanceOwner(
             true
         }
 }
+
+/**
+ * #proj-mobile:#695: Never solidify a missing/failed reply origin (`originMessage == null` with
+ * `originStatus` of `"error"` or `"missing"`) in the in-memory page cache. Re-opening the same
+ * thread must re-request the parent message instead of reusing the prior visit's failure state.
+ */
+internal fun RaftThreadScreenPayload.withoutCachedOriginFailure(): RaftThreadScreenPayload =
+    if (
+        surfaceKind == RaftThreadSurfaceKind.ReplyThread &&
+        originMessage == null &&
+        (originStatus == "error" || originStatus == "missing")
+    ) {
+        copy(
+            originStatus = "loading",
+            originErrorCode = null,
+            originHiddenTarget = null,
+            originNeedsSilentHydration = true,
+        )
+    } else {
+        this
+    }

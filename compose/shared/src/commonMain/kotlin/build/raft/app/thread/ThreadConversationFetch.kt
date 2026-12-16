@@ -407,16 +407,32 @@ internal class ThreadConversationFetch(
                 )
             }
         }
+        // #proj-mobile:#695: focused initial context only consults the local message cache for the
+        // reply parent (`withCachedReplyParentMessage`); it never fetches the parent over the
+        // network. When the parent is not already loaded, mark it pending so
+        // `launchReplyOriginHydrationIfNeeded` always re-fetches it even when `basePayload` came
+        // from a prior error/missing visit or carries an origin preview fallback.
+        val focusedOriginBase =
+            if (basePayload.surfaceKind == RaftThreadSurfaceKind.ReplyThread && basePayload.originMessage == null) {
+                basePayload.copy(
+                    originStatus = "loading",
+                    originErrorCode = null,
+                    originHiddenTarget = null,
+                    originNeedsSilentHydration = true,
+                )
+            } else {
+                basePayload
+            }
         return FocusedInitialContextOutcome.Loaded(
             DataResult.Content(
                 context
                     .withCachedReplyParentMessage(
-                        basePayload = basePayload,
+                        basePayload = focusedOriginBase,
                         messageStoreScopeId = replyResolutionScope.messageStoreScopeId
                     )
                     .withConversationAccessFallback(accessFallback)
                     .toRaftThreadPayload(
-                        basePayload,
+                        focusedOriginBase,
                         session.user.id,
                         heldFacts = heldFactsMergeFor(replyResolutionScope.provenance.serverId),
                     )
@@ -613,22 +629,32 @@ internal class ThreadConversationFetch(
                     }
                 val originResolvedBase =
                     when (parentResolution) {
-                        is SharedThreadMessageResolution.Loaded -> resolvedBase
+                        is SharedThreadMessageResolution.Loaded ->
+                            resolvedBase.copy(
+                                originErrorCode = null,
+                                originHiddenTarget = null,
+                                originNeedsSilentHydration = false,
+                            )
                         SharedThreadMessageResolution.Missing ->
                             resolvedBase.copy(
                                 originStatus = "missing",
-                                originErrorCode = null
+                                originErrorCode = null,
+                                originHiddenTarget = null,
+                                originNeedsSilentHydration = false,
                             )
                         is SharedThreadMessageResolution.Error ->
                             resolvedBase.copy(
                                 originStatus = "error",
                                 originErrorCode = parentResolution.code,
-                                originHiddenTarget = parentResolution.hiddenTarget
+                                originHiddenTarget = parentResolution.hiddenTarget,
+                                originNeedsSilentHydration = false,
                             )
                         null ->
                             resolvedBase.copy(
                                 originStatus = "loading",
-                                originErrorCode = null
+                                originErrorCode = null,
+                                originHiddenTarget = null,
+                                originNeedsSilentHydration = true,
                             )
                     }
                 val payload =

@@ -1422,12 +1422,16 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                         )
                     }
                 } else if (isReplyThread) {
-                    // Web #17200: hangs directly under the thread header over the search bar, replies, and composer.
+                    // Web #17200 + #proj-mobile:#695: hangs directly under the thread header over
+                    // the search bar, replies, and composer (also when origin is absent/unavailable
+                    // so attached tasks remain reachable).
                     cover@{
-                        val origin = originalPullController.origin ?: return@cover
+                        if (originalPullController.origin == null && originalPullController.tasks.isEmpty()) {
+                            return@cover
+                        }
                         ThreadOriginalPullDown(
                             state = originalPullController.state,
-                            origin = origin,
+                            origin = originalPullController.origin,
                             tasks = originalPullController.tasks,
                             onOpenTask = { taskId -> onThreadEvent("openSourceTask", taskId, null, null) },
                             onJumpToOriginal = { threadHeaderScrollToTopRequest += 1 },
