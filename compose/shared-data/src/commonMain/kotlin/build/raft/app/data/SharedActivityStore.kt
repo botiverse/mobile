@@ -3135,14 +3135,17 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     }
                     return null
                 }
-                if (
-                    !hadOptimistic &&
-                    incomingSeq != null &&
-                    existing.latestActivitySeq != null &&
-                    isCanonicalActivitySeq(existing.latestActivitySeq) &&
-                    compareActivitySeq(incomingSeq, existing.latestActivitySeq) <= 0
-                ) {
-                    return null
+                if (!hadOptimistic) {
+                    if (existing.isJointActivityRow()) {
+                        if (!message.isNewerThanServedLatest(existing.jointLatestMessageAt())) return null
+                    } else if (
+                        incomingSeq != null &&
+                        existing.latestActivitySeq != null &&
+                        isCanonicalActivitySeq(existing.latestActivitySeq) &&
+                        compareActivitySeq(incomingSeq, existing.latestActivitySeq) <= 0
+                    ) {
+                        return null
+                    }
                 }
                 val patched =
                     if (existing.kind == InboxItemKind.Thread) {
@@ -7258,11 +7261,17 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     val stillShowingOptimistic =
                         current.latestActivityMessageId?.value == localVersion.optimisticLocalMessageId
                     val canonicalPassedBaseline =
-                        localVersion.baselineSeq != null &&
-                            canonical.latestActivitySeq != null &&
-                            isCanonicalActivitySeq(localVersion.baselineSeq) &&
-                            isCanonicalActivitySeq(canonical.latestActivitySeq) &&
-                            compareActivitySeq(canonical.latestActivitySeq, localVersion.baselineSeq) > 0
+                        if (canonical.isJointActivityRow()) {
+                            val canonicalAt = parseRaftTimestampEpochMillisOrNull(canonical.jointLatestMessageAt())
+                            val shownAt = parseRaftTimestampEpochMillisOrNull(current.jointLatestMessageAt())
+                            canonicalAt != null && shownAt != null && canonicalAt > shownAt
+                        } else {
+                            localVersion.baselineSeq != null &&
+                                canonical.latestActivitySeq != null &&
+                                isCanonicalActivitySeq(localVersion.baselineSeq) &&
+                                isCanonicalActivitySeq(canonical.latestActivitySeq) &&
+                                compareActivitySeq(canonical.latestActivitySeq, localVersion.baselineSeq) > 0
+                        }
                     if (!stillShowingOptimistic || canonicalPassedBaseline) {
                         realtimeHighWater.remove(canonical.key)
                         optimisticSendBaselines.remove(canonical.key)
@@ -7311,8 +7320,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 canonical.withRealtimeActivityProjection(current).let { held ->
                     if (localVersion.inPlaceUnread) held.withUnreadOf(current) else held
                 }.let { held ->
-                    // #raft-architecture:#67: a kept joint thread shows the live reply's position, as a kept joint
-                    // channel row does (web jointThreadKept keeps the shown row); the served seq is another sequence.
+                    // #raft-architecture:#67: a kept joint thread shows the live reply's display seq, as a kept joint
+                    // channel row does (web jointThreadKept keeps the shown row; display-only, never compared).
                     if (canonical.isJointActivityRow()) held.copy(latestActivitySeq = current.latestActivitySeq) else held
                 }
             }
@@ -7382,11 +7391,17 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             val stillShowingOptimistic =
                 current != null && current.lastMessageId?.value == localVersion.optimisticLocalMessageId
             val canonicalPassedBaseline =
-                localVersion.baselineSeq != null &&
-                    canonical.latestActivitySeq != null &&
-                    isCanonicalActivitySeq(localVersion.baselineSeq) &&
-                    isCanonicalActivitySeq(canonical.latestActivitySeq) &&
-                    compareActivitySeq(canonical.latestActivitySeq, localVersion.baselineSeq) > 0
+                if (canonical.isJointActivityRow()) {
+                    val canonicalAt = parseRaftTimestampEpochMillisOrNull(canonical.jointLatestMessageAt())
+                    val shownAt = current?.let { parseRaftTimestampEpochMillisOrNull(it.jointLatestMessageAt()) }
+                    canonicalAt != null && shownAt != null && canonicalAt > shownAt
+                } else {
+                    localVersion.baselineSeq != null &&
+                        canonical.latestActivitySeq != null &&
+                        isCanonicalActivitySeq(localVersion.baselineSeq) &&
+                        isCanonicalActivitySeq(canonical.latestActivitySeq) &&
+                        compareActivitySeq(canonical.latestActivitySeq, localVersion.baselineSeq) > 0
+                }
             if (current == null || holdLapsed || !stillShowingOptimistic || canonical.latestHiddenForMe || canonicalPassedBaseline) {
                 realtimeHighWater.remove(canonical.key)
                 optimisticSendBaselines.remove(canonical.key)
@@ -9291,6 +9306,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 when {
                     rows.isEmpty() || doneFrontierSeq == null -> ActivityRemoteDoneOutcome.CannotTell
                     rows.any { it.kind == InboxItemKind.Thread } -> ActivityRemoteDoneOutcome.CannotTell
+                    // #raft-architecture:#67: joint row served display seq can name a different message than storage-latest; never compare seq (matches applyActivityDoneEventLocked).
+                    rows.any { it.isJointActivityRow() } -> ActivityRemoteDoneOutcome.CannotTell
                     rows.any { it.latestActivitySeq == null } -> ActivityRemoteDoneOutcome.CannotTell
                     rows.any { compareActivitySeq(it.latestActivitySeq, doneFrontierSeq) > 0 } ->
                         ActivityRemoteDoneOutcome.KeptNewerActivity
@@ -10207,6 +10224,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     /** [coversRowMentionLocked] for a read through [readSeq] (this device's or another's). */
     private fun coversRowMentionThroughLocked(readSeq: Long, item: InboxItem): Boolean {
         if (!item.hasMention) return true
+        // #raft-architecture:#67: a joint row's display seq is not comparable against a partial read seq
+        // (its served display pair can name a different message from storage-latest); keep the @ conservatively
+        // on ToSeq reads until ReadReceiptTarget.All or the server answer settles it.
+        if (item.isJointActivityRow()) return false
         val rowSeq =
             listOfNotNull(
                 item.readStateLatestActivitySeq?.takeIf(::isCanonicalActivitySeq),

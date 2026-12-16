@@ -1,11 +1,20 @@
 package build.raft.app.data
 
+import build.raft.app.ActivitySwipeDoneDecision
+import build.raft.app.activitySwipeDoneHasNewerActivity
+import build.raft.app.evaluateActivitySwipeDone
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
+import build.raft.app.model.MemberId
+import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
 import build.raft.app.model.MessageId
 import build.raft.app.model.MessageNew
+import build.raft.app.model.Presence
 import build.raft.app.model.ServerId
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
+import build.raft.app.network.sync.SyncCoreLocalMessageWrite
+import build.raft.app.network.sync.SyncCoreLocalWriteOwner
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -260,6 +269,114 @@ class SharedActivityStoreJointRowLiveTest {
         assertEquals(false, ends(atRead.copy(lastMessageId = MessageId("m-12"), lastMessageAt = LIVE_AT, unreadCount = 1)), "same time")
         assertEquals(false, ends(atRead.copy(lastMessageId = MessageId("m-12"), lastMessageAt = null, unreadCount = 1)), "time unknown")
         assertEquals(true, ends(atRead.copy(lastMessageId = MessageId("m-12"), lastMessageAt = "2026-07-13T04:00:00Z", readStateLatestActivitySeq = "1")), "newer by time")
+    }
+
+    @Test
+    fun applyRemoteDoneOnJointRowReturnsCannotTellNeverComparesSeq() = runTest {
+        val (store, _) = gatedStore(jointChannel.copy(unreadCount = 1))
+        store.dispatch(liveChannel())
+        runCurrent()
+        // Frontier numerically above both served (10) and live (11) seqs must NOT remove the joint row by seq.
+        assertEquals(ActivityRemoteDoneOutcome.CannotTell, store.applyRemoteDone("joint-1", doneFrontierSeq = "50"))
+        assertEquals(MessageId("m-11"), store.row(jointChannel.key).lastMessageId)
+        // Frontier below served/live seqs also returns CannotTell rather than KeptNewerActivity by seq.
+        assertEquals(ActivityRemoteDoneOutcome.CannotTell, store.applyRemoteDone("joint-1", doneFrontierSeq = "5"))
+    }
+
+    @Test
+    fun partialToSeqReadNeverClearsMentionOnJointRowBySeq() = runTest {
+        val mentioned = jointChannel.copy(unreadCount = 1, hasMention = true, firstMentionMessageId = MessageId("m-10"))
+        val (store, _) = gatedStore(mentioned)
+        // Partial ToSeq read with seq far past the joint row's display seq must keep @ conservatively.
+        store.dispatch(
+            SharedActivityIntent.ApplyReadReceiptPrediction(
+                ReadReceiptPrediction(ReadReceiptOwner("production", "user-1", "server-1"), ChannelId("joint-1"), 1L, ReadReceiptTarget.ToSeq(999L))
+            )
+        )
+        runCurrent()
+        assertEquals(true, store.row(jointChannel.key).hasMention, "ToSeq must not clear joint @ by seq")
+        // Whole-conversation ReadReceiptTarget.All still clears the @ immediately.
+        store.dispatch(
+            SharedActivityIntent.ApplyReadReceiptPrediction(
+                ReadReceiptPrediction(ReadReceiptOwner("production", "user-1", "server-1"), ChannelId("joint-1"), 2L, ReadReceiptTarget.All)
+            )
+        )
+        runCurrent()
+        assertEquals(false, store.row(jointChannel.key).hasMention, "ReadReceiptTarget.All clears joint @")
+        assertEquals(0, store.row(jointChannel.key).unreadCount)
+    }
+
+    @Test
+    fun swipeDoneOnJointRowJudgesNewerActivityByMessageIdAndTimeNeverBySeq() {
+        val swiped = jointChannel.copy(lastMessageId = MessageId("m-10"), lastMessageAt = SERVED_AT, latestActivitySeq = "100", readStateLatestActivitySeq = "100")
+        // Newer live message with numerically LOWER seq still calls off as CalloffNewerActivity.
+        val liveNewer = swiped.copy(lastMessageId = MessageId("m-11"), lastMessageAt = LIVE_AT, latestActivitySeq = "11")
+        assertEquals(true, activitySwipeDoneHasNewerActivity(swiped, liveNewer))
+        val liveDecision = evaluateActivitySwipeDone(swiped, liveNewer)
+        assertEquals(ActivitySwipeDoneDecision.CallOff(ActivityReappearCause.CalloffNewerActivity, ActivitySeqChange.Latest), liveDecision)
+
+        // Same message caught up at a higher served seq is NOT newer activity.
+        val sameMessageHigherSeq = swiped.copy(latestActivitySeq = "150", readStateLatestActivitySeq = "150")
+        assertEquals(false, activitySwipeDoneHasNewerActivity(swiped, sameMessageHigherSeq))
+
+        // Different older message at a higher served seq is NOT newer activity.
+        val olderHigherSeq = swiped.copy(lastMessageId = MessageId("m-9"), lastMessageAt = "2026-07-13T01:00:00Z", latestActivitySeq = "200")
+        assertEquals(false, activitySwipeDoneHasNewerActivity(swiped, olderHigherSeq))
+    }
+
+    @Test
+    fun optimisticSendAndConfirmOnJointRowReconcileByTimeNeverBySeq() = runTest {
+        val initial = jointChannel.copy(latestActivitySeq = "100", readStateLatestActivitySeq = "100", lastMessageAt = SERVED_AT)
+        val (store, inbox) = gatedStore(initial)
+        val owner = SyncCoreLocalWriteOwner("production", "server-1", "user-1")
+        val selfAuthor = MemberProfile(id = MemberId("user-1"), displayName = "Me", handle = "me", kind = MemberKind.Human, presence = Presence.Online)
+
+        // Stage optimistic send at LIVE_AT.
+        store.dispatch(
+            SharedActivityIntent.ApplyLocalMessageWrite(
+                SyncCoreLocalMessageWrite.OptimisticSendStaged(
+                    owner = owner,
+                    streamChannelId = ChannelId("joint-1"),
+                    localMessageId = "local-1",
+                    randomId = "rand-1",
+                    body = "sending",
+                    timestampLabel = LIVE_AT,
+                    author = selfAuthor,
+                )
+            )
+        )
+        runCurrent()
+        assertEquals(MessageId("local-1"), store.row(jointChannel.key).lastMessageId)
+
+        // Older message at a numerically higher seq (200 > 100) must NOT release the optimistic hold.
+        answer(
+            store,
+            inbox,
+            initial.copy(latestActivitySeq = "200", readStateLatestActivitySeq = "200", lastMessageId = MessageId("m-9"), lastMessageAt = "2026-07-13T01:00:00Z")
+        )
+        assertEquals(MessageId("local-1"), store.row(jointChannel.key).lastMessageId, "older by time, higher seq keeps optimistic")
+
+        // Newer message at a numerically lower seq (9 < 100) releases the optimistic hold.
+        answer(
+            store,
+            inbox,
+            initial.copy(latestActivitySeq = "9", readStateLatestActivitySeq = "9", lastMessageId = MessageId("m-13"), lastMessageAt = "2026-07-13T04:00:00Z")
+        )
+        assertEquals(MessageId("m-13"), store.row(jointChannel.key).lastMessageId, "newer by time, lower seq wins")
+
+        // Non-optimistic SendConfirmed with lower seq (11 < 100) and newer timestamp updates the joint row.
+        val (store2, _) = gatedStore(initial)
+        store2.dispatch(
+            SharedActivityIntent.ApplyLocalMessageWrite(
+                SyncCoreLocalMessageWrite.SendConfirmed(
+                    owner = owner,
+                    streamChannelId = ChannelId("joint-1"),
+                    message = message("m-11", channelId = "joint-1", seq = 11L),
+                )
+            )
+        )
+        runCurrent()
+        assertEquals(MessageId("m-11"), store2.row(jointChannel.key).lastMessageId, "non-optimistic SendConfirmed on joint row decides by time")
     }
 
     private companion object {
