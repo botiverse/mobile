@@ -356,42 +356,14 @@ private data class ThreadRepliesDomainEvent(
     }
 
     /**
-     * Seeds last-known windows from the durable reply-window cache (Hands dd79da45) so the first
-     * frame and the first network commit of a cold-started screen carry the replies blocks. Only
-     * scopes this host has never seen are seeded: anything accepted in this screen (authoritative
-     * summary or realtime frame) is newer by construction. Returns the newly seeded projections,
-     * keyed by parent message id.
-     */
-    fun seedCachedWindows(
-        page: ThreadRepliesPageIdentity,
-        windows: Map<String, RaftCachedThreadReplyWindow>,
-    ): Map<String, ThreadRepliesAcceptedProjection> {
-        if (!page.isValid() || windows.isEmpty()) return emptyMap()
-        val seeded = linkedMapOf<String, ThreadRepliesAcceptedProjection>()
-        synchronized(linearizationLock) {
-            windows.forEach { (parentMessageId, window) ->
-                val identity =
-                    ThreadRepliesScopeIdentity(page, parentMessageId, window.threadChannelId)
-                        .takeIf(ThreadRepliesScopeIdentity::isValid)
-                        ?: return@forEach
-                val model = window.model
-                if (seedOwnerIfAbsent(identity, model)) {
-                    seeded[parentMessageId] =
-                        ThreadRepliesAcceptedProjection(identity, model, revision = 0L, fromLocalCache = true)
-                }
-            }
-        }
-        return seeded
-    }
-
-    /**
      * Seeds last-known windows from the durable reply-window cache for scopes this host has never
      * seen, and returns the host's current accepted projection for every scope represented in
      * [windows] or already owned in [page] for [parentMessageIds].
      *
-     * Unlike [seedCachedWindows], scopes already owned in memory (from an earlier cold seed,
-     * authoritative summary, or realtime frame) are returned with their current accepted model so
-     * mid-channel durable jumps and disk pages never lose inline reply previews when `seededCount == 0`.
+     * Scopes already owned in memory (from an earlier cold seed, authoritative summary, or
+     * realtime frame) are always returned with their current accepted model (without overwriting
+     * authoritative owners), so cold open, mid-channel durable jumps, and local disk pages share
+     * one consistent contract and never lose inline reply previews when `seededCount == 0`.
      */
     fun seedAndReadAcceptedWindows(
         page: ThreadRepliesPageIdentity,

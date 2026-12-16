@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.app.ReplyCacheProducerContext
 import build.raft.app.thread.SharedThreadStore.LoadOlderState
 import build.raft.app.thread.resolveThreadRouteIdentity
 import build.raft.app.threadPayloadOwnerScopeId
@@ -62,14 +63,21 @@ internal class ThreadPaging(
         fetchReason: InboxFetchReason
     ) -> Unit,
     /**
-     * dm:@artin:#209: the [messages] of a page read from disk with their inline replies filled from
-     * the stored reply summaries (no request), for [routePayload]'s conversation. Newer pages read
-     * from disk ([ThreadRealtimeGapRecovery]) take it from here too.
+     * Canonical local reply-preview hydration for durable older/newer pages (shared with cold open
+     * and mid-channel durable jumps via [ThreadLocalReplyPreviewHydrator]): lifts fresh reply-count
+     * facts, reads stored & in-memory accepted reply windows via `seedAndReadAcceptedWindows`, and
+     * synthesizes local unified child-thread inline replies. Newer pages read from disk
+     * ([ThreadRealtimeGapRecovery]) take it from here too.
      */
-    val fillStoredReplySummaries: suspend (
+    val hydrateDurablePageMessages: suspend (
         routePayload: RaftThreadScreenPayload,
         messages: List<RaftThreadMessageItem>,
-    ) -> List<RaftThreadMessageItem> = { _, messages -> messages },
+        context: ReplyCacheProducerContext,
+        unifiedMessageStoreEnabled: Boolean,
+        isStillCurrent: () -> Boolean,
+    ) -> LocalPageReplyPreviewHydrationResult? = { _, messages, _, _, _ ->
+        LocalPageReplyPreviewHydrationResult(messages = messages)
+    },
 ) {
     private val storeReducePayloadPatch = reducePayloadPatch
     private val storeStaleTokenStillCurrent = staleTokenStillCurrent
@@ -120,13 +128,6 @@ internal class ThreadPaging(
         staleToken: MviStaleToken,
         fetchReason: InboxFetchReason
     ) = storeLaunchSecondaryTimelineRefresh(routePayload, staleToken, fetchReason)
-
-    private suspend fun SharedThreadDurableOlderPage.withStoredReplySummaries(
-        routePayload: RaftThreadScreenPayload,
-    ): SharedThreadDurableOlderPage {
-        val filled = fillStoredReplySummaries(routePayload, messages)
-        return if (filled == messages) this else copy(messages = filled)
-    }
 
     suspend fun loadOlder() {
         val existing = currentState().payload
@@ -395,7 +396,7 @@ internal class ThreadPaging(
             dataSource.captureReplyCacheProducerContext()
                 ?: return if (existing.mainLoadFailed) LocalOlderPageResult.Dropped else LocalOlderPageResult.NotServed
         val expectedOwnerScopeId = visiblePayloadOwnerScopeId
-        val page =
+        val rawPage =
             dataSource.durableOlderPageIfCurrent(
                 routeIdentity = existing.resolveThreadRouteIdentity(),
                 context = context,
@@ -404,8 +405,8 @@ internal class ThreadPaging(
                 expectedOwnerScopeId = expectedOwnerScopeId,
                 replyParent = existing.durableReplyParentOrNull(),
                 allowLegacyStandIn = true,
-            )?.withStoredReplySummaries(existing)
-        if (page == null) {
+            )
+        if (rawPage == null) {
             if (context.provenance.threadPayloadOwnerScopeId != expectedOwnerScopeId) {
                 return LocalOlderPageResult.Dropped
             }
@@ -430,8 +431,19 @@ internal class ThreadPaging(
             }
             return if (closed) LocalOlderPageResult.Applied else LocalOlderPageResult.Dropped
         }
-        if (!page.insideProvenSegment) return LocalOlderPageResult.NotServed
-        if (!existing.mainLoadFailed && page.messages.isEmpty() && dataSource.isUnifiedMessageStoreEnabledFor(context.provenance.serverId)) {
+        if (!rawPage.insideProvenSegment) return LocalOlderPageResult.NotServed
+        val unifiedEnabled = dataSource.isUnifiedMessageStoreEnabledFor(context.provenance.serverId)
+        val hydratedPage =
+            hydrateDurablePageMessages(
+                existing,
+                rawPage.messages,
+                context,
+                unifiedEnabled,
+            ) {
+                staleTokenStillCurrent(staleToken, "thread_page", "durable_older_replies", existing, currentState().payload)
+            } ?: return LocalOlderPageResult.Dropped
+        val page = if (hydratedPage.messages == rawPage.messages) rawPage else rawPage.copy(messages = hydratedPage.messages)
+        if (!existing.mainLoadFailed && page.messages.isEmpty() && unifiedEnabled) {
             val plan =
                 dataSource.planUnifiedScopeGapFetchIfCurrent(
                     routePayload = existing,
@@ -445,47 +457,64 @@ internal class ThreadPaging(
         }
         val heldFacts = dataSource.refreshHeldFactsMergeFor(context.provenance.serverId)
         var applied = false
-        reducePayloadPatch { currentPayload ->
-            applied = false
-            if (
-                !currentPayload.durableLastKnown ||
-                !staleTokenStillCurrent(staleToken, "thread_page", "durable_older_apply", existing, currentPayload) ||
-                !routeStillCurrent(existing, "thread_page", "durable_older_apply", currentPayload)
-            ) {
-                return@reducePayloadPatch currentPayload
+        dataSource.withCurrentReplyCacheProvenance(context.provenance) {
+            if (visiblePayloadOwnerScopeId != expectedOwnerScopeId) {
+                return@withCurrentReplyCacheProvenance
             }
-            applied = true
-            val nextCanLoadMoreBefore =
-                if (currentPayload.mainLoadFailed) {
-                    page.hasOlderStored
-                } else {
-                    page.canLoadMoreBefore
+            reducePayloadPatch { currentPayload ->
+                applied = false
+                if (
+                    !currentPayload.durableLastKnown ||
+                    !staleTokenStillCurrent(staleToken, "thread_page", "durable_older_apply", existing, currentPayload) ||
+                    !routeStillCurrent(existing, "thread_page", "durable_older_apply", currentPayload)
+                ) {
+                    return@reducePayloadPatch currentPayload
                 }
-            if (page.messages.isEmpty()) {
-                currentPayload.copy(
-                    canLoadMoreBefore = nextCanLoadMoreBefore,
-                    durableReachedOldest = page.reachedOldest,
-                    durableHasOlderStored = page.hasOlderStored,
-                    olderMessagesStatus = "idle",
-                )
-            } else {
-                val merged =
-                    currentPayload.mergePagedMessages(
-                        pageMessages = page.messages,
-                        before = true,
-                        pageSize = page.pageSize,
-                        heldFacts = heldFacts,
+                val nextCanLoadMoreBefore =
+                    if (currentPayload.mainLoadFailed) {
+                        page.hasOlderStored
+                    } else {
+                        page.canLoadMoreBefore
+                    }
+                if (page.messages.isEmpty()) {
+                    applied = true
+                    currentPayload.copy(
+                        canLoadMoreBefore = nextCanLoadMoreBefore,
+                        durableReachedOldest = page.reachedOldest,
+                        durableHasOlderStored = page.hasOlderStored,
+                        olderMessagesStatus = "idle",
                     )
-                merged.copy(
-                    canLoadMoreBefore = nextCanLoadMoreBefore,
-                    durableReachedOldest = page.reachedOldest,
-                    durableHasOlderStored = page.hasOlderStored,
-                    olderMessagesStatus = "idle",
-                )
+                } else {
+                    val merged =
+                        currentPayload.mergePagedMessages(
+                            pageMessages = page.messages,
+                            before = true,
+                            pageSize = page.pageSize,
+                            heldFacts = heldFacts,
+                        ).copy(
+                            canLoadMoreBefore = nextCanLoadMoreBefore,
+                            durableReachedOldest = page.reachedOldest,
+                            durableHasOlderStored = page.hasOlderStored,
+                            olderMessagesStatus = "idle",
+                        )
+                    val cacheThreadId = existing.cacheThreadId()
+                    val withFreshReplyFacts =
+                        if (cacheThreadId != null) {
+                            dataSource.applyReplyCountFacts(
+                                threadId = cacheThreadId,
+                                expected = context.provenance,
+                                payload = merged,
+                            ) ?: return@reducePayloadPatch currentPayload
+                        } else {
+                            merged
+                        }
+                    applied = true
+                    withFreshReplyFacts
+                }
             }
         }
         if (applied) {
-            if (page.messages.isEmpty() && dataSource.isUnifiedMessageStoreEnabledFor(context.provenance.serverId)) {
+            if (page.messages.isEmpty() && unifiedEnabled) {
                 diagnosticsLogger?.invoke(
                     "unified_gap_covered_locally direction=older threadId=${existing.sourceThreadId.orEmpty()} beforeSeq=$beforeSeq"
                 )
@@ -516,16 +545,28 @@ internal class ThreadPaging(
         staleToken: MviStaleToken,
     ): LocalOlderPageResult {
         val context = dataSource.captureReplyCacheProducerContext() ?: return LocalOlderPageResult.NotServed
-        val page =
+        val expectedOwnerScopeId = visiblePayloadOwnerScopeId
+        val rawPage =
             dataSource.durableOlderPageIfCurrent(
                 routeIdentity = existing.resolveThreadRouteIdentity(),
                 context = context,
                 beforeSeq = beforeSeq,
-                expectedOwnerScopeId = visiblePayloadOwnerScopeId,
+                expectedOwnerScopeId = expectedOwnerScopeId,
                 replyParent = existing.durableReplyParentOrNull(),
-            )?.withStoredReplySummaries(existing) ?: return LocalOlderPageResult.NotServed
-        if (!page.insideProvenSegment) return LocalOlderPageResult.NotServed
-        if (page.messages.isEmpty() && dataSource.isUnifiedMessageStoreEnabledFor(context.provenance.serverId)) {
+            ) ?: return LocalOlderPageResult.NotServed
+        if (!rawPage.insideProvenSegment) return LocalOlderPageResult.NotServed
+        val unifiedEnabled = dataSource.isUnifiedMessageStoreEnabledFor(context.provenance.serverId)
+        val hydratedPage =
+            hydrateDurablePageMessages(
+                existing,
+                rawPage.messages,
+                context,
+                unifiedEnabled,
+            ) {
+                staleTokenStillCurrent(staleToken, "thread_page", "proven_older_replies", existing, currentState().payload)
+            } ?: return LocalOlderPageResult.Dropped
+        val page = if (hydratedPage.messages == rawPage.messages) rawPage else rawPage.copy(messages = hydratedPage.messages)
+        if (page.messages.isEmpty() && unifiedEnabled) {
             val plan =
                 dataSource.planUnifiedScopeGapFetchIfCurrent(
                     routePayload = existing,
@@ -540,48 +581,64 @@ internal class ThreadPaging(
         val heldFacts = dataSource.refreshHeldFactsMergeFor(context.provenance.serverId)
         var applied = false
         var committedForCache: RaftThreadScreenPayload? = null
-        reducePayloadPatch(cachePayload = false) { currentPayload ->
-            applied = false
-            committedForCache = null
-            if (
-                currentPayload.durableLastKnown ||
-                !staleTokenStillCurrent(staleToken, "thread_page", "proven_older_apply", existing, currentPayload) ||
-                !routeStillCurrent(existing, "thread_page", "proven_older_apply", currentPayload)
-            ) {
-                return@reducePayloadPatch currentPayload
+        dataSource.withCurrentReplyCacheProvenance(context.provenance) {
+            if (visiblePayloadOwnerScopeId != expectedOwnerScopeId) {
+                return@withCurrentReplyCacheProvenance
             }
-            applied = true
-            val merged =
-                if (page.messages.isEmpty()) {
-                    currentPayload.copy(
-                        canLoadMoreBefore = false,
-                        durableReachedOldest = true,
-                        durableHasOlderStored = false,
-                        olderMessagesStatus = "idle",
-                    )
-                } else {
-                    val combined =
-                        currentPayload
-                            .mergePagedMessages(
-                                pageMessages = page.messages,
-                                before = true,
-                                pageSize = page.pageSize,
-                                heldFacts = heldFacts,
-                            )
-                            .preserveStableTimelineFrom(currentPayload, heldFacts = heldFacts)
-                    combined.copy(
-                        canLoadMoreBefore = page.canLoadMoreBefore,
-                        durableReachedOldest = page.reachedOldest,
-                        durableHasOlderStored = page.hasOlderStored,
-                    )
+            reducePayloadPatch(cachePayload = false) { currentPayload ->
+                applied = false
+                committedForCache = null
+                if (
+                    currentPayload.durableLastKnown ||
+                    !staleTokenStillCurrent(staleToken, "thread_page", "proven_older_apply", existing, currentPayload) ||
+                    !routeStillCurrent(existing, "thread_page", "proven_older_apply", currentPayload)
+                ) {
+                    return@reducePayloadPatch currentPayload
                 }
-            committedForCache = merged
-            merged
-                .withRouteContext(existing)
-                .preserveStableTimelineFrom(currentPayload, heldFacts = heldFacts)
+                val merged =
+                    if (page.messages.isEmpty()) {
+                        currentPayload.copy(
+                            canLoadMoreBefore = false,
+                            durableReachedOldest = true,
+                            durableHasOlderStored = false,
+                            olderMessagesStatus = "idle",
+                        )
+                    } else {
+                        val combined =
+                            currentPayload
+                                .mergePagedMessages(
+                                    pageMessages = page.messages,
+                                    before = true,
+                                    pageSize = page.pageSize,
+                                    heldFacts = heldFacts,
+                                )
+                                .preserveStableTimelineFrom(currentPayload, heldFacts = heldFacts)
+                        combined.copy(
+                            canLoadMoreBefore = page.canLoadMoreBefore,
+                            durableReachedOldest = page.reachedOldest,
+                            durableHasOlderStored = page.hasOlderStored,
+                        )
+                    }
+                val cacheThreadId = existing.cacheThreadId()
+                val withFreshReplyFacts =
+                    if (cacheThreadId != null) {
+                        dataSource.applyReplyCountFacts(
+                            threadId = cacheThreadId,
+                            expected = context.provenance,
+                            payload = merged,
+                        ) ?: return@reducePayloadPatch currentPayload
+                    } else {
+                        merged
+                    }
+                applied = true
+                committedForCache = withFreshReplyFacts
+                withFreshReplyFacts
+                    .withRouteContext(existing)
+                    .preserveStableTimelineFrom(currentPayload, heldFacts = heldFacts)
+            }
         }
         if (applied) {
-            if (page.messages.isEmpty() && dataSource.isUnifiedMessageStoreEnabledFor(context.provenance.serverId)) {
+            if (page.messages.isEmpty() && unifiedEnabled) {
                 diagnosticsLogger?.invoke(
                     "unified_gap_covered_locally direction=older threadId=${existing.sourceThreadId.orEmpty()} beforeSeq=$beforeSeq"
                 )
@@ -592,8 +649,30 @@ internal class ThreadPaging(
             committedForCache?.let { committed ->
                 dataSource.cacheCanonicalPayload(committed, visiblePayloadOwnerScopeId)
             }
-            // Proven-segment local paging is zero-network-RTT: the page's reply parents took their inline
-            // replies from the stored reply summaries (dm:@artin:#209), so the rows are already complete.
+            // Proven-segment local paging is zero-RTT when cached/in-memory/local child-thread
+            // previews satisfy every newly paged parent; if any newly paged parent still has a
+            // missing or behind inline reply preview online, trigger background reply-summaries
+            // hydration on the post-projection committed payload (dm:@artin:#18).
+            val committedPayload = currentState().payload
+            val pagedMessageIds = page.messages.mapNotNullTo(mutableSetOf()) { it.id.takeIf(String::isNotBlank) }
+            if (
+                pagedMessageIds.isNotEmpty() &&
+                !committedPayload.durableLastKnown &&
+                !committedPayload.mainLoadFailed &&
+                committedPayload.hasMissingOrBehindInlineReplies(
+                    scopedMessageIds = pagedMessageIds,
+                    synthesizedFromLocalChildThreadIds = hydratedPage.synthesizedFromLocalChildThreadIds,
+                    authoritativeReplyParentIds = hydratedPage.authoritativeReplyParentIds,
+                ) &&
+                staleToken.isCurrent(routeStaleToken) &&
+                routeStillCurrent(existing, "thread_page", "proven_older_secondary", committedPayload)
+            ) {
+                launchSecondaryTimelineRefresh(
+                    committedPayload,
+                    staleToken,
+                    InboxFetchReason.Manual,
+                )
+            }
             return LocalOlderPageResult.Applied
         } else {
             diagnosticsLogger?.invoke(

@@ -471,20 +471,26 @@ internal fun RaftThreadScreenPayload.withMonotonicInlineRepliesFrom(
     ) {
         return this
     }
+    val isDurableStandIn = durableLastKnown
     val donorById = LinkedHashMap<String, RaftThreadMessageItem>(donor.messages.size + 1)
     for (msg in donor.messages) {
-        if (msg.id.isNotBlank() && (msg.inlineReplies != null || !msg.threadChannelId.isNullOrBlank())) {
+        if (
+            msg.id.isNotBlank() &&
+            (msg.inlineReplies != null || !msg.threadChannelId.isNullOrBlank() || (isDurableStandIn && msg.replyCount > 0))
+        ) {
             donorById[msg.id] = msg
         }
     }
     donor.originMessage?.let { origin ->
-        if (origin.id.isNotBlank() && (origin.inlineReplies != null || !origin.threadChannelId.isNullOrBlank())) {
+        if (
+            origin.id.isNotBlank() &&
+            (origin.inlineReplies != null || !origin.threadChannelId.isNullOrBlank() || (isDurableStandIn && origin.replyCount > 0))
+        ) {
             donorById[origin.id] = origin
         }
     }
     if (donorById.isEmpty()) return this
 
-    val isDurableStandIn = durableLastKnown
     fun RaftThreadMessageItem.enrichInlineReplies(): RaftThreadMessageItem {
         if (hasLocalSendState() || isRetracted) return this
         if (!isDurableStandIn && replyCount <= 0) return this
@@ -496,7 +502,12 @@ internal fun RaftThreadScreenPayload.withMonotonicInlineRepliesFrom(
             return this
         }
         val mergedModel = mergeMonotonicInlineReplies(inlineReplies, donorReplies)
-        val nextCount = maxOf(replyCount, mergedModel?.replyCount ?: 0)
+        val nextCount =
+            if (isDurableStandIn) {
+                maxOf(replyCount, donorItem.replyCount, mergedModel?.replyCount ?: 0)
+            } else {
+                maxOf(replyCount, mergedModel?.replyCount ?: 0)
+            }
         val nextThreadId = ownThreadChannelId ?: donorThreadChannelId
         if (nextThreadId == threadChannelId && nextCount == replyCount && mergedModel == inlineReplies) {
             return this
@@ -537,15 +548,6 @@ internal fun RaftThreadScreenPayload.withMergedCachedReplyWindows(
         copy(messages = filledMessages, originMessage = filledOrigin)
     }
 }
-
-/**
- * dm:@artin:#209: rows read from the durable message store carry only their reply count; their
- * inline replies (participants, latest reply) are the stored reply summaries in [windows].
- */
-internal fun List<RaftThreadMessageItem>.withCachedReplyWindows(
-    windows: Map<String, RaftCachedThreadReplyWindow>,
-): List<RaftThreadMessageItem> =
-    if (windows.isEmpty()) this else map { it.withCachedReplyWindow(windows) }
 
 private fun RaftThreadMessageItem.withCachedReplyWindow(
     windows: Map<String, RaftCachedThreadReplyWindow>,
