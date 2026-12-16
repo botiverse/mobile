@@ -333,6 +333,7 @@ class RealSettingsRepository(
     private val onComposerSendKeyUpdated: (RaftComposerSendKey) -> Unit = {},
     private val onPreferredTranslationDisplayUpdated: (TranslationDisplayPreference) -> Unit = {},
     private val onServerTranslationSettingsUpdated: (serverId: String, snapshot: SettingsServerTranslationSnapshot) -> Unit = { _, _ -> },
+    private val deviceTimeZoneIdProvider: () -> String = ::raftCurrentTimeZoneId,
 ) : SettingsRepository, SettingsServerActionRepository, SettingsServerManagementRepository {
     private val computersApiClient = RaftComputersApiClient(RaftComputersNetworkApi(networkClient))
     private val secondFactorStepUpRepository = SecondFactorStepUpRepository(networkClient)
@@ -1712,7 +1713,13 @@ class RealSettingsRepository(
                 onPreferredTranslationDisplayUpdated(
                     TranslationDisplayPreference.fromWire(account.data.preferredTranslationDisplay)
                 )
-                DataResult.Content(account.data.toLanguageRegionSnapshot(translation, server.canManageServer))
+                DataResult.Content(
+                    account.data.toLanguageRegionSnapshot(
+                        translationResult = translation,
+                        canManageServer = server.canManageServer,
+                        deviceTimeZoneId = deviceTimeZoneIdProvider(),
+                    )
+                )
             }
             is DataResult.Empty -> DataResult.Empty(account.reason)
             is DataResult.Error -> DataResult.Error(account.error)
@@ -1748,8 +1755,9 @@ class RealSettingsRepository(
             is DataResult.Content -> {
                 val snapshot =
                     result.data.toLanguageRegionSnapshot(
-                        fetchServerTranslation(server.id),
-                        server.canManageServer,
+                        translationResult = fetchServerTranslation(server.id),
+                        canManageServer = server.canManageServer,
+                        deviceTimeZoneId = deviceTimeZoneIdProvider(),
                     )
                 persistUpdatedTimeFormat(
                     expectedAccountId = session.user.id,
@@ -4065,9 +4073,19 @@ private fun SettingsLanguageRegionPreferenceUpdateRequest.hasAtLeastOneField(): 
         clearPreferredTimeFormat ||
         preferredTranslationDisplay != null
 
+@RaftCoreInternalApi
+fun resolveLanguageRegionTimezoneKey(
+    preferredTimezone: String?,
+    deviceTimeZoneId: String = raftCurrentTimeZoneId(),
+): String =
+    normalizeValidIanaTimeZoneOrNull(preferredTimezone)
+        ?: normalizeValidIanaTimeZoneOrNull(deviceTimeZoneId)
+        ?: "UTC"
+
 private fun SettingsLanguageRegionAccountPreferences.toLanguageRegionSnapshot(
     translationResult: DataResult<SettingsServerTranslationSnapshot>,
-    canManageServer: Boolean
+    canManageServer: Boolean,
+    deviceTimeZoneId: String = raftCurrentTimeZoneId(),
 ): SettingsLanguageRegionSnapshot {
     val translation = (translationResult as? DataResult.Content)?.data
     val translationEnabled = translation?.translationEnabled ?: false
@@ -4093,7 +4111,7 @@ private fun SettingsLanguageRegionAccountPreferences.toLanguageRegionSnapshot(
     val languageLabel =
         languageRegionLanguageOptions.firstOrNull { it.key == languageKey }?.label
             ?: TranslationTargetLanguages.options.first { it.key == TranslationTargetLanguages.Browser }.label
-    val timezoneKey = preferredTimezone ?: "UTC"
+    val timezoneKey = resolveLanguageRegionTimezoneKey(preferredTimezone, deviceTimeZoneId)
     val timezoneOptions =
         if (languageRegionTimezoneOptions.any { it.key == timezoneKey }) {
             languageRegionTimezoneOptions
@@ -4147,7 +4165,7 @@ private fun SettingsLanguageRegionAccountPreferences.toLanguageRegionSnapshot(
                 statusLabel = timezoneLabel,
                 detail =
                     if (preferredTimezone.isNullOrBlank()) {
-                        "No account timezone is saved yet; UTC is used until you choose one."
+                        "No account timezone is saved yet; device timezone ($timezoneKey) is used until you choose one."
                     } else {
                         "Stored on your account and used for Settings date and time labels."
                     },
