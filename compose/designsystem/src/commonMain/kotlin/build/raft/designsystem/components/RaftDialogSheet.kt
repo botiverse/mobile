@@ -105,8 +105,9 @@ fun RaftDialogSheetSurface(
     onBack: (() -> Unit)? = null,
     backLabel: String = "",
     footerLink: RaftDialogSheetLink? = null,
+    bottomInset: Dp = 0.dp,
     content: @Composable ColumnScope.() -> Unit,
-) = RaftDialogSheetSurfaceImpl(title, commitLabel, onCommit, onClose, modifier, commitEnabled, commitLoading, commitVariant, commitIcon, closeLabel, closeEnabled, clearNavigationBar = false, onBack = onBack, backLabel = backLabel, footerLink = footerLink, content = content)
+) = RaftDialogSheetSurfaceImpl(title, commitLabel, onCommit, onClose, modifier, commitEnabled, commitLoading, commitVariant, commitIcon, closeLabel, closeEnabled, clearNavigationBar = false, bottomInset = bottomInset, onBack = onBack, backLabel = backLabel, footerLink = footerLink, content = content)
 
 /** Test tag on the labeled "or" [RaftSeparator] above a phone sheet's `footerLink` navigation row. */
 const val RaftDialogSheetFooterLinkOrTag = "sheet-footer-link-or"
@@ -153,6 +154,7 @@ private fun RaftDialogSheetSurfaceImpl(
     closeLabel: String,
     closeEnabled: Boolean,
     clearNavigationBar: Boolean,
+    bottomInset: Dp = 0.dp,
     onBack: (() -> Unit)?,
     backLabel: String,
     footerLink: RaftDialogSheetLink?,
@@ -161,12 +163,14 @@ private fun RaftDialogSheetSurfaceImpl(
     val colors = RaftTheme.colors
     val reducedMotion = rememberRaftReducedMotion()
     val navigationBarInsets = rememberRaftStableWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+    val resolvedBottomInset = bottomInset.coerceAtLeast(0.dp)
     CompositionLocalProvider(LocalRaftContentColor provides colors.foreground, LocalRaftSurfaceColor provides colors.layerPopover) {
         Column(
             modifier
                 .fillMaxWidth()
                 .raftOverlaySurface(colors.layerPopover, colors.lineSeam, RaftTheme.isDark, RaftRadius.Dialog, 0.dp)
-                .then(if (clearNavigationBar) Modifier.windowInsetsPadding(navigationBarInsets) else Modifier),
+                .then(if (clearNavigationBar) Modifier.windowInsetsPadding(navigationBarInsets) else Modifier)
+                .then(if (resolvedBottomInset > 0.dp) Modifier.padding(bottom = resolvedBottomInset) else Modifier),
         ) {
             // The head's buttons are bar buttons (28dp under a fine pointer).
             CompositionLocalProvider(LocalRaftBarButtons provides true) {

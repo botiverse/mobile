@@ -82,6 +82,17 @@ class RaftModalComponentsTest {
     }
 
     @Test
+    fun phoneSheetMaxHeightStaysSteadyAcrossKeyboardToggle() {
+        // Tall portrait phone (852dp, 59dp status bar): capped at 90% (766.8dp), independent of keyboard.
+        assertEquals(766.8.dp, raftUnifiedDialogSheetHeight(windowHeight = 852.dp, topInset = 59.dp))
+        // Short/landscape phone (390dp, 44dp status bar): capped below topInset (346dp < 351dp).
+        assertEquals(346.dp, raftUnifiedDialogSheetHeight(windowHeight = 390.dp, topInset = 44.dp))
+        // Negative topInset or tiny window clamps safely.
+        assertEquals(720.dp, raftUnifiedDialogSheetHeight(windowHeight = 800.dp, topInset = (-12).dp))
+        assertEquals(0.dp, raftUnifiedDialogSheetHeight(windowHeight = 40.dp, topInset = 59.dp))
+    }
+
+    @Test
     fun focusedEditorScrollDeltaMovesOccludedEditorAboveViewport() {
         assertEquals(
             48f,

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -42,8 +43,10 @@ import build.raft.app.compat.pager.LocalActivity
 import build.raft.app.compat.pager.PageData
 import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.RaftPageActivity
+import build.raft.app.compat.ui.KeyboardParams
 import build.raft.app.compat.ui.LocalRaftHostImeInsets
 import build.raft.app.compat.ui.RaftHostImeInsets
+import build.raft.app.compat.ui.raftKeyboardHeightExcludesNavigationBars
 import build.raft.app.compat.ui.rememberRaftImeAwareContentPadding
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.components.SharedHomeSearchInput
@@ -778,5 +781,100 @@ class FormsAndShellKeyboardImeUiTest {
             assertEquals(1, nextCount, "ThreadFindBar Search action must step to Next match")
             findField.assertIsFocused()
             assertEquals(0, hideCount, "ThreadFindBar must keep keyboard open while stepping through matches")
+        }
+
+    @Test
+    fun phoneSheetStaysAnchoredToBottomAndSteadyTopWhenKeyboardToggles() =
+        runRobolectricComposeUiTest {
+            var dispatchKeyboard: ((KeyboardParams) -> Unit)? = null
+            setContent {
+                RaftDesignSystemTheme {
+                    Box(Modifier.size(width = 390.dp, height = 852.dp).testTag("phone-sheet-window")) {
+                        RaftUnifiedDialogSurface(
+                            title = "Add people",
+                            overline = null,
+                            onDismiss = {},
+                            modifier = Modifier.testTag("phone-sheet-surface"),
+                            overlayAlpha = 0.45f,
+                            dismissEnabled = true,
+                            dismissOnOutsideTap = false,
+                            minWidth = 280.dp,
+                            maxWidth = 360.dp,
+                            outerPadding = 16.dp,
+                            contentPadding = 20.dp,
+                            headerPadding = 20.dp,
+                            titleMaxLines = 1,
+                            contentSpacing = 12.dp,
+                            keyboardAvoidanceEnabled = true,
+                            titleCopyText = null,
+                            overlineCopyText = null,
+                            topInset = 59.dp,
+                            hostBottomInset = 0.dp,
+                            bottomSafeArea = 34.dp,
+                            handleBack = false,
+                            presentation = RaftDialogPresentation.Sheet,
+                            commit = RaftUnifiedDialogCommit("Create", {}, true, false, RaftButtonVariant.Primary, null),
+                            closeRelay = remember { RaftUnifiedDialogCloseRelay() },
+                        ) {
+                            dispatchKeyboard = LocalRaftDialogKeyboardHeightChange.current
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().weight(1f, fill = false).testTag("phone-sheet-body"),
+                            ) {
+                                items(30, key = { it }) { index ->
+                                    Spacer(Modifier.fillMaxWidth().height(48.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            waitForIdle()
+            val windowBounds = onNodeWithTag("phone-sheet-window").getUnclippedBoundsInRoot()
+            val closedSheetBounds = onNodeWithTag("phone-sheet-surface").getUnclippedBoundsInRoot()
+            val closedBodyBounds = onNodeWithTag("phone-sheet-body").getUnclippedBoundsInRoot()
+
+            assertTrue(
+                kotlin.math.abs((closedSheetBounds.bottom - windowBounds.bottom).value) <= 1f,
+                "sheet surface must touch window bottom when keyboard is closed (sheet=$closedSheetBounds, window=$windowBounds)",
+            )
+
+            runOnIdle { dispatchKeyboard?.invoke(KeyboardParams(height = 300f, duration = 0f)) }
+            waitForIdle()
+
+            val openSheetBounds = onNodeWithTag("phone-sheet-surface").getUnclippedBoundsInRoot()
+            val openBodyBounds = onNodeWithTag("phone-sheet-body").getUnclippedBoundsInRoot()
+            val expectedKeyboardOffset =
+                raftUnifiedDialogSheetKeyboardOffset(
+                    keyboardHeightDp = 300f,
+                    bottomSafeArea = 34.dp,
+                    keyboardExcludesNavigationBars = raftKeyboardHeightExcludesNavigationBars,
+                )
+
+            assertTrue(
+                kotlin.math.abs((openSheetBounds.bottom - windowBounds.bottom).value) <= 1f,
+                "sheet surface must stay anchored to window bottom when keyboard opens so no gap exposes background (sheet=$openSheetBounds, window=$windowBounds)",
+            )
+            assertTrue(
+                kotlin.math.abs((openSheetBounds.top - closedSheetBounds.top).value) <= 1f,
+                "tall phone sheet top edge must not jump when keyboard opens (closed=${closedSheetBounds.top}, open=${openSheetBounds.top})",
+            )
+            assertTrue(
+                openBodyBounds.bottom <= windowBounds.bottom - expectedKeyboardOffset - 15.dp,
+                "scrollable sheet body must clear keyboard by body margin (bodyBottom=${openBodyBounds.bottom}, closedBodyBottom=${closedBodyBounds.bottom}, windowBottom=${windowBounds.bottom}, kb=$expectedKeyboardOffset)",
+            )
+
+            runOnIdle { dispatchKeyboard?.invoke(KeyboardParams(height = 0f, duration = 0f)) }
+            waitForIdle()
+
+            val reopenedClosedSheetBounds = onNodeWithTag("phone-sheet-surface").getUnclippedBoundsInRoot()
+            assertTrue(
+                kotlin.math.abs((reopenedClosedSheetBounds.bottom - windowBounds.bottom).value) <= 1f,
+                "sheet surface must remain anchored to bottom after keyboard closes",
+            )
+            assertTrue(
+                kotlin.math.abs((reopenedClosedSheetBounds.top - closedSheetBounds.top).value) <= 1f,
+                "sheet top edge must remain steady after keyboard closes",
+            )
         }
 }

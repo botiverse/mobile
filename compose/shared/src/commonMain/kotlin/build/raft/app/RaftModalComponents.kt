@@ -319,13 +319,15 @@ internal fun raftUnifiedDialogSheetKeyboardOffset(
     }
 
 /**
- * The sheet's height: 90% of the window, shrunk while the keyboard is up so the head stays below
- * the status bar ([topInset]) and the sheet sits on the keyboard ([keyboardOffset]).
+ * The sheet's maximum height: 90% of the window, capped below the status bar ([topInset]).
+ * Keyboard clearance is applied as inner bottom padding inside [RaftDialogSheetSurface] so the
+ * sheet stays anchored to the bottom edge (no gap behind an animating keyboard) and its top edge
+ * does not jump when the keyboard opens or closes.
  */
-internal fun raftUnifiedDialogSheetHeight(windowHeight: Dp, topInset: Dp, keyboardOffset: Dp): Dp =
+internal fun raftUnifiedDialogSheetHeight(windowHeight: Dp, topInset: Dp): Dp =
     minOf(
         windowHeight * RaftDialogSheetDefaults.HeightFraction,
-        windowHeight - topInset.coerceAtLeast(0.dp) - keyboardOffset.coerceAtLeast(0.dp)
+        windowHeight - topInset.coerceAtLeast(0.dp)
     ).coerceAtLeast(0.dp)
 
 /**
@@ -895,8 +897,10 @@ internal class RaftUnifiedDialogCommit(
  * the phone's 16dp margins clear of the home indicator.
  *
  * It slides up in 240ms as the scrim fades in; × and Back slide it out (180ms) before
- * [onDismiss] runs. While the keyboard is up the sheet sits on it and shrinks, never above the
- * status bar ([raftUnifiedDialogSheetHeight]), so the head stays in view.
+ * [onDismiss] runs. While the keyboard is up the white sheet stays anchored to the bottom edge
+ * with keyboard clearance applied inside [RaftDialogSheetSurface] and the same height cap
+ * ([raftUnifiedDialogSheetHeight]), so no gap opens behind the animating keyboard and the head
+ * never jumps above the status bar.
  */
 @Composable
 private fun RaftUnifiedDialogPhoneSheet(
@@ -968,13 +972,13 @@ private fun RaftUnifiedDialogPhoneSheet(
             bottomSafeArea = bottomSafeArea,
             keyboardExcludesNavigationBars = raftKeyboardHeightExcludesNavigationBars
         )
-    val sheetHeight = raftUnifiedDialogSheetHeight(windowHeight, topInset, keyboardOffset)
+    val sheetHeight = raftUnifiedDialogSheetHeight(windowHeight, topInset)
     Box(
         modifier =
             Modifier
                 .fillMaxSize()
                 // The keyboard as the editors see it, also when no editor reports it (a list
-                // without one): the sheet sits on it.
+                // without one): the sheet's inner bottom inset clears it.
                 .keyboardHeightChange(onKeyboardHeightChange)
     ) {
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - slide.value }) {
@@ -993,8 +997,7 @@ private fun RaftUnifiedDialogPhoneSheet(
             modifier =
                 modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = keyboardOffset)
-                    .graphicsLayer { translationY = (size.height + keyboardOffset.toPx()) * slide.value }
+                    .graphicsLayer { translationY = size.height * slide.value }
                     // A cap, not a height (RaftDialogSheet, #5933): the web's phone sheet fits its content.
                     .heightIn(max = sheetHeight)
                     .raftDialogCardPointerBarrier(),
@@ -1003,7 +1006,8 @@ private fun RaftUnifiedDialogPhoneSheet(
             commitVariant = commit.variant,
             commitIcon = commit.icon,
             closeLabel = stringResource(Res.string.common_close),
-            closeEnabled = dismissEnabled
+            closeEnabled = dismissEnabled,
+            bottomInset = keyboardOffset,
         ) {
             CompositionLocalProvider(
                 LocalRaftDialogSheet provides true,
