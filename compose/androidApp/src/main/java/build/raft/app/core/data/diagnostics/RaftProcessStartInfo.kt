@@ -240,7 +240,12 @@ internal data class HistoricalProcessStart(
  * The wall clock and the boot-relative clocks read together. [wallMillis] - [elapsedMillis] is the
  * wall-clock time of the boot; it stays the same within a boot unless the wall clock was changed.
  */
-internal data class ClockAnchor(val wallMillis: Long, val elapsedMillis: Long) {
+internal data class ClockAnchor(
+    val wallMillis: Long,
+    val elapsedMillis: Long,
+    /** `Settings.Global.BOOT_COUNT` when this anchor was saved; null on older persisted anchors. */
+    val bootCount: Int? = null,
+) {
     val bootWallMillis: Long get() = wallMillis - elapsedMillis
 }
 
@@ -254,6 +259,8 @@ internal data class StartHistoryClock(
     /** `SystemClock.uptimeMillis()`: [nowElapsedMillis] minus the deep sleep since boot. */
     val nowUptimeMillis: Long,
     val previousAnchor: ClockAnchor?,
+    /** Current `Settings.Global.BOOT_COUNT`, when readable; distinguishes reboots from wall-clock drift. */
+    val nowBootCount: Int? = null,
 ) {
     /** Wall-clock time of this boot. */
     val bootWallMillis: Long get() = nowWallMillis - nowElapsedMillis
@@ -282,17 +289,37 @@ internal data class StartHistoryClock(
     }
 
     /**
-     * Whether a wall-clock time recorded at or before [exitWallMillis] is in the same frame as now:
-     * the previous launch's anchor is from this boot (its elapsed time not past now), was taken no
-     * later than the exit, and places the boot where now does. A changed wall clock (set back or
-     * forward after that launch), a reboot, or no anchor: not verified.
+     * Why [exitWallMillis] cannot be verified against [previousAnchor], or `null` when verified.
+     * Checked in strict order: missing anchor → different boot (`bootCount` mismatch or elapsed
+     * rolled back) → anchor taken after the exit → boot wall-clock drift past [ClockToleranceMillis].
      */
-    fun verifiesWallClockAt(exitWallMillis: Long): Boolean {
-        val anchor = previousAnchor ?: return false
-        if (anchor.elapsedMillis > nowElapsedMillis) return false
-        if (anchor.wallMillis > exitWallMillis) return false
-        return kotlin.math.abs(anchor.bootWallMillis - bootWallMillis) <= ClockToleranceMillis
+    fun checkWallClockAt(exitWallMillis: Long): StartInfoBackfill.ClockUnverifiedReason? {
+        val anchor = previousAnchor ?: return StartInfoBackfill.ClockUnverifiedReason.NoAnchor
+        if (nowBootCount != null && anchor.bootCount != null && anchor.bootCount != nowBootCount) {
+            return StartInfoBackfill.ClockUnverifiedReason.AnchorOtherBoot
+        }
+        if (anchor.elapsedMillis > nowElapsedMillis) {
+            return StartInfoBackfill.ClockUnverifiedReason.AnchorOtherBoot
+        }
+        if (anchor.wallMillis > exitWallMillis) {
+            return StartInfoBackfill.ClockUnverifiedReason.AnchorAfterExit
+        }
+        if (kotlin.math.abs(bootWallMillis - anchor.bootWallMillis) > ClockToleranceMillis) {
+            return StartInfoBackfill.ClockUnverifiedReason.ClockDrift
+        }
+        return null
     }
+
+    /**
+     * Whether a wall-clock time recorded at or before [exitWallMillis] is in the same frame as now:
+     * the previous launch's anchor is from this boot (same boot count / elapsed time not past now),
+     * was taken no later than the exit, and places the boot where now does. A changed wall clock
+     * (set back or forward after that launch), a reboot, or no anchor: not verified.
+     */
+    fun verifiesWallClockAt(exitWallMillis: Long): Boolean = checkWallClockAt(exitWallMillis) == null
+
+    /** Signed boot wall-clock shift (`nowBootWall - anchorBootWall`) when [previousAnchor] is present. */
+    fun bootWallDriftMillisOrNull(): Long? = previousAnchor?.let { anchor -> bootWallMillis - anchor.bootWallMillis }
 
     companion object {
         /** Wall vs elapsed drift tolerated within a boot (NTP slewing), and the margin a start must keep before an exit. */
@@ -304,7 +331,25 @@ internal data class StartHistoryClock(
  * Where an exit report's start info came from (`crash_start_info_source`), or why none was backfilled
  * (`crash_start_info_backfill`).
  */
-internal data class StartInfoBackfill(val facts: ProcessStartFacts?, val outcome: Outcome) {
+internal data class StartInfoBackfill(
+    val facts: ProcessStartFacts?,
+    val outcome: Outcome,
+    /** Sub-cause when [outcome] is [Outcome.ClockUnverified]; null otherwise (#wg-mobile-feedback:#382). */
+    val clockUnverifiedReason: ClockUnverifiedReason? = null,
+    /** Signed `bootWallMillis - anchor.bootWallMillis` when [clockUnverifiedReason] is [ClockUnverifiedReason.ClockDrift]. */
+    val clockDriftMillis: Long? = null,
+) {
+    enum class ClockUnverifiedReason(val label: String) {
+        /** No prior launch had saved a clock anchor yet. */
+        NoAnchor("no_anchor"),
+        /** The saved anchor came from a previous boot (boot count mismatch or elapsed rollback). */
+        AnchorOtherBoot("anchor_other_boot"),
+        /** The saved anchor was taken after the exit being backfilled. */
+        AnchorAfterExit("anchor_after_exit"),
+        /** Same boot, anchor before exit, but boot wall clock shifted past [StartHistoryClock.ClockToleranceMillis]. */
+        ClockDrift("clock_drift"),
+    }
+
     enum class Outcome(val label: String) {
         /** Exactly one history entry fits the exit by pid, uid, process name and time. */
         Matched("matched"),
@@ -359,8 +404,20 @@ internal fun backfillStartInfo(
 ): StartInfoBackfill {
     if (history == null) return StartInfoBackfill(null, StartInfoBackfill.Outcome.Unavailable)
     if (exit.timestampMillis < clock.bootWallMillis) return StartInfoBackfill(null, StartInfoBackfill.Outcome.OtherBoot)
-    if (!clock.verifiesWallClockAt(exit.timestampMillis)) {
-        return StartInfoBackfill(null, StartInfoBackfill.Outcome.ClockUnverified)
+    val clockReason = clock.checkWallClockAt(exit.timestampMillis)
+    if (clockReason != null) {
+        val driftMillis =
+            if (clockReason == StartInfoBackfill.ClockUnverifiedReason.ClockDrift) {
+                clock.bootWallDriftMillisOrNull()
+            } else {
+                null
+            }
+        return StartInfoBackfill(
+            facts = null,
+            outcome = StartInfoBackfill.Outcome.ClockUnverified,
+            clockUnverifiedReason = clockReason,
+            clockDriftMillis = driftMillis,
+        )
     }
     // Every entry that could be the exited process (same pid, name and uids), placed against the exit.
     // One that can be neither shown before nor shown after it (overlapping the exit, an uptime stamp

@@ -82,8 +82,14 @@ internal object RaftAndroidNightMode {
 
     private val handlesUiModeByClass = HashMap<Class<*>, Boolean>()
 
-    /** Main thread, after the stored choice is loaded ([RaftAppAppearanceRuntime.ensureLoaded]). */
-    fun install(application: Application) {
+    /**
+     * Main thread, after the stored choice is loaded ([RaftAppAppearanceRuntime.ensureLoaded]).
+     * When called from [Application.ActivityLifecycleCallbacks.onActivityPreCreated] on API 29-30,
+     * pass [firstActivity] so its theme is rebased immediately (the system snapshots lifecycle
+     * callbacks before dispatching `onActivityPreCreated`, so registering inside it would miss
+     * [firstActivity]).
+     */
+    fun install(application: Application, firstActivity: Activity? = null) {
         if (installed) return
         installed = true
         initialHostSyncDone = false
@@ -91,6 +97,9 @@ internal object RaftAndroidNightMode {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             application.registerActivityLifecycleCallbacks(LegacyActivityCallbacks)
             registeredApplication = application
+            if (firstActivity != null) {
+                LegacyActivityCallbacks.onActivityPreCreated(firstActivity, null)
+            }
         }
         // Called now with the stored choice and after every change (Settings > Appearance).
         RaftAppAppearanceRuntime.setHostListener { onAppearanceChanged(application) }

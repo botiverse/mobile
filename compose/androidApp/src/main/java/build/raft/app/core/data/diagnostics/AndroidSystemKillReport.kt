@@ -7,6 +7,7 @@ import android.content.SharedPreferences
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.annotation.RequiresApi
 import build.hands.update.HandsFeedback
 import build.hands.update.HandsDeviceId
@@ -1546,7 +1547,13 @@ internal fun startupPhaseExtras(
         } else if (startup != null) {
             put("crash_start_info", "none")
         }
-        if (selfStart == null) startBackfill?.let { put("crash_start_info_backfill", it.outcome.label) }
+        if (selfStart == null) {
+            startBackfill?.let {
+                put("crash_start_info_backfill", it.outcome.label)
+                it.clockUnverifiedReason?.let { reason -> put("crash_start_info_clock_reason", reason.label) }
+                it.clockDriftMillis?.let { drift -> put("crash_start_info_clock_drift_ms", drift) }
+            }
+        }
         // No startup record matched (lost or never written): the class is unknown, not a guess.
         if (startup == null) put("crash_start_class", RaftStartClass.Unknown.label)
         if (startup != null) {
@@ -2184,15 +2191,27 @@ internal object AndroidSystemKillReporter {
         // The system's start history (Android 15+), read once: backfills the start of an exited
         // process that died before writing its own (#wg-mobile-feedback:#383). Clocks read with it.
         val startHistory = RaftProcessStartInfo.readHistory(context)
+        val currentBootCount =
+            runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT) }
+                .getOrNull()
+                ?.takeIf { it >= 0 }
         val startHistoryClock =
             StartHistoryClock(
                 nowWallMillis = System.currentTimeMillis(),
                 nowElapsedMillis = SystemClock.elapsedRealtime(),
                 nowUptimeMillis = SystemClock.uptimeMillis(),
                 previousAnchor = readClockAnchor(preferences),
+                nowBootCount = currentBootCount,
             )
         // This launch's clocks, for the next launch to check the wall clock was not changed meanwhile.
-        writeClockAnchor(preferences, ClockAnchor(startHistoryClock.nowWallMillis, startHistoryClock.nowElapsedMillis))
+        writeClockAnchor(
+            preferences,
+            ClockAnchor(
+                wallMillis = startHistoryClock.nowWallMillis,
+                elapsedMillis = startHistoryClock.nowElapsedMillis,
+                bootCount = currentBootCount,
+            ),
+        )
         val fallbackCurrentProcessStartMillis =
             now - (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime())
         // The SDK's own native-crash records still on disk (read-only; see HandsNativeExitCorrelation.kt).
@@ -2245,7 +2264,9 @@ internal object AndroidSystemKillReporter {
                         "info",
                         Tag,
                         "start_info_backfill timestampMillis=${item.exit.timestampMillis} outcome=${it.outcome.label}" +
-                            (it.facts?.let { facts -> " reason=${facts.reason}" } ?: ""),
+                            (it.facts?.let { facts -> " reason=${facts.reason}" } ?: "") +
+                            (it.clockUnverifiedReason?.let { r -> " clock_reason=${r.label}" } ?: "") +
+                            (it.clockDriftMillis?.let { d -> " clock_drift_ms=$d" } ?: ""),
                     )
                 }
                 val current = RaftStartupPhaseMarker.current()
@@ -2319,15 +2340,32 @@ internal object AndroidSystemKillReporter {
     private fun readClockAnchor(preferences: SharedPreferences): ClockAnchor? {
         val wall = preferences.getLong(ClockAnchorWallKey, -1L)
         val elapsed = preferences.getLong(ClockAnchorElapsedKey, -1L)
-        return if (wall > 0L && elapsed >= 0L) ClockAnchor(wall, elapsed) else null
+        val bootCount =
+            if (preferences.contains(ClockAnchorBootCountKey)) {
+                preferences.getInt(ClockAnchorBootCountKey, -1).takeIf { it >= 0 }
+            } else {
+                null
+            }
+        return if (wall > 0L && elapsed >= 0L) ClockAnchor(wall, elapsed, bootCount) else null
     }
 
     private fun writeClockAnchor(preferences: SharedPreferences, anchor: ClockAnchor) {
-        preferences.edit().putLong(ClockAnchorWallKey, anchor.wallMillis).putLong(ClockAnchorElapsedKey, anchor.elapsedMillis).apply()
+        preferences.edit()
+            .putLong(ClockAnchorWallKey, anchor.wallMillis)
+            .putLong(ClockAnchorElapsedKey, anchor.elapsedMillis)
+            .apply {
+                if (anchor.bootCount != null) {
+                    putInt(ClockAnchorBootCountKey, anchor.bootCount)
+                } else {
+                    remove(ClockAnchorBootCountKey)
+                }
+            }
+            .apply()
     }
 
     private const val ClockAnchorWallKey = "start_history_clock_anchor_wall"
     private const val ClockAnchorElapsedKey = "start_history_clock_anchor_elapsed"
+    private const val ClockAnchorBootCountKey = "start_history_clock_anchor_boot_count"
 
     /** All reporter state in one preferences file; every [commit] is a single editor commit. */
     private class PreferencesProgressStore(private val preferences: SharedPreferences) : SystemKillProgressStore {
