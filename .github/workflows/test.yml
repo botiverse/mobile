@@ -99,6 +99,7 @@ jobs:
       android_unit_scope: ${{ steps.plan.outputs.android_unit_scope }}
       run_designsystem_tests: ${{ steps.plan.outputs.run_designsystem_tests }}
       run_roborazzi: ${{ steps.plan.outputs.run_roborazzi }}
+      run_shared_screenshots: ${{ steps.plan.outputs.run_shared_screenshots }}
       changed_status_b64: ${{ steps.plan.outputs.changed_status_b64 }}
       reason: ${{ steps.plan.outputs.reason }}
     steps:
@@ -523,25 +524,20 @@ jobs:
       #   shared suite, still a hard gate) in verify mode (AGENTS.md "Screenshot tests (:shared)").
       #   A dispatch with record_screenshots=true records both instead (recordRoborazziDesktop,
       #   recordRoborazziDebug); the rest of the suite still runs and must pass.
-      # - Unit & Roborazzi tier (plan android_unit_scope & run_roborazzi; artin 2026-11-22 &
-      #   2026-11-24 #proj-mobile:#340: "PRs run only a little, like slock" and screenshot golden
-      #   verification moves post-merge):
-      #   - run_roborazzi=false (all ordinary PRs including compose/designsystem/ and build/deps
-      #     PRs, scope=pr, and main premerge with an unreadable diff): -Praft.unitTest.skipScreenshots=true
-      #     skips every screenshot golden test (DesignSystemVCases in :designsystem, RaftRobolectricScreenshot
-      #     classes in :shared; compose/build.gradle.kts) and runs :designsystem:desktopTest (unit +
-      #     Compose UI logic tests only) when run_designsystem_tests=true instead of
-      #     verifyRoborazziDesktop. On android_unit_scope=jvm, -Praft.unitTest.skipRobolectric=true
-      #     skips unselected Robolectric classes; when changed-file selection matches non-screenshot
-      #     behavioral Robolectric UI tests (prioritized top 25: directly edited UI tests first,
-      #     then closest Kotlin-diff hits), -Praft.unitTest.allowSelectedRobolectric=true +
-      #     -Praft.unitTest.allowedRobolectricClassesFile=<path> runs only those selected UI classes
-      #     (in both selection_mode=selected and selection_mode=full) while keeping all unselected
-      #     Robolectric and screenshot golden classes excluded.
-      #   - run_roborazzi=true (main and release-* pushes, nightly schedule, full-ci PRs, scope=full,
-      #     premerge into a release base, the merge-queue candidate, merge_group, record_screenshots):
-      #     runs the whole suite and both golden sets (:designsystem:verifyRoborazziDesktop and
-      #     :shared:verifyRoborazziDebug, or record* when record_screenshots=true).
+      # - Unit & Roborazzi tier (plan android_unit_scope, run_roborazzi & run_shared_screenshots;
+      #   #proj-mobile:#340 + #proj-mobile:#688):
+      #   - run_roborazzi=false (pure non-UI PRs, scope=pr, non-UI main pushes): passes
+      #     -Praft.unitTest.skipScreenshots=true so neither :designsystem vcase goldens nor :shared
+      #     Roborazzi goldens run; :designsystem:desktopTest (unit + Compose UI logic tests only)
+      #     runs when run_designsystem_tests=true. On android_unit_scope=jvm, skipRobolectric=true
+      #     plus allowSelectedRobolectric=true runs selected plain JVM + top-25 behavioral Robolectric.
+      #   - run_roborazzi=true & run_shared_screenshots=true (UI/resource/screenshot PRs, main and
+      #     release-* pushes, nightly, merge queue, full-ci, scope=full): :shared:verifyRoborazziDebug
+      #     runs in parallel in the 2-shard `android-screenshots` job while this job skips :shared
+      #     screenshots (-Praft.unitTest.skipSharedScreenshots=true) and runs :designsystem:verifyRoborazziDesktop
+      #     when run_designsystem_tests=true.
+      #   - record_screenshots=true (run_shared_screenshots=false): this single job records both
+      #     :designsystem:recordRoborazziDesktop and :shared:recordRoborazziDebug.
       # - Connected-test APKs (BUILD_CONNECTED_APKS above): built here so the emulator jobs below
       #   install the exact APKs without a second Gradle/Kotlin build. The visual fixture gives the
       #   regression a deterministic empty Thread composer.
@@ -626,6 +622,7 @@ jobs:
           ANDROID_UNIT_SCOPE: ${{ needs.plan.outputs.android_unit_scope }}
           RUN_DESIGNSYSTEM_TESTS: ${{ needs.plan.outputs.run_designsystem_tests }}
           RUN_ROBORAZZI: ${{ needs.plan.outputs.run_roborazzi }}
+          RUN_SHARED_SCREENSHOTS: ${{ needs.plan.outputs.run_shared_screenshots }}
           SELECTION_MODE: ${{ steps.test_selection.outputs.selection_mode }}
           SELECTION_REASON: ${{ steps.test_selection.outputs.selection_reason }}
           INCLUDE_CLASSES_FILE: ${{ steps.test_selection.outputs.include_classes_file }}
@@ -725,16 +722,15 @@ jobs:
             tasks+=(:designsystem:compileTestKotlinDesktop)
           fi
           # Unit & Roborazzi tier (comment above):
-          # - record_screenshots=true: record both golden sets with the full suite.
-          # - run_roborazzi=true: verify :shared Roborazzi goldens (plus :designsystem vcase
-          #   goldens when RUN_DESIGNSYSTEM_TESTS != false) with the full suite.
-          # - run_roborazzi=false: PR CI and non-UI main pushes skip Roborazzi/vcase golden verification
-          #   (-Praft.unitTest.skipScreenshots=true); run :designsystem:desktopTest (unit +
-          #   Compose UI logic tests only) when selected. On scope=jvm, skipRobolectric=true
-          #   excludes unselected Robolectric classes, and allowSelectedRobolectric=true +
-          #   allowedRobolectricClassesFile runs the prioritized PR-selected non-screenshot
-          #   behavioral Robolectric UI classes (top 25) in both selection_mode=selected and
-          #   selection_mode=full.
+          # - record_screenshots=true: record both golden sets in this job (run_shared_screenshots=false).
+          # - run_roborazzi=true & run_shared_screenshots=true: :shared Roborazzi goldens run in
+          #   parallel in the 2-shard `android-screenshots` job, so this job passes
+          #   -Praft.unitTest.skipSharedScreenshots=true while still verifying :designsystem
+          #   vcase goldens when RUN_DESIGNSYSTEM_TESTS != false (and keeping selected JVM +
+          #   top-25 behavioral Robolectric when ANDROID_UNIT_SCOPE=jvm).
+          # - run_roborazzi=false: non-UI PRs and non-UI main pushes skip Roborazzi/vcase golden
+          #   verification (-Praft.unitTest.skipScreenshots=true); run :designsystem:desktopTest
+          #   (unit + Compose UI logic tests only) when selected.
           unit_tier=()
           if [ "$RECORD_SCREENSHOTS" = true ]; then
             test_tasks+=(:designsystem:recordRoborazziDesktop :shared:recordRoborazziDebug)
@@ -742,7 +738,23 @@ jobs:
             if [ "$RUN_DESIGNSYSTEM_TESTS" != false ]; then
               test_tasks+=(:designsystem:verifyRoborazziDesktop)
             fi
-            test_tasks+=(:shared:verifyRoborazziDebug)
+            if [ "$RUN_SHARED_SCREENSHOTS" = true ]; then
+              unit_tier+=(-Praft.unitTest.skipSharedScreenshots=true)
+            else
+              test_tasks+=(:shared:verifyRoborazziDebug)
+            fi
+            if [ "$ANDROID_UNIT_SCOPE" = jvm ]; then
+              unit_tier+=(-Praft.unitTest.skipRobolectric=true)
+              if [ "$SELECTION_MODE" = selected ] && [ -n "$INCLUDE_CLASSES_FILE" ]; then
+                unit_tier+=("-Praft.unitTest.includeClassesFile=${INCLUDE_CLASSES_FILE}")
+              fi
+              if [ "$RUN_SELECTED_ROBOLECTRIC" = true ] && [ -n "$ALLOWED_ROBOLECTRIC_CLASSES_FILE" ]; then
+                unit_tier+=(
+                  -Praft.unitTest.allowSelectedRobolectric=true
+                  "-Praft.unitTest.allowedRobolectricClassesFile=${ALLOWED_ROBOLECTRIC_CLASSES_FILE}"
+                )
+              fi
+            fi
           else
             unit_tier+=(-Praft.unitTest.skipScreenshots=true)
             if [ "$ANDROID_UNIT_SCOPE" = jvm ]; then
@@ -765,8 +777,8 @@ jobs:
           if [ "$SELECTION_MODE" = full ]; then
             jvm_desc="all"
           fi
-          echo "Android unit tier: ${ANDROID_UNIT_SCOPE} (selection: ${SELECTION_MODE}/${SELECTION_REASON}, jvm_selected: ${jvm_desc}, robolectric_ui: ${SELECTED_ROBOLECTRIC_COUNT}/${CANDIDATE_ROBOLECTRIC_COUNT} [${ROBOLECTRIC_REASON}], screenshots_skipped: ${SKIPPED_SCREENSHOT_COUNT}, design system tests: ${RUN_DESIGNSYSTEM_TESTS}, roborazzi: ${RUN_ROBORAZZI}) ${unit_tier[*]}"
-          if [ "$BUILD_CONNECTED_APKS" != true ] && [ "$ANDROID_UNIT_SCOPE" = jvm ] && [ "$RECORD_SCREENSHOTS" != true ]; then
+          echo "Android unit tier: ${ANDROID_UNIT_SCOPE} (selection: ${SELECTION_MODE}/${SELECTION_REASON}, jvm_selected: ${jvm_desc}, robolectric_ui: ${SELECTED_ROBOLECTRIC_COUNT}/${CANDIDATE_ROBOLECTRIC_COUNT} [${ROBOLECTRIC_REASON}], screenshots_skipped: ${SKIPPED_SCREENSHOT_COUNT}, design system tests: ${RUN_DESIGNSYSTEM_TESTS}, roborazzi: ${RUN_ROBORAZZI}, shared_screenshots_sharded: ${RUN_SHARED_SCREENSHOTS}) ${unit_tier[*]}"
+          if [ "$BUILD_CONNECTED_APKS" != true ] && [ "$ANDROID_UNIT_SCOPE" = jvm ] && [ "$RECORD_SCREENSHOTS" != true ] && ! { [ "$RUN_ROBORAZZI" = true ] && [ "$RUN_DESIGNSYSTEM_TESTS" != false ]; }; then
             # Ordinary PR tier (no connected APKs, no Roborazzi goldens): run compile and unit
             # tests in one Gradle invocation to skip a second cold JVM boot and 9-project
             # configuration pass (~45-75 s). With 7g in-process compile heap (~8.5 GB RSS),
@@ -1043,6 +1055,166 @@ jobs:
             compose/designsystem/build/reports/tests/desktopTest/
             compose/designsystem/build/test-results/desktopTest/
           retention-days: 7
+
+      - name: Gradle failure diagnostics
+        if: failure()
+        uses: ./.github/actions/gradle-failure-diagnostics
+
+  # Sharded :shared Roborazzi screenshot golden verification (#proj-mobile:#688).
+  # Runs in parallel with `android` whenever run_shared_screenshots=true (UI/resource/screenshot PRs,
+  # main/release pushes, nightly, merge queue, full-ci; skipped on record_screenshots=true where
+  # `android` records all goldens into one artifact). Deterministic modulo sharding over the exact
+  # raftScreenshotTestClasses set guarantees zero gap and zero duplication with `android`.
+  android-screenshots:
+    name: Android screenshots (shard ${{ matrix.shard }}/2)
+    runs-on: ubuntu-latest
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run_shared_screenshots == 'true' }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      GRADLE_USER_HOME: /tmp/android-compile-gradle-home
+      SLOCK_VISUAL_FIXTURES: "true"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup CI environment
+        uses: ./.github/actions/setup-env
+
+      - name: Set up JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Apply Gradle cache policy
+        uses: ./.github/actions/gradle-cache-policy
+
+      - name: Start from a clean Gradle home (fail-closed)
+        run: rm -rf "$GRADLE_USER_HOME" && mkdir -p "$GRADLE_USER_HOME"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          # Always read-only: reads the warm main Gradle cache written by `android`
+          # without contending with `android` on cache saves.
+          cache-read-only: true
+          gradle-home-cache-excludes: |
+            caches/jars-*
+            caches/transforms-*
+            caches/*/transforms
+
+      - name: Configure Gradle memory budget
+        run: |
+          set -euo pipefail
+          GUH="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "$GUH"
+          script="$RUNNER_TEMP/gradle-heap.sh"
+          cat > "$script" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          props="${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
+          touch "$props"
+          grep -v -e '^org\.gradle\.jvmargs=' -e '^kotlin\.compiler\.execution\.strategy=' "$props" > "$props.tmp" || true
+          mv "$props.tmp" "$props"
+          printf '%s\n' \
+            "org.gradle.jvmargs=-Xmx$1 -Xss4m -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            'kotlin.compiler.execution.strategy=in-process' >> "$props"
+          if pkill -f 'org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon'; then
+            echo "Stopped a leftover Kotlin compile daemon"
+            for _ in $(seq 1 30); do
+              pgrep -f 'org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon' >/dev/null || break
+              sleep 1
+            done
+            pkill -9 -f 'org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon' || true
+          fi
+          echo "== $props"; cat "$props"
+          free -m
+          EOF
+          chmod +x "$script"
+          echo "GRADLE_HEAP=$script" >> "$GITHUB_ENV"
+
+      - name: Verify :shared Roborazzi screenshots (shard ${{ matrix.shard }}/2)
+        working-directory: compose
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARD_COUNT: "2"
+        run: |
+          set -euo pipefail
+          shard_index=$((SHARD - 1))
+          "$GRADLE_HEAP" 8g
+          ./gradlew \
+            :verifyComposeFoundationPatch \
+            :shared:compileDebugKotlinAndroid \
+            :shared:compileDebugUnitTestKotlinAndroid \
+            --continue \
+            --no-daemon \
+            --console=plain \
+            --stacktrace
+          "$GRADLE_HEAP" 4g
+          ./gradlew \
+            :shared:verifyRoborazziDebug \
+            -Praft.unitTest.onlyScreenshots=true \
+            "-Praft.unitTest.screenshotShardIndex=${shard_index}" \
+            "-Praft.unitTest.screenshotShardCount=${SHARD_COUNT}" \
+            --continue \
+            --no-daemon \
+            --console=plain \
+            --stacktrace
+
+      - name: Summarize screenshot shard results
+        if: ${{ !cancelled() }}
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, xml.etree.ElementTree as ET
+          results = pathlib.Path("compose/shared/build/test-results/testDebugUnitTest")
+          suites = []
+          if results.is_dir():
+              for report in sorted(results.glob("*.xml")):
+                  try:
+                      suites.append(ET.parse(report).getroot())
+                  except ET.ParseError as error:
+                      print(f"::warning::{report}: {error}")
+          count = lambda key: sum(int(suite.get(key, "0")) for suite in suites)
+          lines = [
+              f"### :shared Roborazzi screenshots (shard {os.environ['SHARD']}/2)",
+              "",
+              "| Task | Classes | Tests | Skipped | Failed |",
+              "| --- | ---: | ---: | ---: | ---: |",
+              f"| :shared:verifyRoborazziDebug | {len(suites)} | {count('tests')} | {count('skipped')} | {count('failures') + count('errors')} |",
+          ]
+          print("\n".join(lines))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("\n".join(lines) + "\n")
+          PY
+
+      - name: Upload shared screenshot diffs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: shared-home-screenshots-shard-${{ matrix.shard }}
+          path: |
+            compose/shared/build/reports/home-screenshots/
+            compose/shared/build/reports/thread-screenshots/
+            compose/shared/build/reports/shell-screenshots/
+            compose/shared/build/reports/roborazzi/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload JUnit report for Stamp
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: stamp-test-report-android-screenshots-shard-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: compose/shared/build/test-results/testDebugUnitTest/*.xml
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Gradle failure diagnostics
         if: failure()
@@ -1744,6 +1916,7 @@ jobs:
     needs:
       - plan
       - android
+      - android-screenshots
       - android-device
       - android-minimum-supported-attachment-runtime
       - ios

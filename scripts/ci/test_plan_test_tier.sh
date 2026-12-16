@@ -79,7 +79,7 @@ expect_reason() {
   fi
 }
 
-# expect_android <name> <expected "android_unit_scope run_designsystem_tests run_roborazzi"> -- planner args
+# expect_android <name> <expected "android_unit_scope run_designsystem_tests run_roborazzi run_shared_screenshots"> -- planner args
 expect_android() {
   local name="$1" want="$2"
   shift 3
@@ -89,7 +89,7 @@ expect_android() {
     failures=$((failures + 1))
     return
   fi
-  got="$(printf '%s\n' "$out" | awk -F= '/^android_unit_scope=/{u=$2} /^run_designsystem_tests=/{d=$2} /^run_roborazzi=/{r=$2} END{print u, d, r}')"
+  got="$(printf '%s\n' "$out" | awk -F= '/^android_unit_scope=/{u=$2} /^run_designsystem_tests=/{d=$2} /^run_roborazzi=/{r=$2} /^run_shared_screenshots=/{s=$2} END{print u, d, r, s}')"
   if test "$got" != "$want"; then
     echo "FAIL $name: want android unit tier '$want', got '$got'"
     failures=$((failures + 1))
@@ -176,76 +176,130 @@ expect_reason "premerge reason common"  "workflow_dispatch-premerge:no-ios"     
 expect_reason "premerge reason release" "workflow_dispatch-premerge:release-full" -- workflow_dispatch "$common" false feature premerge "" release/1.20.0
 expect_reason "premerge reason unknown" "workflow_dispatch-premerge:diff-unavailable-fail-closed" -- workflow_dispatch "$unknown" false feature premerge "" main
 
-# Android unit & Roborazzi tier (artin 2026-11-22 & 2026-11-24, #proj-mobile:#340).
-# - jvm = compile everything, plain JVM unit tests only (no Robolectric); the
-#   design system's non-screenshot unit & Compose UI logic tests only when
-#   compose/designsystem/ changed or the diff is unknown.
-# - run_roborazzi=false on all ordinary PRs (including designsystem and
-#   build/deps PRs), scope=pr, and main premerge with unknown diff: Roborazzi
-#   / vcase screenshot golden verification runs only post-merge (main,
-#   release-*), on the nightly schedule, merge queue, full-ci PRs, scope=full,
+# Android unit & Roborazzi tier (#proj-mobile:#340 + #proj-mobile:#688).
+# - jvm = compile everything, selected plain JVM + top-25 behavioral Robolectric
+#   on the android job; designsystem tests only when compose/designsystem/ or
+#   tokens changed (or diff is unknown).
+# - run_roborazzi=true on PRs that touch Android-compiled UI (:shared, :ui-cmp),
+#   composeResources, screenshot goldens/tests, or shared visual resolvers, plus
+#   post-merge (main, release-*), nightly, merge queue, full-ci, scope=full,
 #   premerge into a release base, and record_screenshots=true.
-# - all = the whole non-screenshot suite (and both golden sets when
-#   run_roborazzi=true). none = no Android job.
+# - run_shared_screenshots=true whenever run_roborazzi=true and
+#   record_screenshots!=true (runs :shared:verifyRoborazziDebug across 2 parallel
+#   shards while android skips :shared screenshots; record_screenshots keeps
+#   everything in the single android job).
 # 9th arg: the record_screenshots dispatch input.
-#                                          scope designsystem roborazzi
-expect_android "pr commonMain"             "jvm false false"  -- pull_request "$common" false feature
-expect_android "pr android-only"           "jvm false false"  -- pull_request "$android_only" false feature
-expect_android "pr designsystem main"      "all true true"    -- pull_request "$designsystem" false feature
-expect_android "pr designsystem + shared"  "jvm true false"   -- pull_request "$designsystem_mixed" false feature
+#                                          scope ds    robo  shared_ss
+expect_android "pr commonMain"             "jvm false true true"    -- pull_request "$common" false feature
+expect_android "pr android-only"           "jvm false false false"  -- pull_request "$android_only" false feature
+expect_android "pr designsystem main"      "all true true true"     -- pull_request "$designsystem" false feature
+expect_android "pr designsystem + shared"  "jvm true true true"     -- pull_request "$designsystem_mixed" false feature
 design_tokens_pr="$(paths design_tokens_pr tools/design-tokens/source/tokens.json)"
 designsystem_test_only="$(paths designsystem_test_only compose/designsystem/src/desktopTest/kotlin/build/raft/designsystem/RaftButtonTest.kt)"
-expect_android "pr design tokens"          "all true true"    -- pull_request "$design_tokens_pr" false feature
-expect_android "pr designsystem test-only" "jvm true false"   -- pull_request "$designsystem_test_only" false feature
-expect_android "pr ci-control"             "jvm false false"  -- pull_request "$ci_control" false feature
-expect_android "pr version catalog bump"   "all true false"   -- pull_request "$deps_bump" false feature
-expect_android "pr module build script"    "all true false"   -- pull_request "$module_build" false feature
-expect_android "pr third_party + shared"   "all true false"   -- pull_request "$third_party_patch" false feature
+expect_android "pr design tokens"          "all true true true"     -- pull_request "$design_tokens_pr" false feature
+expect_android "pr designsystem test-only" "jvm true false false"   -- pull_request "$designsystem_test_only" false feature
+expect_android "pr ci-control"             "jvm false true true"    -- pull_request "$ci_control" false feature
+expect_android "pr version catalog bump"   "all true false false"   -- pull_request "$deps_bump" false feature
+expect_android "pr module build script"    "all true true true"     -- pull_request "$module_build" false feature
+expect_android "pr third_party + shared"   "all true true true"     -- pull_request "$third_party_patch" false feature
 modal_components="$(paths modal_components compose/shared/src/commonMain/kotlin/build/raft/app/RaftModalComponents.kt)"
 member_resolver="$(paths member_resolver compose/shared/src/commonMain/kotlin/build/raft/app/members/RaftMemberAvatarResolver.kt)"
 members_store="$(paths members_store compose/shared-data/src/commonMain/kotlin/build/raft/app/data/SharedServerMembersStore.kt)"
 member_resolver_ds="$(paths member_resolver_ds compose/shared/src/commonMain/kotlin/build/raft/app/members/RaftMemberAvatar.kt compose/designsystem/src/commonMain/kotlin/A.kt)"
-expect_android "pr shared modal components"  "all false true"   -- pull_request "$modal_components" false feature
-expect_android "pr member avatar resolver" "all false true"   -- pull_request "$member_resolver" false feature
-expect_android "pr shared members store"   "all false true"   -- pull_request "$members_store" false feature
-expect_android "pr member avatar + ds"     "all true true"    -- pull_request "$member_resolver_ds" false feature
+expect_android "pr shared modal components"  "all false true true"  -- pull_request "$modal_components" false feature
+expect_android "pr member avatar resolver" "all false true true"    -- pull_request "$member_resolver" false feature
+expect_android "pr shared members store"   "all false true true"    -- pull_request "$members_store" false feature
+expect_android "pr member avatar + ds"     "all true true true"     -- pull_request "$member_resolver_ds" false feature
 i18n_pure="$(paths i18n_pure compose/shared-data/src/commonMain/composeResources/values-zh-rCN/strings.xml compose/shared-data/src/commonMain/composeResources/files/plurals/ru.json)"
 i18n_with_test="$(paths i18n_with_test compose/shared-data/src/commonMain/composeResources/values-zh-rCN/strings.xml compose/shared/src/androidUnitTest/kotlin/build/raft/app/AgentRaftCredentialRefusedUiTest.kt)"
 i18n_mixed_feature="$(paths i18n_mixed_feature compose/shared-data/src/commonMain/composeResources/values/strings.xml compose/shared/src/commonMain/kotlin/build/raft/app/thread/ThreadPageContent.kt)"
-expect_android "pr pure i18n catalog"      "all false true"   -- pull_request "$i18n_pure" false feature
-expect_android "pr i18n catalog + test"    "all false true"   -- pull_request "$i18n_with_test" false feature
-expect_android "pr feature + strings.xml"  "jvm false false"  -- pull_request "$i18n_mixed_feature" false feature
-expect_android "pr diff unknown"           "jvm true false"   -- pull_request "$unknown" false feature
-expect_android "pr docs-only (no Android)" "none false false" -- pull_request "$docs" false feature
-expect_android "pr look-alike branch"      "jvm false false"  -- pull_request "$common" false feature/stamp-mq/x
-expect_android "pr full-ci"                "all true true"    -- pull_request "$common" true feature
-expect_android "queue candidate"           "all true true"    -- pull_request "$common" false stamp-mq/b1
-expect_android "queue candidate docs-only" "all true true"    -- pull_request "$docs" false stamp-mq/b1
-expect_android "merge_group"               "all true true"    -- merge_group "$empty" false gh-readonly-queue/main/x
-expect_android "main push commonMain"      "all false true"   -- push "$common" false main
-expect_android "main push designsystem"    "all true true"    -- push "$designsystem" false main
-expect_android "main push android-only"    "all false true"   -- push "$android_only" false main
+expect_android "pr pure i18n catalog"      "jvm false true true"    -- pull_request "$i18n_pure" false feature
+expect_android "pr i18n catalog + test"    "jvm false true true"    -- pull_request "$i18n_with_test" false feature
+expect_android "pr feature + strings.xml"  "jvm false true true"    -- pull_request "$i18n_mixed_feature" false feature
+ui_cmp_main="$(paths ui_cmp_main compose/ui-cmp/src/commonMain/kotlin/build/raft/ui/Badge.kt)"
+visual_fixture_data="$(paths visual_fixture_data compose/shared/src/visualFixtureData/kotlin/build/raft/app/VisualFixtureData.kt)"
+screenshot_golden_only="$(paths screenshot_golden_only compose/shared/src/androidUnitTest/screenshots/tasks.backlog.board.png)"
+screenshot_test_only="$(paths screenshot_test_only compose/shared/src/androidUnitTest/kotlin/build/raft/app/TasksBacklogScreenshotTest.kt)"
+expect_android "pr ui-cmp commonMain"      "jvm false true true"    -- pull_request "$ui_cmp_main" false feature
+expect_android "pr visualFixtureData"      "jvm false true true"    -- pull_request "$visual_fixture_data" false feature
+expect_android "pr golden png only"        "jvm false true true"    -- pull_request "$screenshot_golden_only" false feature
+expect_android "pr screenshot test only"   "jvm false true true"    -- pull_request "$screenshot_test_only" false feature
+# Regression cases (#proj-mobile:#688): real changed-file lists from the 3 UI PRs
+# that merged on 2026-12-15 without running :shared Roborazzi and broke main.
+pr_6911="$(paths pr_6911 \
+  change-logs/1.41.0/changesets/server-brand-icons-and-devin-default.md \
+  compose/core/src/commonMain/kotlin/build/raft/app/model/AgentRuntimeConfig.kt \
+  compose/core/src/commonMain/kotlin/build/raft/app/model/BrandIcon.kt \
+  compose/shared-data/src/commonMain/kotlin/build/raft/app/core/CreateAgentOptionsModels.kt \
+  compose/shared-data/src/commonMain/kotlin/build/raft/app/data/AgentUsage.kt \
+  compose/shared-data/src/commonMain/kotlin/build/raft/app/data/AgentsApi.kt \
+  compose/shared-data/src/commonMain/kotlin/build/raft/app/data/ComputersApi.kt \
+  compose/shared-data/src/commonMain/kotlin/build/raft/app/data/ServerModelLabelCatalogApi.kt \
+  compose/shared-data/src/commonMain/kotlin/build/raft/app/data/ServerRuntimeCatalogApi.kt \
+  compose/shared-data/src/commonMain/kotlin/build/raft/app/data/SharedCreateAgentCoordinator.kt \
+  compose/shared-data/src/commonMain/kotlin/build/raft/app/data/SharedCreateAgentFormContract.kt \
+  compose/shared-data/src/commonMain/kotlin/build/raft/app/data/runtimeform/v2/RuntimeFormV2.kt \
+  compose/shared-data/src/commonMain/kotlin/build/raft/app/data/runtimeform/v2/RuntimeFormV2State.kt \
+  compose/shared/src/commonMain/kotlin/build/raft/app/RaftBrandIcon.kt \
+  compose/shared/src/commonMain/kotlin/build/raft/app/RaftRuntimeMarks.kt \
+  compose/shared/src/commonMain/kotlin/build/raft/app/agents/RuntimeFormV2Fields.kt \
+  compose/shared/src/commonMain/kotlin/build/raft/app/agents/RuntimePickerOptions.kt \
+  compose/shared/src/commonMain/kotlin/build/raft/app/agents/RuntimeQuotaPicker.kt \
+  compose/shared/src/commonMain/kotlin/build/raft/app/agents/SharedCreateAgentDialog.kt \
+  compose/shared/src/commonMain/kotlin/build/raft/app/computers/RaftSettingsComputersPage.kt \
+  compose/shared/src/commonMain/kotlin/build/raft/app/members/MembersAgentHostedRuntimeSection.kt \
+  compose/shared/src/commonMain/kotlin/build/raft/app/members/MembersAgentRuntimeConfig.kt \
+  compose/shared/src/commonMain/kotlin/build/raft/app/members/MembersAgentUsageTab.kt \
+  compose/shared/src/commonTest/kotlin/build/raft/app/BrandIconTest.kt \
+  compose/shared/src/commonTest/kotlin/build/raft/app/RaftSettingsComputersModelTest.kt \
+  compose/shared/src/commonTest/kotlin/build/raft/app/data/AgentScreenApiAndStoreTest.kt \
+  compose/shared/src/commonTest/kotlin/build/raft/app/model/AgentRuntimeConfigTest.kt)"
+pr_6914="$(paths pr_6914 \
+  change-logs/1.41.0/changesets/tasks-board-per-column-fetch-and-phone-layout.md \
+  compose/shared-data/src/commonMain/composeResources/values/strings.xml \
+  compose/shared-data/src/commonMain/kotlin/build/raft/app/data/SharedTasksQueryStore.kt \
+  compose/shared/src/androidUnitTest/kotlin/build/raft/app/SharedTasksBoardLayoutUiTest.kt \
+  compose/shared/src/commonMain/kotlin/build/raft/app/tasks/SharedTasksPage.kt \
+  compose/shared/src/commonTest/kotlin/build/raft/app/SharedTasksPageTest.kt \
+  compose/shared/src/commonTest/kotlin/build/raft/app/data/SharedTasksQueryStoreTest.kt)"
+pr_6918="$(paths pr_6918 \
+  compose/shared/src/androidUnitTest/kotlin/build/raft/app/ThreadComposerSendKeyUiTest.kt \
+  compose/shared/src/commonMain/kotlin/build/raft/app/thread/ThreadComposerRoute.kt)"
+expect_android "pr regression #6911 (brand icons/AddComputerSheet)" "jvm false true true" -- pull_request "$pr_6911" false feature
+expect_android "pr regression #6914 (tasks board/TasksBacklog)"     "jvm false true true" -- pull_request "$pr_6914" false feature
+expect_android "pr regression #6918 (composer/PortraitTablet)"      "jvm false true true" -- pull_request "$pr_6918" false feature
 shared_data_sync="$(paths shared_data_sync compose/shared-data/src/commonMain/kotlin/build/raft/app/network/sync/MessageSyncScopeObserver.kt)"
+expect_android "pr shared-data only (fast tier)" "jvm false false false" -- pull_request "$shared_data_sync" false feature
+expect_android "pr diff unknown"           "jvm true true true"     -- pull_request "$unknown" false feature
+expect_android "pr docs-only (no Android)" "none false false false" -- pull_request "$docs" false feature
+expect_android "pr look-alike branch"      "jvm false true true"    -- pull_request "$common" false feature/stamp-mq/x
+expect_android "pr full-ci"                "all true true true"     -- pull_request "$common" true feature
+expect_android "queue candidate"           "all true true true"     -- pull_request "$common" false stamp-mq/b1
+expect_android "queue candidate docs-only" "all true true true"     -- pull_request "$docs" false stamp-mq/b1
+expect_android "merge_group"               "all true true true"     -- merge_group "$empty" false gh-readonly-queue/main/x
+expect_android "main push commonMain"      "all false true true"    -- push "$common" false main
+expect_android "main push designsystem"    "all true true true"     -- push "$designsystem" false main
+expect_android "main push android-only"    "all false true true"    -- push "$android_only" false main
 design_tokens_main="$(paths design_tokens_main tools/design-tokens/source/tokens.json compose/shared-data/src/commonMain/kotlin/build/raft/app/designtokens/Tokens.kt)"
-expect_android "main push shared-data sync" "all false false" -- push "$shared_data_sync" false main
-expect_android "main push shared visual resolver" "all false true" -- push "$members_store" false main
-expect_android "main push design tokens"   "all true true"    -- push "$design_tokens_main" false main
-expect_android "main push build/deps"      "all true true"    -- push "$deps_bump" false main
-expect_android "main push ci-control"      "all true true"    -- push "$ci_control" false main
-expect_android "main push diff unknown"    "all true true"    -- push "$unknown" false main
-expect_android "main push iosMain"         "none false false" -- push "$ios_main" false main
-expect_android "main push queue reuse"     "none false false" -- push "$common" false main "" "" "" true
-expect_android "release push"              "all true true"    -- push "$docs" false release-1.20
-expect_android "schedule"                  "all true true"    -- schedule "$empty" false main
-expect_android "dispatch scope=pr"         "jvm true false"   -- workflow_dispatch "$empty" false feature pr
-expect_android "dispatch scope=pr record"  "all true true"    -- workflow_dispatch "$empty" false feature pr "" "" false true
-expect_android "dispatch scope=full"       "all true true"    -- workflow_dispatch "$empty" false feature full
-expect_android "dispatch scope=full record" "all true true"   -- workflow_dispatch "$empty" false feature full "" "" false true
-expect_android "dispatch scope=ios"        "none false false" -- workflow_dispatch "$empty" false feature ios
-expect_android "dispatch scope=ios record" "none false false" -- workflow_dispatch "$empty" false feature ios "" "" false true
-expect_android "premerge commonMain"       "none false false" -- workflow_dispatch "$common" false feature premerge "" main
-expect_android "premerge diff unknown"     "jvm true false"   -- workflow_dispatch "$unknown" false feature premerge "" main
-expect_android "premerge release/ base"    "all true true"    -- workflow_dispatch "$android_only" false feature premerge "" release/1.20.0
+expect_android "main push shared-data sync" "all false false false" -- push "$shared_data_sync" false main
+expect_android "main push shared visual resolver" "all false true true" -- push "$members_store" false main
+expect_android "main push design tokens"   "all true true true"     -- push "$design_tokens_main" false main
+expect_android "main push build/deps"      "all true true true"     -- push "$deps_bump" false main
+expect_android "main push ci-control"      "all true true true"     -- push "$ci_control" false main
+expect_android "main push diff unknown"    "all true true true"     -- push "$unknown" false main
+expect_android "main push iosMain"         "none false false false" -- push "$ios_main" false main
+expect_android "main push queue reuse"     "none false false false" -- push "$common" false main "" "" "" true
+expect_android "release push"              "all true true true"     -- push "$docs" false release-1.20
+expect_android "schedule"                  "all true true true"     -- schedule "$empty" false main
+expect_android "dispatch scope=pr"         "jvm true false false"   -- workflow_dispatch "$empty" false feature pr
+expect_android "dispatch scope=pr record"  "all true true false"    -- workflow_dispatch "$empty" false feature pr "" "" false true
+expect_android "dispatch scope=full"       "all true true true"     -- workflow_dispatch "$empty" false feature full
+expect_android "dispatch scope=full record" "all true true false"   -- workflow_dispatch "$empty" false feature full "" "" false true
+expect_android "dispatch scope=ios"        "none false false false" -- workflow_dispatch "$empty" false feature ios
+expect_android "dispatch scope=ios record" "none false false false" -- workflow_dispatch "$empty" false feature ios "" "" false true
+expect_android "premerge commonMain"       "none false false false" -- workflow_dispatch "$common" false feature premerge "" main
+expect_android "premerge diff unknown"     "jvm true false false"   -- workflow_dispatch "$unknown" false feature premerge "" main
+expect_android "premerge release/ base"    "all true true true"     -- workflow_dispatch "$android_only" false feature premerge "" release/1.20.0
 
 expect_reject "dispatch empty scope"          -- workflow_dispatch "$empty" false feature ""
 expect_reject "dispatch unknown scope"        -- workflow_dispatch "$empty" false feature nightly
