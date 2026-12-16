@@ -246,21 +246,33 @@ internal fun RaftMinBuildGateBlockContent(
         modifier =
             Modifier
                 .fillMaxSize()
-                .testTag(RAFT_MIN_BUILD_GATE_BLOCK_TAG)
-                // Every touch stops here: nothing reaches the page underneath.
-                .pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            awaitPointerEvent().changes.forEach { it.consume() }
-                        }
-                    }
-                }
-                .background(RaftColor.SurfaceCream)
-                .windowInsetsPadding(rememberRaftStableWindowInsets(WindowInsets.safeDrawing))
-                .padding(RaftAppSpacing.Xl),
-        contentAlignment = Alignment.Center,
+                .testTag(RAFT_MIN_BUILD_GATE_BLOCK_TAG),
     ) {
-        RaftCard(modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth()) {
+        // Sibling touch-absorbing layer underneath the card: every touch outside the card stops
+        // here without sitting as an ancestor in the card buttons' pointer chain (Compose 1.13+
+        // dispatches zero-delta MOVE events, so an ancestor consuming Main cancels child clicks).
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .background(RaftColor.SurfaceCream)
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent().changes.forEach { it.consume() }
+                            }
+                        }
+                    },
+        )
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(rememberRaftStableWindowInsets(WindowInsets.safeDrawing))
+                    .padding(RaftAppSpacing.Xl),
+            contentAlignment = Alignment.Center,
+        ) {
+            RaftCard(modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth()) {
             Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Md)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -309,6 +321,7 @@ internal fun RaftMinBuildGateBlockContent(
                     loading = signingOut,
                 )
             }
+        }
         }
     }
 }

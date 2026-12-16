@@ -144,8 +144,9 @@ class ThreadComposerImeCompositionTest {
         }
         settle(activity)
         // The state-based text field starts its input session only in a focused window
-        // (TextFieldDecoratorModifier); Robolectric's activity window never gains focus on its own.
-        activity.window.decorView.dispatchWindowFocusChanged(true)
+        // (TextFieldDecoratorModifier + Compose 1.13 ViewTreeObserver window-focus listener);
+        // Robolectric's setup() never grants window focus on its own.
+        activities.focusWindow(activity, hasFocus = true)
         uiState = uiState.copy(focusRequestNonce = 1)
         settle(activity)
         val root = findComposeRoot(activity.window.decorView) as View

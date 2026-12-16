@@ -145,7 +145,7 @@ class ActionCardQuestionModalUiTest {
                 )
             }
         }
-        advance(50)
+        advance(300)
 
         // Page 1: tap Staging -> highlighted for 150 ms, then advances to Page 2.
         onNodeWithText("Question 1 of 3").assertExists()
@@ -212,7 +212,7 @@ class ActionCardQuestionModalUiTest {
                 )
             }
         }
-        advance(50)
+        advance(300)
 
         // Tapping q1 does NOT submit because q2 is still on the same page.
         onNodeWithText("Alpha").performClick()
@@ -256,7 +256,7 @@ class ActionCardQuestionModalUiTest {
                 )
             }
         }
-        advance(50)
+        advance(300)
 
         // Choosing Other does NOT auto-advance even well past 150 ms.
         onNodeWithText("Other").performClick()
@@ -298,7 +298,7 @@ class ActionCardQuestionModalUiTest {
                 )
             }
         }
-        advance(50)
+        advance(300)
 
         // Advance from Page 1 to Page 2 (multi-choice).
         onNodeWithText("周二 10:00").performClick()
@@ -338,7 +338,7 @@ class ActionCardQuestionModalUiTest {
                 )
             }
         }
-        advance(50)
+        advance(300)
 
         // Page 1: pick 周二 10:00 -> auto-advance to Page 2.
         onNodeWithText("周二 10:00").performClick()
@@ -406,7 +406,7 @@ class ActionCardQuestionModalUiTest {
                 )
             }
         }
-        advance(50)
+        advance(300)
 
         // Page 1 -> Page 2.
         onNodeWithText("Option A").performClick()
@@ -455,7 +455,7 @@ class ActionCardQuestionModalUiTest {
                 )
             }
         }
-        advance(50)
+        advance(300)
 
         // Tap Choice A -> 150 ms -> Undo wait starts; choices disabled; nothing sent.
         onNodeWithText("Choice A").performClick()
@@ -572,7 +572,7 @@ class ActionCardQuestionModalUiTest {
                 }
             }
         }
-        advance(50)
+        advance(300)
 
         // Page 1 -> auto-advance to Page 2 -> tick staging -> close mid-way (no discard dialog).
         onNodeWithText("周二 10:00").performClick()
@@ -593,7 +593,7 @@ class ActionCardQuestionModalUiTest {
         values = initialActionCardFormValues(vectorQuestionForm)
         advance(50)
         open = true
-        advance(100)
+        advance(300)
 
         // Reopened directly on Page 2 with staging ticked and Page 1 answer intact!
         onNodeWithTag(ACTION_CARD_FORM_DISCARD_DIALOG_TAG).assertDoesNotExist()
@@ -614,7 +614,7 @@ class ActionCardQuestionModalUiTest {
         // Reopening after submit starts fresh on Page 1.
         values = initialActionCardFormValues(vectorQuestionForm)
         open = true
-        advance(50)
+        advance(300)
         onNodeWithText("Question 1 of 3").assertExists()
     }
 
@@ -733,7 +733,7 @@ class ActionCardQuestionModalUiTest {
                 )
             }
         }
-        advance(50)
+        advance(300)
 
         // Page 1 -> pick Alpha -> Page 2.
         onNodeWithText("Alpha").performClick()
