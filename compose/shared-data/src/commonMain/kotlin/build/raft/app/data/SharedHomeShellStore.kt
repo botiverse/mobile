@@ -259,20 +259,21 @@ class SharedHomeShellStore(
 
     fun reset() {
         resetActivity()
-        val droppedAfterDrop: String?
-        synchronized(freshnessLock) {
-            freshnessCatchUpJob?.cancel()
-            freshnessCatchUpJob = null
-            freshnessCatchUpInFlight = false
-            droppedAfterDrop = pendingAfterDropServerId
-            pendingAfterDropServerId = null
-            pendingAfterDropToken += 1L
-            homeCatchUpGeneration += 1L
-            _homeCatchUpInFlight.value = false
-            freshnessServerId = null
-            freshnessHostVisible = false
-            freshnessGate.reset()
-        }
+        val droppedAfterDrop: String? =
+            synchronized(freshnessLock) {
+                freshnessCatchUpJob?.cancel()
+                freshnessCatchUpJob = null
+                freshnessCatchUpInFlight = false
+                val pending = pendingAfterDropServerId
+                pendingAfterDropServerId = null
+                pendingAfterDropToken += 1L
+                homeCatchUpGeneration += 1L
+                _homeCatchUpInFlight.value = false
+                freshnessServerId = null
+                freshnessHostVisible = false
+                freshnessGate.reset()
+                pending
+            }
         if (droppedAfterDrop != null) {
             afterDropCatchUpScheduler?.cancel(afterDropSource, droppedAfterDrop)
         }
@@ -726,23 +727,24 @@ class SharedHomeShellStore(
     }
 
     fun clear() {
-        val droppedAfterDrop: String?
-        synchronized(freshnessLock) {
-            freshnessObserveJob?.cancel()
-            freshnessObserveJob = null
-            freshnessCatchUpJob?.cancel()
-            freshnessCatchUpJob = null
-            droppedAfterDrop = pendingAfterDropServerId
-            pendingAfterDropServerId = null
-            pendingAfterDropToken += 1L
-            freshnessCatchUpInFlight = false
-            homeCatchUpGeneration += 1L
-            _homeCatchUpInFlight.value = false
-            freshnessHostVisible = false
-            freshnessServerId = null
-            onFreshnessCatchUpTriggered = { _, _, _, _ -> }
-            freshnessGate.reset()
-        }
+        val droppedAfterDrop: String? =
+            synchronized(freshnessLock) {
+                freshnessObserveJob?.cancel()
+                freshnessObserveJob = null
+                freshnessCatchUpJob?.cancel()
+                freshnessCatchUpJob = null
+                val pending = pendingAfterDropServerId
+                pendingAfterDropServerId = null
+                pendingAfterDropToken += 1L
+                freshnessCatchUpInFlight = false
+                homeCatchUpGeneration += 1L
+                _homeCatchUpInFlight.value = false
+                freshnessHostVisible = false
+                freshnessServerId = null
+                onFreshnessCatchUpTriggered = { _, _, _, _ -> }
+                freshnessGate.reset()
+                pending
+            }
         if (droppedAfterDrop != null) {
             afterDropCatchUpScheduler?.cancel(afterDropSource, droppedAfterDrop)
         }
