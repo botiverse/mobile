@@ -1396,6 +1396,9 @@
     <string name="thread_audio_attachment_fallback_name">音频附件</string>
     <string name="thread_audio_file_label">音频文件</string>
     <string name="thread_audio_download_to_view">下载后查看</string>
+    <string name="thread_audio_play">播放音频 %1$s</string>
+    <string name="thread_audio_pause">暂停音频 %1$s</string>
+    <string name="thread_audio_seek">调整音频进度 %1$s</string>
     <string name="thread_action_back_to_bottom">回到底部</string>
     <string name="thread_select_to_here">选择到这里</string>
     <string name="thread_agent_typing_one">{first} 正在输入…</string>
@@ -4606,7 +4609,6 @@
     <string name="app_update_detail_install_permission_required">更新已下载。请允许 Raft 安装未知应用，然后返回继续安装。</string>
     <string name="app_update_detail_installer_failed">更新已下载，但无法打开 Android 安装程序。</string>
     <string name="app_update_detail_install_failed">无法下载或安装更新，请重试。</string>
-    <string name="thread_audio_playback_position">播放位置</string>
     <string name="thread_focus_mode_menu_more">消息列面板菜单</string>
     <string name="member_runtime_usage_attention">用量需留意</string>
     <string name="runtime_quota_window_five_hour">5 小时</string>

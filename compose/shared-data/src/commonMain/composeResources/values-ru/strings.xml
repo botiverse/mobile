@@ -1396,6 +1396,9 @@
     <string name="thread_audio_attachment_fallback_name">Аудиовложение</string>
     <string name="thread_audio_file_label">Аудиофайл</string>
     <string name="thread_audio_download_to_view">Скачать для прослушивания</string>
+    <string name="thread_audio_play">Воспроизвести аудио %1$s</string>
+    <string name="thread_audio_pause">Приостановить аудио %1$s</string>
+    <string name="thread_audio_seek">Перемотать аудио %1$s</string>
     <string name="thread_action_back_to_bottom">Вернуться вниз</string>
     <string name="thread_select_to_here">Выбрать до этого места</string>
     <string name="thread_agent_typing_one">{first} печатает…</string>
@@ -4390,7 +4393,6 @@
     <string name="app_update_detail_install_permission_required">Обновление скачано. Разрешите Raft устанавливать неизвестные приложения, затем вернитесь, чтобы продолжить установку.</string>
     <string name="app_update_detail_installer_failed">Обновление скачано, но открыть установщик Android не удалось.</string>
     <string name="app_update_detail_install_failed">Не удалось скачать или установить обновление. Попробуйте ещё раз.</string>
-    <string name="thread_audio_playback_position">Позиция воспроизведения</string>
     <string name="thread_focus_mode_menu_more">Меню панели ветки</string>
     <string name="member_runtime_usage_attention">Использование требует внимания</string>
     <string name="runtime_quota_window_five_hour">5 ч</string>
