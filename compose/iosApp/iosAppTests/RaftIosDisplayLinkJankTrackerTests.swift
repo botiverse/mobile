@@ -1101,13 +1101,16 @@ final class RaftIosDisplayLinkJankTrackerTests: XCTestCase {
     }
 
     func testNavTransitionPropagatesOptionalFromAndToSurfaces() {
-        let driver = FakeFrameDriver()
-        let traces = CapturedFrameTraces()
+        let center = NotificationCenter()
+        let driver = FakeDisplayLinkDriver()
+        let traces = RecordingTraceSink()
         var logs: [RaftIosDisplayLinkJankLogRecord] = []
         var currentNow = 3500.0
         let tracker = RaftIosDisplayLinkJankTracker(
             config: .default,
             sessionConfig: .default,
+            notificationCenter: center,
+            applicationState: { .active },
             nowProvider: { currentNow },
             maxFpsProvider: { 120 },
             deviceModelProvider: { "iPhone17,2" },
