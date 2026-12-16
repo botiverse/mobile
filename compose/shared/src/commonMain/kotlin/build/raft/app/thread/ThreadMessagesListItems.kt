@@ -333,11 +333,13 @@ internal fun LazyListScope.threadMessageItems(
     }
     }
     threadListSegments += {
-    if (renderPayload.hasThreadHistoryBoundaryItem()) {
+    if (renderPayload.hasThreadHistoryBoundaryItem() || taskHeadRow != null) {
         item(key = ThreadOlderMessagesListItemKey) {
             Column(Modifier.fillMaxWidth()) {
             // Task v2 on a phone: the head above where the conversation begins, or above the
             // older messages still to load (they come in under it: it stays the first row).
+            // Kept in the same LazyColumn slot across loading/empty -> messages so the head is
+            // never destroyed and rebuilt when messages arrive (#proj-mobile:#686).
             // Its rule runs across the pane, and the notice under it (or under a thread's root
             // message rule, web `useThreadTimelineRows` `TIMELINE_START_ABOVE_ROW` +
             // `TIMELINE_NOTICE_ROW`) starts `timeline-start` below.
@@ -345,36 +347,38 @@ internal fun LazyListScope.threadMessageItems(
             taskHeadRow?.let {
                 TaskConversationHeadRowContent(it, ruleOutset = threadTimelineOuterInset())
             }
-            if (hasLeadingRule) {
-                Spacer(Modifier.height(ThreadTimelineStart))
-            }
-            val noticeInTimeline = hasLeadingRule
-            when {
-                renderPayload.canLoadMoreBefore && renderPayload.olderMessagesStatus == "error" ->
-                    ThreadInlineActionRow(
-                        label = stringResource(Res.string.thread_retry_older),
-                        onClick = { onThreadEvent("retryLoadOlder", null, null, null) }
-                    )
-                renderPayload.canLoadMoreBefore ->
-                    olderBoundaryStatusSpec
-                        .visibleForBoundaryLoadingSlot(visibleBoundaryLoadingSlot)
-                        ?.let { spec ->
-                            ThreadHistoryStatusRow(spec, loadingRevealDelayMs = 0L, timelineNotice = noticeInTimeline)
-                        }
-                historyPaywall != null ->
-                    ThreadHistoryPaywall(
-                        scope = renderPayload.historyPaywallScope(),
-                        hidden = historyPaywall,
-                        allHidden = false,
-                        timeContext = renderConfig.timeContext,
-                        onUpgrade = { onThreadEvent(ThreadOpenPlanBillingEvent, null, null, null) }
-                    )
-                else ->
-                    olderBoundaryStatusSpec
-                        .visibleForBoundaryLoadingSlot(visibleBoundaryLoadingSlot)
-                        ?.let { spec ->
-                            ThreadHistoryStatusRow(spec, loadingRevealDelayMs = 0L, timelineNotice = noticeInTimeline)
-                        }
+            if (renderPayload.hasThreadHistoryBoundaryItem()) {
+                if (hasLeadingRule) {
+                    Spacer(Modifier.height(ThreadTimelineStart))
+                }
+                val noticeInTimeline = hasLeadingRule
+                when {
+                    renderPayload.canLoadMoreBefore && renderPayload.olderMessagesStatus == "error" ->
+                        ThreadInlineActionRow(
+                            label = stringResource(Res.string.thread_retry_older),
+                            onClick = { onThreadEvent("retryLoadOlder", null, null, null) }
+                        )
+                    renderPayload.canLoadMoreBefore ->
+                        olderBoundaryStatusSpec
+                            .visibleForBoundaryLoadingSlot(visibleBoundaryLoadingSlot)
+                            ?.let { spec ->
+                                ThreadHistoryStatusRow(spec, loadingRevealDelayMs = 0L, timelineNotice = noticeInTimeline)
+                            }
+                    historyPaywall != null ->
+                        ThreadHistoryPaywall(
+                            scope = renderPayload.historyPaywallScope(),
+                            hidden = historyPaywall,
+                            allHidden = false,
+                            timeContext = renderConfig.timeContext,
+                            onUpgrade = { onThreadEvent(ThreadOpenPlanBillingEvent, null, null, null) }
+                        )
+                    else ->
+                        olderBoundaryStatusSpec
+                            .visibleForBoundaryLoadingSlot(visibleBoundaryLoadingSlot)
+                            ?.let { spec ->
+                                ThreadHistoryStatusRow(spec, loadingRevealDelayMs = 0L, timelineNotice = noticeInTimeline)
+                            }
+                }
             }
             }
         }

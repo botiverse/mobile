@@ -112,6 +112,9 @@ internal sealed interface LazyViewportEvent {
 
     data object PinTop : LazyViewportEvent
 
+    /** Non-animated top pin for initial empty-task head alignment (#proj-mobile:#686). */
+    data object PinTopImmediate : LazyViewportEvent
+
     data class Anchor(
         val target: LazyViewportAnchorTarget,
         val offset: Int,
@@ -182,6 +185,12 @@ internal fun reduceLazyViewport(
                 LazyViewportIntent.PinnedTop,
                 emitCommand = true,
                 animateTop = true
+            )
+        LazyViewportEvent.PinTopImmediate ->
+            state.transitionTo(
+                LazyViewportIntent.PinnedTop,
+                emitCommand = true,
+                animateTop = false
             )
         is LazyViewportEvent.Anchor ->
             state.transitionTo(

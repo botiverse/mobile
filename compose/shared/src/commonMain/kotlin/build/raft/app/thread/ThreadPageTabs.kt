@@ -3,6 +3,7 @@ package build.raft.app.thread
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 
+import build.raft.app.LocalTaskConversationHeadRow
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
 import build.raft.app.sharedTaskStatusChipMeta
@@ -554,12 +555,31 @@ private fun ThreadChatTabContent(
         remember(activeDraftRecords) {
             activeDraftRecords.toReplyComposerDraftParentMessageIds()
         }
+    val hasTaskHeadRow = LocalTaskConversationHeadRow.current != null
+    val renderInMessagesList =
+        timelineSlice.status != "error" &&
+            timelineSlice.status != "no_permission" &&
+            (
+                (timelineSlice.status != "loading" && timelineSlice.status != "empty") ||
+                    timelineSlice.originStatus != "none" ||
+                    hasTaskHeadRow
+            )
     val chatRenderBranch =
         when (timelineSlice.status) {
-            "loading" -> if (timelineSlice.originStatus != "none") "loading_with_origin" else "loading_empty"
+            "loading" ->
+                when {
+                    timelineSlice.originStatus != "none" -> "loading_with_origin"
+                    hasTaskHeadRow -> "loading_with_task_head"
+                    else -> "loading_empty"
+                }
             "error" -> "error"
             "no_permission" -> "no_permission"
-            "empty" -> if (timelineSlice.originStatus != "none") "empty_with_origin" else "empty_state"
+            "empty" ->
+                when {
+                    timelineSlice.originStatus != "none" -> "empty_with_origin"
+                    hasTaskHeadRow -> "empty_with_task_head"
+                    else -> "empty_state"
+                }
             else -> "messages_list"
         }
     LaunchedEffect(
@@ -577,74 +597,79 @@ private fun ThreadChatTabContent(
                 "originStatus=${timelineSlice.originStatus} branch=$chatRenderBranch"
         )
     }
-    when (timelineSlice.status) {
+    if (renderInMessagesList) {
+        // One unified ThreadMessagesList call site across loading / empty / content for reply
+        // threads and task conversations so status transitions never tear down and rebuild the
+        // LazyColumn, origin card, or task head (#proj-mobile:#686).
+        ThreadMessagesList(
+            threadInstanceKey = threadInstanceKey,
+            routeActive = routeActive,
+            hostForeground = hostForeground,
+            renderConfig = renderConfig,
+            messageBodyTextStyle = messageBodyTextStyle,
+            timelineSlice = timelineSlice,
+            replyMetadataByParentId = replyMetadataByParentId,
+            activeReplyDraftParentMessageIds = activeReplyDraftParentMessageIds,
+            composerKeyboardInsetDp = composerKeyboardInsetDp,
+            composerKeyboardInsetDpState = composerKeyboardInsetDpState,
+            linkedTasksProjection = linkedTasksProjection,
+            taskAssigneeOptions = taskAssigneeOptions,
+            highlightedMentions = highlightedMentions,
+            agentStatusResolver = agentStatusResolver,
+            memberAvatarResolver = memberAvatarResolver,
+            memberModelLabelResolver = memberModelLabelResolver,
+            inlineReplyParticipantsById = inlineReplyParticipantsById,
+            pendingActionCardIds = pendingActionCardIds,
+            attachmentOpenStates = attachmentOpenStates,
+            writeActionsEnabled = writeActionsEnabled,
+            currentServerSlug = currentServerSlug,
+            contentExtrasVisible = contentExtrasVisible,
+            longMessageCollapseEnabled = longMessageCollapseEnabled,
+            jumpInputs = jumpInputs,
+            newMessageMenuEnabled = newMessageMenuEnabled,
+            inlineSearchVisible = inlineSearchVisible,
+            isMarkdownTagValid = isMarkdownTagValid,
+            markdownTagContextSignature = markdownTagContextSignature,
+            resolveMarkdownTagLabel = resolveMarkdownTagLabel,
+            activeMarkdownTagKey = activeMarkdownTagKey,
+            onThreadEvent = onThreadEvent,
+            onLoadNewer = onLoadNewer,
+            onJumpToLatest = onJumpToLatest,
+            onOpenMember = onOpenMember,
+            onExternalAuthor = onExternalAuthor,
+            onMentionAuthor = onMentionAuthor,
+            onOpenMarkdownTag = onOpenMarkdownTag,
+            onOpenMarkdownUrl = onOpenMarkdownUrl,
+            quotedPermalinkLoader = quotedPermalinkLoader,
+            diagnosticsLogger = diagnosticsLogger,
+            onComposerLayoutProbe = onComposerLayoutProbe,
+            onComposerPixelProbe = onComposerPixelProbe,
+            shareSelectionActive = shareSelectionActive,
+            shareSelectionCaptureActive = shareSelectionCaptureActive,
+            shareSelectionCaptureAnchorMessageId = shareSelectionCaptureAnchorMessageId,
+            shareSelectionCaptureAnchorBeforeTarget = shareSelectionCaptureAnchorBeforeTarget,
+            shareSelectionCaptureTailPaddingActive = shareSelectionCaptureTailPaddingActive,
+            shareSelectionCaptureScrollOffsetPx = shareSelectionCaptureScrollOffsetPx,
+            headerScrollToTopRequest = headerScrollToTopRequest,
+            selectedShareMessageIds = selectedShareMessageIds,
+            shareSelectToHere = shareSelectToHere,
+            onShareSelectionBounds = onShareSelectionBounds,
+            onEnterShareSelection = onEnterShareSelection,
+            onForwardMessage = onForwardMessage,
+            onToggleShareSelection = onToggleShareSelection,
+            onOpenForwardBundle = onOpenForwardBundle,
+            translationStore = translationStore,
+            onThreadContentReady = onThreadContentReady,
+            onVisibleReadTailChange = onVisibleReadTailChange,
+            onViewportFollowsLatestChange = onViewportFollowsLatestChange,
+            adaptiveCloseRequest = adaptiveCloseRequest,
+            adaptiveStoreScope = adaptiveStoreScope,
+            adaptiveEventBus = adaptiveEventBus,
+            adaptiveReadyPosted = adaptiveReadyPosted,
+        )
+    } else when (timelineSlice.status) {
         "loading" ->
-            if (timelineSlice.originStatus != "none") {
-                ThreadMessagesList(
-                    threadInstanceKey = threadInstanceKey,
-                    routeActive = routeActive,
-                    hostForeground = hostForeground,
-                    renderConfig = renderConfig,
-                    messageBodyTextStyle = messageBodyTextStyle,
-                    timelineSlice = timelineSlice,
-                    replyMetadataByParentId = replyMetadataByParentId,
-                    activeReplyDraftParentMessageIds = activeReplyDraftParentMessageIds,
-                    composerKeyboardInsetDp = composerKeyboardInsetDp,
-                    composerKeyboardInsetDpState = composerKeyboardInsetDpState,
-                    linkedTasksProjection = linkedTasksProjection,
-                    taskAssigneeOptions = taskAssigneeOptions,
-                    highlightedMentions = highlightedMentions,
-                    agentStatusResolver = agentStatusResolver,
-                    memberAvatarResolver = memberAvatarResolver,
-                    memberModelLabelResolver = memberModelLabelResolver,
-                    inlineReplyParticipantsById = inlineReplyParticipantsById,
-                    pendingActionCardIds = pendingActionCardIds,
-                    attachmentOpenStates = attachmentOpenStates,
-                    writeActionsEnabled = writeActionsEnabled,
-                    currentServerSlug = currentServerSlug,
-                    contentExtrasVisible = contentExtrasVisible,
-                    longMessageCollapseEnabled = longMessageCollapseEnabled,
-                    jumpInputs = jumpInputs,
-                    newMessageMenuEnabled = newMessageMenuEnabled,
-                    inlineSearchVisible = inlineSearchVisible,
-                    isMarkdownTagValid = isMarkdownTagValid,
-                    markdownTagContextSignature = markdownTagContextSignature,
-                    resolveMarkdownTagLabel = resolveMarkdownTagLabel,
-                    activeMarkdownTagKey = activeMarkdownTagKey,
-                    onThreadEvent = onThreadEvent,
-                    onLoadNewer = onLoadNewer,
-                    onJumpToLatest = onJumpToLatest,
-                    onOpenMember = onOpenMember,
-                    onExternalAuthor = onExternalAuthor,
-                    onMentionAuthor = onMentionAuthor,
-                    onOpenMarkdownTag = onOpenMarkdownTag,
-                    onOpenMarkdownUrl = onOpenMarkdownUrl,
-                    quotedPermalinkLoader = quotedPermalinkLoader,
-                    diagnosticsLogger = diagnosticsLogger,
-                    onComposerLayoutProbe = onComposerLayoutProbe,
-                    onComposerPixelProbe = onComposerPixelProbe,
-                    shareSelectionActive = shareSelectionActive,
-                    shareSelectionCaptureActive = shareSelectionCaptureActive,
-                    shareSelectionCaptureAnchorMessageId = shareSelectionCaptureAnchorMessageId,
-                    shareSelectionCaptureAnchorBeforeTarget = shareSelectionCaptureAnchorBeforeTarget,
-                    shareSelectionCaptureTailPaddingActive = shareSelectionCaptureTailPaddingActive,
-                    shareSelectionCaptureScrollOffsetPx = shareSelectionCaptureScrollOffsetPx,
-                    headerScrollToTopRequest = headerScrollToTopRequest,
-                    selectedShareMessageIds = selectedShareMessageIds,
-                    shareSelectToHere = shareSelectToHere,
-                    onShareSelectionBounds = onShareSelectionBounds,
-                    onEnterShareSelection = onEnterShareSelection,
-                    onForwardMessage = onForwardMessage,
-                    onToggleShareSelection = onToggleShareSelection,
-                    onOpenForwardBundle = onOpenForwardBundle,
-                    translationStore = translationStore,
-                    onThreadContentReady = onThreadContentReady,
-                    adaptiveCloseRequest = adaptiveCloseRequest,
-                    adaptiveStoreScope = adaptiveStoreScope,
-                    adaptiveEventBus = adaptiveEventBus,
-                    adaptiveReadyPosted = adaptiveReadyPosted,
-                )
-            } else if (timelineSlice.loadingIndicatorRevealed) {
+            if (timelineSlice.loadingIndicatorRevealed) {
                 ThreadLoadingState()
             }
         "error" ->
@@ -679,72 +704,7 @@ private fun ThreadChatTabContent(
                 iconName = build.raft.app.RaftLucideIconName.Lock,
             )
         "empty" ->
-            if (timelineSlice.originStatus != "none") {
-                ThreadMessagesList(
-                    threadInstanceKey = threadInstanceKey,
-                    routeActive = routeActive,
-                    hostForeground = hostForeground,
-                    renderConfig = renderConfig,
-                    messageBodyTextStyle = messageBodyTextStyle,
-                    timelineSlice = timelineSlice,
-                    replyMetadataByParentId = replyMetadataByParentId,
-                    activeReplyDraftParentMessageIds = activeReplyDraftParentMessageIds,
-                    composerKeyboardInsetDp = composerKeyboardInsetDp,
-                    composerKeyboardInsetDpState = composerKeyboardInsetDpState,
-                    linkedTasksProjection = linkedTasksProjection,
-                    taskAssigneeOptions = taskAssigneeOptions,
-                    highlightedMentions = highlightedMentions,
-                    agentStatusResolver = agentStatusResolver,
-                    memberAvatarResolver = memberAvatarResolver,
-                    memberModelLabelResolver = memberModelLabelResolver,
-                    inlineReplyParticipantsById = inlineReplyParticipantsById,
-                    pendingActionCardIds = pendingActionCardIds,
-                    attachmentOpenStates = attachmentOpenStates,
-                    writeActionsEnabled = writeActionsEnabled,
-                    currentServerSlug = currentServerSlug,
-                    contentExtrasVisible = contentExtrasVisible,
-                    longMessageCollapseEnabled = longMessageCollapseEnabled,
-                    jumpInputs = jumpInputs,
-                    newMessageMenuEnabled = newMessageMenuEnabled,
-                    inlineSearchVisible = inlineSearchVisible,
-                    isMarkdownTagValid = isMarkdownTagValid,
-                    markdownTagContextSignature = markdownTagContextSignature,
-                    resolveMarkdownTagLabel = resolveMarkdownTagLabel,
-                    activeMarkdownTagKey = activeMarkdownTagKey,
-                    onThreadEvent = onThreadEvent,
-                    onLoadNewer = onLoadNewer,
-                    onJumpToLatest = onJumpToLatest,
-                    onOpenMember = onOpenMember,
-                    onExternalAuthor = onExternalAuthor,
-                    onMentionAuthor = onMentionAuthor,
-                    onOpenMarkdownTag = onOpenMarkdownTag,
-                    onOpenMarkdownUrl = onOpenMarkdownUrl,
-                    quotedPermalinkLoader = quotedPermalinkLoader,
-                    diagnosticsLogger = diagnosticsLogger,
-                    onComposerLayoutProbe = onComposerLayoutProbe,
-                    onComposerPixelProbe = onComposerPixelProbe,
-                    shareSelectionActive = shareSelectionActive,
-                    shareSelectionCaptureActive = shareSelectionCaptureActive,
-                    shareSelectionCaptureAnchorMessageId = shareSelectionCaptureAnchorMessageId,
-                    shareSelectionCaptureAnchorBeforeTarget = shareSelectionCaptureAnchorBeforeTarget,
-                    shareSelectionCaptureTailPaddingActive = shareSelectionCaptureTailPaddingActive,
-                    shareSelectionCaptureScrollOffsetPx = shareSelectionCaptureScrollOffsetPx,
-                    headerScrollToTopRequest = headerScrollToTopRequest,
-                    selectedShareMessageIds = selectedShareMessageIds,
-                    shareSelectToHere = shareSelectToHere,
-                    onShareSelectionBounds = onShareSelectionBounds,
-                    onEnterShareSelection = onEnterShareSelection,
-                    onForwardMessage = onForwardMessage,
-                    onToggleShareSelection = onToggleShareSelection,
-                    onOpenForwardBundle = onOpenForwardBundle,
-                    translationStore = translationStore,
-                    onThreadContentReady = onThreadContentReady,
-                    adaptiveCloseRequest = adaptiveCloseRequest,
-                    adaptiveStoreScope = adaptiveStoreScope,
-                    adaptiveEventBus = adaptiveEventBus,
-                    adaptiveReadyPosted = adaptiveReadyPosted,
-                )
-            } else if (
+            if (
                 threadEmptyStandInAwaitsFirstLoad(
                     status = timelineSlice.status,
                     durableLastKnown = timelineSlice.durableLastKnown,
@@ -789,72 +749,6 @@ private fun ThreadChatTabContent(
                     }
                 }
             }
-        else ->
-            ThreadMessagesList(
-                threadInstanceKey = threadInstanceKey,
-                routeActive = routeActive,
-                hostForeground = hostForeground,
-                renderConfig = renderConfig,
-                messageBodyTextStyle = messageBodyTextStyle,
-                timelineSlice = timelineSlice,
-                replyMetadataByParentId = replyMetadataByParentId,
-                activeReplyDraftParentMessageIds = activeReplyDraftParentMessageIds,
-                composerKeyboardInsetDp = composerKeyboardInsetDp,
-                composerKeyboardInsetDpState = composerKeyboardInsetDpState,
-                linkedTasksProjection = linkedTasksProjection,
-                taskAssigneeOptions = taskAssigneeOptions,
-                highlightedMentions = highlightedMentions,
-                agentStatusResolver = agentStatusResolver,
-                memberAvatarResolver = memberAvatarResolver,
-                memberModelLabelResolver = memberModelLabelResolver,
-                inlineReplyParticipantsById = inlineReplyParticipantsById,
-                pendingActionCardIds = pendingActionCardIds,
-                attachmentOpenStates = attachmentOpenStates,
-                writeActionsEnabled = writeActionsEnabled,
-                currentServerSlug = currentServerSlug,
-                contentExtrasVisible = contentExtrasVisible,
-                longMessageCollapseEnabled = longMessageCollapseEnabled,
-                jumpInputs = jumpInputs,
-                newMessageMenuEnabled = newMessageMenuEnabled,
-                inlineSearchVisible = inlineSearchVisible,
-                isMarkdownTagValid = isMarkdownTagValid,
-                markdownTagContextSignature = markdownTagContextSignature,
-                resolveMarkdownTagLabel = resolveMarkdownTagLabel,
-                onThreadEvent = onThreadEvent,
-                onLoadNewer = onLoadNewer,
-                onJumpToLatest = onJumpToLatest,
-                onOpenMember = onOpenMember,
-                onExternalAuthor = onExternalAuthor,
-                onMentionAuthor = onMentionAuthor,
-                onOpenMarkdownTag = onOpenMarkdownTag,
-                onOpenMarkdownUrl = onOpenMarkdownUrl,
-                quotedPermalinkLoader = quotedPermalinkLoader,
-                diagnosticsLogger = diagnosticsLogger,
-                onComposerLayoutProbe = onComposerLayoutProbe,
-                onComposerPixelProbe = onComposerPixelProbe,
-                shareSelectionActive = shareSelectionActive,
-                shareSelectionCaptureActive = shareSelectionCaptureActive,
-                shareSelectionCaptureAnchorMessageId = shareSelectionCaptureAnchorMessageId,
-                shareSelectionCaptureAnchorBeforeTarget = shareSelectionCaptureAnchorBeforeTarget,
-                shareSelectionCaptureTailPaddingActive = shareSelectionCaptureTailPaddingActive,
-                shareSelectionCaptureScrollOffsetPx = shareSelectionCaptureScrollOffsetPx,
-                headerScrollToTopRequest = headerScrollToTopRequest,
-                selectedShareMessageIds = selectedShareMessageIds,
-                shareSelectToHere = shareSelectToHere,
-                onShareSelectionBounds = onShareSelectionBounds,
-                onEnterShareSelection = onEnterShareSelection,
-                onForwardMessage = onForwardMessage,
-                onToggleShareSelection = onToggleShareSelection,
-                onOpenForwardBundle = onOpenForwardBundle,
-                translationStore = translationStore,
-                onThreadContentReady = onThreadContentReady,
-                onVisibleReadTailChange = onVisibleReadTailChange,
-                onViewportFollowsLatestChange = onViewportFollowsLatestChange,
-                adaptiveCloseRequest = adaptiveCloseRequest,
-                adaptiveStoreScope = adaptiveStoreScope,
-                adaptiveEventBus = adaptiveEventBus,
-                adaptiveReadyPosted = adaptiveReadyPosted
-            )
     }
 }
 

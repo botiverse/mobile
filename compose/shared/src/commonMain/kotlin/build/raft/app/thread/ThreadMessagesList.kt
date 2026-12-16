@@ -21,7 +21,6 @@ import build.raft.app.RaftAgentStatusResolver
 import build.raft.app.members.RaftMemberAvatarResolver
 import build.raft.app.members.RaftMemberModelLabelResolver
 import build.raft.app.RaftScrollFrameSignalEffect
-import build.raft.app.TaskConversationHeadAboveState
 import build.raft.app.TouchType
 import build.raft.app.available
 import build.raft.app.data.ThreadFindIntent
@@ -512,14 +511,12 @@ private fun ThreadMessagesListContent(
             extra()
         }
     }
-    if (timelineSlice.messages.isEmpty() && timelineSlice.originStatus == "none") {
+    val taskHeadRow = LocalTaskConversationHeadRow.current
+    if (timelineSlice.messages.isEmpty() && timelineSlice.originStatus == "none" && taskHeadRow == null) {
         ThreadAfterMotionEffect(threadInstanceKey, timelineSlice.status) {
             onThreadContentReady()
         }
         val emptyHiddenHistory = rememberThreadHiddenHistory(timelineSlice.historyChannelId)
-        // Task v2: the head is the conversation's first row, so it stays above its
-        // loading or empty state (web: the parent slot over the replies' placeholder).
-        TaskConversationHeadAboveState(LocalTaskConversationHeadRow.current) {
         if (
             timelineSlice.status == "loading" ||
             threadEmptyStandInAwaitsFirstLoad(
@@ -543,7 +540,6 @@ private fun ThreadMessagesListContent(
                 localizedThreadStateTitle(timelineSlice.emptyTitle),
                 localizedThreadStateDetail(timelineSlice.emptyDetail)
             )
-        }
         }
         return
     }
@@ -592,7 +588,6 @@ private fun ThreadMessagesListContent(
             timelineSlice.focusedMessageTargetSignature()
         }
     val renderPayload = timelineSlice
-    val taskHeadRow = LocalTaskConversationHeadRow.current
     // Web VirtualMessageTimeline sparseAnchor: task conversations and reply threads start at the
     // top when shorter than the viewport so there is no blank space above the head or the parent
     // message, while still opening at the newest message once they overflow the viewport. Only the
@@ -678,6 +673,8 @@ private fun ThreadMessagesListContent(
             adaptiveSharedStores.isUnifiedMessageStoreEnabled(
                 LocalThreadViewerServerId.current ?: adaptiveStoreScope.initialServerId,
             )
+    val showTaskHeadRowItem = taskHeadRow != null
+    val showOlderBoundaryItem = renderPayload.hasThreadHistoryBoundaryItem() || showTaskHeadRowItem
     val showReplyLoadingSkeleton =
         renderPayload.messages.isEmpty() &&
             (
@@ -689,7 +686,13 @@ private fun ThreadMessagesListContent(
                     )
             )
     val showReplyEmptyState =
-        renderPayload.messages.isEmpty() && renderPayload.originStatus != "none" && !showReplyLoadingSkeleton
+        renderPayload.messages.isEmpty() &&
+            (renderPayload.originStatus != "none" || showTaskHeadRowItem) &&
+            !showReplyLoadingSkeleton
+    val holdInitialBottomAnchorForEmptyTaskLoad =
+        showTaskHeadRowItem && renderPayload.messages.isEmpty() && showReplyLoadingSkeleton
+    val pinTopForEmptyTaskHead =
+        showTaskHeadRowItem && renderPayload.messages.isEmpty() && !showReplyLoadingSkeleton
     val rawReplyLoadingSkeletonVisible = showReplyLoadingSkeleton && renderPayload.loadingIndicatorRevealed
     // Unified Message Sync Engine Phase 1b (RFC v8 §5) + #proj-mobile:#390:
     // Unifies originStatus, replyLoadingSkeleton, older, and newer into one single loading state
@@ -731,7 +734,7 @@ private fun ThreadMessagesListContent(
     val lazyItemCount =
         threadMessagesLazyItemCount(
             originStatus = renderPayload.originStatus,
-            showHistoryBoundary = renderPayload.hasThreadHistoryBoundaryItem(),
+            showHistoryBoundary = showOlderBoundaryItem,
             messagesCount = renderPayload.messages.size,
             canLoadMoreAfter = renderPayload.canLoadMoreAfter,
             showReplyEmptyState = showReplyEmptyState || showReplyLoadingSkeleton,
@@ -781,11 +784,19 @@ private fun ThreadMessagesListContent(
             .focusedMessageListItemIndex()
             .takeIf { it in 0 until lazyItemCount && !adaptiveAnchorRestoreInFlight }
             ?: -1
+    val initialStartItemIndex =
+        when {
+            initialFocusedItemIndex >= 0 -> initialFocusedItemIndex
+            showTaskHeadRowItem && renderPayload.messages.isEmpty() -> 0
+            else -> -1
+        }
     val threadListPrefetch = rememberDetachSafeLazyListPrefetch()
     val rawListState = rememberDetachSafeLazyListState(
         prefetch = threadListPrefetch,
         // Start at the cached focused target when present (#proj-mobile:#258) so Frame 1 never
         // paints the bottom of the conversation and jumps up (`focused_reanchor @ cache_rows_shown`).
+        // Empty/loading task conversations also start at forward index 0 (the task head) so tall
+        // task heads open at the title instead of the bottom spacer (#proj-mobile:#686).
         // Reversed lists then align the measured row synchronously before Frame 1 draws via
         // ThreadInitialFocusedPlacementOwner; non-focused opens still start at the latest viewport.
         initialFirstVisibleItemIndex =
@@ -793,7 +804,7 @@ private fun ThreadMessagesListContent(
                 reverseLayout = reverseLayout,
                 latestItemIndex = latestItemIndex,
                 lazyItemCount = lazyItemCount,
-                focusedItemIndex = initialFocusedItemIndex,
+                focusedItemIndex = initialStartItemIndex,
             )
     )
     val listState = remember(rawListState, reverseLayout) { ThreadListViewport(rawListState, reverseLayout) }
@@ -828,7 +839,8 @@ private fun ThreadMessagesListContent(
         if (
             event is LazyViewportEvent.PointerDown ||
             event is LazyViewportEvent.FollowLatest ||
-            event is LazyViewportEvent.PinTop
+            event is LazyViewportEvent.PinTop ||
+            event is LazyViewportEvent.PinTopImmediate
         ) {
             timelinePlacementTracker.clear()
         }
@@ -2027,13 +2039,15 @@ private fun ThreadMessagesListContent(
     // Wait until the initial push slide settles before signaling FirstContentReady so background
     // member hydration and SharedForegroundLoadGate release do not contend with the ~300ms push
     // animation. Cached content and ready secondary timeline patches paint immediately.
+    val taskHeadEmptyReady = showTaskHeadRowItem && renderPayload.messages.isEmpty()
     ThreadAfterMotionEffect(
         threadInstanceKey,
         latestItemIndex,
         initialBottomAnchorReady,
-        revealLatestLocalSendBeforeInitialAnchor
+        revealLatestLocalSendBeforeInitialAnchor,
+        taskHeadEmptyReady,
     ) {
-        if (initialBottomAnchorReady || latestItemIndex < 0 || revealLatestLocalSendBeforeInitialAnchor) {
+        if (initialBottomAnchorReady || latestItemIndex < 0 || revealLatestLocalSendBeforeInitialAnchor || taskHeadEmptyReady) {
             onThreadContentReady()
         }
     }
@@ -2482,6 +2496,8 @@ private fun ThreadMessagesListContent(
         pendingComposerLayoutBottomAnchorState = pendingComposerLayoutBottomAnchorState,
         gapHold = gapHold,
         focusedAnchorState = focusedAnchorState,
+        holdInitialBottomAnchorForEmptyTaskLoad = holdInitialBottomAnchorForEmptyTaskLoad,
+        pinTopForEmptyTaskHead = pinTopForEmptyTaskHead,
     )
     ThreadReactionAtlasProvider {
     Column(modifier = Modifier.fillMaxSize()) {

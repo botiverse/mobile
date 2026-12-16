@@ -333,16 +333,17 @@ private fun BoxScope.ThreadBottomJumpControlsOverlay(
     val backToBottomLoading by backToBottomLoadingState
     val backToBottomViewportSignals by rememberThreadBackToBottomViewportSignals(listState, latestItemIndex)
     val shouldShowBackToBottomButton =
-        shouldShowThreadBackToBottomButton(
-            ThreadBackToBottomButtonState(
-                initialBottomAnchorReady = initialBottomAnchorReady,
-                pendingKeyboardBottomAnchor = pendingKeyboardBottomAnchor,
-                bottomAutoAnchorOwnsViewport = allowBottomAutoAnchor,
-                canScrollTowardBottom = backToBottomViewportSignals.canScrollTowardBottom,
-                canonicalTailMissing = renderPayload.canLoadMoreAfter,
-                latestItemOffBottom = backToBottomViewportSignals.latestItemOffBottom
+        (renderPayload.messages.isNotEmpty() || renderPayload.canLoadMoreAfter) &&
+            shouldShowThreadBackToBottomButton(
+                ThreadBackToBottomButtonState(
+                    initialBottomAnchorReady = initialBottomAnchorReady,
+                    pendingKeyboardBottomAnchor = pendingKeyboardBottomAnchor,
+                    bottomAutoAnchorOwnsViewport = allowBottomAutoAnchor,
+                    canScrollTowardBottom = backToBottomViewportSignals.canScrollTowardBottom,
+                    canonicalTailMissing = renderPayload.canLoadMoreAfter,
+                    latestItemOffBottom = backToBottomViewportSignals.latestItemOffBottom
+                )
             )
-        )
     // One line whenever an input of the "Back to bottom" pill changes (not on every scroll frame),
     // with the raw list position at that moment: reversed lists left the pill on after a local send
     // (HuaTuo, #raft-mobile-reconcile:6dbbf8b9) and the pill's inputs were not logged anywhere.

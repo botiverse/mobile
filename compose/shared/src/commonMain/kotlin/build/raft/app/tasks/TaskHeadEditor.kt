@@ -207,13 +207,30 @@ internal class TaskHeadEditState {
  * What a task head needs to edit its task's text: the edit (kept by the page, [TaskHeadScrollState.edit],
  * so it outlives the head's row leaving the list), the task as it is now and the write.
  */
+@Stable
 internal class TaskHeadEditing(
     val state: TaskHeadEditState,
     val task: TaskSummary,
     val send: suspend (TaskAmendPatch, Long?) -> TaskAmendResult,
     /** False on a summary row whose description was not sent: no pencil until it is loaded. */
     val descriptionEditable: Boolean = task.descriptionLoaded,
-)
+) {
+    override fun equals(other: Any?): Boolean =
+        this === other ||
+            (other is TaskHeadEditing &&
+                state === other.state &&
+                task == other.task &&
+                descriptionEditable == other.descriptionEditable &&
+                send == other.send)
+
+    override fun hashCode(): Int {
+        var result = state.hashCode()
+        result = 31 * result + task.hashCode()
+        result = 31 * result + descriptionEditable.hashCode()
+        result = 31 * result + send.hashCode()
+        return result
+    }
+}
 
 /** The title as the task has it now, trimmed (web `fieldValueOf`). */
 private fun TaskSummary.titleValue(): String = title.trim()

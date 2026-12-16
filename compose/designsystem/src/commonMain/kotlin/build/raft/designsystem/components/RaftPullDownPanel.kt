@@ -69,11 +69,13 @@ fun RaftPullDownPanel(
     paneTitle: String? = null,
     maxHeightFraction: Float = RaftPullDownMaxHeightFraction,
     reducedMotion: Boolean = rememberRaftReducedMotion(),
+    initialReveal: Float = if (open) 1f else 0f,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val reveal = remember { Animatable(if (open) 1f else 0f) }
+    val reveal = remember { Animatable(initialReveal) }
     LaunchedEffect(open, reducedMotion) {
         val target = if (open) 1f else 0f
+        if (reveal.value == target && !reveal.isRunning) return@LaunchedEffect
         if (reducedMotion) reveal.snapTo(target) else reveal.animateTo(target, tween(RaftMotion.SlideMillis, easing = RaftMotion.EaseSlide))
     }
     val shown by remember { derivedStateOf { reveal.value > 0f } }
