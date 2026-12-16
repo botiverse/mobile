@@ -60,6 +60,30 @@ internal class RaftSidebarCollapseState(private val store: KeyValueChatLayoutPre
         state.value = givesWay
         if (!givesWay) keptOpen.getValue(column).value = false
     }
+
+    /** Unpersisted layout state while Activity's or Search's results list folds away beside an open item (rd#1684 / slock#19288). */
+    private val resultsListFoldedState = mutableStateOf(false)
+
+    val resultsListFolded: Boolean get() = resultsListFoldedState.value
+
+    fun setResultsListFolded(folded: Boolean): Boolean {
+        if (resultsListFoldedState.value == folded) return false
+        resultsListFoldedState.value = folded
+        return true
+    }
+
+    fun activeCollapsibleColumn(
+        navRailActive: Boolean,
+        selectedTab: String,
+        selectedHomeDestination: String,
+        railInlineSecondaryDestination: String?,
+    ): RaftCollapsibleColumn? =
+        appShellCollapsibleColumn(
+            navRailActive = navRailActive,
+            selectedTab = selectedTab,
+            selectedHomeDestination = selectedHomeDestination,
+            railInlineSecondaryDestination = railInlineSecondaryDestination,
+        )?.takeUnless { it == RaftCollapsibleColumn.ActivityList && resultsListFolded }
 }
 
 /**

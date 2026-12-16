@@ -572,7 +572,6 @@ import build.raft.app.shell.appShellBottomTabTapAction
 import build.raft.app.shell.appShellChatDetailShown
 import build.raft.app.shell.appShellChildPagePrewarmPolicy
 import build.raft.app.shell.appShellCloseDroppedRailAppPanel
-import build.raft.app.shell.appShellCollapsibleColumn
 import build.raft.app.shell.expandRailClickedColumn
 import build.raft.app.shell.appShellForegroundVisibleHomeConversationId
 import build.raft.app.appShellHomeCarriesAssistantRow
@@ -1999,9 +1998,6 @@ private fun RaftAppShellReadyContent(
     val adaptiveListPaneWidths = rememberRaftListPaneWidths(listPanePreferenceStore)
     // The rail's Collapse / Expand Sidebar: each list column's hidden state, saved per device.
     val sidebarCollapse = rememberRaftSidebarCollapseState(listPanePreferenceStore)
-    // rd#1684 / slock#19288 / #proj-mobile:#698: unpersisted layout state while Activity's or
-    // Search's results list folds away beside an open item so the item's row does not clip.
-    var resultsListFolded by remember { mutableStateOf(false) }
     var adaptiveListPaneResizing by remember { mutableStateOf(false) }
     // artin 2026-10-29: the section the wide Settings detail shows (null: the default, Account).
     var settingsWidePicked by remember { mutableStateOf<String?>(null) }
@@ -5890,12 +5886,12 @@ private fun RaftAppShellReadyContent(
     val appShellTopBar = remember { RaftAppShellTopBarState().apply { drawn = !railWithoutTopBar } }
     // web SidebarToggleRailItem: the column the rail's toggle and ⌘\ / Ctrl+\ collapse here, if any.
     val collapsibleColumn =
-        appShellCollapsibleColumn(
+        sidebarCollapse.activeCollapsibleColumn(
             navRailActive = navRailActive,
             selectedTab = selectedTab,
             selectedHomeDestination = selectedHomeDestination,
             railInlineSecondaryDestination = railInlineSecondaryDestination,
-        )?.takeUnless { it == RaftCollapsibleColumn.ActivityList && resultsListFolded }
+        )
     val shortcutsUseCommand = remember { raftPlatformShortcutsUseCommand() }
     // The web's desktop search (artin dm:@artin:#33): on the wide layout (desktop and iPad alike)
     // the top bar's search field and ⌘K / Ctrl+K open the search panel over the page, which stays
@@ -6147,7 +6143,7 @@ private fun RaftAppShellReadyContent(
                     // results list is folded over an open item, tapping Activity again returns to
                     // the list cleanly.
                     val closedFoldedActivity =
-                        if (navRailActive && key == "activity" && retainedAppShellSelectedTab(selectedTab) == "activity" && resultsListFolded) {
+                        if (navRailActive && key == "activity" && retainedAppShellSelectedTab(selectedTab) == "activity" && sidebarCollapse.resultsListFolded) {
                             if (activityArtifactState.isOpen) {
                                 activityArtifactState.close()
                             } else {
@@ -7669,8 +7665,7 @@ private fun RaftAppShellReadyContent(
                                 onResultsListFoldedChange =
                                     if (useResultsListFold && active) {
                                         { folded ->
-                                            if (resultsListFolded != folded) {
-                                                resultsListFolded = folded
+                                            if (sidebarCollapse.setResultsListFolded(folded)) {
                                                 bridge.log("app_shell_results_list_fold kind=$listKind folded=$folded")
                                             }
                                         }
