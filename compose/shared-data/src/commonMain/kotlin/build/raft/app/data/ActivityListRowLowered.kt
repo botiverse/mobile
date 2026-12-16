@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.isJointActivityRow
 
 import build.raft.app.model.InboxItemKind
 import kotlinx.serialization.json.JsonObject
@@ -268,10 +269,14 @@ private fun List<InboxItem>.unreadByKey(): Map<String, Int> =
 /**
  * Web `adjudicateServedUnreadAgainstLedger`: [served] with each unread row read whose scope the
  * ledger holds a newer read for (higher version) that covers the answer's latest activity.
+ *
+ * #raft-architecture:#67 (slock#19249): a joint row's served seq can name another message than
+ * its latest, and [ActivityLedgerReadState] carries only `maxReadSeq` + `readStateVersion` (no
+ * message id/time anchor), so joint rows are left as served instead of cleared by seq.
  */
 @RaftCoreInternalApi fun ledgerAdjudicated(served: List<InboxItem>, ledgerOf: (scopeId: String) -> ActivityLedgerReadState?): List<InboxItem> =
     served.map { item ->
-        if (!item.isListRowLoweredRow() || item.unreadCount == 0) return@map item
+        if (!item.isListRowLoweredRow() || item.unreadCount == 0 || item.isJointActivityRow()) return@map item
         val servedVersion = item.readStateVersion ?: return@map item
         val latestSeq = item.readStateLatestActivitySeq ?: return@map item
         val ledger = item.listRowScopeId()?.let(ledgerOf) ?: return@map item

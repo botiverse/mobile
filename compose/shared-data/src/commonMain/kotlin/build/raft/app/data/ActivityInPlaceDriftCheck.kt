@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.isJointActivityRow
 
 import build.raft.app.model.InboxItemKind
 import kotlin.random.Random
@@ -476,6 +477,10 @@ enum class ActivityAuditFollowupOrigin(val wireValue: String) {
  * it. Such an answer counts the replies read since as unread again; its row is not judged on it.
  * Web also skips a ledger that is a mark (Mark as Unread); the mobile checkpoint does not keep the
  * mark, and a mark is saved only when nothing countable is unread (slock #11795).
+ *
+ * #raft-architecture:#67 (Tenny 78c9b8a8): joint rows are skipped here because
+ * [ActivityLedgerReadState] carries only `maxReadSeq` + `readStateVersion` (no message id/time
+ * anchor), so a seq comparison cannot judge read-behind without falling back to seq.
  */
 @RaftCoreInternalApi fun servedReadBehindScopes(
     served: List<InboxItem>,
@@ -483,7 +488,7 @@ enum class ActivityAuditFollowupOrigin(val wireValue: String) {
 ): Set<String> {
     val behind = HashSet<String>()
     served.forEach { item ->
-        if (!item.isConversationRow()) return@forEach
+        if (!item.isConversationRow() || item.isJointActivityRow()) return@forEach
         val scopeId = item.inPlaceScopeId() ?: return@forEach
         val servedVersion = item.readStateVersion ?: return@forEach
         val servedReadSeq = item.readStateMaxReadSeq ?: return@forEach

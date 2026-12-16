@@ -1,5 +1,6 @@
 package build.raft.app.data
 
+import build.raft.app.model.ConversationKind
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -142,6 +143,11 @@ class ActivityListRowLoweredTest {
             ledgerAdjudicated(listOf(served("covered"), served("below"), served("same"), served("unknown"))) { ledger[it] }
         assertEquals(listOf(0, 3, 3, 3), adjudicated.map { it.unreadCount })
         assertEquals(false, adjudicated.first().hasMention)
+
+        // #raft-architecture:#67 (slock#19249): a joint row is never cleared by seq against the ledger.
+        val jointCovered = served("covered").copy(channelKind = ConversationKind.Joint, channelType = "joint")
+        val jointAdjudicated = ledgerAdjudicated(listOf(jointCovered)) { ledger[it] }.single()
+        assertEquals(3, jointAdjudicated.unreadCount)
     }
 
     @Test
