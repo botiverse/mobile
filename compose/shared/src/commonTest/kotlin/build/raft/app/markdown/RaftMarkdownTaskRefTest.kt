@@ -67,4 +67,57 @@ class RaftMarkdownTaskRefTest {
         assertEquals(listOf("#7", "#triage:#169"), document.actions.map { it.label })
         assertTrue(document.actions.none { it.label.contains("4442") }, "an unresolvable ref has no tap action")
     }
+
+    /**
+     * #proj-mobile:#694 / #triage:#881 / botiverse/slock#19258 (`externalTrackerNumbers.test.ts`):
+     * another tracker's number (`PR #58`, `Issue #55`, `PRs #57, #58`) stays plain text even when
+     * the conversation has task `#58` or a channel named `"58"`. `task #58` and bare `#58` still
+     * link as task chips.
+     */
+    @Test
+    fun externalTrackerNumbersStayPlainTextEvenWhenTaskAndNumericChannelExist() {
+        val knownChannels = setOf("general", "58", "release", "release-pr")
+        val knownTaskNumbers = setOf(7, 55, 57, 58)
+        val isTagValid: (ThreadMarkdownTag) -> Boolean = { tag ->
+            tag.isKnownThreadMarkdownTag(
+                knownChannels = knownChannels,
+                knownMentions = emptySet(),
+                knownDirectMessages = emptySet(),
+                knownTaskNumbers = knownTaskNumbers,
+            )
+        }
+
+        for (source in listOf(
+            "PR #58",
+            "PR#58",
+            "pr #58",
+            "PR: #58",
+            "pull request #58",
+            "MR #58",
+            "Issue #55",
+            "issue#55",
+            "merged PR #57 and PR #58",
+            "merged PRs #57, #58",
+            "owner/repo#58 and repo#58",
+        )) {
+            val plan = RaftMarkdownInlineTokenPlanner().plan(content = source, isTagValid = isTagValid)
+            assertEquals(emptyList<String>(), plan.tagTokens().map { it.label }, "no chip expected for: $source")
+            val document =
+                buildRaftRichTextDocumentFromMarkdownPlan(source = source, content = source, tokenPlan = plan)
+            assertEquals(emptyList<String>(), document.actions.map { it.label }, "no action expected for: $source")
+        }
+
+        fun plannedLabels(source: String): List<String> =
+            RaftMarkdownInlineTokenPlanner().plan(content = source, isTagValid = isTagValid)
+                .tagTokens()
+                .map { it.label }
+
+        assertEquals(listOf("#release-pr", "#58"), plannedLabels("#release-pr #58"))
+        assertEquals(listOf("#58"), plannedLabels("task #58"))
+        assertEquals(listOf("#58"), plannedLabels("PR task #58"))
+        assertEquals(listOf("#58"), plannedLabels("see #58"))
+        assertEquals(listOf("#58"), plannedLabels("#58"))
+        assertEquals(listOf("#58"), plannedLabels("PR #57 fixes #58"))
+        assertEquals(emptyList<String>(), plannedLabels("see #99"))
+    }
 }
