@@ -27,7 +27,11 @@ kotlin {
     // target and its settings live here; there is no top-level `android {}` block.
     android {
         namespace = "build.raft.app.cmp"
-        compileSdk = 37
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 1
+            }
+        }
         minSdk = 21
         // Compose resources (fonts, ...) ship as Android resources/assets.
         androidResources { enable = true }

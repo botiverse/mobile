@@ -24,7 +24,11 @@ kotlin {
 
     android {
         namespace = "build.raft.webcontainer"
-        compileSdk = 37
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 1
+            }
+        }
         minSdk = 21
         withHostTest {
             isIncludeAndroidResources = true

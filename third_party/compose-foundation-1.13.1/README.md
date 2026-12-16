@@ -195,7 +195,8 @@ never requests `androidx.compose.foundation:foundation-android`).
 
 - `compose/gradle.properties`: `raft.composeFoundationPatch.composeMultiplatform=1.13.0` (the Compose
   Multiplatform version paired with `compose-bom:2026.12.00`), `base=1.13.1`, `version=1.13.1-raft.1`
-  and `sha256.foundation-android`, the SHA-256 of the published `.aar` (filled in after publishing).
+  and `sha256.foundation-android`, the SHA-256 of the published `.aar`
+  (`61bd8624b8e601e2d3b7de6fab67576c9ece29319636921e76a7941d1bdf9fc4`, publish run 49738664351).
 - `compose/settings.gradle.kts`: the repository `RaftArtifactsComposeFoundationPatch`, exclusive for
   `foundation-android` at exactly the patched version; every other version and artifact stays on
   Google Maven.

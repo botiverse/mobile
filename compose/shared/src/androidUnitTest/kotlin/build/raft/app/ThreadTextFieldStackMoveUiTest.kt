@@ -45,7 +45,7 @@ import org.robolectric.annotation.Config
  * modifier update on the moved, detached node, and TextFieldSizeNode.update reads
  * LocalFontFamilyResolver. Robolectric runs the Android foundation artifact, and the app pins the
  * patched androidx.compose.foundation:foundation-android 1.12.1-raft.2
- * (third_party/compose-foundation-1.12.1: the update returns early while the node is detached, and
+ * (third_party/compose-foundation-1.13.1: the update returns early while the node is detached, and
  * onAttach builds the min size state again), so the push below must complete without the crash.
  * The same harness as [ThreadSelectableTextStackMoveUiTest], with a text field instead of a
  * selectable text.

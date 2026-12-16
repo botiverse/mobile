@@ -35,19 +35,12 @@ updates:
       - dependency-name: com.android.tools:r8
       # Pinned while the repo ships patched builds of these versions. Remove the ignore once the
       # patch is rebuilt for the new version.
-      # - Compose BOM: Android resolves patched compose foundation 1.12.1-raft.2, checked by
-      #   :verifyComposeFoundationPatch (third_party/compose-foundation-1.12.1/README.md).
+      # - Compose BOM: Android resolves patched compose foundation 1.13.1-raft.1, checked by
+      #   :verifyComposeFoundationPatch (third_party/compose-foundation-1.13.1/README.md).
       - dependency-name: androidx.compose:compose-bom
       # - latex-renderer: patched 1.7.2 iOS klibs, checked in compose/build.gradle.kts
       #   (third_party/latex-renderer-1.7.2/README.md).
       - dependency-name: io.github.huarangmeng:latex-renderer
-      # - coil / zoomable: coil 3.7.0 and zoomable 2.17.0 pull in androidx.compose.foundation 1.13.0+,
-      #   which requires rebuilding/dropping our 1.12.1-raft.2 foundation patch and bumping Compose/SDK
-      #   together (#proj-mobile:#691; #6839). Lift both ignores in the Compose 1.13 upgrade PR.
-      - dependency-name: "io.coil-kt.coil3:*"
-        versions: [">= 3.7.0"]
-      - dependency-name: net.engawapg.lib:zoomable
-        versions: [">= 2.17.0"]
     groups:
       # AGP gets its own PR: its R8/D8 changes have broken release dexing before.
       agp:

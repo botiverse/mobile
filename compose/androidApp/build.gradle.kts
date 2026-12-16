@@ -675,7 +675,9 @@ abstract class GenerateOssLicensesTask : DefaultTask() {
 android {
     namespace = "build.raft.app"
     compileSdk {
-        version = release(37)
+        version = release(37) {
+            minorApiLevel = 1
+        }
     }
     testBuildType = "connectedTest"
 

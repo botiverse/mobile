@@ -26,7 +26,11 @@ kotlin {
     // target and its settings live here; there is no top-level `android {}` block.
     android {
         namespace = "build.raft.app.core"
-        compileSdk = 37
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 1
+            }
+        }
         minSdk = 21
         // Runs commonTest on the JVM as before (formerly testDebugUnitTest).
         withHostTest {}

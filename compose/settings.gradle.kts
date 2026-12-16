@@ -116,7 +116,7 @@ dependencyResolutionManagement {
         }
     }
 
-    // CMP-10674: the patched Compose UI iOS klibs (third_party/compose-ui-1.12.2/README.md). Only
+    // CMP-10674: the patched Compose UI iOS klibs (third_party/compose-ui-1.13.0/README.md). Only
     // these two modules at the patched version come from here; every other Compose artifact,
     // including ui-iosarm64 / ui-iossimulatorarm64 at any other version, stays on Maven Central.
     // The version is raft.composeUiPatch.version in gradle.properties (root build.gradle.kts
@@ -159,7 +159,7 @@ dependencyResolutionManagement {
     }
 
     // Android only: the patched androidx Compose foundation AAR, four isAttached guards for the
-    // detached-node crash (third_party/compose-foundation-1.12.1/README.md). Only this module at the
+    // detached-node crash (third_party/compose-foundation-1.13.1/README.md). Only this module at the
     // patched version comes from here; foundation-android at any other version and every other
     // androidx artifact stay on Google Maven. The version is raft.composeFoundationPatch.version in
     // gradle.properties (root build.gradle.kts pins the module to it); without that property this

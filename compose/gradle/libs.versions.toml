@@ -2,16 +2,16 @@
 agp = "9.5.3"
 kotlin = "2.5.0"
 ksp = "2.3.15"
-composePlugin = "1.12.2"
-# Compose Multiplatform 1.12.x ships Material3 on its own line (1.9.0 = Jetpack Material3 1.4.0).
-cmpMaterial3 = "1.9.0"
+composePlugin = "1.13.0"
+# Compose Multiplatform 1.13.x ships Material3 on the same version line (1.13.0 = Jetpack Material3 1.5.0).
+cmpMaterial3 = "1.13.0"
 cmpLifecycle = "2.11.0"
-# JetBrains Navigation 3 (:shared page stack, hosted by desktop for now; built against CMP 1.10+, we ship 1.12.2).
+# JetBrains Navigation 3 (:shared page stack, hosted by desktop for now; built against CMP 1.10+, we ship 1.13.0).
 cmpNavigation3 = "1.2.0"
 # Android only: JetBrains navigation3-ui 1.2.0 resolves Google's androidx.navigation3 1.2.0 on Android; :shared
 # constrains the androidx artifacts up to the newest stable patch (1.2.2; since 1.2.1 the compileSdk floor is 36, not 37).
 androidxNavigation3 = "1.2.2"
-androidxComposeRuntime = "1.12.1"
+androidxComposeRuntime = "1.13.1"
 kotlinxCoroutines = "1.11.0"
 kotlinxSerialization = "1.13.0"
 # Time zones (kotlin.time.Instant API, Kotlin 2.2+).
@@ -31,7 +31,7 @@ window = "1.5.1"
 metricsPerformance = "1.0.0"
 activityCompose = "1.13.0"
 fragment = "1.9.1"
-composeBom = "2026.09.00"
+composeBom = "2026.12.00"
 recyclerview = "1.4.0"
 # The app's only OkHttp version: under the Ktor HTTP transport (ktor-client-okhttp 3.6.0 is built against
 # 5.5.0), and it wins resolution over the transitive OkHttp 4.12 (Hands SDK).
@@ -66,11 +66,11 @@ handsDesktopUpdater = "0.2.0"
 # :shared desktopMain only, never on the Android / iOS graphs. Built against Kotlin 2.4.10 / CMP 1.11.1.
 # Jar SHA-256s pinned in desktopApp/build.gradle.kts (verifyPinnedDesktopJars): bump both together.
 composeMediaPlayer = "0.11.4"
-coil = "3.6.3"
+coil = "3.7.0"
 # net.engawapg.lib:zoomable (usuiat/Zoomable): the desktop / wide image lightbox's zoom and pan
 # (mouse wheel without a modifier key, drag, double click; inside a HorizontalPager). Apache-2.0;
-# built against CMP 1.12.1 / Kotlin 2.4.20; Android, iOS and desktop artifacts.
-zoomable = "2.16.0"
+# built against CMP 1.13.0 / Kotlin 2.5.0; Android, iOS and desktop artifacts.
+zoomable = "2.17.0"
 # huarangmeng/latex: message math (task #775). Pure Kotlin, MIT.
 hrmLatex = "1.7.2"
 # dev.snipme:highlights: message code block syntax colours (artin task #20 lane K). Pure Kotlin

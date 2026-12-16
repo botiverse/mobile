@@ -20,14 +20,14 @@ configurations.configureEach {
 
 // CMP-10674 (iOS crash on a re-entrant FlushCoroutineDispatcher.flush() while typing): every
 // configuration of every project that resolves the Compose UI iOS platform klibs at the patch base
-// version gets the patched build instead (third_party/compose-ui-1.12.2/README.md). Kotlin
+// version gets the patched build instead (third_party/compose-ui-1.13.0/README.md). Kotlin
 // Multiplatform reaches these modules through the root `org.jetbrains.compose.ui:ui` module's
 // `available-at` redirect; that redirect is an ordinary dependency edge in Gradle's graph, so this
 // rule rewrites it like a direct dependency. The root `ui` module and everything else stay on the
 // official release. The versions and klib SHA-256s live in gradle.properties
 // (raft.composeUiPatch.*); scripts/ci/check_compose_ui_patch_pin.py fails CI once composePlugin
 // moves off the base. `:verifyComposeUiPatch` (below) proves the rule took effect.
-val raftComposeUiPatchReadme = "third_party/compose-ui-1.12.2/README.md"
+val raftComposeUiPatchReadme = "third_party/compose-ui-1.13.0/README.md"
 val raftComposeUiPatchBase = providers.gradleProperty("raft.composeUiPatch.base").orNull
 val raftComposeUiPatchVersion = providers.gradleProperty("raft.composeUiPatch.version").orNull
 val raftComposeUiPatchOn = raftComposeUiPatchBase != null && raftComposeUiPatchVersion != null
@@ -416,14 +416,14 @@ if (raftLatexPatchOn) {
 // Detached-node crash on Android ("Cannot read CompositionLocal because the Modifier node is not
 // currently attached"): every configuration of every project that resolves
 // androidx.compose.foundation:foundation-android at the patch base version gets the patched AAR
-// instead (third_party/compose-foundation-1.12.1/README.md). Compose Multiplatform reaches it through
+// instead (third_party/compose-foundation-1.13.1/README.md). Compose Multiplatform reaches it through
 // the root androidx.compose.foundation:foundation module's `available-at` redirect, and the androidx
 // Compose BOM constrains it; like a direct dependency, both are edges this rule rewrites. iOS and
 // desktop use the JetBrains foundation and never request this module. The versions and the AAR's
 // SHA-256 live in gradle.properties (raft.composeFoundationPatch.*).
 // `:verifyComposeFoundationPatch` (below) proves the rule took effect and fails the build once
 // foundation-android resolves to anything else, as it does after a Compose Multiplatform upgrade.
-val raftComposeFoundationPatchReadme = "third_party/compose-foundation-1.12.1/README.md"
+val raftComposeFoundationPatchReadme = "third_party/compose-foundation-1.13.1/README.md"
 val raftComposeFoundationPatchBase = providers.gradleProperty("raft.composeFoundationPatch.base").orNull
 val raftComposeFoundationPatchVersion = providers.gradleProperty("raft.composeFoundationPatch.version").orNull
 val raftComposeFoundationPatchOn = raftComposeFoundationPatchBase != null && raftComposeFoundationPatchVersion != null
