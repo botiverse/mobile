@@ -87,6 +87,8 @@ internal fun testSharedThreadDataSource(
      * run on the pool thread, racing the test thread.
      */
     threadParseDispatcher: CoroutineDispatcher? = null,
+    durableDbDispatcher: CoroutineDispatcher = build.raft.app.data.RaftMessageDbDispatcher,
+    isUnifiedMessageStoreEnabled: (serverId: String?) -> Boolean = { false },
     isThreadMergeSyncCoreEnabled: (serverId: String?) -> Boolean = { false },
     isThreadRepliesSyncCoreEnabled: (serverId: String?) -> Boolean = { false },
 ): SharedThreadDataSource =
@@ -122,6 +124,8 @@ internal fun testSharedThreadDataSource(
     createAgentCoordinator = createAgentCoordinator,
     diagnosticsLogger = diagnosticsLogger,
     threadParseDispatcher = threadParseDispatcher ?: storeScope?.testDispatcher() ?: RaftJsonParseDispatcher,
+    durableDbDispatcher = durableDbDispatcher,
+    isUnifiedMessageStoreEnabled = isUnifiedMessageStoreEnabled,
     isThreadMergeSyncCoreEnabled = isThreadMergeSyncCoreEnabled,
     isThreadRepliesSyncCoreEnabled = isThreadRepliesSyncCoreEnabled,
     replyCacheIdentityAuthority = {

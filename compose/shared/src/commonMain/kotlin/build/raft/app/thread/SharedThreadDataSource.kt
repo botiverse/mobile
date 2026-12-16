@@ -1949,6 +1949,19 @@ internal class SharedThreadDataSource(
             onSummaries = onSummaries,
         )
 
+    internal suspend fun fetchTargetedReplySummariesForParents(
+        basePayload: RaftThreadScreenPayload,
+        expectedContext: ReplyCacheProducerContext,
+        parentMessageIds: List<String>,
+        fetchReason: build.raft.app.data.InboxFetchReason = build.raft.app.data.InboxFetchReason.Manual,
+    ): DataResult<ThreadTargetedReplySummariesResult> =
+        payloadFetch.fetchTargetedReplySummariesForParents(
+            basePayload = basePayload,
+            expectedContext = expectedContext,
+            parentMessageIds = parentMessageIds,
+            fetchReason = fetchReason,
+        )
+
     fun cacheReplyCountProjection(
         threadId: String,
         snapshot: ThreadReplySummariesSnapshot,
@@ -1959,6 +1972,21 @@ internal class SharedThreadDataSource(
         commit: () -> Boolean,
     ): Boolean? =
         replyCountProjection.cacheReplyCountProjection(threadId, snapshot, observedAt, serverId, principalId, expectedProvenance, commit)
+
+    internal fun recordAuthoritativeReplyCountFactsIfCurrent(
+        threadId: String,
+        snapshot: ThreadReplySummariesSnapshot,
+        omittedZeroReplyParents: List<Pair<String, String?>>,
+        observedAt: TimeSource.Monotonic.ValueTimeMark,
+        expectedProvenance: ReplyCacheProvenance,
+    ): ThreadReplyCountProjection.AuthoritativeReplyCountFactsOutcome =
+        replyCountProjection.recordAuthoritativeReplyCountFactsIfCurrent(
+            threadId = threadId,
+            snapshot = snapshot,
+            omittedZeroReplyParents = omittedZeroReplyParents,
+            observedAt = observedAt,
+            expectedProvenance = expectedProvenance,
+        )
 
     fun recordReplyCountRealtimeFact(
         threadId: String,

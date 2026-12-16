@@ -10,6 +10,7 @@ import build.raft.app.SharedThreadFreshnessGeneration
 import build.raft.app.data.ConversationRepository
 import build.raft.app.data.DataResult
 import build.raft.app.data.EmptyReason
+import build.raft.app.data.InboxFetchReason
 import build.raft.app.data.RaftThreadApi
 import build.raft.app.data.RawMessagePage
 import build.raft.app.data.ScreenError
@@ -21,6 +22,7 @@ import build.raft.app.data.ThreadSnapshot
 import build.raft.app.data.authSessionRequiredResult
 import build.raft.app.data.buildSharedThreadPayloadFromMessagesPage
 import build.raft.app.data.toAuthoritativeReplySnapshots
+import build.raft.app.data.withInboxFetchReason
 import build.raft.app.isDefaultThreadComposer
 import build.raft.app.messages
 import build.raft.app.model.ChannelId
@@ -34,6 +36,17 @@ import build.raft.app.traceId
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+
+/**
+ * Raw targeted reply-summaries response for [ThreadDeclarativeReplyHydrator] (`#raft-architecture:#87`
+ * Step 3): carries the response snapshot, request-start monotonic mark (so newer live realtime facts
+ * keep priority over this snapshot), and exact sanitized `parentMessageIds` requested.
+ */
+internal data class ThreadTargetedReplySummariesResult(
+    val snapshot: ThreadReplySummariesSnapshot,
+    val requestedAt: TimeSource.Monotonic.ValueTimeMark,
+    val requestedParentIds: List<String>,
+)
 
 /**
  * The fetch entry points of [SharedThreadDataSource] (opening a conversation and its canonical refetch, the
@@ -701,6 +714,69 @@ internal class ThreadPayloadFetch(
                     )
                 }
             }
+            is DataResult.Empty -> result
+            is DataResult.Error -> result
+            is DataResult.NoPermission -> result
+        }
+    }
+
+    /**
+     * Targeted missing/behind reply summaries fetch for [ThreadDeclarativeReplyHydrator]
+     * (`#raft-architecture:#87` Step 3): requests ONLY [parentMessageIds], strictly fenced by
+     * [expectedContext] provenance and completely decoupled from `enrichSavedStatus`.
+     */
+    internal suspend fun fetchTargetedReplySummariesForParents(
+        basePayload: RaftThreadScreenPayload,
+        expectedContext: ReplyCacheProducerContext,
+        parentMessageIds: List<String>,
+        fetchReason: InboxFetchReason = InboxFetchReason.Manual,
+    ): DataResult<ThreadTargetedReplySummariesResult> {
+        if (!isCurrentReplyCacheProvenance(expectedContext.provenance)) {
+            return staleReplyCacheProvenanceResult()
+        }
+        val repository = conversationRepository ?: return DataResult.Empty(EmptyReason.NoInboxItems)
+        if (!RaftThreadSurfaceKind.allowsReplyInThread(basePayload.surfaceKind, basePayload.channelKind)) {
+            return DataResult.Empty(EmptyReason.NoInboxItems)
+        }
+        val resolvedThreadId =
+            basePayload.sourceThreadId?.takeIf { it.isNotBlank() }
+                ?: basePayload.streamChannelId?.takeIf { it.isNotBlank() }
+                ?: return DataResult.Error(ScreenError(code = "thread_id_missing", retryable = false))
+        val localSendIds =
+            basePayload.messages
+                .asSequence()
+                .filter { it.hasLocalSendState() }
+                .mapTo(mutableSetOf()) { it.id }
+        val cleanParentIds =
+            parentMessageIds
+                .asSequence()
+                .map { it.trim() }
+                .filter { id -> id.isNotEmpty() && id !in localSendIds && !id.startsWith(ThreadTransientLocalSendIdPrefix) }
+                .distinct()
+                .toList()
+        if (cleanParentIds.isEmpty()) {
+            return DataResult.Empty(EmptyReason.NoInboxItems)
+        }
+        val requestedAt = TimeSource.Monotonic.markNow()
+        val result =
+            withInboxFetchReason(fetchReason) {
+                repository.getThreadReplySummaries(
+                    threadId = ThreadId(resolvedThreadId),
+                    parentMessageIds = cleanParentIds.map(::MessageId),
+                )
+            }
+        if (!isCurrentReplyCacheProvenance(expectedContext.provenance)) {
+            return staleReplyCacheProvenanceResult()
+        }
+        return when (result) {
+            is DataResult.Content ->
+                DataResult.Content(
+                    ThreadTargetedReplySummariesResult(
+                        snapshot = result.data,
+                        requestedAt = requestedAt,
+                        requestedParentIds = cleanParentIds,
+                    )
+                )
             is DataResult.Empty -> result
             is DataResult.Error -> result
             is DataResult.NoPermission -> result

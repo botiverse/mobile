@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.ReplyCacheProducerContext
 import build.raft.app.thread.SharedThreadStore.LoadOlderState
 import build.raft.app.thread.resolveThreadRouteIdentity
@@ -655,7 +656,12 @@ internal class ThreadPaging(
             // hydration on the post-projection committed payload (dm:@artin:#18).
             val committedPayload = currentState().payload
             val pagedMessageIds = page.messages.mapNotNullTo(mutableSetOf()) { it.id.takeIf(String::isNotBlank) }
+            val syncCoreDeclarativeRepliesActive =
+                dataSource.hasThreadRepliesSyncStore &&
+                    dataSource.isThreadRepliesSyncCoreEnabledFor(context.provenance.serverId) &&
+                    RaftThreadSurfaceKind.allowsReplyInThread(committedPayload.surfaceKind, committedPayload.channelKind)
             if (
+                !syncCoreDeclarativeRepliesActive &&
                 pagedMessageIds.isNotEmpty() &&
                 !committedPayload.durableLastKnown &&
                 !committedPayload.mainLoadFailed &&

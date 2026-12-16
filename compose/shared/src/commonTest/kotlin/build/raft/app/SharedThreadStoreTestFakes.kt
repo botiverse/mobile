@@ -485,7 +485,7 @@ internal object SharedThreadStoreTestFakes {
         var threadReplySummariesResult: DataResult<ThreadReplySummariesSnapshot> =
             DataResult.Content(ThreadReplySummariesSnapshot(threads = emptyList())),
         /** When set, answers each summaries request from the parent ids it asks for (else [threadReplySummariesResult]). */
-        var threadReplySummariesProvider: ((ThreadId, List<MessageId>) -> DataResult<ThreadReplySummariesSnapshot>)? = null,
+        var threadReplySummariesProvider: (suspend (ThreadId, List<MessageId>) -> DataResult<ThreadReplySummariesSnapshot>)? = null,
         var threadResultsById: Map<ThreadId, DataResult<ThreadSnapshot>> = emptyMap(),
         var threadResultProvider: ((ThreadId, Boolean, Int) -> DataResult<ThreadSnapshot>)? = null,
         var threadDelayMillis: Long = 0L,

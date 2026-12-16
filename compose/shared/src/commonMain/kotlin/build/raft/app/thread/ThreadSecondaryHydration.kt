@@ -510,8 +510,14 @@ internal class ThreadSecondaryHydration(
         }
         val producerContext = dataSource.captureReplyCacheProducerContext() ?: return
         val expectedProvenance = producerContext.provenance
+        val skipWholeScreenReplySummariesForSyncCore =
+            fetchReason != InboxFetchReason.Visibility &&
+                beforeFetch.replySummariesAuthority != build.raft.app.data.ThreadReplySummariesAuthority.EmbeddedInvalid &&
+                dataSource.hasThreadRepliesSyncStore &&
+                dataSource.isThreadRepliesSyncCoreEnabledFor(expectedProvenance.serverId) &&
+                RaftThreadSurfaceKind.allowsReplyInThread(beforeFetch.surfaceKind, beforeFetch.channelKind)
         val repliesPageIdentity =
-            if (beforeFetch.surfaceKind == RaftThreadSurfaceKind.ReplyThread) {
+            if (beforeFetch.surfaceKind == RaftThreadSurfaceKind.ReplyThread || skipWholeScreenReplySummariesForSyncCore) {
                 null
             } else {
                 captureThreadRepliesPageIdentity(routePayload, producerContext)
@@ -523,6 +529,7 @@ internal class ThreadSecondaryHydration(
             }
         val syncCoreRepliesRebaselineGeneration =
             if (
+                skipWholeScreenReplySummariesForSyncCore ||
                 beforeFetch.surfaceKind == RaftThreadSurfaceKind.ReplyThread ||
                 beforeFetch.channelKind.normalizedThreadChannelKind() == RaftTaskConversationChannelKind
             ) {
@@ -576,6 +583,17 @@ internal class ThreadSecondaryHydration(
                     diagnosticsLogger?.invoke(
                         "thread_secondary_followed_result threadId=${routePayload.sourceThreadId.orEmpty()} " +
                             "result=skipped:reply_thread durationMs=0"
+                    )
+                    beforeFetch
+                } else if (skipWholeScreenReplySummariesForSyncCore) {
+                    // #raft-architecture:#87 Step 3: under mobile_thread_replies_sync_core_v0,
+                    // initial & paged reply summaries come from embedded responses plus
+                    // ThreadDeclarativeReplyHydrator's targeted missing-only batches, completely
+                    // decoupled from enrichSavedStatus below. Visibility resume backfill keeps
+                    // whole-screen revalidation so 0 -> 1 reply transitions during downtime still land.
+                    diagnosticsLogger?.invoke(
+                        "thread_secondary_followed_result threadId=${routePayload.sourceThreadId.orEmpty()} " +
+                            "result=skipped:sync_core_declarative durationMs=0"
                     )
                     beforeFetch
                 } else {
@@ -684,7 +702,12 @@ internal class ThreadSecondaryHydration(
             ) {
                 return false
             }
-            val commitPatch = patch.withAcceptedThreadRepliesProjection(accepted, currentPayload)
+            val commitPatch =
+                if (skipWholeScreenReplySummariesForSyncCore) {
+                    null
+                } else {
+                    patch.withAcceptedThreadRepliesProjection(accepted, currentPayload)
+                }
             emitted = reducePayloadPatch(cachePayload = false) { applyingPayload ->
                 if (
                     !staleTokenStillCurrent(
@@ -698,23 +721,34 @@ internal class ThreadSecondaryHydration(
                 ) {
                     return@reducePayloadPatch applyingPayload
                 }
-                applyingPayload.withSecondaryTimelineProjectionFrom(
-                    patch = commitPatch,
-                    previous = latest,
-                ).let { projected ->
-                    // The secondary projection merges live/baseline/patch and
-                    // can overwrite a newer realtime reply-count fact with the
-                    // summary snapshot's stale value. Re-apply the fact ledger
-                    // (same pass as the fetch path at :3587) before committing;
-                    // a null result means the provenance rotated, so the caller
-                    // keeps the unprojected payload and the commit drops stale.
-                    routePayload.cacheThreadId()?.let { threadId ->
-                        dataSource.applyReplyCountFacts(
-                            threadId = threadId,
-                            expected = expectedProvenance,
-                            payload = projected,
-                        )
-                    } ?: projected
+                if (commitPatch == null) {
+                    // Only enrichSavedStatus ran: merge ONLY `isSaved` (preserving concurrent save
+                    // toggles) so we never clobber viewer reply metadata committed concurrently by
+                    // ThreadDeclarativeReplyHydrator (threadChannelId, unreadReplyCount,
+                    // firstUnreadReplyMessageId, isThreadFollowed, or reconciled replyCount).
+                    applyingPayload.withSavedStatusProjectionOnlyFrom(
+                        enriched = enriched,
+                        baseline = beforeFetch,
+                    )
+                } else {
+                    applyingPayload.withSecondaryTimelineProjectionFrom(
+                        patch = commitPatch,
+                        previous = latest,
+                    ).let { projected ->
+                        // The secondary projection merges live/baseline/patch and
+                        // can overwrite a newer realtime reply-count fact with the
+                        // summary snapshot's stale value. Re-apply the fact ledger
+                        // (same pass as the fetch path at :3587) before committing;
+                        // a null result means the provenance rotated, so the caller
+                        // keeps the unprojected payload and the commit drops stale.
+                        routePayload.cacheThreadId()?.let { threadId ->
+                            dataSource.applyReplyCountFacts(
+                                threadId = threadId,
+                                expected = expectedProvenance,
+                                payload = projected,
+                            )
+                        } ?: projected
+                    }
                 }
             }
             if (emitted) committedPayload = storeState.value.payload
@@ -777,6 +811,47 @@ internal class ThreadSecondaryHydration(
         // ensured renderable content is present, and holding reply summaries / saved badges until
         // post-slide causes a visible post-positioned row-height jump.
         applyPatch()
+    }
+
+    private fun RaftThreadScreenPayload.withSavedStatusProjectionOnlyFrom(
+        enriched: RaftThreadScreenPayload,
+        baseline: RaftThreadScreenPayload,
+    ): RaftThreadScreenPayload {
+        val enrichedById = enriched.messages.associateBy { it.id }
+        val baselineById = baseline.messages.associateBy { it.id }
+        var anyChanged = false
+        val updatedMessages =
+            messages.map { live ->
+                val enrichedMsg = enrichedById[live.id] ?: return@map live
+                val baselineMsg = baselineById[live.id]
+                if (baselineMsg != null && live.isSaved != baselineMsg.isSaved) {
+                    live
+                } else if (live.isSaved == enrichedMsg.isSaved) {
+                    live
+                } else {
+                    anyChanged = true
+                    live.copy(isSaved = enrichedMsg.isSaved)
+                }
+            }
+        val updatedOrigin =
+            originMessage?.let { liveOrigin ->
+                val enrichedOrigin = enriched.originMessage?.takeIf { it.id == liveOrigin.id }
+                val baselineOrigin = baseline.originMessage?.takeIf { it.id == liveOrigin.id }
+                when {
+                    enrichedOrigin == null -> liveOrigin
+                    baselineOrigin != null && liveOrigin.isSaved != baselineOrigin.isSaved -> liveOrigin
+                    liveOrigin.isSaved == enrichedOrigin.isSaved -> liveOrigin
+                    else -> {
+                        anyChanged = true
+                        liveOrigin.copy(isSaved = enrichedOrigin.isSaved)
+                    }
+                }
+            }
+        return if (!anyChanged) {
+            this
+        } else {
+            copy(messages = updatedMessages, originMessage = updatedOrigin)
+        }
     }
 
     /**

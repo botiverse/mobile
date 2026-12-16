@@ -850,7 +850,9 @@ class RealConversationRepository private constructor(
             } else {
                 emptySet()
             }
-        if (channelSummaries is DataResult.Error && followedSummaries !is DataResult.Content) {
+        if (channelSummaries is DataResult.NoPermission) {
+            DataResult.NoPermission(channelSummaries.blocker)
+        } else if (channelSummaries is DataResult.Error && followedSummaries !is DataResult.Content) {
             DataResult.Error(channelSummaries.error)
         } else {
             DataResult.Content(
@@ -2683,7 +2685,8 @@ private fun ThreadSnapshot.withReplySummaries(
                 replyCount = summary.replyCount.coerceAtLeast(0),
                 unreadReplyCount = maxOf(message.unreadReplyCount, summary.unreadCount),
                 firstUnreadReplyMessageId = message.firstUnreadReplyMessageId ?: summary.firstUnreadMessageId,
-                isThreadFollowed = message.isThreadFollowed || summary.key in followedThreadKeys
+                isThreadFollowed =
+                    message.isThreadFollowed || summary.isFollowing == true || summary.key in followedThreadKeys
             )
         }
     if (joinMissCount > 0) {

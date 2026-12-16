@@ -904,7 +904,7 @@ private fun RaftThreadMessageItem.withReplySummary(
     val nextReplyCount = summary.replyCount.coerceAtLeast(0)
     val nextUnreadReplyCount = maxOf(unreadReplyCount, summary.unreadCount)
     val nextFirstUnreadReplyMessageId = firstUnreadReplyMessageId ?: summary.firstUnreadMessageId?.value
-    val nextFollowed = isThreadFollowed || summary.key in followedThreadKeys
+    val nextFollowed = isThreadFollowed || summary.isFollowing == true || summary.key in followedThreadKeys
     val incomingInlineReplies =
         initialThreadRepliesReadModel(
             replies = summary.latestReplies,

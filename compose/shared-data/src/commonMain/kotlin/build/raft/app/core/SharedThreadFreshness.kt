@@ -271,15 +271,32 @@ private data class SharedThreadReplyCountKey(
         principalId: String,
         facts: List<Pair<String, SharedThreadReplyCountFact>>
     ) {
-        if (environmentId.isBlank() || principalId.isBlank()) return
-        synchronized(lock) {
+        recordReplyCountFactsReturningSuperseded(serverId, threadId, environmentId, principalId, facts)
+    }
+
+    /**
+     * Atomically records each reply-count fact whose `observedAt >= existing.observedAt`, and
+     * returns a map of `parentMessageId -> existing.replyCount` for every entry rejected because
+     * the ledger already held a newer (`existing.observedAt > fact.observedAt`) observation.
+     */
+    @RaftCoreInternalApi fun recordReplyCountFactsReturningSuperseded(
+        serverId: String,
+        threadId: String,
+        environmentId: String,
+        principalId: String,
+        facts: List<Pair<String, SharedThreadReplyCountFact>>
+    ): Map<String, Int> {
+        if (environmentId.isBlank() || principalId.isBlank() || facts.isEmpty()) return emptyMap()
+        return synchronized(lock) {
             val key = SharedThreadPayloadCacheKey(serverId, threadId)
+            val superseded = LinkedHashMap<String, Int>()
             facts.forEach { (parentMessageId, fact) ->
                 val factKey = SharedThreadReplyCountKey(key, environmentId, principalId, parentMessageId)
                 val existing = replyCountFacts[factKey]
                 if (existing != null && existing.observedAt > fact.observedAt) {
                     // Older observation losing to a newer fact: reject without
-                    // refreshing the key's recency position.
+                    // refreshing the key's recency position, and report the newer count.
+                    superseded[parentMessageId] = existing.replyCount
                     return@forEach
                 }
                 replyCountFacts.remove(factKey)
@@ -288,6 +305,7 @@ private data class SharedThreadReplyCountKey(
             while (replyCountFacts.size > SharedThreadReplyCountFactLimit) {
                 replyCountFacts.remove(replyCountFacts.keys.firstOrNull() ?: break)
             }
+            superseded
         }
     }
 
