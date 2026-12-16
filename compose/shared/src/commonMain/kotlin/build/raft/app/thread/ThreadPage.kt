@@ -3934,6 +3934,13 @@ private fun SharedThreadRouteContentContent(
                 logger = { line -> data.bridge.log(line) },
             )
         }
+    ThreadInlineImageReconnectRecoveryEffect(
+        inlineImageUrlBatcher = inlineImageUrlBatcher,
+        sharedStores = sharedStores,
+        realtimeEvents = realtimeEvents,
+        coroutineScope = coroutineScope,
+        latestCurrentSessionState = latestCurrentSessionState,
+    )
     val baseComposerState =
         remember(
             renderedPayload.composer,

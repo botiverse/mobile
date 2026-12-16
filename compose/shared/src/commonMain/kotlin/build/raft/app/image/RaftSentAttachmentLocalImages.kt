@@ -125,6 +125,50 @@ internal class RaftSentAttachmentLocalImageRegistry(
         }
     }
 
+    /**
+     * Registers already-encoded image [bytes] (such as a locally encoded sticker) directly into
+     * the store so the canonical message renders from the local copy without re-fetching it over
+     * the network. Idempotent per attachment id.
+     */
+    fun registerBytes(attachmentId: String, bytes: ByteArray, mimeType: String?) {
+        if (attachmentId.isBlank() || bytes.isEmpty() || bytes.size.toLong() > maxSeedBytes || !mimeType.isRaftSeedableImageMime()) {
+            return
+        }
+        val payload = bytes.copyOf()
+        val evicted = mutableListOf<String>()
+        val deferred = CompletableDeferred<Boolean>()
+        val inserted =
+            synchronized(lock) {
+                if (seeds.containsKey(attachmentId)) {
+                    false
+                } else {
+                    seeds[attachmentId] = deferred
+                    while (seeds.size > maxEntries) {
+                        val oldest = seeds.keys.first()
+                        seeds.remove(oldest)
+                        evicted += oldest
+                    }
+                    registered.value = seeds.keys.toSet()
+                    true
+                }
+            }
+        if (!inserted) return
+        evicted.forEach { id -> storeProvider()?.remove(raftSentAttachmentCacheKey(id)) }
+        scope.launch {
+            val ok =
+                runCatching {
+                    val store = storeProvider() ?: return@runCatching false
+                    store.write(raftSentAttachmentCacheKey(attachmentId), payload, mimeType)
+                }.getOrDefault(false)
+            deferred.complete(ok)
+            if (!ok) forget(attachmentId, deferred)
+            raftLogInfo(
+                LOG_TAG,
+                "sent_image_local_seed attachmentId=${attachmentId.take(8)} result=${if (ok) "stored" else "skipped"}"
+            )
+        }
+    }
+
     private suspend fun copyToStore(source: RaftSentAttachmentLocalSource): Boolean {
         val store = storeProvider() ?: return false
         val bytes = readLocalFile(source.fileRef) ?: return false

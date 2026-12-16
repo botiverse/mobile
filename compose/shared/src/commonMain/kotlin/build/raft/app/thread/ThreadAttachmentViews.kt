@@ -317,7 +317,7 @@ internal fun ThreadImageAttachmentContent(
     val sentImages = build.raft.app.image.RaftSentAttachmentLocalImages.registry
     val localModelFlow = remember(attachment.id) { sentImages.localModelFlow(attachment.id) }
     val localModel by localModelFlow.collectAsState(initial = sentImages.localModel(attachment.id))
-    val mayAnimate = raftImageMayBeAnimated(attachment.mimeType, attachment.name)
+    val mayAnimate = attachment.presentation != "sticker" && raftImageMayBeAnimated(attachment.mimeType, attachment.name)
     val sourcePlan =
         threadInlineImageSourcePlan(
             thumbnailUrl = effectiveThumbnailUrl,

@@ -688,4 +688,53 @@ class ThreadInlineImageWebParityTest {
             )
         )
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun retryFailedRecoversAttachmentsThatFailedWhileOffline() = runTest {
+        val urlCache = RaftFilePreviewAttachmentUrlCache()
+        var state = ThreadInlineImageFallbackState()
+        var online = false
+        val batcher =
+            ThreadInlineAttachmentUrlBatcher(
+                coroutineScope = this,
+                ownerProvider = { owner },
+                urlCache = urlCache,
+                fetchBatch = { ids ->
+                    if (!online) {
+                        ThreadApiResult.Failure(code = 0, contractCode = "network_error")
+                    } else {
+                        ThreadApiResult.Success(
+                            ids.associateWith { id ->
+                                ThreadAttachmentOpenTarget(
+                                    url = "https://media.raftusercontent.com/o/$id?exp=200&sig=ok",
+                                    expiresAt = null,
+                                )
+                            }
+                        )
+                    }
+                },
+                readState = { state },
+                writeState = { state = it },
+                debounceMillis = 10L,
+                refreshCoalesceMillis = 10L,
+            )
+
+        // Network drops right after message arrives: URL resolution fails and records failedAttachmentIds.
+        batcher.request("att-sticker")
+        advanceUntilIdle()
+        assertTrue("att-sticker" in state.failedAttachmentIds)
+        assertNull(state.resolvedTarget("att-sticker"))
+
+        // Network recovers: retryFailed clears failed state and resolves the attachment without reopening chat.
+        online = true
+        assertEquals(1, batcher.retryFailed())
+        advanceUntilIdle()
+        assertFalse("att-sticker" in state.failedAttachmentIds)
+        assertEquals(
+            "https://media.raftusercontent.com/o/att-sticker?exp=200&sig=ok",
+            state.resolvedUrls["att-sticker"],
+        )
+        assertEquals(0, batcher.retryFailed(), "nothing left to retry once resolved")
+    }
 }
