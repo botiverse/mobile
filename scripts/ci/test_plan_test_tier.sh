@@ -217,9 +217,11 @@ expect_android "pr pure i18n catalog"      "jvm false true true"    -- pull_requ
 expect_android "pr i18n catalog + test"    "jvm false true true"    -- pull_request "$i18n_with_test" false feature
 expect_android "pr feature + strings.xml"  "jvm false true true"    -- pull_request "$i18n_mixed_feature" false feature
 ui_cmp_main="$(paths ui_cmp_main compose/ui-cmp/src/commonMain/kotlin/build/raft/ui/Badge.kt)"
+visual_fixture_data="$(paths visual_fixture_data compose/shared/src/visualFixtureData/kotlin/build/raft/app/VisualFixtureData.kt)"
 screenshot_golden_only="$(paths screenshot_golden_only compose/shared/src/androidUnitTest/screenshots/tasks.backlog.board.png)"
 screenshot_test_only="$(paths screenshot_test_only compose/shared/src/androidUnitTest/kotlin/build/raft/app/TasksBacklogScreenshotTest.kt)"
 expect_android "pr ui-cmp commonMain"      "jvm false true true"    -- pull_request "$ui_cmp_main" false feature
+expect_android "pr visualFixtureData"      "jvm false true true"    -- pull_request "$visual_fixture_data" false feature
 expect_android "pr golden png only"        "jvm false true true"    -- pull_request "$screenshot_golden_only" false feature
 expect_android "pr screenshot test only"   "jvm false true true"    -- pull_request "$screenshot_test_only" false feature
 # Regression cases (#proj-mobile:#688): real changed-file lists from the 3 UI PRs

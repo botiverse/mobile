@@ -524,25 +524,20 @@ jobs:
       #   shared suite, still a hard gate) in verify mode (AGENTS.md "Screenshot tests (:shared)").
       #   A dispatch with record_screenshots=true records both instead (recordRoborazziDesktop,
       #   recordRoborazziDebug); the rest of the suite still runs and must pass.
-      # - Unit & Roborazzi tier (plan android_unit_scope & run_roborazzi; artin 2026-11-22 &
-      #   2026-11-24 #proj-mobile:#340: "PRs run only a little, like slock" and screenshot golden
-      #   verification moves post-merge):
-      #   - run_roborazzi=false (all ordinary PRs including compose/designsystem/ and build/deps
-      #     PRs, scope=pr, and main premerge with an unreadable diff): -Praft.unitTest.skipScreenshots=true
-      #     skips every screenshot golden test (DesignSystemVCases in :designsystem, RaftRobolectricScreenshot
-      #     classes in :shared; compose/build.gradle.kts) and runs :designsystem:desktopTest (unit +
-      #     Compose UI logic tests only) when run_designsystem_tests=true instead of
-      #     verifyRoborazziDesktop. On android_unit_scope=jvm, -Praft.unitTest.skipRobolectric=true
-      #     skips unselected Robolectric classes; when changed-file selection matches non-screenshot
-      #     behavioral Robolectric UI tests (prioritized top 25: directly edited UI tests first,
-      #     then closest Kotlin-diff hits), -Praft.unitTest.allowSelectedRobolectric=true +
-      #     -Praft.unitTest.allowedRobolectricClassesFile=<path> runs only those selected UI classes
-      #     (in both selection_mode=selected and selection_mode=full) while keeping all unselected
-      #     Robolectric and screenshot golden classes excluded.
-      #   - run_roborazzi=true (main and release-* pushes, nightly schedule, full-ci PRs, scope=full,
-      #     premerge into a release base, the merge-queue candidate, merge_group, record_screenshots):
-      #     runs the whole suite and both golden sets (:designsystem:verifyRoborazziDesktop and
-      #     :shared:verifyRoborazziDebug, or record* when record_screenshots=true).
+      # - Unit & Roborazzi tier (plan android_unit_scope, run_roborazzi & run_shared_screenshots;
+      #   #proj-mobile:#340 + #proj-mobile:#688):
+      #   - run_roborazzi=false (pure non-UI PRs, scope=pr, non-UI main pushes): passes
+      #     -Praft.unitTest.skipScreenshots=true so neither :designsystem vcase goldens nor :shared
+      #     Roborazzi goldens run; :designsystem:desktopTest (unit + Compose UI logic tests only)
+      #     runs when run_designsystem_tests=true. On android_unit_scope=jvm, skipRobolectric=true
+      #     plus allowSelectedRobolectric=true runs selected plain JVM + top-25 behavioral Robolectric.
+      #   - run_roborazzi=true & run_shared_screenshots=true (UI/resource/screenshot PRs, main and
+      #     release-* pushes, nightly, merge queue, full-ci, scope=full): :shared:verifyRoborazziDebug
+      #     runs in parallel in the 2-shard `android-screenshots` job while this job skips :shared
+      #     screenshots (-Praft.unitTest.skipSharedScreenshots=true) and runs :designsystem:verifyRoborazziDesktop
+      #     when run_designsystem_tests=true.
+      #   - record_screenshots=true (run_shared_screenshots=false): this single job records both
+      #     :designsystem:recordRoborazziDesktop and :shared:recordRoborazziDebug.
       # - Connected-test APKs (BUILD_CONNECTED_APKS above): built here so the emulator jobs below
       #   install the exact APKs without a second Gradle/Kotlin build. The visual fixture gives the
       #   regression a deterministic empty Thread composer.

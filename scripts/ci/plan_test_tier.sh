@@ -210,7 +210,7 @@ change_touches_pr_screenshot_paths() {
       compose/shared/src/commonMain/*|\
       compose/shared/src/androidMain/*|\
       compose/shared/src/jvmCommonMain/*|\
-      compose/shared/src/visualFixtures*/*|\
+      compose/shared/src/visualFixture*/*|\
       compose/ui-cmp/src/commonMain/*|\
       compose/ui-cmp/src/androidMain/*|\
       compose/*/src/commonMain/composeResources/*|\
@@ -223,36 +223,6 @@ change_touches_pr_screenshot_paths() {
     esac
   done < "$changed_paths_file"
   return 1
-}
-
-# Pure i18n catalog sync PRs (#6842, #proj-mobile:a5178758): PRs whose non-doc/test
-# changes are exclusively composeResources locale catalogs (values*/strings.xml or
-# files/plurals/*.json), with no production *Main code changes. Runs :shared
-# Roborazzi goldens (android_unit_scope=all, run_roborazzi=true, keeping
-# run_designsystem_tests=false) so multi-locale reference screenshots are verified
-# before merge without slowing down ordinary feature PRs that add strings.xml keys.
-change_is_i18n_catalog_pr() {
-  local changed_paths_file="$1"
-  local path
-  local saw_i18n_catalog=false
-  while IFS= read -r path || test -n "$path"; do
-    path="${path%$'\r'}"
-    test -n "$path" || continue
-    case "$path" in
-      compose/*/src/commonMain/composeResources/values*/strings.xml|\
-      compose/*/src/commonMain/composeResources/files/plurals/*.json)
-        saw_i18n_catalog=true
-        ;;
-      */src/*Test/*|\
-      compose/shared/src/androidUnitTest/screenshots/*|\
-      change-logs/*|docs/*|*.md)
-        ;;
-      *)
-        return 1
-        ;;
-    esac
-  done < "$changed_paths_file"
-  test "$saw_i18n_catalog" = true
 }
 
 # Classify one repository path. The function mutates the platform booleans in
@@ -383,25 +353,23 @@ emit_plan() {
   # status (scripts/ci/check_queue_tested.py); only queue-ci-reuse runs.
   local queue_candidate=false
   local queue_reuse=false
-  # Android unit-test & Roborazzi screenshot tier (artin 2026-11-22: "PRs run
-  # only a little, like slock"; #proj-mobile:#340, artin 2026-11-24: move
-  # Roborazzi screenshot golden verification out of PR CI to post-merge /
-  # nightly).
-  # - android_unit_scope=jvm, the ordinary PR tier (pull_request without
-  #   full-ci and not touching build/deps, scope=pr, a premerge into main that
-  #   reruns Android): compiles every main and test source set as usual, then
-  #   runs only the plain JVM unit tests (-Praft.unitTest.skipRobolectric=true)
-  #   and :designsystem:desktopTest without screenshot goldens when
-  #   run_designsystem_tests=true (the change touches compose/designsystem/).
-  # - run_roborazzi=false on all ordinary PRs (including designsystem and
-  #   build/deps PRs), scope=pr, and main premerge with unknown diff: passes
-  #   -Praft.unitTest.skipScreenshots=true so neither :designsystem vcase
-  #   goldens nor :shared Roborazzi goldens run on PR CI; unit and Compose UI
-  #   logic tests still run.
-  # - android_unit_scope=all + run_roborazzi=true on every post-merge /
-  #   merge-queue / release / full / record run: main and release-* pushes,
-  #   nightly schedule, full-ci PRs, scope=full, premerge into a release base,
-  #   the merge-queue candidate, merge_group, and record_screenshots=true.
+  # Android unit-test & Roborazzi screenshot tier (#proj-mobile:#340, #proj-mobile:#688).
+  # - android_unit_scope=jvm, the ordinary PR tier (pull_request without full-ci
+  #   and not touching build/deps or shared visual resolvers, scope=pr, a premerge
+  #   into main that reruns Android): compiles every main and test source set, then
+  #   runs selected plain JVM unit tests + prioritized top-25 behavioral Robolectric
+  #   UI tests (-Praft.unitTest.skipRobolectric=true + allowSelectedRobolectric=true).
+  # - run_roborazzi=true & run_shared_screenshots=true on PRs touching Android-compiled
+  #   UI (:shared, :ui-cmp), composeResources, screenshot goldens/tests, shared visual
+  #   resolvers, or CI-control/unknown diffs, plus post-merge/release/nightly/queue/full:
+  #   runs :shared:verifyRoborazziDebug across 2 parallel shards (android-screenshots)
+  #   while android skips :shared screenshots (-Praft.unitTest.skipSharedScreenshots=true)
+  #   and runs :designsystem:verifyRoborazziDesktop only when run_designsystem_tests=true.
+  # - run_roborazzi=false on pure non-UI PRs (shared-data, core, sync, socket, dictation,
+  #   androidApp, iosApp, docs), scope=pr, and non-UI main pushes: skips all screenshot
+  #   goldens (-Praft.unitTest.skipScreenshots=true).
+  # - record_screenshots=true: runs android_unit_scope=all, run_roborazzi=true,
+  #   run_shared_screenshots=false so the single android job records both golden sets.
   # - none: the plan runs no Android job.
   local android_unit_scope=all
   local run_designsystem_tests=true
@@ -505,7 +473,6 @@ emit_plan() {
           android_unit_scope=all
           run_roborazzi=true
         elif change_touches_pr_screenshot_paths "$changed_paths_file" || \
-             change_is_i18n_catalog_pr "$changed_paths_file" || \
              change_has_deterministic_all "$changed_paths_file"; then
           run_roborazzi=true
         fi
