@@ -294,7 +294,7 @@ class SharedActivityStoreJointRowLiveTest {
 
     @Test
     fun jointDoneHoldAndReadHoldCoverageDecideByMessageIdAndTimeNeverBySeq() {
-        val owner = ActivityOverlayOwner("production", "user-1", "server-1")
+        val owner = ActivityOverlayOwner(serverId = "server-1", userId = "user-1")
         val doneOverlay = ActivityLocalMutationOverlay(nowMillis = { 1_000L })
         val hidden =
             jointChannel.copy(
