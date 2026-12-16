@@ -512,7 +512,7 @@ internal fun rememberThreadOriginalPullController(
             timelineSlice.originMessage?.isRetracted != true &&
             timelineSlice.originMessage?.hiddenForMe != true
         ) {
-            origin?.id ?: timelineSlice.originParentMessageId?.takeIf { it.isNotBlank() }
+            origin?.id ?: timelineSlice.parentMessageId?.takeIf { it.isNotBlank() }
         } else {
             null
         }

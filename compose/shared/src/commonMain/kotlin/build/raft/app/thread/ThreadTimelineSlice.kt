@@ -163,7 +163,9 @@ internal fun RaftThreadScreenPayload.toThreadTimelineSlice(): ThreadTimelineSlic
                 emptyDetail
             },
         sourceThreadId = sourceThreadId,
-        parentMessageId = parentMessageId?.takeIf { surfaceKind == RaftThreadSurfaceKind.ReplyThread && it.isNotBlank() },
+        parentMessageId =
+            (parentMessageId?.takeIf { it.isNotBlank() } ?: originParentMessageId?.takeIf { it.isNotBlank() })
+                ?.takeIf { surfaceKind == RaftThreadSurfaceKind.ReplyThread },
         durableLastKnown = durableLastKnown,
         durableTailGapKnown = durableLastKnown && durableTailGapKnown,
         durableStandInSource = if (durableLastKnown) durableStandInSource else ThreadDurableStandInSource.Durable,

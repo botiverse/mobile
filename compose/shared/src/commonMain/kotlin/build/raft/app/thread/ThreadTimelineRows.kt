@@ -827,7 +827,7 @@ internal fun ThreadOriginCard(
                         )
                     }
                     val originFallbackTasks =
-                        timelineSlice.originParentMessageId
+                        timelineSlice.parentMessageId
                             ?.takeIf {
                                 it.isNotBlank() &&
                                     !(timelineSlice.originStatus == "error" &&
