@@ -8,18 +8,31 @@ import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonClassDiscriminator
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 
-/** Full normalized-message V2 discriminator. Schema v5 remains the reaction-only tripwire. */
-const val CANONICAL_MESSAGE_FULL_V2_SCHEMA_VERSION: Int = 6
+/** Full normalized-message V2 discriminator. Schema v7 stores `actionMetadata` as opaque JSON. */
+const val CANONICAL_MESSAGE_FULL_V2_SCHEMA_VERSION: Int = 7
 const val CANONICAL_MESSAGE_FULL_V2_ENVELOPE_KIND: String = "normalized-message-v2"
-const val CANONICAL_MESSAGE_FULL_V2_MANIFEST_RESOURCE: String = "sync/canonicalMessageManifest.v6.json"
+const val CANONICAL_MESSAGE_FULL_V2_MANIFEST_RESOURCE: String = "sync/canonicalMessageAppManifest.v7.json"
 const val CANONICAL_MESSAGE_V2_UNSUPPORTED_ACTION_METADATA_KIND: String = "unsupported_action_metadata_kind"
 const val CANONICAL_MESSAGE_V2_CONTEXT_MEMBERSHIP_MISMATCH: String = "context_reply_membership_mismatch"
 const val CANONICAL_MESSAGE_V2_BASELINE_REQUIRED: String = "v2_baseline_required"
+
+/**
+ * Schema v7 (#raft-architecture:#79): maximum serialized UTF-8 byte size for `message-ui.snapshot`
+ * stored in durable `canonicalFactJson` (64 KiB). Larger snapshots are omitted on write and fetched
+ * on display.
+ */
+@RaftCoreInternalApi const val CANONICAL_V7_MESSAGE_UI_MAX_SNAPSHOT_BYTES: Int = 64 * 1024
+
+/** Returns the non-blank trimmed string `kind` of a stored `actionMetadata` JSON object, or null. */
+@RaftCoreInternalApi fun JsonObject.canonicalActionMetadataKindOrNull(): String? =
+    (this["kind"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() && it == it.trim() }
 
 /**
  * Web `normalizeLegacyRetraction` (slock `canonicalMessageV2.ts`): the producer row's `deletedAt`
@@ -360,7 +373,7 @@ data class CanonicalForwardedBundleItemV2(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val publicSourceTaskTitle: String? = null,
 )
 
-/** Closed known action-metadata family. There is no Unknown/raw-json variant. */
+/** Typed helper projections for `action-card` and R27-sanitized `forwarded-bundle` metadata (stored as opaque JSON in schema v7). */
 @Serializable
 @JsonClassDiscriminator("kind")
 sealed interface CanonicalActionMetadataV2 {
@@ -438,9 +451,44 @@ sealed interface CanonicalActionMetadataV2 {
     ) : CanonicalActionMetadataV2
 }
 
+private val canonicalActionMetadataHelperJson = Json {
+    explicitNulls = true
+    encodeDefaults = true
+}
+
+private val canonicalActionCardHelperJson = Json {
+    explicitNulls = false
+    encodeDefaults = false
+}
+
+/** Encodes a typed helper [CanonicalActionMetadataV2] into the opaque v7 [JsonObject] wire shape. */
+@RaftCoreInternalApi fun CanonicalActionMetadataV2.toJsonObject(): JsonObject =
+    when (this) {
+        is CanonicalActionMetadataV2.ActionCard -> {
+            val encoded =
+                canonicalActionCardHelperJson
+                    .encodeToJsonElement(CanonicalActionMetadataV2.serializer(), this)
+                    .jsonObject
+            if ("state" in encoded) {
+                encoded
+            } else {
+                JsonObject(encoded + ("state" to JsonPrimitive(state)))
+            }
+        }
+        is CanonicalActionMetadataV2.ForwardedBundle ->
+            canonicalActionMetadataHelperJson
+                .encodeToJsonElement(CanonicalActionMetadataV2.serializer(), this)
+                .jsonObject
+    }
+
 /**
- * Complete shared V2 node. Container/thread identity and receiver-private fields live in their separate
- * typed owners; raw threadId/commentRef/conversationContext and full reaction rosters cannot be expressed.
+ * Complete shared V2 node (schema v7). Container/thread identity and receiver-private fields live in
+ * their separate typed owners; raw threadId/commentRef/conversationContext and full reaction rosters
+ * cannot be expressed.
+ *
+ * `actionMetadata` is stored as an opaque JSON object with a non-blank string `kind` (no closed kind
+ * allowlist in the storage layer, #raft-architecture:#79). Each kind is parsed on render, and an
+ * unknown or unparseable kind falls back to `content`.
  */
 @Serializable
 data class CanonicalMessageNodeV2(
@@ -458,7 +506,7 @@ data class CanonicalMessageNodeV2(
     val mentions: List<CanonicalMentionV2> = emptyList(),
     val attachments: List<CanonicalAttachmentV2> = emptyList(),
     val reactions: List<ReactionFact> = emptyList(),
-    val actionMetadata: CanonicalActionMetadataV2? = null,
+    val actionMetadata: JsonObject? = null,
     val replyCount: Int = 0,
     /**
      * RFC 077 retraction (slock 704d69f4, web `CanonicalRetractionFact`): an additive OPTIONAL key —
@@ -493,7 +541,7 @@ data class CanonicalMessageNodeV2(
     val updatedAt: String? = null,
 )
 
-/** Full schema-v6 authoritative message envelope. */
+/** Full schema-v7 authoritative message envelope. */
 @Serializable
 data class CanonicalMessageEnvelopeV2(
     val schemaVersion: Int = CANONICAL_MESSAGE_FULL_V2_SCHEMA_VERSION,

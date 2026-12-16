@@ -37,7 +37,7 @@ private val canonicalMessageV2Json = Json {
     prettyPrint = false
 }
 
-/** Strict full-v6 decode. Schema selection happens before structural decode, so v1/v5/future bytes share one gate. */
+/** Strict full-v7 decode. Schema selection happens before structural decode, so v1/v5/v6/future bytes share one gate. */
 fun decodeCanonicalMessageV2(
     text: String,
     durablePartitionServerId: String? = null,
@@ -115,17 +115,10 @@ fun validateCanonicalMessageV2(
     val updatedAt = envelope.fact.updatedAt
     if (updatedAt != null && normalizeCanonicalTimestamp(updatedAt) == null) return CANONICAL_MESSAGE_V2_EXACT_KEYS
 
-    (envelope.fact.actionMetadata as? CanonicalActionMetadataV2.ActionCard)?.let { card ->
-        if (
-            card.sourceServerId?.isNotCanonicalString() == true ||
-            card.targetServerName?.isNotCanonicalString() == true ||
-            card.executedByUserId?.isNotCanonicalString() == true ||
-            card.expiresAt?.isNotCanonicalString() == true ||
-            card.requesterUserId?.isNotCanonicalString() == true ||
-            card.requesterAgentId?.isNotCanonicalString() == true ||
-            card.closedAt?.isNotCanonicalString() == true ||
-            (card.confirmationVersion ?: 0) < 0
-        ) return CANONICAL_MESSAGE_V2_EXACT_KEYS
+    envelope.fact.actionMetadata?.let { action ->
+        if (action.canonicalActionMetadataKindOrNull() == null) {
+            return CANONICAL_MESSAGE_V2_UNSUPPORTED_ACTION_METADATA_KIND
+        }
     }
 
     val reactions = envelope.fact.reactions
@@ -201,11 +194,15 @@ fun decodeCanonicalMessageV2Context(
     return decodeCanonicalMessageV2(placeholder, durablePartitionServerId)
 }
 
+/**
+ * Schema v7 (#raft-architecture:#79): the storage layer does not restrict `actionMetadata.kind` to
+ * a closed allowlist. Any JSON object carrying a non-blank trimmed string `kind` is valid; null is
+ * valid; any non-object or missing/non-string/blank `kind` is rejected.
+ */
 fun validateCanonicalActionMetadataKind(element: JsonElement): String? {
     if (element is JsonNull) return null
     val kind = ((element as? JsonObject)?.get("kind") as? JsonPrimitive)?.canonicalStringOrNull()
-    return if (kind == "action-card" || kind == "forwarded-bundle") null
-    else CANONICAL_MESSAGE_V2_UNSUPPORTED_ACTION_METADATA_KIND
+    return if (kind != null) null else CANONICAL_MESSAGE_V2_UNSUPPORTED_ACTION_METADATA_KIND
 }
 
 private fun validateExactV2Shape(root: JsonObject): String? {
@@ -280,43 +277,6 @@ private val CANONICAL_ATTACHMENT_BASE_KEYS = setOf(
 private val CANONICAL_ATTACHMENT_OPTIONAL_KEYS = setOf(
     "hasThumbnail", "presentation",
 )
-
-private val CANONICAL_ACTION_CARD_KEYS = setOf(
-    "kind", "version", "action", "state", "executedAt", "executedByUserName", "result",
-)
-
-/** Manifest v8 (+ v9 `executedByUserId`, + v10 card lifecycle): additive optional action-card keys (absent = not known; never `null`). */
-private val CANONICAL_ACTION_CARD_OPTIONAL_KEYS = setOf(
-    "sourceServerId",
-    "targetServerName",
-    "confirmationVersion",
-    "presentation",
-    "executedByUserId",
-    "expiresAt",
-    "requesterUserId",
-    "requesterAgentId",
-    "answererCanClose",
-    "closedAt",
-    "closedBy",
-    "handledBy",
-    "seatOutcome",
-)
-
-private val CANONICAL_FORWARDED_ITEM_BASE_KEYS = setOf(
-    "index", "author", "createdAt", "target", "content", "attachments",
-)
-private val CANONICAL_FORWARDED_ITEM_OPTIONAL_KEYS = setOf(
-    "sourceMessageSeq",
-    "sourceIsThreadParent",
-    "attachmentPolicy",
-    "publicSourceChannelId",
-    "publicSourceMessageId",
-    "publicSourceTaskTitle",
-)
-private val CANONICAL_FORWARDED_AUTHOR_BASE_KEYS = setOf("type", "name", "uniqueName")
-private val CANONICAL_FORWARDED_AUTHOR_OPTIONAL_KEYS = setOf("id")
-private val CANONICAL_FORWARDED_ATTACHMENT_BASE_KEYS = setOf("filename", "mimeType")
-private val CANONICAL_FORWARDED_ATTACHMENT_OPTIONAL_KEYS = setOf("id", "width", "height")
 
 /** Optional `$.fact` key (RFC 077): present only on a retracted message. */
 private const val CANONICAL_MESSAGE_V2_RETRACTION_KEY = "deletedAt"
@@ -394,75 +354,16 @@ private fun validateMembershipShape(element: JsonElement?): String? {
 }
 
 /**
- * Manifest v9: the schema 6 result keys are always there; an optional key is present only with a value
- * and only on a kind that takes it ([CANONICAL_ACTION_CARD_RESULT_KEYS_BY_KIND]).
+ * Schema v7 (#raft-architecture:#79): `actionMetadata` is stored as opaque JSON. The only storage
+ * requirement is that when present it is a JSON object with a non-blank trimmed string `kind`.
  */
-private fun validateActionCardResultShape(element: JsonElement?): String? {
-    if (element == null || element is JsonNull) return null
-    val result = element as? JsonObject ?: return CANONICAL_MESSAGE_V2_EXACT_KEYS
-    if (!result.keys.containsAll(CANONICAL_ACTION_CARD_RESULT_BASE_KEYS)) return CANONICAL_MESSAGE_V2_EXACT_KEYS
-    val optional = result.keys - CANONICAL_ACTION_CARD_RESULT_BASE_KEYS.toSet()
-    if (optional.isEmpty()) return null
-    val kind = (result["kind"] as? JsonPrimitive)?.canonicalStringOrNull() ?: return CANONICAL_MESSAGE_V2_EXACT_KEYS
-    val allowed = CANONICAL_ACTION_CARD_RESULT_KEYS_BY_KIND[kind].orEmpty()
-    return if (optional.all { it in allowed && result[it] !is JsonNull }) null else CANONICAL_MESSAGE_V2_EXACT_KEYS
-}
-
 private fun validateActionMetadataShape(element: JsonElement?): String? {
     if (element == null || element is JsonNull) return null
     val action = element as? JsonObject ?: return CANONICAL_MESSAGE_V2_EXACT_KEYS
-    return when ((action["kind"] as? JsonPrimitive)?.canonicalStringOrNull()) {
-        "action-card" -> {
-            if (!action.keys.containsAll(CANONICAL_ACTION_CARD_KEYS) ||
-                !(CANONICAL_ACTION_CARD_KEYS + CANONICAL_ACTION_CARD_OPTIONAL_KEYS).containsAll(action.keys)
-            ) {
-                return CANONICAL_MESSAGE_V2_EXACT_KEYS
-            }
-            // Manifest v8..v10 optional keys: present only with a value, never `null`.
-            if (CANONICAL_ACTION_CARD_OPTIONAL_KEYS.any { action[it] is JsonNull }) return CANONICAL_MESSAGE_V2_EXACT_KEYS
-            action["presentation"]?.let { if (it !is JsonObject) return CANONICAL_MESSAGE_V2_EXACT_KEYS }
-            action["closedBy"]?.let { if (it !is JsonObject) return CANONICAL_MESSAGE_V2_EXACT_KEYS }
-            action["handledBy"]?.let { if (it !is JsonObject) return CANONICAL_MESSAGE_V2_EXACT_KEYS }
-            action["seatOutcome"]?.let { if (it !is JsonObject) return CANONICAL_MESSAGE_V2_EXACT_KEYS }
-            val body = action["action"] as? JsonObject ?: return CANONICAL_MESSAGE_V2_EXACT_KEYS
-            if (!body.hasExactKeys(
-                    "type", "name", "description", "visibility", "channel", "suggestedComputer", "requiredComputer",
-                    "humans", "agents", "initialHumans", "initialAgents", "draftHint", "requestId", "agentId",
-                    "agentName", "clientId", "clientKey", "clientName", "scopes",
-                )
-            ) return CANONICAL_MESSAGE_V2_EXACT_KEYS
-            validateActionCardResultShape(action["result"])
-        }
-        "forwarded-bundle" -> {
-            if (!action.hasExactKeys("kind", "version", "items")) return CANONICAL_MESSAGE_V2_EXACT_KEYS
-            val items = action["items"] as? JsonArray ?: return CANONICAL_MESSAGE_V2_EXACT_KEYS
-            if (items.any { itemElement ->
-                    val item = itemElement as? JsonObject ?: return@any true
-                    if (!item.hasBaseAndNonNullOptionalKeys(CANONICAL_FORWARDED_ITEM_BASE_KEYS, CANONICAL_FORWARDED_ITEM_OPTIONAL_KEYS)) {
-                        return@any true
-                    }
-                    val author = item["author"]
-                    if (author != null && author !is JsonNull &&
-                        (author as? JsonObject)?.hasBaseAndNonNullOptionalKeys(
-                            CANONICAL_FORWARDED_AUTHOR_BASE_KEYS,
-                            CANONICAL_FORWARDED_AUTHOR_OPTIONAL_KEYS,
-                        ) != true
-                    ) return@any true
-                    val target = item["target"]
-                    if (target != null && target !is JsonNull &&
-                        (target as? JsonObject)?.hasExactKeys("type", "label", "labelVisibility") != true
-                    ) return@any true
-                    val itemAttachments = item["attachments"] as? JsonArray ?: return@any true
-                    itemAttachments.any {
-                        (it as? JsonObject)?.hasBaseAndNonNullOptionalKeys(
-                            CANONICAL_FORWARDED_ATTACHMENT_BASE_KEYS,
-                            CANONICAL_FORWARDED_ATTACHMENT_OPTIONAL_KEYS,
-                        ) != true
-                    }
-                }
-            ) CANONICAL_MESSAGE_V2_EXACT_KEYS else null
-        }
-        else -> CANONICAL_MESSAGE_V2_UNSUPPORTED_ACTION_METADATA_KIND
+    return if ((action["kind"] as? JsonPrimitive)?.canonicalStringOrNull() != null) {
+        null
+    } else {
+        CANONICAL_MESSAGE_V2_UNSUPPORTED_ACTION_METADATA_KIND
     }
 }
 
@@ -472,20 +373,8 @@ private fun CanonicalMessageEnvelopeV2.canonicalized(): CanonicalMessageEnvelope
             reactions = fact.reactions.sortedBy(ReactionFact::emoji).map { reaction ->
                 reaction.copy(previewK = reaction.previewK.sortedBy(ReactionActorRef::id))
             },
-            actionMetadata = fact.actionMetadata?.canonicalized(),
         ),
     )
-
-private fun CanonicalActionMetadataV2.canonicalized(): CanonicalActionMetadataV2 =
-    when (this) {
-        is CanonicalActionMetadataV2.ActionCard -> copy(
-            result = result?.copy(
-                addedHumanIds = result.addedHumanIds.sorted(),
-                addedAgentIds = result.addedAgentIds.sorted(),
-            ),
-        )
-        is CanonicalActionMetadataV2.ForwardedBundle -> copy(items = items.sortedBy(CanonicalForwardedBundleItemV2::index))
-    }
 
 private fun CanonicalMessageEnvelopeV2.embeddedServerIds(): List<String> = buildList {
     when (val context = context) {

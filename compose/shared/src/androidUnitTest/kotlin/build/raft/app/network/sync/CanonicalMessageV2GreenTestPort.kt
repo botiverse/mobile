@@ -70,8 +70,8 @@ internal object CanonicalMessageV2GreenTestPort : CanonicalMessageV2GreenPort {
 
     private fun manifestClosure(): CanonicalV2RedResult =
         if (
-            CANONICAL_MESSAGE_FULL_V2_SCHEMA_VERSION == 6 &&
-            CANONICAL_MESSAGE_FULL_V2_MANIFEST_RESOURCE.endsWith("v6.json") &&
+            CANONICAL_MESSAGE_FULL_V2_SCHEMA_VERSION == 7 &&
+            CANONICAL_MESSAGE_FULL_V2_MANIFEST_RESOURCE.endsWith("v7.json") &&
             SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID.endsWith(".v2")
         ) CanonicalV2RedResult.State("closed") else CanonicalV2RedResult.GreenPending
 
@@ -283,7 +283,8 @@ internal object CanonicalMessageV2GreenTestPort : CanonicalMessageV2GreenPort {
         val markers = input.getValue("rows").jsonArray.map { it.jsonPrimitive.content }
         markers.forEachIndexed { index, marker ->
             val bytes = when (marker) {
-                "v6" -> encodeCanonicalMessageV2(requireNotNull(acceptedEnvelope(minimalEnvelope())), scope.serverId)
+                "v7" -> encodeCanonicalMessageV2(requireNotNull(acceptedEnvelope(minimalEnvelope())), scope.serverId)
+                "v6" -> "{\"schemaVersion\":6,\"kind\":\"normalized-message-v2\",\"fact\":{\"reactions\":[]}}"
                 "v5" -> "{\"schemaVersion\":5,\"kind\":\"normalized-message-v2\",\"fact\":{\"reactions\":[]}}"
                 else -> "malformed"
             }
@@ -406,7 +407,7 @@ internal object CanonicalMessageV2GreenTestPort : CanonicalMessageV2GreenPort {
 
     private fun minimalEnvelope(): JsonElement = JsonObject(
         linkedMapOf(
-            "schemaVersion" to JsonPrimitive(6),
+            "schemaVersion" to JsonPrimitive(7),
             "kind" to JsonPrimitive("normalized-message-v2"),
             "fact" to JsonObject(
                 linkedMapOf(

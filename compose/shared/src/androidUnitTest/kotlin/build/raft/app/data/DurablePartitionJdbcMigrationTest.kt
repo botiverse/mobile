@@ -43,7 +43,7 @@ class DurablePartitionJdbcMigrationTest {
             val before = JdbcSqliteDriver(url(migratedPath))
             val expectedOutbox = seedExactBaselineRows(before)
             val nonCoreBefore = before.masterDefinitions().filterNot { it.isCoreDefinition() }
-            migrateInOneTransaction(before, RaftDatabase.Schema, oldVersion = 1L, newVersion = 13L)
+            migrateInOneTransaction(before, RaftDatabase.Schema, oldVersion = 1L, newVersion = 14L)
 
             assertEquals(expectedOutbox, before.outboxRow())
             assertEquals(nonCoreBefore, before.masterDefinitions().filterNot { it.isCoreDefinition() })
@@ -77,7 +77,7 @@ class DurablePartitionJdbcMigrationTest {
             val migrated = JdbcSqliteDriver(url(migratedPath))
             val expectedOutbox = seedExactV2Rows(migrated)
             val nonCoreBefore = migrated.masterDefinitions().filterNot { it.isCoreDefinition() }
-            migrateInOneTransaction(migrated, RaftDatabase.Schema, oldVersion = 2L, newVersion = 13L)
+            migrateInOneTransaction(migrated, RaftDatabase.Schema, oldVersion = 2L, newVersion = 14L)
 
             assertV12Core(migrated)
             assertEquals(0L, migrated.scalarLong("SELECT COUNT(*) FROM messageEntity"))
@@ -108,7 +108,7 @@ class DurablePartitionJdbcMigrationTest {
         val path = copyDatabaseResource("3.db")
         try {
             val driver = JdbcSqliteDriver(url(path))
-            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 3L, newVersion = 13L)
+            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 3L, newVersion = 14L)
             assertV12Core(driver)
             assertEquals(0L, driver.scalarLong("SELECT COUNT(*) FROM syncReadStateFactEntity"))
             driver.close()
@@ -128,7 +128,7 @@ class DurablePartitionJdbcMigrationTest {
             migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 1L, newVersion = 7L)
             assertFalse(driver.hasMasterObject("table", "threadPendingSendEntity"))
 
-            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 7L, newVersion = 13L)
+            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 7L, newVersion = 14L)
 
             assertV12Core(driver)
             assertEquals(0L, driver.scalarLong("SELECT COUNT(*) FROM threadPendingSendEntity"))
@@ -270,6 +270,7 @@ class DurablePartitionJdbcMigrationTest {
             assertEquals(0L, driver.scalarLong("SELECT COUNT(*) FROM messageEntity WHERE localRev != 0"))
             assertEquals(0L, driver.scalarLong("SELECT COUNT(*) FROM messageLocalRevEntity"))
             assertEquals(1L, driver.scalarLong("SELECT COUNT(*) FROM messageEntity WHERE id='fact-a' AND seq=5"))
+            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 13L, newVersion = 14L)
 
             val fresh = JdbcSqliteDriver(url(freshPath))
             try {
@@ -322,7 +323,7 @@ class DurablePartitionJdbcMigrationTest {
                 0L,
                 driver.scalarLong("SELECT COUNT(*) FROM syncCursorEntity WHERE knownReplyCount IS NOT NULL"),
             )
-            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 12L, newVersion = 13L)
+            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 12L, newVersion = 14L)
             val fresh = JdbcSqliteDriver(url(freshPath))
             try {
                 RaftDatabase.Schema.create(fresh).value
@@ -401,6 +402,7 @@ class DurablePartitionJdbcMigrationTest {
                 "the v12 reply-window snapshots stay for the app to import",
             )
             assertEquals(1L, driver.scalarLong("SELECT COUNT(*) FROM messageEntity WHERE id='fact-a' AND seq=5"))
+            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 13L, newVersion = 14L)
             val fresh = JdbcSqliteDriver(url(freshPath))
             try {
                 RaftDatabase.Schema.create(fresh).value
@@ -456,6 +458,129 @@ class DurablePartitionJdbcMigrationTest {
             } finally {
                 path.deleteIfExists()
             }
+        }
+    }
+
+    /**
+     * #raft-architecture:#79: v13 -> v14 (schema v7 opaque `actionMetadata`) explicitly clears the
+     * cached `messageEntity`, `messageSegmentEntity`, and V2 `syncCursorEntity` rows so v13
+     * degraded rows re-sync with full `actionMetadata`, while preserving every non-cache table
+     * (`outboxMessageEntity`, `threadPendingSendEntity`, `localSnapshotEntity`, overlays, read
+     * states, reply summaries) untouched and rolling back atomically at every statement.
+     */
+    @Test
+    fun v13ToV14ClearsMessageCacheWhilePreservingNonCacheTablesWithRollbackAtEveryStatement() {
+        val path = copyDatabaseResource("9.db")
+        val freshPath = Files.createTempFile("slock-fresh-v14-step-", ".db").also { it.deleteIfExists() }
+        try {
+            val driver = JdbcSqliteDriver(url(path))
+            seedV9Cursors(driver)
+            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 9L, newVersion = 13L)
+            assertEquals(14L, RaftDatabase.Schema.version)
+
+            driver.execute(
+                null,
+                "INSERT INTO outboxMessageEntity(" +
+                    "localId,serverId,channelId,body,attachmentIdsJson,asTask,status,createdAtMs,lastErrorCode" +
+                    ") VALUES ('outbox-a','server-a','channel-a','keep-me','[\"attachment-a\"]',1,'retry',123,'E_TEST')",
+                0,
+            )
+            val expectedOutbox = requireNotNull(driver.outboxRow())
+            driver.execute(
+                null,
+                "INSERT INTO threadPendingSendEntity(" +
+                    "environmentId,principalId,serverId,ownerScopeId,authGeneration,selectionGeneration," +
+                    "routeInstanceKey,routeSurfaceKind,routeChannelKind,routeParentConversationKind," +
+                    "routeTimelineKey,routeParentKey,localId,randomId,messageJson,pendingContextJson," +
+                    "status,createdAtMs,lastErrorCode,lastErrorMessage" +
+                    ") VALUES ('env-a','principal-a','server-a','owner-a',1,1," +
+                    "'channel:channel-a','Channel','Channel',NULL," +
+                    "'channel-a',NULL,'client-1','rand-1','{\"body\":\"pending body\"}','{}'," +
+                    "'sending',100,NULL,NULL)",
+                0,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO localSnapshotEntity(scope,id,value,updatedAtMs) " +
+                    "VALUES ('drafts','channel-a','{\"text\":\"unsent draft\"}',999)",
+                0,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO messageViewerOverlayEntity(" +
+                    "environmentId,serverId,principalId,consumerId,scopeKind,scopeId,subjectKind,subjectId," +
+                    "overlayKind,overlayVersion,completeness,payloadJson" +
+                    ") VALUES ('env-a','server-a','principal-a','sync-core.messages.v2','channel','channel-a'," +
+                    "'message','fact-a','reactions',5,'complete','{\"kind\":\"reactions\",\"reactedEmojis\":[]}')",
+                0,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO syncReadStateFactEntity(" +
+                    "serverId,principalId,consumerId,channelId,readStateVersion,maxReadSeq,updatedAtMs" +
+                    ") VALUES ('server-a','principal-a','sync-core.read-state.v1','channel-a',7,42,200)",
+                0,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO threadReplySummaryEntity(" +
+                    "serverId,principalId,parentScopeKind,parentScopeId,parentMessageId,threadChannelId," +
+                    "replyCount,windowJson,updatedAtMs" +
+                    ") VALUES ('server-a','principal-a','channel','channel-a','m-parent','th-1',3,'{}',300)",
+                0,
+            )
+
+            assertEquals(1L, driver.scalarLong("SELECT COUNT(*) FROM messageEntity"))
+            assertEquals(3L, driver.scalarLong("SELECT COUNT(*) FROM messageSegmentEntity"))
+            assertEquals(6L, driver.scalarLong("SELECT COUNT(*) FROM syncCursorEntity WHERE consumerId='sync-core.messages.v2'"))
+            assertEquals(1L, driver.scalarLong("SELECT COUNT(*) FROM syncCursorEntity WHERE consumerId='sync-core.messages.v1'"))
+
+            for (failAt in 1..3) {
+                val failure = assertFailsWith<InjectedMigrationFailure>("v13->v14 fail-at-$failAt must abort") {
+                    migrateInOneTransaction(
+                        driver,
+                        FailAtMigrationStatementSchema(RaftDatabase.Schema, failAt),
+                        oldVersion = 13L,
+                        newVersion = 14L,
+                    )
+                }
+                assertEquals(failAt, failure.statementNumber)
+                assertEquals(1L, driver.scalarLong("SELECT COUNT(*) FROM messageEntity"), "fail-at-$failAt rollback messageEntity")
+                assertEquals(3L, driver.scalarLong("SELECT COUNT(*) FROM messageSegmentEntity"), "fail-at-$failAt rollback messageSegmentEntity")
+                assertEquals(6L, driver.scalarLong("SELECT COUNT(*) FROM syncCursorEntity WHERE consumerId='sync-core.messages.v2'"), "fail-at-$failAt rollback syncCursorEntity")
+            }
+
+            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 13L, newVersion = 14L)
+
+            // Cache tables explicitly cleared by 13.sqm:
+            assertEquals(0L, driver.scalarLong("SELECT COUNT(*) FROM messageEntity"))
+            assertEquals(0L, driver.scalarLong("SELECT COUNT(*) FROM messageSegmentEntity"))
+            assertEquals(0L, driver.scalarLong("SELECT COUNT(*) FROM syncCursorEntity WHERE consumerId='sync-core.messages.v2'"))
+
+            // Non-cache and unrelated tables preserved byte-for-byte:
+            assertEquals(1L, driver.scalarLong("SELECT COUNT(*) FROM syncCursorEntity WHERE consumerId='sync-core.messages.v1'"))
+            assertEquals(expectedOutbox, driver.outboxRow())
+            assertEquals(1L, driver.scalarLong("SELECT COUNT(*) FROM threadPendingSendEntity WHERE localId='client-1' AND messageJson='{\"body\":\"pending body\"}'"))
+            assertEquals("{\"text\":\"unsent draft\"}", driver.scalarString("SELECT value FROM localSnapshotEntity WHERE scope='drafts' AND id='channel-a'"))
+            assertEquals(1L, driver.scalarLong("SELECT COUNT(*) FROM messageViewerOverlayEntity WHERE subjectId='fact-a'"))
+            assertEquals(42L, driver.scalarLong("SELECT maxReadSeq FROM syncReadStateFactEntity WHERE channelId='channel-a'"))
+            assertEquals(3L, driver.scalarLong("SELECT replyCount FROM threadReplySummaryEntity WHERE parentMessageId='m-parent'"))
+
+            val fresh = JdbcSqliteDriver(url(freshPath))
+            try {
+                RaftDatabase.Schema.create(fresh).value
+                assertEquals(
+                    fresh.masterDefinitions().map { it.canonicalSchema() },
+                    driver.masterDefinitions().map { it.canonicalSchema() },
+                    "migrated v14 schema must equal fresh generated v14",
+                )
+            } finally {
+                fresh.close()
+            }
+            driver.close()
+        } finally {
+            path.deleteIfExists()
+            freshPath.deleteIfExists()
         }
     }
 

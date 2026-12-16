@@ -1,0 +1,15 @@
+-- Schema v14 (#raft-architecture:#79): Canonical Message Envelope v7 stores `actionMetadata`
+-- as opaque JSON (`JsonObject` with a string `kind`, no fixed kind allowlist). Clear cached
+-- v6 message rows (including rows degraded without `actionMetadata` under v6), their proven
+-- seq segments, and V2 message cursors so every conversation re-syncs full v7 `actionMetadata`
+-- cleanly from the server, and so an older v13 app hits its `PRAGMA user_version` downgrade
+-- auto-reset rather than dropping v7 rows one by one.
+--
+-- Non-cache user intent tables (`outboxMessageEntity`, `threadPendingSendEntity`,
+-- `localSnapshotEntity`) and all unrelated tables (`messageLocalRevEntity`,
+-- `messageViewerOverlayEntity`, `syncReadStateFactEntity`, `threadReplySummaryEntity`,
+-- `messagePreviewEntity`, `channelEntity`, `taskSummaryEntity`, `memberProfileEntity`, etc.)
+-- are deliberately untouched.
+DELETE FROM messageEntity;
+DELETE FROM messageSegmentEntity;
+DELETE FROM syncCursorEntity WHERE consumerId = 'sync-core.messages.v2';

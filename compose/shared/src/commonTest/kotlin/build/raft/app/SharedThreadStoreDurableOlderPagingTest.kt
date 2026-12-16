@@ -14,6 +14,7 @@ import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.StoredAuthUser
 import build.raft.app.data.ThreadReplyCacheIdentitySnapshot
 import build.raft.app.network.sync.CanonicalActionMetadataV2
+import build.raft.app.network.sync.toJsonObject
 import build.raft.app.network.sync.CanonicalConversationContextV2
 import build.raft.app.network.sync.CanonicalMessageEnvelopeV2
 import build.raft.app.network.sync.CanonicalMessageNodeV2
@@ -251,7 +252,7 @@ class SharedThreadStoreDurableOlderPagingTest {
                         messageType = "chat",
                         createdAt = "2026-05-19T16:${(index / 60).toString().padStart(2, '0')}:${(index % 60).toString().padStart(2, '0')}Z",
                         senderName = "Owner A",
-                        actionMetadata = actionMetadataBySeq[index],
+                        actionMetadata = actionMetadataBySeq[index]?.toJsonObject(),
                     ),
                     context = CanonicalConversationContextV2.TopLevel(TopLevelScopeRefV2.Channel("server-1", "channel-1")),
                 )

@@ -42,7 +42,7 @@ class DurablePartitionAndroidDriverMigrationTest {
     @Test
     fun androidFileBackedV1ToV12MigrationRollsBackAndRetriesForEveryDdlBoundary() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        for (failAt in 1..38) {
+        for (failAt in 1..43) {
             val name = "slock-durable-android-$failAt-${UUID.randomUUID()}.db"
             context.deleteDatabase(name)
             try {
@@ -77,14 +77,14 @@ class DurablePartitionAndroidDriverMigrationTest {
                     assertEquals(expectedOutbox, driver.outboxRow())
                 }
                 AndroidSqliteDriver(RaftDatabase.Schema, context, name).useDriver { driver ->
-                    assertEquals(13L, driver.scalarLong("PRAGMA user_version"))
+                    assertEquals(14L, driver.scalarLong("PRAGMA user_version"))
                     assertMigratedState(driver)
                     assertEquals(expectedNonCoreMaster, driver.nonCoreMasterDefinitions())
                     assertEquals(expectedOutbox, driver.outboxRow())
                     seedNewPartitionRows(driver)
                 }
                 AndroidSqliteDriver(RaftDatabase.Schema, context, name).useDriver { driver ->
-                    assertEquals(13L, driver.scalarLong("PRAGMA user_version"))
+                    assertEquals(14L, driver.scalarLong("PRAGMA user_version"))
                     assertEquals(1L, driver.scalarLong("SELECT COUNT(*) FROM messageEntity WHERE id='partition-message'"))
                     assertEquals(
                         11L,
@@ -107,7 +107,7 @@ class DurablePartitionAndroidDriverMigrationTest {
     @Test
     fun androidFileBackedV2ToV12MigrationRollsBackAndRetriesAtEveryRemainingDdlBoundary() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        for (failAt in 1..32) {
+        for (failAt in 1..37) {
             val name = "slock-overlay-android-$failAt-${UUID.randomUUID()}.db"
             context.deleteDatabase(name)
             try {
@@ -141,14 +141,14 @@ class DurablePartitionAndroidDriverMigrationTest {
                     assertEquals(expectedOutbox, driver.outboxRow())
                 }
                 AndroidSqliteDriver(RaftDatabase.Schema, context, name).useDriver { driver ->
-                    assertEquals(13L, driver.scalarLong("PRAGMA user_version"))
+                    assertEquals(14L, driver.scalarLong("PRAGMA user_version"))
                     assertMigratedState(driver)
                     assertEquals(expectedNonCoreMaster, driver.nonCoreMasterDefinitions())
                     assertEquals(expectedOutbox, driver.outboxRow())
                     seedOverlayRow(driver)
                 }
                 AndroidSqliteDriver(RaftDatabase.Schema, context, name).useDriver { driver ->
-                    assertEquals(13L, driver.scalarLong("PRAGMA user_version"))
+                    assertEquals(14L, driver.scalarLong("PRAGMA user_version"))
                     assertEquals(1L, driver.scalarLong("SELECT COUNT(*) FROM messageViewerOverlayEntity"))
                     assertEquals(Long.MAX_VALUE, driver.scalarLong("SELECT overlayVersion FROM messageViewerOverlayEntity"))
                     assertEquals(expectedNonCoreMaster, driver.nonCoreMasterDefinitions())

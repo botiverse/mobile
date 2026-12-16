@@ -94,7 +94,9 @@ import build.raft.app.data.ResolvedMessageUi
 import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.ValidatedMessageUiNode
 import build.raft.app.data.hasMessageUiMetadata
+import build.raft.app.data.isMessageUiSnapshotOmitted
 import build.raft.app.data.messageUiChartDomain
+import build.raft.app.data.messageUiSourceHashOf
 import build.raft.app.data.peekResolvedMessageUiFromMetadata
 import build.raft.app.data.resolveMessageUiFromMetadata
 import build.raft.app.model.ServerId
@@ -200,10 +202,37 @@ internal fun ThreadMessageUiSlot(
 ) {
     if (!LocalThreadMessageGenUiEnabled.current) return
     if (!hasMessageUiMetadata(metadata)) return
-    val cached = remember(metadata) { peekResolvedMessageUiFromMetadata(metadata) }
-    val asyncResolved by produceState<ResolvedMessageUi?>(initialValue = cached, key1 = metadata) {
+    val metadataHost = LocalThreadMessageActionMetadataHost.current
+    val snapshotOmitted = isMessageUiSnapshotOmitted(metadata)
+    val expectedSourceHash = remember(metadata, snapshotOmitted) {
+        if (snapshotOmitted) messageUiSourceHashOf(metadata) else null
+    }
+    val effectiveMetadata =
+        if (!snapshotOmitted) {
+            metadata
+        } else {
+            val cachedFetched = remember(metadataHost, messageId, expectedSourceHash) {
+                metadataHost?.peekMessageUiMetadata(messageId, expectedSourceHash)
+            }
+            val fetched by produceState<Map<String, String>?>(
+                initialValue = cachedFetched,
+                key1 = metadataHost,
+                key2 = messageId,
+                key3 = expectedSourceHash,
+            ) {
+                if (value == null && metadataHost != null) {
+                    val (reached, liveMeta) = metadataHost.fetchMessageUiMetadata(messageId, expectedSourceHash)
+                    if (reached) {
+                        value = liveMeta
+                    }
+                }
+            }
+            cachedFetched ?: fetched ?: return
+        }
+    val cached = remember(effectiveMetadata) { peekResolvedMessageUiFromMetadata(effectiveMetadata) }
+    val asyncResolved by produceState<ResolvedMessageUi?>(initialValue = cached, key1 = effectiveMetadata) {
         if (value == null) {
-            value = withContext(Dispatchers.Default) { resolveMessageUiFromMetadata(metadata) }
+            value = withContext(Dispatchers.Default) { resolveMessageUiFromMetadata(effectiveMetadata) }
         }
     }
     val resolved = cached ?: asyncResolved ?: return

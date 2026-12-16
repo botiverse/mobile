@@ -91,9 +91,12 @@ private val integrationsActionsPushJson = Json {
     /** `POST /api/actions/:messageId/close` (botiverse/slock #16473, #16530, #18191): ends a card without acting. */
     suspend fun closeQuestionAction(messageId: MessageId): HomeNetworkResponse =
         HomeNetworkResponse(code = 501, bodyText = null)
-    /** `GET /api/messages/context/:messageId?channelId=&before=0&after=0` (botiverse/slock #18196): re-reads a card after a 409 close refusal. */
-    suspend fun rereadActionCardMessage(messageId: MessageId, channelId: String? = null): HomeNetworkResponse =
-        HomeNetworkResponse(code = 501, bodyText = null)
+    /** `GET /api/messages/context/:messageId?channelId=&before=0&after=0` (botiverse/slock #18196): re-reads a message's live `actionMetadata`. */
+    suspend fun rereadActionCardMessage(
+        messageId: MessageId,
+        channelId: String? = null,
+        serverIdOverride: ServerId? = null,
+    ): HomeNetworkResponse = HomeNetworkResponse(code = 501, bodyText = null)
     /** `GET /api/actions/:messageId/external-invite-addresses` (botiverse/slock #16530): reads an open `channel:invite_external` card's email list on click. */
     suspend fun externalInviteCardAddresses(messageId: MessageId): HomeNetworkResponse =
         HomeNetworkResponse(code = 501, bodyText = null)
@@ -169,7 +172,11 @@ private val integrationsActionsPushJson = Json {
     override suspend fun closeQuestionAction(messageId: MessageId): HomeNetworkResponse =
         networkClient.request(DataRequestPriority.Foreground, "actions/${messageId.value}/close", method = "POST")
 
-    override suspend fun rereadActionCardMessage(messageId: MessageId, channelId: String?): HomeNetworkResponse =
+    override suspend fun rereadActionCardMessage(
+        messageId: MessageId,
+        channelId: String?,
+        serverIdOverride: ServerId?,
+    ): HomeNetworkResponse =
         networkClient.request(
             priority = DataRequestPriority.Foreground,
             path = "messages/context/${messageId.value}",
@@ -179,6 +186,7 @@ private val integrationsActionsPushJson = Json {
                     add("before" to "0")
                     add("after" to "0")
                 },
+            serverIdOverride = serverIdOverride,
         )
 
     override suspend fun externalInviteCardAddresses(messageId: MessageId): HomeNetworkResponse =
@@ -394,22 +402,36 @@ private val integrationsActionsPushJson = Json {
     }
 
     /**
+     * Re-reads a single message's live `actionMetadata` from
+     * `GET /api/messages/context/:messageId?channelId=&before=0&after=0`.
+     * Returns `null` when the request fails or the message is absent; otherwise returns the
+     * target message's live `WireActionCardMetadata` (which may itself be `null` if the message
+     * carries no `actionMetadata`).
+     */
+    suspend fun rereadMessageActionMetadata(
+        messageId: MessageId,
+        channelId: String? = null,
+        serverIdOverride: ServerId? = null,
+    ): Pair<Boolean, WireActionCardMetadata?> {
+        val response = transport.rereadActionCardMessage(messageId, channelId, serverIdOverride)
+        if (!response.isSuccessful) return false to null
+        val body = response.bodyText?.takeIf { it.isNotBlank() } ?: return false to null
+        val dto =
+            runCatching {
+                integrationsActionsPushJson.decodeFromString(ActionCardMessageContextDto.serializer(), body)
+            }.getOrNull() ?: return false to null
+        val targetId = dto.targetMessageId?.takeIf { it.isNotBlank() } ?: messageId.value
+        val target = dto.messages.firstOrNull { it.id == targetId } ?: return false to null
+        return true to target.actionMetadata
+    }
+
+    /**
      * Re-reads an action card from `GET /api/messages/context/:messageId?channelId=&before=0&after=0`
      * (web `rereadActionCard`, botiverse/slock #18196). Returns null when the message is missing or
      * carries no action card.
      */
-    suspend fun rereadActionCard(messageId: MessageId, channelId: String? = null): ThreadActionCard? {
-        val response = transport.rereadActionCardMessage(messageId, channelId)
-        if (!response.isSuccessful) return null
-        val body = response.bodyText?.takeIf { it.isNotBlank() } ?: return null
-        val dto =
-            runCatching {
-                integrationsActionsPushJson.decodeFromString(ActionCardMessageContextDto.serializer(), body)
-            }.getOrNull() ?: return null
-        val targetId = dto.targetMessageId?.takeIf { it.isNotBlank() } ?: messageId.value
-        val target = dto.messages.firstOrNull { it.id == targetId } ?: return null
-        return target.actionMetadata.toThreadActionCard()
-    }
+    suspend fun rereadActionCard(messageId: MessageId, channelId: String? = null): ThreadActionCard? =
+        rereadMessageActionMetadata(messageId, channelId).second.toThreadActionCard()
 
     /**
      * GET /api/actions/:messageId/external-invite-addresses (botiverse/slock #16530, #16671):

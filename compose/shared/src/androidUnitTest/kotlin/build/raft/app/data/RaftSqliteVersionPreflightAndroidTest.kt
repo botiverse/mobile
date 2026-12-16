@@ -10,6 +10,9 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.SQLiteMode
@@ -78,6 +81,85 @@ class RaftSqliteVersionPreflightAndroidTest {
                 basePath = databaseDirectory.absolutePath,
             )
         }
+    }
+
+    /**
+     * #raft-architecture:#79: opening a real v14 SQLite store from a v13 schema app MUST throw
+     * [RaftDatabaseNewerThanAppException] without calling `openDriver`, and under production
+     * [CacheDbAutoResetPolicy] triggers a single auto-reset with `reason = "version_downgrade"`.
+     */
+    @Test
+    fun openingV14StoreFromV13SchemaThrowsNewerThanAppWithVersionDowngradeReason() {
+        val databaseName = "slock_v14_downgrade.db"
+        val databaseFile = File(databaseDirectory, databaseName)
+        assertEquals(14L, RaftSqlDatabase.Schema.version)
+        SQLiteDatabase.openOrCreateDatabase(databaseFile, null).use { database ->
+            database.execSQL("PRAGMA user_version = 14")
+        }
+
+        var driverOpened = false
+        val thrown = assertFailsWith<RaftDatabaseNewerThanAppException> {
+            openRaftSqlDatabase(
+                readDatabaseVersion = {
+                    readSqliteUserVersionReadOnly(
+                        databaseName = databaseName,
+                        basePath = databaseDirectory.absolutePath,
+                    )
+                },
+                supportedVersion = 13L,
+                openDriver = {
+                    driverOpened = true
+                    error("v13 app must never open a v14 database before resetting")
+                },
+            )
+        }
+        assertFalse(driverOpened)
+        assertEquals(14L, thrown.mismatch.databaseVersion)
+        assertEquals(13L, thrown.mismatch.supportedVersion)
+
+        var recordedReason: String? = null
+        var deletedFiles = false
+        var savedResetKey: String? = null
+        var recoveredDriverOpened = false
+        val policy = CacheDbAutoResetPolicy(
+            appVersion = "1.40.0",
+            keyStore = object : CacheDbAutoResetKeyStore {
+                override fun readLastResetKey(): String? = savedResetKey
+                override fun writeLastResetKey(key: String) {
+                    savedResetKey = key
+                }
+            },
+            deleteCacheDatabaseFiles = {
+                deletedFiles = true
+                databaseFile.delete()
+            },
+            onAutoReset = { _, _, reason -> recordedReason = reason },
+        )
+        openRaftSqlDatabase(
+            readDatabaseVersion = {
+                readSqliteUserVersionReadOnly(
+                    databaseName = databaseName,
+                    basePath = databaseDirectory.absolutePath,
+                )
+            },
+            supportedVersion = 13L,
+            openDriver = {
+                recoveredDriverOpened = true
+                RecordingOpenSqlDriver()
+            },
+            autoReset = policy,
+        )
+        assertEquals("version_downgrade", recordedReason)
+        assertTrue(deletedFiles)
+        assertTrue(recoveredDriverOpened)
+        assertEquals("1.40.0:13", savedResetKey)
+        assertEquals(
+            null,
+            readSqliteUserVersionReadOnly(
+                databaseName = databaseName,
+                basePath = databaseDirectory.absolutePath,
+            ),
+        )
     }
 
     private fun File.fileBytes(): Map<String, ByteArray> =

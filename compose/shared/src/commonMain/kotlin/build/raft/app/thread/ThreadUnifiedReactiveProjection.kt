@@ -4,17 +4,27 @@ package build.raft.app.thread
 
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.data.QuestionAskActionCardType
-import build.raft.app.data.isCanonicalV2UnpersistedActionMetadataKey
+import build.raft.app.data.delegatedReceiptOf
+import build.raft.app.data.hasMessageUiMetadata
+import build.raft.app.data.isDelegatedReceiptRetractablePending
+import build.raft.app.data.isMessageUiSnapshotOmitted
 import build.raft.app.data.isOlderActionCardCopy
+import build.raft.app.data.isOlderMessageCardRevision
 import build.raft.app.data.isTerminalState
+import build.raft.app.data.mergeDelegatedReceiptRetractableFromHeld
 import build.raft.app.data.messageMetadataHasActionCard
+import build.raft.app.data.messageUiSourceHashOf
 import build.raft.app.network.sync.CANONICAL_V2_UNPROJECTED_QUESTION_CARD_METADATA_KEYS
-import build.raft.app.network.sync.CanonicalActionMetadataV2
 import build.raft.app.network.sync.CanonicalMessageEnvelopeV2
 import build.raft.app.network.sync.MessageSyncScopeChangeReason
 import build.raft.app.network.sync.UnifiedScopeProjection
+import build.raft.app.network.sync.canonicalActionMetadataKindOrNull
 import build.raft.app.network.sync.toThreadMessageItem
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 
 /**
  * Unified Message Sync Engine Phase 2a (RFC v9): projects reactive [UnifiedScopeProjection]
@@ -272,16 +282,23 @@ private fun canSkipReactiveEnvelopeProjection(
     if (existing.isRetracted) return true
 
     val hasExistingActionCard = messageMetadataHasActionCard(existing.metadata)
-    when (val incomingAction = fact.actionMetadata) {
-        is CanonicalActionMetadataV2.ActionCard -> {
+    val incomingAction = fact.actionMetadata
+    when (incomingAction?.canonicalActionMetadataKindOrNull()) {
+        "action-card" -> {
             if (!hasExistingActionCard) return false
             if (!canSkipReactiveActionCardProjection(existing, incomingAction)) return false
         }
-        is CanonicalActionMetadataV2.ForwardedBundle -> {
+        "forwarded-bundle" -> {
             if (existing.forwardBundle == null) return false
         }
         null -> {
-            if (hasExistingActionCard) return false
+            if (existing.metadata.isNotEmpty()) return false
+        }
+        else -> {
+            // Non-action-card schema-v7 kinds (`message-card`, `message-ui`, `delegated-receipt`,
+            // system notices, voice call records, etc.) project through the lenient kind reader so
+            // updates (card revision bumps, receipt retractions, status changes) never skip.
+            return false
         }
     }
 
@@ -320,28 +337,35 @@ private fun canSkipReactiveEnvelopeProjection(
 
 private fun canSkipReactiveActionCardProjection(
     existing: RaftThreadMessageItem,
-    incoming: CanonicalActionMetadataV2.ActionCard,
+    incoming: JsonObject,
 ): Boolean {
+    fun JsonObject.nonBlankString(key: String): String? =
+        (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf { it.isNotBlank() }
     val existingMetadata = existing.metadata
     val existingState = existingMetadata["actionCard.state"]?.ifBlank { null } ?: "prepared"
-    val incomingState = incoming.state.trim().ifEmpty { "prepared" }
+    val incomingState = incoming.nonBlankString("state")?.trim() ?: "prepared"
     if (!existingState.equals(incomingState, ignoreCase = true)) return false
-    if (existingMetadata["actionCard.confirmationVersion"] != incoming.confirmationVersion?.toString()) return false
+    val incomingConfirmationVersion = (incoming["confirmationVersion"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull?.toString()
+    if (existingMetadata["actionCard.confirmationVersion"] != incomingConfirmationVersion) return false
+    val incomingActionObj = incoming["action"] as? JsonObject
     if (
-        actionCardIdentityValueConflicts(existingMetadata["actionCard.sourceServerId"], incoming.sourceServerId) ||
-        actionCardIdentityValueConflicts(existingMetadata["actionCard.requestId"], incoming.action.requestId) ||
-        actionCardIdentityValueConflicts(existingMetadata["actionCard.requesterAgentId"], incoming.requesterAgentId) ||
-        actionCardIdentityValueConflicts(existingMetadata["actionCard.requesterUserId"], incoming.requesterUserId)
+        actionCardIdentityValueConflicts(existingMetadata["actionCard.sourceServerId"], incoming.nonBlankString("sourceServerId")) ||
+        actionCardIdentityValueConflicts(existingMetadata["actionCard.requestId"], incomingActionObj?.nonBlankString("requestId")) ||
+        actionCardIdentityValueConflicts(existingMetadata["actionCard.requesterAgentId"], incoming.nonBlankString("requesterAgentId")) ||
+        actionCardIdentityValueConflicts(existingMetadata["actionCard.requesterUserId"], incoming.nonBlankString("requesterUserId"))
     ) {
         return false
     }
-    if (existingMetadata["actionCard.executedAt"] != incoming.executedAt?.takeIf { it.isNotBlank() }) return false
-    if (existingMetadata["actionCard.executedByUserId"] != incoming.executedByUserId?.takeIf { it.isNotBlank() }) return false
-    if (existingMetadata["actionCard.closedAt"] != incoming.closedAt?.takeIf { it.isNotBlank() }) return false
-    if ((existingMetadata["actionCard.handledBy"] != null) != (incoming.handledBy != null)) return false
-    if ((existingMetadata["actionCard.seatOutcome"] != null) != (incoming.seatOutcome != null)) return false
-    val incomingCardObj = incoming.presentation?.get("card") as? JsonObject
-    val incomingHasResult = incomingCardObj?.get("result") != null || incoming.result != null
+    if (existingMetadata["actionCard.executedAt"] != incoming.nonBlankString("executedAt")) return false
+    if (existingMetadata["actionCard.executedByUserId"] != incoming.nonBlankString("executedByUserId")) return false
+    if (existingMetadata["actionCard.closedAt"] != incoming.nonBlankString("closedAt")) return false
+    val incomingHandledBy = incoming["handledBy"]?.takeIf { it !is JsonNull }
+    val incomingSeatOutcome = incoming["seatOutcome"]?.takeIf { it !is JsonNull }
+    if ((existingMetadata["actionCard.handledBy"] != null) != (incomingHandledBy != null)) return false
+    if ((existingMetadata["actionCard.seatOutcome"] != null) != (incomingSeatOutcome != null)) return false
+    val incomingCardObj = (incoming["presentation"] as? JsonObject)?.get("card") as? JsonObject
+    val incomingResult = incoming["result"]?.takeIf { it !is JsonNull }
+    val incomingHasResult = (incomingCardObj?.get("result")?.takeIf { it !is JsonNull } != null) || incomingResult != null
     val existingHasResult =
         existing.threadActionCard()?.presentationCard?.result != null ||
             existingMetadata["actionCard.resultKind"] != null ||
@@ -379,11 +403,16 @@ private fun mergeReactiveCanonicalMessage(
     }
     if (existing.isRetracted) return existing
 
-    // Action-card monotonicity + backfilling ONLY keys proven unprojected by V2's schema.
-    val incomingV2ActionCard = envelope.fact.actionMetadata as? CanonicalActionMetadataV2.ActionCard
+    // Action-card monotonicity + backfilling ONLY keys proven unprojected by V2's schema, plus
+    // message-card revision monotonicity and live snapshot/retractable preservation for schema v7.
+    val incomingV2ActionCard =
+        envelope.fact.actionMetadata?.takeIf { it.canonicalActionMetadataKindOrNull() == "action-card" }
     val incomingIsOlderActionCard =
         incomingV2ActionCard != null &&
             isOlderActionCardCopy(held = existing.metadata, incoming = incoming.metadata)
+    val incomingIsOlderMessageCard =
+        incomingV2ActionCard == null &&
+            isOlderMessageCardRevision(held = existing.metadata, incoming = incoming.metadata)
     val mergedMetadata =
         mergeReactiveV2ActionCardMetadata(
             existing = existing,
@@ -392,10 +421,11 @@ private fun mergeReactiveCanonicalMessage(
             incomingIsOlderActionCard = incomingIsOlderActionCard,
         )
     // When `applyActionCardUpdated` updates V2's card to terminal before V2's `fact.content` receives
-    // the server's answered summary line, or when V2 emits an older pre-answer card snapshot, keep the
-    // non-blank answered summary already rendered on screen.
+    // the server's answered summary line, or when V2 emits an older pre-answer card snapshot or older
+    // `message-card` revision, keep the body already rendered on screen.
     val preserveAnsweredCardBody =
         incomingIsOlderActionCard ||
+            incomingIsOlderMessageCard ||
             (
                 incomingV2ActionCard != null &&
                     incoming.body.isBlank() &&
@@ -474,26 +504,34 @@ private fun mergeReactiveCanonicalMessage(
 private fun mergeReactiveV2ActionCardMetadata(
     existing: RaftThreadMessageItem,
     incoming: RaftThreadMessageItem,
-    v2Card: CanonicalActionMetadataV2.ActionCard?,
+    v2Card: JsonObject?,
     incomingIsOlderActionCard: Boolean,
 ): Map<String, String> {
     if (v2Card == null) {
-        // #proj-mobile:#687: schema-v6 V2 only persists `action-card` and `forwarded-bundle`;
-        // non-v6 kinds (`message-card`, `task-assignment`, `task-status`, `system-notice`, ...)
-        // are degraded to `actionMetadata = null` on write, so `incoming.metadata` is empty.
-        // Never wipe already-rendered non-action-card metadata off a live (non-retracted) row
-        // when a reactive V2 update (e.g. replyCount or edit) merges into it, while still
-        // letting removed `actionCard.*` or ad-hoc metadata keys clear cleanly.
+        if (isOlderMessageCardRevision(held = existing.metadata, incoming = incoming.metadata)) {
+            return existing.metadata
+        }
+        // Durable v7 omits >64 KiB `message-ui.snapshot` on disk; never overwrite a live full
+        // snapshot for the same `sourceHash` when a reactive V2 update arrives.
+        val incomingUiHash = if (isMessageUiSnapshotOmitted(incoming.metadata)) messageUiSourceHashOf(incoming.metadata) else null
         if (
-            incoming.metadata.isEmpty() &&
-            !incoming.isRetracted &&
-            !messageMetadataHasActionCard(existing.metadata) &&
-            existing.metadata.isNotEmpty()
+            incomingUiHash != null &&
+            hasMessageUiMetadata(existing.metadata) &&
+            !isMessageUiSnapshotOmitted(existing.metadata) &&
+            messageUiSourceHashOf(existing.metadata) == incomingUiHash
         ) {
-            val preserved = existing.metadata.filterKeys(::isCanonicalV2UnpersistedActionMetadataKey)
-            if (preserved.isNotEmpty()) {
-                return if (preserved.size == existing.metadata.size) existing.metadata else preserved
-            }
+            return existing.metadata
+        }
+        // Durable v7 strips viewer-scoped `delegated-receipt.retractable` on disk; preserve the
+        // live viewer-scoped `retractable` flags for non-retracted lines while adopting any new
+        // `deletedAt` from V2.
+        if (
+            isDelegatedReceiptRetractablePending(incoming.metadata) &&
+            !isDelegatedReceiptRetractablePending(existing.metadata) &&
+            delegatedReceiptOf(existing.metadata) != null
+        ) {
+            val mergedReceipt = mergeDelegatedReceiptRetractableFromHeld(existing.metadata, incoming.metadata)
+            return if (mergedReceipt == existing.metadata) existing.metadata else mergedReceipt
         }
         return incoming.metadata
     }
@@ -503,8 +541,12 @@ private fun mergeReactiveV2ActionCardMetadata(
     if (incomingIsOlderActionCard) {
         return incoming.metadata.withHeldActionCardKeys(existing.metadata)
     }
+    val incomingActionType =
+        ((v2Card["action"] as? JsonObject)?.get("type") as? JsonPrimitive)
+            ?.takeIf { it.isString }
+            ?.contentOrNull
     if (
-        !v2Card.action.type.equals(QuestionAskActionCardType, ignoreCase = true) ||
+        !incomingActionType.equals(QuestionAskActionCardType, ignoreCase = true) ||
         !existing.metadata["actionCard.type"].equals(QuestionAskActionCardType, ignoreCase = true)
     ) {
         return incoming.metadata

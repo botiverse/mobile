@@ -11,6 +11,7 @@ import build.raft.app.model.MessageType
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -341,7 +342,8 @@ import kotlinx.serialization.json.jsonObject
                         val existing = generationEngine.readFactById(scope, messageId) ?: return@withScopeWriter false
                         if (existing.envelope.fact.deletedAt != null) return@withScopeWriter false
                         val existingCard =
-                            existing.envelope.fact.actionMetadata as? CanonicalActionMetadataV2.ActionCard
+                            existing.envelope.fact.actionMetadata
+                                ?.takeIf { it.canonicalActionMetadataKindOrNull() == "action-card" }
                                 ?: return@withScopeWriter false
                         val nextCard = mergeThreadActionCard(existingCard, write.card)
                         if (nextCard == existingCard) return@withScopeWriter false
@@ -376,70 +378,140 @@ import kotlinx.serialization.json.jsonObject
     }
 
     private fun mergeThreadActionCard(
-        existing: CanonicalActionMetadataV2.ActionCard,
+        existing: JsonObject,
         incoming: ThreadActionCard,
-    ): CanonicalActionMetadataV2.ActionCard {
-        val nextState = incoming.state.trim().takeIf { it.isNotEmpty() } ?: existing.state
-        val nextExecutedAt = incoming.executedAt?.trim()?.takeIf { it.isNotEmpty() } ?: existing.executedAt
+    ): JsonObject {
+        fun existingString(key: String): String? =
+            (existing[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        fun existingInt(key: String): Int? =
+            (existing[key] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull()
+        fun existingBoolean(key: String): Boolean? =
+            (existing[key] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toBooleanStrictOrNull()
+
+        val existingState = existingString("state")?.takeIf { it.isNotBlank() } ?: "prepared"
+        val existingVer = existingInt("confirmationVersion")?.takeIf { it >= 0 }
+        val incomingStateRaw = incoming.state.trim().takeIf { it.isNotEmpty() } ?: existingState
+        val incomingVer = incoming.confirmationVersion?.takeIf { it >= 0 }
+        if (
+            build.raft.messagesync.core.isRegressingActionCardState(
+                storedState = existingState,
+                incomingState = incomingStateRaw,
+                storedConfirmationVersion = existingVer,
+                incomingConfirmationVersion = incomingVer,
+            )
+        ) {
+            return existing
+        }
+        val nextState = incomingStateRaw
+        val isLegitimateReopen =
+            existingState.lowercase() in LOCAL_WRITE_TERMINAL_STATES &&
+                nextState.lowercase() !in LOCAL_WRITE_TERMINAL_STATES
+        val nextExecutedAt =
+            incoming.executedAt?.trim()?.takeIf { it.isNotEmpty() }
+                ?: if (isLegitimateReopen) null else existingString("executedAt")
         val nextExecutedByUserName =
-            incoming.executedByUserName?.trim()?.takeIf { it.isNotEmpty() } ?: existing.executedByUserName
+            incoming.executedByUserName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: if (isLegitimateReopen) null else existingString("executedByUserName")
         val nextExecutedByUserId =
-            incoming.executedByUserId?.trim()?.takeIf { it.isNotEmpty() } ?: existing.executedByUserId
+            incoming.executedByUserId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: if (isLegitimateReopen) null else existingString("executedByUserId")
         val nextSourceServerId =
-            incoming.sourceServerId?.trim()?.takeIf { it.isNotEmpty() } ?: existing.sourceServerId
+            incoming.sourceServerId?.trim()?.takeIf { it.isNotEmpty() } ?: existingString("sourceServerId")
         val nextTargetServerName =
-            incoming.targetServerName?.trim()?.takeIf { it.isNotEmpty() } ?: existing.targetServerName
-        val nextConfirmationVersion =
-            listOfNotNull(
-                incoming.confirmationVersion?.takeIf { it >= 0 },
-                existing.confirmationVersion,
-            ).maxOrNull()
-        val nextPresentation = mergeActionCardPresentation(existing.presentation, incoming)
-        val nextResult = mergeActionCardResult(existing.result, incoming)
-        val nextExpiresAt = incoming.expiresAt?.trim()?.takeIf { it.isNotEmpty() } ?: existing.expiresAt
+            incoming.targetServerName?.trim()?.takeIf { it.isNotEmpty() } ?: existingString("targetServerName")
+        val nextConfirmationVersion = listOfNotNull(incomingVer, existingVer).maxOrNull()
+        val nextPresentation = mergeActionCardPresentation(existing["presentation"] as? JsonObject, incoming)
+        val incomingResultKind = incoming.resultKind?.trim()?.takeIf { it.isNotEmpty() }
+        val nextResultObj: JsonObject? =
+            if (incomingResultKind == null) {
+                // Preserve existing opaque result verbatim when incoming carries no result update.
+                null
+            } else {
+                val existingResultObj = existing["result"] as? JsonObject
+                val existingResult =
+                    existingResultObj?.let { rawResult ->
+                        runCatching {
+                            ACTION_CARD_WRITE_JSON.decodeFromJsonElement(CanonicalActionCardResultV2.serializer(), rawResult)
+                        }.getOrNull()
+                    }
+                val encodedNext =
+                    mergeActionCardResult(existingResult, incoming)?.let { res ->
+                        ACTION_CARD_WRITE_JSON.encodeToJsonElement(CanonicalActionCardResultV2.serializer(), res).jsonObject
+                    }
+                if (encodedNext == null) {
+                    null
+                } else {
+                    val existingKind = (existingResultObj?.get("kind") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    if (existingResultObj != null && existingKind == incomingResultKind) {
+                        JsonObject(
+                            LinkedHashMap<String, JsonElement>(existingResultObj.size + encodedNext.size).apply {
+                                putAll(existingResultObj)
+                                encodedNext.forEach { (k, v) -> if (v !is JsonNull) put(k, v) }
+                            },
+                        )
+                    } else {
+                        encodedNext
+                    }
+                }
+            }
+        val nextExpiresAt = incoming.expiresAt?.trim()?.takeIf { it.isNotEmpty() } ?: existingString("expiresAt")
         val nextRequesterUserId =
-            incoming.requesterUserId?.trim()?.takeIf { it.isNotEmpty() } ?: existing.requesterUserId
+            incoming.requesterUserId?.trim()?.takeIf { it.isNotEmpty() } ?: existingString("requesterUserId")
         val nextRequesterAgentId =
-            incoming.requesterAgentId?.trim()?.takeIf { it.isNotEmpty() } ?: existing.requesterAgentId
+            incoming.requesterAgentId?.trim()?.takeIf { it.isNotEmpty() } ?: existingString("requesterAgentId")
         val nextAnswererCanClose =
             if (nextState.equals("prepared", ignoreCase = true)) {
-                incoming.answererCanClose.takeIf { it } ?: existing.answererCanClose
+                incoming.answererCanClose.takeIf { it } ?: existingBoolean("answererCanClose")
             } else {
                 null
             }
-        val nextClosedAt = incoming.closedAt?.trim()?.takeIf { it.isNotEmpty() } ?: existing.closedAt
+        val nextClosedAt =
+            incoming.closedAt?.trim()?.takeIf { it.isNotEmpty() }
+                ?: if (isLegitimateReopen) null else existingString("closedAt")
         val nextClosedBy =
             incoming.closedBy?.let { closedBy ->
                 runCatching {
                     ACTION_CARD_WRITE_JSON.encodeToJsonElement(ThreadActionCardClosedBy.serializer(), closedBy).jsonObject
                 }.getOrNull()
-            } ?: existing.closedBy
+            } ?: if (isLegitimateReopen) null else (existing["closedBy"] as? JsonObject)
         val nextHandledBy =
             incoming.handledBy?.let { handledBy ->
                 runCatching {
                     ACTION_CARD_WRITE_JSON.encodeToJsonElement(ThreadActionCardHandledBy.serializer(), handledBy).jsonObject
                 }.getOrNull()
-            } ?: existing.handledBy
-        val nextSeatOutcome = incoming.seatOutcome?.toWireJsonObject() ?: existing.seatOutcome
-        return existing.copy(
-            state = nextState,
-            executedAt = nextExecutedAt,
-            executedByUserName = nextExecutedByUserName,
-            executedByUserId = nextExecutedByUserId,
-            result = nextResult,
-            sourceServerId = nextSourceServerId,
-            targetServerName = nextTargetServerName,
-            confirmationVersion = nextConfirmationVersion,
-            presentation = nextPresentation,
-            expiresAt = nextExpiresAt,
-            requesterUserId = nextRequesterUserId,
-            requesterAgentId = nextRequesterAgentId,
-            answererCanClose = nextAnswererCanClose,
-            closedAt = nextClosedAt,
-            closedBy = nextClosedBy,
-            handledBy = nextHandledBy,
-            seatOutcome = nextSeatOutcome,
-        )
+            } ?: if (isLegitimateReopen) null else (existing["handledBy"] as? JsonObject)
+        val nextSeatOutcome =
+            incoming.seatOutcome?.toWireJsonObject()
+                ?: if (isLegitimateReopen) null else (existing["seatOutcome"] as? JsonObject)
+
+        val merged = LinkedHashMap<String, JsonElement>(existing.size + 12)
+        existing.forEach { (k, v) -> merged[k] = v }
+        merged["state"] = JsonPrimitive(nextState)
+        if (nextExecutedAt != null) merged["executedAt"] = JsonPrimitive(nextExecutedAt) else if (isLegitimateReopen) merged.remove("executedAt")
+        if (nextExecutedByUserName != null) merged["executedByUserName"] = JsonPrimitive(nextExecutedByUserName) else if (isLegitimateReopen) merged.remove("executedByUserName")
+        if (nextExecutedByUserId != null) merged["executedByUserId"] = JsonPrimitive(nextExecutedByUserId) else if (isLegitimateReopen) merged.remove("executedByUserId")
+        if (nextResultObj != null) {
+            merged["result"] = nextResultObj
+        } else if (isLegitimateReopen) {
+            merged.remove("result")
+        }
+        if (nextSourceServerId != null) merged["sourceServerId"] = JsonPrimitive(nextSourceServerId)
+        if (nextTargetServerName != null) merged["targetServerName"] = JsonPrimitive(nextTargetServerName)
+        if (nextConfirmationVersion != null) merged["confirmationVersion"] = JsonPrimitive(nextConfirmationVersion)
+        if (nextPresentation != null) merged["presentation"] = nextPresentation
+        if (nextExpiresAt != null) merged["expiresAt"] = JsonPrimitive(nextExpiresAt)
+        if (nextRequesterUserId != null) merged["requesterUserId"] = JsonPrimitive(nextRequesterUserId)
+        if (nextRequesterAgentId != null) merged["requesterAgentId"] = JsonPrimitive(nextRequesterAgentId)
+        if (nextAnswererCanClose != null) {
+            merged["answererCanClose"] = JsonPrimitive(nextAnswererCanClose)
+        } else {
+            merged.remove("answererCanClose")
+        }
+        if (nextClosedAt != null) merged["closedAt"] = JsonPrimitive(nextClosedAt) else if (isLegitimateReopen) merged.remove("closedAt")
+        if (nextClosedBy != null) merged["closedBy"] = nextClosedBy else if (isLegitimateReopen) merged.remove("closedBy")
+        if (nextHandledBy != null) merged["handledBy"] = nextHandledBy else if (isLegitimateReopen) merged.remove("handledBy")
+        if (nextSeatOutcome != null) merged["seatOutcome"] = nextSeatOutcome else if (isLegitimateReopen) merged.remove("seatOutcome")
+        return JsonObject(merged)
     }
 
     private fun mergeActionCardPresentation(
@@ -700,6 +772,8 @@ import kotlinx.serialization.json.jsonObject
 
     private companion object {
         val ACTION_CARD_WRITE_JSON: Json = Json { ignoreUnknownKeys = true }
+        val LOCAL_WRITE_TERMINAL_STATES: Set<String> =
+            setOf("executed", "closed", "withdrawn", "expired", "declined")
 
         // Confirmed local HTTP send populates core message fields plus attachments, mentions, and
         // membership status from the HTTP 200 response; only the two V2-allowed partial aggregates

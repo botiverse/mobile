@@ -3,6 +3,7 @@ package build.raft.app.network.sync
 import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.canonical.message.MessageAggregateField
+import build.raft.app.data.MESSAGE_CARD_KIND
 import build.raft.app.data.RaftImageCacheHooks
 import build.raft.app.data.RaftSqlDatabase
 import build.raft.app.data.RaftStoreThreading
@@ -20,6 +21,11 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 
 sealed interface CanonicalMessageV2IncrementalDecision {
     data object Apply : CanonicalMessageV2IncrementalDecision
@@ -799,7 +805,6 @@ class CanonicalMessageV2GenerationEngine(
             partitionRegistryMutex.withLock {
                 partitionGenerationByKey[partition] = (partitionGenerationByKey[partition] ?: 0L) + 1L
             }
-            CanonicalMessageV2DegradedActionMetadataRegistry.clearPartition(partition)
             store.clearPartition(partition)
             coordinator.invalidate(partition)
             val observers = synchronized(stateLock) {
@@ -899,7 +904,6 @@ class CanonicalMessageV2GenerationEngine(
                 partitionGenerationByKey[partition] = (partitionGenerationByKey[partition] ?: 0L) + 1L
             }
         }
-        CanonicalMessageV2DegradedActionMetadataRegistry.clearPrincipal(cleanEnv, cleanPrincipal)
         val observers = synchronized(stateLock) {
             targetPartitions.forEach { partition ->
                 cursorByScope.keys.removeAll { it.partition == partition }
@@ -1118,7 +1122,6 @@ class CanonicalMessageV2GenerationEngine(
 
     private suspend fun invalidateEvictedScopes(scopes: Set<SyncScopeKey>) {
         if (scopes.isEmpty()) return
-        CanonicalMessageV2DegradedActionMetadataRegistry.clearScopes(scopes)
         scopes.forEach(coordinator::invalidate)
         val observers = synchronized(stateLock) {
             scopes.forEach(cursorByScope::remove)
@@ -1517,20 +1520,31 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
             ?.takeIf { versionPreserved.fact.systemSubtype == null && it.canonicalFactJson.contains(SYSTEM_SUBTYPE_BYTES_MARKER) }
             ?.let { stored?.envelope ?: decodeStoredFact(scope, incoming.fact.id, it.canonicalFactJson) }
             ?.fact?.systemSubtype
-        // Manifest v8: the card's optional keys are one-way. A frame whose card lacks one is an
-        // older/narrower copy: the stored value stays, and confirmationVersion never goes down.
-        // The keys are only in the bytes of a card that has them, so other facts are never decoded.
+        // Action-card optional keys and terminal state are one-way: a narrower or stale open frame
+        // never strips stored keys or regresses a terminal card unless confirmationVersion strictly increases.
+        val incomingActionKind = versionPreserved.fact.actionMetadata?.canonicalActionMetadataKindOrNull()
         val storedCard = storedRow
             ?.takeIf {
-                versionPreserved.fact.actionMetadata is CanonicalActionMetadataV2.ActionCard &&
+                incomingActionKind == "action-card" &&
                     ACTION_CARD_ONE_WAY_BYTES_MARKERS.any(it.canonicalFactJson::contains)
             }
             ?.let { stored?.envelope ?: decodeStoredFact(scope, incoming.fact.id, it.canonicalFactJson) }
-            ?.fact?.actionMetadata as? CanonicalActionMetadataV2.ActionCard
+            ?.fact?.actionMetadata
+            ?.takeIf { it.canonicalActionMetadataKindOrNull() == "action-card" }
+        // Message-card revisions are monotonic: an older card revision never replaces a newer one.
+        val storedMessageCard = storedRow
+            ?.takeIf {
+                incomingActionKind == MESSAGE_CARD_KIND &&
+                    it.canonicalFactJson.contains(MESSAGE_CARD_BYTES_MARKER)
+            }
+            ?.let { stored?.envelope ?: decodeStoredFact(scope, incoming.fact.id, it.canonicalFactJson) }
+            ?.fact?.actionMetadata
+            ?.takeIf { it.canonicalActionMetadataKindOrNull() == MESSAGE_CARD_KIND }
         val envelope = versionPreserved
             .withStoredRetraction(storedRetraction)
             .withStoredSystemSubtype(storedSystemSubtype)
             .withStoredActionCardKeys(storedCard)
+            .withStoredMessageCardRevision(storedMessageCard)
         val bytes = encodeCanonicalMessageV2(envelope, scope.serverId)
         // #raft-architecture:#56: evict cached attachment bytes whenever a stored message is
         // retracted (`deletedAt != null`) or has one or more attachments removed while staying live.
@@ -3385,6 +3399,31 @@ private val ACTION_CARD_ONE_WAY_BYTES_MARKERS = listOf(
     "\"state\":\"declined\"",
 )
 
+private const val MESSAGE_CARD_BYTES_MARKER = "\"kind\":\"message-card\""
+
+private val ACTION_CARD_TERMINAL_STATES = setOf("executed", "closed", "withdrawn", "expired", "declined")
+
+private val ACTION_CARD_CLOSURE_KEYS = setOf("closedAt", "closedBy", "handledBy", "seatOutcome")
+
+private val ACTION_CARD_ONE_WAY_KEYS = listOf(
+    "sourceServerId",
+    "targetServerName",
+    "presentation",
+    "expiresAt",
+    "requesterUserId",
+    "requesterAgentId",
+    "closedAt",
+    "closedBy",
+    "handledBy",
+    "seatOutcome",
+)
+
+private fun JsonObject.jsonStringOrNull(key: String): String? =
+    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+private fun JsonObject.jsonIntOrNull(key: String): Int? =
+    (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+
 /**
  * [storedCard] (the stored copy of this card) under a frame card that may not know its optional
  * keys, or under a stale open copy (`prepared`, `frozen`, `reconfirm_required`, ...) arriving after
@@ -3394,50 +3433,58 @@ private val ACTION_CARD_ONE_WAY_BYTES_MARKERS = listOf(
  * the same rule the screen merge reads (`ThreadActionCard.isNewerThan`).
  */
 private fun CanonicalMessageEnvelopeV2.withStoredActionCardKeys(
-    storedCard: CanonicalActionMetadataV2.ActionCard?,
+    storedCard: JsonObject?,
 ): CanonicalMessageEnvelopeV2 {
-    val card = fact.actionMetadata as? CanonicalActionMetadataV2.ActionCard ?: return this
-    if (storedCard == null) return this
-    val storedVer = storedCard.confirmationVersion
-    val incomingVer = card.confirmationVersion
+    val card = fact.actionMetadata?.takeIf { it.canonicalActionMetadataKindOrNull() == "action-card" } ?: return this
+    if (storedCard == null || storedCard.canonicalActionMetadataKindOrNull() != "action-card") return this
+    val storedVer = storedCard.jsonIntOrNull("confirmationVersion")?.takeIf { it >= 0 }
+    val incomingVer = card.jsonIntOrNull("confirmationVersion")?.takeIf { it >= 0 }
+    val storedState = storedCard.jsonStringOrNull("state")?.takeIf { it.isNotBlank() } ?: "prepared"
+    val incomingState = card.jsonStringOrNull("state")?.takeIf { it.isNotBlank() } ?: "prepared"
     val isStaleOpenOverTerminal =
         isRegressingActionCardState(
-            storedState = storedCard.state,
-            incomingState = card.state,
+            storedState = storedState,
+            incomingState = incomingState,
             storedConfirmationVersion = storedVer,
             incomingConfirmationVersion = incomingVer,
         )
-    val kept =
-        if (isStaleOpenOverTerminal) {
-            storedCard.copy(
-                sourceServerId = storedCard.sourceServerId ?: card.sourceServerId,
-                targetServerName = storedCard.targetServerName ?: card.targetServerName,
-                confirmationVersion = listOfNotNull(incomingVer, storedVer).maxOrNull(),
-                presentation = storedCard.presentation ?: card.presentation,
-                expiresAt = storedCard.expiresAt ?: card.expiresAt,
-                requesterUserId = storedCard.requesterUserId ?: card.requesterUserId,
-                requesterAgentId = storedCard.requesterAgentId ?: card.requesterAgentId,
-                closedAt = storedCard.closedAt ?: card.closedAt,
-                closedBy = storedCard.closedBy ?: card.closedBy,
-                handledBy = storedCard.handledBy ?: card.handledBy,
-                seatOutcome = storedCard.seatOutcome ?: card.seatOutcome,
-            )
-        } else {
-            card.copy(
-                sourceServerId = card.sourceServerId ?: storedCard.sourceServerId,
-                targetServerName = card.targetServerName ?: storedCard.targetServerName,
-                confirmationVersion = listOfNotNull(incomingVer, storedVer).maxOrNull(),
-                presentation = card.presentation ?: storedCard.presentation,
-                expiresAt = card.expiresAt ?: storedCard.expiresAt,
-                requesterUserId = card.requesterUserId ?: storedCard.requesterUserId,
-                requesterAgentId = card.requesterAgentId ?: storedCard.requesterAgentId,
-                closedAt = card.closedAt ?: storedCard.closedAt,
-                closedBy = card.closedBy ?: storedCard.closedBy,
-                handledBy = card.handledBy ?: storedCard.handledBy,
-                seatOutcome = card.seatOutcome ?: storedCard.seatOutcome,
-            )
+    val isLegitimateReopen =
+        !isStaleOpenOverTerminal &&
+            storedState.lowercase() in ACTION_CARD_TERMINAL_STATES &&
+            incomingState.lowercase() !in ACTION_CARD_TERMINAL_STATES
+    val primary = if (isStaleOpenOverTerminal) storedCard else card
+    val fallback = if (isStaleOpenOverTerminal) card else storedCard
+    val merged = LinkedHashMap<String, JsonElement>(primary.size + ACTION_CARD_ONE_WAY_KEYS.size + 1)
+    primary.forEach { (k, v) -> merged[k] = v }
+    for (key in ACTION_CARD_ONE_WAY_KEYS) {
+        if (isLegitimateReopen && key in ACTION_CARD_CLOSURE_KEYS) continue
+        val current = merged[key]
+        val other = fallback[key]
+        if ((current == null || current is JsonNull) && other != null && other !is JsonNull) {
+            merged[key] = other
         }
+    }
+    val maxVer = listOfNotNull(incomingVer, storedVer).maxOrNull()
+    if (maxVer != null) {
+        merged["confirmationVersion"] = JsonPrimitive(maxVer)
+    }
+    val kept = JsonObject(merged)
     return if (kept == card) this else copy(fact = fact.copy(actionMetadata = kept))
+}
+
+/** Keeps the higher `message-card` revision when an older or unversioned card snapshot arrives out of order. */
+private fun CanonicalMessageEnvelopeV2.withStoredMessageCardRevision(
+    storedMessageCard: JsonObject?,
+): CanonicalMessageEnvelopeV2 {
+    val incomingCard = fact.actionMetadata?.takeIf { it.canonicalActionMetadataKindOrNull() == MESSAGE_CARD_KIND } ?: return this
+    if (storedMessageCard == null || storedMessageCard.canonicalActionMetadataKindOrNull() != MESSAGE_CARD_KIND) return this
+    val storedRev = storedMessageCard.jsonIntOrNull("revision")?.takeIf { it >= 1 } ?: return this
+    val incomingRev = incomingCard.jsonIntOrNull("revision")?.takeIf { it >= 1 }
+    return if (incomingRev == null || incomingRev < storedRev) {
+        copy(fact = fact.copy(actionMetadata = storedMessageCard))
+    } else {
+        this
+    }
 }
 
 private fun CanonicalMessageEnvelopeV2.withAggregatesFrom(

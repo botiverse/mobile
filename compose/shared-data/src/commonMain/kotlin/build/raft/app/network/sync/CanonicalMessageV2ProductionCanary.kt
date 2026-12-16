@@ -5,6 +5,10 @@ import build.raft.app.RaftCoreInternalApi
 import build.raft.app.canonical.message.CanonicalConversationContextWire
 import build.raft.app.canonical.message.CanonicalMessageRow
 import build.raft.app.canonical.message.MessageAggregateField
+import build.raft.app.data.DELEGATED_RECEIPT_KIND
+import build.raft.app.data.MAX_SNAPSHOT_JSON_DEPTH
+import build.raft.app.data.MESSAGE_UI_KIND
+import build.raft.app.data.isJsonDepthAndUtf8WithinBounds
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
@@ -23,10 +27,8 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.intOrNull
 
-/** Full schema-v6 is a separate apply gate; the V1 persisted envelope remains permanently ineligible. */
+/** Full schema-v7 is a separate apply gate; the V1 persisted envelope remains permanently ineligible. */
 const val CANONICAL_MESSAGE_FULL_V2_SOLE_APPLY_ELIGIBLE: Boolean = true
 
 /**
@@ -69,8 +71,6 @@ sealed interface CanonicalMessageV2SnapshotLoadResult {
         val coverage: CanonicalMessageV2Coverage? = null,
         /** Phase 2b: page rows that could not be stored; [coverage] is split around them. */
         val excludedSeqs: Set<Long> = emptySet(),
-        /** #proj-mobile:#687: unrecognized `actionMetadata.kind` values degraded to `null` during page decode. */
-        val degradedActionMetadataKindByFactId: Map<String, String> = emptyMap(),
     ) : CanonicalMessageV2SnapshotLoadResult
     data class Unavailable(val diagnostic: String) : CanonicalMessageV2SnapshotLoadResult
 }
@@ -713,18 +713,10 @@ private const val THREAD_JOIN_CONFIRMATION_BUFFER = 16
         ) ?: return CanonicalMessageV2AppendResult.Failed("write_failed")
         return when (result) {
             CanonicalMessageV2CommitResult.Committed -> {
-                converted.degradedActionMetadataKind?.let { kind ->
-                    CanonicalMessageV2DegradedActionMetadataRegistry.record(
-                        partition = scope.partition,
-                        scopeId = scope.scopeId,
-                        factId = envelope.fact.id,
-                        kind = kind,
-                    )
-                }
                 stateMutex.withLock { state.cursor = generationEngine.currentCursor(scope) ?: advanced }
                 logger(
                     "canonical_v2_canary written server=${scope.serverId} scope=${scope.scopeId} source=incremental" +
-                        scope.kindLabel() + converted.partialLabel() + converted.degradedActionMetadataLabel(),
+                        scope.kindLabel() + converted.partialLabel(),
                 )
                 CanonicalMessageV2AppendResult.Committed
             }
@@ -826,21 +818,13 @@ private const val THREAD_JOIN_CONFIRMATION_BUFFER = 16
                 CanonicalMessageV2CanaryOutcome.Held("canonical_v2_write_failed")
             }
             CanonicalMessageV2CommitResult.Committed -> {
-                converted.degradedActionMetadataKind?.let { kind ->
-                    CanonicalMessageV2DegradedActionMetadataRegistry.record(
-                        partition = scope.partition,
-                        scopeId = scope.scopeId,
-                        factId = converted.envelope.fact.id,
-                        kind = kind,
-                    )
-                }
                 stateMutex.withLock {
                     state.cursor = generationEngine.currentCursor(scope) ?: cursor
                     state.recordCommitted(delivery)
                 }
                 logger(
                     "canonical_v2_canary written server=${scope.serverId} scope=${scope.scopeId} source=updated" +
-                        scope.kindLabel() + converted.partialLabel() + converted.degradedActionMetadataLabel(),
+                        scope.kindLabel() + converted.partialLabel(),
                 )
                 CanonicalMessageV2CanaryOutcome.Committed
             }
@@ -1626,16 +1610,10 @@ private fun replyParentMismatchOrNull(
     /**
      * [unknownFields] (task #14a, only with `allowPartial`): the allowed aggregates the frame did not carry;
      * the envelope holds neutral placeholders for them. Empty = a full fact.
-     *
-     * [degradedActionMetadataKind] (#proj-mobile:#687 / #raft-architecture:#79): when the producer carried an
-     * `actionMetadata` object whose `kind` is not in the schema-v6 closed set (`action-card` / `forwarded-bundle`),
-     * the message is still persisted with `actionMetadata = null` (ordinary message, no hole in `rejectedSeqs`) and
-     * the unrecognized `kind` is recorded here so it can be counted and refreshed once schema v7 covers it.
      */
     data class Converted(
         val envelope: CanonicalMessageEnvelopeV2,
         val unknownFields: Set<MessageAggregateField> = emptySet(),
-        val degradedActionMetadataKind: String? = null,
     ) : CanonicalMessageV2EnvelopeConversion
 
     data class NotFull(val detail: String) : CanonicalMessageV2EnvelopeConversion
@@ -1648,135 +1626,6 @@ private fun replyParentMismatchOrNull(
 @RaftCoreInternalApi fun CanonicalMessageV2EnvelopeConversion.Converted.partialLabel(): String =
     if (unknownFields.isEmpty()) ""
     else " partial=" + CANONICAL_MESSAGE_V2_ALLOWED_UNKNOWN_FRAME_AGGREGATES.filter { it in unknownFields }.joinToString(",") { it.name }
-
-/** ` degraded_action_kind=<kind>` when an unrecognized `actionMetadata.kind` was degraded to `null`. */
-@RaftCoreInternalApi fun CanonicalMessageV2EnvelopeConversion.Converted.degradedActionMetadataLabel(): String =
-    degradedActionMetadataKind?.let { " degraded_action_kind=${sanitizeDegradedActionMetadataKind(it)}" }.orEmpty()
-
-/** ` degraded_action_kinds=<kind>:<count>,...` for a page/batch commit with degraded kinds, else `""`. */
-@RaftCoreInternalApi fun formatDegradedActionMetadataKindsSummary(kindsByFactId: Map<String, String>): String {
-    if (kindsByFactId.isEmpty()) return ""
-    val counts = LinkedHashMap<String, Int>()
-    kindsByFactId.values.forEach { raw ->
-        val safe = sanitizeDegradedActionMetadataKind(raw)
-        counts[safe] = (counts[safe] ?: 0) + 1
-    }
-    return " degraded_action_kinds=" + counts.entries.sortedBy { it.key }.joinToString(",") { (k, v) -> "$k:$v" }
-}
-
-private const val DEGRADED_ACTION_KIND_MAX_LEN = 64
-
-private fun sanitizeDegradedActionMetadataKind(raw: String): String {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return "unknown"
-    val capped = if (trimmed.length > DEGRADED_ACTION_KIND_MAX_LEN) trimmed.substring(0, DEGRADED_ACTION_KIND_MAX_LEN) else trimmed
-    return buildString(capped.length) {
-        for (ch in capped) {
-            append(if (ch.isLetterOrDigit() || ch == '-' || ch == '_' || ch == '.' || ch == ':') ch else '_')
-        }
-    }
-}
-
-/**
- * Process-local bounded record of V2 durable rows whose unrecognized `actionMetadata.kind` was degraded to `null`
- * at the schema-v6 write gate (#proj-mobile:#687 / #raft-architecture:#79). Keeps per-row kinds (bounded LRU) so
- * scopes can see which rows need refresh when schema v7 lands, plus monotonic per-kind counts for diagnostics.
- */
-@RaftCoreInternalApi object CanonicalMessageV2DegradedActionMetadataRegistry {
-    private const val MAX_TRACKED_ROWS = 2048
-    private const val MAX_TRACKED_KINDS = 128
-    private const val OVERFLOW_KIND = "other"
-
-    private data class RowKey(
-        val partition: DurablePartitionKey,
-        val scopeId: String,
-        val factId: String,
-    )
-
-    private val lock = SynchronizedObject()
-    private val rows = LinkedHashMap<RowKey, String>()
-    private val counts = LinkedHashMap<String, Long>()
-
-    fun record(partition: DurablePartitionKey, scopeId: String, factId: String, kind: String) {
-        val safeKind = sanitizeDegradedActionMetadataKind(kind)
-        val key = RowKey(partition = partition, scopeId = scopeId, factId = factId)
-        synchronized(lock) {
-            rows.remove(key)
-            rows[key] = safeKind
-            while (rows.size > MAX_TRACKED_ROWS) {
-                rows.remove(rows.keys.first())
-            }
-            val countKey = if (safeKind in counts || counts.size < MAX_TRACKED_KINDS) safeKind else OVERFLOW_KIND
-            counts[countKey] = (counts[countKey] ?: 0L) + 1L
-        }
-    }
-
-    fun recordBatch(partition: DurablePartitionKey, scopeId: String, kindsByFactId: Map<String, String>) {
-        if (kindsByFactId.isEmpty()) return
-        synchronized(lock) {
-            kindsByFactId.forEach { (factId, rawKind) ->
-                val safeKind = sanitizeDegradedActionMetadataKind(rawKind)
-                val key = RowKey(partition = partition, scopeId = scopeId, factId = factId)
-                rows.remove(key)
-                rows[key] = safeKind
-                while (rows.size > MAX_TRACKED_ROWS) {
-                    rows.remove(rows.keys.first())
-                }
-                val countKey = if (safeKind in counts || counts.size < MAX_TRACKED_KINDS) safeKind else OVERFLOW_KIND
-                counts[countKey] = (counts[countKey] ?: 0L) + 1L
-            }
-        }
-    }
-
-    fun recordedKind(partition: DurablePartitionKey, scopeId: String, factId: String): String? =
-        synchronized(lock) { rows[RowKey(partition, scopeId, factId)] }
-
-    fun recordedFactsInScope(partition: DurablePartitionKey, scopeId: String): Map<String, String> =
-        synchronized(lock) {
-            buildMap {
-                rows.forEach { (key, kind) ->
-                    if (key.partition == partition && key.scopeId == scopeId) put(key.factId, kind)
-                }
-            }
-        }
-
-    fun countsByKind(): Map<String, Long> = synchronized(lock) { LinkedHashMap(counts) }
-
-    fun clearPartition(partition: DurablePartitionKey) {
-        synchronized(lock) {
-            val toRemove = rows.keys.filter { it.partition == partition }
-            toRemove.forEach { rows.remove(it) }
-        }
-    }
-
-    fun clearScopes(scopes: Set<SyncScopeKey>) {
-        if (scopes.isEmpty()) return
-        val scopePairs = scopes.mapTo(hashSetOf()) { it.partition to it.scopeId }
-        synchronized(lock) {
-            val toRemove = rows.keys.filter { (it.partition to it.scopeId) in scopePairs }
-            toRemove.forEach { rows.remove(it) }
-        }
-    }
-
-    fun clearPrincipal(environmentId: String? = null, principalId: String? = null) {
-        val cleanEnv = environmentId?.trim()?.takeIf { it.isNotEmpty() }
-        val cleanPrincipal = principalId?.trim()?.takeIf { it.isNotEmpty() }
-        synchronized(lock) {
-            val toRemove = rows.keys.filter { key ->
-                (cleanEnv == null || key.partition.environmentId == cleanEnv) &&
-                    (cleanPrincipal == null || key.partition.principalId == cleanPrincipal)
-            }
-            toRemove.forEach { rows.remove(it) }
-        }
-    }
-
-    fun clearForTests() {
-        synchronized(lock) {
-            rows.clear()
-            counts.clear()
-        }
-    }
-}
 
 /**
  * The optional aggregates a realtime frame must carry (explicit wire keys) before it can become a full-V2
@@ -1853,27 +1702,10 @@ private fun sanitizeDegradedActionMetadataKind(raw: String): String {
         ) as? ReactionNormalizationOutcome.Normalized ?: return notFull("invalid=reactions")
         normalized.value.sharedFact
     }
-    val actionResolution = resolveCanonicalActionMetadataProducer(row.actionMetadata)
-    val actionMetadata: CanonicalActionMetadataV2?
-    val degradedActionMetadataKind: String?
-    when (actionResolution) {
-        CanonicalActionMetadataProducerResolution.None -> {
-            actionMetadata = null
-            degradedActionMetadataKind = null
-        }
-        is CanonicalActionMetadataProducerResolution.Supported -> {
-            actionMetadata = actionResolution.value
-            degradedActionMetadataKind = null
-        }
-        is CanonicalActionMetadataProducerResolution.UnknownKind -> {
-            // #proj-mobile:#687 / #raft-architecture:#79: do not drop rows with unrecognized
-            // `actionMetadata.kind` into `rejectedSeqs` (which leaves durable holes and causes
-            // full-row inserts on reopen). Persist as an ordinary schema-v6 row (`actionMetadata = null`)
-            // and record the kind so the row can be refreshed once schema v7 covers it.
-            actionMetadata = null
-            degradedActionMetadataKind = actionResolution.kind
-        }
-        CanonicalActionMetadataProducerResolution.Invalid -> return notFull("invalid=actionMetadata")
+    val actionMetadata = when (val actionResolution = normalizeCanonicalActionMetadataForV7Storage(row.actionMetadata)) {
+        CanonicalActionMetadataV7StorageResult.None -> null
+        is CanonicalActionMetadataV7StorageResult.Stored -> actionResolution.value
+        CanonicalActionMetadataV7StorageResult.Invalid -> return notFull("invalid=actionMetadata")
     }
     val fact = CanonicalMessageNodeV2(
         id = row.id,
@@ -1925,7 +1757,6 @@ private fun sanitizeDegradedActionMetadataKind(raw: String): String {
             CanonicalMessageV2EnvelopeConversion.Converted(
                 envelope = normalized.envelope,
                 unknownFields = unknown,
-                degradedActionMetadataKind = degradedActionMetadataKind,
             )
         is CanonicalMessageV2NormalizationResult.Rejected -> notFull("invalid=normalize:${normalized.diagnostic}")
     }
@@ -1949,25 +1780,6 @@ private val canonicalV2ProducerJson = Json {
 private data class CanonicalActionMetadataProducer(
     val kind: String? = null,
     val version: Int? = null,
-    val action: CanonicalActionCardActionV2? = null,
-    val state: String = "prepared",
-    val executedAt: String? = null,
-    val executedByUserName: String? = null,
-    val executedByUserId: String? = null,
-    /** Read key by key ([toCanonicalActionCardResultV2OrNull]): a key its kind does not take is dropped. */
-    val result: JsonElement? = null,
-    val sourceServerId: String? = null,
-    val targetServerName: String? = null,
-    val confirmationVersion: Int? = null,
-    val presentation: JsonElement? = null,
-    val expiresAt: String? = null,
-    val requesterUserId: String? = null,
-    val requesterAgentId: String? = null,
-    val answererCanClose: JsonElement? = null,
-    val closedAt: String? = null,
-    val closedBy: JsonElement? = null,
-    val handledBy: JsonElement? = null,
-    val seatOutcome: JsonElement? = null,
     val forwardedItems: List<CanonicalForwardedBundleProducerItem> = emptyList(),
 )
 
@@ -2014,127 +1826,203 @@ private data class CanonicalForwardedAttachmentProducer(
     val height: Int? = null,
 )
 
-private sealed interface CanonicalActionMetadataProducerResolution {
-    data object None : CanonicalActionMetadataProducerResolution
+@RaftCoreInternalApi sealed interface CanonicalActionMetadataV7StorageResult {
+    data object None : CanonicalActionMetadataV7StorageResult
 
-    data class Supported(val value: CanonicalActionMetadataV2) : CanonicalActionMetadataProducerResolution
+    data class Stored(val value: JsonObject) : CanonicalActionMetadataV7StorageResult
 
-    data class UnknownKind(val kind: String) : CanonicalActionMetadataProducerResolution
-
-    data object Invalid : CanonicalActionMetadataProducerResolution
+    data object Invalid : CanonicalActionMetadataV7StorageResult
 }
 
-private fun resolveCanonicalActionMetadataProducer(element: JsonElement?): CanonicalActionMetadataProducerResolution {
-    if (element == null || element is JsonNull) return CanonicalActionMetadataProducerResolution.None
-    val root = element as? JsonObject ?: return CanonicalActionMetadataProducerResolution.Invalid
-    val kind = (root["kind"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
-        ?: return CanonicalActionMetadataProducerResolution.Invalid
-    if (kind == "action-card" || kind == "forwarded-bundle") {
-        val supported = element.toCanonicalActionMetadataV2OrNull()
-            ?: return CanonicalActionMetadataProducerResolution.Invalid
-        return CanonicalActionMetadataProducerResolution.Supported(supported)
+/**
+ * Schema v7 (#raft-architecture:#79) write-boundary normalization for `fact.actionMetadata`.
+ *
+ * The storage layer does NOT maintain an allowlist of `actionMetadata.kind` values: any JSON object
+ * carrying a non-blank string `kind` is stored as opaque JSON, and each kind is parsed at render
+ * time (unknown or unparseable kinds fall back to `message.content`). Only three kinds have
+ * storage-layer sanitization rules:
+ * 1. `delegated-receipt`: strip viewer-scoped `retractable` from `delegatedReceipt` and every
+ *    element of `delegatedReceipts` before persistence.
+ * 2. `message-ui`: omit `snapshot` when its serialized UTF-8 byte length exceeds
+ *    [CANONICAL_V7_MESSAGE_UI_MAX_SNAPSHOT_BYTES] (64 KiB) or the JSON nesting guard, preserving
+ *    the rest of the envelope so it is fetched on display.
+ * 3. `forwarded-bundle`: preserve R27 by stripping receiver-private `sourceMessageId` and
+ *    `provenanceState` and keeping only public non-DM navigation pointers (`publicSource*`).
+ */
+@RaftCoreInternalApi fun normalizeCanonicalActionMetadataForV7Storage(
+    element: JsonElement?,
+): CanonicalActionMetadataV7StorageResult {
+    if (element == null || element is JsonNull) return CanonicalActionMetadataV7StorageResult.None
+    val root = element as? JsonObject ?: return CanonicalActionMetadataV7StorageResult.Invalid
+    val rawKind = (root["kind"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        ?: return CanonicalActionMetadataV7StorageResult.Invalid
+    val kind = rawKind.trim().takeIf { it.isNotEmpty() }
+        ?: return CanonicalActionMetadataV7StorageResult.Invalid
+    val normalizedRoot =
+        if (rawKind == kind) {
+            root
+        } else {
+            JsonObject(LinkedHashMap(root).apply { put("kind", JsonPrimitive(kind)) })
+        }
+    val sanitized = when (kind) {
+        DELEGATED_RECEIPT_KIND -> stripDelegatedReceiptRetractable(normalizedRoot)
+        MESSAGE_UI_KIND -> capMessageUiSnapshotForStorage(normalizedRoot)
+        "forwarded-bundle" -> sanitizeForwardedBundleForStorage(normalizedRoot)
+        else -> normalizedRoot
     }
-    return CanonicalActionMetadataProducerResolution.UnknownKind(kind)
+    return CanonicalActionMetadataV7StorageResult.Stored(sanitized)
 }
 
-private fun JsonElement?.toCanonicalActionMetadataV2OrNull(): CanonicalActionMetadataV2? {
+private fun stripDelegatedReceiptRetractable(root: JsonObject): JsonObject {
+    fun stripEntry(element: JsonElement): JsonElement {
+        val obj = element as? JsonObject ?: return element
+        if ("retractable" !in obj) return obj
+        val copy = LinkedHashMap<String, JsonElement>(obj.size)
+        obj.forEach { (k, v) -> if (k != "retractable") copy[k] = v }
+        return JsonObject(copy)
+    }
+
+    var changed = false
+    val copy = LinkedHashMap<String, JsonElement>(root.size)
+    root.forEach { (k, v) ->
+        val next = when (k) {
+            "delegatedReceipt" -> stripEntry(v)
+            "delegatedReceipts" ->
+                if (v is JsonArray) JsonArray(v.map(::stripEntry)) else v
+            else -> v
+        }
+        if (next != v) changed = true
+        copy[k] = next
+    }
+    return if (changed) JsonObject(copy) else root
+}
+
+private fun capMessageUiSnapshotForStorage(root: JsonObject): JsonObject {
+    val snapshot = root["snapshot"] ?: return root
+    val keepSnapshot =
+        snapshot !is JsonNull &&
+            isJsonDepthAndUtf8WithinBounds(
+                root = snapshot,
+                maxDepth = MAX_SNAPSHOT_JSON_DEPTH,
+                maxUtf8Bytes = CANONICAL_V7_MESSAGE_UI_MAX_SNAPSHOT_BYTES,
+            )
+    if (keepSnapshot) return root
+    val copy = LinkedHashMap<String, JsonElement>(root.size)
+    root.forEach { (k, v) -> if (k != "snapshot") copy[k] = v }
+    return JsonObject(copy)
+}
+
+private val FORBIDDEN_FORWARDED_PROVENANCE_KEYS: Set<String> = setOf(
+    "sourceMessageId",
+    "provenanceState",
+    "sourceTargetId",
+    "sourceThreadId",
+    "parentChannelId",
+    "sourceTaskId",
+    "sourceTaskNumber",
+    "sourceTaskTitle",
+    "sourceServerId",
+    "destinationTargetId",
+    "forwardedBy",
+    "forwardedAt",
+)
+
+private fun sanitizeForwardedBundleForStorage(root: JsonObject): JsonObject {
+    if ("forwardedItems" in root) {
+        root.toCanonicalForwardedBundleV2OrNull()?.let { return it.toJsonObject() }
+    }
+    return stripForwardedPrivatePointers(root, inSourceTargetSnapshot = false) as JsonObject
+}
+
+private fun stripForwardedPrivatePointers(
+    element: JsonElement,
+    inSourceTargetSnapshot: Boolean,
+): JsonElement =
+    when (element) {
+        is JsonObject -> {
+            val copy = LinkedHashMap<String, JsonElement>(element.size)
+            element.forEach { (k, v) ->
+                if (k in FORBIDDEN_FORWARDED_PROVENANCE_KEYS) return@forEach
+                if (inSourceTargetSnapshot && k == "id") return@forEach
+                copy[k] = stripForwardedPrivatePointers(v, inSourceTargetSnapshot = k == "sourceTargetSnapshot")
+            }
+            JsonObject(copy)
+        }
+        is JsonArray -> JsonArray(element.map { stripForwardedPrivatePointers(it, inSourceTargetSnapshot = false) })
+        else -> element
+    }
+
+private fun JsonElement?.toCanonicalForwardedBundleV2OrNull(): CanonicalActionMetadataV2.ForwardedBundle? {
     val element = this ?: return null
-    if (!element.hasSupportedCanonicalActionProducerShape()) return null
+    if (!element.hasSupportedCanonicalForwardedProducerShape()) return null
     val producer = runCatching {
         canonicalV2ProducerJson.decodeFromJsonElement(
             CanonicalActionMetadataProducer.serializer(),
-            element.withKnownActionCardKeysOnly().withKnownForwardedKeysOnly(),
+            element.withKnownForwardedKeysOnly(),
         )
     }.getOrNull() ?: return null
-    return when (producer.kind) {
-        "action-card" -> {
-            val action = producer.action ?: return null
-            if (action.type.isBlank()) return null
-            CanonicalActionMetadataV2.ActionCard(
-                version = producer.version,
-                action = action,
-                state = producer.state,
-                executedAt = producer.executedAt,
-                executedByUserName = producer.executedByUserName,
-                result = producer.result.toCanonicalActionCardResultV2OrNull(),
-                sourceServerId = producer.sourceServerId?.takeIf { it.isCanonicalV2Value() },
-                targetServerName = producer.targetServerName?.trim()?.takeIf { it.isNotEmpty() },
-                confirmationVersion = producer.confirmationVersion?.takeIf { it >= 0 },
-                presentation = producer.presentation as? JsonObject,
-                executedByUserId = producer.executedByUserId?.takeIf { it.isCanonicalV2Value() },
-                expiresAt = producer.expiresAt?.trim()?.takeIf { it.isNotEmpty() },
-                requesterUserId = producer.requesterUserId?.takeIf { it.isCanonicalV2Value() },
-                requesterAgentId = producer.requesterAgentId?.takeIf { it.isCanonicalV2Value() },
-                answererCanClose = (producer.answererCanClose as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull,
-                closedAt = producer.closedAt?.trim()?.takeIf { it.isNotEmpty() },
-                closedBy = producer.closedBy as? JsonObject,
-                handledBy = producer.handledBy as? JsonObject,
-                seatOutcome = producer.seatOutcome as? JsonObject,
+    if (producer.kind != "forwarded-bundle") return null
+    return CanonicalActionMetadataV2.ForwardedBundle(
+        version = producer.version,
+        items = producer.forwardedItems.mapIndexed { fallbackIndex, item ->
+            val target = item.sourceTargetSnapshot
+            val isPublicNonDmAvailable =
+                item.provenanceState == "available" &&
+                    target?.labelVisibility == "public" &&
+                    target.type != "dm"
+            val publicChannelId =
+                if (!isPublicNonDmAvailable) {
+                    null
+                } else if (target?.type == "thread") {
+                    item.parentChannelId?.trim()?.takeIf { it.isNotEmpty() && !item.sourceThreadId.isNullOrBlank() }
+                } else {
+                    item.sourceTargetId?.trim()?.takeIf { it.isNotEmpty() }
+                }
+            val publicMessageId =
+                if (isPublicNonDmAvailable && publicChannelId != null) {
+                    item.sourceMessageId?.trim()?.takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
+            val publicTaskTitle =
+                if (isPublicNonDmAvailable && target?.type == "task") {
+                    item.sourceTaskTitle?.trim()?.takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
+            CanonicalForwardedBundleItemV2(
+                index = item.index ?: fallbackIndex,
+                author = item.sourceAuthorSnapshot?.let {
+                    CanonicalForwardedAuthorSnapshotV2(
+                        type = it.type,
+                        name = it.name,
+                        uniqueName = it.uniqueName,
+                        id = it.id?.trim()?.takeIf { cleanId -> cleanId.isNotEmpty() },
+                    )
+                },
+                createdAt = item.sourceCreatedAt,
+                target = target?.let {
+                    CanonicalForwardedTargetSnapshotV2(it.type, it.label, it.labelVisibility)
+                },
+                content = item.contentSnapshot,
+                attachments = item.attachmentSnapshots.map { attachment ->
+                    CanonicalForwardedAttachmentSnapshotV2(
+                        filename = attachment.filename,
+                        mimeType = attachment.mimeType,
+                        id = attachment.id?.trim()?.takeIf { cleanId -> cleanId.isNotEmpty() },
+                        width = attachment.width?.takeIf { width -> width > 0 },
+                        height = attachment.height?.takeIf { height -> height > 0 },
+                    )
+                },
+                sourceMessageSeq = item.sourceMessageSeq?.takeIf { it >= 0L },
+                sourceIsThreadParent = item.sourceIsThreadParent,
+                attachmentPolicy = item.attachmentPolicy?.trim()?.takeIf { it.isNotEmpty() },
+                publicSourceChannelId = publicChannelId?.takeIf { publicMessageId != null },
+                publicSourceMessageId = publicMessageId,
+                publicSourceTaskTitle = publicTaskTitle,
             )
-        }
-        "forwarded-bundle" -> CanonicalActionMetadataV2.ForwardedBundle(
-            version = producer.version,
-            items = producer.forwardedItems.mapIndexed { fallbackIndex, item ->
-                val target = item.sourceTargetSnapshot
-                val isPublicNonDmAvailable =
-                    item.provenanceState == "available" &&
-                        target?.labelVisibility == "public" &&
-                        target.type != "dm"
-                val publicChannelId =
-                    if (!isPublicNonDmAvailable) {
-                        null
-                    } else if (target?.type == "thread") {
-                        item.parentChannelId?.trim()?.takeIf { it.isNotEmpty() && !item.sourceThreadId.isNullOrBlank() }
-                    } else {
-                        item.sourceTargetId?.trim()?.takeIf { it.isNotEmpty() }
-                    }
-                val publicMessageId =
-                    if (isPublicNonDmAvailable && publicChannelId != null) {
-                        item.sourceMessageId?.trim()?.takeIf { it.isNotEmpty() }
-                    } else {
-                        null
-                    }
-                val publicTaskTitle =
-                    if (isPublicNonDmAvailable && target?.type == "task") {
-                        item.sourceTaskTitle?.trim()?.takeIf { it.isNotEmpty() }
-                    } else {
-                        null
-                    }
-                CanonicalForwardedBundleItemV2(
-                    index = item.index ?: fallbackIndex,
-                    author = item.sourceAuthorSnapshot?.let {
-                        CanonicalForwardedAuthorSnapshotV2(
-                            type = it.type,
-                            name = it.name,
-                            uniqueName = it.uniqueName,
-                            id = it.id?.trim()?.takeIf { cleanId -> cleanId.isNotEmpty() },
-                        )
-                    },
-                    createdAt = item.sourceCreatedAt,
-                    target = target?.let {
-                        CanonicalForwardedTargetSnapshotV2(it.type, it.label, it.labelVisibility)
-                    },
-                    content = item.contentSnapshot,
-                    attachments = item.attachmentSnapshots.map { attachment ->
-                        CanonicalForwardedAttachmentSnapshotV2(
-                            filename = attachment.filename,
-                            mimeType = attachment.mimeType,
-                            id = attachment.id?.trim()?.takeIf { cleanId -> cleanId.isNotEmpty() },
-                            width = attachment.width?.takeIf { width -> width > 0 },
-                            height = attachment.height?.takeIf { height -> height > 0 },
-                        )
-                    },
-                    sourceMessageSeq = item.sourceMessageSeq?.takeIf { it >= 0L },
-                    sourceIsThreadParent = item.sourceIsThreadParent,
-                    attachmentPolicy = item.attachmentPolicy?.trim()?.takeIf { it.isNotEmpty() },
-                    publicSourceChannelId = publicChannelId?.takeIf { publicMessageId != null },
-                    publicSourceMessageId = publicMessageId,
-                    publicSourceTaskTitle = publicTaskTitle,
-                )
-            },
-        )
-        else -> null
-    }
+        }.sortedBy(CanonicalForwardedBundleItemV2::index),
+    )
 }
 
 /** The canonical-V2 scalar requirements a row breaks, by name (empty = all hold). */
@@ -2159,46 +2047,21 @@ private fun CanonicalMessageRow.invalidCanonicalV2Scalars(): List<String> = buil
 
 private fun String.isCanonicalV2Value(): Boolean = isNotBlank() && this == trim()
 
-private fun JsonElement.hasSupportedCanonicalActionProducerShape(): Boolean {
+private fun JsonElement.hasSupportedCanonicalForwardedProducerShape(): Boolean {
     val root = this as? JsonObject ?: return false
-    val kind = (root["kind"] as? JsonPrimitive)?.content
-    return when (kind) {
-        // Lenient by key (task #43): a key the fact does not carry is dropped
-        // ([withKnownActionCardKeysOnly], [toCanonicalActionCardResultV2OrNull]), never the card.
-        "action-card" -> root["action"] is JsonObject
-        // Lenient by key too (AppFather 11-05): every forward carries keys the fact does not
-        // (`forwardedBy`, `forwardedAt`, `destinationTargetId`; per item `sourceIsThreadParent`,
-        // `sourceMessageSeq`, `attachmentPolicy`, the source ids; attachment `id` / size / dimensions),
-        // so the exact-key check failed every forwarded message and marked its window discontinuous.
-        // Only the shape is checked here; [withKnownForwardedKeysOnly] drops the rest.
-        "forwarded-bundle" -> {
-            val items = root["forwardedItems"] as? JsonArray ?: return false
-            items.all { itemElement ->
-                val item = itemElement as? JsonObject ?: return@all false
-                val author = item["sourceAuthorSnapshot"]
-                if (author != null && author !is JsonNull && author !is JsonObject) return@all false
-                val target = item["sourceTargetSnapshot"]
-                if (target != null && target !is JsonNull && target !is JsonObject) return@all false
-                val attachments = item["attachmentSnapshots"] as? JsonArray ?: return@all false
-                attachments.all { it is JsonObject }
-            }
-        }
-        else -> false
+    if ((root["kind"] as? JsonPrimitive)?.content != "forwarded-bundle") return false
+    val items = root["forwardedItems"] as? JsonArray ?: return false
+    return items.all { itemElement ->
+        val item = itemElement as? JsonObject ?: return@all false
+        val author = item["sourceAuthorSnapshot"]
+        if (author != null && author !is JsonNull && author !is JsonObject) return@all false
+        val target = item["sourceTargetSnapshot"]
+        if (target != null && target !is JsonNull && target !is JsonObject) return@all false
+        val attachments = item["attachmentSnapshots"] as? JsonArray ?: return@all false
+        attachments.all { it is JsonObject }
     }
 }
 
-/**
- * The producer card's root and action with only the keys the fact knows. Before task #43 any other key
- * refused the whole card, so a done feedback card (action `feedbackType` / `message`, result `ticketId` /
- * `reference` / `source`) never reached the V2 store, and neither did the page or the realtime window it
- * was in. Dropped keys: the conversion bookkeeping (`conversionJobId`, `conversionEpoch`, `reconfirmedAt`;
- * the card's `state` already says frozen / reconfirm_required) and whatever a newer server adds.
- */
-/**
- * A forwarded bundle with only the keys the fact knows ([FORWARDED_ROOT_KEYS] and the item, author,
- * target and attachment sets); the server's other keys are for the web and the app's own forward card
- * (ForwardMessageParser reads them from the message row, not from here).
- */
 private fun JsonElement.withKnownForwardedKeysOnly(): JsonElement {
     val root = this as? JsonObject ?: return this
     if ((root["kind"] as? JsonPrimitive)?.content != "forwarded-bundle") return this
@@ -2219,88 +2082,6 @@ private fun JsonElement.withKnownForwardedKeysOnly(): JsonElement {
     return JsonObject(kept)
 }
 
-private fun JsonElement.withKnownActionCardKeysOnly(): JsonElement {
-    val root = this as? JsonObject ?: return this
-    if ((root["kind"] as? JsonPrimitive)?.content != "action-card") return this
-    val action = root["action"] as? JsonObject
-    return JsonObject(
-        root.filterKeys(ACTION_CARD_ROOT_KEYS::contains).let { kept ->
-            if (action == null) kept else kept + ("action" to JsonObject(action.filterKeys(ACTION_CARD_ACTION_KEYS::contains)))
-        },
-    )
-}
-
-/**
- * The producer `result` keyed by its kind ([CANONICAL_ACTION_CARD_RESULT_KEYS_BY_KIND]). A key the kind
- * does not take, or one whose value has the wrong type, is dropped; a result without a usable `kind` is
- * dropped (the card stays, without a result). Wire `null` on an optional key is absent in the fact.
- */
-private fun JsonElement?.toCanonicalActionCardResultV2OrNull(): CanonicalActionCardResultV2? {
-    val result = this as? JsonObject ?: return null
-    val kind = (result["kind"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        ?.takeIf { it.isCanonicalV2Value() } ?: return null
-    val allowed = CANONICAL_ACTION_CARD_RESULT_KEYS_BY_KIND[kind] ?: setOf("kind")
-    fun string(key: String): String? =
-        if (key !in allowed) null else (result[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
-    fun strings(key: String): List<String>? {
-        if (key !in allowed) return null
-        val array = result[key] as? JsonArray ?: return null
-        return array.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: return null }
-    }
-    fun boolean(key: String): Boolean? =
-        if (key !in allowed) null else (result[key] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
-    fun int(key: String): Int? =
-        if (key !in allowed) null else (result[key] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
-    return CanonicalActionCardResultV2(
-        kind = kind,
-        id = string("id"),
-        name = string("name"),
-        channelId = string("channelId"),
-        channelName = string("channelName"),
-        addedHumanIds = strings("addedHumanIds").orEmpty(),
-        addedAgentIds = strings("addedAgentIds").orEmpty(),
-        mode = string("mode"),
-        requestId = string("requestId"),
-        grantId = string("grantId"),
-        mcpServerId = string("mcpServerId"),
-        serverId = string("serverId"),
-        agentId = string("agentId"),
-        agentName = string("agentName"),
-        clientId = string("clientId"),
-        clientKey = string("clientKey"),
-        clientName = string("clientName"),
-        ownerAgentId = string("ownerAgentId"),
-        ownerAgentName = string("ownerAgentName"),
-        returnUrl = string("returnUrl"),
-        homepageUrl = string("homepageUrl"),
-        agentManifestUrl = string("agentManifestUrl"),
-        setupUrl = string("setupUrl"),
-        setupDescription = string("setupDescription"),
-        scopes = strings("scopes"),
-        unsafeDemoUrlOverride = boolean("unsafeDemoUrlOverride"),
-        ticketId = string("ticketId"),
-        reference = string("reference"),
-        source = string("source"),
-        targetMachineId = string("targetMachineId"),
-        addresses = int("addresses"),
-        batchId = string("batchId"),
-        state = string("state"),
-        outcome = string("outcome"),
-    )
-}
-
-private val ACTION_CARD_ROOT_KEYS = setOf(
-    "kind", "version", "action", "state", "executedAt", "executedByUserName", "result",
-    // Carried into the fact as optional keys (manifest v8; executedByUserId v9; lifecycle v10).
-    "sourceServerId", "targetServerName", "confirmationVersion", "presentation", "executedByUserId",
-    "expiresAt", "requesterUserId", "requesterAgentId", "answererCanClose", "closedAt", "closedBy",
-    "handledBy", "seatOutcome",
-)
-private val ACTION_CARD_ACTION_KEYS = setOf(
-    "type", "name", "description", "visibility", "channel", "suggestedComputer", "requiredComputer",
-    "humans", "agents", "initialHumans", "initialAgents", "draftHint", "requestId", "agentId",
-    "agentName", "clientId", "clientKey", "clientName", "scopes",
-)
 private val FORWARDED_ROOT_KEYS = setOf("kind", "version", "forwardedItems")
 private val FORWARDED_ITEM_KEYS = setOf(
     "index", "sourceMessageSeq", "sourceIsThreadParent", "sourceTargetId", "sourceThreadId",
