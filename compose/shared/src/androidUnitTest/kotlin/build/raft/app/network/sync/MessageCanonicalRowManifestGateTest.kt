@@ -1,6 +1,9 @@
 package build.raft.app.network.sync
 
+import build.raft.app.RaftCoreInternalApi
+import build.raft.app.canonical.message.CanonicalConversationContextWire
 import build.raft.app.canonical.message.CanonicalMessageRow
+import build.raft.app.data.realtime.ConversationContextWireDto
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -40,13 +43,20 @@ class MessageCanonicalRowManifestGateTest {
             .map { it["name"]!!.jsonPrimitive.content }
             .toSet()
 
-    private fun canonicalRowFieldNames(): Set<String> =
-        CanonicalMessageRow::class.java.declaredFields
+    private fun canonicalRowFieldNames(): Set<String> = declaredFieldNames(CanonicalMessageRow::class.java)
+
+    private fun declaredFieldNames(clazz: Class<*>): Set<String> =
+        clazz.declaredFields
             .asSequence()
             .filterNot { it.isSynthetic }
             .map { it.name }
             .filterNot { it.startsWith("$") }
             .filterNot { it == "Companion" || it == "serialVersionUID" }
+            .toSet()
+
+    private fun nestedShapeFieldNames(shapeName: String): Set<String> =
+        manifest["nestedWireShapes"]!!.jsonObject[shapeName]!!.jsonArray
+            .map { it.jsonObject["name"]!!.jsonPrimitive.content }
             .toSet()
 
     @Test
@@ -57,6 +67,31 @@ class MessageCanonicalRowManifestGateTest {
             canonical, row,
             "CanonicalMessageRow field set must EQUAL the manifest canonical set (21). Missing from row " +
                 "(manifest-has/row-no): ${canonical - row}. Extra on row (row-has/manifest-no): ${row - canonical}.",
+        )
+    }
+
+    @OptIn(RaftCoreInternalApi::class)
+    @Test
+    fun canonicalConversationContextFieldsEqualManifestAndWireDto() {
+        val manifestFields = nestedShapeFieldNames("conversationContext")
+        val canonicalFields = declaredFieldNames(CanonicalConversationContextWire::class.java)
+        val codecFields = declaredFieldNames(CanonicalConversationContextV1::class.java)
+        val wireDtoFields = declaredFieldNames(ConversationContextWireDto::class.java)
+        assertEquals(
+            manifestFields, canonicalFields,
+            "CanonicalConversationContextWire must equal manifest nestedWireShapes.conversationContext. " +
+                "Missing from canonical: ${manifestFields - canonicalFields}. Extra on canonical: ${canonicalFields - manifestFields}.",
+        )
+        assertEquals(
+            canonicalFields, codecFields,
+            "CanonicalConversationContextV1 codec must persist every CanonicalConversationContextWire field. " +
+                "Missing from codec: ${canonicalFields - codecFields}. Extra on codec: ${codecFields - canonicalFields}.",
+        )
+        assertEquals(
+            wireDtoFields, canonicalFields,
+            "CanonicalConversationContextWire must equal legacy ConversationContextWireDto so new server " +
+                "conversationContext fields fail CI instead of being dropped silently. " +
+                "Missing from canonical: ${wireDtoFields - canonicalFields}. Extra on canonical: ${canonicalFields - wireDtoFields}.",
         )
     }
 }

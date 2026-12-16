@@ -21,6 +21,7 @@ import build.raft.app.data.toMessageItemMetadata
 import build.raft.app.model.Attachment
 import build.raft.app.model.AttachmentId
 import build.raft.app.model.ChannelId
+import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
@@ -35,6 +36,7 @@ import build.raft.app.model.MessageType
 import build.raft.app.model.providerLabel
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.model.Presence
+import build.raft.app.model.TaskId
 import build.raft.app.model.ThreadId
 import build.raft.app.parseConversationKindOrNull
 import build.raft.app.strictProjectionDiagnosticsLogger
@@ -208,11 +210,13 @@ private fun CanonicalCommentHostSourceWire.toAppCommentHostSource(): MessageComm
 }
 
 private fun CanonicalConversationContextWire.toAppConversationContext(): MessageConversationContext? {
+    val channelKind = parseConversationKindOrNull(channelType)
     val context = MessageConversationContext(
-        channelKind = parseConversationKindOrNull(channelType),
+        channelKind = channelKind,
         parentMessageId = parentMessageId?.takeIf { it.isNotBlank() }?.let(::MessageId),
         parentChannelId = parentChannelId?.takeIf { it.isNotBlank() }?.let(::ChannelId),
         parentChannelKind = parseConversationKindOrNull(parentChannelType),
+        taskId = taskId?.trim()?.takeIf { it.isNotBlank() && channelKind == ConversationKind.Task }?.let(::TaskId),
     )
     return context.takeIf {
         it.channelKind != null ||
