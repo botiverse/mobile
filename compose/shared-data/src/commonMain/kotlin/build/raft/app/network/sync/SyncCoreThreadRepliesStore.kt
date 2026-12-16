@@ -736,6 +736,6 @@ class SyncCoreThreadRepliesStore(
         const val DefaultMaxRetainedPages: Int = 128
         const val DefaultMaxParentsPerPage: Int = RaftThreadReplyWindowCache.DefaultMaxParentsPerPage
         private val EmptyPageProjectionsFlow: StateFlow<Map<String, ThreadReplyScopeProjection>> =
-            MutableStateFlow(emptyMap()).asStateFlow()
+            MutableStateFlow<Map<String, ThreadReplyScopeProjection>>(emptyMap()).asStateFlow()
     }
 }
