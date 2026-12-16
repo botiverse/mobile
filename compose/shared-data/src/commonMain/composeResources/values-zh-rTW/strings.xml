@@ -4963,8 +4963,6 @@
     <string name="agent_migration_target_runtime_heading">只顯示裝了</string>
     <string name="agent_migration_target_runtime_label">執行環境：%1$s</string>
     <string name="agent_migration_target_runtime_agent_uses">%1$s 在用</string>
-    <string name="agent_migration_target_runtime_keep_one">至少選一個</string>
-    <string name="agent_migration_target_runtime_show_all">顯示全部</string>
     <string name="agent_migration_target_runtime_clear">清除篩選</string>
     <string name="agent_migration_target_runtime_empty">沒有裝這些執行環境的電腦</string>
     <string name="agent_migration_target_runtime_signed_out">%1$s（未登入）</string>

@@ -103,6 +103,45 @@ class AgentMigrationTargetOrderTest {
     }
 
     @Test
+    fun unavailableTargetsEndTheirGroupOrderedByChosenSort() {
+        // slock#19230 / #proj-raft-computer:#216: every computer is listed, including ones without
+        // the agent's runtime (unavailable); inside a group choosable rows come first in the sort,
+        // then unavailable rows at the end in the same sort among themselves.
+        val mixed =
+            listOf(
+                AgentMigrationTargetOrderFields("mac-10", AgentMigrationTargetReadiness.Ready, usageLeft = 0.0, agentCount = 1),
+                AgentMigrationTargetOrderFields("mac-2", AgentMigrationTargetReadiness.Ready, usageLeft = 0.8, agentCount = 4),
+                AgentMigrationTargetOrderFields("box-warn", AgentMigrationTargetReadiness.Warning, usageLeft = 0.9, agentCount = 0),
+                AgentMigrationTargetOrderFields("box-unknown", AgentMigrationTargetReadiness.Ready, usageLeft = null, agentCount = 0),
+                AgentMigrationTargetOrderFields("old-laptop", AgentMigrationTargetReadiness.Unavailable, usageLeft = 0.9, agentCount = 0),
+                AgentMigrationTargetOrderFields("zz-codex-box", AgentMigrationTargetReadiness.Unavailable, usageLeft = null, agentCount = 0),
+                AgentMigrationTargetOrderFields("aa-antigravity", AgentMigrationTargetReadiness.Unavailable, usageLeft = null, agentCount = 7),
+            )
+        fun tail(sort: AgentMigrationTargetSort): List<String> =
+            orderAgentMigrationTargets(mixed, sort) { it }.takeLast(3).map { it.name }
+
+        assertEquals(listOf("aa-antigravity", "old-laptop", "zz-codex-box"), tail(AgentMigrationTargetSort.Name))
+        assertEquals(listOf("old-laptop", "zz-codex-box", "aa-antigravity"), tail(AgentMigrationTargetSort.Agents))
+        assertEquals(listOf("old-laptop", "zz-codex-box", "aa-antigravity"), tail(AgentMigrationTargetSort.Usage))
+        for (sort in AgentMigrationTargetSort.entries) {
+            val readiness = orderAgentMigrationTargets(mixed, sort) { it }.map { it.readiness }
+            assertEquals(
+                listOf(
+                    AgentMigrationTargetReadiness.Unavailable,
+                    AgentMigrationTargetReadiness.Unavailable,
+                    AgentMigrationTargetReadiness.Unavailable,
+                ),
+                readiness.takeLast(3),
+                "Unavailable rows must sit at the tail for $sort",
+            )
+            assertFalse(
+                AgentMigrationTargetReadiness.Unavailable in readiness.dropLast(3),
+                "Choosable rows must precede unavailable rows for $sort",
+            )
+        }
+    }
+
+    @Test
     fun runtimePredicatesAndChoicesMatchWebRules() {
         assertTrue(agentMigrationTargetRunsRuntime(emptyList(), "cursor"))
         assertTrue(agentMigrationTargetRunsRuntime(listOf("pi"), "pi-sdk"))

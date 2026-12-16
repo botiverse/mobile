@@ -5180,8 +5180,6 @@
     <string name="agent_migration_target_runtime_heading">Only computers with</string>
     <string name="agent_migration_target_runtime_label">Runtime: %1$s</string>
     <string name="agent_migration_target_runtime_agent_uses">%1$s uses</string>
-    <string name="agent_migration_target_runtime_keep_one">Keep at least one</string>
-    <string name="agent_migration_target_runtime_show_all">Show all</string>
     <string name="agent_migration_target_runtime_clear">Clear filter</string>
     <string name="agent_migration_target_runtime_empty">No computers with these runtimes</string>
     <string name="agent_migration_target_runtime_signed_out">%1$s (signed out)</string>

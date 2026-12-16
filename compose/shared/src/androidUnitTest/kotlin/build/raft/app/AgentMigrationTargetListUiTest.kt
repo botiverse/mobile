@@ -22,6 +22,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
@@ -246,7 +247,17 @@ class AgentMigrationTargetListUiTest {
                                     )
                                 ),
                         ),
-                    "m-codex-only" to AgentMigrationTargetEligibility(ok = true, reasons = emptyList()),
+                    "m-codex-only" to
+                        AgentMigrationTargetEligibility(
+                            ok = false,
+                            reasons =
+                                listOf(
+                                    AgentMigrationTargetReason.ComputerCapabilityInsufficient(
+                                        detail = AgentMigrationTargetCapabilityDetail.RuntimeMissing,
+                                        owner = AgentMigrationTargetReasonOwner.MachineOwner("u-noel", "Noel"),
+                                    )
+                                ),
+                        ),
                 )
             val dataSource = FakeDataSource(eligibility)
 
@@ -307,23 +318,55 @@ class AgentMigrationTargetListUiTest {
             onNodeWithTag(AgentMigrationTargetTestTags.runtimeMarks("m-mine"), useUnmergedTree = true)
                 .assertContentDescriptionEquals("Claude Code (signed out), Codex CLI")
 
-            // Codex-only computer is filtered out by default (Claude filter active).
-            onNodeWithText("Codex Box").assertDoesNotExist()
+            // Codex-only computer is listed by default (runtime filter off), disabled with its reason (slock#19230).
+            onNodeWithText("Codex Box").assertExists().assertIsNotEnabled()
+            onNodeWithTag(AgentMigrationTargetTestTags.reason("m-codex-only"), useUnmergedTree = true)
+                .assertTextContains("Noel", substring = true)
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterOff, useUnmergedTree = true).assertExists()
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).assertContentDescriptionEquals("Runtime")
             onAllNodesWithTag(AgentMigrationTargetTestTags.RuntimeClearButton).assertCountEquals(0)
 
-            // Open runtime filter: Claude row is locked as last checked; enabling Codex reveals Codex Box & clear button.
+            // Open runtime filter: Claude row is unchecked and enabled; ticking Codex hides Lab Box (Claude-only)
+            // and reveals the clear button; unticking the last checked runtime turns the filter off again.
             onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).performClick()
             waitForIdle()
-            onNodeWithTag(AgentMigrationTargetTestTags.runtimeOption("claude")).assertIsNotEnabled()
+            onNodeWithTag(AgentMigrationTargetTestTags.runtimeOption("claude")).assertIsEnabled()
             onNodeWithTag(AgentMigrationTargetTestTags.runtimeOption("codex")).performClick()
             waitForIdle()
-            // Close the multi-select dropdown popup before clicking sibling toolbar controls.
+            // Close the multi-select dropdown popup before inspecting list & sibling toolbar controls.
             onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).performClick()
             waitForIdle()
+            onNodeWithText("Lab Box").assertDoesNotExist()
             onNodeWithText("Codex Box").assertExists()
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).assertContentDescriptionEquals("Runtime: Codex CLI")
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeClearButton).assertExists()
+
+            // Unticking the last runtime turns the filter off and restores every computer.
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).performClick()
+            waitForIdle()
+            onNodeWithTag(AgentMigrationTargetTestTags.runtimeOption("codex")).performClick()
+            waitForIdle()
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).performClick()
+            waitForIdle()
+            onNodeWithText("Lab Box").assertExists()
+            onNodeWithText("Codex Box").assertExists()
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterOff, useUnmergedTree = true).assertExists()
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).assertContentDescriptionEquals("Runtime")
+            onAllNodesWithTag(AgentMigrationTargetTestTags.RuntimeClearButton).assertCountEquals(0)
+
+            // Ticking Codex and clicking Clear restores every computer and hides Clear.
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).performClick()
+            waitForIdle()
+            onNodeWithTag(AgentMigrationTargetTestTags.runtimeOption("codex")).performClick()
+            waitForIdle()
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).performClick()
+            waitForIdle()
+            onNodeWithText("Lab Box").assertDoesNotExist()
             onNodeWithTag(AgentMigrationTargetTestTags.RuntimeClearButton).assertExists().performClick()
             waitForIdle()
-            onNodeWithText("Codex Box").assertDoesNotExist()
+            onNodeWithText("Lab Box").assertExists()
+            onNodeWithText("Codex Box").assertExists()
+            onAllNodesWithTag(AgentMigrationTargetTestTags.RuntimeClearButton).assertCountEquals(0)
 
             // Open sort menu, switch to Name: persists choice and hides Recommended caption.
             onNodeWithTag(AgentMigrationTargetTestTags.SortButton).performClick()
@@ -342,13 +385,14 @@ class AgentMigrationTargetListUiTest {
         }
 
     @Test
-    fun runtimeFilterEmptyOffersShowAllAndRevealsOtherRuntimeTargets() =
+    fun noComputerWithAgentRuntimeListsEveryComputerWithReasonAndFilterEmptyOffersClear() =
         runRobolectricComposeUiTest {
             val prefs = KeyValueAgentMigrationTargetPreferenceRepository(MapPreferenceStore())
             val computers =
                 listOf(
                     AgentMigrationComputer(id = sourceId, name = "Source", isComputer = true, online = true, mine = true, runtimes = listOf("claude")),
                     AgentMigrationComputer(id = "m-codex", name = "Codex Mini", isComputer = true, online = true, mine = true, runtimes = listOf("codex")),
+                    AgentMigrationComputer(id = "m-codex-lab", name = "Codex Lab", isComputer = true, online = true, mine = false, ownerName = "Noel", runtimes = listOf("codex")),
                 )
             val dataSource = FakeDataSource(eligibility = null)
 
@@ -390,12 +434,115 @@ class AgentMigrationTargetListUiTest {
             }
 
             waitForIdle()
-            onNodeWithTag(AgentMigrationTargetTestTags.FilterEmpty).assertExists()
-            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeShowAll).assertExists().performClick()
-            waitForIdle()
-            // 404 fallback dims Codex Mini in its own group saying Claude Code isn't installed.
-            onNodeWithText("Codex Mini").assertExists()
+            // Filter is off by default: every computer is listed dimmed in its own group with its reason; no Show all.
+            onNodeWithText("Codex Mini").assertExists().assertIsNotEnabled()
+            onNodeWithText("Codex Lab").assertExists().assertIsNotEnabled()
             onNodeWithTag(AgentMigrationTargetTestTags.reason("m-codex"), useUnmergedTree = true).assertTextContains("Claude", substring = true)
+            onAllNodesWithTag(AgentMigrationTargetTestTags.FilterEmpty).assertCountEquals(0)
+
+            // Ticking Claude Code leaves no rows and offers Clear filter, which restores every computer.
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).performClick()
+            waitForIdle()
+            onNodeWithTag(AgentMigrationTargetTestTags.runtimeOption("claude")).performClick()
+            waitForIdle()
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).performClick()
+            waitForIdle()
+            onNodeWithTag(AgentMigrationTargetTestTags.FilterEmpty).assertExists()
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeReset).assertExists().performClick()
+            waitForIdle()
+            onNodeWithText("Codex Mini").assertExists()
+            onAllNodesWithTag(AgentMigrationTargetTestTags.FilterEmpty).assertCountEquals(0)
+        }
+
+    @Test
+    fun chosenTargetHiddenByRuntimeFilterIsNotSentAndRestoresWhenCleared() =
+        runRobolectricComposeUiTest {
+            val prefs = KeyValueAgentMigrationTargetPreferenceRepository(MapPreferenceStore())
+            val computers =
+                listOf(
+                    AgentMigrationComputer(id = sourceId, name = "Source", isComputer = true, online = true, mine = true, runtimes = listOf("claude")),
+                    AgentMigrationComputer(id = "m-claude-1", name = "Claude One", isComputer = true, online = true, mine = true, agentCount = 1, runtimes = listOf("claude")),
+                    AgentMigrationComputer(id = "m-claude-2", name = "Claude Two", isComputer = true, online = true, mine = true, agentCount = 2, runtimes = listOf("claude")),
+                    AgentMigrationComputer(id = "m-codex", name = "Codex Only", isComputer = true, online = true, mine = false, ownerName = "Noel", runtimes = listOf("codex")),
+                )
+            val eligibility =
+                mapOf(
+                    "m-claude-1" to AgentMigrationTargetEligibility(ok = true, reasons = emptyList()),
+                    "m-claude-2" to AgentMigrationTargetEligibility(ok = true, reasons = emptyList()),
+                    "m-codex" to
+                        AgentMigrationTargetEligibility(
+                            ok = false,
+                            reasons =
+                                listOf(
+                                    AgentMigrationTargetReason.ComputerCapabilityInsufficient(
+                                        detail = AgentMigrationTargetCapabilityDetail.RuntimeMissing,
+                                        owner = AgentMigrationTargetReasonOwner.MachineOwner("u-noel", "Noel"),
+                                    )
+                                ),
+                        ),
+                )
+            val dataSource = FakeDataSource(eligibility)
+
+            setContent {
+                MigrationFixtureHost {
+                    val scope = rememberCoroutineScope()
+                    val store =
+                        remember {
+                            AgentMigrationStore(dataSource, scope).also {
+                                it.dispatch(AgentMigrationIntent.PrepareStart(agentId, checkPlan = false))
+                            }
+                        }
+                    val state by store.state.collectAsState()
+                    val inputs =
+                        AgentMigrationSectionInputs(
+                            sourceMachineId = sourceId,
+                            computers = computers,
+                            hostedAvailable = false,
+                            proGate = RaftProGateDecision.Allowed,
+                            proGateChecking = false,
+                            onIntent = store::dispatch,
+                            onOpenBilling = {},
+                            onCopy = {},
+                            formatTimestamp = { it },
+                            onAgentPlacementChanged = {},
+                            agentRuntime = "claude",
+                            agentName = "Atlas",
+                            nowMillis = { now },
+                        )
+                    AgentMigrationStartDialog(
+                        state = state,
+                        inputs = inputs,
+                        initialTarget = null,
+                        onStart = { target, override, leaveOut ->
+                            store.dispatch(AgentMigrationIntent.Start(target, preflightOverride = override, leaveOut = leaveOut))
+                        },
+                        onDismiss = {},
+                        sortPreferences = prefs,
+                    )
+                }
+            }
+
+            waitForIdle()
+            onNodeWithText("Claude Two").performScrollTo().performClick()
+            waitForIdle()
+
+            // Filter to Codex only: Claude Two disappears and only unchoosable Codex Only remains, so commit is disabled.
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).performClick()
+            waitForIdle()
+            onNodeWithTag(AgentMigrationTargetTestTags.runtimeOption("codex")).performClick()
+            waitForIdle()
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).performClick()
+            waitForIdle()
+            onNodeWithText("Claude Two").assertDoesNotExist()
+            onNodeWithText("Move").assertIsNotEnabled()
+
+            // Clearing the filter brings Claude Two back selected and submits it.
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeClearButton).performClick()
+            waitForIdle()
+            onNodeWithText("Claude Two").assertExists()
+            onNodeWithText("Move").assertIsEnabled().performClick()
+            waitForIdle()
+            assertEquals(listOf<AgentMigrationTarget>(AgentMigrationTarget.Computer("m-claude-2")), dataSource.starts)
         }
 
     @Test
@@ -412,7 +559,7 @@ class AgentMigrationTargetListUiTest {
             setContent {
                 MigrationFixtureHost {
                     var selected by remember { mutableStateOf<String?>("m-pi") }
-                    var chosen by remember { mutableStateOf(listOf("pi-sdk")) }
+                    var chosen by remember { mutableStateOf<List<String>>(emptyList()) }
                     Box(Modifier.width(240.dp)) {
                         AgentMigrationTargetList(
                             targets = targets,
@@ -424,17 +571,10 @@ class AgentMigrationTargetListUiTest {
                             usage = null,
                             onSelect = { selected = it },
                             runtimeFilter = chosen,
-                            runtimesAreDefault = chosen == listOf("pi-sdk"),
                             onToggleRuntime = { rt ->
-                                chosen =
-                                    if (rt in chosen) {
-                                        if (chosen.size > 1) chosen - rt else chosen
-                                    } else {
-                                        chosen + rt
-                                    }
+                                chosen = if (rt in chosen) chosen - rt else chosen + rt
                             },
-                            onResetRuntimes = { chosen = listOf("pi-sdk") },
-                            onShowAllRuntimes = { chosen = listOf("pi-sdk", "pi", "claude", "codex", "gemini", "opencode", "cursor") },
+                            onResetRuntimes = { chosen = emptyList() },
                         )
                     }
                 }
@@ -445,15 +585,21 @@ class AgentMigrationTargetListUiTest {
             onNodeWithTag(AgentMigrationTargetTestTags.owner("m-pi"), useUnmergedTree = true).assertTextEquals("Public (no owner)")
             onNodeWithTag(AgentMigrationTargetTestTags.owner("m-both"), useUnmergedTree = true).assertTextEquals("Public (no owner)")
             onNodeWithTag(AgentMigrationTargetTestTags.owner("m-sdk"), useUnmergedTree = true).assertTextEquals("Tao")
-            // Cloud stays listed because the default filter keeps the agent's runtime ("pi-sdk").
+            // Filter is off by default: Multi Box (no pi/pi-sdk) is listed disabled, and Cloud is offered.
+            onNodeWithText("Multi Box").assertExists().assertIsNotEnabled()
             onNodeWithText("Cloud").assertExists()
 
             // Phase 3 (slock #17309): runtime menu distinguishes "Pi (Legacy SDK)" (marked "Atlas uses")
-            // from external "Pi" CLI.
+            // from external "Pi" CLI; ticking pi-sdk hides Multi Box while keeping legacy pi & Cloud.
             onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).performClick()
             waitForIdle()
             onNodeWithTag(AgentMigrationTargetTestTags.runtimeOption("pi-sdk")).assertExists().assertTextContains("Atlas uses", substring = true)
             onNodeWithTag(AgentMigrationTargetTestTags.runtimeOption("pi")).assertExists().assertTextContains("Pi", substring = true)
+            onNodeWithTag(AgentMigrationTargetTestTags.runtimeOption("pi-sdk")).performClick()
+            waitForIdle()
+            onNodeWithText("Multi Box").assertDoesNotExist()
+            onNodeWithText("My Public Pi").assertExists()
+            onNodeWithText("Cloud").assertExists()
 
             // Select 5 more runtimes -> 6 total: chip caps at 2 marks + "+4" and accessible name lists every runtime.
             for (rt in listOf("claude", "codex", "gemini", "opencode", "cursor")) {
@@ -555,7 +701,6 @@ class AgentMigrationTargetListUiTest {
                             usage = null,
                             onSelect = {},
                             runtimeFilter = listOf("claude"),
-                            runtimesAreDefault = true,
                         )
                     }
                 }
@@ -721,7 +866,6 @@ class AgentMigrationTargetListUiTest {
                         eligibility = eligibility,
                         onSelect = {},
                         runtimeFilter = listOf("gemini", "copilot"),
-                        runtimesAreDefault = false,
                     )
                 }
             }
@@ -909,7 +1053,6 @@ class AgentMigrationTargetListUiTest {
                         onSelect = {},
                         sort = AgentMigrationTargetSort.Agents,
                         runtimeFilter = listOf("claude"),
-                        runtimesAreDefault = true,
                         listSettled = settled,
                     )
                 }
@@ -990,7 +1133,6 @@ class AgentMigrationTargetListUiTest {
                         onSelect = {},
                         sort = AgentMigrationTargetSort.Agents,
                         runtimeFilter = listOf("claude"),
-                        runtimesAreDefault = true,
                         listSettled = settled,
                     )
                 }
@@ -1087,7 +1229,6 @@ class AgentMigrationTargetListUiTest {
                         onSelect = { selected = it },
                         sort = AgentMigrationTargetSort.Agents,
                         runtimeFilter = listOf("claude"),
-                        runtimesAreDefault = true,
                         listSettled = true,
                     )
                 }
@@ -1147,7 +1288,6 @@ class AgentMigrationTargetListUiTest {
                         onSelect = {},
                         sort = AgentMigrationTargetSort.Agents,
                         runtimeFilter = listOf("claude"),
-                        runtimesAreDefault = true,
                         listSettled = settled,
                     )
                 }
