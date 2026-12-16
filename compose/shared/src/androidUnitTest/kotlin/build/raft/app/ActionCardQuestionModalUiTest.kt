@@ -410,7 +410,7 @@ class ActionCardQuestionModalUiTest {
 
         // Page 1 -> Page 2.
         onNodeWithText("Option A").performClick()
-        advance(QUESTION_CHOICE_PICK_HIGHLIGHT_MS + 10)
+        advance(QUESTION_CHOICE_PICK_HIGHLIGHT_MS + 50)
         onNodeWithText("Question 2 of 3").assertExists()
 
         // Within 500 ms settle window: tapping Option C selects it, but does NOT advance to Page 3; tapping Next also does nothing.
@@ -465,6 +465,10 @@ class ActionCardQuestionModalUiTest {
         onNodeWithText("Choice B").assertIsNotEnabled()
         assertEquals(emptyList(), submitted)
 
+        // Let RaftDialogSheetSurfaceImpl's animateContentSize (200 ms) settle before tapping Undo
+        // (still well inside the 1.5 s QUESTION_SUBMIT_UNDO_MS window).
+        advance(250)
+
         // Tap Undo -> editing restored with choice kept, nothing sent even after waiting.
         onNodeWithText("Undo").performClick()
         advance(50)
@@ -478,6 +482,7 @@ class ActionCardQuestionModalUiTest {
         onNodeWithText("Choice B").performClick()
         advance(QUESTION_CHOICE_PICK_HIGHLIGHT_MS + 50)
         onNodeWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).assertExists()
+        advance(250)
         onNodeWithContentDescription("Close").performClick()
         advance(50)
         assertEquals(listOf(mapOf<String, ActionCardFormValue>("q" to ActionCardFormValue.Choice(listOf("b")))), submitted)
