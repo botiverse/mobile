@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.isJointActivityRow
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberKind
@@ -287,9 +288,12 @@ import kotlinx.coroutines.launch
         fun adoptIfMissingMarkers(entry: FollowedTaskUnreadEntry, effectiveTaskId: String?): ConfirmedReadWatermark {
             val resolvedTaskId = effectiveTaskId ?: taskId
             val mergedJoint = isJoint || entry.isJoint
-            if (hasActivityMarkers) {
-                return if (resolvedTaskId != taskId || mergedJoint != isJoint) {
-                    copy(taskId = resolvedTaskId, isJoint = mergedJoint, seq = if (mergedJoint) null else seq)
+            val effectiveSeq = if (mergedJoint) null else seq
+            val hasEffectiveMarkers =
+                effectiveSeq != null || activityAtMillis != null || replyCount != null || messageId != null
+            if (hasEffectiveMarkers) {
+                return if (resolvedTaskId != taskId || mergedJoint != isJoint || effectiveSeq != seq) {
+                    copy(taskId = resolvedTaskId, isJoint = mergedJoint, seq = effectiveSeq)
                 } else {
                     this
                 }
