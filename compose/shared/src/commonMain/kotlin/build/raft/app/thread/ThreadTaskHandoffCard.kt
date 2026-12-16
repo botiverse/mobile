@@ -556,14 +556,15 @@ internal fun ThreadTaskHandoffCard(
     val handbackTask =
         handbackHost.task?.takeIf { it.taskNumber == notice.taskNumber }
             ?: handbackHost.resolveTask?.invoke(notice.taskNumber)?.takeIf { it.taskNumber == notice.taskNumber }
+    val handbackAssignee = handbackTask?.assignee
     val stillHolds =
         handbackOn &&
             returned == null &&
             latest &&
             handbackTask != null &&
-            handbackTask.assignee != null &&
-            handbackTask.assignee.kind == to.memberKind &&
-            handbackTask.assignee.id.value == assignee.id &&
+            handbackAssignee != null &&
+            handbackAssignee.kind == to.memberKind &&
+            handbackAssignee.id.value == assignee.id &&
             handbackTask.status != TaskStatus.Done &&
             handbackTask.status != TaskStatus.Closed
     val handbackRevision = handbackTask?.revision

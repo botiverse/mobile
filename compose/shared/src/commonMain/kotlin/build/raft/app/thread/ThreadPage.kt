@@ -5090,7 +5090,10 @@ private fun SharedThreadRouteContentContent(
                 serverId = headerProjectionServerId ?: currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId),
             )
         val taskHandbackCanWriteChannel =
-            threadTaskConversationHead.canWriteChannel && taskConversationTasksState?.standIn != true
+            threadTaskConversationHead.canWriteChannel &&
+                taskConversationTasksState?.standIn != true &&
+                renderSlice.writeActionsEnabled &&
+                !threadLimitLocked
         val threadTaskHandbackHost =
             remember(
                 taskHandbackAnswersEnabled,
