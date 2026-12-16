@@ -409,6 +409,14 @@ final class RaftExternalShareEnvelopeStorageTests: XCTestCase {
         XCTAssertFalse(invalidJSON.contains("preselectedTargetHint"))
     }
 
+    func testPendingTokenReturnsNilWithoutCreatingRootDirectory() {
+        let storage = makeStorage(token: "opaque-token_no_pending12")
+        let inbox = root.appendingPathComponent(RaftExternalShareContract.rootDirectoryName)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: inbox.path))
+        XCTAssertNil(storage.pendingToken())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: inbox.path))
+    }
+
     private func makeStorage(token: String) -> RaftExternalShareEnvelopeStorage {
         RaftExternalShareEnvelopeStorage(
             appGroupRootOverride: root,

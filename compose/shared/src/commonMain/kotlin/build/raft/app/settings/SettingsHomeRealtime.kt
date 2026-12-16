@@ -42,6 +42,14 @@ import build.raft.app.optLong
 import build.raft.app.optString
 import kotlinx.coroutines.flow.map
 import build.raft.app.data.map
+import build.raft.app.data.runCatchingPreservingCancellation
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 
 internal fun RealtimeEvent.performanceMarkerName(): String =
@@ -199,6 +207,55 @@ internal fun decodeSharedShellRealtimeEvent(
         return null
     }
     return null
+}
+
+/**
+ * Decodes raw AppShell realtime frames off the caller's thread (and off Main) in strict FIFO
+ * arrival order before delivering each decoded [RealtimeEvent] on [deliverScope]
+ * (`#proj-mobile:#687`).
+ *
+ * Keeps JSON deserialization out of `Dispatchers.Main.immediate` during foreground socket
+ * reconnect bursts without introducing out-of-order delivery between frames or head-of-line
+ * blocking on downstream suspending work.
+ */
+internal class ShellRealtimeDecodePipeline(
+    private val deliverScope: CoroutineScope,
+    private val decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val mapper: RealtimeEventMapper,
+    private val log: (String) -> Unit,
+    private val onDecoded: suspend (eventData: JsonObject, fromRawIngest: Boolean, event: RealtimeEvent) -> Unit,
+) {
+    private val pipelineJob = SupervisorJob(deliverScope.coroutineContext[Job])
+    private val channel = Channel<Pair<JsonObject, Boolean>>(Channel.UNLIMITED)
+
+    init {
+        deliverScope.launch(pipelineJob + decodeDispatcher) {
+            for ((eventData, fromRawIngest) in channel) {
+                if (!pipelineJob.isActive) break
+                val event =
+                    runCatchingPreservingCancellation {
+                        decodeSharedShellRealtimeEvent(eventData, mapper, log)
+                    }.onFailure { error ->
+                        log("shared_realtime_decode_exception errorType=${error::class.simpleName ?: "unknown"}")
+                    }.getOrNull() ?: continue
+                if (!pipelineJob.isActive) break
+                deliverScope.launch(pipelineJob) {
+                    if (!pipelineJob.isActive) return@launch
+                    onDecoded(eventData, fromRawIngest, event)
+                }
+            }
+        }
+    }
+
+    fun submit(eventData: JsonObject, fromRawIngest: Boolean) {
+        if (!pipelineJob.isActive) return
+        channel.trySend(eventData to fromRawIngest)
+    }
+
+    fun close() {
+        channel.close()
+        pipelineJob.cancel()
+    }
 }
 
 internal fun resolveSharedShellRealtimeServerId(
