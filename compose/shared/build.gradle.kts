@@ -279,6 +279,11 @@ kotlin {
         val androidMain by getting {
             dependsOn(jvmCommonMain)
             dependencies {
+                // Align :shared's Android Compose artifacts with :androidApp's Compose BOM so
+                // :shared runtime/Robolectric/androidTest classpaths resolve the same 1.13.1
+                // androidx foundation (and 1.13.1-raft.1 patch) as :androidApp instead of CMP
+                // 1.13.0's transitive 1.13.0.
+                implementation(project.dependencies.platform(libs.androidx.compose.bom))
                 implementation(libs.sqldelight.android.driver)
                 // RaftVideoPlayer (Media3 PlayerView inside AndroidView; replaces the Kuikly
                 // VideoView adapter that lived in androidApp).
