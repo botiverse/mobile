@@ -4388,6 +4388,7 @@ private fun RaftAppShellReadyContent(
                                     ),
                                 payloadCache = sharedStores.threadPayloadStore,
                                 replyWindowCache = sharedStores.threadDurableLastKnownReader.replyWindowCache,
+                                threadRepliesSyncStore = sharedStores.syncCoreThreadRepliesStore,
                             )
                         }
                     }
@@ -4398,6 +4399,8 @@ private fun RaftAppShellReadyContent(
                                 serverId = identity.serverId,
                                 principalId = identity.principalId,
                                 replyWindowCache = sharedStores.threadDurableLastKnownReader.replyWindowCache,
+                                environmentId = identity.environmentId,
+                                threadRepliesSyncStore = sharedStores.syncCoreThreadRepliesStore,
                             )
                         }
                     }

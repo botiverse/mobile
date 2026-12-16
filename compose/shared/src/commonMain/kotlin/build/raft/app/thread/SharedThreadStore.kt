@@ -26,8 +26,11 @@ import build.raft.app.data.ThreadPendingSendDrainer
 import build.raft.app.data.ThreadPendingSendJournal
 import build.raft.app.data.ThreadPendingSendJournalDrainStore
 import build.raft.app.data.ThreadMessagesPage
+import build.raft.app.data.ThreadReplySummariesSnapshot
+import build.raft.app.data.ThreadSnapshot
 import build.raft.app.data.hasUnmodeledLocalSendMetadata
 import build.raft.app.data.map
+import build.raft.app.data.toAuthoritativeReplySnapshots
 import build.raft.app.data.toDomainAttachment
 import build.raft.app.data.toMessageDelegatedBy
 import build.raft.app.data.toMessageMentions
@@ -63,12 +66,14 @@ import build.raft.app.resolveThreadRouteIdentity
 import build.raft.app.strictProjectionDiagnosticsLogger
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import build.raft.app.RaftTaskConversationChannelKind
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.ReplyCacheProducerContext
 import build.raft.app.ReplyCacheProvenance
 import build.raft.app.ReplyCacheProvenanceStaleCode
 import build.raft.app.ThreadRouteIdentity
 import build.raft.app.canRetainThreadPageFor
+import build.raft.app.normalizedThreadChannelKind
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
@@ -478,8 +483,15 @@ internal class SharedThreadStore(
             routeStillCurrent = ::routeStillCurrent,
             releaseForegroundLoadLease = ::releaseForegroundLoadLease,
             captureThreadRepliesPageIdentity = { payload, context -> captureThreadRepliesPageIdentity(payload, context) },
-            withAcceptedThreadRepliesRebaseline = { payload, previous, page, generation, expectedProvenance ->
-                payload.withAcceptedThreadRepliesRebaseline(previous, page, generation, expectedProvenance)
+            withAcceptedThreadRepliesRebaseline = { payload, previous, page, generation, expectedProvenance, syncCoreGeneration, rawAuthoritativeSummaries ->
+                payload.withAcceptedThreadRepliesRebaseline(
+                    previous = previous,
+                    page = page,
+                    generation = generation,
+                    expectedProvenance = expectedProvenance,
+                    syncCoreGeneration = syncCoreGeneration,
+                    rawAuthoritativeSummaries = rawAuthoritativeSummaries,
+                )
             },
         )
     private var firstContentReadyRouteKey: String?
@@ -2662,6 +2674,8 @@ internal class SharedThreadStore(
         page: ThreadRepliesPageIdentity?,
         generation: Long?,
         expectedProvenance: ReplyCacheProvenance? = null,
+        syncCoreGeneration: Long? = null,
+        rawAuthoritativeSummaries: ThreadReplySummariesSnapshot? = null,
     ): RaftThreadScreenPayload {
         val authorityAvailable =
             replySummariesAuthority == build.raft.app.data.ThreadReplySummariesAuthority.Embedded ||
@@ -2669,6 +2683,9 @@ internal class SharedThreadStore(
         if (page == null || generation == null || !authorityAvailable) {
             if (page != null && generation != null) {
                 threadRepliesSyncHost.abortAuthoritativeRebaseline(page, generation)
+            }
+            if (page != null && syncCoreGeneration != null && expectedProvenance != null) {
+                dataSource.abortSyncCoreReplyRebaseline(page, expectedProvenance, syncCoreGeneration)
             }
             return withAcceptedThreadRepliesProjection(emptyMap(), previous)
                 .copy(replySummariesAuthority = previous.replySummariesAuthority)
@@ -2723,9 +2740,56 @@ internal class SharedThreadStore(
                         }
                     },
             )
-                ?: return withAcceptedThreadRepliesProjection(emptyMap(), previous)
-                    .copy(replySummariesAuthority = previous.replySummariesAuthority)
-        dataSource.recordReplyWindows(accepted.values)
+                ?: run {
+                    if (syncCoreGeneration != null && expectedProvenance != null) {
+                        dataSource.abortSyncCoreReplyRebaseline(page, expectedProvenance, syncCoreGeneration)
+                    }
+                    return withAcceptedThreadRepliesProjection(emptyMap(), previous)
+                        .copy(replySummariesAuthority = previous.replySummariesAuthority)
+                }
+        var syncCoreCommitted = false
+        if (syncCoreGeneration != null && expectedProvenance != null) {
+            if (rawAuthoritativeSummaries != null && rawAuthoritativeSummaries.channelSummariesAuthoritative) {
+                val zeroReplyParents =
+                    (messages + listOfNotNull(originMessage)).mapNotNull { message ->
+                        if (message.id in rawAuthoritativeSummaries.channelSummaryParentIds) return@mapNotNull null
+                        if (message.replyCount > 0) return@mapNotNull null
+                        val threadChannelId =
+                            message.threadChannelId?.trim()?.takeIf { it.isNotBlank() }
+                                ?: previousById[message.id]?.threadChannelId?.trim()?.takeIf { it.isNotBlank() }
+                                ?: return@mapNotNull null
+                        message.id to threadChannelId
+                    }
+                val syncCoreSnapshots =
+                    rawAuthoritativeSummaries.toAuthoritativeReplySnapshots(
+                        page = page,
+                        zeroReplyParents = zeroReplyParents,
+                    )
+                syncCoreCommitted =
+                    dataSource.commitSyncCoreReplyRebaseline(
+                        page = page,
+                        expectedProvenance = expectedProvenance,
+                        generation = syncCoreGeneration,
+                        snapshots = syncCoreSnapshots,
+                    )
+                if (!syncCoreCommitted && syncCoreSnapshots.isNotEmpty()) {
+                    // Generation was superseded by a concurrent rebaseline on the same session-scoped
+                    // page (e.g., overlapping refresh + secondary hydration). Fold monotonically so
+                    // authoritative summaries + disk persistence are never silently dropped; if the
+                    // newer rebaseline already committed fresher data this is a reference-stable no-op.
+                    dataSource.ingestAuthoritativeReplySummariesIfCurrent(
+                        page = page,
+                        expectedProvenance = expectedProvenance,
+                        snapshots = syncCoreSnapshots,
+                    )
+                }
+            } else {
+                dataSource.abortSyncCoreReplyRebaseline(page, expectedProvenance, syncCoreGeneration)
+            }
+        }
+        if (!syncCoreCommitted && !dataSource.hasThreadRepliesSyncStore) {
+            dataSource.recordReplyWindows(accepted.values)
+        }
         return withAcceptedThreadRepliesProjection(accepted, previous)
             .copy(replySummariesAuthority = previous.replySummariesAuthority)
     }
@@ -2838,11 +2902,32 @@ internal class SharedThreadStore(
                 val generation = ++nextThreadRepliesRebaselineGeneration
                 generation.takeIf { threadRepliesSyncHost.beginAuthoritativeRebaseline(page, generation) }
             }
+        val syncCoreRepliesRebaselineGeneration =
+            if (
+                basePayload.surfaceKind == RaftThreadSurfaceKind.ReplyThread ||
+                basePayload.channelKind.normalizedThreadChannelKind() == RaftTaskConversationChannelKind
+            ) {
+                null
+            } else {
+                repliesPageIdentity?.let { page ->
+                    dataSource.beginSyncCoreReplyRebaseline(page, refreshProvenance)
+                }
+            }
+        var repliesRebaselineFinalized = false
         fun abortRepliesRebaseline() {
+            if (repliesRebaselineFinalized) return
+            repliesRebaselineFinalized = true
             if (repliesPageIdentity != null && repliesRebaselineGeneration != null) {
                 threadRepliesSyncHost.abortAuthoritativeRebaseline(
                     repliesPageIdentity,
                     repliesRebaselineGeneration,
+                )
+            }
+            if (repliesPageIdentity != null && syncCoreRepliesRebaselineGeneration != null) {
+                dataSource.abortSyncCoreReplyRebaseline(
+                    repliesPageIdentity,
+                    refreshProvenance,
+                    syncCoreRepliesRebaselineGeneration,
                 )
             }
         }
@@ -2855,170 +2940,189 @@ internal class SharedThreadStore(
                     "durationMs=${refreshStartedAt.elapsedNow().inWholeMilliseconds}"
             )
         }
-        if (!dataSource.isCurrentReplyCacheProvenanceForLocalSend(refreshProvenance)) {
-            dropForOwnerChange("before_loading")
-            return RefreshOutcome()
-        }
-        val hasRenderableContent = existing.hasRenderableThreadContent()
-        diagnosticsLogger?.invoke(
-            "thread_refresh_start threadId=${basePayload.sourceThreadId.orEmpty()} " +
-                "existingStatus=${existing.status} existingMessages=${existing.messages.size} " +
-                "hasRenderableContent=$hasRenderableContent"
-        )
-        val loadingBase =
-            if (hasRenderableContent || existing.isDurableEmptyStandIn()) {
-                val clearSupersededOlder =
-                    existing.olderMessagesStatus == "loading" &&
-                        loadOlderState?.staleToken?.isCurrent(staleToken) != true
-                if (clearSupersededOlder) {
-                    loadOlderState = null
-                }
-                val clearSupersededNewer =
-                    existing.newerMessagesStatus == "loading" &&
-                        loadNewerState?.staleToken?.isCurrent(staleToken) != true
-                existing.withRouteContext(basePayload).withActivityPreviewsRetrying().copy(
-                    backgroundRefreshing = true,
-                    olderMessagesStatus = if (clearSupersededOlder) "idle" else existing.olderMessagesStatus,
-                    newerMessagesStatus = if (clearSupersededNewer) "idle" else existing.newerMessagesStatus,
-                )
-            } else {
-                basePayload.copy(status = "loading", backgroundRefreshing = false, errorCode = null, errorServerMessage = null, errorTraceId = null)
-            }
-        diagnosticsLogger?.invoke(
-            "thread_loading_patch threadId=${basePayload.sourceThreadId.orEmpty()} status=${loadingBase.status} " +
-                "messages=${loadingBase.messages.size} " + loadingBase.originDiagnostics()
-        )
-        val loadingAdmitted =
-            dataSource.withCurrentReplyCacheProvenanceForLocalSend(refreshProvenance) {
-                if (explicitRetry) {
-                    markLoadingRevealElapsedImmediately()
-                }
-                reducePayloadPatch { currentPayload ->
-                    if (!routeStillCurrent(basePayload, "thread_refresh", "loading_apply", currentPayload)) {
-                        return@reducePayloadPatch currentPayload
-                    }
-                    currentPayload.withThreadContentProjectionFrom(loadingBase)
-                }
-            }
-        if (loadingAdmitted == null) {
-            dropForOwnerChange("loading_apply")
-            return RefreshOutcome()
-        }
-        afterRefreshLoadingStateApplied?.invoke(_state.value.payload)
-        if (!hasRenderableContent) {
-            delay(SharedThreadFirstFrameDelayMillis)
-        }
-        // Message storage Phase 2b: this request's own page is the durable write (no separate enter fetch). The ticket
-        // (realtime baseline, partition generation, write revision) is taken BEFORE the request.
-        val enteredRoute = basePayload.resolveThreadRouteIdentity()
-        val enteredReplyParent = basePayload.durableReplyParentOrNull()
-        val enteredTicket = dataSource.beginEnteredPageIfCurrent(enteredRoute, refreshProducerContext, enteredReplyParent)
-        // A reply route whose stream this request resolves cannot take a ticket yet; the revision and generation are
-        // still read now, before the request, for the ticket taken after it.
-        val resolvesItsStream =
-            enteredTicket == null && enteredReplyParent != null && enteredRoute.timelineChannelId == null &&
-                dataSource.hasEnteredPageWriter
-        val enteredStamp = if (resolvesItsStream) dataSource.durableRequestStampIfCurrent(refreshProducerContext) else null
-        var enteredPage: ThreadDurableEnteredPage? = null
-        // Capture the raw page only when it can be written (a writer that took a ticket, or will after the request).
-        val onEnteredPage: ((ThreadDurableEnteredPage) -> Unit)? =
-            if (enteredTicket != null || resolvesItsStream) { page -> enteredPage = page } else null
         var refetchCapped = false
-        val result =
-            try {
-                dataSource.fetchThreadPayloadForContext(
-                    basePayload = basePayload,
-                    expectedContext = refreshProducerContext,
-                    persistResult = true,
-                    reusePrewarm = reusePrewarm,
-                    replaceReplyAccessFailure = explicitRetry,
-                    onFocusedContextPage = ::launchDurableContextPagePersist,
-                    onEnteredPage = onEnteredPage,
-                    onSupersededCanonicalResult = { superseded ->
-                        applySupersededCanonicalAccess(basePayload, staleToken, refreshProvenance, superseded)
-                        applySupersededActivitySeedBodies(basePayload, staleToken, refreshProvenance, superseded)
-                        applySupersededAnchorContext(
-                            basePayload,
-                            staleToken,
-                            refreshProvenance,
-                            superseded,
-                            refreshObservedMessageIds,
-                        )
-                    },
-                    onCanonicalRefetchCapped = { refetchCapped = true },
-                    foldsRealtimeIntoSupersededResult = { messageIds -> realtimeFold.holdsAll(messageIds) },
-                )
-            } finally {
-                // Superseded content is not a durable baseline either.
-                if (refetchCapped) enteredPage = null
-                launchEnteredPagePersist(enteredTicket, enteredStamp, enteredPage, basePayload, refreshProducerContext)
+        var initialAuthoritativeReplySnapshot: ThreadSnapshot? = null
+        val result: DataResult<RaftThreadScreenPayload>
+        val latest: RaftThreadScreenPayload
+        val repliesProjectedResult: RaftThreadScreenPayload?
+        try {
+            if (!dataSource.isCurrentReplyCacheProvenanceForLocalSend(refreshProvenance)) {
+                dropForOwnerChange("before_loading")
+                return RefreshOutcome()
             }
-        val latest = _state.value.payload
-        if (
-            !dataSource.isCurrentReplyCacheProvenanceForLocalSend(refreshProvenance) ||
-            (result is DataResult.Error && result.error.code == ReplyCacheProvenanceStaleCode)
-        ) {
-            dropForOwnerChange("after_fetch", result)
-            return RefreshOutcome()
-        }
-        if (
-            !staleTokenStillCurrent(staleToken, "thread_refresh", "after_fetch", basePayload, latest) ||
-            !routeStillCurrent(basePayload, "thread_refresh", "after_fetch", latest)
-        ) {
-            abortRepliesRebaseline()
+            val hasRenderableContent = existing.hasRenderableThreadContent()
             diagnosticsLogger?.invoke(
-                "thread_refresh_result threadId=${basePayload.sourceThreadId.orEmpty()} " +
-                    "result=${result.threadDiagnosticsResult()} ignored=true reason=stale_route " +
-                    "durationMs=${refreshStartedAt.elapsedNow().inWholeMilliseconds}"
+                "thread_refresh_start threadId=${basePayload.sourceThreadId.orEmpty()} " +
+                    "existingStatus=${existing.status} existingMessages=${existing.messages.size} " +
+                    "hasRenderableContent=$hasRenderableContent"
             )
-            return RefreshOutcome()
-        }
-        if (refetchCapped && result is DataResult.Content) {
-            // The capped result is superseded: a delete or edit that landed mid-fetch may be missing
-            // from it, and the stable-timeline merge would let it win over the live timeline. Keep the
-            // visible content (the loading shell if there is none), commit and cache nothing, and
-            // refresh once more after a pause; access may already be provisional from the first round.
-            abortRepliesRebaseline()
-            diagnosticsLogger?.invoke(
-                "thread_refresh_result threadId=${basePayload.sourceThreadId.orEmpty()} " +
-                    "result=${result.threadDiagnosticsResult()} ignored=true reason=superseded_capped " +
-                    "durationMs=${refreshStartedAt.elapsedNow().inWholeMilliseconds}"
-            )
-            launchCappedRefreshFollowUp(basePayload, staleToken)
-            return RefreshOutcome()
-        }
-        if (
-            !explicitRetry &&
-            result is DataResult.Error &&
-            result.isTransientThreadRefreshError() &&
-            latest.hasTruncatedActivityPreview() &&
-            appForeground &&
-            activityPreviewSilentRetryAttempt < activityPreviewSilentRetryDelaysMillis.size
-        ) {
-            abortRepliesRebaseline()
-            diagnosticsLogger?.invoke(
-                "thread_refresh_result threadId=${basePayload.sourceThreadId.orEmpty()} " +
-                    "result=${result.threadDiagnosticsResult()} ignored=false reason=activity_preview_silent_retry " +
-                    "attempt=$activityPreviewSilentRetryAttempt " +
-                    "durationMs=${refreshStartedAt.elapsedNow().inWholeMilliseconds}"
-            )
-            if (activityPreviewSilentRetryAttempt == 0) {
-                launchActivityPreviewSilentRetry(basePayload, staleToken)
-            }
-            return RefreshOutcome(scheduleNextActivityPreviewSilentRetry = true)
-        }
-        val repliesProjectedResult =
-            (result as? DataResult.Content)
-                ?.data
-                ?.withRouteContext(basePayload)
-                ?.let { fetched ->
-                    fetched.withAcceptedThreadRepliesRebaseline(
-                        previous = latest,
-                        page = repliesPageIdentity,
-                        generation = repliesRebaselineGeneration,
-                        expectedProvenance = refreshProvenance,
+            val loadingBase =
+                if (hasRenderableContent || existing.isDurableEmptyStandIn()) {
+                    val clearSupersededOlder =
+                        existing.olderMessagesStatus == "loading" &&
+                            loadOlderState?.staleToken?.isCurrent(staleToken) != true
+                    if (clearSupersededOlder) {
+                        loadOlderState = null
+                    }
+                    val clearSupersededNewer =
+                        existing.newerMessagesStatus == "loading" &&
+                            loadNewerState?.staleToken?.isCurrent(staleToken) != true
+                    existing.withRouteContext(basePayload).withActivityPreviewsRetrying().copy(
+                        backgroundRefreshing = true,
+                        olderMessagesStatus = if (clearSupersededOlder) "idle" else existing.olderMessagesStatus,
+                        newerMessagesStatus = if (clearSupersededNewer) "idle" else existing.newerMessagesStatus,
                     )
+                } else {
+                    basePayload.copy(status = "loading", backgroundRefreshing = false, errorCode = null, errorServerMessage = null, errorTraceId = null)
                 }
+            diagnosticsLogger?.invoke(
+                "thread_loading_patch threadId=${basePayload.sourceThreadId.orEmpty()} status=${loadingBase.status} " +
+                    "messages=${loadingBase.messages.size} " + loadingBase.originDiagnostics()
+            )
+            val loadingAdmitted =
+                dataSource.withCurrentReplyCacheProvenanceForLocalSend(refreshProvenance) {
+                    if (explicitRetry) {
+                        markLoadingRevealElapsedImmediately()
+                    }
+                    reducePayloadPatch { currentPayload ->
+                        if (!routeStillCurrent(basePayload, "thread_refresh", "loading_apply", currentPayload)) {
+                            return@reducePayloadPatch currentPayload
+                        }
+                        currentPayload.withThreadContentProjectionFrom(loadingBase)
+                    }
+                }
+            if (loadingAdmitted == null) {
+                dropForOwnerChange("loading_apply")
+                return RefreshOutcome()
+            }
+            afterRefreshLoadingStateApplied?.invoke(_state.value.payload)
+            if (!hasRenderableContent) {
+                delay(SharedThreadFirstFrameDelayMillis)
+            }
+            // Message storage Phase 2b: this request's own page is the durable write (no separate enter fetch). The ticket
+            // (realtime baseline, partition generation, write revision) is taken BEFORE the request.
+            val enteredRoute = basePayload.resolveThreadRouteIdentity()
+            val enteredReplyParent = basePayload.durableReplyParentOrNull()
+            val enteredTicket = dataSource.beginEnteredPageIfCurrent(enteredRoute, refreshProducerContext, enteredReplyParent)
+            // A reply route whose stream this request resolves cannot take a ticket yet; the revision and generation are
+            // still read now, before the request, for the ticket taken after it.
+            val resolvesItsStream =
+                enteredTicket == null && enteredReplyParent != null && enteredRoute.timelineChannelId == null &&
+                    dataSource.hasEnteredPageWriter
+            val enteredStamp = if (resolvesItsStream) dataSource.durableRequestStampIfCurrent(refreshProducerContext) else null
+            var enteredPage: ThreadDurableEnteredPage? = null
+            // Capture the raw page only when it can be written (a writer that took a ticket, or will after the request).
+            val onEnteredPage: ((ThreadDurableEnteredPage) -> Unit)? =
+                if (enteredTicket != null || resolvesItsStream) { page -> enteredPage = page } else null
+            result =
+                try {
+                    dataSource.fetchThreadPayloadForContext(
+                        basePayload = basePayload,
+                        expectedContext = refreshProducerContext,
+                        persistResult = true,
+                        reusePrewarm = reusePrewarm,
+                        replaceReplyAccessFailure = explicitRetry,
+                        onFocusedContextPage = ::launchDurableContextPagePersist,
+                        onEnteredPage = onEnteredPage,
+                        onSupersededCanonicalResult = { superseded ->
+                            applySupersededCanonicalAccess(basePayload, staleToken, refreshProvenance, superseded)
+                            applySupersededActivitySeedBodies(basePayload, staleToken, refreshProvenance, superseded)
+                            applySupersededAnchorContext(
+                                basePayload,
+                                staleToken,
+                                refreshProvenance,
+                                superseded,
+                                refreshObservedMessageIds,
+                            )
+                        },
+                        onCanonicalRefetchCapped = { refetchCapped = true },
+                        foldsRealtimeIntoSupersededResult = { messageIds -> realtimeFold.holdsAll(messageIds) },
+                        onAuthoritativeReplySnapshot =
+                            if (syncCoreRepliesRebaselineGeneration != null) {
+                                { snapshot -> initialAuthoritativeReplySnapshot = snapshot }
+                            } else {
+                                null
+                            },
+                    )
+                } finally {
+                    // Superseded content is not a durable baseline either.
+                    if (refetchCapped) enteredPage = null
+                    launchEnteredPagePersist(enteredTicket, enteredStamp, enteredPage, basePayload, refreshProducerContext)
+                }
+            latest = _state.value.payload
+            if (
+                !dataSource.isCurrentReplyCacheProvenanceForLocalSend(refreshProvenance) ||
+                (result is DataResult.Error && result.error.code == ReplyCacheProvenanceStaleCode)
+            ) {
+                dropForOwnerChange("after_fetch", result)
+                return RefreshOutcome()
+            }
+            if (
+                !staleTokenStillCurrent(staleToken, "thread_refresh", "after_fetch", basePayload, latest) ||
+                !routeStillCurrent(basePayload, "thread_refresh", "after_fetch", latest)
+            ) {
+                abortRepliesRebaseline()
+                diagnosticsLogger?.invoke(
+                    "thread_refresh_result threadId=${basePayload.sourceThreadId.orEmpty()} " +
+                        "result=${result.threadDiagnosticsResult()} ignored=true reason=stale_route " +
+                        "durationMs=${refreshStartedAt.elapsedNow().inWholeMilliseconds}"
+                )
+                return RefreshOutcome()
+            }
+            if (refetchCapped && result is DataResult.Content) {
+                // The capped result is superseded: a delete or edit that landed mid-fetch may be missing
+                // from it, and the stable-timeline merge would let it win over the live timeline. Keep the
+                // visible content (the loading shell if there is none), commit and cache nothing, and
+                // refresh once more after a pause; access may already be provisional from the first round.
+                abortRepliesRebaseline()
+                diagnosticsLogger?.invoke(
+                    "thread_refresh_result threadId=${basePayload.sourceThreadId.orEmpty()} " +
+                        "result=${result.threadDiagnosticsResult()} ignored=true reason=superseded_capped " +
+                        "durationMs=${refreshStartedAt.elapsedNow().inWholeMilliseconds}"
+                )
+                launchCappedRefreshFollowUp(basePayload, staleToken)
+                return RefreshOutcome()
+            }
+            if (
+                !explicitRetry &&
+                result is DataResult.Error &&
+                result.isTransientThreadRefreshError() &&
+                latest.hasTruncatedActivityPreview() &&
+                appForeground &&
+                activityPreviewSilentRetryAttempt < activityPreviewSilentRetryDelaysMillis.size
+            ) {
+                abortRepliesRebaseline()
+                diagnosticsLogger?.invoke(
+                    "thread_refresh_result threadId=${basePayload.sourceThreadId.orEmpty()} " +
+                        "result=${result.threadDiagnosticsResult()} ignored=false reason=activity_preview_silent_retry " +
+                        "attempt=$activityPreviewSilentRetryAttempt " +
+                        "durationMs=${refreshStartedAt.elapsedNow().inWholeMilliseconds}"
+                )
+                if (activityPreviewSilentRetryAttempt == 0) {
+                    launchActivityPreviewSilentRetry(basePayload, staleToken)
+                }
+                return RefreshOutcome(scheduleNextActivityPreviewSilentRetry = true)
+            }
+            repliesProjectedResult =
+                (result as? DataResult.Content)
+                    ?.data
+                    ?.withRouteContext(basePayload)
+                    ?.let { fetched ->
+                        repliesRebaselineFinalized = true
+                        fetched.withAcceptedThreadRepliesRebaseline(
+                            previous = latest,
+                            page = repliesPageIdentity,
+                            generation = repliesRebaselineGeneration,
+                            expectedProvenance = refreshProvenance,
+                            syncCoreGeneration = syncCoreRepliesRebaselineGeneration,
+                            rawAuthoritativeSummaries = initialAuthoritativeReplySnapshot?.replySummaries,
+                        )
+                    }
+        } finally {
+            if (!repliesRebaselineFinalized) {
+                abortRepliesRebaseline()
+            }
+        }
         if (!dataSource.isCurrentReplyCacheProvenanceForLocalSend(refreshProvenance)) {
             dropForOwnerChange("after_rebaseline", result)
             return RefreshOutcome()
@@ -4376,6 +4480,9 @@ internal class SharedThreadStore(
                 }
             }
         val replyCountAtLeast = maxOf(payload.originMessage?.replyCount ?: 0, loadedReplies, 1)
+        val parentScopeKind =
+            (payload.parentChannelKind?.takeIf { it.isNotBlank() } ?: payload.parentSurfaceKind?.takeIf { it.isNotBlank() })
+                ?.toThreadRepliesParentScopeKind()
         val patched =
             dataSource.applySentReplyToParentConversation(
                 provenance = provenance,
@@ -4384,6 +4491,7 @@ internal class SharedThreadStore(
                 threadChannelId = threadChannelId,
                 reply = reply,
                 replyCountAtLeast = replyCountAtLeast,
+                parentScopeKind = parentScopeKind,
             )
         diagnosticsLogger?.invoke(
             "thread_sent_reply_parent_patch parentMessageId=${parent.rootMessageId} " +

@@ -1,9 +1,11 @@
 package build.raft.app.thread
 
+import build.raft.app.RaftTaskConversationChannelKind
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.ReplyCacheProducerContext
 import build.raft.app.ReplyCacheProvenance
 import build.raft.app.ReplyResolutionScope
+import build.raft.app.normalizedThreadChannelKind
 import build.raft.app.thread.SharedThreadDataSource.FocusedInitialContextOutcome
 import build.raft.app.thread.resolveThreadRouteIdentity
 import build.raft.app.traceId
@@ -18,10 +20,12 @@ import build.raft.app.data.ScreenError
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.ThreadApiResult
 import build.raft.app.data.ThreadMessagesPage
+import build.raft.app.data.ThreadReplySummariesAuthority
 import build.raft.app.data.ThreadSnapshot
 import build.raft.app.data.authSessionRequiredResult
 import build.raft.app.data.buildSharedThreadPayloadFromMessagesPage
 import build.raft.app.data.map
+import build.raft.app.data.toAuthoritativeReplySnapshots
 import build.raft.app.data.withInboxFetchReason
 import build.raft.app.get
 import build.raft.app.messages
@@ -30,6 +34,7 @@ import build.raft.app.model.ConversationKind
 import build.raft.app.model.MessageId
 import build.raft.app.model.ThreadId
 import build.raft.app.network.sync.ThreadDurableEnteredPage
+import build.raft.app.network.sync.ThreadRepliesPageIdentity
 import build.raft.app.resolveThreadRouteIdentity
 import build.raft.app.staleReplyCacheProvenanceResult
 import kotlin.time.TimeSource
@@ -132,6 +137,11 @@ internal class ThreadConversationFetch(
                     fallbackCode = "thread_${source}_network",
                     call = { repository -> repositoryCall(repository, ThreadId(threadId), pageSize) },
                     transform = { snapshot ->
+                        ingestEmbeddedReplySummariesIfCurrent(
+                            basePayload = basePayload,
+                            snapshot = snapshot,
+                            expectedProvenance = resolutionScope.provenance,
+                        )
                         rawPage = snapshot.rawMessagePage
                         rawServerRowCount = snapshot.rawMessagePage.page?.messages?.size ?: snapshot.rawMessageCount
                         snapshot.toRaftThreadPayload(
@@ -218,7 +228,8 @@ internal class ThreadConversationFetch(
         replyResolutionScope: ReplyResolutionScope,
         includeFollowedSummaries: Boolean = false,
         onFocusedContextPage: ((SharedThreadDurableContextPage) -> Unit)? = null,
-        onEnteredPage: ((ThreadDurableEnteredPage) -> Unit)? = null
+        onEnteredPage: ((ThreadDurableEnteredPage) -> Unit)? = null,
+        onAuthoritativeReplySnapshot: ((ThreadSnapshot) -> Unit)? = null,
     ): DataResult<RaftThreadScreenPayload> {
         val focusedContextOutcome =
             if (includeFollowedSummaries) {
@@ -230,7 +241,8 @@ internal class ThreadConversationFetch(
                     routeThreadId = threadId,
                     accessFallback = null,
                     replyResolutionScope = replyResolutionScope,
-                    onFocusedContextPage = onFocusedContextPage
+                    onFocusedContextPage = onFocusedContextPage,
+                    onAuthoritativeReplySnapshot = onAuthoritativeReplySnapshot,
                 )
             }
         if (focusedContextOutcome is FocusedInitialContextOutcome.Loaded) {
@@ -264,6 +276,17 @@ internal class ThreadConversationFetch(
                 }
             }
         val initialData = initialResult as? DataResult.Content
+        initialData?.data?.let { snapshot ->
+            if (onAuthoritativeReplySnapshot != null) {
+                onAuthoritativeReplySnapshot(snapshot)
+            } else {
+                ingestEmbeddedReplySummariesIfCurrent(
+                    basePayload = fallbackBase,
+                    snapshot = snapshot,
+                    expectedProvenance = replyResolutionScope.provenance,
+                )
+            }
+        }
         // Message storage Phase 2b: the page this request fetched is the durable write (with the channel detail the
         // same load fetched: its kind names the scope).
         initialData?.data?.let { snapshot ->
@@ -327,6 +350,7 @@ internal class ThreadConversationFetch(
         onFocusedContextPage: ((SharedThreadDurableContextPage) -> Unit)? = null,
         /** artin #111: the Activity conversation prewarm asks at Background; every open stays Foreground. */
         requestPriority: DataRequestPriority = DataRequestPriority.Foreground,
+        onAuthoritativeReplySnapshot: ((ThreadSnapshot) -> Unit)? = null,
     ): FocusedInitialContextOutcome {
         val focusedMessageId = basePayload.focusedMessageId?.takeIf { it.isNotBlank() }
             ?: return FocusedInitialContextOutcome.NotAttemptedOrTransient
@@ -381,6 +405,15 @@ internal class ThreadConversationFetch(
             }
         if (!context.matchesFocusedThreadRoute(routeThreadId, focusedMessageId)) {
             return FocusedInitialContextOutcome.NotAttemptedOrTransient
+        }
+        if (onAuthoritativeReplySnapshot != null) {
+            onAuthoritativeReplySnapshot(context)
+        } else {
+            ingestEmbeddedReplySummariesIfCurrent(
+                basePayload = basePayload,
+                snapshot = context,
+                expectedProvenance = replyResolutionScope.provenance,
+            )
         }
         // Task #14 part C: the context page is a fact source too — hand it to the durable writer (the
         // caller decides when; the writer decides whether it joins the stored window).
@@ -438,6 +471,62 @@ internal class ThreadConversationFetch(
                     )
             )
         )
+    }
+
+    internal fun ingestEmbeddedReplySummariesIfCurrent(
+        basePayload: RaftThreadScreenPayload,
+        snapshot: ThreadSnapshot,
+        expectedProvenance: ReplyCacheProvenance,
+        requireCanonicalDetail: Boolean = false,
+    ) {
+        if (
+            snapshot.replySummariesAuthority != ThreadReplySummariesAuthority.Embedded &&
+            snapshot.replySummariesAuthority != ThreadReplySummariesAuthority.Targeted
+        ) {
+            return
+        }
+        if (basePayload.surfaceKind == RaftThreadSurfaceKind.ReplyThread) return
+        if (basePayload.channelKind.normalizedThreadChannelKind() == RaftTaskConversationChannelKind) return
+        if (snapshot.conversation.kind == ConversationKind.Thread || snapshot.conversation.kind == ConversationKind.Task) {
+            return
+        }
+        val detailType = snapshot.canonicalConversationDetail?.channelType?.trim()?.lowercase()
+        if (detailType == "thread" || detailType == RaftTaskConversationChannelKind) return
+        if (requireCanonicalDetail && detailType == null) return
+        val parentScopeId =
+            (
+                snapshot.canonicalConversationDetail?.channelId?.value
+                    ?: if (requireCanonicalDetail) {
+                        snapshot.conversation.channelId?.value
+                    } else {
+                        basePayload.sourceThreadId
+                            ?: basePayload.streamChannelId
+                            ?: snapshot.conversation.channelId?.value
+                    }
+                )?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return
+        val parentScopeKind =
+            when {
+                detailType != null -> detailType
+                basePayload.surfaceKind == RaftThreadSurfaceKind.DirectMessage -> RaftThreadSurfaceKind.DirectMessage
+                else -> basePayload.channelKind.ifBlank { basePayload.surfaceKind }
+            }.toThreadRepliesParentScopeKind()
+        val page =
+            ThreadRepliesPageIdentity(
+                serverId = expectedProvenance.serverId,
+                principalId = expectedProvenance.principalId,
+                parentScopeKind = parentScopeKind,
+                parentScopeId = parentScopeId,
+            ).takeIf(ThreadRepliesPageIdentity::isValid)
+                ?: return
+        val snapshots = snapshot.toAuthoritativeReplySnapshots(page)
+        if (snapshots.isNotEmpty()) {
+            durableCacheGateway.ingestAuthoritativeReplySummariesIfCurrent(
+                page = page,
+                expectedProvenance = expectedProvenance,
+                snapshots = snapshots,
+            )
+        }
     }
 
     private fun ThreadSnapshot.withCachedReplyParentMessage(

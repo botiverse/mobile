@@ -109,6 +109,7 @@ internal class ThreadLocalReplyPreviewHydrator(
     ): Map<String, ThreadRepliesAcceptedProjection> {
         val page = captureThreadRepliesPageIdentity(routePayload, context) ?: return emptyMap()
         val windows = dataSource.cachedReplyWindowsIfCurrent(page, context, parentMessageIds)
+        dataSource.seedLocalCacheReplyWindowsIfCurrent(page, context.provenance, windows)
         val result = threadRepliesSyncHost.seedAndReadAcceptedWindows(page, windows, parentMessageIds)
         diagnosticsLogger?.invoke(
             "thread_reply_windows_seed threadId=${routePayload.sourceThreadId.orEmpty()} " +
@@ -181,13 +182,14 @@ internal class ThreadLocalReplyPreviewHydrator(
                     }
                 }
             }
+        val page = captureThreadRepliesPageIdentity(routePayload, context)
         val projections =
             if (parentIds.isNotEmpty()) {
-                val page = captureThreadRepliesPageIdentity(routePayload, context)
                 if (page == null) {
                     emptyMap()
                 } else if (includeRecentPageWindows) {
                     val windows = dataSource.cachedReplyWindowsIfCurrent(page, context, parentIds)
+                    dataSource.seedLocalCacheReplyWindowsIfCurrent(page, context.provenance, windows)
                     val result = threadRepliesSyncHost.seedAndReadAcceptedWindows(page, windows, parentIds)
                     diagnosticsLogger?.invoke(
                         "thread_reply_windows_seed threadId=${routePayload.sourceThreadId.orEmpty()} " +
@@ -196,6 +198,7 @@ internal class ThreadLocalReplyPreviewHydrator(
                     result.projections
                 } else {
                     val windows = dataSource.storedReplyWindowsForParentsIfCurrent(page, context, parentIds)
+                    dataSource.seedLocalCacheReplyWindowsIfCurrent(page, context.provenance, windows)
                     val result = threadRepliesSyncHost.seedAndReadAcceptedWindows(page, windows, parentIds)
                     diagnosticsLogger?.invoke(
                         "thread_durable_page_reply_summaries threadId=${routePayload.sourceThreadId.orEmpty()} " +
@@ -224,6 +227,16 @@ internal class ThreadLocalReplyPreviewHydrator(
                     withReplies.messages.forEach { msg ->
                         if (msg.inlineReplies != null && msg.inlineReplies != beforeById[msg.id]?.inlineReplies) {
                             add(msg.id)
+                            val threadId = msg.threadChannelId?.trim()?.takeIf { it.isNotEmpty() }
+                            if (page != null && threadId != null) {
+                                dataSource.seedLocalChildSynthesizedRepliesIfCurrent(
+                                    page = page,
+                                    expectedProvenance = context.provenance,
+                                    parentMessageId = msg.id,
+                                    threadChannelId = threadId,
+                                    model = msg.inlineReplies,
+                                )
+                            }
                         }
                     }
                 }

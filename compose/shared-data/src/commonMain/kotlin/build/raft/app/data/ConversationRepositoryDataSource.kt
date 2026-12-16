@@ -25,6 +25,9 @@ import build.raft.app.model.parentMessageIdOrNull
 import build.raft.app.model.threadIdentity
 import build.raft.app.model.topLevelThreadId
 import build.raft.app.network.MultipartFile
+import build.raft.app.network.sync.ThreadRepliesAuthoritativeSnapshot
+import build.raft.app.network.sync.ThreadRepliesPageIdentity
+import build.raft.app.network.sync.ThreadRepliesScopeIdentity
 import build.raft.app.model.TaskSummary
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -840,13 +843,22 @@ class RealConversationRepository private constructor(
                 "followedList=${if (followedSummaries == null) "budget_exceeded" else "ok"} " +
                 "mergedSummaries=${mergedThreads.size} durationMs=${loadStartedAt.elapsedNow().inWholeMilliseconds}"
         )
+        val channelSummariesAuthoritative = channelSummaries is DataResult.Content
+        val channelSummaryParentIds =
+            if (channelSummariesAuthoritative) {
+                channelThreads.mapNotNull { it.parentMessageId?.value?.trim()?.takeIf(String::isNotEmpty) }.toSet()
+            } else {
+                emptySet()
+            }
         if (channelSummaries is DataResult.Error && followedSummaries !is DataResult.Content) {
             DataResult.Error(channelSummaries.error)
         } else {
             DataResult.Content(
                 ThreadReplySummariesSnapshot(
                     threads = mergedThreads,
-                    followedThreadKeys = followedThreadKeys
+                    followedThreadKeys = followedThreadKeys,
+                    channelSummariesAuthoritative = channelSummariesAuthoritative,
+                    channelSummaryParentIds = channelSummaryParentIds,
                 )
             )
         }
@@ -2137,11 +2149,30 @@ class RealConversationRepository private constructor(
                     } else {
                         messagesSnapshot.replySummaries.threads
                     }
+                val channelSummariesAuthoritative =
+                    authority == ThreadReplySummariesAuthority.Targeted ||
+                        authority == ThreadReplySummariesAuthority.Embedded
+                val authoritativeChannelSummaryParentIds =
+                    when (authority) {
+                        ThreadReplySummariesAuthority.Targeted ->
+                            channelThreads
+                                .mapNotNull { it.parentMessageId?.value?.trim()?.takeIf(String::isNotEmpty) }
+                                .toSet()
+                        ThreadReplySummariesAuthority.Embedded ->
+                            messagesSnapshot.replySummaries.threads
+                                .mapNotNull { it.parentMessageId?.value?.trim()?.takeIf(String::isNotEmpty) }
+                                .toSet()
+                        ThreadReplySummariesAuthority.Unavailable,
+                        ThreadReplySummariesAuthority.EmbeddedInvalid,
+                        -> emptySet()
+                    }
                 DataResult.Content(
                     messagesSnapshot.withReplySummaries(
                         threads = authoritativeThreads,
                         followedThreadKeys = followedThreadKeys,
                         authority = authority,
+                        channelSummariesAuthoritative = channelSummariesAuthoritative,
+                        channelSummaryParentIds = authoritativeChannelSummaryParentIds,
                         logger = warningLogger,
                     )
                 )
@@ -2415,6 +2446,15 @@ private fun buildSharedThreadSnapshot(
         threads = payload.threadSummaries.threads,
         followedThreadKeys = payload.threadSummaries.followedThreadKeys,
         authority = payload.replySummariesAuthority,
+        channelSummariesAuthoritative = payload.replySummariesAuthority == ThreadReplySummariesAuthority.Embedded,
+        channelSummaryParentIds =
+            if (payload.replySummariesAuthority == ThreadReplySummariesAuthority.Embedded) {
+                payload.threadSummaries.threads
+                    .mapNotNull { it.parentMessageId?.value?.trim()?.takeIf(String::isNotEmpty) }
+                    .toSet()
+            } else {
+                emptySet()
+            },
         logger = diagnostics,
     )
 }
@@ -2571,10 +2611,28 @@ private fun ThreadSnapshot.withReplySummaries(
     threads: List<InboxItem>,
     followedThreadKeys: Set<String> = emptySet(),
     authority: ThreadReplySummariesAuthority = ThreadReplySummariesAuthority.Targeted,
+    channelSummariesAuthoritative: Boolean = false,
+    channelSummaryParentIds: Set<String> = emptySet(),
     logger: (String) -> Unit
 ): ThreadSnapshot {
     if (threads.isEmpty()) {
-        return if (replySummariesAuthority == authority) this else copy(replySummariesAuthority = authority)
+        val updatedSummaries =
+            if (
+                replySummaries.channelSummariesAuthoritative == channelSummariesAuthoritative &&
+                replySummaries.channelSummaryParentIds == channelSummaryParentIds
+            ) {
+                replySummaries
+            } else {
+                replySummaries.copy(
+                    channelSummariesAuthoritative = channelSummariesAuthoritative,
+                    channelSummaryParentIds = channelSummaryParentIds,
+                )
+            }
+        return if (replySummariesAuthority == authority && updatedSummaries == replySummaries) {
+            this
+        } else {
+            copy(replySummaries = updatedSummaries, replySummariesAuthority = authority)
+        }
     }
     val summariesByParentMessageId =
         threads
@@ -2647,9 +2705,83 @@ private fun ThreadSnapshot.withReplySummaries(
             ThreadReplySummariesSnapshot(
                 threads = threads,
                 followedThreadKeys = followedThreadKeys,
+                channelSummariesAuthoritative = channelSummariesAuthoritative,
+                channelSummaryParentIds = channelSummaryParentIds,
             ),
         replySummariesAuthority = authority,
     )
+}
+
+@RaftCoreInternalApi
+fun ThreadReplySummariesSnapshot.toAuthoritativeReplySnapshots(
+    page: ThreadRepliesPageIdentity,
+    zeroReplyParents: Collection<Pair<String, String>> = emptyList(),
+): List<ThreadRepliesAuthoritativeSnapshot> {
+    if (!page.isValid() || !channelSummariesAuthoritative) return emptyList()
+    val byParentId = LinkedHashMap<String, ThreadRepliesAuthoritativeSnapshot>(threads.size + zeroReplyParents.size)
+    threads.forEach { summary ->
+        val parentMessageId = summary.parentMessageId?.value?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+        if (parentMessageId !in channelSummaryParentIds) return@forEach
+        val threadChannelId = (summary.threadChannelId ?: summary.channelId).value.trim().takeIf { it.isNotEmpty() }
+            ?: return@forEach
+        val identity =
+            ThreadRepliesScopeIdentity(
+                page = page,
+                parentMessageId = parentMessageId,
+                threadChannelId = threadChannelId,
+            ).takeIf(ThreadRepliesScopeIdentity::isValid)
+                ?: return@forEach
+        if (parentMessageId !in byParentId) {
+            byParentId[parentMessageId] =
+                ThreadRepliesAuthoritativeSnapshot(
+                    identity = identity,
+                    replies = summary.latestReplies,
+                    replyCount = summary.replyCount.coerceAtLeast(0),
+                )
+        }
+    }
+    zeroReplyParents.forEach { (rawParentId, rawThreadId) ->
+        val parentId = rawParentId.trim().takeIf { it.isNotEmpty() } ?: return@forEach
+        if (parentId in byParentId) return@forEach
+        val threadId = rawThreadId.trim().takeIf { it.isNotEmpty() } ?: return@forEach
+        val identity =
+            ThreadRepliesScopeIdentity(
+                page = page,
+                parentMessageId = parentId,
+                threadChannelId = threadId,
+            ).takeIf(ThreadRepliesScopeIdentity::isValid)
+                ?: return@forEach
+        byParentId[parentId] =
+            ThreadRepliesAuthoritativeSnapshot(
+                identity = identity,
+                replies = emptyList(),
+                replyCount = 0,
+            )
+    }
+    return byParentId.values.toList()
+}
+
+@RaftCoreInternalApi
+fun ThreadSnapshot.toAuthoritativeReplySnapshots(
+    page: ThreadRepliesPageIdentity,
+): List<ThreadRepliesAuthoritativeSnapshot> {
+    if (
+        replySummariesAuthority != ThreadReplySummariesAuthority.Embedded &&
+        replySummariesAuthority != ThreadReplySummariesAuthority.Targeted
+    ) {
+        return emptyList()
+    }
+    val zeroReplyParents =
+        if (replySummariesAuthority == ThreadReplySummariesAuthority.Embedded) {
+            messages.mapNotNull { message ->
+                val threadId = message.threadChannelId?.value?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                if (message.replyCount > 0) return@mapNotNull null
+                message.id.value to threadId
+            }
+        } else {
+            emptyList()
+        }
+    return replySummaries.toAuthoritativeReplySnapshots(page = page, zeroReplyParents = zeroReplyParents)
 }
 
 private fun InboxItem.matchesParentMessage(messageId: MessageId): Boolean {

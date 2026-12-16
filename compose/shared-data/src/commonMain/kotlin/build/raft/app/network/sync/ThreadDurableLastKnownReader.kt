@@ -126,6 +126,13 @@ import kotlinx.coroutines.CancellationException
     val replyWindowCache: RaftThreadReplyWindowCache?
         get() = null
 
+    /**
+     * Session-scoped SyncCore thread replies store (`#raft-architecture:#87`), owned beside
+     * [replyWindowCache] for write-through and normalized page projections.
+     */
+    val threadRepliesSyncStore: SyncCoreThreadRepliesStore?
+        get() = null
+
     suspend fun read(partition: DurablePartitionKey, channelId: SyncScopeId): ThreadDurableLastKnownFrame?
 
     /**
@@ -348,6 +355,7 @@ const val CANONICAL_MESSAGE_V2_TASK_SCOPE_KIND: String = "task"
     private val store: CanonicalMessageV2Store,
     private val logger: (String) -> Unit = {},
     override val replyWindowCache: RaftThreadReplyWindowCache? = null,
+    override val threadRepliesSyncStore: SyncCoreThreadRepliesStore? = null,
     private val previewKnownReplyCountFallback: ((SyncScopeKey) -> Int?)? = null,
 ) : ThreadDurableLastKnownReader {
     override val supportsTimelineReads: Boolean = true

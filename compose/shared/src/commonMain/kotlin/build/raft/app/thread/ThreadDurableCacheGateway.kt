@@ -12,12 +12,16 @@ import build.raft.app.durableMessagePartitionOrNull
 import build.raft.app.get
 import build.raft.app.isSameTimelineCacheAccount
 import build.raft.app.messages
+import build.raft.app.model.ThreadReplyUpdated
+import build.raft.app.model.ThreadUpdated
 import build.raft.app.network.sync.CanonicalMessageV2EnterBaseline
 import build.raft.app.network.sync.CanonicalMessageV2ThreadJoinConfirmed
+import build.raft.app.network.sync.InlineThreadReplyPreviewLimit
 import build.raft.app.network.sync.MessageSyncParentWatch
 import build.raft.app.network.sync.RaftCachedThreadReplyWindow
 import build.raft.app.network.sync.ReplyPreview
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
+import build.raft.app.network.sync.SyncCoreThreadRepliesStore
 import build.raft.app.network.sync.SyncScopeKey
 import build.raft.app.network.sync.ThreadDurableAccessEvictor
 import build.raft.app.network.sync.ThreadDurableEnterTicket
@@ -30,9 +34,12 @@ import build.raft.app.network.sync.ThreadDurableRequestStamp
 import build.raft.app.network.sync.ThreadDurableTimelineAnchor
 import build.raft.app.network.sync.ThreadEnteredScopeSnapshotLoader
 import build.raft.app.network.sync.ThreadRepliesAcceptedProjection
+import build.raft.app.network.sync.ThreadRepliesAuthoritativeSnapshot
 import build.raft.app.network.sync.ThreadRepliesPageIdentity
+import build.raft.app.network.sync.ThreadRepliesReadModel
 import build.raft.app.network.sync.ThreadRepliesScopeIdentity
 import build.raft.app.network.sync.UnifiedScopeProjection
+import build.raft.app.network.sync.initialThreadRepliesReadModel
 import build.raft.app.network.sync.toThreadMessageItem
 import build.raft.app.network.sync.windowEnvelopes
 import build.raft.messagesync.core.ScopeGapFetchPlan
@@ -559,6 +566,197 @@ internal class ThreadDurableCacheGateway(
         if (current.isNotEmpty() && isUnifiedMessageStoreEnabled(provenance.serverId)) {
             onIngestChannelSummaries?.invoke(provenance, current)
         }
+    }
+
+    internal val threadRepliesSyncStore: SyncCoreThreadRepliesStore?
+        get() = durableLastKnownReader?.threadRepliesSyncStore
+
+    /**
+     * Step 1 (`#raft-architecture:#87`, write-only): ingests authoritative embedded or targeted
+     * reply summaries into the session-scoped [SyncCoreThreadRepliesStore] and writes through to
+     * [RaftThreadReplyWindowCache], strictly fenced on [expectedProvenance].
+     */
+    internal fun ingestAuthoritativeReplySummariesIfCurrent(
+        page: ThreadRepliesPageIdentity,
+        expectedProvenance: ReplyCacheProvenance,
+        snapshots: List<ThreadRepliesAuthoritativeSnapshot>,
+    ) {
+        if (snapshots.isEmpty() || !page.isValid()) return
+        if (page.principalId != expectedProvenance.principalId || page.serverId != expectedProvenance.serverId) return
+        if (!isCurrentReplyCacheProvenance(expectedProvenance)) return
+        val syncStore = durableLastKnownReader?.threadRepliesSyncStore
+        if (syncStore != null) {
+            syncStore.ingestAuthoritativeSummaries(
+                environmentId = expectedProvenance.environmentId,
+                page = page,
+                snapshots = snapshots,
+                onAcceptedChanges =
+                    if (isUnifiedMessageStoreEnabled(expectedProvenance.serverId)) {
+                        { accepted -> onIngestChannelSummaries?.invoke(expectedProvenance, accepted) }
+                    } else {
+                        null
+                    },
+            )
+            return
+        }
+        // Fallback when only replyWindowCache is wired (e.g., standalone cache test fakes).
+        val cache = durableLastKnownReader?.replyWindowCache ?: return
+        val accepted =
+            snapshots.mapNotNull { snapshot ->
+                if (!snapshot.identity.isValid() || snapshot.identity.page != page) return@mapNotNull null
+                ThreadRepliesAcceptedProjection(
+                    identity = snapshot.identity,
+                    model =
+                        initialThreadRepliesReadModel(
+                            replies = snapshot.replies,
+                            replyCount = snapshot.replyCount.coerceAtLeast(0),
+                            limit = InlineThreadReplyPreviewLimit,
+                        ),
+                    revision = 0L,
+                    fromLocalCache = false,
+                )
+            }
+        if (accepted.isNotEmpty()) {
+            cache.record(accepted)
+            if (isUnifiedMessageStoreEnabled(expectedProvenance.serverId)) {
+                onIngestChannelSummaries?.invoke(expectedProvenance, accepted)
+            }
+        }
+    }
+
+    internal fun beginSyncCoreReplyRebaseline(
+        page: ThreadRepliesPageIdentity,
+        expectedProvenance: ReplyCacheProvenance,
+    ): Long? {
+        val syncStore = durableLastKnownReader?.threadRepliesSyncStore ?: return null
+        if (!isCurrentReplyCacheProvenance(expectedProvenance)) return null
+        return syncStore.beginAuthoritativeRebaseline(expectedProvenance.environmentId, page)
+    }
+
+    internal fun abortSyncCoreReplyRebaseline(
+        page: ThreadRepliesPageIdentity,
+        expectedProvenance: ReplyCacheProvenance,
+        generation: Long,
+    ) {
+        durableLastKnownReader?.threadRepliesSyncStore?.abortAuthoritativeRebaseline(
+            expectedProvenance.environmentId,
+            page,
+            generation,
+        )
+    }
+
+    internal fun commitSyncCoreReplyRebaseline(
+        page: ThreadRepliesPageIdentity,
+        expectedProvenance: ReplyCacheProvenance,
+        generation: Long,
+        snapshots: List<ThreadRepliesAuthoritativeSnapshot>,
+    ): Boolean {
+        val syncStore = durableLastKnownReader?.threadRepliesSyncStore ?: return false
+        if (!isCurrentReplyCacheProvenance(expectedProvenance)) {
+            syncStore.abortAuthoritativeRebaseline(expectedProvenance.environmentId, page, generation)
+            return false
+        }
+        return syncStore.commitAuthoritativeRebaseline(
+            environmentId = expectedProvenance.environmentId,
+            page = page,
+            generation = generation,
+            snapshots = snapshots,
+            onAcceptedChanges =
+                if (isUnifiedMessageStoreEnabled(expectedProvenance.serverId)) {
+                    { accepted -> onIngestChannelSummaries?.invoke(expectedProvenance, accepted) }
+                } else {
+                    null
+                },
+        ) != null
+    }
+
+    internal fun mirrorLiveThreadUpdatedToSyncCore(
+        page: ThreadRepliesPageIdentity,
+        event: ThreadUpdated,
+        writeThrough: Boolean = false,
+    ) {
+        val syncStore = durableLastKnownReader?.threadRepliesSyncStore ?: return
+        val provenance = currentReplyCacheProvenance() ?: return
+        if (page.principalId != provenance.principalId || page.serverId != provenance.serverId) return
+        syncStore.ingestLiveThreadUpdated(
+            environmentId = provenance.environmentId,
+            page = page,
+            event = event,
+            writeThrough = writeThrough,
+        )
+    }
+
+    internal fun mirrorLiveThreadReplyUpdatedToSyncCore(
+        page: ThreadRepliesPageIdentity,
+        event: ThreadReplyUpdated,
+        writeThrough: Boolean = false,
+    ) {
+        val syncStore = durableLastKnownReader?.threadRepliesSyncStore ?: return
+        val provenance = currentReplyCacheProvenance() ?: return
+        if (page.principalId != provenance.principalId || page.serverId != provenance.serverId) return
+        syncStore.ingestLiveThreadReplyUpdated(
+            environmentId = provenance.environmentId,
+            page = page,
+            event = event,
+            writeThrough = writeThrough,
+        )
+    }
+
+    internal fun ingestConfirmedLocalReplyToSyncCore(
+        provenance: ReplyCacheProvenance,
+        page: ThreadRepliesPageIdentity,
+        parentMessageId: String,
+        threadChannelId: String,
+        reply: ReplyPreview,
+        replyCountAtLeast: Int,
+    ) {
+        val syncStore = durableLastKnownReader?.threadRepliesSyncStore
+        if (syncStore != null) {
+            if (!provenanceOwner.isCurrentReplyCacheProvenanceForLocalSend(provenance)) return
+            syncStore.ingestConfirmedLocalReply(
+                environmentId = provenance.environmentId,
+                page = page,
+                parentMessageId = parentMessageId,
+                threadChannelId = threadChannelId,
+                reply = reply,
+                replyCountAtLeast = replyCountAtLeast,
+                writeThrough = true,
+            )
+            return
+        }
+        val identity =
+            ThreadRepliesScopeIdentity(page, parentMessageId, threadChannelId)
+                .takeIf(ThreadRepliesScopeIdentity::isValid)
+                ?: return
+        foldLiveReplyWindow(identity, reply, replyCountAtLeast)
+    }
+
+    internal fun seedLocalCacheReplyWindowsIfCurrent(
+        page: ThreadRepliesPageIdentity,
+        expectedProvenance: ReplyCacheProvenance,
+        windows: Map<String, RaftCachedThreadReplyWindow>,
+    ) {
+        val syncStore = durableLastKnownReader?.threadRepliesSyncStore ?: return
+        if (windows.isEmpty() || !isCurrentReplyCacheProvenance(expectedProvenance)) return
+        syncStore.seedLocalCacheWindows(expectedProvenance.environmentId, page, windows)
+    }
+
+    internal fun seedLocalChildSynthesizedRepliesIfCurrent(
+        page: ThreadRepliesPageIdentity,
+        expectedProvenance: ReplyCacheProvenance,
+        parentMessageId: String,
+        threadChannelId: String,
+        model: ThreadRepliesReadModel,
+    ) {
+        val syncStore = durableLastKnownReader?.threadRepliesSyncStore ?: return
+        if (model.replies.isEmpty() || !isCurrentReplyCacheProvenance(expectedProvenance)) return
+        syncStore.seedLocalChildSynthesized(
+            environmentId = expectedProvenance.environmentId,
+            page = page,
+            parentMessageId = parentMessageId,
+            threadChannelId = threadChannelId,
+            model = model,
+        )
     }
 
     internal suspend fun touchDurableUserAccess(scope: SyncScopeKey) {
