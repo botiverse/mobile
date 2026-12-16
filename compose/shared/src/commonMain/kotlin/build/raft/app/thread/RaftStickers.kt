@@ -149,6 +149,10 @@ private suspend fun ThreadRouteComposerActions.sendSticker(
             memberScopedMentions = payload.memberScopedMentions,
             randomId = randomId,
         )
+        // Seed the local image cache before send admission so the canonical echo renders directly
+        // from local bytes without needing a remote download even if the network drops right after
+        // send or retry (#proj-mobile:#692).
+        build.raft.app.image.RaftSentAttachmentLocalImages.registry.registerBytes(id, file.bytes, file.mimeType)
         val message = buildThreadPendingSendMessage(
             localId, context, currentSession, buildThreadPendingSendTimestampLabel(bridge, payload.nowEpochMillis)
         )
@@ -322,7 +326,6 @@ internal fun RaftStickerHost(
                             retry = { if (outbox.pending[localId]?.retry != null) submit() },
                             remove = { outbox.pending.remove(localId) },
                         )
-                        latest.bridge.toast(latest.genericThreadErrorLabel)
                     }
                 }
             }

@@ -274,6 +274,14 @@ internal class ThreadInlineAttachmentUrlBatcher(
         request(cleanId)
     }
 
+    /** Re-requests every inline image attachment whose URL fetch previously failed (e.g. while offline). */
+    fun retryFailed(): Int {
+        val failedIds = readState().failedAttachmentIds.toList()
+        if (failedIds.isEmpty()) return 0
+        failedIds.forEach { retry(it) }
+        return failedIds.size
+    }
+
     /**
      * #raft-architecture:#56: called when `message:updated` flips `hasThumbnail` to `true` after
      * async direct-upload thumbnail generation finishes. Drops a stale no-thumbnail cache entry

@@ -278,3 +278,35 @@ internal fun ThreadRouteRealtimeSinkEffects(
         onDispose { canonicalFinalLifecycleEffects?.dispose(handle) }
     }
 }
+
+/**
+ * Retries inline image/sticker fallback URL fetches that failed while offline once either the
+ * host reports network recovery or the realtime transport reconnects (#proj-mobile:#692).
+ */
+@Composable
+internal fun ThreadInlineImageReconnectRecoveryEffect(
+    inlineImageUrlBatcher: ThreadInlineAttachmentUrlBatcher,
+    sharedStores: RaftSharedStoreProvider,
+    realtimeEvents: RaftRealtimeEvents,
+    coroutineScope: CoroutineScope,
+    latestCurrentSessionState: State<StoredAuthSession?>,
+) {
+    val latestCurrentSession by latestCurrentSessionState
+    DisposableEffect(inlineImageUrlBatcher, sharedStores.eventBus, realtimeEvents) {
+        val hostNetworkEvents = RaftHostNetworkEvents(sharedStores.eventBus)
+        val networkSubscription =
+            hostNetworkEvents.addAuthoritativeOnlineListener {
+                coroutineScope.launch { inlineImageUrlBatcher.retryFailed() }
+            }
+        val realtimeSubscription =
+            realtimeEvents.addListener { eventData ->
+                if (isRealtimeTransportConnectedEvent(eventData, latestCurrentSession?.currentServerId)) {
+                    coroutineScope.launch { inlineImageUrlBatcher.retryFailed() }
+                }
+            }
+        onDispose {
+            hostNetworkEvents.removeListener(networkSubscription)
+            realtimeEvents.removeListener(realtimeSubscription)
+        }
+    }
+}
