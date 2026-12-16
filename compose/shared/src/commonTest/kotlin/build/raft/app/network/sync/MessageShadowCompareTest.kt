@@ -17,6 +17,7 @@ import build.raft.app.data.realtime.RealtimeSocketEvents
 import build.raft.app.model.Message
 import build.raft.app.model.MessageNew
 import build.raft.app.model.MessageUpdated
+import build.raft.app.model.TaskId
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
@@ -247,6 +248,50 @@ class MessageShadowCompareTest {
         )
         assertTrue(outcome is MessageShadowOutcome.EnvelopeDecodeFailed, "expected EnvelopeDecodeFailed, got $outcome")
         assertEquals(ProductionFace.MessageNew, (outcome as MessageShadowOutcome.EnvelopeDecodeFailed).face)
+    }
+
+    @Test
+    fun messageNew_taskV2ConversationContextWithTaskId_isParity() {
+        val payload = buildJsonObject {
+            richMessageFields(this)
+            putJsonObject("conversationContext") {
+                put("channelType", "task")
+                put("parentChannelId", "c-host")
+                put("parentChannelType", "channel")
+                put("taskId", "task-42")
+            }
+        }
+        val legacy = legacyMessage(RealtimeSocketEvents.MessageNew, payload)
+        assertEquals(TaskId("task-42"), legacy.conversationContext?.taskId)
+        assertParity(RealtimeSocketEvents.MessageNew, ProductionFace.MessageNew, payload)
+
+        // Verify the envelope codec round-trips taskId and preserves it through decodeCanonicalFact.
+        val decoded = requireNotNull(decodeCanonicalMessageWire(payload, ProductionFace.MessageNew))
+        val encoded = encodeCanonicalFact(decoded.row)
+        assertTrue(encoded.contains("\"taskId\":\"task-42\""), "encoded task fact must persist taskId: $encoded")
+        assertEquals("task-42", decodeCanonicalFact(encoded)?.conversationContext?.taskId)
+    }
+
+    @Test
+    fun messageNew_nonTaskConversationContextWithStrayTaskId_isParityAndOmitsNullInBlob() {
+        val strayTaskIdPayload = buildJsonObject {
+            richMessageFields(this)
+            putJsonObject("conversationContext") {
+                put("channelType", "thread")
+                put("parentChannelId", "c-host")
+                put("parentChannelType", "channel")
+                put("parentMessageId", "m-root")
+                put("taskId", "stray-task")
+            }
+        }
+        val legacy = legacyMessage(RealtimeSocketEvents.MessageNew, strayTaskIdPayload)
+        assertEquals(null, legacy.conversationContext?.taskId)
+        assertParity(RealtimeSocketEvents.MessageNew, ProductionFace.MessageNew, strayTaskIdPayload)
+
+        // A non-task row without taskId must omit the "taskId" key so pre-existing BLOBs stay byte-identical.
+        val nonTaskDecoded = requireNotNull(decodeCanonicalMessageWire(richMessagePayload(), ProductionFace.MessageNew))
+        val nonTaskEncoded = encodeCanonicalFact(nonTaskDecoded.row)
+        assertTrue(!nonTaskEncoded.contains("\"taskId\""), "non-task BLOB must omit null taskId: $nonTaskEncoded")
     }
 
     private fun richMessagePayload(): JsonObject = buildJsonObject { richMessageFields(this) }

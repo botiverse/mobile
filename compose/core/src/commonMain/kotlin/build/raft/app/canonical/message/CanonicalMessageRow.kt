@@ -45,12 +45,14 @@ data class CanonicalCommentRefWire(
     val anchorQuote: String? = null,
 )
 
-/** conversationContext (4) — raw string-union kind values, NOT parsed enums (unknown-preserving). */
+/** conversationContext (5) — raw string-union kind values, NOT parsed enums (unknown-preserving). */
 data class CanonicalConversationContextWire(
     val channelType: String,
     val parentChannelId: String? = null,
     val parentChannelType: String? = null,
     val parentMessageId: String? = null,
+    /** Task v2 (#raft-architecture:#79): the task a `channelType: "task"` conversation belongs to. */
+    val taskId: String? = null,
 )
 
 /** mention (3) — raw wire; type is string-union-raw. */

@@ -158,6 +158,11 @@ data class CanonicalConversationContextV1(
     val parentChannelId: String? = null,
     val parentChannelType: String? = null,
     val parentMessageId: String? = null,
+    // Task v2 (#raft-architecture:#79). Omitted when null so every non-task BLOB (and its golden pin)
+    // stays byte-identical; a stored BLOB without the key decodes as null.
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val taskId: String? = null,
 )
 
 @Serializable
@@ -214,7 +219,7 @@ fun CanonicalMessageRow.toPersistedV1(): CanonicalMessagePersistedV1 = Canonical
     },
     actionMetadata = actionMetadata,
     conversationContext = conversationContext?.let {
-        CanonicalConversationContextV1(it.channelType, it.parentChannelId, it.parentChannelType, it.parentMessageId)
+        CanonicalConversationContextV1(it.channelType, it.parentChannelId, it.parentChannelType, it.parentMessageId, it.taskId)
     },
     deletedAt = deletedAt,
     systemSubtype = systemSubtype,
@@ -274,7 +279,7 @@ fun CanonicalMessagePersistedV1.toCanonicalRow(): CanonicalMessageRow = Canonica
     },
     actionMetadata = actionMetadata,
     conversationContext = conversationContext?.let {
-        CanonicalConversationContextWire(it.channelType, it.parentChannelId, it.parentChannelType, it.parentMessageId)
+        CanonicalConversationContextWire(it.channelType, it.parentChannelId, it.parentChannelType, it.parentMessageId, it.taskId)
     },
     deletedAt = deletedAt,
     systemSubtype = systemSubtype,
