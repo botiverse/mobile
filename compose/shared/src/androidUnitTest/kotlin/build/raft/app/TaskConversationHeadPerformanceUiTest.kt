@@ -78,6 +78,7 @@ import build.raft.app.thread.toThreadTimelineRenderConfig
 import build.raft.app.thread.toThreadTimelineSlice
 import build.raft.designsystem.components.LocalRaftSpinnerStillStep
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.tokens.RaftThemeId
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -122,12 +123,23 @@ class TaskConversationHeadPerformanceUiTest {
         }
 
     private var previousLocale = StringDesc.localeType
+    private var previousAppearance = RaftAppThemeState.appearance
+    private var previousRaftTheme = RaftAppThemeState.raftTheme
+    private var previousDecor = RaftAppThemeState.decor
 
     @BeforeTest
     fun setUp() {
         PagerManager.register(livePager)
         previousLocale = StringDesc.localeType
         StringDesc.localeType = AppLocale.English.stringDescLocaleType
+        previousAppearance = RaftAppThemeState.appearance
+        previousRaftTheme = RaftAppThemeState.raftTheme
+        previousDecor = RaftAppThemeState.decor
+        // Seed the default server theme look before Frame 1 (matching production startup via
+        // RaftAppAppearanceRuntime.ensureLoaded) so RaftSharedStoreProvider.followProcessServerTheme
+        // does not asynchronously flip RaftThemeState.decor false -> true after Task 1's first frame.
+        RaftAppThemeState.apply(RaftAppAppearance.Light)
+        RaftAppThemeState.setRaftTheme(RaftThemeId.Raft, decor = true)
         build.raft.app.data.RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
         build.raft.app.image.raftInstallImageLoader()
         listOf(
@@ -149,6 +161,8 @@ class TaskConversationHeadPerformanceUiTest {
     fun tearDown() {
         PagerManager.unregister(livePager)
         StringDesc.localeType = previousLocale
+        RaftAppThemeState.apply(previousAppearance)
+        RaftAppThemeState.setRaftTheme(previousRaftTheme, previousDecor)
         RaftSharedStoreRegistry.clearForTests()
         RaftSharedKeyValueStoreProvider.clearAppScopeFactoryForTests()
     }
@@ -466,6 +480,7 @@ class TaskConversationHeadPerformanceUiTest {
             assertEquals(1, headMountCount)
             assertEquals(0, headDisposeCount)
             assertEquals(1, probe.models(TaskHeadPlacement.FirstRow))
+            assertEquals(1, probe.contents(TaskHeadPlacement.FirstRow))
             onNodeWithTag(TaskHeadTitleTestTag, useUnmergedTree = true).assertIsDisplayed()
             onNodeWithText("Loading…", useUnmergedTree = true).assertIsDisplayed()
 
@@ -477,6 +492,7 @@ class TaskConversationHeadPerformanceUiTest {
             assertEquals(1, headMountCount)
             assertEquals(0, headDisposeCount)
             assertEquals(1, probe.models(TaskHeadPlacement.FirstRow))
+            assertEquals(1, probe.contents(TaskHeadPlacement.FirstRow))
             onNodeWithTag(TaskHeadTitleTestTag, useUnmergedTree = true).assertIsDisplayed()
             onNodeWithText("No messages yet", useUnmergedTree = true).assertIsDisplayed()
 
@@ -498,6 +514,7 @@ class TaskConversationHeadPerformanceUiTest {
             assertEquals(1, headMountCount)
             assertEquals(0, headDisposeCount)
             assertEquals(1, probe.models(TaskHeadPlacement.FirstRow))
+            assertEquals(1, probe.contents(TaskHeadPlacement.FirstRow))
             onNodeWithTag(TaskHeadTitleTestTag, useUnmergedTree = true).assertIsDisplayed()
             onNodeWithText("First reply in task", useUnmergedTree = true).assertIsDisplayed()
             onNodeWithText("Third reply in task", useUnmergedTree = true).assertIsDisplayed()
