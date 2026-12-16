@@ -439,7 +439,7 @@ class CanonicalMessageV2SchemaV7Test {
             id = id,
             channelId = "channel-a",
             seq = seq,
-            senderType = if (messageType == "system") "system" else "agent",
+            senderType = if (messageType == "system") "user" else "agent",
             senderId = if (messageType == "system") "system" else "agent-1",
             content = content,
             messageType = messageType,

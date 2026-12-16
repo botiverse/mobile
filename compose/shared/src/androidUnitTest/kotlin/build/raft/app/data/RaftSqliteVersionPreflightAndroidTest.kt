@@ -1,7 +1,6 @@
 package build.raft.app.data
 
 import android.database.sqlite.SQLiteDatabase
-import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
@@ -121,40 +120,46 @@ class RaftSqliteVersionPreflightAndroidTest {
         var recordedReason: String? = null
         var deletedFiles = false
         var savedResetKey: String? = null
-        val recoveredDriver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
-        RaftSqlDatabase.Schema.create(recoveredDriver).value
-        try {
-            val policy = CacheDbAutoResetPolicy(
-                appVersion = "1.40.0",
-                keyStore = object : CacheDbAutoResetKeyStore {
-                    override fun readLastResetKey(): String? = savedResetKey
-                    override fun writeLastResetKey(key: String) {
-                        savedResetKey = key
-                    }
-                },
-                deleteCacheDatabaseFiles = {
-                    deletedFiles = true
-                    databaseFile.delete()
-                },
-                onAutoReset = { _, _, reason -> recordedReason = reason },
-            )
-            openRaftSqlDatabase(
-                readDatabaseVersion = {
-                    readSqliteUserVersionReadOnly(
-                        databaseName = databaseName,
-                        basePath = databaseDirectory.absolutePath,
-                    )
-                },
-                supportedVersion = 13L,
-                openDriver = { recoveredDriver },
-                autoReset = policy,
-            )
-            assertEquals("version_downgrade", recordedReason)
-            assertTrue(deletedFiles)
-            assertEquals("1.40.0:13", savedResetKey)
-        } finally {
-            recoveredDriver.close()
-        }
+        var recoveredDriverOpened = false
+        val policy = CacheDbAutoResetPolicy(
+            appVersion = "1.40.0",
+            keyStore = object : CacheDbAutoResetKeyStore {
+                override fun readLastResetKey(): String? = savedResetKey
+                override fun writeLastResetKey(key: String) {
+                    savedResetKey = key
+                }
+            },
+            deleteCacheDatabaseFiles = {
+                deletedFiles = true
+                databaseFile.delete()
+            },
+            onAutoReset = { _, _, reason -> recordedReason = reason },
+        )
+        openRaftSqlDatabase(
+            readDatabaseVersion = {
+                readSqliteUserVersionReadOnly(
+                    databaseName = databaseName,
+                    basePath = databaseDirectory.absolutePath,
+                )
+            },
+            supportedVersion = 13L,
+            openDriver = {
+                recoveredDriverOpened = true
+                RecordingOpenSqlDriver()
+            },
+            autoReset = policy,
+        )
+        assertEquals("version_downgrade", recordedReason)
+        assertTrue(deletedFiles)
+        assertTrue(recoveredDriverOpened)
+        assertEquals("1.40.0:13", savedResetKey)
+        assertEquals(
+            null,
+            readSqliteUserVersionReadOnly(
+                databaseName = databaseName,
+                basePath = databaseDirectory.absolutePath,
+            ),
+        )
     }
 
     private fun File.fileBytes(): Map<String, ByteArray> =

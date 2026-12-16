@@ -344,7 +344,7 @@ class ThreadMessageActionMetadataHostTest {
         fact = CanonicalMessageNodeV2(
             id = id,
             seq = seq,
-            senderType = if (messageType == "system") "system" else "agent",
+            senderType = if (messageType == "system") "user" else "agent",
             senderId = if (messageType == "system") "system" else "agent-1",
             content = content,
             messageType = messageType,

@@ -456,11 +456,30 @@ private val canonicalActionMetadataHelperJson = Json {
     encodeDefaults = true
 }
 
+private val canonicalActionCardHelperJson = Json {
+    explicitNulls = false
+    encodeDefaults = false
+}
+
 /** Encodes a typed helper [CanonicalActionMetadataV2] into the opaque v7 [JsonObject] wire shape. */
 @RaftCoreInternalApi fun CanonicalActionMetadataV2.toJsonObject(): JsonObject =
-    canonicalActionMetadataHelperJson
-        .encodeToJsonElement(CanonicalActionMetadataV2.serializer(), this)
-        .jsonObject
+    when (this) {
+        is CanonicalActionMetadataV2.ActionCard -> {
+            val encoded =
+                canonicalActionCardHelperJson
+                    .encodeToJsonElement(CanonicalActionMetadataV2.serializer(), this)
+                    .jsonObject
+            if ("state" in encoded) {
+                encoded
+            } else {
+                JsonObject(encoded + ("state" to JsonPrimitive(state)))
+            }
+        }
+        is CanonicalActionMetadataV2.ForwardedBundle ->
+            canonicalActionMetadataHelperJson
+                .encodeToJsonElement(CanonicalActionMetadataV2.serializer(), this)
+                .jsonObject
+    }
 
 /**
  * Complete shared V2 node (schema v7). Container/thread identity and receiver-private fields live in
