@@ -31,6 +31,7 @@ internal object AndroidPushRegistration {
     private var registrationSkippedReason: String? = null
 
     private var startInFlight = false
+    private var bridgeInstalled = false
     private var pendingFirebaseInstallationId: String? = null
 
     @Volatile
@@ -55,7 +56,7 @@ internal object AndroidPushRegistration {
     internal fun startAsync(context: Context): Job? {
         val appContext = context.applicationContext
         synchronized(stateLock) {
-            if (startInFlight) return null
+            if (startInFlight || bridgeInstalled) return null
             startInFlight = true
         }
         // Keep Play services, NotificationManager/SharedPreferences, and Firebase initialization
@@ -129,6 +130,7 @@ internal object AndroidPushRegistration {
                             synchronized(stateLock) {
                                 val buffered = pendingFirebaseInstallationId
                                 if (buffered == null) {
+                                    bridgeInstalled = true
                                     startInFlight = false
                                     null
                                 } else {
@@ -141,6 +143,7 @@ internal object AndroidPushRegistration {
                 }
             } finally {
                 synchronized(stateLock) {
+                    if (installed) bridgeInstalled = true
                     startInFlight = false
                     pendingFirebaseInstallationId = null
                 }
@@ -174,11 +177,24 @@ internal object AndroidPushRegistration {
     }
 
     fun onFirebaseInstallationId(context: Context, firebaseInstallationId: String) {
-        synchronized(stateLock) {
-            if (startInFlight) {
-                pendingFirebaseInstallationId = firebaseInstallationId
-                return
+        val needsLazyStart =
+            synchronized(stateLock) {
+                if (startInFlight) {
+                    pendingFirebaseInstallationId = firebaseInstallationId
+                    return
+                }
+                if (!bridgeInstalled) {
+                    pendingFirebaseInstallationId = firebaseInstallationId
+                    true
+                } else {
+                    false
+                }
             }
+        if (needsLazyStart) {
+            // Cold-start FCM token refresh arrived before any Activity started push registration:
+            // buffer the FID and start lazily so rotated tokens are never dropped (#wg-mobile-feedback:#382).
+            startAsync(context)
+            return
         }
         deliverFirebaseInstallationId(context, firebaseInstallationId)
     }
@@ -231,6 +247,7 @@ internal object AndroidPushRegistration {
     internal fun resetForTests() {
         synchronized(stateLock) {
             startInFlight = false
+            bridgeInstalled = false
             pendingFirebaseInstallationId = null
         }
         registrationSkippedReason = null

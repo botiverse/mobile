@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Bundle
+import java.util.concurrent.atomic.AtomicBoolean
 import build.raft.webcontainer.WebContainerAndroidAudioPermissionBridge
 import build.raft.webcontainer.WebContainerAndroidKeepAlive
 import build.raft.app.cmp.RaftCmpRouter
@@ -53,6 +54,14 @@ class RaftApplication : Application() {
     internal var voiceDictationPlatformPorts: VoiceDictationPlatformPorts = VoiceDictationPlatformPorts.Empty
         private set
 
+    private val uiInitialized = AtomicBoolean(false)
+
+    @Volatile
+    private var initialSignedOut: Boolean = false
+
+    @Volatile
+    private var effectiveHandsChannelForProcess: String? = null
+
     override fun attachBaseContext(base: Context) {
         installCoroutineWorkerKeepAlive()
         super.attachBaseContext(base)
@@ -69,8 +78,7 @@ class RaftApplication : Application() {
         // into this process's startup record for the next launch's exit report (#wg-mobile-feedback:#382).
         // Read on the marker's writer thread, first thing, so a process killed seconds later still has it.
         RaftProcessStartInfo.capture(this, RaftStartupPhaseMarker.backgroundExecutor)
-        // Page routing: every :shared page renders through RaftPageRegistry; debug builds also
-        // admit the debug-only :ui-cmp pages.
+        // Debug build flag used by BridgeAuth & trace sampling (in-memory only, zero I/O).
         RaftCmpRouter.configure(debugBuild = BuildConfig.DEBUG)
         // Composer-draft timing lines for the draft-kill acceptance (task #246): debuggable
         // builds only; release and Play never install the logcat sink.
@@ -80,40 +88,16 @@ class RaftApplication : Application() {
                 appDebuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0,
             )
         }
-        RaftPageRegistry.install()
-        RaftAndroidHostHooks.install(this)
-        // RECORD_AUDIO runtime permission bridge for composer voice dictation and own-origin WebView audio capture.
-        AndroidRecordAudioPermissionBridge.install(this)
-        // Agent voice call (Codex Realtime over WebRTC): the platform transport; WebRTC loads on the first call.
-        installAndroidCodexRealtimeTransport(this)
-        // Native PCM16 microphone recorder + MediaCodec Opus encoder for composer streaming voice dictation (#wg-mobile-sync:#334).
-        voiceDictationPlatformPorts = AndroidVoiceDictationAudioRecorder.createPlatformPorts(this)
-        // Own-origin Android WebView audio-capture permission hook (#proj-workspace:#463).
-        WebContainerAndroidAudioPermissionBridge.requester = { appContext ->
-            AndroidRecordAudioPermissionBridge.ensureRecordAudioPermission(appContext)
-        }
-        // The Google Play rating prompt for RaftRatingPrompt (`play` builds only).
-        RaftAndroidStoreReview.install(this)
-        // The install channel the minimum build gate asks: Hands (APK builds) or Google Play (`play`).
-        build.raft.app.shared.RaftAndroidInstallChannels.install(this)
-        // Alpha builds default the Navigation 3 page stack on; set before any window reads it.
-        build.raft.app.nav.RaftNav3StackFlag.buildDefaultOn = BuildConfig.NAV3_STACK_DEFAULT_ON
-        // All notification channels up front on IO, independent of permission (see RaftNotificationChannels).
-        build.raft.app.shared.RaftNotificationChannels.ensureAllAsync(this)
         // Download centre notifications attach when the centre is first used, not at startup.
         val application = this
         build.raft.app.downloads.RaftDownloadCenterProcess.onCreated = { center ->
             build.raft.app.shared.RaftDownloadNotifications.attach(application, center)
         }
         recordCoroutineWorkerKeepAliveDiagnostics()
-        // Attachment staging recovery, pending MediaStore rows and old update APKs are housekeeping for
-        // the UI: they start with the first Activity (startActivityHousekeeping), not here, so a process
-        // the system starts in the background (push, sticky service, widget, job) skips the disk and
-        // MediaStore/DownloadManager work (#wg-mobile-feedback:#382). Only RaftCmpActivity awaits them.
-        // Local Android background-kill whitelist guidance host (registered before diagnostics evaluates).
-        RaftAndroidBackgroundKillNoticeHost.install(this)
-        // task #6 WebView warm-up is scheduled from the first CMP frame (RaftCmpActivity), not
-        // here: from onCreate it ran before the launch activity existed and lengthened cold start.
+        // Keep Application.onCreate() thin for headless background starts (OEM preloads, push,
+        // widgets, jobs): UI-only modules, Play Install Referrer, dynamic shortcuts, realtime
+        // connectivity owner, and launch/exit uploaders defer until the first Activity
+        // (ensureUiInitialized) or on-demand background entry points (#wg-mobile-feedback:#382).
         RaftAndroidLocalDiagnostics.init(this)
         installAndroidRaftAppIdentity(
             name = "Raft",
@@ -141,25 +125,7 @@ class RaftApplication : Application() {
         }
         installAndroidAppScopeSharedKeyValueStores(this)
         AndroidPushDeliveryTracker.install(this)
-        // Settings > Appearance > Theme, applied before any page composes.
-        RaftAppAppearanceRuntime.onSystemDarkChanged(isAndroidSystemDark(resources.configuration.uiMode))
-        RaftAppAppearanceRuntime.ensureLoaded()
-        // The window theme follows that choice (DayNight Theme.Raft): WebViews, system dialogs,
-        // pickers and bar icons match the app, not just the OS.
-        RaftAndroidNightMode.install(this)
-        // The font picker is gone (the design system fixes the faces); drop its stored choice.
-        raftClearLegacyFontPreference()
-        installAndroidAppScopePlatformFileResolver(this)
-        installAndroidThreadComposerTemporaryFileRetirement(this)
-        installAndroidExternalShareInbox(this)
-        AndroidDynamicShortcutCoordinator.install(this)
         installAndroidAppScopeEventBus(this)
-        AndroidAppScopeRealtimeOwner.install(this)
-        AndroidPushRegistration.start(this)
-        AndroidRealtimeKeepAliveController.installNoPlayServicesFallback(this)
-        // Install source (Play Install Referrer), read once per install on a background thread;
-        // reported once after the first sign-in (RaftInstallSourceReport).
-        RaftAndroidInstallReferrer.start(this)
         // The one main-thread `runBlocking` on the auth-session lock that stays (allowlisted in
         // scripts/ci/check_source_constraints.py). The #3823 deadlock needs a Main-dispatched
         // coroutine already queued on the lock; here the main looper has not run a single message
@@ -178,7 +144,7 @@ class RaftApplication : Application() {
                 }
             }.getOrNull()
         if (initialSessionState is RaftAuthSessionState.SignedOut) {
-            AndroidDynamicShortcutCoordinator.clear("cold_start_signed_out")
+            initialSignedOut = true
             RaftPushDeliveryTrace.onSignedOut()
         }
         initialSessionState?.sessionOrNull?.let { session ->
@@ -196,8 +162,8 @@ class RaftApplication : Application() {
         // Keep our `raft-build` stamp (AndroidSystemKillReporter reads it); the SDK's ANR
         // reporter reads it too, so it need not rewrite it to its own `hands-build` format.
         HandsCrash.setAnrBuildStampingEnabled(false)
-        installAndroidEarlyAccessPolicyHost(this)
         val effectiveHandsChannel = handsEffectiveReleaseChannelForRuntime(this)
+        effectiveHandsChannelForProcess = effectiveHandsChannel
         HandsCrash.install(
             context = this,
             baseUrl = BuildConfig.HANDS_BASE_URL,
@@ -222,6 +188,79 @@ class RaftApplication : Application() {
         // Chain ahead of HandsCrash's default uncaught-exception handler so buffered diagnostic
         // log lines reach disk synchronously before HandsCrash collects crash context.
         RaftAndroidLocalDiagnostics.installUncaughtExceptionFlushHandler()
+        RaftStartupPhaseMarker.reached(RaftStartupPhaseMarker.Phase.ApplicationCreated)
+        registerActivityLifecycleCallbacks(
+            object : ActivityLifecycleCallbacks {
+                override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) {
+                    ensureUiInitialized(activity)
+                }
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                    RaftStartupPhaseMarker.reached(RaftStartupPhaseMarker.Phase.ActivityCreated)
+                    startActivityHousekeeping()
+                }
+                override fun onActivityStarted(activity: Activity) = Unit
+                override fun onActivityResumed(activity: Activity) = Unit
+                override fun onActivityPaused(activity: Activity) = Unit
+                override fun onActivityStopped(activity: Activity) = Unit
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+                override fun onActivityDestroyed(activity: Activity) = Unit
+            },
+        )
+    }
+
+    /**
+     * Once per process, from [ActivityLifecycleCallbacks.onActivityPreCreated] (before the first
+     * Activity's `onCreate` runs, supported on all builds since `minSdk = 29`). Headless background
+     * starts (OEM preloads, cold push delivery, widgets) skip all of this work (#wg-mobile-feedback:#382).
+     */
+    private fun ensureUiInitialized(firstActivity: Activity) {
+        if (!uiInitialized.compareAndSet(false, true)) return
+        // Page routing, host hooks, and UI media/permission bridges.
+        RaftPageRegistry.install()
+        RaftAndroidHostHooks.install(this)
+        // RECORD_AUDIO runtime permission bridge for composer voice dictation and own-origin WebView audio capture.
+        AndroidRecordAudioPermissionBridge.install(this)
+        // Agent voice call (Codex Realtime over WebRTC): the platform transport; WebRTC loads on the first call.
+        installAndroidCodexRealtimeTransport(this)
+        // Native PCM16 microphone recorder + MediaCodec Opus encoder for composer streaming voice dictation (#wg-mobile-sync:#334).
+        voiceDictationPlatformPorts = AndroidVoiceDictationAudioRecorder.createPlatformPorts(this)
+        // Own-origin Android WebView audio-capture permission hook (#proj-workspace:#463).
+        WebContainerAndroidAudioPermissionBridge.requester = { appContext ->
+            AndroidRecordAudioPermissionBridge.ensureRecordAudioPermission(appContext)
+        }
+        // The Google Play rating prompt for RaftRatingPrompt (`play` builds only).
+        RaftAndroidStoreReview.install(this)
+        // The install channel the minimum build gate asks: Hands (APK builds) or Google Play (`play`).
+        build.raft.app.shared.RaftAndroidInstallChannels.install(this)
+        // Alpha builds default the Navigation 3 page stack on; set before any window reads it.
+        build.raft.app.nav.RaftNav3StackFlag.buildDefaultOn = BuildConfig.NAV3_STACK_DEFAULT_ON
+        // Local Android background-kill whitelist guidance host.
+        RaftAndroidBackgroundKillNoticeHost.install(this)
+        // Settings > Appearance > Theme, applied before the first Activity creates its theme/window.
+        RaftAppAppearanceRuntime.onSystemDarkChanged(isAndroidSystemDark(resources.configuration.uiMode))
+        RaftAppAppearanceRuntime.ensureLoaded()
+        // The window theme follows that choice (DayNight Theme.Raft): pass firstActivity so API 29-30
+        // rebases its theme immediately before firstActivity.onCreate() runs.
+        RaftAndroidNightMode.install(this, firstActivity = firstActivity)
+        // The font picker is gone (the design system fixes the faces); drop its stored choice.
+        raftClearLegacyFontPreference()
+        installAndroidAppScopePlatformFileResolver(this)
+        installAndroidThreadComposerTemporaryFileRetirement(this)
+        installAndroidExternalShareInbox(this)
+        AndroidDynamicShortcutCoordinator.install(this)
+        if (initialSignedOut) {
+            AndroidDynamicShortcutCoordinator.clear("cold_start_signed_out")
+        }
+        AndroidAppScopeRealtimeOwner.install(this)
+        installAndroidEarlyAccessPolicyHost(this)
+        // Async / background startup work deferred out of headless preloads (off main thread).
+        build.raft.app.shared.RaftNotificationChannels.ensureAllAsync(this)
+        AndroidPushRegistration.start(this)
+        AndroidRealtimeKeepAliveController.installNoPlayServicesFallback(this)
+        // Install source (Play Install Referrer), read once per install on a background thread;
+        // reported once after the first sign-in (RaftInstallSourceReport).
+        RaftAndroidInstallReferrer.start(this)
+        val effectiveHandsChannel = effectiveHandsChannelForProcess ?: handsEffectiveReleaseChannelForRuntime(this)
         RaftHandsLaunchUploads.start(
             context = this,
             baseUrl = BuildConfig.HANDS_BASE_URL,
@@ -241,6 +280,8 @@ class RaftApplication : Application() {
             channel = effectiveHandsChannel,
             clientKey = BuildConfig.HANDS_CLIENT_KEY,
         )
+        // Evaluate background-kill whitelist guidance banner off-main once prior telemetry snapshots resolve.
+        RaftAndroidBackgroundKillNoticeHost.evaluateAsync(this)
         // A WebView renderer death the app survived (every WebView handles onRenderProcessGone):
         // a non-fatal ticket for a crash, at most one a minute and a few a day.
         RaftWebViewRendererGoneReporter.install(
@@ -249,21 +290,6 @@ class RaftApplication : Application() {
             appSlug = BuildConfig.HANDS_APP_SLUG,
             channel = effectiveHandsChannel,
             clientKey = BuildConfig.HANDS_CLIENT_KEY,
-        )
-        RaftStartupPhaseMarker.reached(RaftStartupPhaseMarker.Phase.ApplicationCreated)
-        registerActivityLifecycleCallbacks(
-            object : ActivityLifecycleCallbacks {
-                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
-                    RaftStartupPhaseMarker.reached(RaftStartupPhaseMarker.Phase.ActivityCreated)
-                    startActivityHousekeeping()
-                }
-                override fun onActivityStarted(activity: Activity) = Unit
-                override fun onActivityResumed(activity: Activity) = Unit
-                override fun onActivityPaused(activity: Activity) = Unit
-                override fun onActivityStopped(activity: Activity) = Unit
-                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
-                override fun onActivityDestroyed(activity: Activity) = Unit
-            },
         )
         // Debug-only StrictMode guardrail (log-only): installed after intentional cold-start
         // setup so accidental main-thread disk I/O or slow calls surface in logcat without

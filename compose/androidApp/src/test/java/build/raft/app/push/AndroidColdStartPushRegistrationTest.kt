@@ -125,4 +125,33 @@ class AndroidColdStartPushRegistrationTest {
 
         synchronized(deliveredFids) { assertEquals(listOf("fid-1", "fid-2"), deliveredFids) }
     }
+
+    @Test
+    fun onFirebaseInstallationIdBeforeStartTriggersLazyStartupAndDeliversFid() {
+        val installed = AtomicBoolean(false)
+        val delivered = CountDownLatch(1)
+        val registered = CountDownLatch(1)
+        val deliveredFids = mutableListOf<String>()
+
+        RaftPlayServicesAvailability.availabilityCodeProvider = { ConnectionResult.SUCCESS }
+        AndroidPushRegistration.reportPermissionForTests = { }
+        AndroidPushRegistration.installBridgeForTests = { _, unavailableReason ->
+            assertNull(unavailableReason)
+            installed.set(true)
+        }
+        AndroidPushRegistration.updateRegistrationForTests = { fid, _, _ ->
+            synchronized(deliveredFids) { deliveredFids += fid }
+            delivered.countDown()
+        }
+        AndroidPushRegistration.registerFirebaseForTests = { registered.countDown() }
+
+        // Cold-start FCM token refresh arrives in a headless process before any Activity called start().
+        AndroidPushRegistration.onFirebaseInstallationId(context, "fid-cold-before-activity")
+        assertTrue("lazy startup should deliver buffered FID", delivered.await(5L, TimeUnit.SECONDS))
+        assertTrue("lazy startup should finish Firebase registration", registered.await(5L, TimeUnit.SECONDS))
+        assertTrue(installed.get())
+        synchronized(deliveredFids) { assertEquals(listOf("fid-cold-before-activity"), deliveredFids) }
+        // A later first-Activity start() is a no-op once the bridge is already installed.
+        assertNull(AndroidPushRegistration.startAsync(context))
+    }
 }

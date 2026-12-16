@@ -13,9 +13,13 @@ import build.raft.app.shared.AndroidRealtimeKeepAliveController
 import build.raft.app.shared.RaftAndroidVendorWhitelist
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 internal const val BackgroundKillNoticeMaxAgeMillis: Long = 7L * 24 * 60 * 60 * 1000
 internal const val BackgroundKillNoticeFirstDismissCooldownMillis: Long = 7L * 24 * 60 * 60 * 1000
@@ -380,6 +384,8 @@ internal object RaftAndroidBackgroundKillNoticeHost : RaftBackgroundKillNoticeHo
 
     private val hostNotice = MutableStateFlow<RaftBackgroundKillNotice?>(null)
 
+    private val evaluateScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private val persistenceExecutor: Executor by lazy {
         Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "RaftBgKillNoticeStore").apply { isDaemon = true }
@@ -397,6 +403,21 @@ internal object RaftAndroidBackgroundKillNoticeHost : RaftBackgroundKillNoticeHo
     fun install(context: Context) {
         appContextRef = context.applicationContext
         RaftBackgroundKillNoticeHostRegistry.host = this
+    }
+
+    /**
+     * Evaluates background-kill guidance off the main thread once prior-process memory telemetry
+     * finishes loading. Called from the first Activity so headless OEM preloads skip the extra
+     * `getHistoricalProcessExitReasons` Binder IPC, SharedPreferences read, and PackageManager call.
+     */
+    fun evaluateAsync(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val appContext = context.applicationContext
+        appContextRef = appContext
+        evaluateScope.launch {
+            val previous = runCatching { RaftMemoryTelemetry.previousSnapshots.await() }.getOrDefault(emptyList())
+            evaluate(appContext, previous)
+        }
     }
 
     fun evaluate(context: Context, previousTelemetry: List<MemoryTelemetrySnapshot>) {

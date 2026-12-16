@@ -277,34 +277,54 @@ class AndroidSystemKillReportStartBackfillTest {
         val setBack = clock.copy(nowWallMillis = clock.nowWallMillis - 600_000L)
         val backfill = backfillStartInfo(kill, listOf(laterLaunch), setBack)
         assertEquals(StartInfoBackfill.Outcome.ClockUnverified, backfill.outcome)
+        assertEquals(StartInfoBackfill.ClockUnverifiedReason.ClockDrift, backfill.clockUnverifiedReason)
+        assertEquals(-600_000L, backfill.clockDriftMillis)
         assertNull(backfill.facts)
-        assertEquals("clock_unverified", systemKillExtras(kill, telemetry = null, startBackfill = backfill)["crash_start_info_backfill"])
+        val driftExtras = systemKillExtras(kill, telemetry = null, startBackfill = backfill)
+        assertEquals("clock_unverified", driftExtras["crash_start_info_backfill"])
+        assertEquals("clock_drift", driftExtras["crash_start_info_clock_reason"])
+        assertEquals(-600_000L, driftExtras["crash_start_info_clock_drift_ms"])
         // Set forward: not used either (the exit then even reads as before this boot).
         assertNull(
             backfillStartInfo(kill, listOf(history(4242, 1_000_095_000L)), clock.copy(nowWallMillis = clock.nowWallMillis + 600_000L)).facts,
         )
         // No earlier anchor, or one taken after the exit: the clock cannot be shown unchanged.
-        assertEquals(
-            StartInfoBackfill.Outcome.ClockUnverified,
-            backfillStartInfo(kill, listOf(history(4242, 1_000_095_000L)), clock.copy(previousAnchor = null)).outcome,
-        )
-        assertEquals(
-            StartInfoBackfill.Outcome.ClockUnverified,
+        val noAnchor = backfillStartInfo(kill, listOf(history(4242, 1_000_095_000L)), clock.copy(previousAnchor = null))
+        assertEquals(StartInfoBackfill.Outcome.ClockUnverified, noAnchor.outcome)
+        assertEquals(StartInfoBackfill.ClockUnverifiedReason.NoAnchor, noAnchor.clockUnverifiedReason)
+        assertNull(noAnchor.clockDriftMillis)
+        assertEquals("no_anchor", systemKillExtras(kill, telemetry = null, startBackfill = noAnchor)["crash_start_info_clock_reason"])
+        val afterExit =
             backfillStartInfo(
                 kill,
                 listOf(history(4242, 1_000_095_000L)),
                 clock.copy(previousAnchor = ClockAnchor(wallMillis = 1_000_200_000L, elapsedMillis = 200_000L)),
-            ).outcome,
-        )
-        // An anchor from another boot (its elapsed time past now's): not verified either.
-        assertEquals(
-            StartInfoBackfill.Outcome.ClockUnverified,
+            )
+        assertEquals(StartInfoBackfill.Outcome.ClockUnverified, afterExit.outcome)
+        assertEquals(StartInfoBackfill.ClockUnverifiedReason.AnchorAfterExit, afterExit.clockUnverifiedReason)
+        assertEquals("anchor_after_exit", systemKillExtras(kill, telemetry = null, startBackfill = afterExit)["crash_start_info_clock_reason"])
+        // An anchor from another boot (elapsed past now, OR bootCount mismatch even when elapsed <= now):
+        val otherBootByElapsed =
             backfillStartInfo(
                 kill,
                 listOf(history(4242, 1_000_095_000L)),
                 clock.copy(previousAnchor = ClockAnchor(wallMillis = 1_000_050_000L, elapsedMillis = 900_000L)),
-            ).outcome,
-        )
+            )
+        assertEquals(StartInfoBackfill.Outcome.ClockUnverified, otherBootByElapsed.outcome)
+        assertEquals(StartInfoBackfill.ClockUnverifiedReason.AnchorOtherBoot, otherBootByElapsed.clockUnverifiedReason)
+        assertEquals("anchor_other_boot", systemKillExtras(kill, telemetry = null, startBackfill = otherBootByElapsed)["crash_start_info_clock_reason"])
+        val otherBootByCount =
+            backfillStartInfo(
+                kill,
+                listOf(history(4242, 1_000_095_000L)),
+                clock.copy(
+                    nowBootCount = 12,
+                    previousAnchor = ClockAnchor(wallMillis = 1_000_050_000L, elapsedMillis = 50_000L, bootCount = 11),
+                ),
+            )
+        assertEquals(StartInfoBackfill.Outcome.ClockUnverified, otherBootByCount.outcome)
+        assertEquals(StartInfoBackfill.ClockUnverifiedReason.AnchorOtherBoot, otherBootByCount.clockUnverifiedReason)
+        assertNull(otherBootByCount.clockDriftMillis)
     }
 
     @Test
