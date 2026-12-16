@@ -33,6 +33,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -47,7 +48,7 @@ import kotlin.test.assertTrue
 class ConversationRepositoryEmbeddedRepliesSyncCoreTest {
 
     @Test
-    fun followedFallbackVsAuthoritativeEmptySummariesAreDistinct() = runTest {
+    fun followedFallbackVsAuthoritativeEmptySummariesAreDistinct() = runBlocking {
         val fallbackNetwork =
             FakeConversationNetworkClient(
                 responses =
