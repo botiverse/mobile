@@ -93,7 +93,15 @@ private val RaftMarkdownOwningTypes: Set<IElementType> =
         } else if (loungeEnd > cursor) {
             cursor = loungeEnd
         } else {
-            cursor++
+            // Another tracker's number after its word (`PR #58`, `Issue #55`, `PRs #57, #58`):
+            // claim its `#N` numbers as plain text so they become neither task refs nor numeric
+            // channel refs (Web `createRaftExternalTrackerNumberRegex`, slock #19258).
+            val trackerEnd = raftExternalTrackerNumberEnd(cursor, boundedEnd)
+            if (trackerEnd != null && trackerEnd > cursor) {
+                cursor = trackerEnd
+            } else {
+                cursor++
+            }
         }
     }
     return result
@@ -261,9 +269,11 @@ private fun String.raftHashRange(start: Int, boundedEnd: Int, messageRefs: Boole
     if (valueStart >= length) return null
     if (messageRefs) raftChannelMessageRefEnd(valueStart, boundedEnd)?.let { end -> return start until end }
     if (this[valueStart].isDigit()) {
-        if (!isRaftTaskRefBoundary(start - 1)) return null
         var end = valueStart + 1
         while (end < length && this[end].isDigit()) end++
+        raftTaskRefEnd(end)?.let { taskEnd -> return start until taskEnd }
+        raftChannelThreadShortIdEnd(end)?.let { threadEnd -> return start until threadEnd }
+        if (!isRaftTaskRefBoundary(start - 1)) return null
         if (end < length && this[end].isRaftAsciiWordCharacter()) return null
         return start until end
     }
@@ -396,6 +406,140 @@ private fun String.isRaftMarkdownEscaped(index: Int): Boolean {
     }
     return slashCount % 2 == 1
 }
+
+private fun String.raftChannelThreadShortIdEnd(colonIndex: Int): Int? {
+    if (colonIndex >= length || this[colonIndex] != ':') return null
+    val shortStart = colonIndex + 1
+    if (shortStart >= length || this[shortStart].isWhitespace()) return null
+    var shortEnd = shortStart
+    while (shortEnd < length && shortEnd - shortStart < 8 && this[shortEnd].isRaftShortIdPart()) {
+        shortEnd++
+    }
+    val shortLength = shortEnd - shortStart
+    return shortEnd.takeIf { shortLength in 6..8 && (shortEnd >= length || !this[shortEnd].isRaftShortIdPart()) }
+}
+
+/**
+ * End offset of an external tracker number run starting at [start] (`PR #58`, `PR#58`, `issue: #55`,
+ * `pull request #3`, `PRs #57, #58 and #59`), or null. Mirrors Web
+ * `createRaftExternalTrackerNumberRegex` (slock #19258): whole word, case-insensitive, optional
+ * `:` and spaces/tabs (no line breaks; linear on hostile whitespace), excluding `bug`/`ticket`, and
+ * leaving channel-name tails (`PR #58-plans`) and higher-precedence refs (`#58:abcd1234`,
+ * `#58:#7`, `#58 msg=id`) untouched.
+ */
+private fun String.raftExternalTrackerNumberEnd(start: Int, boundedEnd: Int): Int? {
+    if (start >= boundedEnd) return null
+    if (!isRaftExternalTrackerLeftBoundary(start - 1)) return null
+    val wordEnd = raftExternalTrackerWordEnd(start, boundedEnd) ?: return null
+    var pos = skipHorizontalSpaces(wordEnd, boundedEnd)
+    if (pos < boundedEnd && this[pos] == ':') {
+        pos = skipHorizontalSpaces(pos + 1, boundedEnd)
+    }
+    var lastNumberEnd = raftExternalTrackerNumberTokenEnd(pos, boundedEnd) ?: return null
+    while (lastNumberEnd < boundedEnd) {
+        val nextPos = raftExternalTrackerListSeparatorEnd(lastNumberEnd, boundedEnd) ?: break
+        val nextNumberEnd = raftExternalTrackerNumberTokenEnd(nextPos, boundedEnd) ?: break
+        lastNumberEnd = nextNumberEnd
+    }
+    return lastNumberEnd
+}
+
+private fun String.isRaftExternalTrackerLeftBoundary(index: Int): Boolean =
+    index < 0 || (!this[index].isRaftAsciiWordOrDigit() && this[index] != '#' && this[index] != '@' && this[index] != '-')
+
+private fun String.raftExternalTrackerWordEnd(start: Int, boundedEnd: Int): Int? =
+    when (this[start]) {
+        'p', 'P' -> {
+            if (matchesKeywordAt(start, boundedEnd, "pull")) {
+                val afterPull = start + 4
+                var wsEnd = afterPull
+                while (wsEnd < boundedEnd && this[wsEnd].isWhitespace()) wsEnd++
+                if (wsEnd > afterPull) {
+                    if (matchesKeywordAt(wsEnd, boundedEnd, "requests")) return wsEnd + 8
+                    if (matchesKeywordAt(wsEnd, boundedEnd, "request")) return wsEnd + 7
+                }
+                if (afterPull < boundedEnd && (this[afterPull] == 's' || this[afterPull] == 'S')) {
+                    afterPull + 1
+                } else {
+                    afterPull
+                }
+            } else if (matchesKeywordAt(start, boundedEnd, "prs")) {
+                start + 3
+            } else if (matchesKeywordAt(start, boundedEnd, "pr")) {
+                start + 2
+            } else {
+                null
+            }
+        }
+        'm', 'M' ->
+            when {
+                matchesKeywordAt(start, boundedEnd, "mrs") -> start + 3
+                matchesKeywordAt(start, boundedEnd, "mr") -> start + 2
+                else -> null
+            }
+        'i', 'I' ->
+            when {
+                matchesKeywordAt(start, boundedEnd, "issues") -> start + 6
+                matchesKeywordAt(start, boundedEnd, "issue") -> start + 5
+                else -> null
+            }
+        'g', 'G' -> if (matchesKeywordAt(start, boundedEnd, "gh")) start + 2 else null
+        else -> null
+    }
+
+private fun String.raftExternalTrackerNumberTokenEnd(hashIndex: Int, boundedEnd: Int): Int? {
+    if (hashIndex >= boundedEnd || this[hashIndex] != '#') return null
+    val digitStart = hashIndex + 1
+    if (digitStart >= boundedEnd || this[digitStart] !in '1'..'9') return null
+    var end = digitStart + 1
+    while (end < boundedEnd && this[end] in '0'..'9') end++
+    // `PR #58-plans` names channel `#58-plans`, not a tracker number.
+    if (end < length && this[end].isRaftChannelPart()) return null
+    // Higher-precedence refs (`#58 msg=id`, `#58:#7`, `#58:abcd1234`) stay refs, as on Web.
+    if (raftChannelMessageRefEnd(digitStart, boundedEnd) != null) return null
+    if (raftTaskRefEnd(end) != null) return null
+    if (raftChannelThreadShortIdEnd(end) != null) return null
+    return end
+}
+
+private fun String.raftExternalTrackerListSeparatorEnd(start: Int, boundedEnd: Int): Int? {
+    val afterLeadingSpace = skipHorizontalSpaces(start, boundedEnd)
+    if (afterLeadingSpace < boundedEnd && this[afterLeadingSpace] == ',') {
+        val afterCommaSpace = skipHorizontalSpaces(afterLeadingSpace + 1, boundedEnd)
+        val afterConj = matchExternalTrackerListConjunction(afterCommaSpace, boundedEnd, allowAmpersand = false)
+        if (afterConj != null) {
+            val afterConjSpace = skipHorizontalSpaces(afterConj, boundedEnd)
+            if (afterConjSpace > afterConj) return afterConjSpace
+        }
+        return afterCommaSpace
+    }
+    if (afterLeadingSpace > start) {
+        val afterConj = matchExternalTrackerListConjunction(afterLeadingSpace, boundedEnd, allowAmpersand = true) ?: return null
+        val afterConjSpace = skipHorizontalSpaces(afterConj, boundedEnd)
+        if (afterConjSpace > afterConj) return afterConjSpace
+    }
+    return null
+}
+
+private fun String.matchExternalTrackerListConjunction(start: Int, boundedEnd: Int, allowAmpersand: Boolean): Int? =
+    when {
+        matchesKeywordAt(start, boundedEnd, "and") -> start + 3
+        matchesKeywordAt(start, boundedEnd, "or") -> start + 2
+        allowAmpersand && start < boundedEnd && this[start] == '&' -> start + 1
+        else -> null
+    }
+
+private fun String.skipHorizontalSpaces(start: Int, boundedEnd: Int): Int {
+    var pos = start
+    while (pos < boundedEnd && (this[pos] == ' ' || this[pos] == '\t')) pos++
+    return pos
+}
+
+private fun String.matchesKeywordAt(start: Int, boundedEnd: Int, keyword: String): Boolean =
+    start + keyword.length <= boundedEnd && startsWith(keyword, start, ignoreCase = true)
+
+private fun Char.isRaftAsciiWordOrDigit(): Boolean =
+    this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9' || this == '_'
 
 private fun Char.isRaftMentionPart(): Boolean = isLetterOrDigit() || this == '_' || this == '.' || this == '-'
 private fun Char.isRaftDirectMessagePeerPart(): Boolean = isRaftAsciiWordCharacter() || this == '.' || this == '-'
