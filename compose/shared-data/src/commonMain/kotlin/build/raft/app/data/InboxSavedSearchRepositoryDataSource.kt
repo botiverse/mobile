@@ -820,7 +820,7 @@ private fun <T> HomeNetworkResponse.toInboxLikeDataError(serverMessage: String?,
         in 500..599 ->
             DataResult.Error(
                 ScreenError(
-                    code = "server_unavailable",
+                    code = publicCode ?: "server_unavailable",
                     retryable = true,
                     serverMessage = serverMessage,
                     serverCode = RwOverloadedErrorCode.takeIf { isRwOverloaded() } ?: RwUnconfiguredErrorCode.takeIf { isRwUnconfigured() },
@@ -846,13 +846,25 @@ private fun HomeNetworkResponse.inboxRouteErrorTextOrNull(): String? =
 private fun HomeNetworkResponse.savedRouteErrorTextOrNull(): String? =
     inboxLikeRouteErrorTextOrNull(SavedRouteErrorDto.serializer()) { it.error }
 
-// Public /api/messages/search contract: HTTP 422 with code (not agent-api errorCode).
-// botiverse/slock 7596737a389288234b9f794ceb10057e4975f4e8, messages.api.test.ts.
-private fun HomeNetworkResponse.searchRouteErrorCodeOrNull(): String? =
-    if (code == 422) {
-        inboxLikeRouteErrorTextOrNull(SearchRouteErrorDto.serializer()) { it.code }
-            ?.takeIf { it == "QUERY_TOO_BROAD" }
-    } else null
+@RaftCoreInternalApi const val SearchErrorCodeQueryTooBroad: String = "QUERY_TOO_BROAD"
+@RaftCoreInternalApi const val SearchErrorCodeRangeTimeout: String = "SEARCH_RANGE_TIMEOUT"
+@RaftCoreInternalApi const val SearchErrorCodeTimeout: String = "SEARCH_TIMEOUT"
+
+// Public /api/messages/search contract (botiverse/slock #19259, searchFailure.ts):
+// - HTTP 422 with code QUERY_TOO_BROAD -> QUERY_TOO_BROAD
+// - HTTP 422 with code SEARCH_TIMEOUT -> SEARCH_RANGE_TIMEOUT (scoped channel timeout; narrow date range)
+// - HTTP 503 with code SEARCH_TIMEOUT -> SEARCH_TIMEOUT (unscoped or older-server timeout)
+private fun HomeNetworkResponse.searchRouteErrorCodeOrNull(): String? {
+    if (code != 422 && code != 503) return null
+    val serverCode = inboxLikeRouteErrorTextOrNull(SearchRouteErrorDto.serializer()) { it.code }
+        ?: return null
+    return when {
+        code == 422 && serverCode == SearchErrorCodeQueryTooBroad -> SearchErrorCodeQueryTooBroad
+        code == 422 && serverCode == SearchErrorCodeTimeout -> SearchErrorCodeRangeTimeout
+        code == 503 && serverCode == SearchErrorCodeTimeout -> SearchErrorCodeTimeout
+        else -> null
+    }
+}
 
 private fun HomeNetworkResponse.searchRouteErrorTextOrNull(): String? =
     inboxLikeRouteErrorTextOrNull(SearchRouteErrorDto.serializer()) { it.error }

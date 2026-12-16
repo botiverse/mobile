@@ -8,6 +8,7 @@ import build.raft.app.settings.iconName
 import build.raft.app.settings.toHomeNotificationItem
 import build.raft.app.settings.toHomeSearchEntityResult
 import build.raft.app.sharedHomeSearchErrorAction
+import build.raft.app.shouldShowSearchRangeTimeoutToast
 import build.raft.app.shown
 import build.raft.app.thread.icon
 import build.raft.app.thread.label
@@ -16,6 +17,8 @@ import build.raft.app.toHomeSearchEntityResult
 import build.raft.app.toVisibleCopy
 import build.raft.app.userFacingErrorCodeMessage
 import build.raft.app.withComposerDraftProjection
+import build.raft.designsystem.components.LocalRaftToastHostState
+import build.raft.designsystem.components.RaftToastIntent
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftButtonSize
@@ -37,6 +40,9 @@ import build.raft.app.data.SharedHomeNotification
 import build.raft.app.data.SharedHomeNotificationIcon
 import build.raft.app.data.SharedHomeNotificationKind
 import build.raft.app.data.APP_UPDATE_HOME_NOTIFICATION_ID
+import build.raft.app.data.SearchErrorCodeQueryTooBroad
+import build.raft.app.data.SearchErrorCodeRangeTimeout
+import build.raft.app.data.SearchErrorCodeTimeout
 import build.raft.app.data.SearchSort
 import build.raft.app.data.SearchTimeRange
 import build.raft.app.data.SettingsServerSidebarPinnedItem
@@ -189,14 +195,15 @@ private val SearchPopoverBorderColor: Color get() = RaftColor.BorderBlack
 private val SearchPopoverShadowColor: Color get() = RaftColor.ShadowBlack
 
 @Composable
-private fun localizedSharedHomeSearchErrorDisplay(
+internal fun localizedSharedHomeSearchErrorDisplay(
     code: String,
     action: SharedHomeSearchSavedIntent? = SharedHomeSearchSavedIntent.RefreshSearch
 ): RaftHomeInlineError =
     RaftHomeInlineError(
         title =
             when {
-                code == "QUERY_TOO_BROAD" -> stringResource(Res.string.search_error_too_broad)
+                code == SearchErrorCodeQueryTooBroad -> stringResource(Res.string.search_error_too_broad)
+                code == SearchErrorCodeRangeTimeout || code == SearchErrorCodeTimeout -> stringResource(Res.string.search_error_timeout)
                 code.contains("permission", ignoreCase = true) -> stringResource(Res.string.search_error_unavailable)
                 code.contains("timeout", ignoreCase = true) -> stringResource(Res.string.search_error_timeout)
                 code.contains("offline", ignoreCase = true) -> stringResource(Res.string.home_error_offline)
@@ -205,7 +212,9 @@ private fun localizedSharedHomeSearchErrorDisplay(
             },
         detail =
             when {
-                code == "QUERY_TOO_BROAD" -> stringResource(Res.string.search_error_too_broad_detail)
+                code == SearchErrorCodeQueryTooBroad -> stringResource(Res.string.search_error_too_broad_detail)
+                code == SearchErrorCodeRangeTimeout -> stringResource(Res.string.search_error_narrow_time_range)
+                code == SearchErrorCodeTimeout -> stringResource(Res.string.search_error_server_timeout_detail)
                 code.contains("permission", ignoreCase = true) -> stringResource(Res.string.search_error_permission_detail)
                 code.contains("timeout", ignoreCase = true) -> stringResource(Res.string.search_error_timeout_detail)
                 code.contains("offline", ignoreCase = true) -> stringResource(Res.string.search_error_offline_detail)
@@ -219,6 +228,41 @@ private fun localizedSharedHomeSearchErrorDisplay(
             else -> stringResource(Res.string.common_retry)
         }
     )
+
+@Composable
+private fun SearchRangeTimeoutToastEffect(
+    state: SharedHomeSearchPanelState,
+    active: Boolean,
+    hasSearchRows: Boolean,
+    inlineBannerSupported: Boolean,
+) {
+    val toastHost = LocalRaftToastHostState.current
+    val timeoutTitle = stringResource(Res.string.search_error_timeout)
+    val narrowTimeRangeDetail = stringResource(Res.string.search_error_narrow_time_range)
+    var lastHandledErrorSequence by remember { mutableStateOf(state.errorSequence) }
+    LaunchedEffect(state.errorSequence) {
+        if (state.errorSequence <= lastHandledErrorSequence) {
+            lastHandledErrorSequence = state.errorSequence
+            return@LaunchedEffect
+        }
+        lastHandledErrorSequence = state.errorSequence
+        if (
+            active &&
+                shouldShowSearchRangeTimeoutToast(
+                    errorCode = state.errorCode,
+                    errorOnLoadMore = state.errorOnLoadMore,
+                    hasSearchRows = hasSearchRows,
+                    inlineBannerSupported = inlineBannerSupported,
+                )
+        ) {
+            toastHost?.show(
+                title = timeoutTitle,
+                description = narrowTimeRangeDetail,
+                intent = RaftToastIntent.Warning,
+            )
+        }
+    }
+}
 
 @Composable
 internal fun SharedHomeNotification.toHomeNotificationItem(): RaftHomeNotificationItem =
@@ -763,6 +807,14 @@ internal fun SharedHomeSearchPanel(
                 )
             }
     }
+    // web `totalResults`: destinations, app hits and messages.
+    val hasSearchRows = projectedItems.isNotEmpty() || !entityGroups.isEmpty || artifactHits.isNotEmpty()
+    SearchRangeTimeoutToastEffect(
+        state = state,
+        active = inputActive || overlay != null,
+        hasSearchRows = hasSearchRows,
+        inlineBannerSupported = overlay == null,
+    )
     if (overlay != null) {
         CompositionLocalProvider(LocalRaftMemberAppBotResolver provides memberAppBotResolver) {
             RaftDesignSystemTheme {
@@ -847,15 +899,17 @@ internal fun SharedHomeSearchPanel(
                     item(key = "search-status-notice", contentType = "search_notice") {
                         // One column: the history notice stacks above what the item shows.
                         Column(Modifier.fillMaxWidth()) {
-                        // web `totalResults`: destinations, app hits and messages.
-                        val hasSearchRows = projectedItems.isNotEmpty() || !entityGroups.isEmpty || artifactHits.isNotEmpty()
+                        // web `useMessageSearchQuery`: load-more failures keep existing hits / incomplete
+                        // state intact (with a warning toast on 422 range timeout) instead of replacing
+                        // the body with the initial-search error banner.
+                        val initialMessageSearchError = state.errorCode?.takeIf { !state.errorOnLoadMore }
                         // web `historyNotice`: on every search, before anything is typed too; not beside
                         // a failed search's own error.
                         val searchFailed =
                             !showSearchHome &&
                                 (
                                     state.noPermissionCode != null ||
-                                        (state.errorCode != null && !hasSearchRows) ||
+                                        (initialMessageSearchError != null && !hasSearchRows) ||
                                         (computerSearchEligible && computerDirectory.initialLoadError != null && !hasSearchRows)
                                     )
                         val historyNotice: @Composable () -> Unit = {
@@ -878,10 +932,10 @@ internal fun SharedHomeSearchPanel(
                             }
                         } else if (
                             state.noPermissionCode != null ||
-                                (state.errorCode != null && !hasSearchRows) ||
+                                (initialMessageSearchError != null && !hasSearchRows) ||
                                 (computerSearchEligible && computerDirectory.initialLoadError != null && !hasSearchRows)
                         ) {
-                            val errorCode = state.noPermissionCode ?: state.errorCode ?: computerDirectory.initialLoadError?.code.orEmpty()
+                            val errorCode = state.noPermissionCode ?: initialMessageSearchError ?: computerDirectory.initialLoadError?.code.orEmpty()
                             val recoveryAction = sharedHomeSearchErrorAction(errorCode, state.sort)
                             SharedHomeSearchErrorState(
                                 error = localizedSharedHomeSearchErrorDisplay(errorCode, recoveryAction),

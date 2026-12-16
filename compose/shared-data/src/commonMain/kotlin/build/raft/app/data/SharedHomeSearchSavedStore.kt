@@ -309,6 +309,7 @@ private const val SearchDebounceMillis = 250L
                         searchIncomplete = false,
                         searchedThrough = null,
                         errorCode = null,
+                        errorOnLoadMore = false,
                         noPermissionCode = null,
                         resultQuery = null,
                     )
@@ -1378,17 +1379,24 @@ private const val SearchDebounceMillis = 250L
                                     querySearchPending = false,
                                     searched = true,
                                     errorCode = null,
+                                    errorOnLoadMore = false,
                                     noPermissionCode = null
                                 )
                             } else {
-                                previous.copy(loadingMore = true, searched = true, errorCode = null, noPermissionCode = null)
+                                previous.copy(
+                                    loadingMore = true,
+                                    searched = true,
+                                    errorCode = null,
+                                    errorOnLoadMore = false,
+                                    noPermissionCode = null
+                                )
                             }
                     )
                 try {
                     val session = authStore.readSession()
-                        ?: return@launch setSearchErrorIfActive(requestToken, "unauthenticated")
+                        ?: return@launch setSearchErrorIfActive(requestToken, "unauthenticated", onLoadMore = !refresh)
                     val owner = SearchServerOwner.from(session)
-                        ?: return@launch setSearchErrorIfActive(requestToken, "server_missing")
+                        ?: return@launch setSearchErrorIfActive(requestToken, "server_missing", onLoadMore = !refresh)
                     if (owner != searchServerOwner) {
                         // The server changed before its auth event reached this store: drop the
                         // previous server's state (query included); this search is abandoned.
@@ -1490,7 +1498,7 @@ private const val SearchDebounceMillis = 250L
                     throw cancellation
                 } catch (_: Throwable) {
                     val durationMs = startedAt.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
-                    setSearchErrorIfActive(requestToken, "search_network")
+                    setSearchErrorIfActive(requestToken, "search_network", onLoadMore = !refresh)
                     diagnosticsLogger(
                         "store_load domain=search refresh=$refresh append=${!refresh} result=exception code=search_network " +
                             "durationMs=$durationMs"
@@ -1533,6 +1541,7 @@ private const val SearchDebounceMillis = 250L
                         searchIncomplete = false,
                         searchedThrough = null,
                         errorCode = null,
+                        errorOnLoadMore = false,
                         noPermissionCode = null,
                         resultQuery = null,
                     )
@@ -1928,6 +1937,7 @@ private const val SearchDebounceMillis = 250L
                         querySearchPending = false,
                         resultQuery = resultQuery,
                         errorCode = null,
+                        errorOnLoadMore = false,
                         noPermissionCode = null
                     )
                 }
@@ -1949,6 +1959,7 @@ private const val SearchDebounceMillis = 250L
                         querySearchPending = false,
                         resultQuery = resultQuery,
                         errorCode = null,
+                        errorOnLoadMore = false,
                         noPermissionCode = null
                     )
                 is DataResult.Error ->
@@ -1959,6 +1970,8 @@ private const val SearchDebounceMillis = 250L
                         loadingMore = false,
                         querySearchPending = false,
                         errorCode = result.error.code,
+                        errorSequence = current.errorSequence + 1L,
+                        errorOnLoadMore = append,
                         noPermissionCode = null
                     )
                 is DataResult.NoPermission ->
@@ -1969,6 +1982,7 @@ private const val SearchDebounceMillis = 250L
                         loadingMore = false,
                         querySearchPending = false,
                         errorCode = null,
+                        errorOnLoadMore = false,
                         noPermissionCode = result.blocker.code
                     )
             }
@@ -1999,27 +2013,34 @@ private const val SearchDebounceMillis = 250L
         }
     }
 
-    private fun setSearchError(code: String) {
+    private fun setSearchError(
+        code: String,
+        onLoadMore: Boolean = false
+    ) {
+        val current = _state.value.search
         _state.value =
             _state.value.copy(
                 search =
-                    _state.value.search.copy(
+                    current.copy(
                         loading = false,
                         refreshing = false,
                         loadingMore = false,
                         querySearchPending = false,
                         searched = true,
-                        errorCode = code
+                        errorCode = code,
+                        errorSequence = current.errorSequence + 1L,
+                        errorOnLoadMore = onLoadMore
                     )
             )
     }
 
     private fun setSearchErrorIfActive(
         requestToken: Long,
-        code: String
+        code: String,
+        onLoadMore: Boolean = false
     ) {
         if (isActiveSearchRequest(requestToken)) {
-            setSearchError(code)
+            setSearchError(code, onLoadMore = onLoadMore)
         }
     }
 
@@ -2556,6 +2577,8 @@ data class SharedHomeSearchPanelState(
     /** With [searchIncomplete]: the oldest message time the walk read (ISO; web `searchedThrough`). */
     val searchedThrough: String? = null,
     val errorCode: String? = null,
+    val errorSequence: Long = 0L,
+    val errorOnLoadMore: Boolean = false,
     val noPermissionCode: String? = null,
     val resultQuery: String? = null,
     val personalizationLoaded: Boolean = false,

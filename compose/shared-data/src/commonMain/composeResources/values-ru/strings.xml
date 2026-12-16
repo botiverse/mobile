@@ -3113,6 +3113,8 @@
     <string name="search_error_load">Не удалось загрузить поиск</string>
     <string name="search_error_permission_detail">Сейчас у вас нет доступа к поиску в этом рабочем пространстве.</string>
     <string name="search_error_timeout_detail">Сервер не ответил вовремя. Повторите поиск чуть позже.</string>
+    <string name="search_error_narrow_time_range">Задайте или сузьте диапазон дат в фильтре «Период» и повторите поиск.</string>
+    <string name="search_error_server_timeout_detail">Добавьте фильтр по каналу или отправителю или отсортируйте по новизне, затем попробуйте ещё раз.</string>
     <string name="search_error_offline_detail">Проверьте подключение и повторите поиск.</string>
     <string name="search_error_network_detail">Не удалось связаться с текущим сервером. Повторите поиск, когда подключение восстановится.</string>
     <string name="search_placeholder">Каналы, люди, компьютеры, сообщения…</string>

@@ -3116,6 +3116,8 @@
     <string name="search_error_load">无法加载搜索</string>
     <string name="search_error_permission_detail">你当前无权搜索此工作空间。</string>
     <string name="search_error_timeout_detail">服务器未及时响应，请稍后重试搜索。</string>
+    <string name="search_error_narrow_time_range">请在“时间”筛选中添加或缩小日期范围，然后重试。</string>
+    <string name="search_error_server_timeout_detail">添加频道或发送者筛选，或按最新排序后重试。</string>
     <string name="search_error_offline_detail">请检查网络后重试搜索。</string>
     <string name="search_error_network_detail">无法连接当前服务器，请在恢复连接后重试搜索。</string>
     <string name="search_placeholder">搜索频道、成员、计算机和消息…</string>
