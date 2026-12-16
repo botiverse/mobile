@@ -345,7 +345,14 @@ private fun ReplyPreview.toActivityLiveMessage(event: ThreadUpdated): Message {
  * that does not list that row is behind (the server does not have the message yet), not a filter
  * leaving it out; [channelId] is then the row's stream (a thread row's thread channel).
  */
-private data class ActivityRealtimeCatchUpTarget(val channelId: ChannelId, val seq: String, val revivedKey: String? = null)
+private data class ActivityRealtimeCatchUpTarget(
+    val channelId: ChannelId,
+    val seq: String,
+    val revivedKey: String? = null,
+    val messageId: MessageId? = null,
+    val messageAtMillis: Long? = null,
+    val isJoint: Boolean = false,
+)
 
 /**
  * How long a pull joins a foreground refresh already in flight instead of restarting it. Older
@@ -2594,8 +2601,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val kept = snapshot.items.getOrNull(index) ?: return false
         if (kept.key !in current.retainedReadRowKeys || kept.showsUnread) return false
         val seq = message.seq?.takeIf { it >= 0L }?.toString() ?: return false
-        val keptSeq = kept.latestActivitySeq ?: return false
-        if (compareActivitySeq(seq, keptSeq) <= 0) return false
+        if (kept.isJointActivityRow()) {
+            // #raft-architecture:#67: a joint row's served display pair can name a different message from
+            // storage-latest, so unread revival decides by message id + server createdAt, never seq.
+            if (kept.lastMessageId == message.id || kept.latestActivityMessageId == message.id) return false
+            if (!message.isNewerThanServedLatest(kept.jointLatestMessageAt())) return false
+        } else {
+            val keptSeq = kept.latestActivitySeq ?: return false
+            if (compareActivitySeq(seq, keptSeq) <= 0) return false
+        }
         val context =
             InPlaceUnreadContext(
                 principalId,
@@ -2613,7 +2627,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         if (patch != RealtimeRowPatch.Patched || back == null || back.key != kept.key || !back.showsUnread) return false
         // Reading it here took it out of Unread's count (markRead); it is back in.
         reduceState(intent, revived.copy(snapshot = revivedSnapshot.copy(totalCount = revivedSnapshot.totalCount + 1)))
-        realtimeCatchUpTarget = ActivityRealtimeCatchUpTarget(streamChannelId, seq, revivedKey = kept.key)
+        realtimeCatchUpTarget =
+            ActivityRealtimeCatchUpTarget(
+                channelId = streamChannelId,
+                seq = seq,
+                revivedKey = kept.key,
+                messageId = message.id,
+                messageAtMillis = parseRaftTimestampEpochMillisOrNull(message.timestampLabel),
+                isJoint = kept.isJointActivityRow(),
+            )
         realtimeCatchUpRetries = 0
         diagnosticsLogger("activity_unread_revive key=${kept.key} seq=$seq")
         return true
@@ -3137,7 +3159,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 }
                 if (!hadOptimistic) {
                     if (existing.isJointActivityRow()) {
-                        if (!message.isNewerThanServedLatest(existing.jointLatestMessageAt())) return null
+                        // alreadyShowingCanonical was checked above, so message.id differs from existing's latest.
+                        // Reject only when both server timestamps parse and this confirmed send is strictly older;
+                        // same-ms sends or rows lacking a served timestamp pass through (matching null-seq non-joint rows).
+                        val messageAt = parseRaftTimestampEpochMillisOrNull(message.timestampLabel)
+                        val servedAt = parseRaftTimestampEpochMillisOrNull(existing.jointLatestMessageAt())
+                        if (messageAt != null && servedAt != null && messageAt < servedAt) return null
                     } else if (
                         incomingSeq != null &&
                         existing.latestActivitySeq != null &&
@@ -5855,12 +5882,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 val frontier = item.readStateLatestActivitySeq?.takeIf(::isCanonicalActivitySeq)
                 frontier != null && compareActivitySeq(readSeq, frontier) >= 0
             }
+        var needsJointMentionReconcile = false
         if (covered.isNotEmpty()) {
             val coveredKeys = covered.mapTo(mutableSetOf(), InboxItem::key)
             // #raft-architecture:#67: the read clears the count; it clears the @ only when it reaches the
             // newest message the row is known to hold (a live @ applied past its frontier stays lit).
             val mentionKeptKeys =
                 covered.filterNot { item -> coversRowMentionThroughLocked(maxReadSeq, item) }.mapTo(mutableSetOf(), InboxItem::key)
+            needsJointMentionReconcile = covered.any { item -> item.isJointActivityRow() && item.key in mentionKeptKeys }
             // The read is already persisted server-side: start the hold now. It reaches no further than the read
             // went, and keeps the @ it left lit: a later answer does not take that @ (#raft-architecture:#67).
             val remoteReadOwner = overlayOwner(current)
@@ -5892,11 +5921,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 )
             )
         }
+        val needsReconcile = uncovered.isNotEmpty() || needsJointMentionReconcile
         diagnosticsLogger(
             "activity_read_state_patch scopeId=$channelId maxReadSeq=$maxReadSeq " +
-                "projected=${covered.size} reconcile=${uncovered.isNotEmpty()}"
+                "projected=${covered.size} reconcile=$needsReconcile"
         )
-        return if (uncovered.isNotEmpty()) scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.RemoteReadOffpage) else null
+        return if (needsReconcile) scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.RemoteReadOffpage) else null
     }
 
     /**
@@ -6813,13 +6843,31 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         if (message.conversationContext?.parentMessageId != null || message.parentMessageId != null) return
         val channelId = message.channelId ?: return
         val shown = _state.value.snapshot?.items.orEmpty()
-        if (shown.none { item -> item.isChannelOrDmRow() && item.channelId == channelId }) return
+        val shownRow = shown.firstOrNull { item -> item.isChannelOrDmRow() && item.channelId == channelId } ?: return
         val incoming = message.seq?.takeIf { it >= 0L }?.toString() ?: return
+        val incomingAtMillis = parseRaftTimestampEpochMillisOrNull(message.timestampLabel)
         val target = realtimeCatchUpTarget
-        if (target != null && compareActivitySeq(incoming, target.seq) <= 0) return
+        if (target != null) {
+            if (shownRow.isJointActivityRow() || target.isJoint) {
+                if (target.channelId == channelId) {
+                    if (target.messageId == message.id) return
+                    val targetAt = target.messageAtMillis
+                    if (incomingAtMillis != null && targetAt != null && incomingAtMillis <= targetAt) return
+                }
+            } else if (compareActivitySeq(incoming, target.seq) <= 0) {
+                return
+            }
+        }
         // A later message on a row brought back unread keeps it brought back.
         realtimeCatchUpTarget =
-            ActivityRealtimeCatchUpTarget(channelId, incoming, target?.revivedKey?.takeIf { target?.channelId == channelId })
+            ActivityRealtimeCatchUpTarget(
+                channelId = channelId,
+                seq = incoming,
+                revivedKey = target?.revivedKey?.takeIf { target.channelId == channelId },
+                messageId = message.id,
+                messageAtMillis = incomingAtMillis,
+                isJoint = shownRow.isJointActivityRow(),
+            )
         realtimeCatchUpRetries = 0
     }
 
@@ -6854,6 +6902,18 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val clean = !nextState.stale && (result is DataResult.Content || result is DataResult.Empty)
         val behind =
             when {
+                servedRow != null && (target.isJoint || servedRow.isJointActivityRow()) -> {
+                    // #raft-architecture:#67: never compare seqs on a joint row; catch-up ends when the
+                    // served row carries the target message id or a strictly newer server createdAt.
+                    val carriesTargetMessage =
+                        target.messageId != null &&
+                            (servedRow.lastMessageId == target.messageId || servedRow.latestActivityMessageId == target.messageId)
+                    val servedAtMillis = parseRaftTimestampEpochMillisOrNull(servedRow.jointLatestMessageAt())
+                    val targetAtMillis = target.messageAtMillis
+                    val passedByTime =
+                        servedAtMillis != null && targetAtMillis != null && servedAtMillis > targetAtMillis
+                    !carriesTargetMessage && !passedByTime
+                }
                 servedRow != null -> compareActivitySeq(servedSeq, target.seq) < 0
                 else -> clean && revivedKey != null
             }
@@ -7262,9 +7322,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         current.latestActivityMessageId?.value == localVersion.optimisticLocalMessageId
                     val canonicalPassedBaseline =
                         if (canonical.isJointActivityRow()) {
-                            val canonicalAt = parseRaftTimestampEpochMillisOrNull(canonical.jointLatestMessageAt())
-                            val shownAt = parseRaftTimestampEpochMillisOrNull(current.jointLatestMessageAt())
-                            canonicalAt != null && shownAt != null && canonicalAt > shownAt
+                            canonical.jointOptimisticPassedBaseline(optimisticSendBaselines[canonical.key])
                         } else {
                             localVersion.baselineSeq != null &&
                                 canonical.latestActivitySeq != null &&
@@ -7392,9 +7450,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 current != null && current.lastMessageId?.value == localVersion.optimisticLocalMessageId
             val canonicalPassedBaseline =
                 if (canonical.isJointActivityRow()) {
-                    val canonicalAt = parseRaftTimestampEpochMillisOrNull(canonical.jointLatestMessageAt())
-                    val shownAt = current?.let { parseRaftTimestampEpochMillisOrNull(it.jointLatestMessageAt()) }
-                    canonicalAt != null && shownAt != null && canonicalAt > shownAt
+                    canonical.jointOptimisticPassedBaseline(optimisticSendBaselines[canonical.key])
                 } else {
                     localVersion.baselineSeq != null &&
                         canonical.latestActivitySeq != null &&
@@ -7452,6 +7508,23 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             latestDelegatedBy = current.latestDelegatedBy,
             latestActivitySeq = current.latestActivitySeq
         ).let { held -> if (localVersion.inPlaceUnread) held.withUnreadOf(current) else held }
+    }
+
+    /**
+     * #raft-architecture:#67: whether a served joint row [this] has moved past the pre-optimistic-send
+     * [baseline] row. Both rows carry server `created_at` (never client clock) and server message IDs,
+     * so we decide by reply count (threads), message ID, and server timestamp — never by seq.
+     */
+    private fun InboxItem.jointOptimisticPassedBaseline(baseline: InboxItem?): Boolean {
+        baseline ?: return false
+        if (kind == InboxItemKind.Thread && replyCount > baseline.replyCount) return true
+        val canonicalId = if (kind == InboxItemKind.Thread) latestActivityMessageId else lastMessageId
+        val baselineId = if (baseline.kind == InboxItemKind.Thread) baseline.latestActivityMessageId else baseline.lastMessageId
+        if (baselineId == null && canonicalId != null) return true
+        if (canonicalId != null && baselineId != null && canonicalId == baselineId) return false
+        val canonicalAt = parseRaftTimestampEpochMillisOrNull(jointLatestMessageAt())
+        val baselineAt = parseRaftTimestampEpochMillisOrNull(baseline.jointLatestMessageAt())
+        return canonicalAt != null && baselineAt != null && canonicalAt > baselineAt
     }
 
     /** `mobile_inbox_inplace_v0`: a served row behind an in-place patch keeps the patched unread. */
@@ -9306,7 +9379,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 when {
                     rows.isEmpty() || doneFrontierSeq == null -> ActivityRemoteDoneOutcome.CannotTell
                     rows.any { it.kind == InboxItemKind.Thread } -> ActivityRemoteDoneOutcome.CannotTell
-                    // #raft-architecture:#67: joint row served display seq can name a different message than storage-latest; never compare seq (matches applyActivityDoneEventLocked).
+                    // #raft-architecture:#67: joint row served display seq can name a different message than storage-latest; never compare seq (matches applyActivityDoneUpdatedLocked).
                     rows.any { it.isJointActivityRow() } -> ActivityRemoteDoneOutcome.CannotTell
                     rows.any { it.latestActivitySeq == null } -> ActivityRemoteDoneOutcome.CannotTell
                     rows.any { compareActivitySeq(it.latestActivitySeq, doneFrontierSeq) > 0 } ->
@@ -11203,7 +11276,9 @@ private fun InboxItem.replyThreadSummaryFact(): SharedThreadSummaryFact =
         lastMessageId = lastMessageId?.value,
         lastMessagePreview = lastMessagePreview,
         lastMessageAt = lastMessageAt,
-        latestActivitySeq = latestActivitySeq,
+        // #raft-architecture:#67: never compare seqs on joint rows in SharedThreadFreshness.acceptSummary;
+        // omit seq so freshness advances by replyCount + latestActivityAt/lastMessageAt.
+        latestActivitySeq = if (isJointActivityRow()) null else latestActivitySeq,
     )
 
 private fun List<InboxItem>.withActivityThreadTaskProjection(

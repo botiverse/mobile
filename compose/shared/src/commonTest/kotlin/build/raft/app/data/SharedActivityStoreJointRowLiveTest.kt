@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.ActivitySwipeDoneDecision
+import build.raft.app.SharedThreadFreshnessLedger
 import build.raft.app.activitySwipeDoneHasNewerActivity
 import build.raft.app.evaluateActivitySwipeDone
 import build.raft.app.model.ChannelId
@@ -8,21 +9,28 @@ import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
+import build.raft.app.model.MessageConversationContext
 import build.raft.app.model.MessageId
 import build.raft.app.model.MessageNew
+import build.raft.app.model.PerReceiverReadStateChanged
+import build.raft.app.model.PerReceiverReadStateScope
 import build.raft.app.model.Presence
 import build.raft.app.model.ServerId
+import build.raft.app.model.TaskId
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.network.sync.SyncCoreLocalMessageWrite
 import build.raft.app.network.sync.SyncCoreLocalWriteOwner
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 
 /**
  * #raft-architecture:#67 (Tenny 52bcc443): a joint row's served `latestActivitySeq` (storage) and a socket message's
@@ -304,6 +312,26 @@ class SharedActivityStoreJointRowLiveTest {
         runCurrent()
         assertEquals(false, store.row(jointChannel.key).hasMention, "ReadReceiptTarget.All clears joint @")
         assertEquals(0, store.row(jointChannel.key).unreadCount)
+
+        // Remote read covering the joint row's served frontier clears unreadCount, keeps @ conservatively,
+        // AND schedules a background reconcile so the server settles @ instead of leaving it stuck lit.
+        val (remoteStore, remoteInbox) = gatedStore(mentioned)
+        remoteStore.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                PerReceiverReadStateChanged(
+                    serverId = ServerId("server-1"),
+                    scopes = listOf(PerReceiverReadStateScope(ChannelId("joint-1"), maxReadSeq = 999L, readStateVersion = 2L))
+                )
+            )
+        )
+        runCurrent()
+        assertEquals(0 to true, remoteStore.row(jointChannel.key).let { it.unreadCount to it.hasMention })
+        advanceTimeBy(ActivityRealtimeBackgroundRefreshIntervalMillis + 1L)
+        runCurrent()
+        assertEquals(2, remoteInbox.listReads, "remote read on mentioned joint row schedules reconcile")
+        remoteInbox.listAnswer!!.complete(DataResult.Content(snapshot(listOf(mentioned.copy(unreadCount = 0, hasMention = false)))))
+        runCurrent()
+        assertEquals(0 to false, remoteStore.row(jointChannel.key).let { it.unreadCount to it.hasMention }, "reconcile settles @")
     }
 
     @Test
@@ -331,7 +359,7 @@ class SharedActivityStoreJointRowLiveTest {
         val owner = SyncCoreLocalWriteOwner("production", "server-1", "user-1")
         val selfAuthor = MemberProfile(id = MemberId("user-1"), displayName = "Me", handle = "me", kind = MemberKind.Human, presence = Presence.Online)
 
-        // Stage optimistic send at LIVE_AT.
+        // Stage optimistic send with a client clock 1 hour BEHIND the server (01:00Z < SERVED_AT 02:00Z).
         store.dispatch(
             SharedActivityIntent.ApplyLocalMessageWrite(
                 SyncCoreLocalMessageWrite.OptimisticSendStaged(
@@ -339,8 +367,8 @@ class SharedActivityStoreJointRowLiveTest {
                     streamChannelId = ChannelId("joint-1"),
                     localMessageId = "local-1",
                     randomId = "rand-1",
-                    body = "sending",
-                    timestampLabel = LIVE_AT,
+                    body = "sending behind clock",
+                    timestampLabel = "2026-07-13T01:00:00Z",
                     author = selfAuthor,
                 )
             )
@@ -348,35 +376,243 @@ class SharedActivityStoreJointRowLiveTest {
         runCurrent()
         assertEquals(MessageId("local-1"), store.row(jointChannel.key).lastMessageId)
 
-        // Older message at a numerically higher seq (200 > 100) must NOT release the optimistic hold.
-        answer(
-            store,
-            inbox,
-            initial.copy(latestActivitySeq = "200", readStateLatestActivitySeq = "200", lastMessageId = MessageId("m-9"), lastMessageAt = "2026-07-13T01:00:00Z")
-        )
-        assertEquals(MessageId("local-1"), store.row(jointChannel.key).lastMessageId, "older by time, higher seq keeps optimistic")
+        // Stale refresh returning the exact pre-send baseline row (even with higher seq 200 > 100 and
+        // server timestamp 02:00Z > skewed client clock 01:00Z) must NOT clobber the optimistic send.
+        answer(store, inbox, initial.copy(latestActivitySeq = "200", readStateLatestActivitySeq = "200"))
+        assertEquals(MessageId("local-1"), store.row(jointChannel.key).lastMessageId, "baseline row must not clobber optimistic send when client clock lags")
 
-        // Newer message at a numerically lower seq (9 < 100) releases the optimistic hold.
-        answer(
-            store,
-            inbox,
-            initial.copy(latestActivitySeq = "9", readStateLatestActivitySeq = "9", lastMessageId = MessageId("m-13"), lastMessageAt = "2026-07-13T04:00:00Z")
+        // Stage optimistic send with a client clock 5 hours AHEAD of the server (07:00Z) on a fresh store.
+        val (aheadStore, aheadInbox) = gatedStore(initial)
+        aheadStore.dispatch(
+            SharedActivityIntent.ApplyLocalMessageWrite(
+                SyncCoreLocalMessageWrite.OptimisticSendStaged(
+                    owner = owner,
+                    streamChannelId = ChannelId("joint-1"),
+                    localMessageId = "local-ahead",
+                    randomId = "rand-ahead",
+                    body = "sending ahead clock",
+                    timestampLabel = "2026-07-13T07:00:00Z",
+                    author = selfAuthor,
+                )
+            )
         )
-        assertEquals(MessageId("m-13"), store.row(jointChannel.key).lastMessageId, "newer by time, lower seq wins")
+        runCurrent()
+        // Genuinely newer server message (03:00Z > baseline 02:00Z, even though < skewed client clock 07:00Z and lower seq 9 < 100) releases hold.
+        answer(
+            aheadStore,
+            aheadInbox,
+            initial.copy(latestActivitySeq = "9", readStateLatestActivitySeq = "9", lastMessageId = MessageId("m-13"), lastMessageAt = LIVE_AT)
+        )
+        assertEquals(MessageId("m-13"), aheadStore.row(jointChannel.key).lastMessageId, "newer server row releases optimistic send even when client clock is ahead")
 
-        // Non-optimistic SendConfirmed with lower seq (11 < 100) and newer timestamp updates the joint row.
+        // Joint thread optimistic send also compares against server baseline, never seq or client clock.
+        val initialThread = jointThread.copy(latestActivitySeq = "100", readStateLatestActivitySeq = "100", latestActivityAt = SERVED_AT)
+        val (threadStore, threadInbox) = gatedStore(initialThread)
+        threadStore.dispatch(
+            SharedActivityIntent.ApplyLocalMessageWrite(
+                SyncCoreLocalMessageWrite.OptimisticSendStaged(
+                    owner = owner,
+                    streamChannelId = ChannelId("thread-1"),
+                    localMessageId = "local-t1",
+                    randomId = "rand-t1",
+                    body = "thread reply",
+                    timestampLabel = "2026-07-13T01:00:00Z",
+                    author = selfAuthor,
+                )
+            )
+        )
+        runCurrent()
+        answer(threadStore, threadInbox, initialThread.copy(latestActivitySeq = "250", readStateLatestActivitySeq = "250"))
+        assertEquals(MessageId("local-t1"), threadStore.row(jointThread.key).latestActivityMessageId, "baseline thread row keeps optimistic")
+        answer(
+            threadStore,
+            threadInbox,
+            initialThread.copy(latestActivitySeq = "8", readStateLatestActivitySeq = "8", latestActivityMessageId = MessageId("r-22"), latestActivityAt = LIVE_AT, replyCount = 3)
+        )
+        assertEquals(MessageId("r-22"), threadStore.row(jointThread.key).latestActivityMessageId, "newer joint thread row releases optimistic despite lower seq")
+
+        // Non-optimistic SendConfirmed: strictly older timestamp is rejected, while same-ms or newer with lower seq updates the joint row.
         val (store2, _) = gatedStore(initial)
         store2.dispatch(
             SharedActivityIntent.ApplyLocalMessageWrite(
                 SyncCoreLocalMessageWrite.SendConfirmed(
                     owner = owner,
                     streamChannelId = ChannelId("joint-1"),
-                    message = message("m-11", channelId = "joint-1", seq = 11L),
+                    message = message("m-old", channelId = "joint-1", timestamp = "2026-07-13T01:00:00Z", seq = 999L),
                 )
             )
         )
         runCurrent()
-        assertEquals(MessageId("m-11"), store2.row(jointChannel.key).lastMessageId, "non-optimistic SendConfirmed on joint row decides by time")
+        assertEquals(initial.lastMessageId, store2.row(jointChannel.key).lastMessageId, "older non-optimistic SendConfirmed rejected even with higher seq")
+        store2.dispatch(
+            SharedActivityIntent.ApplyLocalMessageWrite(
+                SyncCoreLocalMessageWrite.SendConfirmed(
+                    owner = owner,
+                    streamChannelId = ChannelId("joint-1"),
+                    message = message("m-same-ms", channelId = "joint-1", timestamp = SERVED_AT, seq = 11L),
+                )
+            )
+        )
+        runCurrent()
+        assertEquals(MessageId("m-same-ms"), store2.row(jointChannel.key).lastMessageId, "same-ms new SendConfirmed passes through")
+    }
+
+    @Test
+    fun reviveRetainedReadRowAndCatchUpOnJointRowNeverCompareSeq() = runTest {
+        val served =
+            jointChannel.copy(
+                latestActivitySeq = "100",
+                readStateLatestActivitySeq = "100",
+                lastMessageId = MessageId("m-10"),
+                lastMessageAt = SERVED_AT,
+                unreadCount = 1,
+            )
+        val lagging = served.copy(latestActivitySeq = "150", readStateLatestActivitySeq = "150", unreadCount = 0)
+        val caughtUp =
+            served.copy(
+                latestActivitySeq = "12",
+                readStateLatestActivitySeq = "12",
+                lastMessageId = MessageId("m-11"),
+                lastMessageAt = LIVE_AT,
+                unreadCount = 1,
+            )
+        val inbox = FakeInboxRepository(listOf(snapshot(listOf(served)), snapshot(listOf(lagging)), snapshot(listOf(caughtUp))))
+        val store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = inbox,
+                realtimeBackgroundRefreshIntervalMillis = 2_500L,
+                nowMillis = { testScheduler.currentTime },
+                inboxInPlaceEnabled = { true },
+                inboxRowPositionEnabled = { true },
+            )
+        store.dispatch(SharedActivityIntent.SetFilter(InboxFilter.Unread))
+        runCurrent()
+        val row = store.row(jointChannel.key)
+        store.dispatch(SharedActivityIntent.MarkRead(row))
+        store.dispatch(SharedActivityIntent.RowOpened(row))
+        runCurrent()
+        assertEquals(setOf(jointChannel.key), store.state.value.retainedReadRowKeys)
+
+        // Newer live message with numerically LOWER seq (11 < 100) must revive the retained read joint row.
+        store.dispatch(liveChannel())
+        runCurrent()
+        assertEquals(1 to MessageId("m-11"), store.row(jointChannel.key).let { it.unreadCount to it.lastMessageId }, "joint row revives by id+time despite lower seq")
+
+        // First reconcile returns lagging row with HIGHER seq (150 > 11) still at m-10: catch-up must keep retrying.
+        advanceTimeBy(2_501L)
+        runCurrent()
+        assertEquals(2, inbox.initialLoadCount, "first reconcile ran")
+
+        // Retry fires and gets caughtUp row carrying m-11 at LOWER seq (12): catch-up must stop.
+        advanceTimeBy(ActivityRealtimeCatchUpRetryDelaysMillis.first() + 2_501L)
+        runCurrent()
+        assertEquals(3, inbox.initialLoadCount, "catch-up retry ran despite lagging higher seq")
+
+        advanceTimeBy(20_000L)
+        runCurrent()
+        assertEquals(3, inbox.initialLoadCount, "catch-up ended once served row carried m-11 despite lower seq")
+    }
+
+    @Test
+    fun replyThreadSummaryFactOmitsSeqOnJointRowSoFreshnessAdvancesByTime() = runTest {
+        val ledger = SharedThreadFreshnessLedger()
+        val initial =
+            jointChannel.copy(
+                latestActivitySeq = "100",
+                readStateLatestActivitySeq = "100",
+                lastMessageId = MessageId("m-10"),
+                lastMessageAt = SERVED_AT,
+            )
+        val inbox = GatedInbox(snapshot(listOf(initial)))
+        val store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = inbox,
+                replyThreadFreshnessLedger = ledger,
+                realtimeBackgroundRefreshIntervalMillis = ActivityRealtimeBackgroundRefreshIntervalMillis,
+                nowMillis = { testScheduler.currentTime },
+                inboxInPlaceEnabled = { true },
+                inboxRowPositionEnabled = { true },
+            )
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        val before = ledger.captureContent("server-1", "joint-1")
+
+        // Live message with numerically LOWER seq (11 < 100) and newer timestamp must advance content generation.
+        store.dispatch(liveChannel())
+        runCurrent()
+        val after = ledger.captureContent("server-1", "joint-1")
+        assertNotEquals(before, after, "joint row freshness advances by timestamp when live seq is lower than served seq")
+    }
+
+    @Test
+    fun followedTaskUnreadStoreNeverComparesSeqOnJointTaskRow() = runTest {
+        val jointTaskItem =
+            jointThread.copy(
+                threadChannelId = ChannelId("joint-task-conv-1"),
+                latestActivitySeq = "100",
+                readStateLatestActivitySeq = "100",
+                latestActivityMessageId = MessageId("m-10"),
+                latestActivityAt = SERVED_AT,
+                replyCount = 2,
+                unreadCount = 1,
+                taskConversation = InboxTaskConversation(taskId = TaskId("task-j1"), taskTitle = "Joint task"),
+            )
+        val extracted = extractUnreadFollowedTaskEntries(listOf(jointTaskItem))
+        val entry = extracted.single()
+        assertEquals(true, entry.isJoint)
+        assertEquals(null, entry.latestActivitySeq, "joint followed-task entry omits seq")
+
+        var currentEntries = extracted
+        val store =
+            SharedFollowedTaskUnreadStore(
+                dataSource =
+                    object : FollowedTaskUnreadDataSource {
+                        override suspend fun readUnreadTaskConversationIds(serverId: ServerId, fetchReason: InboxFetchReason): Set<String> =
+                            currentEntries.mapTo(linkedSetOf()) { it.conversationId }
+
+                        override suspend fun readUnreadTaskEntries(serverId: ServerId, fetchReason: InboxFetchReason): Set<FollowedTaskUnreadEntry> =
+                            currentEntries
+                    },
+                scope = this,
+                appForeground = MutableStateFlow(true),
+                realtimeThrottleMillis = 0L,
+            )
+        store.load("srv-1")
+        advanceUntilIdle()
+        assertEquals(true, store.state.value.hasUnreadFor("srv-1"))
+
+        // Marking read with a high explicit maxReadSeq ("999") must NOT block a newer reply with lower seq (11).
+        store.markConversationRead("srv-1", ChannelId("joint-task-conv-1"), TaskId("task-j1"), maxReadSeq = "999")
+        assertEquals(false, store.state.value.hasUnreadFor("srv-1"))
+
+        // Lagging refetch with the same message stays suppressed.
+        store.refresh("srv-1", InboxFetchReason.Visibility)
+        advanceUntilIdle()
+        assertEquals(false, store.state.value.hasUnreadFor("srv-1"))
+
+        // Live message with lower seq (11 < 999) and newer timestamp clears watermark and allows unread to relight.
+        currentEntries =
+            extractUnreadFollowedTaskEntries(
+                listOf(jointTaskItem.copy(latestActivitySeq = "11", latestActivityMessageId = MessageId("m-11"), latestActivityAt = LIVE_AT, replyCount = 3))
+            )
+        store.applyRealtimeEvent(
+            eventServerId = "srv-1",
+            event =
+                MessageNew(
+                    message(
+                        id = "m-11",
+                        channelId = "joint-task-conv-1",
+                        timestamp = LIVE_AT,
+                        seq = 11L,
+                        conversationContext = MessageConversationContext(channelKind = ConversationKind.Task, taskId = TaskId("task-j1")),
+                    )
+                ),
+            currentUserId = "user-1",
+        )
+        advanceUntilIdle()
+        assertEquals(true, store.state.value.hasUnreadFor("srv-1"), "joint followed task relights by id+time despite lower seq")
     }
 
     private companion object {
