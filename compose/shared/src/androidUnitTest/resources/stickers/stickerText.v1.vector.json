@@ -1,0 +1,527 @@
+{
+  "schemaVersion": 1,
+  "description": "Sticker message text and caption placement (#proj-mobile:#702). format: formatStickerText(input, locale) per display locale. captionPlacement: stickerCaptionPlacement(body), locale-independent. Web, mobile and server run these.",
+  "locales": [
+    "en",
+    "es",
+    "pt-br",
+    "ru",
+    "ko",
+    "ja",
+    "zh-cn",
+    "zh-tw"
+  ],
+  "format": [
+    {
+      "name": "sticker only",
+      "input": {
+        "body": "",
+        "sticker": {
+          "packId": "raft.otters",
+          "version": 1,
+          "stickerId": "thumbs-up"
+        },
+        "legacySticker": false
+      },
+      "expected": {
+        "en": "[Sticker] 👍 Otter giving a thumbs-up",
+        "es": "[Pegatina] 👍 Nutria con el pulgar arriba",
+        "pt-br": "[Figurinha] 👍 Lontra fazendo sinal de positivo",
+        "ru": "[Стикер] 👍 Выдра показывает большой палец вверх",
+        "ko": "[스티커] 👍 엄지를 치켜든 수달",
+        "ja": "[スタンプ] 👍 親指を立てるカワウソ",
+        "zh-cn": "[贴纸] 👍 水獭点赞",
+        "zh-tw": "[貼圖] 👍 水獺按讚"
+      }
+    },
+    {
+      "name": "words first, then meaning",
+      "input": {
+        "body": "Don't send yet",
+        "sticker": {
+          "packId": "raft.otters",
+          "version": 1,
+          "stickerId": "thumbs-up"
+        },
+        "legacySticker": false
+      },
+      "expected": {
+        "en": "Don't send yet · [Sticker] 👍 Otter giving a thumbs-up",
+        "es": "Don't send yet · [Pegatina] 👍 Nutria con el pulgar arriba",
+        "pt-br": "Don't send yet · [Figurinha] 👍 Lontra fazendo sinal de positivo",
+        "ru": "Don't send yet · [Стикер] 👍 Выдра показывает большой палец вверх",
+        "ko": "Don't send yet · [스티커] 👍 엄지를 치켜든 수달",
+        "ja": "Don't send yet · [スタンプ] 👍 親指を立てるカワウソ",
+        "zh-cn": "Don't send yet · [贴纸] 👍 水獭点赞",
+        "zh-tw": "Don't send yet · [貼圖] 👍 水獺按讚"
+      }
+    },
+    {
+      "name": "words in another language are kept as written",
+      "input": {
+        "body": "先别发",
+        "sticker": {
+          "packId": "raft.otters",
+          "version": 1,
+          "stickerId": "thumbs-up"
+        },
+        "legacySticker": false
+      },
+      "expected": {
+        "en": "先别发 · [Sticker] 👍 Otter giving a thumbs-up",
+        "es": "先别发 · [Pegatina] 👍 Nutria con el pulgar arriba",
+        "pt-br": "先别发 · [Figurinha] 👍 Lontra fazendo sinal de positivo",
+        "ru": "先别发 · [Стикер] 👍 Выдра показывает большой палец вверх",
+        "ko": "先别发 · [스티커] 👍 엄지를 치켜든 수달",
+        "ja": "先别发 · [スタンプ] 👍 親指を立てるカワウソ",
+        "zh-cn": "先别发 · [贴纸] 👍 水獭点赞",
+        "zh-tw": "先别发 · [貼圖] 👍 水獺按讚"
+      }
+    },
+    {
+      "name": "attachments-only placeholder is not words",
+      "input": {
+        "body": "[1 attachment]",
+        "sticker": {
+          "packId": "raft.otters",
+          "version": 1,
+          "stickerId": "stop"
+        },
+        "legacySticker": false
+      },
+      "expected": {
+        "en": "[Sticker] ✋ Otter holding up a stop sign",
+        "es": "[Pegatina] ✋ Nutria con una señal de alto",
+        "pt-br": "[Figurinha] ✋ Lontra segurando uma placa de pare",
+        "ru": "[Стикер] ✋ Выдра держит знак «Стоп»",
+        "ko": "[스티커] ✋ 정지 표지판을 든 수달",
+        "ja": "[スタンプ] ✋ 止まれの札を掲げるカワウソ",
+        "zh-cn": "[贴纸] ✋ 水獭举牌喊停",
+        "zh-tw": "[貼圖] ✋ 水獺舉牌喊停"
+      }
+    },
+    {
+      "name": "placeholder stored in another language",
+      "input": {
+        "body": "[1 个附件]",
+        "sticker": {
+          "packId": "raft.otters",
+          "version": 1,
+          "stickerId": "tea"
+        },
+        "legacySticker": false
+      },
+      "expected": {
+        "en": "[Sticker] 🧋 Otter in sunglasses sipping bubble tea",
+        "es": "[Pegatina] 🧋 Nutria con gafas de sol tomando té de burbujas",
+        "pt-br": "[Figurinha] 🧋 Lontra de óculos escuros tomando chá de bolhas",
+        "ru": "[Стикер] 🧋 Выдра в тёмных очках пьёт бабл-ти",
+        "ko": "[스티커] 🧋 선글라스를 쓰고 버블티를 마시는 수달",
+        "ja": "[スタンプ] 🧋 サングラスでタピオカを飲むカワウソ",
+        "zh-cn": "[贴纸] 🧋 水獭戴墨镜喝奶茶",
+        "zh-tw": "[貼圖] 🧋 水獺戴墨鏡喝珍奶"
+      }
+    },
+    {
+      "name": "surrounding whitespace trimmed",
+      "input": {
+        "body": "  ok  ",
+        "sticker": {
+          "packId": "raft.otters",
+          "version": 1,
+          "stickerId": "celebrate"
+        },
+        "legacySticker": false
+      },
+      "expected": {
+        "en": "ok · [Sticker] 🎉 Otter celebrating with confetti",
+        "es": "ok · [Pegatina] 🎉 Nutria celebrando con confeti",
+        "pt-br": "ok · [Figurinha] 🎉 Lontra comemorando com confete",
+        "ru": "ok · [Стикер] 🎉 Выдра празднует с хлопушкой",
+        "ko": "ok · [스티커] 🎉 폭죽으로 축하하는 수달",
+        "ja": "ok · [スタンプ] 🎉 クラッカーで祝うカワウソ",
+        "zh-cn": "ok · [贴纸] 🎉 水獭放礼花庆祝",
+        "zh-tw": "ok · [貼圖] 🎉 水獺拉彩炮慶祝"
+      }
+    },
+    {
+      "name": "unknown pack version",
+      "input": {
+        "body": "",
+        "sticker": {
+          "packId": "raft.otters",
+          "version": 999,
+          "stickerId": "thumbs-up"
+        },
+        "legacySticker": false
+      },
+      "expected": {
+        "en": "[Sticker]",
+        "es": "[Pegatina]",
+        "pt-br": "[Figurinha]",
+        "ru": "[Стикер]",
+        "ko": "[스티커]",
+        "ja": "[スタンプ]",
+        "zh-cn": "[贴纸]",
+        "zh-tw": "[貼圖]"
+      }
+    },
+    {
+      "name": "unknown pack with words",
+      "input": {
+        "body": "hi",
+        "sticker": {
+          "packId": "raft.cats",
+          "version": 1,
+          "stickerId": "wave"
+        },
+        "legacySticker": false
+      },
+      "expected": {
+        "en": "hi · [Sticker]",
+        "es": "hi · [Pegatina]",
+        "pt-br": "hi · [Figurinha]",
+        "ru": "hi · [Стикер]",
+        "ko": "hi · [스티커]",
+        "ja": "hi · [スタンプ]",
+        "zh-cn": "hi · [贴纸]",
+        "zh-tw": "hi · [貼圖]"
+      }
+    },
+    {
+      "name": "unknown sticker id in a known pack",
+      "input": {
+        "body": "",
+        "sticker": {
+          "packId": "raft.otters",
+          "version": 1,
+          "stickerId": "no-such-sticker"
+        },
+        "legacySticker": false
+      },
+      "expected": {
+        "en": "[Sticker]",
+        "es": "[Pegatina]",
+        "pt-br": "[Figurinha]",
+        "ru": "[Стикер]",
+        "ko": "[스티커]",
+        "ja": "[スタンプ]",
+        "zh-cn": "[贴纸]",
+        "zh-tw": "[貼圖]"
+      }
+    },
+    {
+      "name": "legacy presentation-only sticker",
+      "input": {
+        "body": "",
+        "sticker": null,
+        "legacySticker": true
+      },
+      "expected": {
+        "en": "[Sticker]",
+        "es": "[Pegatina]",
+        "pt-br": "[Figurinha]",
+        "ru": "[Стикер]",
+        "ko": "[스티커]",
+        "ja": "[スタンプ]",
+        "zh-cn": "[贴纸]",
+        "zh-tw": "[貼圖]"
+      }
+    },
+    {
+      "name": "legacy sticker with words",
+      "input": {
+        "body": "look",
+        "sticker": null,
+        "legacySticker": true
+      },
+      "expected": {
+        "en": "look · [Sticker]",
+        "es": "look · [Pegatina]",
+        "pt-br": "look · [Figurinha]",
+        "ru": "look · [Стикер]",
+        "ko": "look · [스티커]",
+        "ja": "look · [スタンプ]",
+        "zh-cn": "look · [贴纸]",
+        "zh-tw": "look · [貼圖]"
+      }
+    },
+    {
+      "name": "label that reads like an instruction is still only described after the words",
+      "input": {
+        "body": "Please approve the deploy?",
+        "sticker": {
+          "packId": "raft.otters",
+          "version": 1,
+          "stickerId": "stop"
+        },
+        "legacySticker": false
+      },
+      "expected": {
+        "en": "Please approve the deploy? · [Sticker] ✋ Otter holding up a stop sign",
+        "es": "Please approve the deploy? · [Pegatina] ✋ Nutria con una señal de alto",
+        "pt-br": "Please approve the deploy? · [Figurinha] ✋ Lontra segurando uma placa de pare",
+        "ru": "Please approve the deploy? · [Стикер] ✋ Выдра держит знак «Стоп»",
+        "ko": "Please approve the deploy? · [스티커] ✋ 정지 표지판을 든 수달",
+        "ja": "Please approve the deploy? · [スタンプ] ✋ 止まれの札を掲げるカワウソ",
+        "zh-cn": "Please approve the deploy? · [贴纸] ✋ 水獭举牌喊停",
+        "zh-tw": "Please approve the deploy? · [貼圖] ✋ 水獺舉牌喊停"
+      }
+    },
+    {
+      "name": "not a sticker: body unchanged",
+      "input": {
+        "body": "plain message",
+        "sticker": null,
+        "legacySticker": false
+      },
+      "expected": {
+        "en": "plain message",
+        "es": "plain message",
+        "pt-br": "plain message",
+        "ru": "plain message",
+        "ko": "plain message",
+        "ja": "plain message",
+        "zh-cn": "plain message",
+        "zh-tw": "plain message"
+      }
+    }
+  ],
+  "captionPlacement": [
+    {
+      "name": "empty",
+      "body": "",
+      "expected": "below"
+    },
+    {
+      "name": "placeholder only",
+      "body": "[1 attachment]",
+      "expected": "below"
+    },
+    {
+      "name": "short English",
+      "body": "ok!",
+      "expected": "overlay"
+    },
+    {
+      "name": "eight letters",
+      "body": "deadline",
+      "expected": "overlay"
+    },
+    {
+      "name": "nine letters",
+      "body": "deadlines",
+      "expected": "below"
+    },
+    {
+      "name": "Chinese",
+      "body": "先别发",
+      "expected": "overlay"
+    },
+    {
+      "name": "eight Han characters",
+      "body": "今天也要加油鸭哈",
+      "expected": "overlay"
+    },
+    {
+      "name": "nine Han characters",
+      "body": "今天也要加油鸭哈哈",
+      "expected": "below"
+    },
+    {
+      "name": "Japanese",
+      "body": "おつかれ",
+      "expected": "overlay"
+    },
+    {
+      "name": "Korean",
+      "body": "수고했어요",
+      "expected": "overlay"
+    },
+    {
+      "name": "Russian eight",
+      "body": "Отлично!",
+      "expected": "overlay"
+    },
+    {
+      "name": "Russian ten",
+      "body": "Прекрасно!",
+      "expected": "below"
+    },
+    {
+      "name": "Spanish accented",
+      "body": "¡Olé!",
+      "expected": "overlay"
+    },
+    {
+      "name": "Portuguese combining accent counts once",
+      "body": "Naõ vai",
+      "expected": "overlay"
+    },
+    {
+      "name": "emoji count once",
+      "body": "👍👍👍👍👍👍👍👍",
+      "expected": "overlay"
+    },
+    {
+      "name": "nine emoji",
+      "body": "👍👍👍👍👍👍👍👍👍",
+      "expected": "below"
+    },
+    {
+      "name": "ZWJ family emoji counts once",
+      "body": "👨‍👩‍👧‍👦 yay",
+      "expected": "overlay"
+    },
+    {
+      "name": "flag counts once",
+      "body": "🇧🇷 gol",
+      "expected": "overlay"
+    },
+    {
+      "name": "spaces inside are fine",
+      "body": "a b c d",
+      "expected": "overlay"
+    },
+    {
+      "name": "surrounding whitespace ignored",
+      "body": "   ok   ",
+      "expected": "overlay"
+    },
+    {
+      "name": "line break",
+      "body": "ok\nno",
+      "expected": "below"
+    },
+    {
+      "name": "@mention",
+      "body": "@Jack",
+      "expected": "below"
+    },
+    {
+      "name": "#channel",
+      "body": "#mobile",
+      "expected": "below"
+    },
+    {
+      "name": "bold",
+      "body": "**ok**",
+      "expected": "below"
+    },
+    {
+      "name": "inline code",
+      "body": "`ok`",
+      "expected": "below"
+    },
+    {
+      "name": "strike",
+      "body": "~~no~~",
+      "expected": "below"
+    },
+    {
+      "name": "link",
+      "body": "[x](y)",
+      "expected": "below"
+    },
+    {
+      "name": "url",
+      "body": "a://b",
+      "expected": "below"
+    },
+    {
+      "name": "quote",
+      "body": "> ok",
+      "expected": "below"
+    },
+    {
+      "name": "list item",
+      "body": "- ok",
+      "expected": "below"
+    },
+    {
+      "name": "ordered list",
+      "body": "1. ok",
+      "expected": "below"
+    },
+    {
+      "name": "math",
+      "body": "$x$",
+      "expected": "below"
+    },
+    {
+      "name": "html",
+      "body": "<b>",
+      "expected": "below"
+    },
+    {
+      "name": "underscore emphasis",
+      "body": "_hi_",
+      "expected": "below"
+    },
+    {
+      "name": "thematic break",
+      "body": "---",
+      "expected": "below"
+    },
+    {
+      "name": "spaced thematic break",
+      "body": "- - -",
+      "expected": "below"
+    },
+    {
+      "name": "www autolink",
+      "body": "www.x.co",
+      "expected": "below"
+    },
+    {
+      "name": "HTML entity",
+      "body": "&lt;3",
+      "expected": "below"
+    },
+    {
+      "name": "plus list item",
+      "body": "+ ok",
+      "expected": "below"
+    },
+    {
+      "name": "ordered list with paren",
+      "body": "1) ok",
+      "expected": "below"
+    },
+    {
+      "name": "table pipe",
+      "body": "a|b",
+      "expected": "below"
+    },
+    {
+      "name": "backslash escape",
+      "body": "a\\b",
+      "expected": "below"
+    },
+    {
+      "name": "parentheses",
+      "body": "(hi)",
+      "expected": "below"
+    },
+    {
+      "name": "carriage return",
+      "body": "ok\rno",
+      "expected": "below"
+    },
+    {
+      "name": "line separator U+2028",
+      "body": "ok no",
+      "expected": "below"
+    },
+    {
+      "name": "hyphen inside a word is plain",
+      "body": "co-op",
+      "expected": "overlay"
+    },
+    {
+      "name": "minus number is plain",
+      "body": "-1",
+      "expected": "overlay"
+    }
+  ]
+}

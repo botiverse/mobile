@@ -1,0 +1,197 @@
+{
+  "schemaVersion": 1,
+  "packId": "raft.otters",
+  "version": 1,
+  "names": {
+    "en": "Pink Beanie Otters",
+    "es": "Nutrias con gorro rosa",
+    "pt-br": "Lontras de gorro rosa",
+    "ru": "Выдры в розовых шапках",
+    "ko": "분홍 모자 수달",
+    "ja": "ピンク帽のカワウソ",
+    "zh-cn": "粉帽水獭",
+    "zh-tw": "粉帽水獺"
+  },
+  "items": [
+    {
+      "id": "thumbs-up",
+      "emoji": "👍",
+      "labels": {
+        "en": "Otter giving a thumbs-up",
+        "es": "Nutria con el pulgar arriba",
+        "pt-br": "Lontra fazendo sinal de positivo",
+        "ru": "Выдра показывает большой палец вверх",
+        "ko": "엄지를 치켜든 수달",
+        "ja": "親指を立てるカワウソ",
+        "zh-cn": "水獭点赞",
+        "zh-tw": "水獺按讚"
+      },
+      "file": "packs/raft.otters/1/thumbs-up.webp",
+      "mimeType": "image/webp",
+      "sha256": "9a32a585c2d0ff159e4e6962477c655f8a66a9b5703dabb9fd779d5b0f16fe73",
+      "bytes": 52412,
+      "width": 418,
+      "height": 418
+    },
+    {
+      "id": "typing",
+      "emoji": "😓",
+      "labels": {
+        "en": "Otter typing frantically",
+        "es": "Nutria tecleando a toda prisa",
+        "pt-br": "Lontra digitando às pressas",
+        "ru": "Выдра лихорадочно печатает",
+        "ko": "다급하게 타이핑하는 수달",
+        "ja": "慌てて入力するカワウソ",
+        "zh-cn": "水獭慌忙打字",
+        "zh-tw": "水獺慌忙打字"
+      },
+      "file": "packs/raft.otters/1/typing.webp",
+      "mimeType": "image/webp",
+      "sha256": "76d1e02d438de0d1072679e3d68c4fd95def3968a4139eed3e0212806a8b46e8",
+      "bytes": 58740,
+      "width": 418,
+      "height": 418
+    },
+    {
+      "id": "heart",
+      "emoji": "💗",
+      "labels": {
+        "en": "Otter hugging a heart",
+        "es": "Nutria abrazando un corazón",
+        "pt-br": "Lontra abraçando um coração",
+        "ru": "Выдра обнимает сердечко",
+        "ko": "하트를 안은 수달",
+        "ja": "ハートを抱くカワウソ",
+        "zh-cn": "水獭抱着爱心",
+        "zh-tw": "水獺抱著愛心"
+      },
+      "file": "packs/raft.otters/1/heart.webp",
+      "mimeType": "image/webp",
+      "sha256": "6cdfa2349575327f9238a3a3f419883d84e6e16a6bfcbcd6e69ba28a70e68137",
+      "bytes": 54820,
+      "width": 418,
+      "height": 418
+    },
+    {
+      "id": "look",
+      "emoji": "👀",
+      "labels": {
+        "en": "Otter looking through binoculars",
+        "es": "Nutria mirando con prismáticos",
+        "pt-br": "Lontra olhando pelo binóculo",
+        "ru": "Выдра смотрит в бинокль",
+        "ko": "쌍안경으로 보는 수달",
+        "ja": "双眼鏡をのぞくカワウソ",
+        "zh-cn": "水獭举起望远镜",
+        "zh-tw": "水獺舉起望遠鏡"
+      },
+      "file": "packs/raft.otters/1/look.webp",
+      "mimeType": "image/webp",
+      "sha256": "d764b56fb2e0808ed051cae29e3b1a0af17801be22997f3829a387da616143de",
+      "bytes": 57548,
+      "width": 418,
+      "height": 418
+    },
+    {
+      "id": "tired",
+      "emoji": "😵‍💫",
+      "labels": {
+        "en": "Exhausted otter slumped over a desk",
+        "es": "Nutria agotada sobre el escritorio",
+        "pt-br": "Lontra exausta sobre a mesa",
+        "ru": "Выдра без сил лежит на столе",
+        "ko": "지쳐서 책상에 엎드린 수달",
+        "ja": "机に突っ伏すカワウソ",
+        "zh-cn": "水獭累趴了",
+        "zh-tw": "水獺累趴了"
+      },
+      "file": "packs/raft.otters/1/tired.webp",
+      "mimeType": "image/webp",
+      "sha256": "2662f20754d078960a9a49835111e936490025eab5226812534ace6efa3429c9",
+      "bytes": 57442,
+      "width": 418,
+      "height": 418
+    },
+    {
+      "id": "celebrate",
+      "emoji": "🎉",
+      "labels": {
+        "en": "Otter celebrating with confetti",
+        "es": "Nutria celebrando con confeti",
+        "pt-br": "Lontra comemorando com confete",
+        "ru": "Выдра празднует с хлопушкой",
+        "ko": "폭죽으로 축하하는 수달",
+        "ja": "クラッカーで祝うカワウソ",
+        "zh-cn": "水獭放礼花庆祝",
+        "zh-tw": "水獺拉彩炮慶祝"
+      },
+      "file": "packs/raft.otters/1/celebrate.webp",
+      "mimeType": "image/webp",
+      "sha256": "6ee40f5b6c51ca684beedeabf84fe03fd4c46400a8f0bd351a8e0ba37741a1ae",
+      "bytes": 60500,
+      "width": 418,
+      "height": 418
+    },
+    {
+      "id": "stop",
+      "emoji": "✋",
+      "labels": {
+        "en": "Otter holding up a stop sign",
+        "es": "Nutria con una señal de alto",
+        "pt-br": "Lontra segurando uma placa de pare",
+        "ru": "Выдра держит знак «Стоп»",
+        "ko": "정지 표지판을 든 수달",
+        "ja": "止まれの札を掲げるカワウソ",
+        "zh-cn": "水獭举牌喊停",
+        "zh-tw": "水獺舉牌喊停"
+      },
+      "file": "packs/raft.otters/1/stop.webp",
+      "mimeType": "image/webp",
+      "sha256": "f2935bede36bbfbb2a84b925d0708ba662f62b8b2536f2c54c1de18132d7a8fe",
+      "bytes": 55524,
+      "width": 418,
+      "height": 418
+    },
+    {
+      "id": "tea",
+      "emoji": "🧋",
+      "labels": {
+        "en": "Otter in sunglasses sipping bubble tea",
+        "es": "Nutria con gafas de sol tomando té de burbujas",
+        "pt-br": "Lontra de óculos escuros tomando chá de bolhas",
+        "ru": "Выдра в тёмных очках пьёт бабл-ти",
+        "ko": "선글라스를 쓰고 버블티를 마시는 수달",
+        "ja": "サングラスでタピオカを飲むカワウソ",
+        "zh-cn": "水獭戴墨镜喝奶茶",
+        "zh-tw": "水獺戴墨鏡喝珍奶"
+      },
+      "file": "packs/raft.otters/1/tea.webp",
+      "mimeType": "image/webp",
+      "sha256": "4d0bbaea18e7ae611014fa2b15074157903cfac96cbb3321de5f1eee624c0dbc",
+      "bytes": 58240,
+      "width": 418,
+      "height": 418
+    },
+    {
+      "id": "shock",
+      "emoji": "😱",
+      "labels": {
+        "en": "Startled otter",
+        "es": "Nutria asustada",
+        "pt-br": "Lontra assustada",
+        "ru": "Испуганная выдра",
+        "ko": "깜짝 놀란 수달",
+        "ja": "びっくりするカワウソ",
+        "zh-cn": "水獭吓了一跳",
+        "zh-tw": "水獺嚇了一跳"
+      },
+      "file": "packs/raft.otters/1/shock.webp",
+      "mimeType": "image/webp",
+      "sha256": "9d8ce90fe7374597823e48d3221138676d7d6826d9d3b75e6b80a931c05bffcb",
+      "bytes": 60210,
+      "width": 418,
+      "height": 418
+    }
+  ]
+}
