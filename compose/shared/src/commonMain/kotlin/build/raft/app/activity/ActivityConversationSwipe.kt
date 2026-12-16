@@ -43,9 +43,11 @@ import build.raft.app.data.isCanonicalActivitySeq
 import build.raft.app.data.isCanonicalPositiveActivitySeq
 import build.raft.app.data.isFollowedActivityThread
 import build.raft.app.data.isUnfollowedActivityThread
+import build.raft.app.data.jointLatestMessageAt
 import build.raft.app.data.showsUnread
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.InboxItemKind
+import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftSwipeAction
@@ -663,6 +665,24 @@ internal fun activitySwipeDoneHasNewerActivity(swiped: InboxItem, current: Inbox
     ) {
         return false
     }
+    if (swiped.isJointActivityRow() || current.isJointActivityRow()) {
+        // #raft-architecture:#67: joint rows compare by message anchor + server createdAt, never by seq.
+        val swipedAnchor = swiped.jointSwipeAnchor()
+        val currentAnchor = current.jointSwipeAnchor()
+        if (swipedAnchor != null && currentAnchor != null && swipedAnchor == currentAnchor) {
+            return false
+        }
+        val swipedAt = parseRaftTimestampEpochMillisOrNull(swiped.jointLatestMessageAt())
+        val currentAt = parseRaftTimestampEpochMillisOrNull(current.jointLatestMessageAt())
+        return when {
+            // Different message whose order cannot be told (same ms or missing time) calls off Done so
+            // no message is ever hidden silently (matches web swipeDoneHasNewerActivity, slock#19239).
+            // Anchorless rows (both anchors null) still require strictly newer time so (row, row) stays false.
+            swipedAt != null && currentAt != null ->
+                if (currentAnchor != swipedAnchor) currentAt >= swipedAt else currentAt > swipedAt
+            else -> currentAnchor != swipedAnchor || current.jointLatestMessageAt() != swiped.jointLatestMessageAt()
+        }
+    }
     val swipedSeq = swiped.latestActivitySeq?.takeIf(::isCanonicalActivitySeq)
     val currentSeq = current.latestActivitySeq?.takeIf(::isCanonicalActivitySeq)
     return if (swipedSeq != null || currentSeq != null) {
@@ -671,6 +691,13 @@ internal fun activitySwipeDoneHasNewerActivity(swiped: InboxItem, current: Inbox
         (current.latestActivityAt ?: current.lastMessageAt) != (swiped.latestActivityAt ?: swiped.lastMessageAt)
     }
 }
+
+private fun InboxItem.jointSwipeAnchor() =
+    if (kind == InboxItemKind.Thread) {
+        latestActivityMessageId ?: lastMessageId ?: parentMessageId
+    } else {
+        lastMessageId ?: latestActivityMessageId ?: parentMessageId
+    }
 
 /**
  * Evaluates a waiting Done against [current] (parity with web `swipeDoneCommitItem` / `#proj-o11y:#53`):

@@ -951,6 +951,21 @@ private fun TestScope.runJointLiveCase(case: ActivityRowContractCase): List<Stri
                 )
                 runCurrent()
             }
+            is ActivityRowStep.Read -> {
+                val seq = step.seq.toLongOrNull() ?: return listOf("step ${index + 1}: seq ${step.seq} is not a 64-bit seq")
+                val readsBefore = h.inbox.reads.size
+                h.store.dispatch(
+                    SharedActivityIntent.ApplyRealtimeEvent(
+                        PerReceiverReadStateChanged(
+                            serverId = ServerId(ServerIdValue),
+                            scopes = listOf(PerReceiverReadStateScope(ChannelId(JointChannel), maxReadSeq = seq, readStateVersion = index + 2L)),
+                        )
+                    )
+                )
+                settle()
+                val readAsked = h.inbox.reads.size > readsBefore || h.inbox.pending != null
+                if (readAsked) reread = true
+            }
             is ActivityRowStep.Wait -> {
                 advanceTimeBy(step.ms)
                 runCurrent()

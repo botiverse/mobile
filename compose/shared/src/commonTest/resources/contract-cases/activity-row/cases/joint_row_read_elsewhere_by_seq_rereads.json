@@ -1,0 +1,45 @@
+{
+  "formatVersion": 1,
+  "id": "joint_row_read_elsewhere_by_seq_rereads",
+  "rule": "joint_live",
+  "title": "A read made elsewhere whose seq is past the joint row's display seq neither clears the row nor is dropped: the row is re-read",
+  "why": "Tenny (#raft-architecture:#67 0fef0874): a joint row has no seq comparable with a read's. Its display seq (700) can name another message than its latest, so a read through 900 cannot say it covers the message the row shows, and the read names no message. Clearing it by seq could hide a newer message; the row is re-read and the answer decides.",
+  "status": "agreed",
+  "sources": {
+    "web": [
+      "packages/shared/src/activityJointRow.ts (jointSeqReadRereads)",
+      "packages/web/src/store/applyReadStateUpdate.ts (clearActivityRowReadThrough)"
+    ]
+  },
+  "knownGaps": [
+    {
+      "client": "app",
+      "reason": "The app follows this case set (ActivityRowPosition.kt) after it is synced.",
+      "followUp": "#raft-architecture:#67 (Lagoon)"
+    }
+  ],
+  "given": {
+    "row": {
+      "unreadCount": 1,
+      "hasMention": false,
+      "position": "700",
+      "mentionOnly": false,
+      "messageId": "m-700",
+      "messageAt": "2026-12-10T08:00:00.000Z"
+    }
+  },
+  "steps": [
+    {
+      "act": "read",
+      "seq": "900"
+    }
+  ],
+  "expect": {
+    "row": {
+      "unreadCount": 1,
+      "hasMention": false,
+      "messageId": "m-700"
+    },
+    "reread": true
+  }
+}

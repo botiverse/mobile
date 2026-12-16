@@ -286,6 +286,8 @@ private fun ActivityDoneRemoteRow.toHeldItem(): InboxItem =
     when (kind) {
         ActivityDoneRowKind.Channel ->
             activityItem(RemoteDoneConversationId, unreadCount = 1).copy(
+                channelKind = if (joint) ConversationKind.Joint else ConversationKind.Channel,
+                channelType = if (joint) "joint" else "channel",
                 latestActivitySeq = latestActivitySeq,
                 readStateLatestActivitySeq = latestActivitySeq,
             )
@@ -293,11 +295,15 @@ private fun ActivityDoneRemoteRow.toHeldItem(): InboxItem =
             activityItem(RemoteDoneConversationId, unreadCount = 1).copy(
                 key = "dm:$RemoteDoneConversationId",
                 kind = InboxItemKind.DirectMessage,
+                channelKind = if (joint) ConversationKind.Joint else ConversationKind.DirectMessage,
+                channelType = if (joint) "joint" else "dm",
                 latestActivitySeq = latestActivitySeq,
                 readStateLatestActivitySeq = latestActivitySeq,
             )
         ActivityDoneRowKind.Thread ->
             threadItem(RemoteDoneConversationId, unreadCount = 1).copy(
+                parentChannelKind = if (joint) ConversationKind.Joint else ConversationKind.Channel,
+                parentChannelType = if (joint) "joint" else "channel",
                 latestActivitySeq = latestActivitySeq,
                 readStateLatestActivitySeq = latestActivitySeq,
             )

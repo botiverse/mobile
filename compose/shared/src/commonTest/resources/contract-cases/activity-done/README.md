@@ -15,7 +15,9 @@ schema.
   slock `markDone` / `markDoneOnServer` ↔ mobile#3247.
 - **`remote_done`**: a sync change (GET /api/sync/changes) says the
   conversation was Done on another device. No row held, no frontier, a thread
-  row, or a row without `latestActivitySeq`: **cannotTell**, read the lists.
+  row, a joint conversation's row (`joint`: its display seq can name another
+  message than its latest, #raft-architecture:#67), or a row without
+  `latestActivitySeq`: **cannotTell**, read the lists.
   A row past the frontier (exact 64-bit compare): **keptNewerActivity**, as
   shown, no list read. Otherwise (equal covers): **removed**, with the same
   Done hold as a local Done. An undone or a follow change: cannotTell.
@@ -82,7 +84,7 @@ Plain JSON: `case.schema.json` (JSON Schema 2020-12) and one case per file in
 | `status` | `agreed`, or `pending-product-decision` (not agreed between the sides yet, see [`../activity-row/`](../activity-row/README.md#not-agreed-yet)). |
 | `sources` | Where web / app implement it today. Documentation only. |
 | `knownGaps` | An agreed rule a side does not follow yet: `{client, reason, followUp}`. That side skips the case and reports the reason. |
-| `given` | `done_request`: `row {kind, id, doneFrontierSeq?}`. `remote_done`: `rows [{kind, latestActivitySeq?}]`, the rows held for the conversation. `done_frontier_hold`: `row {kind, marker, doneFrontierSeq?, latestMessageId}`, the listed row Done is pressed on. |
+| `given` | `done_request`: `row {kind, id, doneFrontierSeq?}`. `remote_done`: `rows [{kind, latestActivitySeq?, joint?}]`, the rows held for the conversation. `done_frontier_hold`: `row {kind, marker, doneFrontierSeq?, latestMessageId}`, the listed row Done is pressed on. |
 | `steps` | `done_request`: `[]`. `remote_done`: one `syncConversation`. `done_frontier_hold`: acts in order, each with `atMs`. |
 | `checkpoints` | `done_frontier_hold`: `{afterStep (1-based), shown?, hold?}`. |
 | `expect` | `done_request`: `{request}`. `remote_done`: `{outcome}`. `done_frontier_hold`: `{shown?, hold?}`. |

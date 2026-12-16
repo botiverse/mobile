@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.isJointActivityRow
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberKind
@@ -42,6 +43,7 @@ import kotlinx.coroutines.launch
     val latestActivityAt: String? = null,
     val replyCount: Int? = null,
     val markedUnread: Boolean = false,
+    val isJoint: Boolean = false,
 )
 
 /**
@@ -58,10 +60,15 @@ import kotlinx.coroutines.launch
         .mapNotNull { item ->
             val conversationId = item.threadChannelId?.value?.trim()?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
             val taskId = item.taskConversation?.taskId?.value?.trim()?.takeIf(String::isNotEmpty)
+            val isJoint = item.isJointActivityRow()
             val latestActivitySeq =
-                item.latestActivitySeq?.takeIf(::isCanonicalActivitySeq)
-                    ?: item.readStateLatestActivitySeq?.takeIf(::isCanonicalActivitySeq)
-                    ?: item.latestReplies.maxOfOrNull { it.seq }?.takeIf { it > 0L }?.toString()
+                if (isJoint) {
+                    null
+                } else {
+                    item.latestActivitySeq?.takeIf(::isCanonicalActivitySeq)
+                        ?: item.readStateLatestActivitySeq?.takeIf(::isCanonicalActivitySeq)
+                        ?: item.latestReplies.maxOfOrNull { it.seq }?.takeIf { it > 0L }?.toString()
+                }
             val latestActivityMessageId =
                 item.latestActivityMessageId?.value?.trim()?.takeIf(String::isNotEmpty)
                     ?: item.latestReplies.lastOrNull()?.messageId?.trim()?.takeIf(String::isNotEmpty)
@@ -76,6 +83,7 @@ import kotlinx.coroutines.launch
                 latestActivityAt = latestActivityAt,
                 replyCount = item.replyCount.takeIf { it > 0 },
                 markedUnread = item.markedUnread,
+                isJoint = isJoint,
             )
         }
         .toSet()
@@ -272,16 +280,25 @@ import kotlinx.coroutines.launch
         val replyCount: Int?,
         val wasMarkedUnread: Boolean,
         val mutationGeneration: Long,
+        val isJoint: Boolean = false,
     ) {
         val hasActivityMarkers: Boolean
             get() = seq != null || activityAtMillis != null || replyCount != null || messageId != null
 
         fun adoptIfMissingMarkers(entry: FollowedTaskUnreadEntry, effectiveTaskId: String?): ConfirmedReadWatermark {
             val resolvedTaskId = effectiveTaskId ?: taskId
-            if (hasActivityMarkers) {
-                return if (resolvedTaskId != taskId) copy(taskId = resolvedTaskId) else this
+            val mergedJoint = isJoint || entry.isJoint
+            val effectiveSeq = if (mergedJoint) null else seq
+            val hasEffectiveMarkers =
+                effectiveSeq != null || activityAtMillis != null || replyCount != null || messageId != null
+            if (hasEffectiveMarkers) {
+                return if (resolvedTaskId != taskId || mergedJoint != isJoint || effectiveSeq != seq) {
+                    copy(taskId = resolvedTaskId, isJoint = mergedJoint, seq = effectiveSeq)
+                } else {
+                    this
+                }
             }
-            val entrySeq = entry.latestActivitySeq?.trim()?.takeIf(::isCanonicalActivitySeq)
+            val entrySeq = if (mergedJoint) null else entry.latestActivitySeq?.trim()?.takeIf(::isCanonicalActivitySeq)
             val entryMsgId = entry.latestActivityMessageId?.trim()?.takeIf(String::isNotEmpty)
             val entryAt = entry.latestActivityAt?.trim()?.takeIf(String::isNotEmpty)
             val entryAtMillis = entryAt?.let { parseRaftTimestampEpochMillisOrNull(it, localOffsetMinutes = 0) }
@@ -293,6 +310,7 @@ import kotlinx.coroutines.launch
                 activityAtMillis = entryAtMillis,
                 replyCount = entry.replyCount,
                 wasMarkedUnread = wasMarkedUnread || entry.markedUnread,
+                isJoint = mergedJoint,
             )
         }
     }
@@ -597,6 +615,15 @@ import kotlinx.coroutines.launch
                     ?: return@forEach
             val advancesWatermark =
                 when {
+                    watermark.isJoint -> {
+                        val incomingAtMillis = parseRaftTimestampEpochMillisOrNull(message.timestampLabel, localOffsetMinutes = 0)
+                        when {
+                            incomingMessageId != null && watermark.messageId != null && incomingMessageId == watermark.messageId -> false
+                            incomingAtMillis != null && watermark.activityAtMillis != null -> incomingAtMillis > watermark.activityAtMillis
+                            incomingMessageId != null && watermark.messageId != null -> true
+                            else -> !watermark.hasActivityMarkers
+                        }
+                    }
                     incomingSeq != null && watermark.seq != null && isCanonicalActivitySeq(watermark.seq) ->
                         compareActivitySeq(incomingSeq, watermark.seq) > 0
                     incomingMessageId != null && watermark.messageId != null ->
@@ -654,9 +681,15 @@ import kotlinx.coroutines.launch
                     cleanConversationId in slot.knownConversationToTaskId ||
                     loadInFlight
             if (isRelevantToFollowedTasks) {
+                val isJoint = existingEntry?.isJoint == true || previousWatermark?.isJoint == true
                 val explicitSeq = maxReadSeq?.trim()?.takeIf(::isCanonicalActivitySeq)
                 val entrySeq = existingEntry?.latestActivitySeq?.trim()?.takeIf(::isCanonicalActivitySeq)
-                val mergedSeq = maxCanonicalActivitySeq(maxCanonicalActivitySeq(previousWatermark?.seq, entrySeq), explicitSeq)
+                val mergedSeq =
+                    if (isJoint) {
+                        null
+                    } else {
+                        maxCanonicalActivitySeq(maxCanonicalActivitySeq(previousWatermark?.seq, entrySeq), explicitSeq)
+                    }
                 val entryAt = existingEntry?.latestActivityAt?.trim()?.takeIf(String::isNotEmpty)
                 val entryAtMillis = entryAt?.let { parseRaftTimestampEpochMillisOrNull(it, localOffsetMinutes = 0) }
                 val (mergedAt, mergedAtMillis) =
@@ -681,6 +714,7 @@ import kotlinx.coroutines.launch
                         replyCount = mergedReplyCount,
                         wasMarkedUnread = if (existingEntry != null) existingEntry.markedUnread else (previousWatermark?.wasMarkedUnread == true),
                         mutationGeneration = slot.mutationGeneration,
+                        isJoint = isJoint,
                     )
                 if (watermark.hasActivityMarkers || loadInFlight) {
                     slot.storeWatermark(cleanConversationId, watermark.taskId, watermark)
@@ -908,10 +942,12 @@ import kotlinx.coroutines.launch
     private fun FollowedTaskUnreadEntry.hasAdvancedPast(watermark: ConfirmedReadWatermark): Boolean {
         if (!watermark.hasActivityMarkers) return true
         if (!watermark.wasMarkedUnread && markedUnread) return true
-        val entrySeq = latestActivitySeq?.trim()?.takeIf(::isCanonicalActivitySeq)
-        val watermarkSeq = watermark.seq?.takeIf(::isCanonicalActivitySeq)
-        if (entrySeq != null && watermarkSeq != null) {
-            return compareActivitySeq(entrySeq, watermarkSeq) > 0
+        if (!isJoint && !watermark.isJoint) {
+            val entrySeq = latestActivitySeq?.trim()?.takeIf(::isCanonicalActivitySeq)
+            val watermarkSeq = watermark.seq?.takeIf(::isCanonicalActivitySeq)
+            if (entrySeq != null && watermarkSeq != null) {
+                return compareActivitySeq(entrySeq, watermarkSeq) > 0
+            }
         }
         val entryAtMillis =
             latestActivityAt?.trim()?.takeIf(String::isNotEmpty)

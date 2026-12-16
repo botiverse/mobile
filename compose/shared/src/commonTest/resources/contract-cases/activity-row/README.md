@@ -453,10 +453,19 @@ fallback bound (`JOINT_LIVE_KEEP_MS`, 90 s; web: the stale-list bound
    with a time unknown). The hold ends when an answer shows the row read at
    that message, when an answer has a newer message (by `messageAt`), or past
    the bound (AndyLok, #67 ac9589e7).
+4. A read made elsewhere (`read`: another device or tab, a
+   `read_state:updated` or a sync conversation read) names only its seq, no
+   message: no step compares that seq with the row (Tenny 0fef0874). The row
+   stays as shown and, while it shows unread or an @, is re-read (`reread`);
+   the answer decides (`jointSeqReadRereads`), so a newer message the row
+   has is never cleared by a read that did not see it (web:
+   applyReadStateUpdate). A Done made elsewhere on a joint row is the same:
+   [activity-done](../activity-done/README.md) `remote_done` `cannotTell`.
 
 `wait` moves the clock. `joint_row_keeps_live_unread_until_answer_carries_message_id`,
 `joint_thread_takes_answer_with_more_replies`,
-`joint_row_live_not_counted_keeps_message_takes_served_count`.
+`joint_row_live_not_counted_keeps_message_takes_served_count`,
+`joint_row_read_elsewhere_by_seq_rereads`.
 
 ### The in-place check rule (`inplace_check`)
 
