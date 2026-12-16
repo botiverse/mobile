@@ -143,6 +143,7 @@ internal object AndroidPushRegistration {
                 }
             } finally {
                 synchronized(stateLock) {
+                    if (installed) bridgeInstalled = true
                     startInFlight = false
                     pendingFirebaseInstallationId = null
                 }

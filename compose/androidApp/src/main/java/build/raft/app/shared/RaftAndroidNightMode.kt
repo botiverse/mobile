@@ -94,6 +94,10 @@ internal object RaftAndroidNightMode {
         installed = true
         initialHostSyncDone = false
         lastAppliedNightMode = null
+        // Called now with the stored choice and after every change (Settings > Appearance).
+        // Register listener BEFORE adding firstActivity to `activities` so initial host sync
+        // never runs `reconcile(firstActivity, notify = true)` inside `onActivityPreCreated`.
+        RaftAppAppearanceRuntime.setHostListener { onAppearanceChanged(application) }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             application.registerActivityLifecycleCallbacks(LegacyActivityCallbacks)
             registeredApplication = application
@@ -101,8 +105,6 @@ internal object RaftAndroidNightMode {
                 LegacyActivityCallbacks.onActivityPreCreated(firstActivity, null)
             }
         }
-        // Called now with the stored choice and after every change (Settings > Appearance).
-        RaftAppAppearanceRuntime.setHostListener { onAppearanceChanged(application) }
     }
 
     internal fun resetForTests() {
@@ -130,7 +132,7 @@ internal object RaftAndroidNightMode {
         val appearance = RaftAppAppearanceRuntime.appearance
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             applyApplicationNightMode(application, appearance, isInitialSync = isInitialSync)
-        } else {
+        } else if (!isInitialSync) {
             activities.keys.toList().forEach { activity -> reconcile(activity, notify = true) }
         }
     }

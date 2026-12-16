@@ -384,6 +384,8 @@ internal object RaftAndroidBackgroundKillNoticeHost : RaftBackgroundKillNoticeHo
 
     private val hostNotice = MutableStateFlow<RaftBackgroundKillNotice?>(null)
 
+    private val evaluateScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private val persistenceExecutor: Executor by lazy {
         Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "RaftBgKillNoticeStore").apply { isDaemon = true }
@@ -412,7 +414,7 @@ internal object RaftAndroidBackgroundKillNoticeHost : RaftBackgroundKillNoticeHo
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val appContext = context.applicationContext
         appContextRef = appContext
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        evaluateScope.launch {
             val previous = runCatching { RaftMemoryTelemetry.previousSnapshots.await() }.getOrDefault(emptyList())
             evaluate(appContext, previous)
         }
