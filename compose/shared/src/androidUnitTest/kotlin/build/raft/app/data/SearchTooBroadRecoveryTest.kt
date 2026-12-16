@@ -2,7 +2,7 @@ package build.raft.app.data
 
 import build.raft.app.model.ServerId
 import build.raft.app.sharedHomeSearchErrorAction
-import build.raft.app.shouldShowSearchRangeTimeoutLoadMoreToast
+import build.raft.app.shouldShowSearchRangeTimeoutToast
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -143,10 +143,62 @@ class SearchTooBroadRecoveryTest {
             SharedHomeSearchSavedIntent.RefreshSearch,
             sharedHomeSearchErrorAction(SearchErrorCodeTimeout, SearchSort.Recent),
         )
-        assertTrue(shouldShowSearchRangeTimeoutLoadMoreToast(SearchErrorCodeRangeTimeout, errorOnLoadMore = true))
-        assertFalse(shouldShowSearchRangeTimeoutLoadMoreToast(SearchErrorCodeRangeTimeout, errorOnLoadMore = false))
-        assertFalse(shouldShowSearchRangeTimeoutLoadMoreToast(SearchErrorCodeTimeout, errorOnLoadMore = true))
-        assertFalse(shouldShowSearchRangeTimeoutLoadMoreToast(SearchErrorCodeQueryTooBroad, errorOnLoadMore = true))
+        assertFalse(
+            shouldShowSearchRangeTimeoutToast(
+                errorCode = SearchErrorCodeRangeTimeout,
+                errorOnLoadMore = false,
+                hasSearchRows = false,
+                inlineBannerSupported = true,
+            )
+        )
+        assertTrue(
+            shouldShowSearchRangeTimeoutToast(
+                errorCode = SearchErrorCodeRangeTimeout,
+                errorOnLoadMore = true,
+                hasSearchRows = false,
+                inlineBannerSupported = true,
+            )
+        )
+        assertTrue(
+            shouldShowSearchRangeTimeoutToast(
+                errorCode = SearchErrorCodeRangeTimeout,
+                errorOnLoadMore = true,
+                hasSearchRows = true,
+                inlineBannerSupported = true,
+            )
+        )
+        assertTrue(
+            shouldShowSearchRangeTimeoutToast(
+                errorCode = SearchErrorCodeRangeTimeout,
+                errorOnLoadMore = false,
+                hasSearchRows = true,
+                inlineBannerSupported = true,
+            )
+        )
+        assertTrue(
+            shouldShowSearchRangeTimeoutToast(
+                errorCode = SearchErrorCodeRangeTimeout,
+                errorOnLoadMore = false,
+                hasSearchRows = false,
+                inlineBannerSupported = false,
+            )
+        )
+        assertFalse(
+            shouldShowSearchRangeTimeoutToast(
+                errorCode = SearchErrorCodeTimeout,
+                errorOnLoadMore = true,
+                hasSearchRows = true,
+                inlineBannerSupported = false,
+            )
+        )
+        assertFalse(
+            shouldShowSearchRangeTimeoutToast(
+                errorCode = SearchErrorCodeQueryTooBroad,
+                errorOnLoadMore = true,
+                hasSearchRows = true,
+                inlineBannerSupported = false,
+            )
+        )
 
         val auth = InMemoryRaftAuthSessionStore(canonicalV2TestSession())
         var loadMoreAttempts = 0
@@ -193,6 +245,45 @@ class SearchTooBroadRecoveryTest {
         assertNull(recovered.errorCode)
         assertFalse(recovered.errorOnLoadMore)
         assertEquals(2L, recovered.errorSequence)
+        store.clear()
+    }
+
+    @Test
+    fun inPlaceRefresh422RangeTimeoutRetainsItemsAndMarksNonLoadMoreError() = runTest {
+        val auth = InMemoryRaftAuthSessionStore(canonicalV2TestSession())
+        var calls = 0
+        val network = RecoveryNetworkClient(respond = {
+            calls++
+            if (calls == 1) {
+                recoveryPage("first", hasMore = false)
+            } else {
+                HomeNetworkResponse(422, null, """{"error":"Search timed out","code":"SEARCH_TIMEOUT"}""")
+            }
+        })
+        val store = SharedHomeSearchSavedStore(
+            authStore = auth,
+            savedRepository = RealSavedRepository(auth, network),
+            searchRepository = RealSearchRepository(auth, network),
+            scope = this,
+        )
+        store.dispatch(SharedHomeSearchSavedIntent.SetSearchChannel("channel-1"))
+        store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("release"))
+        store.state.first { it.search.items.isNotEmpty() }
+        val retained = store.state.value.search.items
+
+        store.dispatch(SharedHomeSearchSavedIntent.RefreshSearch)
+        store.state.first { it.search.errorSequence == 1L }
+        val failed = store.state.value.search
+        assertEquals(SearchErrorCodeRangeTimeout, failed.errorCode)
+        assertFalse(failed.errorOnLoadMore)
+        assertEquals(retained, failed.items)
+        assertTrue(
+            shouldShowSearchRangeTimeoutToast(
+                errorCode = failed.errorCode,
+                errorOnLoadMore = failed.errorOnLoadMore,
+                hasSearchRows = failed.items.isNotEmpty(),
+            )
+        )
         store.clear()
     }
 

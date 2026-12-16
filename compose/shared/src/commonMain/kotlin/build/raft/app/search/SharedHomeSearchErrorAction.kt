@@ -14,11 +14,16 @@ internal fun sharedHomeSearchErrorAction(code: String, sort: SearchSort): Shared
     }
 
 /**
- * Web `useMessageSearchQuery` (`slock#19259`): when loading more results hits a scoped 422
- * `SEARCH_TIMEOUT` while earlier hits stay on screen, show a warning toast guiding the user to
- * narrow the Time filter.
+ * Web `useMessageSearchQuery` (`slock#19259`): when a scoped 422 `SEARCH_TIMEOUT` occurs while the
+ * inline initial-search error banner is not shown (loading more results, keeping existing message,
+ * entity, or artifact rows on screen during an in-place refresh/filter change, or inside the `⌘K`
+ * search overlay), show a warning toast guiding the user to narrow the Time filter.
  */
-internal fun shouldShowSearchRangeTimeoutLoadMoreToast(
+internal fun shouldShowSearchRangeTimeoutToast(
     errorCode: String?,
     errorOnLoadMore: Boolean,
-): Boolean = errorOnLoadMore && errorCode == SearchErrorCodeRangeTimeout
+    hasSearchRows: Boolean,
+    inlineBannerSupported: Boolean = true,
+): Boolean =
+    errorCode == SearchErrorCodeRangeTimeout &&
+        (errorOnLoadMore || hasSearchRows || !inlineBannerSupported)

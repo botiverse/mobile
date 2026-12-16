@@ -75,18 +75,21 @@ class SearchTimeoutGuidanceUiTest {
     @Test
     fun initial422RangeTimeoutGuidesUserToNarrowTimeFilter() =
         runRobolectricComposeUiTest {
+            val toastHost = RaftToastHostState()
+            var searchState by mutableStateOf(
+                SharedHomeSearchPanelState(
+                    query = "release",
+                    selectedChannelId = "ch-1",
+                    searched = false,
+                    errorCode = null,
+                    errorSequence = 0L,
+                    errorOnLoadMore = false,
+                )
+            )
             setContent {
-                Host {
+                Host(toastHost = toastHost) {
                     SharedHomeSearchPanel(
-                        state =
-                            SharedHomeSearchPanelState(
-                                query = "release",
-                                selectedChannelId = "ch-1",
-                                searched = true,
-                                errorCode = SearchErrorCodeRangeTimeout,
-                                errorSequence = 1L,
-                                errorOnLoadMore = false,
-                            ),
+                        state = searchState,
                         homeState = minimalHomeState(),
                         onIntent = {},
                         onOpenItem = {},
@@ -95,9 +98,18 @@ class SearchTimeoutGuidanceUiTest {
                     )
                 }
             }
+            searchState =
+                searchState.copy(
+                    searched = true,
+                    errorCode = SearchErrorCodeRangeTimeout,
+                    errorSequence = 1L,
+                    errorOnLoadMore = false,
+                )
+            waitForIdle()
             onNodeWithText("Search timed out").assertExists()
             onNodeWithText("Use the Time filter to add or narrow the date range, then try again.").assertExists()
             onNodeWithText("Retry").assertExists()
+            assertTrue(toastHost.toasts.value.isEmpty())
         }
 
     @Test
@@ -234,6 +246,59 @@ class SearchTimeoutGuidanceUiTest {
             // Keeps the incomplete empty state + Continue searching instead of duplicating an inline error banner.
             onNodeWithText("No matches yet").assertExists()
             onNodeWithText("Continue searching").assertExists()
+            onNodeWithText("Search timed out").assertDoesNotExist()
+            val shown = toastHost.toasts.value
+            assertEquals(1, shown.size)
+            assertEquals("Search timed out", shown.single().title)
+            assertEquals(
+                "Use the Time filter to add or narrow the date range, then try again.",
+                shown.single().description,
+            )
+            assertEquals(RaftToastIntent.Warning, shown.single().intent)
+        }
+
+    @Test
+    fun inPlaceRefresh422RangeTimeoutWithRetainedRowsPostsWarningToastWithoutInlineBanner() =
+        runRobolectricComposeUiTest {
+            val toastHost = RaftToastHostState()
+            val retainedHit = retainedMessageHit()
+            var searchState by mutableStateOf(
+                SharedHomeSearchPanelState(
+                    query = "release",
+                    selectedChannelId = "ch-1",
+                    items = listOf(retainedHit),
+                    totalCount = 1,
+                    hasMore = false,
+                    searched = true,
+                    sort = SearchSort.Recent,
+                    errorCode = null,
+                    errorSequence = 0L,
+                    errorOnLoadMore = false,
+                )
+            )
+            setContent {
+                Host(toastHost = toastHost) {
+                    SharedHomeSearchPanel(
+                        state = searchState,
+                        homeState = minimalHomeState(),
+                        onIntent = {},
+                        onOpenItem = {},
+                        onOpenEntity = {},
+                        bottomContentPadding = 0.dp,
+                    )
+                }
+            }
+            assertTrue(toastHost.toasts.value.isEmpty())
+
+            // Non-load-more refresh/filter timeout while previous rows stay on screen (hasSearchRows == true && !errorOnLoadMore).
+            searchState =
+                searchState.copy(
+                    errorCode = SearchErrorCodeRangeTimeout,
+                    errorSequence = 1L,
+                    errorOnLoadMore = false,
+                )
+            waitForIdle()
+            onNodeWithText("Release check ready").assertExists()
             onNodeWithText("Search timed out").assertDoesNotExist()
             val shown = toastHost.toasts.value
             assertEquals(1, shown.size)

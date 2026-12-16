@@ -8,7 +8,7 @@ import build.raft.app.settings.iconName
 import build.raft.app.settings.toHomeNotificationItem
 import build.raft.app.settings.toHomeSearchEntityResult
 import build.raft.app.sharedHomeSearchErrorAction
-import build.raft.app.shouldShowSearchRangeTimeoutLoadMoreToast
+import build.raft.app.shouldShowSearchRangeTimeoutToast
 import build.raft.app.shown
 import build.raft.app.thread.icon
 import build.raft.app.thread.label
@@ -230,9 +230,11 @@ internal fun localizedSharedHomeSearchErrorDisplay(
     )
 
 @Composable
-private fun SearchLoadMoreRangeTimeoutToastEffect(
+private fun SearchRangeTimeoutToastEffect(
     state: SharedHomeSearchPanelState,
     active: Boolean,
+    hasSearchRows: Boolean,
+    inlineBannerSupported: Boolean,
 ) {
     val toastHost = LocalRaftToastHostState.current
     val timeoutTitle = stringResource(Res.string.search_error_timeout)
@@ -244,7 +246,15 @@ private fun SearchLoadMoreRangeTimeoutToastEffect(
             return@LaunchedEffect
         }
         lastHandledErrorSequence = state.errorSequence
-        if (active && shouldShowSearchRangeTimeoutLoadMoreToast(state.errorCode, state.errorOnLoadMore)) {
+        if (
+            active &&
+                shouldShowSearchRangeTimeoutToast(
+                    errorCode = state.errorCode,
+                    errorOnLoadMore = state.errorOnLoadMore,
+                    hasSearchRows = hasSearchRows,
+                    inlineBannerSupported = inlineBannerSupported,
+                )
+        ) {
             toastHost?.show(
                 title = timeoutTitle,
                 description = narrowTimeRangeDetail,
@@ -797,9 +807,13 @@ internal fun SharedHomeSearchPanel(
                 )
             }
     }
-    SearchLoadMoreRangeTimeoutToastEffect(
+    // web `totalResults`: destinations, app hits and messages.
+    val hasSearchRows = projectedItems.isNotEmpty() || !entityGroups.isEmpty || artifactHits.isNotEmpty()
+    SearchRangeTimeoutToastEffect(
         state = state,
         active = inputActive || overlay != null,
+        hasSearchRows = hasSearchRows,
+        inlineBannerSupported = overlay == null,
     )
     if (overlay != null) {
         CompositionLocalProvider(LocalRaftMemberAppBotResolver provides memberAppBotResolver) {
@@ -885,8 +899,6 @@ internal fun SharedHomeSearchPanel(
                     item(key = "search-status-notice", contentType = "search_notice") {
                         // One column: the history notice stacks above what the item shows.
                         Column(Modifier.fillMaxWidth()) {
-                        // web `totalResults`: destinations, app hits and messages.
-                        val hasSearchRows = projectedItems.isNotEmpty() || !entityGroups.isEmpty || artifactHits.isNotEmpty()
                         // web `useMessageSearchQuery`: load-more failures keep existing hits / incomplete
                         // state intact (with a warning toast on 422 range timeout) instead of replacing
                         // the body with the initial-search error banner.
