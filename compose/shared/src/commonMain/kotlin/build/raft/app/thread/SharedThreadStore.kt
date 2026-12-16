@@ -2940,6 +2940,7 @@ internal class SharedThreadStore(
                     "durationMs=${refreshStartedAt.elapsedNow().inWholeMilliseconds}"
             )
         }
+        val hasRenderableContent = existing.hasRenderableThreadContent()
         var refetchCapped = false
         var initialAuthoritativeReplySnapshot: ThreadSnapshot? = null
         val result: DataResult<RaftThreadScreenPayload>
@@ -2950,7 +2951,6 @@ internal class SharedThreadStore(
                 dropForOwnerChange("before_loading")
                 return RefreshOutcome()
             }
-            val hasRenderableContent = existing.hasRenderableThreadContent()
             diagnosticsLogger?.invoke(
                 "thread_refresh_start threadId=${basePayload.sourceThreadId.orEmpty()} " +
                     "existingStatus=${existing.status} existingMessages=${existing.messages.size} " +
