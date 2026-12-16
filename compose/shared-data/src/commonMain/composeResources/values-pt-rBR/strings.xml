@@ -1396,6 +1396,9 @@
     <string name="thread_audio_attachment_fallback_name">Áudio anexado</string>
     <string name="thread_audio_file_label">Arquivo de áudio</string>
     <string name="thread_audio_download_to_view">Baixar para ver</string>
+    <string name="thread_audio_play">Reproduzir áudio %1$s</string>
+    <string name="thread_audio_pause">Pausar áudio %1$s</string>
+    <string name="thread_audio_seek">Ajustar posição do áudio %1$s</string>
     <string name="thread_action_back_to_bottom">Voltar ao final</string>
     <string name="thread_select_to_here">Selecionar até aqui</string>
     <string name="thread_agent_typing_one">{first} está digitando…</string>
@@ -4390,7 +4393,6 @@
     <string name="app_update_detail_install_permission_required">Atualização baixada. Permita que o Raft instale apps desconhecidos e volte para continuar a instalação.</string>
     <string name="app_update_detail_installer_failed">Atualização baixada, mas não foi possível abrir o instalador do Android.</string>
     <string name="app_update_detail_install_failed">Não foi possível baixar nem instalar a atualização. Tente novamente.</string>
-    <string name="thread_audio_playback_position">Posição de reprodução</string>
     <string name="thread_focus_mode_menu_more">Menu do painel da thread</string>
     <string name="member_runtime_usage_attention">O uso precisa de atenção</string>
     <string name="runtime_quota_window_five_hour">5 h</string>

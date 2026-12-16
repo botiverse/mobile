@@ -1346,6 +1346,15 @@
       "divergences": []
     },
     {
+      "id": "ds.scrubber.gallery",
+      "kind": "component",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/MediaBarCases.kt:28",
+      "fixture": null,
+      "axes": {},
+      "parity": [],
+      "divergences": []
+    },
+    {
       "id": "ds.search-panel.empty",
       "kind": "component",
       "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/SearchPanelCases.kt:48",
@@ -1815,6 +1824,15 @@
       "id": "ds.theme-frames.gallery",
       "kind": "component",
       "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/ThemeCases.kt:38",
+      "fixture": null,
+      "axes": {},
+      "parity": [],
+      "divergences": []
+    },
+    {
+      "id": "ds.timecode.gallery",
+      "kind": "component",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/MediaBarCases.kt:53",
       "fixture": null,
       "axes": {},
       "parity": [],

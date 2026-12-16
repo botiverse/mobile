@@ -5,17 +5,13 @@ import build.raft.app.resources.*
 import build.raft.app.threadInlineMediaShouldMountPlayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -25,27 +21,19 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onVisibilityChanged
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.setProgress
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import build.raft.app.LocalRaftVideoPlayerAudioOnly
 import build.raft.app.LocalRaftVideoPlayerRole
@@ -73,14 +61,16 @@ import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftSpinner
 import build.raft.designsystem.components.RaftSpinnerSize
-import build.raft.designsystem.gesture.raftKeepsBackSwipe
+import build.raft.designsystem.components.RaftIconButtonSize
+import build.raft.designsystem.components.RaftScrubber
+import build.raft.designsystem.components.RaftTimecode
+import build.raft.designsystem.components.RaftTimecodePrecision
+import build.raft.designsystem.components.raftTimecodeLabel
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftSpacing
 import build.raft.designsystem.tokens.RaftStroke
-import build.raft.designsystem.tokens.RaftUiPalette
-import kotlin.math.roundToInt
 
 internal enum class ThreadInlineAudioPreviewStatus {
     Loading,
@@ -228,23 +218,6 @@ internal val LocalThreadInlineAudioPlayer =
         }
     }
 
-internal fun formatAudioDuration(ms: Int): String {
-    val totalSeconds = (ms.coerceAtLeast(0) / 1000)
-    val minutes = totalSeconds / 60
-    val seconds = totalSeconds % 60
-    return "$minutes:${seconds.toString().padStart(2, '0')}"
-}
-
-internal fun formatAudioTimeLabel(currentTimeMs: Int, totalTimeMs: Int): String {
-    val current = formatAudioDuration(currentTimeMs)
-    return if (totalTimeMs > 0) {
-        "$current / ${formatAudioDuration(totalTimeMs)}"
-    } else {
-        current
-    }
-}
-
-
 /**
  * The inline audio of a message (web `InlineAudioAttachmentCard`): a card (`rounded-container`,
  * `line-hairline`, `layer-card`, `p-2.5`) with a header (a muted icon tile, the name in callout
@@ -361,6 +334,7 @@ internal fun ThreadInlineAudioAttachmentCard(
                 LocalRaftVideoPlayerAudioOnly provides true,
             ) {
                 ThreadInlineAudioSurface(
+                    fileName = attachment.name.ifBlank { stringResource(Res.string.thread_audio_attachment_fallback_name) },
                     previewState = previewState,
                     previewEnabled = host != null,
                     playerActive = playerActive,
@@ -380,6 +354,7 @@ private val ThreadInlineAudioIconTile = 36.dp
 
 @Composable
 private fun ThreadInlineAudioSurface(
+    fileName: String,
     previewState: ThreadInlineAudioPreviewUiState?,
     previewEnabled: Boolean,
     playerActive: Boolean,
@@ -432,15 +407,14 @@ private fun ThreadInlineAudioSurface(
             if (playState == PlayState.ERROR) {
                 ThreadInlineAudioFailedWell(onRetry = onRetry, onDownload = onDownload)
             } else {
-                val positionLabel = stringResource(Res.string.thread_audio_playback_position)
                 ThreadInlineAudioControls(
                     isPlaying = isPlaying,
                     canPlay = canPlay,
                     currentTimeMs = currentTimeMs,
                     totalTimeMs = totalTimeMs,
-                    seekContentDescription = positionLabel,
+                    fileName = fileName,
                     onTogglePlay = { playback = playback.toggle() },
-                    // Scrubbing previews the time label; the player only seeks on release.
+                    // Scrubbing previews the time; the player only seeks on release.
                     onScrub = { scrubTimeMs = it?.toFloat() },
                     onSeek = { targetMs ->
                         scrubTimeMs = null
@@ -523,8 +497,11 @@ private fun ThreadInlineAudioFailedWell(
 }
 
 /**
- * Web `InlineAudioPlayer`, in the muted well (`p-2`, gap 8): a 32dp outline play button, the
- * seek rail, and a "current / total" (at least 4.75rem) in mono-meta hint.
+ * Web `InlineAudioPlayer` (design/patterns/audio.md): one line on the card's muted well
+ * (`rounded-control`, `fill-muted`, `py-1 pr-3 pl-1`, gap 8), composed from the video bar's parts:
+ * a ghost `icon-md` play / pause button (frameless), the [RaftScrubber] (no markers) and a seconds
+ * [RaftTimecode] (`0:47 / 3:12`, the length in the hint colour) that never wraps. Unlike the
+ * video bar it always shows the length once known. No volume: the device's is the one people use.
  */
 @Composable
 internal fun ThreadInlineAudioControls(
@@ -535,155 +512,46 @@ internal fun ThreadInlineAudioControls(
     onTogglePlay: () -> Unit,
     onSeek: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    seekContentDescription: String? = null,
+    fileName: String = "",
     onScrub: (Int?) -> Unit = {}
 ) {
-    ThreadInlineAudioWell(modifier) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(RaftSpacing.Sm),
-            horizontalArrangement = Arrangement.spacedBy(RaftSpacing.Sm),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            RaftIconButton(
-                onClick = onTogglePlay,
-                tooltip = stringResource(if (isPlaying) Res.string.common_pause else Res.string.common_play),
-                enabled = canPlay
-            ) { RaftSlotIcon(if (isPlaying) RaftLucideIconName.Pause else RaftLucideIconName.Play, size = 16.dp) }
-            ThreadInlineAudioSeekBar(
-                currentTimeMs = currentTimeMs,
-                totalTimeMs = totalTimeMs,
-                seekEnabled = canPlay && totalTimeMs > 0,
-                onScrub = onScrub,
-                onSeek = onSeek,
-                modifier = Modifier
-                    .weight(1f)
-                    .semantics {
-                        seekContentDescription?.let { contentDescription = it }
-                        // Same accessibility seek action the Material Slider exposed; like the
-                        // Slider's valueRange, the target is in milliseconds (0..totalTimeMs).
-                        setProgress { target ->
-                            if (canPlay && totalTimeMs > 0) {
-                                onSeek(target.roundToInt().coerceIn(0, totalTimeMs))
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                    }
-            )
-            RaftText(
-                text = formatAudioTimeLabel(currentTimeMs, totalTimeMs),
-                style = RaftTheme.typography.monoMeta,
-                color = RaftTheme.colors.foregroundHint,
-                textAlign = TextAlign.End,
-                maxLines = 1,
-                softWrap = false,
-                // At least the web's 4.75rem, and wide enough for "12:34 / 56:07" in mono.
-                modifier = Modifier.widthIn(min = 76.dp)
-            )
-        }
-    }
-}
-
-/** The thumb: 14dp, radius 2, a 1.5dp `line-strong` edge on `layer-card`. */
-private val ThreadInlineAudioThumb = 14.dp
-
-/**
- * Web `audio-seek-rail`: an 8dp `layer-card` rail (radius 4, hairline edge) with an `info`
- * fill and the square thumb, inside a 32dp touch target. The rail is inset by half the thumb
- * so the thumb never leaves the seek area. Tap seeks; a horizontal drag follows the finger
- * (onScrub) and seeks on release. Pointer modifiers are always attached and gated by
- * seekEnabled.
- */
-@Composable
-private fun ThreadInlineAudioSeekBar(
-    currentTimeMs: Int,
-    totalTimeMs: Int,
-    seekEnabled: Boolean,
-    onScrub: (Int?) -> Unit,
-    onSeek: (Int) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = RaftTheme.colors
-    var widthPx by remember { mutableStateOf(0f) }
-    var dragX by remember { mutableStateOf<Float?>(null) }
-    val thumbHalfPx = with(LocalDensity.current) { (ThreadInlineAudioThumb / 2).toPx() }
-    val trackPx = (widthPx - 2 * thumbHalfPx).coerceAtLeast(0f)
-    fun timeAt(x: Float): Int =
-        (threadInlineAudioSeekFraction(x, widthPx, thumbHalfPx) * totalTimeMs).roundToInt().coerceIn(0, totalTimeMs.coerceAtLeast(0))
-    val playedFraction =
-        if (totalTimeMs > 0) (currentTimeMs.toFloat() / totalTimeMs.toFloat()).coerceIn(0f, 1f) else 0f
-    val fraction = dragX?.let { threadInlineAudioSeekFraction(it, widthPx, thumbHalfPx) } ?: playedFraction
-    Box(
-        modifier = modifier
-            .height(32.dp)
-            .onGloballyPositioned { coordinates -> widthPx = coordinates.size.width.toFloat() }
-            .pointerInput(seekEnabled, totalTimeMs) {
-                // raw-click: seek bar, a tap seeks to the point; not a control
-                detectTapGestures(onTap = { offset -> if (seekEnabled) onSeek(timeAt(offset.x)) })
-            }
-            // The seek bar keeps horizontal drags from the host back swipe.
-            .raftKeepsBackSwipe(seekEnabled)
-            .pointerInput(seekEnabled, totalTimeMs) {
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        if (seekEnabled) {
-                            dragX = offset.x
-                            onScrub(timeAt(offset.x))
-                        }
-                    },
-                    onDragEnd = {
-                        val x = dragX
-                        dragX = null
-                        if (seekEnabled && x != null) onSeek(timeAt(x)) else onScrub(null)
-                    },
-                    onDragCancel = {
-                        dragX = null
-                        onScrub(null)
-                    }
-                ) { change, _ ->
-                    // Follow the finger's absolute position; accumulating dragAmount on
-                    // top of onDragStart's offset double-counts the touch-slop distance.
-                    if (seekEnabled) {
-                        val x = change.position.x.coerceIn(0f, widthPx)
-                        dragX = x
-                        onScrub(timeAt(x))
-                    }
-                }
-            },
-        contentAlignment = Alignment.CenterStart
-    ) {
-        val railShape = RoundedCornerShape(4.dp)
-        Box(
-            modifier = Modifier
-                .padding(horizontal = ThreadInlineAudioThumb / 2)
+    val durationKnown = totalTimeMs > 0
+    val current = if (durationKnown) currentTimeMs.coerceIn(0, totalTimeMs) else currentTimeMs.coerceAtLeast(0)
+    val timeLabel = raftTimecodeLabel(current.toLong(), totalTimeMs.coerceAtLeast(0).toLong())
+    Row(
+        modifier =
+            modifier
                 .fillMaxWidth()
-                .height(8.dp)
-                .clip(railShape)
-                .background(colors.layerCard)
-                .border(RaftStroke.Hairline, colors.lineHairline, railShape)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(fraction)
-                    .height(8.dp)
-                    .background(RaftUiPalette.info)
-            )
-        }
-        val thumbShape = RoundedCornerShape(RaftRadius.Xs)
-        Box(
-            modifier = Modifier
-                .offset { IntOffset((fraction * trackPx).roundToInt(), 0) }
-                .size(ThreadInlineAudioThumb)
-                .background(colors.layerCard, thumbShape)
-                .border(RaftStroke.Control, colors.lineStrong, thumbShape)
+                .background(RaftTheme.colors.fillMuted, RoundedCornerShape(RaftRadius.Control))
+                .padding(start = 4.dp, top = 4.dp, end = 12.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(RaftSpacing.Sm),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val playLabel =
+            stringResource(if (isPlaying) Res.string.thread_audio_pause else Res.string.thread_audio_play, fileName)
+        RaftIconButton(
+            onClick = onTogglePlay,
+            tooltip = stringResource(if (isPlaying) Res.string.common_pause else Res.string.common_play),
+            contentDescription = playLabel,
+            variant = RaftButtonVariant.Ghost,
+            size = RaftIconButtonSize.Md,
+            enabled = canPlay
+        ) { RaftSlotIcon(if (isPlaying) RaftLucideIconName.Pause else RaftLucideIconName.Play) }
+        RaftScrubber(
+            positionMs = current.toLong(),
+            durationMs = totalTimeMs.coerceAtLeast(0).toLong(),
+            enabled = canPlay,
+            // Scrubbing previews the time; the player only seeks on release.
+            onValueChange = { onScrub(it?.toInt()) },
+            onValueCommitted = { onSeek(it.toInt()) },
+            contentDescription = stringResource(Res.string.thread_audio_seek, fileName),
+            stateDescription = timeLabel,
+            modifier = Modifier.weight(1f)
+        )
+        RaftTimecode(
+            currentMs = current.toLong(),
+            durationMs = totalTimeMs.toLong().takeIf { durationKnown },
+            precision = RaftTimecodePrecision.Seconds
         )
     }
-}
-
-/** Maps a touch x within the seek box to a 0..1 fraction of the thumb-inset track. */
-internal fun threadInlineAudioSeekFraction(x: Float, widthPx: Float, thumbHalfPx: Float): Float {
-    val trackPx = widthPx - 2 * thumbHalfPx
-    if (trackPx <= 0f) return 0f
-    return ((x - thumbHalfPx) / trackPx).coerceIn(0f, 1f)
 }
