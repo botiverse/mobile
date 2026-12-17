@@ -6,7 +6,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import build.raft.app.composer.ThreadComposerEditorOwner
+import build.raft.app.ThreadComposerEditorOwner
 import build.raft.app.data.RaftProcessForegroundGate
 import build.raft.app.data.VoiceDictationComposerUpdate
 import build.raft.app.data.VoiceDictationStopReason
