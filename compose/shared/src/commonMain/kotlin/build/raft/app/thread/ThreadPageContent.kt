@@ -851,10 +851,6 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
         remember(forwardMessages) {
             forwardMessages.threadForwardMessageSelection()
         }
-    val selectedShareMarkdown =
-        remember(selectedShareMessages) {
-            selectedShareMessages.threadShareMarkdown()
-        }
     val selectedShareLinks =
         remember(payload, selectedShareMessages, currentServerSlug) {
             selectedShareMessages
@@ -1687,6 +1683,8 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                             .raftToastAvoid(enabled = !shareState.shareCaptureMode)
                             .alpha(if (shareState.shareCaptureMode) 0f else 1f)
                 ) {
+                    val resolvedQuotesStore = LocalThreadResolvedQuotesStore.current
+                    val viewerServerId = LocalThreadViewerServerId.current
                     ThreadShareSelectionToolbar(
                         selectedCount = selectedShareMessages.size,
                         onCancel = clearShareSelection,
@@ -1711,8 +1709,9 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                         },
                         forwardEnabled = writeActionsEnabled,
                         onCopyMarkdown = {
-                            if (selectedShareMarkdown.isNotBlank()) {
-                                onThreadEvent("copyShareSelectionMarkdown", selectedShareMarkdown, null, null)
+                            val markdown = selectedShareMessages.threadShareMarkdown(resolvedQuotesStore, viewerServerId)
+                            if (markdown.isNotBlank()) {
+                                onThreadEvent("copyShareSelectionMarkdown", markdown, null, null)
                             }
                         },
                         onExportImage = {
@@ -1785,8 +1784,11 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                         onCopyLinks = {
                             if (selectedShareLinks.isNotBlank()) {
                                 onThreadEvent("copyShareSelectionLinks", selectedShareLinks, null, null)
-                            } else if (selectedShareMarkdown.isNotBlank()) {
-                                onThreadEvent("copyShareSelectionMarkdown", selectedShareMarkdown, null, null)
+                            } else {
+                                val markdown = selectedShareMessages.threadShareMarkdown(resolvedQuotesStore, viewerServerId)
+                                if (markdown.isNotBlank()) {
+                                    onThreadEvent("copyShareSelectionMarkdown", markdown, null, null)
+                                }
                             }
                         }
                     )
@@ -1984,7 +1986,6 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                     shareState = shareState,
                     activeModalState = activeModalState,
                     selectedShareMessages = selectedShareMessages,
-                    selectedShareMarkdown = selectedShareMarkdown,
                     sharePngWriter = sharePngWriter,
                     shareExportScope = shareExportScope,
                     onSaveShareImage = onSaveShareImage,

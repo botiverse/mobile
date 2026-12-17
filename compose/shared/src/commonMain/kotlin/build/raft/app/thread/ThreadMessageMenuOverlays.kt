@@ -94,6 +94,7 @@ internal fun ThreadMessageMenuOverlays(
         message: RaftThreadMessageItem,
         replyMetadata: ThreadReplyMetadata,
         authorDisplayName: String,
+        resolvedBody: String,
         close: () -> Unit,
         track: Boolean = true,
         anchor: RaftPopoverAnchor? = null
@@ -129,7 +130,7 @@ internal fun ThreadMessageMenuOverlays(
         val insertQuoteIntoComposer = inPlaceSelectionMenuHost?.insertQuoteIntoComposer
         val menuPendingQuote =
             if (insertQuoteIntoComposer != null || quoteIntoComposer != null) {
-                threadMessageMenuPendingQuote(message, authorDisplayName)
+                threadMessageMenuPendingQuote(message, authorDisplayName, resolvedBody = resolvedBody)
             } else {
                 null
             }
@@ -233,7 +234,7 @@ internal fun ThreadMessageMenuOverlays(
                             if (insertQuoteIntoComposer != null) {
                                 insertQuoteIntoComposer(insert)
                             } else {
-                                threadMessageMenuQuote(message)?.let { quoteIntoComposer?.invoke(it) }
+                                threadMessageMenuQuote(message, resolvedBody = resolvedBody)?.let { quoteIntoComposer?.invoke(it) }
                             }
                         }
                     }
@@ -261,11 +262,13 @@ internal fun ThreadMessageMenuOverlays(
         val selectionMenu: @Composable (ThreadInPlaceSelectionMenuRequest) -> Unit = { request ->
             renderPayload.threadActionMessage(request.messageId, linkedTasksProjection)?.let { message ->
                 val replyMetadata = replyMetadataByParentId.threadReplyMetadataFor(message)
+                val hydratedBody = rememberHydratedMessageBody(message)
                 val actions =
                     compactMenuMessageActions(
                         message = message,
                         replyMetadata = replyMetadata,
                         authorDisplayName = message.localizedAuthorName(),
+                        resolvedBody = hydratedBody,
                         close = request.dismiss,
                         track = false,
                     )
@@ -573,11 +576,13 @@ internal fun ThreadMessageMenuOverlays(
                 )
             } else if (variant == ThreadMessageMenuVariant.Compact) {
                 val authorDisplayName = message.localizedAuthorName()
+                val hydratedBody = rememberHydratedMessageBody(message)
                 val actions =
                     compactMenuMessageActions(
                         message = message,
                         replyMetadata = replyMetadata,
                         authorDisplayName = authorDisplayName,
+                        resolvedBody = hydratedBody,
                         close = closeActionMenu,
                         anchor = resolvedActionAnchor,
                     )
@@ -585,7 +590,7 @@ internal fun ThreadMessageMenuOverlays(
                     capabilities.copyText &&
                         (inPlaceSelectionMenuHost?.insertQuoteIntoComposer != null ||
                             inPlaceSelectionMenuHost?.quoteIntoComposer != null) &&
-                        threadMessageMenuPendingQuote(message, authorDisplayName) != null
+                        threadMessageMenuPendingQuote(message, authorDisplayName, resolvedBody = hydratedBody) != null
                 ThreadNewMessageMenu(
                     anchor = resolvedActionAnchor,
                     availability =

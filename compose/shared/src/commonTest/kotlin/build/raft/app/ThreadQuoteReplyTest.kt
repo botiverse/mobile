@@ -27,15 +27,18 @@ import build.raft.app.thread.SharedThreadStore
 import build.raft.app.thread.ThreadLocalMessageMutation
 import build.raft.app.thread.ThreadMessageDeliverySending
 import build.raft.app.thread.ThreadQuoteReplyBlock
+import build.raft.app.thread.resolveHydratedMessageBody
 import build.raft.app.thread.resolveQuoteAuthorAvatar
 import build.raft.app.thread.threadMessageMenuPendingQuote
 import build.raft.app.thread.threadMessageMenuQuote
+import build.raft.app.thread.threadMessageSelectionSourceText
 import build.raft.app.thread.threadQuoteReplyBareStatusTestTag
 import build.raft.app.thread.threadQuoteReplyBlocks
 import build.raft.app.thread.threadQuoteReplyStatusTestTag
 import build.raft.app.thread.threadSelectTextSheetQuote
 import build.raft.app.thread.threadSelectionQuote
 import build.raft.app.thread.threadSelectionQuoteInsert
+import build.raft.app.thread.threadShareMarkdown
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -401,6 +404,98 @@ class ThreadQuoteReplyTest {
                 runCurrent()
                 assertEquals(2, calls.size)
                 assertEquals("server-1" to replyId, calls.last())
+            } finally {
+                scope.cancel()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun liveBroadcastHydratedBodyUsedByCopyInPlaceShareAndQuoteActions() =
+        runTest {
+            val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+            try {
+                val replyId = "91c2b8aa-2222-4222-8222-222222222222"
+                val quoteOnlyId = "91c2b8aa-3333-4333-8333-333333333333"
+                val broadcastBody = "> (quoted message unavailable)\n> msg=54a733de\n\nLive reply."
+                val hydratedBody = "> Original quoted words\n> msg=54a733de\n\nLive reply."
+                val quoteOnlyBroadcast = "> (quoted message unavailable)\n> msg=54a733de"
+                val quoteOnlyHydrated = "> Original quoted words\n> msg=54a733de"
+                val api =
+                    object : RaftResolvedQuotesApi {
+                        override suspend fun resolvedQuotes(serverId: String, messageId: String): HomeNetworkResponse =
+                            when (messageId) {
+                                replyId ->
+                                    HomeNetworkResponse(
+                                        200,
+                                        """{"resolvedQuotes":{"0":{"messageId":"54a733de-0001-4000-8000-000000000001","shortId":"54a733de","author":{"name":"Alice","type":"user"},"createdAt":"2026-11-22T08:00:00.000Z","isPartial":false}},"quoteStatuses":{},"content":"> Original quoted words\n> msg=54a733de\n\nLive reply."}""",
+                                    )
+                                quoteOnlyId ->
+                                    HomeNetworkResponse(
+                                        200,
+                                        """{"resolvedQuotes":{"0":{"messageId":"54a733de-0001-4000-8000-000000000001","shortId":"54a733de","author":{"name":"Alice","type":"user"},"createdAt":"2026-11-22T08:00:00.000Z","isPartial":false}},"quoteStatuses":{},"content":"> Original quoted words\n> msg=54a733de"}""",
+                                    )
+                                else -> HomeNetworkResponse(404, """{"error":"Message not found"}""")
+                            }
+                    }
+                val store = SharedResolvedQuotesStore(api = api, scope = scope)
+                val liveReply =
+                    RaftThreadMessageItem(
+                        id = replyId,
+                        authorId = "u-bob",
+                        authorName = "Bob",
+                        authorKind = "user",
+                        seq = 2L,
+                        body = broadcastBody,
+                        timestampLabel = "2026-12-17T12:00:00.000Z",
+                    )
+                val quoteOnlyReply = liveReply.copy(id = quoteOnlyId, body = quoteOnlyBroadcast)
+                val plainMessage = liveReply.copy(id = "aa11bb22-4444-4444-8444-444444444444", body = "Plain text without quotes")
+
+                // Before hydration lands (or without store/serverId), raw message.body is preserved.
+                assertEquals(broadcastBody, resolveHydratedMessageBody(liveReply, store, "server-1"))
+                assertEquals(broadcastBody, resolveHydratedMessageBody(liveReply, null, "server-1"))
+                assertEquals(broadcastBody, resolveHydratedMessageBody(liveReply, store, null))
+                assertEquals(broadcastBody, threadMessageSelectionSourceText(liveReply, store, "server-1"))
+                assertEquals("**Bob**: $broadcastBody", listOf(liveReply).threadShareMarkdown(store, "server-1"))
+
+                // Hydrate both live broadcast messages.
+                store.request("server-1", replyId, broadcastBody)
+                store.request("server-1", quoteOnlyId, quoteOnlyBroadcast)
+                runCurrent()
+
+                // Copy Markdown + whole-message in-place copy + multi-select Copy Markdown use hydrated words.
+                assertEquals(hydratedBody, resolveHydratedMessageBody(liveReply, store, "server-1"))
+                assertEquals(hydratedBody, threadMessageSelectionSourceText(liveReply, store, "server-1"))
+                assertEquals(
+                    "**Bob**: $hydratedBody\n\n**Bob**: Plain text without quotes",
+                    listOf(liveReply, plainMessage).threadShareMarkdown(store, "server-1"),
+                )
+                assertFalse(resolveHydratedMessageBody(liveReply, store, "server-1").contains("(quoted message unavailable)"))
+
+                // Different server falls back cleanly to raw message.body.
+                assertEquals(broadcastBody, resolveHydratedMessageBody(liveReply, store, "server-2"))
+                assertEquals("Plain text without quotes", resolveHydratedMessageBody(plainMessage, store, "server-1"))
+
+                // Quote actions (whole-message menu quote, pending composer quote, selection quote) use hydrated words.
+                val resolvedQuoteOnly = resolveHydratedMessageBody(quoteOnlyReply, store, "server-1")
+                assertEquals(quoteOnlyHydrated, resolvedQuoteOnly)
+                val pendingQuote = assertNotNull(threadMessageMenuPendingQuote(quoteOnlyReply, "Bob", resolvedBody = resolvedQuoteOnly))
+                assertTrue(pendingQuote.excerpt.contains("Original quoted words"), "excerpt=${pendingQuote.excerpt}")
+                assertFalse(pendingQuote.excerpt.contains("(quoted message unavailable)"))
+                val menuQuote = assertNotNull(threadMessageMenuQuote(quoteOnlyReply, resolvedBody = resolvedQuoteOnly))
+                assertTrue(menuQuote.contains("Original quoted words"), "menuQuote=$menuQuote")
+                assertFalse(menuQuote.contains("(quoted message unavailable)"))
+                val selectionQuote =
+                    threadSelectionQuoteInsert(
+                        selectedText = "",
+                        markdown = resolvedQuoteOnly,
+                        message = quoteOnlyReply,
+                        authorName = "Bob",
+                    )
+                val structuredExcerpt = assertNotNull(selectionQuote.quote).excerpt
+                assertTrue(structuredExcerpt.contains("Original quoted words"), "structuredExcerpt=$structuredExcerpt")
+                assertFalse(structuredExcerpt.contains("(quoted message unavailable)"))
             } finally {
                 scope.cancel()
             }

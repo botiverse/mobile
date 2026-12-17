@@ -709,7 +709,11 @@ internal class ThreadRouteEventHandler(
     }
 
     private fun handleCopyMessage(itemId: String) {
-                    val body = renderedTimelineSlice.threadMessageById(itemId)?.body.orEmpty()
+                    val body =
+                        renderedTimelineSlice
+                            .threadMessageById(itemId)
+                            ?.let { resolveHydratedMessageBody(it, sharedStores.resolvedQuotesStore, currentServerId) }
+                            .orEmpty()
                     // Web MessageItem Copy Markdown: the menu closes, no toast (artin 2026-11-02).
                     if (body.isNotBlank()) bridge.copyToPasteboard(body)
     }
@@ -793,7 +797,9 @@ internal class ThreadRouteEventHandler(
 
     private fun handleOpenSelectMessageText(itemId: String) {
                     val message = renderedTimelineSlice.threadActionMessage(itemId, linkedTasksProjection)
-                    if (message?.body.isNullOrBlank()) {
+                    val body =
+                        message?.let { resolveHydratedMessageBody(it, sharedStores.resolvedQuotesStore, currentServerId) }
+                    if (body.isNullOrBlank()) {
                         bridge.toast(noTextToSelectLabel)
                     } else {
                         textSelectionMessage = message

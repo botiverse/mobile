@@ -672,19 +672,69 @@ internal fun RaftThreadMessageItem.canQuoteReply(): Boolean =
         body.isNotBlank()
 
 /**
+ * The message's Markdown as this reader sees it (web `readerMessageContent`, botiverse/slock #19396):
+ * a live room broadcast's `message.body` carries the server's neutral placeholder where each quote's
+ * words go until this reader's `/resolved-quotes` answer lands in [resolvedQuotesStore]. Falls back
+ * to [body] when no hydrated projection exists for this reader/server/body.
+ */
+internal fun resolveHydratedMessageBody(
+    messageId: String,
+    body: String,
+    resolvedQuotesStore: SharedResolvedQuotesStore?,
+    serverId: String?,
+): String {
+    val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return body
+    if (resolvedQuotesStore == null || !isQuoteReplyMessageId(messageId) || !hasSameConversationQuoteRef(body)) {
+        return body
+    }
+    return resolvedQuotesStore.hydrationFor(cleanServerId, messageId, body).payload?.content ?: body
+}
+
+internal fun resolveHydratedMessageBody(
+    message: RaftThreadMessageItem,
+    resolvedQuotesStore: SharedResolvedQuotesStore?,
+    serverId: String?,
+): String = resolveHydratedMessageBody(message.id, message.body, resolvedQuotesStore, serverId)
+
+/**
+ * Reactively observes this reader's hydrated Markdown for [message] from
+ * [LocalThreadResolvedQuotesStore] (web `useHydratedQuoteContent(message.id) ?? message.content`,
+ * botiverse/slock #19396). Messages without a same-conversation quote ref skip flow collection.
+ */
+@Composable
+internal fun rememberHydratedMessageBody(
+    message: RaftThreadMessageItem,
+    serverIdOverride: String? = null,
+): String {
+    val store = LocalThreadResolvedQuotesStore.current
+    val serverId = (serverIdOverride ?: LocalThreadViewerServerId.current)?.trim()?.takeIf { it.isNotEmpty() }
+    val mayHaveQuote = remember(message.body) { hasSameConversationQuoteRef(message.body) }
+    if (store == null || serverId == null || !mayHaveQuote || !isQuoteReplyMessageId(message.id)) {
+        return message.body
+    }
+    val flow = remember(store, serverId, message.id, message.body) { store.hydrationFlow(serverId, message.id, message.body) }
+    val snapshot by flow.collectAsState(initial = store.hydrationFor(serverId, message.id, message.body))
+    return snapshot.payload?.content ?: message.body
+}
+
+/**
  * The message menu's Quote (web `handleQuoteWholeMessage`): the message's opening line as a quote
  * reply of it, for the composer; null when the message can't be quoted.
  */
-internal fun threadMessageMenuQuote(message: RaftThreadMessageItem): String? =
-    if (message.canQuoteReply()) threadWholeMessageQuote(message.body, message.id) else null
+internal fun threadMessageMenuQuote(
+    message: RaftThreadMessageItem,
+    resolvedBody: String = message.body,
+): String? =
+    if (message.canQuoteReply()) threadWholeMessageQuote(resolvedBody, message.id) else null
 
 /** Structured whole-message quote for the multi-quote composer; null when the message can't be quoted. */
 internal fun threadMessageMenuPendingQuote(
     message: RaftThreadMessageItem,
     authorName: String = message.authorName,
+    resolvedBody: String = message.body,
 ): PendingComposerQuote? {
     if (!message.canQuoteReply()) return null
-    val excerpt = buildWholeMessageQuoteExcerpt(message.body).excerpt
+    val excerpt = buildWholeMessageQuoteExcerpt(resolvedBody).excerpt
     if (excerpt.isBlank()) return null
     return PendingComposerQuote(
         messageId = message.id,

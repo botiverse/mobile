@@ -160,9 +160,10 @@ internal fun ThreadRouteDialogs(
         val timeContext =
             currentRaftDateTimeContext(null) ?: payload.toRaftTimeCapabilities().staticContext()
         val localizedSenderName = message.localizedAuthorName()
-        key(message.id, message.body) {
+        val hydratedBody = rememberHydratedMessageBody(message, serverIdOverride = currentServerId)
+        key(message.id, hydratedBody) {
             ThreadMessageSelectTextSheet(
-                markdown = message.body,
+                markdown = hydratedBody,
                 senderName = localizedSenderName,
                 timeLabel = formatThreadCompactTimestampLabel(message.timestampLabel, timeContext),
                 textStyle = resolvedMessageBodyTextStyle,
@@ -183,7 +184,7 @@ internal fun ThreadRouteDialogs(
                             val insert =
                                 threadSelectionQuoteInsert(
                                     selectedText = selectedText,
-                                    markdown = message.body,
+                                    markdown = hydratedBody,
                                     message = message,
                                     authorName = localizedSenderName,
                                 )

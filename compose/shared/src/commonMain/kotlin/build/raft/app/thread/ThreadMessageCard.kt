@@ -1334,6 +1334,9 @@ private fun ThreadMessageCardContent(
     // The body always renders in full; a long one is clipped visually by RaftLongMessageCollapsibleBody.
     val renderedBody = translation?.displayBody ?: message.body
     val bodyForRender = renderedBody
+    val resolvedQuotesStore = LocalThreadResolvedQuotesStore.current
+    val resolvedQuotesServerId = LocalThreadViewerServerId.current
+    val hydratedSelectionSourceText = rememberHydratedMessageBody(message)
     // #498: whatever inside the row opens a URL (a link, an App link chip or card, an action
     // card's button, a forwarded bundle's source, a quoted message) claims the tap, so the row's
     // own tap never also opens the thread, whether or not that child consumed the pointer.
@@ -1601,7 +1604,11 @@ private fun ThreadMessageCardContent(
                                             selectableTexts = selection.selectableTexts(),
                                             fullMessageText =
                                                 if (bodyForRender == message.body) {
-                                                    threadMessageSelectionSourceText(message)
+                                                    threadMessageSelectionSourceText(
+                                                        message = message,
+                                                        resolvedQuotesStore = resolvedQuotesStore,
+                                                        serverId = resolvedQuotesServerId,
+                                                    )
                                                 } else {
                                                     null
                                                 }
@@ -2197,11 +2204,11 @@ private fun ThreadMessageCardContent(
                                                 messageMenuOpen = popupOpen,
                                                 fullMessageText =
                                                     if (bodyForRender == message.body) {
-                                                        threadMessageSelectionSourceText(message)
+                                                        hydratedSelectionSourceText
                                                     } else {
                                                         null
                                                     },
-                                                wholeMessageText = threadMessageSelectionSourceText(message),
+                                                wholeMessageText = hydratedSelectionSourceText,
                                                 diagnosticsLogger = diagnosticsLogger
                                             ) {
                                                 Column(

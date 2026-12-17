@@ -243,12 +243,13 @@ internal fun LazyListScope.threadMessageItems(
                         val originQuoteHost = LocalThreadInPlaceTextSelectionHost.current
                         val originQuoteIntoComposer = originQuoteHost?.quoteIntoComposer
                         val originInsertQuoteIntoComposer = originQuoteHost?.insertQuoteIntoComposer
+                        val originHydratedBody = rememberHydratedMessageBody(origin)
                         val originPendingQuote =
                             if (
                                 originCapabilities.copyText &&
                                 (originInsertQuoteIntoComposer != null || originQuoteIntoComposer != null)
                             ) {
-                                threadMessageMenuPendingQuote(origin, origin.localizedAuthorName())
+                                threadMessageMenuPendingQuote(origin, origin.localizedAuthorName(), resolvedBody = originHydratedBody)
                             } else {
                                 null
                             }
@@ -308,7 +309,7 @@ internal fun LazyListScope.threadMessageItems(
                                     if (originInsertQuoteIntoComposer != null) {
                                         originInsertQuoteIntoComposer(insert)
                                     } else {
-                                        threadMessageMenuQuote(origin)?.let { originQuoteIntoComposer?.invoke(it) }
+                                        threadMessageMenuQuote(origin, resolvedBody = originHydratedBody)?.let { originQuoteIntoComposer?.invoke(it) }
                                     }
                                 }
                             },
@@ -750,12 +751,13 @@ internal fun LazyListScope.threadMessageItems(
                                     val hoverSelectionHost = LocalThreadInPlaceTextSelectionHost.current
                                     val hoverInsertQuote = hoverSelectionHost?.insertQuoteIntoComposer
                                     val hoverQuoteFallback = hoverSelectionHost?.quoteIntoComposer
+                                    val hoverHydratedBody = rememberHydratedMessageBody(message)
                                     val hoverPendingQuote =
                                         if (
                                             hoverCapabilities.copyText &&
                                             (hoverInsertQuote != null || hoverQuoteFallback != null)
                                         ) {
-                                            threadMessageMenuPendingQuote(message, message.localizedAuthorName())
+                                            threadMessageMenuPendingQuote(message, message.localizedAuthorName(), resolvedBody = hoverHydratedBody)
                                         } else {
                                             null
                                         }
@@ -813,7 +815,7 @@ internal fun LazyListScope.threadMessageItems(
                                                 if (hoverInsertQuote != null) {
                                                     hoverInsertQuote(insert)
                                                 } else {
-                                                    threadMessageMenuQuote(message)?.let { hoverQuoteFallback?.invoke(it) }
+                                                    threadMessageMenuQuote(message, resolvedBody = hoverHydratedBody)?.let { hoverQuoteFallback?.invoke(it) }
                                                 }
                                             }
                                         },

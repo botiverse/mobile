@@ -9,6 +9,7 @@ import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.app.components.RaftUiControlledMenu
 import build.raft.app.components.RaftUiMenuItem
 import build.raft.app.components.raftCardSurface
+import build.raft.app.data.SharedResolvedQuotesStore
 import build.raft.app.data.map
 import build.raft.app.data.messageMetadataHasActionCard
 import build.raft.app.fill
@@ -364,12 +365,20 @@ internal data class ThreadShareSelectAll(
     val onClick: () -> Unit,
 )
 
-private fun ThreadTimelineSlice.threadSelectedShareMarkdown(selectedIds: Set<String>): String =
-    threadSelectedShareMessages(selectedIds).threadShareMarkdown()
+private fun ThreadTimelineSlice.threadSelectedShareMarkdown(
+    selectedIds: Set<String>,
+    resolvedQuotesStore: SharedResolvedQuotesStore? = null,
+    serverId: String? = null,
+): String =
+    threadSelectedShareMessages(selectedIds).threadShareMarkdown(resolvedQuotesStore, serverId)
 
-internal fun List<RaftThreadMessageItem>.threadShareMarkdown(): String =
+internal fun List<RaftThreadMessageItem>.threadShareMarkdown(
+    resolvedQuotesStore: SharedResolvedQuotesStore? = null,
+    serverId: String? = null,
+): String =
     joinToString("\n\n") { message ->
-        "**${message.shownAuthorName().ifBlank { "Unknown" }}**: ${message.body.trim()}"
+        val body = resolveHydratedMessageBody(message, resolvedQuotesStore, serverId)
+        "**${message.shownAuthorName().ifBlank { "Unknown" }}**: ${body.trim()}"
     }
 
 private const val ThreadShareCaptureGeometryTolerancePx = 2f
