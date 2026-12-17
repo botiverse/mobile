@@ -14,6 +14,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -309,7 +311,7 @@ class AgentProfileV2UiTest {
         onNodeWithTag("agent-profile-v2").assertDoesNotExist()
         onNodeWithTag("agent-profile-group-runs-on").assertDoesNotExist()
         onNodeWithTag("agent-profile-footer").assertDoesNotExist()
-        onNodeWithText("Atlas").assertIsDisplayed()
+        onAllNodesWithText("Atlas").onFirst().assertIsDisplayed()
     }
 
     @Test
@@ -457,10 +459,10 @@ class AgentProfileV2UiTest {
         waitForIdle()
 
         onNodeWithTag("agent-profile-computer-panel").assertIsDisplayed()
-        onNodeWithTag("agent-computer-connection").assertIsDisplayed()
-        onNodeWithText("macOS arm64").assertIsDisplayed()
-        onNodeWithText("v1.4.2").assertIsDisplayed()
-        onNodeWithTag("agent-computer-agents").assertIsDisplayed()
+        onNodeWithTag("agent-computer-connection", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("macOS arm64", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("v1.4.2", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithTag("agent-computer-agents", useUnmergedTree = true).assertIsDisplayed()
         onNodeWithTag("agent-profile-computer-open").performClick()
         assertEquals(1, openComputerCount)
         onNodeWithTag("agent-profile-computer-move").assertIsDisplayed()
