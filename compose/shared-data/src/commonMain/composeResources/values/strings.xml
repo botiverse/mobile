@@ -8538,4 +8538,21 @@
     <string name="settings_controller_ptt_bind_action">Bind controller button</string>
     <string name="settings_controller_ptt_bind_cancel">Cancel binding</string>
     <string name="settings_controller_ptt_reset_action">Reset to default</string>
+    <string name="agent_profile_v2_start">Start</string>
+    <string name="agent_profile_v2_group_runs_on">Runs on</string>
+    <string name="agent_profile_v2_group_works_in">Works in</string>
+    <string name="agent_profile_v2_group_about">About</string>
+    <string name="agent_profile_v2_row_runtime">Runtime &amp; model</string>
+    <string name="agent_profile_v2_row_chats">Channels &amp; DMs</string>
+    <string name="agent_profile_v2_computer_status">Status</string>
+    <string name="agent_profile_v2_computer_system">System</string>
+    <string name="agent_profile_v2_computer_version">Version</string>
+    <string name="agent_profile_v2_computer_agents">Agents</string>
+    <string name="agent_profile_v2_computer_open">Open %1$s</string>
+    <string name="agent_profile_v2_runtime_change">Edit</string>
+    <string name="agent_profile_v2_usage_last_7_days">%1$s tokens · 7d</string>
+    <string name="agent_profile_v2_now_show_all">Show all</string>
+    <string name="agent_profile_v2_edit_profile">Edit profile</string>
+    <string name="agent_profile_v2_add_description">Add a description</string>
+    <string name="agent_profile_v2_update_official_identity">Update official identity</string>
 </resources>

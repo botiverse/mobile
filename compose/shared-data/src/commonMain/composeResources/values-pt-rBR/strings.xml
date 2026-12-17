@@ -8536,4 +8536,21 @@
     <string name="settings_controller_ptt_bind_action">Vincular botão do controle</string>
     <string name="settings_controller_ptt_bind_cancel">Cancelar vinculação</string>
     <string name="settings_controller_ptt_reset_action">Restaurar padrão</string>
+    <string name="agent_profile_v2_start">Iniciar</string>
+    <string name="agent_profile_v2_group_runs_on">Executa em</string>
+    <string name="agent_profile_v2_group_works_in">Atua em</string>
+    <string name="agent_profile_v2_group_about">Sobre</string>
+    <string name="agent_profile_v2_row_runtime">Runtime e modelo</string>
+    <string name="agent_profile_v2_row_chats">Canais e DMs</string>
+    <string name="agent_profile_v2_computer_status">Status</string>
+    <string name="agent_profile_v2_computer_system">Sistema</string>
+    <string name="agent_profile_v2_computer_version">Versão</string>
+    <string name="agent_profile_v2_computer_agents">Agentes</string>
+    <string name="agent_profile_v2_computer_open">Abrir %1$s</string>
+    <string name="agent_profile_v2_runtime_change">Editar</string>
+    <string name="agent_profile_v2_usage_last_7_days">%1$s tokens · 7 d</string>
+    <string name="agent_profile_v2_now_show_all">Ver tudo</string>
+    <string name="agent_profile_v2_edit_profile">Editar perfil</string>
+    <string name="agent_profile_v2_add_description">Adicionar uma descrição</string>
+    <string name="agent_profile_v2_update_official_identity">Atualizar identidade oficial</string>
 </resources>

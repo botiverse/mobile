@@ -1407,7 +1407,7 @@ internal fun membersRuntimeModelConfig(
         }
     }
 
-private fun RuntimeConfig.toMembersRuntimeModelValue(): String =
+internal fun RuntimeConfig.toMembersRuntimeModelValue(): String =
     when (val modelConfig = model) {
         is RuntimeModelConfig.Preset -> modelConfig.id
         is RuntimeModelConfig.Custom -> modelConfig.name
