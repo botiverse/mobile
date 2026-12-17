@@ -138,7 +138,10 @@ fun RaftMeter(
         Canvas(Modifier.fillMaxWidth().height(size.track)) {
             drawMeterTrack(colors.fillMedium)
             if (fraction > 0f) {
-                drawMeterFill(Size(this.size.width * fraction, this.size.height), fill, edge)
+                // A small share (2%) is still a pill, at least as wide as the track is tall, not a
+                // sliver narrower than its own rounded ends (#proj-mobile:#706).
+                val width = maxOf(this.size.width * fraction, this.size.height).coerceAtMost(this.size.width)
+                drawMeterFill(Size(width, this.size.height), fill, edge)
             }
         }
     }

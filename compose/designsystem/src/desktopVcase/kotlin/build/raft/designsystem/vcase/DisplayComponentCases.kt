@@ -980,6 +980,8 @@ fun MeterGallery() {
         RaftMeter(used = 80f, label = "Opus weekly", valueText = "80% used · resets tomorrow")
         RaftMeter(used = 100f, label = "5-hour limit", valueText = "Used up · resets in 2h")
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // A small share stays a pill, not a sliver (#proj-mobile:#706).
+            RaftMeter(used = 2f, size = RaftMeterSize.Sm, label = "Antigravity", valueText = "2% used")
             RaftMeter(used = 12f, size = RaftMeterSize.Sm, label = "5-hour limit", valueText = "12% used · resets in 4h")
             RaftMeter(used = 91f, size = RaftMeterSize.Sm, label = "Weekly limit", valueText = "91% used · resets in 2 days")
         }

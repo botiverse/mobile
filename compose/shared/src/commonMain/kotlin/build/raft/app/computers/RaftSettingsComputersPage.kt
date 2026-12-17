@@ -2181,6 +2181,8 @@ private fun RaftRackUsageCellContent(line: RaftRackLine, click: (() -> Unit)?) {
 
 /** Web rack card line's name column (`grid-cols-[76px_…]`). */
 private val RaftRackLineLabelWidth = 76.dp
+/** The widest a card's name column grows to fit a long runtime name ("Antigravity", #proj-mobile:#706). */
+private val RaftRackLineLabelMaxWidth = 112.dp
 private val RaftRackLineGap = 8.dp
 /** 12dp runtime mark + 6dp spacing before the label text (web `pl-[18px]`). */
 private val RaftRackLineMarkIndent = 18.dp
@@ -2331,15 +2333,31 @@ private fun RaftComputerRackMeters(
                 } + 1.dp
             }
         }
+    // The name column starts at web's 76dp and widens (up to RaftRackLineLabelMaxWidth) so a long
+    // runtime name, with its mark, shows whole instead of "Antigra…" (#proj-mobile:#706).
+    val footnoteStyle = RaftTheme.typography.footnote
+    val labelInputs = lines.map { Triple(it.label, it.emphasized, it.runtimeMark != null) }
+    val labelWidth =
+        remember(labelInputs, footnoteStyle, density, measurer) {
+            val boldStyle = footnoteStyle.copy(fontWeight = FontWeight.Bold)
+            with(density) {
+                val widest =
+                    labelInputs.maxOf { (label, emphasized, marked) ->
+                        val text = measurer.measure(label, style = if (emphasized) boldStyle else footnoteStyle, maxLines = 1, softWrap = false).size.width.toDp()
+                        text + (if (marked) RaftRackLineMarkIndent else 0.dp) + 1.dp
+                    }
+                widest.coerceIn(RaftRackLineLabelWidth, RaftRackLineLabelMaxWidth)
+            }
+        }
     Column(Modifier.testTag("${RaftComputersRackTags.CardMeters}-${row.id}"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (lead != null) {
-            RaftRackLineRow(lead, valueWidth)
+            RaftRackLineRow(lead, valueWidth, labelWidth = labelWidth)
             RaftSeparator()
         }
-        resources.forEach { RaftRackLineRow(it, valueWidth) }
+        resources.forEach { RaftRackLineRow(it, valueWidth, labelWidth = labelWidth) }
         if (rest.isNotEmpty()) {
             RaftSeparator()
-            rest.forEach { RaftRackLineRow(it, valueWidth) }
+            rest.forEach { RaftRackLineRow(it, valueWidth, labelWidth = labelWidth) }
         }
     }
 }
