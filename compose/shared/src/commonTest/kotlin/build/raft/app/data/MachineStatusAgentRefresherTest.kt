@@ -650,12 +650,12 @@ class MachineStatusAgentRefresherTest {
 
     @Test
     fun reconnectBurstSpreadAddsJitterOnTopOfWindow() = runTest {
-        val repository =
-            ScriptedAgentsRepository(
-                """[{"id":"a1","name":"a1","status":"active","activity":"online","serverId":"server-1"}]"""
-            )
+        val onlineJson =
+            """[{"id":"agent-1","name":"a1","status":"active","activity":"online","serverId":"server-1"}]"""
+        val repository = ScriptedAgentsRepository(membersJson = onlineJson, agentsJson = onlineJson)
         val registry = ProcessMemberPresenceRegistry()
         val store = createStore(repository, registry)
+        store.refreshMembers(serverId, force = true, reason = "initial")
         val refresher =
             MachineStatusAgentRefresher(
                 scope = backgroundScope,
