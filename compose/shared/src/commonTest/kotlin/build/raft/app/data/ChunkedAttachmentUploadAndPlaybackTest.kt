@@ -495,7 +495,7 @@ class ChunkedAttachmentUploadAndPlaybackTest {
                     }
                 }
             }
-        val api = RaftThreadApiClient(SharedThreadNetworkApiImpl(client))
+        val api = RaftThreadApiClient(NetworkRaftThreadApi(client))
 
         // 1. Single video playback request sends disposition=inline & variant=playback and reads variant="playback".
         val playbackResult =
