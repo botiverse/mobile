@@ -513,7 +513,7 @@ internal fun MessagePreviewRecord.toUnifiedPreviewThreadMessageItem(
         when (rawKind) {
             "agent" -> "agent"
             "system" -> "system"
-            "external", "external_projection" -> "external"
+            "external", "external_projection", "third_party_app" -> "external"
             else -> "human"
         }.let { projected -> if (authorId == ActivitySeedSystemSenderId) "system" else projected }
     val authorName =
@@ -547,7 +547,7 @@ internal fun MessagePreviewRecord.toUnifiedPreviewThreadMessageItem(
         authorName = authorName,
         authorHandle = authorHandle,
         authorKind = kind,
-        isOwn = kind != "system" && authorId.isNotEmpty() && authorId == currentUserId,
+        isOwn = kind != "system" && kind != "external" && authorId.isNotEmpty() && authorId == currentUserId,
         avatarLabel = authorName.toRaftAvatarLabel(),
         avatarWireValue = avatarWireValue,
         timestampLabel = timestamp,
@@ -733,7 +733,7 @@ private fun CanonicalMessageNodeV2.toInlineReplyPreviewOrNull(
         normalizedType.takeIf { it.isNotEmpty() }
             ?: when (member?.kind?.trim()?.lowercase()) {
                 "agent" -> "agent"
-                "external", "external_projection" -> "external"
+                "external", "external_projection", "third_party_app" -> "external"
                 else -> "user"
             }
     return ReplyPreview(
@@ -774,7 +774,7 @@ private fun MessagePreviewRecord.toInlineReplyPreviewOrNull(
         normalizedType.takeIf { it.isNotEmpty() }
             ?: when (member?.kind?.trim()?.lowercase()) {
                 "agent" -> "agent"
-                "external", "external_projection" -> "external"
+                "external", "external_projection", "third_party_app" -> "external"
                 else -> "user"
             }
     val timestamp = createdAt?.trim()?.takeIf { it.isNotEmpty() } ?: updatedAt?.trim().orEmpty()

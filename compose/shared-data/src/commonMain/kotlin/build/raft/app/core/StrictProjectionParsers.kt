@@ -14,7 +14,7 @@ import build.raft.app.model.TaskStatus
      *  external_projection sender, slock `toAgentFacingActorType`) as External.
      *  Assignee/member slots keep InternalActor. */
     MessageSender,
-    /** Inbox activity facts: user | agent | system. */
+    /** Inbox activity facts: user | agent | system | external_projection (plus third_party_app). */
     InboxActor,
     /** Agent creator enrichment: human | agent. */
     AgentCreator,
@@ -53,6 +53,7 @@ import build.raft.app.model.TaskStatus
                 "agent" -> MemberKind.Agent
                 "user" -> MemberKind.Human
                 "system" -> MemberKind.System
+                "external_projection", "third_party_app" -> MemberKind.External
                 else -> null
             }
         MemberKindWireContract.AgentCreator ->

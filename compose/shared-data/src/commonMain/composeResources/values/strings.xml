@@ -1094,6 +1094,7 @@
     <string name="channel_settings_collapse_detail">Fold messages taller than the preview height behind a Show more toggle. Turn off to always show full messages in this channel.</string>
     <string name="channel_settings_collapse_detail_dm">Fold messages taller than the preview height behind a Show more toggle. Turn off to always show full messages in this conversation.</string>
     <string name="channel_settings_slack_title">Connect to Slack</string>
+    <string name="channel_settings_slack_channel_label">Slack channel</string>
     <string name="channel_settings_slack_detail">Optionally pair this Raft channel with one available Slack channel.</string>
     <string name="channel_settings_slack_not_connected">Do not connect to Slack</string>
     <string name="channel_settings_slack_channel">#%1$s</string>

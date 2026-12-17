@@ -1621,6 +1621,7 @@ private fun RaftAppShellReadyContent(
     var createChannelErrorTraceId by remember { mutableStateOf<String?>(null) }
     // Web ArchivedNameCollisionBanner (slock #12614): an archived channel holds the name.
     var createChannelCollision by remember { mutableStateOf<ArchivedNameCollision?>(null) }
+    val createChannelSlackBridge = remember { CreateChannelSlackBridgeController() }
     var createChannelMembersLoading by remember { mutableStateOf(false) }
     var createChannelMembers by remember { mutableStateOf<List<MemberProfile>>(emptyList()) }
     val baseHostThreadTimeCapabilities = remember(pager.pageData.params.toString()) {
@@ -3601,10 +3602,13 @@ private fun RaftAppShellReadyContent(
 
     fun popMainRoute(): Boolean {
         if (createChannelDialogOpen) {
-            createChannelDialogOpen = false
-            createChannelError = null
-            createChannelErrorTraceId = null
-            createChannelCollision = null
+            if (!createChannelSubmitting) {
+                createChannelDialogOpen = false
+                createChannelError = null
+                createChannelErrorTraceId = null
+                createChannelCollision = null
+                createChannelSlackBridge.reset()
+            }
             return true
         }
         if (homeState.serverSwitcherExpanded) {
@@ -3894,6 +3898,7 @@ private fun RaftAppShellReadyContent(
         createChannelError = null
         createChannelErrorTraceId = null
         createChannelCollision = null
+        createChannelSlackBridge.reset()
         createChannelMembers = emptyList()
         loadCreateChannelMembers()
     }
@@ -3989,6 +3994,7 @@ private fun RaftAppShellReadyContent(
         createChannelDialogOpen = false
         createChannelError = null
         createChannelErrorTraceId = null
+        createChannelSlackBridge.reset()
         if (toast) bridge.toast(channelCreatedMessage)
         openHomeConversation(channel.toThreadLaunchConversationIdentity(), "create_channel")
     }
@@ -4055,39 +4061,67 @@ private fun RaftAppShellReadyContent(
             return
         }
         val selectedSidebarSection = createChannelSidebarSection
-        val targetServerId = latestHomeExternalSnapshot?.server?.id?.value
+        val targetServerId =
+            createChannelSlackBridge.createdChannelServerId
+                ?: latestHomeExternalSnapshot?.server?.id
+                ?: (homeState.content as? SharedHomeContentState.Content)?.snapshot?.server?.id
+        val normalizedVisibility = visibility.trim().ifBlank { "public" }
         createChannelSubmitting = true
         createChannelError = null
         createChannelErrorTraceId = null
         createChannelCollision = null
         appShellCoroutineScope.launch {
             try {
-                when (
-                    val result =
-                        channelRepository.createChannel(
-                            CreateChannelRequest(
-                                name = trimmedName,
-                                description = description?.trim()?.takeIf { it.isNotBlank() },
-                                visibility = visibility.trim().ifBlank { "public" },
-                                agentMemberIds = agentMemberIds,
-                                userMemberIds = userMemberIds
-                            )
-                        )
-                ) {
-                    is DataResult.Content -> {
-                        placeNewChannelInSidebar(
-                            channelId = result.data.channel.channelId.value,
-                            expectedServerId = targetServerId,
-                            choice = selectedSidebarSection,
-                        )
-                        landInCreatedChannel(result.data.channel)
+                val createdChannel =
+                    createChannelSlackBridge.createdChannelForBridge
+                        ?: when (
+                            val result =
+                                channelRepository.createChannel(
+                                    CreateChannelRequest(
+                                        name = trimmedName,
+                                        description = description?.trim()?.takeIf { it.isNotBlank() },
+                                        visibility = normalizedVisibility,
+                                        agentMemberIds = agentMemberIds,
+                                        userMemberIds = userMemberIds
+                                    )
+                                )
+                        ) {
+                            is DataResult.Content -> {
+                                val channel = result.data.channel
+                                placeNewChannelInSidebar(
+                                    channelId = channel.channelId.value,
+                                    expectedServerId = targetServerId?.value,
+                                    choice = selectedSidebarSection,
+                                )
+                                homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.ChannelCreated(channel)))
+                                homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.Refresh))
+                                channel
+                            }
+                            else -> {
+                                showCreateChannelRefusal(result)
+                                return@launch
+                            }
+                        }
+                val bridgeOutcome =
+                    createChannelSlackBridge.applyAfterChannelCreated(
+                        networkClient = appShellNetworkClient,
+                        serverId = targetServerId,
+                        channel = createdChannel,
+                        visibility = normalizedVisibility,
+                    )
+                when (bridgeOutcome) {
+                    CreateChannelSlackBridgeApplyResult.AppliedOrSkipped -> landInCreatedChannel(createdChannel)
+                    is CreateChannelSlackBridgeApplyResult.PartialFailure -> {
+                        createChannelError = null
+                        createChannelErrorTraceId = bridgeOutcome.traceId
                     }
-                    else -> showCreateChannelRefusal(result)
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (_: Throwable) {
-                createChannelError = "channel_create_failed"
+                if (createChannelSlackBridge.createdChannelForBridge == null) {
+                    createChannelError = "channel_create_failed"
+                }
             } finally {
                 createChannelSubmitting = false
             }
@@ -4102,6 +4136,7 @@ private fun RaftAppShellReadyContent(
         createChannelError = null
         createChannelErrorTraceId = null
         createChannelCollision = null
+        createChannelSlackBridge.reset()
         openHomeConversation(
             buildThreadLaunchConversationIdentity(
                 kind = ConversationKind.Channel,
@@ -4125,6 +4160,7 @@ private fun RaftAppShellReadyContent(
                     is DataResult.Content -> {
                         createChannelDialogOpen = false
                         createChannelCollision = null
+                        createChannelSlackBridge.reset()
                         homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.Refresh))
                         openHomeConversation(result.data.toThreadLaunchConversationIdentity(), "create_channel_archived_unarchive")
                     }
@@ -8736,6 +8772,15 @@ private fun RaftAppShellReadyContent(
                         )
                         finishedChannels.forEach { channel -> landInCreatedChannel(channel, toast = false) }
                     }
+                    LaunchedEffect(createChannelDialogOpen, createChannelSession, createServer?.id, createServer?.role) {
+                        if (createChannelSlackBridge.createdChannelForBridge == null) {
+                            createChannelSlackBridge.loadIfEligible(
+                                networkClient = appShellNetworkClient,
+                                serverId = createServer?.id,
+                                role = createServer?.role,
+                            )
+                        }
+                    }
                     SharedCreateChannelDialog(
                         externalStore = createExternalStore,
                         serverName = createServerName,
@@ -8744,8 +8789,21 @@ private fun RaftAppShellReadyContent(
                         sidebarSection = createChannelSidebarSection,
                         customSections = createCustomSections,
                         onSidebarSectionChange = { createChannelSidebarSection = it },
+                        slackBridgeState = createChannelSlackBridge.bridgeState,
+                        selectedSlackChannelId = createChannelSlackBridge.selectedSlackChannelId,
+                        onSelectSlackChannel = { createChannelSlackBridge.selectSlackChannel(it) },
+                        onRefreshSlackBridge = {
+                            createChannelSlackBridge.refresh(
+                                networkClient = appShellNetworkClient,
+                                serverId = createServer?.id,
+                                submitting = createChannelSubmitting,
+                            )
+                        },
+                        lockedAfterChannelCreate = createChannelSlackBridge.createdChannelForBridge != null,
+                        partialBridgeFailure = createChannelSlackBridge.partialFailure,
                         onExternalUpgrade = {
                             createChannelDialogOpen = false
+                            createChannelSlackBridge.reset()
                             // Web openUpgradeDialog("external_channel_free_limit", { surface: "create_channel" }).
                             if (settingsBillingOffersUpgrade()) {
                                 val snapshot = (homeState.content as? SharedHomeContentState.Content)?.snapshot
@@ -8781,6 +8839,7 @@ private fun RaftAppShellReadyContent(
                                 createChannelError = null
                                 createChannelErrorTraceId = null
                                 createChannelCollision = null
+                                createChannelSlackBridge.reset()
                             }
                         },
                         onSubmit = { name, description, visibility, agentMemberIds, userMemberIds ->

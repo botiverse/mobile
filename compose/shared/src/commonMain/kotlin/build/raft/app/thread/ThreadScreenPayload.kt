@@ -914,10 +914,13 @@ internal fun MemberDetailIdentity.withJointAuthorHomeServer(jointAuthor: Resolve
     return copy(sourceServerId = ServerId(home))
 }
 
+internal fun RaftThreadMessageItem.isExternalThreadAuthor(): Boolean =
+    externalAuthor != null || authorKind.equals("external", ignoreCase = true)
+
 internal fun RaftThreadMessageItem.memberDetailIdentity(): MemberDetailIdentity? {
     // External authors are never member-detail identities; short-circuit before the
     // Identity contract rejects "external" with a diagnostic on every tap.
-    if (externalAuthor != null) return null
+    if (isExternalThreadAuthor()) return null
     return memberDetailIdentityFromWire(
         memberId = authorId,
         kindWireValue = authorKind,
@@ -941,7 +944,7 @@ internal fun RaftThreadMessageItem.threadAuthorTapAction(
     identity: MemberDetailIdentity? = memberDetailIdentity(),
 ): ThreadAuthorTapAction =
     when {
-        externalAuthor != null -> ThreadAuthorTapAction.ExternalHint
+        isExternalThreadAuthor() -> ThreadAuthorTapAction.ExternalHint
         identity != null -> ThreadAuthorTapAction.OpenProfile(identity)
         else -> ThreadAuthorTapAction.None
     }

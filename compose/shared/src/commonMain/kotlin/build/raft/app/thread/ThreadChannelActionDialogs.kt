@@ -59,6 +59,7 @@ import build.raft.app.data.HomeChannelRow
 import build.raft.app.data.InviteConnectableServer
 import build.raft.app.data.RaftNetworkClient
 import build.raft.app.data.RaftSharedStoreRegistry
+import build.raft.app.data.ScreenError
 import build.raft.app.data.SendExternalInvitesResult
 import build.raft.app.data.ServerConnectOutcome
 import build.raft.app.data.SharedHomeContentState
@@ -95,6 +96,7 @@ import build.raft.app.ExternalInvitesEffect
 import build.raft.app.externalChannelCreateAccess
 import build.raft.app.get
 import build.raft.app.postExternalInviteToasts
+import build.raft.app.settings.CreateChannelSlackBridgeApplyResult
 import build.raft.app.settings.RaftUpgradeGate
 import build.raft.app.settings.SharedCreateChannelDialog
 import build.raft.app.settings.SharedCreateChannelVisibility
@@ -102,6 +104,7 @@ import build.raft.app.settings.buildAppShellThreadPayload
 import build.raft.app.settings.externalSlotUpgradeContext
 import build.raft.app.settings.openRaftUpgradeDialog
 import build.raft.app.settings.openSettingsBillingPage
+import build.raft.app.settings.rememberCreateChannelSlackBridgeController
 import build.raft.app.settings.settingsBillingOffersUpgrade
 import build.raft.app.toThreadLaunchConversationIdentity
 import build.raft.designsystem.components.RaftButton
@@ -762,9 +765,34 @@ internal fun ThreadChannelActionDialogsHost(
                 )
             }
         }
+        val actionCardNetworkClient =
+            remember(bridge, data.storeScope) {
+                RaftSharedStoreRegistry.get(bridge).networkClient(data.storeScope)
+            }
+        val actionCardServerId = serverMeta.serverId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId)
+        val actionCardSlackBridge =
+            rememberCreateChannelSlackBridgeController(
+                sessionKey = state.messageId,
+                open = true,
+                networkClient = actionCardNetworkClient,
+                serverId = actionCardServerId,
+                serverRole = serverMeta.serverRole,
+            )
         SharedCreateChannelDialog(
             externalStore = createExternalStore,
             serverName = serverMeta.serverName,
+            slackBridgeState = actionCardSlackBridge.bridgeState,
+            selectedSlackChannelId = actionCardSlackBridge.selectedSlackChannelId,
+            onSelectSlackChannel = { actionCardSlackBridge.selectSlackChannel(it) },
+            onRefreshSlackBridge = {
+                actionCardSlackBridge.refresh(
+                    networkClient = actionCardNetworkClient,
+                    serverId = actionCardServerId,
+                    submitting = dialogStates.createChannel.value?.submitting == true,
+                )
+            },
+            lockedAfterChannelCreate = actionCardSlackBridge.createdChannelForBridge != null,
+            partialBridgeFailure = actionCardSlackBridge.partialFailure,
             onExternalCommitStart = {
                 dialogStates.createChannel.value =
                     dialogStates.createChannel.value?.copy(
@@ -870,72 +898,122 @@ internal fun ThreadChannelActionDialogsHost(
             initialSelectedMemberKeys = initialKeys,
             draftHint = state.card.draftHint,
             onDismiss = {
-                if (!state.submitting && createExternalState?.invite?.busy != true) {
+                if (dialogStates.createChannel.value?.submitting != true && createExternalState?.invite?.busy != true) {
                     dialogStates.createChannel.value = null
                 }
             },
             onSubmit = { name, description, visibility, agentIds, userIds ->
-                if (state.submitting) return@SharedCreateChannelDialog
-                val submittingState = state.copy(submitting = true, errorMessage = null, errorTraceId = null, archivedCollision = null)
+                val liveState = dialogStates.createChannel.value ?: return@SharedCreateChannelDialog
+                if (liveState.submitting) return@SharedCreateChannelDialog
+                val submittingState = liveState.copy(submitting = true, errorMessage = null, errorTraceId = null, archivedCollision = null)
                 dialogStates.createChannel.value = submittingState
-                pendingActionCardIds.value = pendingActionCardIds.value + state.messageId
+                pendingActionCardIds.value = pendingActionCardIds.value + liveState.messageId
                 coroutineScope.launch {
+                    var createdChannel: HomeChannelRow? = actionCardSlackBridge.createdChannelForBridge
                     try {
-                        var createdChannel: HomeChannelRow? = null
-                        when (
-                            val result =
-                                dataSource.commitChannelCreateActionCardFromDialog(
-                                    messageId = state.messageId,
-                                    card = state.card,
-                                    name = name,
-                                    description = description,
-                                    visibility = visibility,
-                                    agentMemberIds = agentIds,
-                                    userMemberIds = userIds,
-                                ) { channel ->
-                                    createdChannel = channel
-                                    sharedHomeStore?.dispatch(SharedHomeIntent.ChannelCreated(channel))
-                                    sharedHomeStore?.dispatch(SharedHomeIntent.Refresh)
+                        val trimmedName = name.trim()
+                        var markResult: DataResult<ThreadActionCard>? = null
+                        if (createdChannel == null) {
+                            if (!liveState.card.type.equals("channel:create", ignoreCase = true)) {
+                                markResult = DataResult.Error(ScreenError(code = "action_card_unsupported", retryable = false))
+                            } else if (trimmedName.isBlank()) {
+                                markResult = DataResult.Error(ScreenError(code = "action_card_channel_name_missing", retryable = false))
+                            } else {
+                                when (
+                                    val createResult =
+                                        dataSource.createChannel(
+                                            CreateChannelRequest(
+                                                name = trimmedName,
+                                                description = description?.trim()?.takeIf { it.isNotBlank() },
+                                                visibility = visibility.trim().takeIf { it.isNotBlank() } ?: "public",
+                                                agentMemberIds = agentIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+                                                userMemberIds = userIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+                                                actionCardMessageId = liveState.messageId,
+                                                actionCardConfirmationVersion = liveState.card.confirmationVersion,
+                                            )
+                                        )
+                                ) {
+                                    is DataResult.Content -> {
+                                        val channel = createResult.data.channel
+                                        createdChannel = channel
+                                        sharedHomeStore?.dispatch(SharedHomeIntent.ChannelCreated(channel))
+                                        sharedHomeStore?.dispatch(SharedHomeIntent.Refresh)
+                                    }
+                                    is DataResult.Empty -> {
+                                        markResult = DataResult.Error(ScreenError(code = "channel_create_empty", retryable = true))
+                                    }
+                                    is DataResult.Error -> markResult = createResult
+                                    is DataResult.NoPermission -> markResult = createResult
                                 }
-                        ) {
+                            }
+                        }
+                        val created = createdChannel
+                        if (created != null) {
+                            val bridgeOutcome =
+                                actionCardSlackBridge.applyAfterChannelCreated(
+                                    networkClient = actionCardNetworkClient,
+                                    serverId = actionCardServerId,
+                                    channel = created,
+                                    visibility = visibility,
+                                )
+                            if (bridgeOutcome is CreateChannelSlackBridgeApplyResult.PartialFailure) {
+                                dialogStates.createChannel.value =
+                                    submittingState.copy(
+                                        submitting = false,
+                                        errorMessage = null,
+                                        errorTraceId = bridgeOutcome.traceId,
+                                    )
+                                actionCardHaptics.result(false)
+                                return@launch
+                            }
+                            markResult =
+                                dataSource.markChannelCreateActionCardExecuted(
+                                    messageId = liveState.messageId,
+                                    card = liveState.card,
+                                    channel = created,
+                                    fallbackName = trimmedName,
+                                )
+                        }
+                        when (val result = markResult) {
                             is DataResult.Content -> {
-                                threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(state.messageId, result.data))
+                                threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(liveState.messageId, result.data))
                                 dialogStates.createChannel.value = null
                                 actionCardHaptics.result(true)
-                                bridge.toast(labels.actionCardSuccessLabels[state.card.type] ?: labels.genericActionCardSuccessLabel)
+                                bridge.toast(labels.actionCardSuccessLabels[liveState.card.type] ?: labels.genericActionCardSuccessLabel)
                             }
-                            is DataResult.Empty -> {
-                                if (createdChannel != null) {
+                            is DataResult.Empty,
+                            null -> {
+                                if (created != null) {
                                     dialogStates.createChannel.value = null
                                 } else {
                                     dialogStates.createChannel.value =
                                         submittingState.copy(
                                             submitting = false,
-                                            errorMessage = labels.actionCardFailureLabels[state.card.type] ?: labels.genericActionCardFailureLabel,
+                                            errorMessage = labels.actionCardFailureLabels[liveState.card.type] ?: labels.genericActionCardFailureLabel,
                                         )
                                     actionCardHaptics.result(false)
                                 }
                             }
                             is DataResult.Error -> {
-                                if (createdChannel != null) {
-                                    dialogStates.createChannel.value = null
-                                } else if (result.error.isActionCardExpiredRefusal()) {
-                                    threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(state.messageId, state.card.markedExpired()))
+                                if (result.error.isActionCardExpiredRefusal()) {
+                                    threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(liveState.messageId, liveState.card.markedExpired()))
                                     dialogStates.createChannel.value = null
                                     actionCardHaptics.result(false)
                                 } else if (
                                     redrawActionCardOnVersionMismatch(
                                         scope = coroutineScope,
                                         error = result.error,
-                                        applyCard = { card -> threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(state.messageId, card)) },
-                                        rereadCard = { dataSource.rereadActionCard(state.messageId, payload.actionCardRereadChannelId()) },
+                                        applyCard = { card -> threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(liveState.messageId, card)) },
+                                        rereadCard = { dataSource.rereadActionCard(liveState.messageId, payload.actionCardRereadChannelId()) },
                                     )
                                 ) {
-                                    // Changed since drawn (409 CONFIRMATION_VERSION_MISMATCH): nothing was created; the card is
-                                    // drawn as it is now and the dialog, drawn from the old one, closes. Never pressed again here.
+                                    // Changed since drawn (409 CONFIRMATION_VERSION_MISMATCH): the card is drawn as it
+                                    // is now and the dialog closes. Never pressed again here.
                                     dialogStates.createChannel.value = null
                                     actionCardHaptics.result(false)
                                     bridge.toast(labels.actionCardChangedLabel)
+                                } else if (created != null) {
+                                    dialogStates.createChannel.value = null
                                 } else {
                                     actionCardHaptics.result(false)
                                     val collision = result.error.archivedNameCollisionOrNull()
@@ -948,7 +1026,7 @@ internal fun ThreadChannelActionDialogsHost(
                                                     null
                                                 } else {
                                                     result.error.serverMessage?.takeIf { it.isNotBlank() }
-                                                        ?: labels.actionCardFailureLabels[state.card.type]
+                                                        ?: labels.actionCardFailureLabels[liveState.card.type]
                                                         ?: labels.genericActionCardFailureLabel
                                                 },
                                             errorTraceId = result.error.traceId,
@@ -960,27 +1038,45 @@ internal fun ThreadChannelActionDialogsHost(
                                     dialogStates.createChannel.value = null
                                     return@launch
                                 }
-                                if (createdChannel != null) {
+                                if (created != null) {
                                     dialogStates.createChannel.value = null
                                 } else {
                                     dialogStates.createChannel.value =
                                         submittingState.copy(
                                             submitting = false,
-                                            errorMessage = labels.actionCardFailureLabels[state.card.type] ?: labels.genericActionCardFailureLabel,
+                                            errorMessage = labels.actionCardFailureLabels[liveState.card.type] ?: labels.genericActionCardFailureLabel,
                                             errorTraceId = result.blocker.traceId,
                                         )
                                     actionCardHaptics.result(false)
                                 }
                             }
                         }
-                        createdChannel?.let { channel ->
+                        created?.let { channel ->
                             openConversationIdentity(
                                 channel.toThreadLaunchConversationIdentity(),
                                 "action_card_created_channel_open",
                             )
                         }
+                    } catch (cancellation: kotlinx.coroutines.CancellationException) {
+                        throw cancellation
+                    } catch (_: Throwable) {
+                        if (createdChannel != null && actionCardSlackBridge.createdChannelForBridge == null) {
+                            dialogStates.createChannel.value = null
+                        } else {
+                            dialogStates.createChannel.value =
+                                submittingState.copy(
+                                    submitting = false,
+                                    errorMessage =
+                                        if (actionCardSlackBridge.createdChannelForBridge != null) {
+                                            null
+                                        } else {
+                                            labels.actionCardFailureLabels[liveState.card.type] ?: labels.genericActionCardFailureLabel
+                                        },
+                                )
+                        }
+                        actionCardHaptics.result(false)
                     } finally {
-                        pendingActionCardIds.value = pendingActionCardIds.value - state.messageId
+                        pendingActionCardIds.value = pendingActionCardIds.value - liveState.messageId
                     }
                 }
             },
