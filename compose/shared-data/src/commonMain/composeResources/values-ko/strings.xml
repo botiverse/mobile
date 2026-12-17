@@ -5213,6 +5213,9 @@
     <string name="agent_migration_error_target_disk_full_with_sizes">대상 컴퓨터의 여유 공간은 %1$s이지만 이 마이그레이션에는 최소 %2$s가 필요해요. 작업 공간과 에이전트가 계속 작업할 공간이 필요하기 때문이에요. 디스크 공간을 확보하거나 다른 컴퓨터를 선택해 주세요.</string>
     <string name="agent_migration_error_target_disk_full_named">%1$s의 여유 공간은 %2$s이지만 이 마이그레이션에는 최소 %3$s가 필요해요. 작업 공간과 에이전트가 계속 작업할 공간이 필요하기 때문이에요. %1$s의 디스크 공간을 확보하거나 다른 컴퓨터를 선택해 주세요.</string>
     <string name="agent_migration_error_key_path_unreadable">원본 컴퓨터에 MEMORY.md 또는 notes/를 읽을 권한이 없어요. 이 둘은 항상 에이전트와 함께 옮겨야 하므로 마이그레이션을 중단했어요. 아무것도 옮기지 않았어요. 파일 권한을 고친 뒤 마이그레이션을 다시 시작하세요.</string>
+    <string name="agent_migration_error_target_place_failed">대상 컴퓨터가 에이전트 파일을 디스크에 옮겨 놓지 못했어요. 디스크 여유 공간이 있고 Raft 폴더에 쓸 수 있는지 확인한 뒤 다시 시도하세요.</string>
+    <string name="agent_migration_error_target_place_failed_with_detail">대상 컴퓨터가 에이전트 파일을 디스크에 옮겨 놓지 못했어요 (%1$s). 디스크 여유 공간이 있고 Raft 폴더에 쓸 수 있는지 확인한 뒤 다시 시도하세요.</string>
+    <string name="agent_migration_error_target_place_failed_cross_drive">대상 컴퓨터가 에이전트 파일을 옮겨 놓지 못했어요 (%1$s). Raft 폴더 안의 agents 폴더와 migrations 폴더가 같은 드라이브에 있는지 확인한 뒤 다시 시도하세요.</string>
     <string name="agent_migration_abort_prep_deadline">원본 컴퓨터의 워크스페이스 준비가 진행되지 않은 채 기한이 지났어요. 원본 컴퓨터가 온라인인지 확인한 뒤 다시 시도해 주세요.</string>
     <string name="agent_migration_abort_transfer_deadline">워크스페이스 전송이 기한 내에 끝나지 않았어요. 두 컴퓨터가 계속 온라인 상태인지, 대상 컴퓨터에 디스크 여유 공간이 충분한지 확인한 뒤 다시 시도해 주세요.</string>
     <string name="agent_migration_abort_arrival_deadline">대상 컴퓨터가 기한 내에 워크스페이스 설치를 마치지 못했어요. 대상 컴퓨터가 실행 중이고 디스크 여유 공간이 충분한지 확인한 뒤 다시 시도해 주세요.</string>

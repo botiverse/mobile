@@ -90,6 +90,9 @@ import kotlinx.serialization.json.longOrNull
     ErrorTargetDiskFullWithSizes,
     ErrorTargetDiskFullNamed,
     ErrorKeyPathUnreadable,
+    ErrorTargetPlaceFailed,
+    ErrorTargetPlaceFailedWithDetail,
+    ErrorTargetPlaceFailedCrossDrive,
     AbortPrepDeadline,
     AbortTransferDeadline,
     AbortArrivalDeadline,
@@ -536,6 +539,7 @@ private fun builtMessage(code: String, input: MigrationErrorInput): List<Migrati
         "SOURCE_COMPUTER_OFFLINE" -> listOf(sourceOfflineMessage(input))
         AgentMigrationErrorCodes.TargetRuntimeDetectionPending -> listOf(targetRuntimeDetectionMessage(input))
         AgentMigrationErrorCodes.TargetDiskFull -> listOf(targetDiskFullMessage(input))
+        AgentMigrationErrorCodes.TargetWorkspacePlaceFailed -> listOf(targetPlaceFailedMessage(input))
         "TARGET_RUNTIME_NOT_READY" -> listOf(targetRuntimeNotReadyMessage(input))
         "MIGRATION_OBJECT_STORE_BUNDLE_TOO_LARGE" -> listOf(bundleTooLarge(input.rawMessage))
         "MIGRATION_OBJECT_STORE_MANIFEST_TOO_LARGE" -> listOf(manifestTooLarge(input.rawMessage))
@@ -569,6 +573,29 @@ private fun targetDiskFullMessage(input: MigrationErrorInput): MigrationText {
         MigrationText(MigrationCopy.ErrorTargetDiskFullNamed, listOf(computer, available, required))
     } else {
         MigrationText(MigrationCopy.ErrorTargetDiskFullWithSizes, listOf(available, required))
+    }
+}
+
+private val TARGET_PLACE_FAILED_DETAIL = Regex("^(E[A-Z0-9_]{1,40}): ([^,\\r\\n]{1,120})")
+
+/**
+ * Web `targetPlaceFailedMessage` (`slock#19413` / cs141): the target's own disk refused the
+ * workspace (`EXDEV: cross-device link not permitted, rename '<from>' -> '<to>'`). Only the errno
+ * and its text before the first comma are shown, never the paths.
+ */
+private fun targetPlaceFailedMessage(input: MigrationErrorInput): MigrationText {
+    val raw = input.rawMessage ?: return MigrationText(MigrationCopy.ErrorTargetPlaceFailed)
+    val match = TARGET_PLACE_FAILED_DETAIL.find(raw) ?: return MigrationText(MigrationCopy.ErrorTargetPlaceFailed)
+    val errno = match.groupValues[1]
+    val description = match.groupValues[2].trim()
+    if (description.isEmpty() || hasControlCharacters(description)) {
+        return MigrationText(MigrationCopy.ErrorTargetPlaceFailed)
+    }
+    val detail = "$errno: $description"
+    return if (errno == "EXDEV") {
+        MigrationText(MigrationCopy.ErrorTargetPlaceFailedCrossDrive, listOf(detail))
+    } else {
+        MigrationText(MigrationCopy.ErrorTargetPlaceFailedWithDetail, listOf(detail))
     }
 }
 

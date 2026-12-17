@@ -5429,6 +5429,9 @@
     <string name="agent_migration_error_target_disk_full_with_sizes">移行先のコンピューターの空き容量は %1$s ですが、この移行には少なくとも %2$s が必要です（ワークスペースと、エージェントが作業を続けるための空き容量）。空き容量を確保するか、別のコンピューターを選んでください。</string>
     <string name="agent_migration_error_target_disk_full_named">%1$s の空き容量は %2$s ですが、この移行には少なくとも %3$s が必要です（ワークスペースと、エージェントが作業を続けるための空き容量）。%1$s の空き容量を確保するか、別のコンピューターを選んでください。</string>
     <string name="agent_migration_error_key_path_unreadable">移行元のコンピューターに MEMORY.md または notes/ を読み取る権限がありません。これらは必ずエージェントと一緒に移動するため、移行を停止しました。何も移動していません。ファイルの権限を直してから、もう一度移行を開始してください。</string>
+    <string name="agent_migration_error_target_place_failed">移行先のコンピューターがエージェントのファイルをディスク上の所定の場所に移動できませんでした。空き容量があり、Raft フォルダーに書き込めることを確認してから、もう一度お試しください。</string>
+    <string name="agent_migration_error_target_place_failed_with_detail">移行先のコンピューターがエージェントのファイルをディスク上の所定の場所に移動できませんでした（%1$s）。空き容量があり、Raft フォルダーに書き込めることを確認してから、もう一度お試しください。</string>
+    <string name="agent_migration_error_target_place_failed_cross_drive">移行先のコンピューターがエージェントのファイルを所定の場所に移動できませんでした（%1$s）。Raft フォルダー内の agents フォルダーと migrations フォルダーが同じドライブにあることを確認してから、もう一度お試しください。</string>
     <string name="agent_migration_abort_prep_deadline">移行元のコンピューターでのワークスペースの準備が停滞し、期限内に完了しませんでした。移行元がオンラインであることを確認してから、もう一度お試しください。</string>
     <string name="agent_migration_abort_transfer_deadline">ワークスペースの転送が期限内に完了しませんでした。両方のコンピューターがオンラインのままで、移行先に十分なディスクの空き容量があることを確認してから、もう一度お試しください。</string>
     <string name="agent_migration_abort_arrival_deadline">移行先のコンピューターで、ワークスペースのインストールが期限内に完了しませんでした。移行先が実行中で、十分なディスクの空き容量があることを確認してから、もう一度お試しください。</string>

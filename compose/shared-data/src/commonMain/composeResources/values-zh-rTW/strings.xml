@@ -5213,6 +5213,9 @@
     <string name="agent_migration_error_target_disk_full_with_sizes">目標電腦只有 %1$s 可用空間，但這次遷移至少需要 %2$s：工作區本身，加上 agent 繼續工作所需的空間。請先釋放它的磁碟空間，或選擇另一台電腦。</string>
     <string name="agent_migration_error_target_disk_full_named">%1$s 只有 %2$s 可用空間，但這次遷移至少需要 %3$s：工作區本身，加上 agent 繼續工作所需的空間。請先釋放 %1$s 的磁碟空間，或選擇另一台電腦。</string>
     <string name="agent_migration_error_key_path_unreadable">來源電腦沒有權限讀取 MEMORY.md 或 notes/，這兩項必須隨 agent 一起遷移，所以遷移已停止，沒有移動任何內容。請修正檔案權限後重新開始遷移。</string>
+    <string name="agent_migration_error_target_place_failed">目標電腦沒能把 agent 的檔案放到磁碟上的位置。請確認它有可用磁碟空間、可以寫入 Raft 資料夾，然後重試。</string>
+    <string name="agent_migration_error_target_place_failed_with_detail">目標電腦沒能把 agent 的檔案放到磁碟上的位置（%1$s）。請確認它有可用磁碟空間、可以寫入 Raft 資料夾，然後重試。</string>
+    <string name="agent_migration_error_target_place_failed_cross_drive">目標電腦沒能把 agent 的檔案放到位（%1$s）。請確認它 Raft 資料夾裡的 agents 和 migrations 資料夾在同一個磁碟上，然後重試。</string>
     <string name="agent_migration_abort_prep_deadline">來源電腦上的工作區準備作業在期限前就停止進展。請確認來源電腦已上線，然後再試一次。</string>
     <string name="agent_migration_abort_transfer_deadline">工作區傳輸未能在期限內完成。請確認兩台電腦都保持上線，且目標電腦有足夠的可用磁碟空間，然後再試一次。</string>
     <string name="agent_migration_abort_arrival_deadline">目標電腦未能在期限內完成工作區安裝。請確認目標電腦正在執行，且有足夠的可用磁碟空間，然後再試一次。</string>

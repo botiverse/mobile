@@ -5429,6 +5429,9 @@
     <string name="agent_migration_error_target_disk_full_with_sizes">目标计算机只有 %1$s 空闲空间，但本次迁移至少需要 %2$s：工作区本身，加上 agent 继续工作所需的空间。请先释放它的磁盘空间，或选择另一台计算机。</string>
     <string name="agent_migration_error_target_disk_full_named">%1$s 只有 %2$s 空闲空间，但本次迁移至少需要 %3$s：工作区本身，加上 agent 继续工作所需的空间。请先释放 %1$s 的磁盘空间，或选择另一台计算机。</string>
     <string name="agent_migration_error_key_path_unreadable">源电脑没有权限读取 MEMORY.md 或 notes/，这两项必须随 agent 一起迁移，所以迁移已停止，没有移动任何内容。请修正文件权限后重新开始迁移。</string>
+    <string name="agent_migration_error_target_place_failed">目标计算机没能把 agent 的文件放到磁盘上的位置。请确认它有空闲磁盘空间、可以写入 Raft 文件夹，然后重试。</string>
+    <string name="agent_migration_error_target_place_failed_with_detail">目标计算机没能把 agent 的文件放到磁盘上的位置（%1$s）。请确认它有空闲磁盘空间、可以写入 Raft 文件夹，然后重试。</string>
+    <string name="agent_migration_error_target_place_failed_cross_drive">目标计算机没能把 agent 的文件放到位（%1$s）。请确认它 Raft 文件夹里的 agents 和 migrations 文件夹在同一个磁盘上，然后重试。</string>
     <string name="agent_migration_abort_prep_deadline">源计算机上的工作区准备在截止时间前停止了进展。请确认源计算机在线，然后重试。</string>
     <string name="agent_migration_abort_transfer_deadline">工作区传输未能在截止时间前完成。请确认两台计算机保持在线、且目标有足够空闲磁盘空间，然后重试。</string>
     <string name="agent_migration_abort_arrival_deadline">目标计算机未能在截止时间前完成工作区安装。请确认目标计算机正在运行且有足够空闲磁盘空间，然后重试。</string>
