@@ -124,9 +124,10 @@ class ThreadHeaderOriginalTitleTest {
                 authorHandle = "alice",
                 externalAuthor =
                     ExternalMessageAuthor(
-                        provider = "slack",
-                        externalUserId = "U12345",
                         displayName = "Alice from Slack",
+                        provider = "slack",
+                        actorKind = "user",
+                        externalActorId = "U12345",
                     ),
             ).copy(authorId = "ext-proj-1", authorKind = "external")
         val shown = resolve(slackOrigin) as ThreadHeaderOriginal.Shown
