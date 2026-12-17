@@ -517,7 +517,7 @@ class ActivityLatestRepliesTest {
     fun storeRespectsDiagnosticFeatureFlagOverridesForActivityReplyLine() = runTest {
         val serverId = ServerId("server-1")
         val initialRow =
-            channelItem(
+            channelRow(
                 lastMessageId = "m1",
                 latestMessageReplies = sampleReplies(parentMessageId = "m1", count = 1, latestMessageId = "r1", preview = "first"),
             )
@@ -559,10 +559,14 @@ class ActivityLatestRepliesTest {
                     ok("""{"evaluations":[{"key":"$ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY","enabled":false,"reason":"server_rule"}]}""")
                 )
             )
-        serverFlagsOff.refresh(serverId, force = true)
+        serverFlagsOff.prefetch(serverId)
         assertFalse(serverFlagsOff.isActivityReplyLineEnabled(serverId))
 
-        val registry = DiagnosticFeatureFlagOverrideRegistry(ReadStateV1DiagnosticOverrideController())
+        val registry =
+            DiagnosticFeatureFlagOverrideRegistry(
+                nowMillis = { 1000L },
+                readStateController = ReadStateV1DiagnosticOverrideController(nowMillis = { 1000L }),
+            )
         registry.configureEntitlement(true)
 
         val storeServerOff =
@@ -604,7 +608,7 @@ class ActivityLatestRepliesTest {
                     ok("""{"evaluations":[{"key":"$ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY","enabled":true,"reason":"server_rule"}]}""")
                 )
             )
-        serverFlagsOn.refresh(serverId, force = true)
+        serverFlagsOn.prefetch(serverId)
         assertTrue(serverFlagsOn.isActivityReplyLineEnabled(serverId))
 
         registry.setMode(ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff)
@@ -688,7 +692,7 @@ class ActivityLatestRepliesTest {
         assertEquals(indexed, context.dmPeersByPeerId)
 
         val row =
-            channelItem(
+            channelRow(
                 lastMessageId = "m1",
                 latestMessageReplies =
                     sampleReplies(
