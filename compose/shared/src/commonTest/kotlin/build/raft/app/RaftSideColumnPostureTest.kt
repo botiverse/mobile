@@ -15,6 +15,7 @@ import build.raft.app.shell.appShellSidebarCanCollapse
 import build.raft.app.shell.raftDuoSidebarToggleDisplay
 import build.raft.app.shell.raftDuoWideUsesVerticalTabBar
 import build.raft.app.shell.raftServerMenuAnchorMaxWidth
+import build.raft.app.shell.raftServerMenuAnchorMinWidth
 import build.raft.app.shell.raftSideColumnSystemSymbol
 import build.raft.app.shell.toRaftAdaptivePaneEventOrNull
 import build.raft.app.shell.toRaftSideColumnPosture
@@ -257,11 +258,16 @@ class RaftSideColumnPostureTest {
     }
 
     @Test
-    fun `side column server popover uses wider 360dp width while top bar and rail keep 256dp`() {
+    fun `side column server popover uses 256dp min and 360dp max width while top bar and rail keep 256dp`() {
+        assertEquals(RaftServerMenuTopBarWidth, raftServerMenuAnchorMinWidth(RaftServerMenuAnchor.SideColumn))
+        assertEquals(256.dp, RaftServerMenuTopBarWidth)
         assertEquals(RaftServerMenuSideColumnWidth, raftServerMenuAnchorMaxWidth(RaftServerMenuAnchor.SideColumn))
         assertEquals(360.dp, RaftServerMenuSideColumnWidth)
+        assertEquals(RaftServerMenuTopBarWidth, raftServerMenuAnchorMinWidth(RaftServerMenuAnchor.TopBar))
         assertEquals(RaftServerMenuTopBarWidth, raftServerMenuAnchorMaxWidth(RaftServerMenuAnchor.TopBar))
+        assertEquals(RaftServerMenuTopBarWidth, raftServerMenuAnchorMinWidth(RaftServerMenuAnchor.RailHeader))
         assertEquals(RaftServerMenuTopBarWidth, raftServerMenuAnchorMaxWidth(RaftServerMenuAnchor.RailHeader))
+        assertNull(raftServerMenuAnchorMinWidth(RaftServerMenuAnchor.BottomBar))
         assertNull(raftServerMenuAnchorMaxWidth(RaftServerMenuAnchor.BottomBar))
     }
 

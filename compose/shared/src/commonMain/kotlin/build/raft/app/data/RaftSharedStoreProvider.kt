@@ -3704,6 +3704,17 @@ internal class RaftSharedStoreProvider private constructor(
     private fun taskWaitingOnYouEnabled(serverId: String): Boolean =
         serverFeatureFlags.isTaskWaitingOnYouEnabled(ServerId(serverId))
 
+    /**
+     * Effective `activity_reply_line_v0` (#wg-mobile-sync:#556) for [serverId], combining the
+     * server flag with any entitled process-local Diagnostics override.
+     */
+    private fun activityReplyLineEnabled(serverId: String): Boolean =
+        resolveEffectiveActivityReplyLineFlag(
+            serverFeatureFlags = serverFeatureFlags,
+            registry = ProcessDiagnosticFeatureFlagOverrides.registry,
+            serverId = serverId,
+        )
+
     /** Local Home + ThreadPayload metadata for unlisted `thread:updated` frames (#proj-mobile:#163). */
     private fun knownThreadContextForActivity(
         scope: RaftShellStoreScope,
@@ -5729,7 +5740,7 @@ internal class RaftSharedStoreProvider private constructor(
                 activityDoneTraceSink = RaftClientTraceEvents::emitActivityDoneTrace,
                 inboxRowPositionEnabled = ::inboxRowPositionEnabled,
                 peopleActivityRowsEnabled = { serverId -> serverFeatureFlags.isPeopleActivityRowsEnabled(ServerId(serverId)) },
-                activityReplyLineEnabled = { serverId -> serverFeatureFlags.isActivityReplyLineEnabled(ServerId(serverId)) },
+                activityReplyLineEnabled = ::activityReplyLineEnabled,
                 onSyncPullHint = ::requestRealtimeSyncPull,
                 syncInboxRowsEnabled = ::syncInboxRowsEnabled,
                 knownThreadContext = { serverId, threadChannelId, parentMessageId, parentChannelId ->

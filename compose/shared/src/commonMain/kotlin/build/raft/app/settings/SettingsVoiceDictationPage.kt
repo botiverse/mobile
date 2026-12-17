@@ -278,6 +278,11 @@ internal fun SettingsGameControllerPushToTalkCard() {
 
     val prefs by GameControllerPushToTalkRuntime.preferences.collectAsState()
     val runtimeState by GameControllerPushToTalkRuntime.state.collectAsState()
+    LaunchedEffect(runtimeState.hasConnectedController) {
+        if (!runtimeState.hasConnectedController && runtimeState.bindModeActive) {
+            GameControllerPushToTalkRuntime.cancelBindMode()
+        }
+    }
     val customButton = prefs.customButton
     val triggerLabel =
         when {

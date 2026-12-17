@@ -956,14 +956,20 @@ class GameControllerPushToTalkTest {
         GameControllerPushToTalkRuntime.setHasConnectedController(true)
         assertTrue(GameControllerPushToTalkRuntime.state.value.hasConnectedController)
 
-        // Updating connection state preserves unrelated flags like bindModeActive.
+        // Transitioning hasConnectedController to false cancels active Bind Mode so it never stays stuck.
         GameControllerPushToTalkRuntime.startBindMode()
         assertTrue(GameControllerPushToTalkRuntime.state.value.bindModeActive)
         GameControllerPushToTalkRuntime.setHasConnectedController(false)
         assertFalse(GameControllerPushToTalkRuntime.state.value.hasConnectedController)
+        assertFalse(GameControllerPushToTalkRuntime.state.value.bindModeActive)
+
+        // Connecting a controller while Bind Mode is already active keeps Bind Mode open.
+        GameControllerPushToTalkRuntime.startBindMode()
+        assertTrue(GameControllerPushToTalkRuntime.state.value.bindModeActive)
+        GameControllerPushToTalkRuntime.setHasConnectedController(true)
+        assertTrue(GameControllerPushToTalkRuntime.state.value.hasConnectedController)
         assertTrue(GameControllerPushToTalkRuntime.state.value.bindModeActive)
 
-        GameControllerPushToTalkRuntime.setHasConnectedController(true)
         GameControllerPushToTalkRuntime.resetForTests(repository = repo, foregroundProvider = { true })
         assertFalse(GameControllerPushToTalkRuntime.state.value.hasConnectedController)
 
@@ -973,6 +979,51 @@ class GameControllerPushToTalkTest {
         assertTrue(isAndroidGamepadOrJoystickSource(ANDROID_INPUT_SOURCE_GAMEPAD or ANDROID_INPUT_SOURCE_DPAD))
         assertFalse(isAndroidGamepadOrJoystickSource(ANDROID_INPUT_SOURCE_KEYBOARD))
         assertFalse(isAndroidGamepadOrJoystickSource(ANDROID_INPUT_SOURCE_DPAD))
+    }
+
+    @Test
+    fun controllerDisconnectCancelsActiveBindModeAndNotifiesPlatformObserver() {
+        val store = InMemoryPreferenceStore()
+        val repo = KeyValueGameControllerPushToTalkSettingsRepository(store)
+        GameControllerPushToTalkRuntime.resetForTests(repository = repo, foregroundProvider = { true })
+
+        val observedBindStates = mutableListOf<Boolean>()
+        GameControllerPushToTalkRuntime.setPlatformConfigObserver { _, bindModeActive ->
+            observedBindStates.add(bindModeActive)
+        }
+        assertEquals(listOf(false), observedBindStates)
+
+        // 1. Disconnecting the last controller (`hasConnectedController` -> false) cancels Bind Mode and notifies observer.
+        GameControllerPushToTalkRuntime.setHasConnectedController(true)
+        GameControllerPushToTalkRuntime.startBindMode()
+        assertTrue(GameControllerPushToTalkRuntime.state.value.bindModeActive)
+        assertEquals(listOf(false, true), observedBindStates)
+
+        // Single-controller disconnect while another controller stays connected keeps Bind Mode active.
+        GameControllerPushToTalkRuntime.onControllerDisconnected("ios:gc:1")
+        assertTrue(GameControllerPushToTalkRuntime.state.value.bindModeActive)
+        assertEquals(listOf(false, true), observedBindStates)
+
+        // When no controller remains connected, setHasConnectedController(false) cancels Bind Mode and notifies observer.
+        GameControllerPushToTalkRuntime.setHasConnectedController(false)
+        assertFalse(GameControllerPushToTalkRuntime.state.value.bindModeActive)
+        assertEquals(listOf(false, true, false), observedBindStates)
+
+        // 2. Wildcard disconnect (`onControllerDisconnected(null)`) also cancels active Bind Mode and notifies observer.
+        GameControllerPushToTalkRuntime.setHasConnectedController(true)
+        GameControllerPushToTalkRuntime.startBindMode()
+        assertTrue(GameControllerPushToTalkRuntime.state.value.bindModeActive)
+        GameControllerPushToTalkRuntime.onControllerDisconnected(null)
+        assertFalse(GameControllerPushToTalkRuntime.state.value.bindModeActive)
+        assertEquals(listOf(false, true, false, true, false), observedBindStates)
+
+        // 3. Keyed disconnect when no controller is marked connected also cancels active Bind Mode.
+        GameControllerPushToTalkRuntime.setHasConnectedController(false)
+        GameControllerPushToTalkRuntime.startBindMode()
+        assertTrue(GameControllerPushToTalkRuntime.state.value.bindModeActive)
+        GameControllerPushToTalkRuntime.onControllerDisconnected("android:device:7")
+        assertFalse(GameControllerPushToTalkRuntime.state.value.bindModeActive)
+        assertEquals(listOf(false, true, false, true, false, true, false), observedBindStates)
     }
 
     @Test

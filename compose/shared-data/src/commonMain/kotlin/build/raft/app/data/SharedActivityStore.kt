@@ -546,9 +546,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      */
     private val peopleActivityRowsEnabled: (serverId: String) -> Boolean = { false },
     /**
-     * `activity_reply_line_v0` (`#wg-mobile-sync:#556`, botiverse/slock `#19378`/`#19397`): per
-     * server, default OFF. When OFF, live `thread:updated`, retraction, hidden-for-me, and read
-     * updates perform zero extra reply-line state work.
+     * Effective `activity_reply_line_v0` (`#wg-mobile-sync:#556`, botiverse/slock `#19378`/`#19397`)
+     * for a server (combining the server flag with any entitled Diagnostics override via
+     * [resolveEffectiveActivityReplyLineFlag]): default OFF. When OFF, live `thread:updated`,
+     * retraction, hidden-for-me, and read updates perform zero extra reply-line state work.
      */
     private val activityReplyLineEnabled: (serverId: String) -> Boolean = { false },
     /** See [ActivityRowRereadDelayMillis]; injectable for virtual time. */
