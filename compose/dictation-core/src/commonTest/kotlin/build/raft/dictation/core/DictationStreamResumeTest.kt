@@ -545,6 +545,10 @@ class DictationStreamResumeTest {
                         streamTransport = { _, _ -> FakeSocket().also { sockets += it } },
                         audioSourceProvider = { audio },
                         httpTransport = httpTransport,
+                        httpFallbackGateCache =
+                            DictationHttpFallbackGateCache().apply {
+                                record("srv-1", httpFallback = true, opusAllowed = false, nowMs = testScheduler.currentTime)
+                            },
                         clock = DictationClock { testScheduler.currentTime },
                         onEvent = { ev -> if (ev is DictationEvent.SessionFinished) summaries += ev.summary },
                         resumeRandom = { 0.5 },
@@ -584,10 +588,8 @@ class DictationStreamResumeTest {
         runCurrent()
 
         assertFalse(engine.state.value.reconnecting)
-        // Mic stays recording locally for HTTP fallback; on stop, uploads with resume headers!
-        assertEquals(0, audio.stopCalls)
-        engine.stop(DictationStopReason.Button)
-        runCurrent()
+        // Terminal `max` gives up immediately and hands off to HTTP fallback with all 3 resume headers.
+        assertEquals(1, audio.stopCalls)
 
         assertEquals(1, httpTransport.posts.size)
         val headers = httpTransport.posts[0].second.toMap()
@@ -629,6 +631,10 @@ class DictationStreamResumeTest {
                         streamTransport = { _, _ -> FakeSocket().also { sockets += it } },
                         audioSourceProvider = { audio },
                         httpTransport = httpTransport,
+                        httpFallbackGateCache =
+                            DictationHttpFallbackGateCache().apply {
+                                record("srv-1", httpFallback = true, opusAllowed = false, nowMs = testScheduler.currentTime)
+                            },
                         clock = DictationClock { testScheduler.currentTime },
                         onEvent = { ev -> if (ev is DictationEvent.SessionFinished) summaries += ev.summary },
                         resumeRandom = { 0.5 },

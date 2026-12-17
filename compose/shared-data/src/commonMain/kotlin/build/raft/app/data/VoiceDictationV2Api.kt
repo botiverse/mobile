@@ -413,7 +413,10 @@ fun parseVoiceDictationV2PermitRefusal(response: HomeNetworkResponse): VoiceDict
             errorCode = root?.strictString("errorCode"),
             error = root?.strictString("error"),
         )?.lowercase()
-    val rawServerMessage = sanitizeDictationResumeSecrets(usableServerRefusalMessage(root?.strictString("error")))
+    fun sanitizedRefusalMessage(raw: String?): String? =
+        sanitizeDictationResumeSecrets(usableServerRefusalMessage(raw))
+
+    val rawServerMessage = sanitizedRefusalMessage(root?.strictString("error"))
 
     val bodyRetryAfter = root?.strictInt("retryAfterSeconds")?.takeIf { it > 0 }
     val headerRetryAfter =
@@ -442,7 +445,7 @@ fun parseVoiceDictationV2PermitRefusal(response: HomeNetworkResponse): VoiceDict
                 }
             VoiceDictationV2PermitFailure.Disabled(
                 traceId = traceId,
-                serverMessage = usableServerRefusalMessage(dto?.error) ?: rawServerMessage,
+                serverMessage = sanitizedRefusalMessage(dto?.error) ?: rawServerMessage,
             )
         }
 
@@ -467,7 +470,7 @@ fun parseVoiceDictationV2PermitRefusal(response: HomeNetworkResponse): VoiceDict
                     dto?.retryAfterSeconds?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()
                         ?: fallbackRetryAfterSeconds,
                 traceId = traceId,
-                serverMessage = usableServerRefusalMessage(dto?.error) ?: rawServerMessage,
+                serverMessage = sanitizedRefusalMessage(dto?.error) ?: rawServerMessage,
             )
         }
 
@@ -481,7 +484,7 @@ fun parseVoiceDictationV2PermitRefusal(response: HomeNetworkResponse): VoiceDict
                     dto?.retryAfterSeconds?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()
                         ?: fallbackRetryAfterSeconds,
                 traceId = traceId,
-                serverMessage = usableServerRefusalMessage(dto?.error) ?: rawServerMessage,
+                serverMessage = sanitizedRefusalMessage(dto?.error) ?: rawServerMessage,
             )
         }
 
@@ -492,7 +495,7 @@ fun parseVoiceDictationV2PermitRefusal(response: HomeNetworkResponse): VoiceDict
                 }
             VoiceDictationV2PermitFailure.Unavailable(
                 traceId = traceId,
-                serverMessage = usableServerRefusalMessage(dto?.error) ?: rawServerMessage,
+                serverMessage = sanitizedRefusalMessage(dto?.error) ?: rawServerMessage,
             )
         }
 
@@ -503,7 +506,7 @@ fun parseVoiceDictationV2PermitRefusal(response: HomeNetworkResponse): VoiceDict
                 }
             VoiceDictationV2PermitFailure.InvalidRequest(
                 traceId = traceId,
-                serverMessage = usableServerRefusalMessage(dto?.error) ?: rawServerMessage,
+                serverMessage = sanitizedRefusalMessage(dto?.error) ?: rawServerMessage,
             )
         }
 

@@ -456,7 +456,15 @@ class VoiceDictationStreamResumeControllerTest {
                 streamConnector = connector,
                 scope = backgroundScope,
                 audioRecorderProvider = { recorder },
+                stopPostRollMs = 0L,
                 httpUploader = httpUploader,
+                httpFallbackGateCache =
+                    VoiceDictationHttpFallbackGateCache().apply {
+                        record("srv-1", httpFallback = true, opusAllowed = false, nowMs = testScheduler.currentTime)
+                    },
+                encoderDispatcher = null,
+                onDiagnosticLog = { _, _ -> },
+                reusablePool = null,
                 nowMillis = { testScheduler.currentTime },
                 onSessionTelemetry = { _, summary -> summaries += summary },
             )

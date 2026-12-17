@@ -1204,7 +1204,6 @@ class DictationEngine(
                     config.minRecordingMs > 0L &&
                     !session.hasNonBlankTranscript &&
                     !session.reconnecting &&
-                    !session.wasEverReady &&
                     elapsedRecordingMs < config.minRecordingMs
             if (!session.recorderNeedsStop) {
                 abortImmediately = true
