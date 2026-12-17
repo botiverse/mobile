@@ -2865,6 +2865,7 @@ internal class RaftSharedStoreProvider private constructor(
         MachineStatusAgentRefresher(
             scope = threadSendScope,
             storesForActiveServer = ::activeServerMembersStoresForMachineStatus,
+            jitterMillis = { kotlin.random.Random.nextLong(0L, MachineStatusAgentRefresher.DEFAULT_MAX_JITTER_MILLIS + 1L) },
             logger = sharedInfoLogger("SlockPresence", "machine_status_agents_refresh"),
         )
     }
