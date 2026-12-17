@@ -2,6 +2,8 @@ package build.raft.app
 
 import build.raft.designsystem.text.rememberRaftAutospaced
 import build.raft.app.data.ActivityLatestRepliesState
+import build.raft.app.data.ActivityReplyLayout
+import build.raft.app.data.activityReplyLayoutOf
 import build.raft.app.data.ActivityObjectRow
 import build.raft.app.data.ActivityObjectEventVerb
 import build.raft.app.data.ArtifactKind
@@ -244,11 +246,19 @@ internal data class ActivityConversationListContext(
     /** Whether `activity_reply_line_v0` is enabled for this server (fail-closed default OFF). */
     val activityReplyLineEnabled: Boolean = false,
     /**
+     * `activity_reply_tiers_v0` (`#wg-mobile-sync:#561`, slock `#19414`/`#19417`): per-person A/B
+     * layout under [activityReplyLineEnabled]; changes nothing while [activityReplyLineEnabled] is false.
+     */
+    val activityReplyTiersEnabled: Boolean = false,
+    /**
      * `activity_reply_line_v0` (`#wg-mobile-sync:#556`, slock `#19378`/`#19397`): session-scoped
      * live replies, seen watermarks, and locally deleted-for-me reply ids; empty when flag is OFF.
      */
     val latestRepliesState: ActivityLatestRepliesState = ActivityLatestRepliesState(),
 ) {
+    /** Effective reply presentation layout combining [activityReplyLineEnabled] and [activityReplyTiersEnabled]. */
+    val activityReplyLayout: ActivityReplyLayout?
+        get() = activityReplyLayoutOf(lineOn = activityReplyLineEnabled, tiersOn = activityReplyTiersEnabled)
     /**
      * O(1) index of [dmPeersByChannelId] keyed by [ActivityConversationDmPeer.peerId] (first peer
      * in iteration order wins). Lazily derived once per context instance so per-row projections
@@ -669,9 +679,16 @@ internal data class ActivityConversationRowModel(
     val latestHiddenForMe: Boolean = false,
     /**
      * `activity_reply_line_v0` (`#wg-mobile-sync:#556`, slock `#19378`/`#19397`): 1-line reply
-     * preview under a channel or DM row's latest message; null when flag is OFF or row has none.
+     * preview under a channel or DM row's latest message; null when flag is OFF, tiers are active,
+     * or row has none.
      */
     val replyLine: ActivityConversationReplyLine? = null,
+    /**
+     * `activity_reply_tiers_v0` (`#wg-mobile-sync:#561`, slock `#19414`/`#19417`): 2-tier indented
+     * replies under a channel or DM row's latest message; null unless both line & tiers flags are ON
+     * and the row has replies.
+     */
+    val replyTiers: ActivityConversationReplyTiers? = null,
 ) {
     /** The thread badge sits in the leading corner (on the channel tile or the DM peer's face). */
     val leadingThreadBadge: Boolean
@@ -995,6 +1012,14 @@ internal fun InboxItem.activityConversationRowModel(
         latestHiddenForMe = latestHidden,
         replyLine =
             activityConversationReplyLine(
+                context = context,
+                senderProfiles = senderProfiles,
+                muted = muted,
+                latestHiddenForMe = latestHidden,
+                dmPeersByPeerId = dmPeersByPeerId,
+            ),
+        replyTiers =
+            activityConversationReplyTiers(
                 context = context,
                 senderProfiles = senderProfiles,
                 muted = muted,
@@ -1780,7 +1805,9 @@ internal fun ActivityConversationListRow(
                             )
                         },
                     )
-                    model.replyLine?.let { replyLine ->
+                    model.replyTiers?.let { replyTiers ->
+                        ActivityReplyTiers(replyTiers = replyTiers, timeContext = timeContext)
+                    } ?: model.replyLine?.let { replyLine ->
                         ActivityReplyLine(replyLine = replyLine)
                     }
                 }

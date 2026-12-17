@@ -63,9 +63,11 @@ import build.raft.app.data.waitingIndexForServer
 import build.raft.app.data.shownActivityFilterChoice
 import build.raft.app.data.showsUnread
 import build.raft.app.data.isTaskConversation
+import build.raft.app.data.ActivityReplyLayout
 import build.raft.app.data.RaftActivityAction
 import build.raft.app.data.RaftActivityActionSurface
 import build.raft.app.data.RaftActivityMarkAction
+import build.raft.app.data.RaftActivityReplyLayout
 import build.raft.app.data.RaftProductEvents
 import build.raft.app.data.HomeThreadUnfollowPhase
 import build.raft.app.data.SharedHomeIntent
@@ -602,13 +604,15 @@ internal fun SharedHomeActivityScreen(
         remember(sharedStores, activitySummaryServerId, serverFlagRevision) {
             sharedStores.serverFeatureFlags.isToAnswerListEnabled(activitySummaryServerId)
         }
-    val activityReplyLineEnabled =
-        rememberActivityReplyLineFlag(
+    val activityReplyLayout =
+        rememberActivityReplyLayout(
             serverFeatureFlags = sharedStores.serverFeatureFlags,
             environmentId = sharedStores.apiEnvironmentStore.current().apiBaseUrl,
             accountId = state.ownerUserId.orEmpty(),
             serverId = activitySummaryServerId.value,
         )
+    val activityReplyLineEnabled = activityReplyLayout != null
+    val activityReplyTiersEnabled = activityReplyLayout == ActivityReplyLayout.Tiers
     val filterPreferences = remember { ActivityFilterPreferenceRepository(raftSharedPreferenceStore()) }
     var toAnswerChosen by remember(activitySummaryServerId) {
         mutableStateOf(filterPreferences.readIsToAnswerChosen(activitySummaryServerId.value))
@@ -765,6 +769,7 @@ internal fun SharedHomeActivityScreen(
             taskWaitingOnYouEnabled,
             toAnswerWaitingIndex,
             activityReplyLineEnabled,
+            activityReplyTiersEnabled,
             effectiveLatestRepliesState,
             state.ownerUserId,
         ) {
@@ -776,6 +781,7 @@ internal fun SharedHomeActivityScreen(
                         taskWaitingEnabled = taskWaitingOnYouEnabled,
                         toAnswerWaitingIndex = toAnswerWaitingIndex,
                         activityReplyLineEnabled = activityReplyLineEnabled,
+                        activityReplyTiersEnabled = activityReplyTiersEnabled,
                         latestRepliesState = effectiveLatestRepliesState,
                     ),
                 agentStatusResolver = conversationListAgentStatusResolver,
@@ -3020,14 +3026,21 @@ internal fun SharedActivityList(
             currentPresentationOwnerIdentity = currentPresentationOwnerIdentityState.value,
             currentPresentationGeneration = presentationGenerationState.value,
         )
+    val latestReplyLayout by rememberUpdatedState(conversationList.context.activityReplyLayout)
     fun openRow(renderedItemKey: String) {
         if (pendingRowExits.isExiting(renderedItemKey)) return
         val currentItem = committedRowItem(renderedItemKey) ?: return
+        val productReplyLayout =
+            when (latestReplyLayout) {
+                ActivityReplyLayout.Line -> RaftActivityReplyLayout.Line
+                ActivityReplyLayout.Tiers -> RaftActivityReplyLayout.Tiers
+                null -> null
+            }
         // Workspace Artifacts (v1): an object row opens its page on the web (environment web URL),
         // and reading it is the row's Read, as opening it in Raft would be.
         val objectRow = currentItem.activityObject
         if (currentItem.kind == InboxItemKind.Object && objectRow != null) {
-            RaftProductEvents.activityItemOpen(currentItem.kind.productActivityItemKind())
+            RaftProductEvents.activityItemOpen(currentItem.kind.productActivityItemKind(), replyLayout = productReplyLayout)
             selectedItemKey = currentItem.key
             currentItem.activityOpenReadIntent()?.let(onIntent)
             // An Activity row always opens the latest version (web #15600, `artifactActivityTarget`):
@@ -3046,7 +3059,7 @@ internal fun SharedActivityList(
             activityArtifactOpener.open(target, header, "activity_row")
             return
         }
-        RaftProductEvents.activityItemOpen(currentItem.kind.productActivityItemKind())
+        RaftProductEvents.activityItemOpen(currentItem.kind.productActivityItemKind(), replyLayout = productReplyLayout)
         selectedItemKey = currentItem.key
         onIntent(
             SharedActivityIntent.PrewarmActivityTail(

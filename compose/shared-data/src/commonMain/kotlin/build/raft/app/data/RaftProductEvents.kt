@@ -149,9 +149,12 @@ object RaftProductEvents {
         recorder.messageActionSelected(action, inThread, surface)
     }
 
-    fun activityItemOpen(itemKind: RaftActivityItemKind?) {
+    fun activityItemOpen(
+        itemKind: RaftActivityItemKind?,
+        replyLayout: RaftActivityReplyLayout? = null,
+    ) {
         if (itemKind == null) return
-        recorder.activityItemOpen(itemKind)
+        recorder.activityItemOpen(itemKind = itemKind, replyLayout = replyLayout)
     }
 
     fun activityMark(action: RaftActivityMarkAction) {

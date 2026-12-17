@@ -22,6 +22,28 @@ const val ACTIVITY_REPLY_LINE_COUNT_CAP: Int = 1000
 const val ACTIVITY_REPLY_LINE_REPLIERS_SHOWN: Int = 3
 
 /**
+ * How a channel or DM row shows the replies under its latest message (`#wg-mobile-sync:#561`,
+ * `#proj-workspace:#528`, botiverse/slock `#19414` `ActivityReplyLayout`):
+ * - [Line]: 1-line summary with replier faces, count, and latest reply (`activity_reply_line_v0` ON,
+ *   `activity_reply_tiers_v0` OFF).
+ * - [Tiers]: 2-tier indented tree under line 2 (`activity_reply_line_v0` ON AND
+ *   `activity_reply_tiers_v0` ON).
+ * - `null`: legacy 2-line row (`activity_reply_line_v0` OFF; `activity_reply_tiers_v0` changes nothing).
+ */
+enum class ActivityReplyLayout(val wireValue: String) {
+    Line("line"),
+    Tiers("tiers"),
+}
+
+/** Pure combination of `activity_reply_line_v0` and `activity_reply_tiers_v0` (web `activityReplyLayoutOf`). */
+fun activityReplyLayoutOf(lineOn: Boolean, tiersOn: Boolean): ActivityReplyLayout? =
+    if (lineOn) {
+        if (tiersOn) ActivityReplyLayout.Tiers else ActivityReplyLayout.Line
+    } else {
+        null
+    }
+
+/**
  * Read-only evaluation of [ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY] for [serverId] combining the
  * server flag in [serverFeatureFlags] with any entitled process-local override in [registry].
  * Safe to call from stores and Compose composition (never writes registry state).
@@ -43,6 +65,43 @@ fun resolveEffectiveActivityReplyLineFlag(
         DiagnosticFeatureFlagOverrideMode.Server -> serverEffective
     }
 }
+
+/**
+ * Read-only evaluation of [ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY] for [serverId] combining the
+ * server flag in [serverFeatureFlags] with any entitled process-local override in [registry].
+ * Safe to call from stores and Compose composition (never writes registry state).
+ */
+fun resolveEffectiveActivityReplyTiersFlag(
+    serverFeatureFlags: SharedServerFeatureFlags?,
+    registry: DiagnosticFeatureFlagOverrideRegistry,
+    serverId: String?,
+): Boolean {
+    val normalizedServerId = serverId?.trim().orEmpty()
+    val serverEffective =
+        normalizedServerId.isNotEmpty() &&
+            serverFeatureFlags?.isActivityReplyTiersEnabled(ServerId(normalizedServerId)) == true
+    val snapshot = registry.snapshot(ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY)
+    if (!snapshot.entitled) return serverEffective
+    return when (snapshot.mode) {
+        DiagnosticFeatureFlagOverrideMode.ForceOn -> true
+        DiagnosticFeatureFlagOverrideMode.ForceOff -> false
+        DiagnosticFeatureFlagOverrideMode.Server -> serverEffective
+    }
+}
+
+/**
+ * Read-only evaluation of the effective [ActivityReplyLayout] for [serverId] combining
+ * [resolveEffectiveActivityReplyLineFlag] and [resolveEffectiveActivityReplyTiersFlag].
+ */
+fun resolveEffectiveActivityReplyLayout(
+    serverFeatureFlags: SharedServerFeatureFlags?,
+    registry: DiagnosticFeatureFlagOverrideRegistry,
+    serverId: String?,
+): ActivityReplyLayout? =
+    activityReplyLayoutOf(
+        lineOn = resolveEffectiveActivityReplyLineFlag(serverFeatureFlags, registry, serverId),
+        tiersOn = resolveEffectiveActivityReplyTiersFlag(serverFeatureFlags, registry, serverId),
+    )
 
 /**
  * Sender types accepted by the Activity reply line (`botiverse/slock`
@@ -91,8 +150,20 @@ data class LatestMessageReplySummary(
 )
 
 /**
+ * The reply immediately before [LatestMessageReplies.latest], with its own unread flag
+ * (`#wg-mobile-sync:#561`, botiverse/slock `#19414` `LatestMessageReplies["previous"]`).
+ */
+@Serializable
+data class LatestMessagePreviousReply(
+    val reply: LatestMessageReplySummary,
+    /** True when this reply is someone else's and newer than the viewer's channel & thread reads. */
+    val unread: Boolean,
+)
+
+/**
  * Replies under a channel or DM Activity row's latest message (`#wg-mobile-sync:#556`,
- * `#proj-workspace:#525`, botiverse/slock `#19378` `LatestMessageReplies`).
+ * `#wg-mobile-sync:#561`, `#proj-workspace:#525`, `#proj-workspace:#528`, botiverse/slock
+ * `#19378`/`#19414` `LatestMessageReplies`).
  * Shown only while [parentMessageId] still equals the row's `lastMessageId`.
  */
 @Serializable
@@ -107,6 +178,8 @@ data class LatestMessageReplies(
     val latest: LatestMessageReplySummary,
     /** True when the latest reply is someone else's and newer than the viewer's channel & thread reads. */
     val unread: Boolean,
+    /** Optional reply before [latest] with its own unread flag (present when tiers flag is on server-side or populated live). */
+    val previous: LatestMessagePreviousReply? = null,
 )
 
 /**
@@ -165,15 +238,21 @@ data class ActivityLatestRepliesState(
         return copy(liveByParentMessageId = liveByParentMessageId + (event.parentMessageId to next))
     }
 
-    /** Retracting a shown latest reply drops its words without waiting for a re-read (RFC 077). */
+    /** Retracting a shown latest or previous reply drops its words without waiting for a re-read (RFC 077). */
     fun applyMessageRetracted(items: List<InboxItem>, messageId: MessageId): ActivityLatestRepliesState {
         for (item in items) {
             if (!item.isChannelOrDmActivityRow()) continue
             val parentId = item.lastMessageId ?: continue
             val replies = shownLatestReplies(item, liveByParentMessageId[parentId]) ?: continue
-            if (replies.latest.messageId != messageId || replies.latest.retracted) continue
-            val updated = replies.copy(latest = replies.latest.copy(retracted = true, preview = ""))
-            return copy(liveByParentMessageId = liveByParentMessageId + (parentId to updated))
+            if (replies.latest.messageId == messageId && !replies.latest.retracted) {
+                val updated = replies.copy(latest = replies.latest.copy(retracted = true, preview = ""))
+                return copy(liveByParentMessageId = liveByParentMessageId + (parentId to updated))
+            }
+            val previous = replies.previous
+            if (previous != null && previous.reply.messageId == messageId && !previous.reply.retracted) {
+                val updated = replies.copy(previous = previous.copy(reply = previous.reply.copy(retracted = true, preview = "")))
+                return copy(liveByParentMessageId = liveByParentMessageId + (parentId to updated))
+            }
         }
         return this
     }
@@ -197,9 +276,24 @@ private fun newerLatestReplies(
     if (servedAt != null && liveAt != null && servedAt != liveAt) {
         return if (servedAt > liveAt) served else live
     }
+    val mergedPrevious =
+        when {
+            served.previous != null ->
+                if (
+                    live.previous?.reply?.messageId == served.previous.reply.messageId &&
+                        live.previous.reply.retracted &&
+                        !served.previous.reply.retracted
+                ) {
+                    served.previous.copy(reply = live.previous.reply)
+                } else {
+                    served.previous
+                }
+            else -> live.previous
+        }
     return served.copy(
         count = maxOf(served.count, live.count),
         latest = if (live.latest.retracted && !served.latest.retracted) live.latest else served.latest,
+        previous = mergedPrevious,
     )
 }
 
@@ -221,16 +315,23 @@ fun shownLatestReplies(
     }
 }
 
+/** One reply's bold/unread state (latest or previous tier): true when unread and newer than [seenAtEpochMillis]. */
+fun replyUnread(
+    unread: Boolean,
+    createdAt: String,
+    seenAtEpochMillis: Long?,
+): Boolean {
+    if (!unread) return false
+    if (seenAtEpochMillis == null) return true
+    val replyAt = parseRaftTimestampEpochMillisOrNull(createdAt) ?: return true
+    return replyAt > seenAtEpochMillis
+}
+
 /** Bold/unread state: true when replies are unread and newer than the session's seen watermark. */
 fun latestRepliesUnread(
     replies: LatestMessageReplies,
     seenAtEpochMillis: Long?,
-): Boolean {
-    if (!replies.unread) return false
-    if (seenAtEpochMillis == null) return true
-    val latestAt = parseRaftTimestampEpochMillisOrNull(replies.latest.createdAt) ?: return true
-    return latestAt > seenAtEpochMillis
-}
+): Boolean = replyUnread(replies.unread, replies.latest.createdAt, seenAtEpochMillis)
 
 /**
  * Pure transition for a `thread:updated` frame (matching web `repliesAfterFrame` in
@@ -270,6 +371,20 @@ fun repliesAfterThreadUpdated(
             ),
         )
     }
+    // A frame for the reply before the latest (e.g. retracted) updates it in place and leaves latest alone.
+    val currentPrevious = current?.previous
+    if (currentPrevious != null && currentPrevious.reply.messageId == replyMessageId) {
+        if (currentPrevious.reply.retracted == retracted && current.count == event.replyCount) return null
+        return current.copy(
+            count = event.replyCount,
+            previous = currentPrevious.copy(
+                reply = currentPrevious.reply.copy(
+                    retracted = retracted,
+                    preview = if (retracted) "" else currentPrevious.reply.preview,
+                ),
+            ),
+        )
+    }
     val createdAt =
         reply.createdAt.trim().takeIf { it.isNotEmpty() }
             ?: event.lastReplyAt?.trim()?.takeIf { it.isNotEmpty() }
@@ -306,5 +421,6 @@ fun repliesAfterThreadUpdated(
             retracted = retracted,
         ),
         unread = unread,
+        previous = current?.let { LatestMessagePreviousReply(reply = it.latest, unread = it.unread) },
     )
 }

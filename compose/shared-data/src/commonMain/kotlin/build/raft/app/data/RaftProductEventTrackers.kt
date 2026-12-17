@@ -359,8 +359,11 @@ class RaftProductEventsRecorder(
         )
     }
 
-    fun activityItemOpen(itemKind: RaftActivityItemKind) {
-        client.track(RaftProductEvent.ActivityItemOpen(RaftActivityItemOpenProperties(itemKind)))
+    fun activityItemOpen(
+        itemKind: RaftActivityItemKind,
+        replyLayout: RaftActivityReplyLayout? = null,
+    ) {
+        client.track(RaftProductEvent.ActivityItemOpen(RaftActivityItemOpenProperties(itemKind = itemKind, replyLayout = replyLayout)))
     }
 
     fun activityMark(action: RaftActivityMarkAction) {

@@ -49,6 +49,8 @@ class RaftProductEventContractTest {
                 "providers", "about", "feedback",
             ) + listOf("mobile", "storage")
         val ActivityItemKinds = listOf("channel", "dm", "thread", "mention_action", "artifact")
+        /** `activity_item_open.reply_layout` at botiverse/slock #19414 (`2491f373`). */
+        val ActivityReplyLayouts = listOf("line", "tiers")
         val AppOpenedStart = listOf("cold", "foreground")
         val AppOpenedVia = listOf("launcher", "notification", "link", "other")
 
@@ -116,6 +118,8 @@ class RaftProductEventContractTest {
                     (ActivityActionSurfaces to RaftActivityActionSurface.entries.map { it.wire }),
                 "activity_item_open.item_kind@$PinnedSettingsAndActivitySlockSha" to
                     (ActivityItemKinds to RaftActivityItemKind.entries.map { it.wire }),
+                "activity_item_open.reply_layout@2491f373" to
+                    (ActivityReplyLayouts to RaftActivityReplyLayout.entries.map { it.wire }),
             )
         cases.forEach { (name, lists) ->
             assertEquals(lists.first.toSet(), lists.second.toSet(), "$name drifted from slock@$PinnedSlockSha")
@@ -138,6 +142,16 @@ class RaftProductEventContractTest {
 
         val cold = RaftProductEvent.AppOpened(RaftAppOpenedProperties(RaftAppOpenStart.Cold))
         assertEquals("app_opened", cold.name)
+
+        val openWithoutLayout = RaftProductEvent.ActivityItemOpen(RaftActivityItemOpenProperties(RaftActivityItemKind.Channel))
+        assertEquals(setOf("item_kind"), openWithoutLayout.encodeProperties().keys)
+        val openWithTiers =
+            RaftProductEvent.ActivityItemOpen(
+                RaftActivityItemOpenProperties(RaftActivityItemKind.Artifact, RaftActivityReplyLayout.Tiers)
+            )
+        val openTiersProps = openWithTiers.encodeProperties()
+        assertEquals(setOf("item_kind", "reply_layout"), openTiersProps.keys)
+        assertEquals("tiers", openTiersProps.getValue("reply_layout").jsonPrimitive.content)
         assertEquals(setOf("start"), cold.encodeProperties().keys)
         val viaLink = RaftProductEvent.AppOpened(RaftAppOpenedProperties(RaftAppOpenStart.Foreground, RaftAppOpenVia.Link))
         assertEquals("link", viaLink.encodeProperties().getValue("via").jsonPrimitive.content)

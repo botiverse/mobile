@@ -57,6 +57,18 @@ class RaftProductEntryEventsRecorderTest {
             assertEquals("activity_item_open", openEvent.event)
             assertEquals(mapOf("item_kind" to "mention_action"), openEvent.props())
 
+            val openLine = recorderWithTransport()
+            openLine.first.activityItemOpen(RaftActivityItemKind.Channel, RaftActivityReplyLayout.Line)
+            val openLineEvent = single(openLine.second, openLine.first)
+            assertEquals("activity_item_open", openLineEvent.event)
+            assertEquals(mapOf("item_kind" to "channel", "reply_layout" to "line"), openLineEvent.props())
+
+            val openTiers = recorderWithTransport()
+            openTiers.first.activityItemOpen(RaftActivityItemKind.Artifact, RaftActivityReplyLayout.Tiers)
+            val openTiersEvent = single(openTiers.second, openTiers.first)
+            assertEquals("activity_item_open", openTiersEvent.event)
+            assertEquals(mapOf("item_kind" to "artifact", "reply_layout" to "tiers"), openTiersEvent.props())
+
             RaftActivityMarkAction.entries.forEach { action ->
                 val mark = recorderWithTransport()
                 mark.first.activityMark(action)

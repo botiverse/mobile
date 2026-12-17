@@ -29,6 +29,9 @@ class RaftProductEntryEventContractTest {
         /** botiverse/slock staging: `activity_item_open.item_kind` gained `artifact`. */
         const val PinnedArtifactItemKindSlockSha = "f398772e5493e92e2aefb7890519ed3e46c47925"
 
+        /** botiverse/slock #19414 on staging: `activity_item_open` gained optional `reply_layout` (`line`, `tiers`). */
+        const val PinnedReplyLayoutSlockSha = "2491f37378a4e78f99d3e43435f3411b58e65563"
+
         /** `APP_CLIENTS` = web + desktop + the native clients. */
         val AppClients = setOf("web", "desktop", "android", "ios", "harmonyos")
 
@@ -70,7 +73,10 @@ class RaftProductEntryEventContractTest {
                 "activity_item_open" to
                     EventSpec(
                         AppClients,
-                        mapOf("item_kind" to Prop(setOf("channel", "dm", "thread", "mention_action", "artifact"), required = false)),
+                        mapOf(
+                            "item_kind" to Prop(setOf("channel", "dm", "thread", "mention_action", "artifact"), required = false),
+                            "reply_layout" to Prop(setOf("line", "tiers"), required = false),
+                        ),
                     ),
                 "activity_mark" to
                     EventSpec(
@@ -107,7 +113,11 @@ class RaftProductEntryEventContractTest {
                     }
                 }
             } +
-            RaftActivityItemKind.entries.map { RaftProductEvent.ActivityItemOpen(RaftActivityItemOpenProperties(it)) } +
+            RaftActivityItemKind.entries.flatMap { kind ->
+                (listOf<RaftActivityReplyLayout?>(null) + RaftActivityReplyLayout.entries).map { layout ->
+                    RaftProductEvent.ActivityItemOpen(RaftActivityItemOpenProperties(kind, layout))
+                }
+            } +
             RaftActivityMarkAction.entries.map { RaftProductEvent.ActivityMark(RaftActivityMarkProperties(it)) } +
             RaftAgentCreateEntry.entries.map { RaftProductEvent.AgentCreateOpened(RaftAgentCreateOpenedProperties(it)) }
 
