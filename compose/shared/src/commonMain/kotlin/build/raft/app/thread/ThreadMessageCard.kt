@@ -684,6 +684,8 @@ private data class ThreadMessageCardCallbacks(
     val onRetryTranslation: () -> Unit,
     val onOpenForwardBundle: (String) -> Unit,
     val onToggleLongMessage: () -> Unit,
+    val onCodeBlockExpand: (outerWasCollapsed: Boolean, heightGrowPx: Int) -> Unit = { _, _ -> },
+    val onCodeBlockCollapse: (codeBlockTopInWindowPx: Float?, heightShrinkPx: Int) -> Unit = { _, _ -> },
     val onLongPressInputReady: ((String) -> Unit)?,
     val quotedPermalinkLoader: ThreadQuotedPermalinkLoader?,
     val quotedPermalinkLookup: ThreadQuotedPermalinkLookup? = null,
@@ -772,6 +774,8 @@ fun ThreadMessageCard(
     onOpenForwardBundle: (String) -> Unit = {},
     longMessageCollapse: RaftLongMessageCollapseController? = null,
     onToggleLongMessage: () -> Unit = {},
+    onCodeBlockExpand: (outerWasCollapsed: Boolean, heightGrowPx: Int) -> Unit = { _, _ -> },
+    onCodeBlockCollapse: (codeBlockTopInWindowPx: Float?, heightShrinkPx: Int) -> Unit = { _, _ -> },
     onLongPressInputReady: ((String) -> Unit)? = null,
     longPressGestureInstanceKey: String = message.id,
     quotedPermalinkLoader: ThreadQuotedPermalinkLoader? = null,
@@ -880,6 +884,8 @@ fun ThreadMessageCard(
                 onRetryTranslation = onRetryTranslation,
                 onOpenForwardBundle = onOpenForwardBundle,
                 onToggleLongMessage = onToggleLongMessage,
+                onCodeBlockExpand = onCodeBlockExpand,
+                onCodeBlockCollapse = onCodeBlockCollapse,
                 onLongPressInputReady = onLongPressInputReady,
                 quotedPermalinkLoader = quotedPermalinkLoader,
                 quotedPermalinkLookup = quotedPermalinkLookup,
@@ -972,6 +978,8 @@ private fun ThreadMessageCardContent(
     val onOpenForwardBundle = callbacks.onOpenForwardBundle
     val longMessageCollapse = data.longMessageCollapse
     val onToggleLongMessage = callbacks.onToggleLongMessage
+    val onCodeBlockExpand = callbacks.onCodeBlockExpand
+    val onCodeBlockCollapse = callbacks.onCodeBlockCollapse
     val onLongPressInputReady = callbacks.onLongPressInputReady
     val longPressGestureInstanceKey = data.longPressGestureInstanceKey
     val quotedPermalinkLoader = callbacks.quotedPermalinkLoader ?: LocalThreadQuotedPermalinkLoader.current
@@ -2113,17 +2121,25 @@ private fun ThreadMessageCardContent(
                                                         hasBilingualOriginalBody = hasBilingualOriginalBody,
                                                         hasResolvedQuotes = !message.resolvedQuotes.isNullOrEmpty(),
                                                         fontScale = LocalDensity.current.fontScale,
+                                                        autoFoldEnabled = longMessageCollapse.autoFoldEnabled,
                                                     )
                                             ) {
                                                 longMessageCollapse
                                             } else {
                                                 null
                                             }
+                                        val longMessageBodyIdentityKey =
+                                            if (effectiveLongMessageCollapse != null) {
+                                                remember(message.id, bodyForRender) {
+                                                    "${message.id}:${bodyForRender.length}:${bodyForRender.hashCode()}"
+                                                }
+                                            } else {
+                                                ""
+                                            }
                                         val longMessageContentKey =
                                             if (effectiveLongMessageCollapse != null) {
-                                                remember(message.id, bodyForRender, hasBilingualOriginalBody) {
-                                                    "${message.id}:${bodyForRender.length}:${bodyForRender.hashCode()}:" +
-                                                        "$hasBilingualOriginalBody"
+                                                remember(longMessageBodyIdentityKey, hasBilingualOriginalBody) {
+                                                    "$longMessageBodyIdentityKey:$hasBilingualOriginalBody"
                                                 }
                                             } else {
                                                 ""
@@ -2139,12 +2155,38 @@ private fun ThreadMessageCardContent(
                                             } else {
                                                 onToggleLongMessage
                                             }
+                                        val onCodeBlockExpandGated =
+                                            if (effectiveLongMessageCollapse != null) {
+                                                remember(tapMovementGate, onCodeBlockExpand) {
+                                                    { outerWasCollapsed: Boolean, heightGrowPx: Int ->
+                                                        tapMovementGate.rejectChildAction("code_block_toggle")
+                                                        onCodeBlockExpand(outerWasCollapsed, heightGrowPx)
+                                                    }
+                                                }
+                                            } else {
+                                                onCodeBlockExpand
+                                            }
+                                        val onCodeBlockCollapseGated =
+                                            if (effectiveLongMessageCollapse != null) {
+                                                remember(tapMovementGate, onCodeBlockCollapse) {
+                                                    { codeBlockTopInWindowPx: Float?, heightShrinkPx: Int ->
+                                                        tapMovementGate.rejectChildAction("code_block_toggle")
+                                                        onCodeBlockCollapse(codeBlockTopInWindowPx, heightShrinkPx)
+                                                    }
+                                                }
+                                            } else {
+                                                onCodeBlockCollapse
+                                            }
                                         RaftLongMessageCollapsibleBody(
                                             controller = effectiveLongMessageCollapse,
                                             messageId = message.id,
                                             contentKey = longMessageContentKey,
+                                            bodyIdentityKey = longMessageBodyIdentityKey,
+                                            hasBilingualOriginalBody = hasBilingualOriginalBody,
                                             alignEnd = alignOwnMessageRight,
                                             onToggle = onToggleLongMessageGated,
+                                            onCodeBlockExpand = onCodeBlockExpandGated,
+                                            onCodeBlockCollapse = onCodeBlockCollapseGated,
                                         ) {
                                             ThreadInPlaceSelectableBody(
                                                 controller = inPlaceSelection,
@@ -2293,24 +2335,26 @@ private fun ThreadMessageCardContent(
                                                     )
                                                 }
                                                 if (bilingualOriginalBody != null) {
-                                                    ThreadMessageBilingualOriginalContent(
-                                                        message = message,
-                                                        bilingualOriginalBody = bilingualOriginalBody,
-                                                        messageBodyTextStyle = messageBodyTextStyle,
-                                                        richContentEnabled = richContentEnabled,
-                                                        alignOwnMessageRight = alignOwnMessageRight,
-                                                        searchMatch = searchMatch,
-                                                        highlightedMentions = highlightedMentions,
-                                                        isMarkdownTagValid = isMarkdownTagValid,
-                                                        resolveMarkdownTagLabel = resolveMarkdownTagLabel,
-                                                        activeMarkdownTagKey = activeMarkdownTagKey,
-                                                        mentionReadStates = mentionReadStates,
-                                                        codeBlockTapObserver = codeBlockTapObserver,
-                                                        linkLongPress = linkLongPress,
-                                                        tapMovementGate = tapMovementGate,
-                                                        onOpenMarkdownTag = onOpenMarkdownTag,
-                                                        onOpenMarkdownUrl = onOpenMarkdownUrl,
-                                                    )
+                                                    RaftCodeBlockCollapseScopedHost(prefix = "orig") {
+                                                        ThreadMessageBilingualOriginalContent(
+                                                            message = message,
+                                                            bilingualOriginalBody = bilingualOriginalBody,
+                                                            messageBodyTextStyle = messageBodyTextStyle,
+                                                            richContentEnabled = richContentEnabled,
+                                                            alignOwnMessageRight = alignOwnMessageRight,
+                                                            searchMatch = searchMatch,
+                                                            highlightedMentions = highlightedMentions,
+                                                            isMarkdownTagValid = isMarkdownTagValid,
+                                                            resolveMarkdownTagLabel = resolveMarkdownTagLabel,
+                                                            activeMarkdownTagKey = activeMarkdownTagKey,
+                                                            mentionReadStates = mentionReadStates,
+                                                            codeBlockTapObserver = codeBlockTapObserver,
+                                                            linkLongPress = linkLongPress,
+                                                            tapMovementGate = tapMovementGate,
+                                                            onOpenMarkdownTag = onOpenMarkdownTag,
+                                                            onOpenMarkdownUrl = onOpenMarkdownUrl,
+                                                        )
+                                                    }
                                                 }
                                                 }
                                             }
@@ -2763,6 +2807,7 @@ internal data class ThreadMessageRowStrings(
     val addReactionAccessibilityLabel: String,
     val longMessageShowMore: String,
     val longMessageShowLess: String,
+    val longMessageCollapse: String,
 )
 
 internal val LocalThreadMessageRowStrings = staticCompositionLocalOf<ThreadMessageRowStrings?> { null }
@@ -2773,12 +2818,14 @@ internal fun rememberThreadMessageRowStrings(): ThreadMessageRowStrings {
     val addReaction = stringResource(Res.string.thread_message_a11y_add_reaction)
     val showMore = stringResource(Res.string.thread_long_message_show_more)
     val showLess = stringResource(Res.string.thread_long_message_show_less)
-    return remember(openThread, addReaction, showMore, showLess) {
+    val collapse = stringResource(Res.string.thread_long_message_collapse)
+    return remember(openThread, addReaction, showMore, showLess, collapse) {
         ThreadMessageRowStrings(
             openThreadAccessibilityLabel = openThread,
             addReactionAccessibilityLabel = addReaction,
             longMessageShowMore = showMore,
             longMessageShowLess = showLess,
+            longMessageCollapse = collapse,
         )
     }
 }

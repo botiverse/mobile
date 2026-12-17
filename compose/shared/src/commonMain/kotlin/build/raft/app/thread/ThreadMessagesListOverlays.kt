@@ -11,22 +11,39 @@ import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.components.RaftMessageListJumpControls
 import build.raft.designsystem.components.RaftMessageListJumpPill
 import build.raft.designsystem.components.RaftMessageListJumpSide
+import build.raft.designsystem.components.RaftTextLink
 import build.raft.designsystem.theme.RaftScale
 import build.raft.designsystem.theme.RaftTheme
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.absolutePadding
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.NonRestartableComposable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -37,6 +54,8 @@ import build.raft.app.currentRaftDateTimeContext
 private const val ThreadMessageListEndFadeZIndex = 1f
 /** Over the messages, under the jump pills and the inline search bar's popups. */
 private const val ThreadAgentTypingLineZIndex = 1.5f
+/** Viewport-bottom opaque Collapse bar (`long_message_auto_fold_v0`): over status row, under jump pills. */
+private const val ThreadStickyCollapseBarZIndex = 2f
 /** Above the list rows and the inline search bar's neighbours, as the old floating pills. */
 private const val ThreadJumpControlsZIndex = 5f
 
@@ -95,6 +114,7 @@ internal fun BoxScope.ThreadMessagesListOverlays(
     nextUnreadThread: ThreadUnreadThreadJump?,
     unreadThreadPill: @Composable (ThreadUnreadThreadJump) -> Unit,
     entryUnreadJump: ThreadEntryUnreadJumpContext? = null,
+    longMessageCollapseController: RaftLongMessageCollapseController? = null,
     onThreadEvent: ThreadEventHandler,
     diagnosticsLogger: (String) -> Unit,
 ) {
@@ -112,6 +132,15 @@ internal fun BoxScope.ThreadMessagesListOverlays(
         workerConversation = workerConversation,
         onFailedTurnLineHeightMeasured = onFailedTurnLineHeightMeasured,
     )
+    if (longMessageCollapseController != null) {
+        ThreadStickyCollapseBarOverlay(
+            controller = longMessageCollapseController,
+            listState = listState,
+            shareSelectionCaptureActive = shareSelectionCaptureActive,
+            agentTypingLineShown = agentTypingLineShown,
+            bottomLineHeight = bottomLineHeight,
+        )
+    }
     if (renderPayload.replyThreadSurface && !shareSelectionActive && !shareSelectionCaptureActive) {
         // The thread timeline (web ConversationOutline): the rail in a wide window, the ⋯ menu's
         // Timeline sheet elsewhere; see ThreadOutline.kt.
@@ -198,6 +227,7 @@ internal fun BoxScope.ThreadMessagesListOverlays(
         selectToHerePillDirection = selectToHerePillDirection,
         nextUnreadThread = nextUnreadThread,
         unreadThreadPill = unreadThreadPill,
+        longMessageCollapseController = longMessageCollapseController,
         diagnosticsLogger = diagnosticsLogger,
     )
     val earliestUnreadThread = unreadThreadJump?.takeIf { it.direction == ThreadUnreadThreadJumpDirection.Earliest }
@@ -297,6 +327,127 @@ internal fun BoxScope.ThreadBottomStatusOverlay(
     }
 }
 
+private data class StickyCollapseScrollSnapshot(
+    val firstVisibleItemIndex: Int,
+    val firstVisibleItemScrollOffset: Int,
+    val visibleItemCount: Int,
+    val lastVisibleItemOffset: Int,
+)
+
+/**
+ * Restartable leaf hosting the viewport-bottom opaque `Collapse` bar (`long_message_auto_fold_v0`,
+ * `raft-design#1695`, `#proj-chat:#76`). Sits above the composer / status row / floating mention
+ * card and below the bottom jump pills so nothing overlaps. Observes list scroll ONLY while at
+ * least one expanded overflowing message or chat code block is mounted (`controller.hasStickyCandidates`).
+ */
+@Composable
+internal fun BoxScope.ThreadStickyCollapseBarOverlay(
+    controller: RaftLongMessageCollapseController,
+    listState: ThreadListViewport,
+    shareSelectionCaptureActive: Boolean,
+    agentTypingLineShown: Boolean,
+    bottomLineHeight: Dp,
+) {
+    if (shareSelectionCaptureActive || !controller.autoFoldEnabled) {
+        return
+    }
+    val density = LocalDensity.current
+    val floatStack = LocalThreadComposerFloatStack.current
+    val baseBottomInset =
+        maxOf(
+            if (agentTypingLineShown) bottomLineHeight else 0.dp,
+            floatStack?.jumpControlsBottomInset ?: 0.dp,
+        )
+    val baseBottomInsetPx = with(density) { baseBottomInset.toPx() }
+    val stickyBarHeightPx = with(density) { RaftLongMessageCollapseStickyBarHeight.toPx() }
+    // Keep metrics synced even before the first candidate registers so frame 1 uses exact insets.
+    SideEffect {
+        controller.updateStickyBarMetrics(
+            bottomInsetPx = baseBottomInsetPx,
+            stickyBarHeightPx = stickyBarHeightPx,
+        )
+    }
+    if (!controller.hasStickyCandidates) {
+        return
+    }
+    val latestBottomInsetPx = rememberUpdatedState(baseBottomInsetPx)
+    val latestStickyBarHeightPx = rememberUpdatedState(stickyBarHeightPx)
+    LaunchedEffect(controller, listState, baseBottomInsetPx, stickyBarHeightPx) {
+        controller.recomputeStickyCollapseTarget(
+            bottomInsetPx = baseBottomInsetPx,
+            stickyBarHeightPx = stickyBarHeightPx,
+        )
+        snapshotFlow {
+            val info = listState.raw.layoutInfo
+            StickyCollapseScrollSnapshot(
+                firstVisibleItemIndex = listState.raw.firstVisibleItemIndex,
+                firstVisibleItemScrollOffset = listState.raw.firstVisibleItemScrollOffset,
+                visibleItemCount = info.visibleItemsInfo.size,
+                lastVisibleItemOffset = info.visibleItemsInfo.lastOrNull()?.offset ?: 0,
+            )
+        }.collect {
+            controller.recomputeStickyCollapseTarget(
+                bottomInsetPx = latestBottomInsetPx.value,
+                stickyBarHeightPx = latestStickyBarHeightPx.value,
+            )
+        }
+    }
+    val target = controller.activeStickyCollapseTarget ?: return
+    val hairlineColor = RaftTheme.colors.lineHairline
+    val startPadding = with(density) { target.startOffsetPx.toDp() }
+    val endPadding = with(density) { target.endOffsetPx.toDp() }
+    val label = stringResource(Res.string.thread_long_message_collapse)
+    Box(
+        modifier =
+            Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = baseBottomInset)
+                .fillMaxWidth()
+                .height(RaftLongMessageCollapseStickyBarHeight)
+                .zIndex(ThreadStickyCollapseBarZIndex)
+                .raftNativeDispatchCapture()
+                .background(RaftTheme.colors.layerCanvas)
+                .drawBehind {
+                    val strokePx = 1.dp.toPx()
+                    drawLine(
+                        color = hairlineColor,
+                        start = Offset(0f, strokePx * 0.5f),
+                        end = Offset(size.width, strokePx * 0.5f),
+                        strokeWidth = strokePx,
+                    )
+                }
+                // Sibling pointer barrier on the opaque bar so taps on the empty strip to the side
+                // of the Collapse link never fall through to the message row underneath.
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val up = waitForUpOrCancellation()
+                        if (up != null && up.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) {
+                            up.consume()
+                        }
+                    }
+                }
+                .testTag(RAFT_LONG_MESSAGE_STICKY_COLLAPSE_BAR_TAG),
+        contentAlignment = if (target.alignEnd) AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft,
+    ) {
+        RaftTextLink(
+            text = label,
+            onClick = target.onCollapse,
+            modifier =
+                Modifier
+                    .then(
+                        if (target.alignEnd) {
+                            Modifier.absolutePadding(right = endPadding)
+                        } else {
+                            Modifier.absolutePadding(left = startPadding)
+                        }
+                    )
+                    .testTag(RAFT_LONG_MESSAGE_STICKY_COLLAPSE_BUTTON_TAG),
+            style = RaftTheme.typography.footnote,
+        )
+    }
+}
+
 /**
  * Restartable leaf hosting the Back-to-bottom viewport signals, new-messages-below tracker, and
  * bottom jump pills so [rememberThreadBackToBottomViewportSignals] and [listState.isScrollInProgress]
@@ -326,6 +477,7 @@ private fun BoxScope.ThreadBottomJumpControlsOverlay(
     selectToHerePillDirection: ThreadSelectToHereDirection?,
     nextUnreadThread: ThreadUnreadThreadJump?,
     unreadThreadPill: @Composable (ThreadUnreadThreadJump) -> Unit,
+    longMessageCollapseController: RaftLongMessageCollapseController? = null,
     diagnosticsLogger: (String) -> Unit,
 ) {
     var newMessagesBelow by newMessagesBelowState
@@ -392,11 +544,17 @@ private fun BoxScope.ThreadBottomJumpControlsOverlay(
             )
     if (backToBottomMounted || nextUnreadThread != null || selectToHerePillDirection != null) {
         val floatStack = LocalThreadComposerFloatStack.current
+        val stickyCollapseBarClearance =
+            if (!shareSelectionCaptureActive && longMessageCollapseController?.activeStickyCollapseTarget != null) {
+                RaftLongMessageCollapseStickyBarHeight
+            } else {
+                0.dp
+            }
         val bottomClearance =
             maxOf(
                 if (agentTypingLineShown) bottomLineHeight else 0.dp,
                 floatStack?.jumpControlsBottomInset ?: 0.dp,
-            )
+            ) + stickyCollapseBarClearance
         // Kuikly-era rule kept: the native dispatch capture sits on the pills' ancestor path so
         // a tap on a pill never also starts a gesture on the message row underneath.
         RaftMessageListJumpControls(

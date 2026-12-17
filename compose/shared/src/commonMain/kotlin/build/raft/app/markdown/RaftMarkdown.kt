@@ -24,6 +24,37 @@ import build.raft.app.raftArgbHex
 import build.raft.app.raftMultiWeightFontFamily
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.runtime.Stable
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasurePolicy
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.unit.Constraints
+import build.raft.app.thread.LocalRaftCodeBlockCollapseHost
+import build.raft.app.thread.LocalThreadMessageRowStrings
+import build.raft.app.thread.RaftCodeBlockCollapseHost
+import build.raft.app.thread.RaftLongMessageBodyLayoutState
+import build.raft.app.thread.RaftLongMessageCollapseFadeDp
+import build.raft.app.thread.RaftLongMessageCollapseMinHiddenDp
+import build.raft.app.thread.RaftLongMessageCollapseShortFadeDp
+import build.raft.app.thread.RaftLongMessageCollapseShortFadeMinHeightDp
+import build.raft.app.thread.RaftLongMessageCollapseToggleRowDp
+import build.raft.app.thread.raftCodeBlockCollapseKey
+import build.raft.app.thread.raftCodeBlockSourceLineCount
+import build.raft.app.thread.raftCodeBlockStickyTargetKey
+import build.raft.app.thread.raftLongMessageFadeHeightPx
+import build.raft.app.thread.threadMessageInlineControl
+import build.raft.designsystem.components.RaftTextLink
 import androidx.compose.foundation.shape.RoundedCornerShape
 import build.raft.app.model.ExternalMentionSpan
 import build.raft.app.model.TaskStatus
@@ -3332,13 +3363,15 @@ fun RaftMarkdownBody(
             // affordance (top-right lucide copy, no plate — May task #9 native
             // style), tap copies the whole block; brief Check as feedback.
             codeFence = { model ->
+                val blockKey = model.node.startOffset.toString()
                 MarkdownCodeFence(model.content, model.node) { code, language, style ->
-                    RaftMarkdownCodeBlockWithCopy(code, language, style)
+                    RaftMarkdownCodeBlockWithCopy(code, language, style, blockKey = blockKey)
                 }
             },
             codeBlock = { model ->
+                val blockKey = model.node.startOffset.toString()
                 MarkdownCodeBlock(model.content, model.node) { code, language, style ->
-                    RaftMarkdownCodeBlockWithCopy(code, language, style)
+                    RaftMarkdownCodeBlockWithCopy(code, language, style, blockKey = blockKey)
                 }
             },
             checkbox = { model ->
@@ -3698,7 +3731,8 @@ internal fun raftMarkdownIsMermaidFence(language: String?): Boolean =
 private fun RaftMarkdownCodeBlockWithCopy(
     code: String,
     fenceInfo: String?,
-    style: TextStyle
+    style: TextStyle,
+    blockKey: String? = null,
 ) {
     val language = raftMarkdownFenceLanguage(fenceInfo)
     if (raftMarkdownIsMermaidFence(language)) {
@@ -3711,11 +3745,14 @@ private fun RaftMarkdownCodeBlockWithCopy(
             code = code,
             diagramTextStyle = diagramTextStyle,
             fallback = {
-                RaftMarkdownCodeBlockContent(code, language, style)
+                // Mermaid source view never gets chat code-block auto-fold (web CodeBlock showCopyButton=false).
+                CompositionLocalProvider(LocalRaftCodeBlockCollapseHost provides null) {
+                    RaftMarkdownCodeBlockContent(code, language, style, blockKey = null)
+                }
             }
         )
     } else {
-        RaftMarkdownCodeBlockContent(code, language, style)
+        RaftMarkdownCodeBlockContent(code, language, style, blockKey = blockKey)
     }
 }
 
@@ -3723,6 +3760,7 @@ internal const val RAFT_MARKDOWN_CODE_BLOCK_SURFACE_TAG = "markdown-code-block-s
 internal const val RAFT_MARKDOWN_CODE_BLOCK_TEXT_TAG = "markdown-code-block-text"
 internal const val RAFT_MARKDOWN_CODE_BLOCK_WRAP_TAG = "markdown-code-block-wrap"
 internal const val RAFT_MARKDOWN_CODE_BLOCK_COPY_TAG = "markdown-code-block-copy"
+internal const val RAFT_MARKDOWN_CODE_BLOCK_TOGGLE_TAG = "markdown-code-block-collapse-toggle"
 
 /**
  * Counts the logical lines in [text] (matching Compose MultiParagraph line breaking on LF, CRLF,
@@ -3784,11 +3822,34 @@ internal fun raftMarkdownCodeBlockAvailableWidthPx(
     endPaddingPx: Float,
 ): Float = (containerWidthPx - startPaddingPx - endPaddingPx).coerceAtLeast(0f)
 
+private class RaftCodeBlockCollapseLayoutState {
+    var overflows: Boolean = false
+    var publishedOverflows: Boolean? = null
+    var clipped: Boolean = false
+    var contentHeightPx: Int = 0
+    val fade = RaftLongMessageBodyLayoutState()
+}
+
+private class RaftCodeBlockCoordsHolder {
+    var coordinates: LayoutCoordinates? = null
+}
+
+@Stable
+private class RaftCodeBlockClipSpec(
+    val host: RaftCodeBlockCollapseHost,
+    val expanded: Boolean,
+    val minHiddenPx: Int,
+    val fadePx: Float,
+    val layoutState: RaftCodeBlockCollapseLayoutState,
+    val onOverflowsMeasured: (Boolean) -> Unit,
+)
+
 @Composable
 private fun RaftMarkdownCodeBlockContent(
     code: String,
     language: String?,
-    style: TextStyle
+    style: TextStyle,
+    blockKey: String? = null,
 ) {
     val pager = LocalActivity.current.getPager() as Pager
     val bridge = remember { Utils.bridgeModule(pager.pagerId) }
@@ -3841,138 +3902,361 @@ private fun RaftMarkdownCodeBlockContent(
         with(density) {
             (if (showWrapToggle) twoActionEndPaddingPx else oneActionEndPaddingPx).toDp()
         }
-
-    // Code blocks stay left-to-right even inside RTL blockquotes or lists (botiverse/slock #15039).
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        RaftMarkdownCodeSurface(
-            code = code,
-            language = language,
-            style = style.withRaftTextDirection(RaftTextDirection.Ltr),
-            wrap = wrap,
-            endPadding = reservedEndPadding,
-            onContainerWidthChanged = { widthPx ->
-                if (containerWidthPx != widthPx) containerWidthPx = widthPx
-            },
-            onCodeTextLayout = { laidOutWrapped, layoutResult ->
-                var maxRight = 0f
-                for (line in 0 until layoutResult.lineCount) {
-                    val right = layoutResult.getLineRight(line)
-                    if (right > maxRight) maxRight = right
-                }
-                val snapshot =
-                    RaftMarkdownCodeLayoutSnapshot(
-                        laidOutWrapped = laidOutWrapped,
-                        laidOutWithWrapToggle = currentShowWrapToggle,
-                        visualLineCount = layoutResult.lineCount,
-                        logicalLineCount = currentLogicalLineCount,
-                        didOverflowWidth = layoutResult.didOverflowWidth,
-                        maxLineRightPx = maxRight,
-                    )
-                if (lastLayout != snapshot) {
-                    lastLayout = snapshot
-                }
-            },
-            floatingActions = {
-                // raft-ui 0.119 CodeBlock (`slock#18820` / `#18829` / `#18858`): actions float at the
-                // top right over the code surface on the opaque code surface (`layer-code`, 8dp
-                // lead before the first button, 6dp from the frame corner, 4dp apart) so scrolling
-                // or wrapped text never shows through behind or past the buttons. The wrap toggle
-                // appears before Copy only while a line overflows the block; pressed, it stays at
-                // full strength to signal wrapping is active. No tooltip: long press belongs to row.
-                val singleVisualLine =
-                    logicalLineCount == 1 && (!wrap || lastLayout?.let { it.laidOutWrapped && it.visualLineCount == 1 } == true)
-                val actionPlateShape = RoundedCornerShape(bottomStart = RaftAppRadius.Chip)
-                val actionButtons: @Composable RowScope.() -> Unit = {
-                    if (showWrapToggle) {
-                        val wrapChipShape = RoundedCornerShape(RaftAppRadius.Chip)
-                        RaftIconButton(
-                            onClick = { RaftDisplayPreferenceRuntime.setCodeBlockWrap(!wrap) },
-                            tooltip = null,
-                            contentDescription = stringResource(Res.string.markdown_code_block_wrap_lines),
-                            modifier =
-                                Modifier
-                                    .testTag(RAFT_MARKDOWN_CODE_BLOCK_WRAP_TAG)
-                                    .then(
-                                        if (wrap) {
-                                            Modifier.background(RaftTheme.colors.fillSubtle, wrapChipShape)
-                                        } else {
-                                            Modifier
-                                        }
+    val surfaceContent: @Composable (verticalInset: Dp, collapseClip: RaftCodeBlockClipSpec?) -> Unit =
+        { verticalInset, collapseClip ->
+            // Code blocks stay left-to-right even inside RTL blockquotes or lists (botiverse/slock #15039).
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                RaftMarkdownCodeSurface(
+                    code = code,
+                    language = language,
+                    style = style.withRaftTextDirection(RaftTextDirection.Ltr),
+                    wrap = wrap,
+                    endPadding = reservedEndPadding,
+                    verticalInset = verticalInset,
+                    collapseClip = collapseClip,
+                    onContainerWidthChanged = { widthPx ->
+                        if (containerWidthPx != widthPx) containerWidthPx = widthPx
+                    },
+                    onCodeTextLayout = { laidOutWrapped, layoutResult ->
+                        var maxRight = 0f
+                        for (line in 0 until layoutResult.lineCount) {
+                            val right = layoutResult.getLineRight(line)
+                            if (right > maxRight) maxRight = right
+                        }
+                        val snapshot =
+                            RaftMarkdownCodeLayoutSnapshot(
+                                laidOutWrapped = laidOutWrapped,
+                                laidOutWithWrapToggle = currentShowWrapToggle,
+                                visualLineCount = layoutResult.lineCount,
+                                logicalLineCount = currentLogicalLineCount,
+                                didOverflowWidth = layoutResult.didOverflowWidth,
+                                maxLineRightPx = maxRight,
+                            )
+                        if (lastLayout != snapshot) {
+                            lastLayout = snapshot
+                        }
+                    },
+                    floatingActions = {
+                        // raft-ui 0.119 CodeBlock (`slock#18820` / `#18829` / `#18858`): actions float at the
+                        // top right over the code surface on the opaque code surface (`layer-code`, 8dp
+                        // lead before the first button, 6dp from the frame corner, 4dp apart) so scrolling
+                        // or wrapped text never shows through behind or past the buttons. The wrap toggle
+                        // appears before Copy only while a line overflows the block; pressed, it stays at
+                        // full strength to signal wrapping is active. No tooltip: long press belongs to row.
+                        val singleVisualLine =
+                            logicalLineCount == 1 && (!wrap || lastLayout?.let { it.laidOutWrapped && it.visualLineCount == 1 } == true)
+                        val actionPlateShape = RoundedCornerShape(bottomStart = RaftAppRadius.Chip)
+                        val actionButtons: @Composable RowScope.() -> Unit = {
+                            if (showWrapToggle) {
+                                val wrapChipShape = RoundedCornerShape(RaftAppRadius.Chip)
+                                RaftIconButton(
+                                    onClick = { RaftDisplayPreferenceRuntime.setCodeBlockWrap(!wrap) },
+                                    tooltip = null,
+                                    contentDescription = stringResource(Res.string.markdown_code_block_wrap_lines),
+                                    modifier =
+                                        Modifier
+                                            .testTag(RAFT_MARKDOWN_CODE_BLOCK_WRAP_TAG)
+                                            .then(
+                                                if (wrap) {
+                                                    Modifier.background(RaftTheme.colors.fillSubtle, wrapChipShape)
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                            .semantics { toggleableState = ToggleableState(wrap) },
+                                    variant = RaftButtonVariant.Ghost,
+                                    size = RaftIconButtonSize.Sm,
+                                ) {
+                                    RaftLucideIcon(
+                                        name = RaftLucideIconName.TextWrap,
+                                        color =
+                                            raftArgbHex(
+                                                RaftMarkdownCodeBlockForeground.copy(alpha = if (wrap) 1f else 0.55f)
+                                            ),
+                                        modifier = Modifier.size(14.dp)
                                     )
-                                    .semantics { toggleableState = ToggleableState(wrap) },
-                            variant = RaftButtonVariant.Ghost,
-                            size = RaftIconButtonSize.Sm,
-                        ) {
-                            RaftLucideIcon(
-                                name = RaftLucideIconName.TextWrap,
-                                color =
-                                    raftArgbHex(
-                                        RaftMarkdownCodeBlockForeground.copy(alpha = if (wrap) 1f else 0.55f)
-                                    ),
-                                modifier = Modifier.size(14.dp)
+                                }
+                            }
+                            RaftIconButton(
+                                onClick = {
+                                    bridge.copyToPasteboard(code)
+                                    copied = true
+                                },
+                                tooltip = null,
+                                contentDescription = stringResource(if (copied) Res.string.common_copied else Res.string.common_copy),
+                                modifier = Modifier.testTag(RAFT_MARKDOWN_CODE_BLOCK_COPY_TAG),
+                                variant = RaftButtonVariant.Ghost,
+                                size = RaftIconButtonSize.Sm,
+                            ) {
+                                RaftLucideIcon(
+                                    name = if (copied) RaftLucideIconName.Check else RaftLucideIconName.Copy,
+                                    // web CopyIconButton surface="code": quiet at 0.55 until copied.
+                                    color =
+                                        raftArgbHex(
+                                            RaftMarkdownCodeBlockForeground.copy(alpha = if (copied) 1f else 0.55f)
+                                        ),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                        if (singleVisualLine) {
+                            // Single-line blocks mask the entire right strip across any fontScale so
+                            // scrolling text never peeks above, below, or beside the action buttons.
+                            Box(modifier = Modifier.matchParentSize()) {
+                                Row(
+                                    modifier =
+                                        Modifier
+                                            .align(Alignment.CenterEnd)
+                                            .fillMaxHeight()
+                                            .background(RaftMarkdownCodeBlockBackground)
+                                            .padding(
+                                                start = RaftMarkdownCodeActionStartLead,
+                                                end = RaftMarkdownCodeActionInnerEnd,
+                                            ),
+                                    horizontalArrangement = Arrangement.spacedBy(RaftMarkdownCodeActionGap),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    content = actionButtons,
+                                )
+                            }
+                        } else {
+                            // Multi-line blocks keep bottom = 0.dp so the opaque plate ends above Line 2
+                            // ascenders while staying flush with the inner top and right edges.
+                            Row(
+                                modifier =
+                                    Modifier
+                                        .align(Alignment.TopEnd)
+                                        .background(RaftMarkdownCodeBlockBackground, actionPlateShape)
+                                        .padding(
+                                            start = RaftMarkdownCodeActionStartLead,
+                                            top = RaftMarkdownCodeActionInnerEnd,
+                                            end = RaftMarkdownCodeActionInnerEnd,
+                                        ),
+                                horizontalArrangement = Arrangement.spacedBy(RaftMarkdownCodeActionGap),
+                                verticalAlignment = Alignment.CenterVertically,
+                                content = actionButtons,
                             )
                         }
-                    }
-                    RaftIconButton(
-                        onClick = {
-                            bridge.copyToPasteboard(code)
-                            copied = true
-                        },
-                        tooltip = null,
-                        contentDescription = stringResource(if (copied) Res.string.common_copied else Res.string.common_copy),
-                        modifier = Modifier.testTag(RAFT_MARKDOWN_CODE_BLOCK_COPY_TAG),
-                        variant = RaftButtonVariant.Ghost,
-                        size = RaftIconButtonSize.Sm,
-                    ) {
-                        RaftLucideIcon(
-                            name = if (copied) RaftLucideIconName.Check else RaftLucideIconName.Copy,
-                            // web CopyIconButton surface="code": quiet at 0.55 until copied.
-                            color =
-                                raftArgbHex(
-                                    RaftMarkdownCodeBlockForeground.copy(alpha = if (copied) 1f else 0.55f)
-                                ),
-                            modifier = Modifier.size(14.dp)
-                        )
+                    },
+                )
+            }
+        }
+
+    // Independent chat code-block fold (slock#19321, long_message_auto_fold_v0): null everywhere
+    // outside chat message bodies (attachments, documents, quotes, forwards, Mermaid, share capture).
+    val collapseHost = LocalRaftCodeBlockCollapseHost.current?.takeUnless { fitWidth }
+    if (collapseHost == null) {
+        surfaceContent(RaftMarkdownCodeSurfaceVerticalInset, null)
+        return
+    }
+    val cacheKey =
+        remember(collapseHost.messageId, collapseHost.blockKeyPrefix, blockKey, code) {
+            raftCodeBlockCollapseKey(collapseHost.messageId, collapseHost.blockKeyPrefix, blockKey, code)
+        }
+    val sourceLineCount = remember(code) { raftCodeBlockSourceLineCount(code) }
+    val minHiddenPx = with(density) { RaftLongMessageCollapseMinHiddenDp.dp.roundToPx() }
+    val shortFadeMinHeightPx = with(density) { RaftLongMessageCollapseShortFadeMinHeightDp.dp.roundToPx() }
+    val shortFadePx = with(density) { RaftLongMessageCollapseShortFadeDp.dp.toPx() }
+    val longFadePx = with(density) { RaftLongMessageCollapseFadeDp.dp.toPx() }
+    val toggleRowPx = with(density) { RaftLongMessageCollapseToggleRowDp.dp.roundToPx() }
+    val thresholdPx = collapseHost.thresholdPx
+    val fadePx =
+        raftLongMessageFadeHeightPx(
+            thresholdPx = thresholdPx,
+            shortFadeMinHeightPx = shortFadeMinHeightPx,
+            shortFadePx = shortFadePx,
+            longFadePx = longFadePx,
+        )
+    // Observe generation so outer collapse synchronously resets inner expansion.
+    collapseHost.collapseGeneration
+    val expanded = collapseHost.isExpanded(cacheKey)
+    // Tri-state: null until the first real measure pass completes, so LazyColumn scroll-back of an
+    // already-expanded code block never prematurely unregisters outer auto-fold suppression.
+    var overflowsMeasured by remember(cacheKey) { mutableStateOf<Boolean?>(null) }
+    val overflows = overflowsMeasured == true
+    val collapseLayoutState = remember(cacheKey) { RaftCodeBlockCollapseLayoutState() }
+    val codeBlockCoords = remember(cacheKey) { RaftCodeBlockCoordsHolder() }
+    val messageHasStickyCollapse = collapseHost.messageHasStickyCollapse
+    val stickyTargetKey = remember(cacheKey) { raftCodeBlockStickyTargetKey(cacheKey) }
+    val latestCodeTapObserver = rememberUpdatedState(LocalRaftMarkdownCodeTapObserver.current)
+    val latestThresholdPx = rememberUpdatedState(thresholdPx)
+    val latestMessageHasStickyCollapse = rememberUpdatedState(messageHasStickyCollapse)
+    val onCollapseCodeBlock =
+        remember(collapseHost, cacheKey, codeBlockCoords, collapseLayoutState) {
+            {
+                latestCodeTapObserver.value?.invoke()
+                val topInWindow = codeBlockCoords.coordinates?.takeIf { it.isAttached }?.positionInWindow()?.y
+                val shrinkPx = (collapseLayoutState.contentHeightPx - latestThresholdPx.value).coerceAtLeast(0)
+                collapseHost.onChildCollapse(cacheKey, topInWindow, shrinkPx)
+            }
+        }
+    val onExpandCodeBlock =
+        remember(collapseHost, cacheKey, collapseLayoutState) {
+            {
+                latestCodeTapObserver.value?.invoke()
+                val growPx = (collapseLayoutState.contentHeightPx - latestThresholdPx.value).coerceAtLeast(0)
+                collapseHost.onChildExpand(cacheKey, growPx)
+            }
+        }
+    val onToggleCodeBlock = if (expanded) onCollapseCodeBlock else onExpandCodeBlock
+    // Keep outer auto-fold suppression synced ONLY while this block is both expanded and overflowing:
+    // if wrap toggles off or viewport grows so it no longer overflows, unregister immediately,
+    // without clearing suppression before the first measure pass after LazyColumn scroll-back.
+    LaunchedEffect(collapseHost, cacheKey, expanded, overflowsMeasured) {
+        when {
+            expanded && overflowsMeasured == true -> collapseHost.registerExpandedOverflowingChild(cacheKey)
+            !expanded || overflowsMeasured == false -> collapseHost.unregisterExpandedOverflowingChild(cacheKey)
+        }
+    }
+    // Sticky Collapse candidate unregisters on dispose/collapse/non-overflow or when outer owns pinning.
+    DisposableEffect(collapseHost, stickyTargetKey, expanded, overflows, messageHasStickyCollapse) {
+        if (expanded && overflows && !messageHasStickyCollapse) {
+            codeBlockCoords.coordinates?.takeIf { it.isAttached }?.let { coords ->
+                collapseHost.updateStickyCandidate(stickyTargetKey, coords, onCollapseCodeBlock)
+            }
+        } else {
+            collapseHost.unregisterStickyCandidate(stickyTargetKey)
+        }
+        onDispose {
+            collapseHost.unregisterStickyCandidate(stickyTargetKey)
+        }
+    }
+    val onOverflowsMeasured = remember(cacheKey) { { next: Boolean -> overflowsMeasured = next } }
+    val clipSpec =
+        remember(collapseHost, expanded, minHiddenPx, fadePx, collapseLayoutState, onOverflowsMeasured) {
+            RaftCodeBlockClipSpec(
+                host = collapseHost,
+                expanded = expanded,
+                minHiddenPx = minHiddenPx,
+                fadePx = fadePx,
+                layoutState = collapseLayoutState,
+                onOverflowsMeasured = onOverflowsMeasured,
+            )
+        }
+    val trackingModifier =
+        remember(expanded, overflows, codeBlockCoords, collapseHost, stickyTargetKey, onCollapseCodeBlock) {
+            if (expanded && overflows) {
+                Modifier.onGloballyPositioned { coords ->
+                    codeBlockCoords.coordinates = coords
+                    if (!latestMessageHasStickyCollapse.value) {
+                        collapseHost.updateStickyCandidate(stickyTargetKey, coords, onCollapseCodeBlock)
                     }
                 }
-                if (singleVisualLine) {
-                    // Single-line blocks mask the entire right strip across any fontScale so
-                    // scrolling text never peeks above, below, or beside the action buttons.
-                    Box(modifier = Modifier.matchParentSize()) {
-                        Row(
-                            modifier =
-                                Modifier
-                                    .align(Alignment.CenterEnd)
-                                    .fillMaxHeight()
-                                    .background(RaftMarkdownCodeBlockBackground)
-                                    .padding(
-                                        start = RaftMarkdownCodeActionStartLead,
-                                        end = RaftMarkdownCodeActionInnerEnd,
-                                    ),
-                            horizontalArrangement = Arrangement.spacedBy(RaftMarkdownCodeActionGap),
-                            verticalAlignment = Alignment.CenterVertically,
-                            content = actionButtons,
-                        )
+            } else {
+                Modifier
+            }
+        }
+    val outerMeasurePolicy =
+        remember(collapseLayoutState, toggleRowPx) {
+            object : MeasurePolicy {
+                override fun MeasureScope.measure(
+                    measurables: List<Measurable>,
+                    constraints: Constraints,
+                ): MeasureResult {
+                    val surface = measurables[0].measure(constraints.copy(minHeight = 0))
+                    val showToggle = collapseLayoutState.overflows
+                    val toggle =
+                        if (showToggle) {
+                            measurables.getOrNull(1)?.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                        } else {
+                            null
+                        }
+                    val toggleHeight = if (showToggle) toggleRowPx else 0
+                    val width = maxOf(surface.width, toggle?.width ?: 0).coerceIn(constraints.minWidth, constraints.maxWidth)
+                    return layout(width, surface.height + toggleHeight) {
+                        surface.place(0, 0)
+                        toggle?.place(0, surface.height)
                     }
-                } else {
-                    // Multi-line blocks keep bottom = 0.dp so the opaque plate ends above Line 2
-                    // ascenders while staying flush with the inner top and right edges.
-                    Row(
-                        modifier =
-                            Modifier
-                                .align(Alignment.TopEnd)
-                                .background(RaftMarkdownCodeBlockBackground, actionPlateShape)
-                                .padding(
-                                    start = RaftMarkdownCodeActionStartLead,
-                                    top = RaftMarkdownCodeActionInnerEnd,
-                                    end = RaftMarkdownCodeActionInnerEnd,
-                                ),
-                        horizontalArrangement = Arrangement.spacedBy(RaftMarkdownCodeActionGap),
-                        verticalAlignment = Alignment.CenterVertically,
-                        content = actionButtons,
+                }
+
+                override fun IntrinsicMeasureScope.minIntrinsicWidth(
+                    measurables: List<IntrinsicMeasurable>,
+                    height: Int,
+                ): Int =
+                    maxOf(
+                        measurables.getOrNull(0)?.minIntrinsicWidth(height) ?: 0,
+                        measurables.getOrNull(1)?.minIntrinsicWidth(height) ?: 0,
                     )
+
+                override fun IntrinsicMeasureScope.maxIntrinsicWidth(
+                    measurables: List<IntrinsicMeasurable>,
+                    height: Int,
+                ): Int =
+                    maxOf(
+                        measurables.getOrNull(0)?.maxIntrinsicWidth(height) ?: 0,
+                        measurables.getOrNull(1)?.maxIntrinsicWidth(height) ?: 0,
+                    )
+
+                override fun IntrinsicMeasureScope.minIntrinsicHeight(
+                    measurables: List<IntrinsicMeasurable>,
+                    width: Int,
+                ): Int {
+                    val surfaceHeight = measurables.getOrNull(0)?.minIntrinsicHeight(width) ?: 0
+                    val toggleHeight = if (measurables.size > 1) toggleRowPx else 0
+                    return surfaceHeight + toggleHeight
                 }
-            },
+
+                override fun IntrinsicMeasureScope.maxIntrinsicHeight(
+                    measurables: List<IntrinsicMeasurable>,
+                    width: Int,
+                ): Int {
+                    val surfaceHeight = measurables.getOrNull(0)?.maxIntrinsicHeight(width) ?: 0
+                    val toggleHeight = if (measurables.size > 1) toggleRowPx else 0
+                    return surfaceHeight + toggleHeight
+                }
+            }
+        }
+    Layout(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = RaftMarkdownCodeSurfaceVerticalInset)
+                .then(trackingModifier),
+        content = {
+            surfaceContent(0.dp, clipSpec)
+            if (overflows) {
+                RaftCodeBlockCollapseToggle(
+                    expanded = expanded,
+                    sourceLineCount = sourceLineCount,
+                    onClick = onToggleCodeBlock,
+                )
+            }
+        },
+        measurePolicy = outerMeasurePolicy,
+    )
+}
+
+@Composable
+private fun RaftCodeBlockCollapseToggle(
+    expanded: Boolean,
+    sourceLineCount: Int,
+    onClick: () -> Unit,
+) {
+    val hoistedRowStrings = LocalThreadMessageRowStrings.current
+    val label =
+        if (expanded) {
+            hoistedRowStrings?.longMessageCollapse ?: stringResource(Res.string.thread_long_message_collapse)
+        } else {
+            stringResource(
+                if (sourceLineCount == 1) {
+                    Res.string.markdown_code_block_show_all_lines_one
+                } else {
+                    Res.string.markdown_code_block_show_all_lines_other
+                },
+                sourceLineCount,
+            )
+        }
+    Box(
+        modifier = Modifier.height(RaftLongMessageCollapseToggleRowDp.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        RaftTextLink(
+            text = label,
+            onClick = onClick,
+            modifier =
+                Modifier
+                    .testTag(RAFT_MARKDOWN_CODE_BLOCK_TOGGLE_TAG)
+                    .threadMessageInlineControl(role = "code_block_toggle", onNearTap = onClick),
+            style = RaftTheme.typography.footnote,
         )
     }
 }
@@ -4011,6 +4295,8 @@ private fun RaftMarkdownCodeSurface(
     style: TextStyle,
     wrap: Boolean,
     endPadding: Dp,
+    verticalInset: Dp = RaftMarkdownCodeSurfaceVerticalInset,
+    collapseClip: RaftCodeBlockClipSpec? = null,
     onContainerWidthChanged: (Int) -> Unit,
     onCodeTextLayout: (laidOutWrapped: Boolean, TextLayoutResult) -> Unit,
     floatingActions: @Composable BoxScope.() -> Unit,
@@ -4027,7 +4313,7 @@ private fun RaftMarkdownCodeSurface(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .padding(vertical = RaftMarkdownCodeSurfaceVerticalInset)
+                .padding(vertical = verticalInset)
                 .testTag(RAFT_MARKDOWN_CODE_BLOCK_SURFACE_TAG)
                 .defaultMinSize(minHeight = RaftMarkdownCodeBlockMinHeight)
                 // Horizontal drags that start on code are never the thread list's time reveal.
@@ -4070,26 +4356,139 @@ private fun RaftMarkdownCodeSurface(
                         .then(backSwipe.modifier)
                         .horizontalScroll(scrollState, enabled = backSwipe.userScrollEnabled)
                 }
-            Box(modifier = contentModifier.align(Alignment.CenterStart)) {
-                if (highlighted != null) {
-                    MarkdownBasicText(
-                        text = highlighted,
-                        color = RaftMarkdownCodeBlockForeground,
-                        style = style,
-                        softWrap = wrap,
-                        modifier = textModifier,
-                        onTextLayout = { result -> currentOnCodeTextLayout(currentWrap, result) },
-                    )
-                } else {
-                    MarkdownBasicText(
-                        text = code,
-                        color = RaftMarkdownCodeBlockForeground,
-                        style = style,
-                        softWrap = wrap,
-                        modifier = textModifier,
-                        onTextLayout = { result -> currentOnCodeTextLayout(currentWrap, result) },
-                    )
+            val codeTextBox: @Composable () -> Unit = {
+                Box(modifier = contentModifier) {
+                    if (highlighted != null) {
+                        MarkdownBasicText(
+                            text = highlighted,
+                            color = RaftMarkdownCodeBlockForeground,
+                            style = style,
+                            softWrap = wrap,
+                            modifier = textModifier,
+                            onTextLayout = { result -> currentOnCodeTextLayout(currentWrap, result) },
+                        )
+                    } else {
+                        MarkdownBasicText(
+                            text = code,
+                            color = RaftMarkdownCodeBlockForeground,
+                            style = style,
+                            softWrap = wrap,
+                            modifier = textModifier,
+                            onTextLayout = { result -> currentOnCodeTextLayout(currentWrap, result) },
+                        )
+                    }
                 }
+            }
+            if (collapseClip == null) {
+                Box(modifier = Modifier.fillMaxWidth().align(Alignment.CenterStart)) {
+                    codeTextBox()
+                }
+            } else {
+                val drawFadeModifier =
+                    remember(collapseClip.host, collapseClip.layoutState, collapseClip.fadePx) {
+                        Modifier.drawWithContent {
+                            if (!collapseClip.layoutState.clipped) {
+                                drawContent()
+                                return@drawWithContent
+                            }
+                            val width = size.width
+                            val height = size.height
+                            clipRect(0f, 0f, width, height) {
+                                val canvas = drawContext.canvas
+                                canvas.saveLayer(Rect(0f, 0f, width, height), collapseClip.host.fadePaint())
+                                this@drawWithContent.drawContent()
+                                val fade = minOf(collapseClip.fadePx, height)
+                                drawRect(
+                                    brush = collapseClip.layoutState.fade.fadeBrushFor(height, fade),
+                                    topLeft = Offset(0f, height - fade),
+                                    size = Size(width, fade),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                                canvas.restore()
+                            }
+                        }
+                    }
+                // Explicit MeasurePolicy with side-effect-free intrinsic methods so MarkdownBlockQuote
+                // (`Row(height(IntrinsicSize.Min))`) never runs the measure block with synthetic
+                // 32767px intrinsic heights or mutates overflow state during intrinsic passes.
+                val clipMeasurePolicy =
+                    remember(collapseClip) {
+                        object : MeasurePolicy {
+                            override fun MeasureScope.measure(
+                                measurables: List<Measurable>,
+                                constraints: Constraints,
+                            ): MeasureResult {
+                                val unbounded = constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
+                                val placeable = measurables[0].measure(unbounded)
+                                val width = placeable.width.coerceIn(constraints.minWidth, constraints.maxWidth)
+                                val contentHeight = placeable.height
+                                val activeThresholdPx = collapseClip.host.thresholdPx
+                                val nowOverflows =
+                                    activeThresholdPx > 0 && contentHeight > activeThresholdPx + collapseClip.minHiddenPx
+                                val visibleHeight =
+                                    if (nowOverflows && !collapseClip.expanded && activeThresholdPx > 0) {
+                                        minOf(contentHeight, activeThresholdPx)
+                                    } else {
+                                        contentHeight
+                                    }
+                                collapseClip.layoutState.contentHeightPx = contentHeight
+                                collapseClip.layoutState.overflows = nowOverflows
+                                collapseClip.layoutState.clipped = visibleHeight < contentHeight
+                                if (collapseClip.layoutState.publishedOverflows != nowOverflows) {
+                                    collapseClip.layoutState.publishedOverflows = nowOverflows
+                                    collapseClip.onOverflowsMeasured(nowOverflows)
+                                }
+                                return layout(width, visibleHeight) {
+                                    placeable.place(0, 0)
+                                }
+                            }
+
+                            override fun IntrinsicMeasureScope.minIntrinsicWidth(
+                                measurables: List<IntrinsicMeasurable>,
+                                height: Int,
+                            ): Int = measurables.firstOrNull()?.minIntrinsicWidth(height) ?: 0
+
+                            override fun IntrinsicMeasureScope.maxIntrinsicWidth(
+                                measurables: List<IntrinsicMeasurable>,
+                                height: Int,
+                            ): Int = measurables.firstOrNull()?.maxIntrinsicWidth(height) ?: 0
+
+                            override fun IntrinsicMeasureScope.minIntrinsicHeight(
+                                measurables: List<IntrinsicMeasurable>,
+                                width: Int,
+                            ): Int {
+                                val fullHeight = measurables.firstOrNull()?.minIntrinsicHeight(width) ?: 0
+                                val threshold = collapseClip.host.thresholdPx
+                                val wouldOverflow = threshold > 0 && fullHeight > threshold + collapseClip.minHiddenPx
+                                return if (wouldOverflow && !collapseClip.expanded) minOf(fullHeight, threshold) else fullHeight
+                            }
+
+                            override fun IntrinsicMeasureScope.maxIntrinsicHeight(
+                                measurables: List<IntrinsicMeasurable>,
+                                width: Int,
+                            ): Int {
+                                val fullHeight = measurables.firstOrNull()?.maxIntrinsicHeight(width) ?: 0
+                                val threshold = collapseClip.host.thresholdPx
+                                val wouldOverflow = threshold > 0 && fullHeight > threshold + collapseClip.minHiddenPx
+                                return if (wouldOverflow && !collapseClip.expanded) minOf(fullHeight, threshold) else fullHeight
+                            }
+                        }
+                    }
+                Layout(
+                    content = codeTextBox,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.CenterStart)
+                            .then(
+                                if (!collapseClip.expanded) {
+                                    Modifier.clipToBounds().then(drawFadeModifier)
+                                } else {
+                                    drawFadeModifier
+                                }
+                            ),
+                    measurePolicy = clipMeasurePolicy,
+                )
             }
             floatingActions()
         }

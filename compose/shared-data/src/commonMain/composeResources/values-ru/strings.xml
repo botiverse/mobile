@@ -97,6 +97,8 @@
     <string name="header_status_updating">Обновление…</string>
     <string name="common_copied">Скопировано</string>
     <string name="markdown_code_block_wrap_lines">Переносить строки</string>
+    <string name="markdown_code_block_show_all_lines_one">Показать все %1$d строку</string>
+    <string name="markdown_code_block_show_all_lines_other">Показать все %1$d строки</string>
     <string name="common_copy">Копировать</string>
     <string name="common_more_actions">Другие действия</string>
     <string name="common_remove_value">Убрать «%1$s»</string>
@@ -1586,6 +1588,7 @@
     <string name="thread_find_load_failed">Не удалось загрузить ветку</string>
     <string name="thread_long_message_show_more">Показать полностью</string>
     <string name="thread_long_message_show_less">Свернуть</string>
+    <string name="thread_long_message_collapse">Свернуть</string>
     <string name="composer_state_no_matching_members">Участники не найдены</string>
     <string name="composer_state_no_matching_channels">Каналы не найдены</string>
     <string name="inbox_action_mark_all_read">Прочитать всё</string>

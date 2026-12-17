@@ -3,6 +3,7 @@ package build.raft.app.thread
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
@@ -242,6 +243,12 @@ internal sealed interface ThreadQuoteReplyBlock {
         val passageEdited: Boolean = false,
     ) : ThreadQuoteReplyBlock
 
+    /** A quote whose ref could not be resolved or exceeded the card cap: rendered as a plain blockquote isolated from chat code-block folding. */
+    data class DegradedQuote(
+        val blockIndex: Int,
+        val markdown: String,
+    ) : ThreadQuoteReplyBlock
+
     /**
      * A quote whose original message cannot be shown (`deleted`/`hidden`, `unavailable`, `edited`
      * without resolved metadata, or a bare `> msg=<id>` blockquote): one muted non-clickable line,
@@ -328,6 +335,7 @@ internal fun threadQuoteReplyBlocksFromRenderSegments(
     quoteStatuses: Map<String, QuoteBlockStatus>? = null,
     hydrationPending: Boolean = false,
     hasAttachments: Boolean = false,
+    isolateDegradedQuotes: Boolean = false,
 ): List<ThreadQuoteReplyBlock> {
     val blocks = mutableListOf<ThreadQuoteReplyBlock>()
     val markdown = mutableListOf<String>()
@@ -391,6 +399,13 @@ internal fun threadQuoteReplyBlocksFromRenderSegments(
                                 testTag = threadQuoteReplyStatusTestTag(block.blockIndex),
                                 status = QuoteBlockStatusKind.Edited,
                                 waiting = false,
+                            )
+                    } else if (isolateDegradedQuotes) {
+                        flushMarkdown()
+                        blocks +=
+                            ThreadQuoteReplyBlock.DegradedQuote(
+                                blockIndex = block.blockIndex,
+                                markdown = formatPlainBlockquote(block.excerpt),
                             )
                     } else {
                         markdown += formatPlainBlockquote(block.excerpt)
@@ -459,20 +474,28 @@ internal fun ThreadQuoteReplyBody(
         markdown(effectiveBody)
         return
     }
+    val isolateDegradedQuotes = LocalRaftCodeBlockCollapseHost.current != null
     val blocks =
-        remember(segments, hydration.resolvedQuotes, hydration.quoteStatuses, hydration.pending, hasAttachments) {
+        remember(segments, hydration.resolvedQuotes, hydration.quoteStatuses, hydration.pending, hasAttachments, isolateDegradedQuotes) {
             threadQuoteReplyBlocksFromRenderSegments(
                 segments = segments,
                 resolvedQuotes = hydration.resolvedQuotes,
                 quoteStatuses = hydration.quoteStatuses,
                 hydrationPending = hydration.pending,
                 hasAttachments = hasAttachments,
+                isolateDegradedQuotes = isolateDegradedQuotes,
             )
         }
     val only = blocks.singleOrNull()
     if (only is ThreadQuoteReplyBlock.Markdown) {
         // No quote resolved and no status line: the body as one piece of Markdown, its quotes plain.
         markdown(only.markdown)
+        return
+    }
+    if (only is ThreadQuoteReplyBlock.DegradedQuote) {
+        CompositionLocalProvider(LocalRaftCodeBlockCollapseHost provides null) {
+            markdown(only.markdown)
+        }
         return
     }
     Column(
@@ -482,31 +505,46 @@ internal fun ThreadQuoteReplyBody(
     ) {
         blocks.forEachIndexed { index, block ->
             when (block) {
-                is ThreadQuoteReplyBlock.Markdown -> key("markdown", index) { markdown(block.markdown) }
+                is ThreadQuoteReplyBlock.Markdown ->
+                    key("markdown", index) {
+                        RaftCodeBlockCollapseScopedHost(prefix = "seg$index") {
+                            markdown(block.markdown)
+                        }
+                    }
+                is ThreadQuoteReplyBlock.DegradedQuote ->
+                    key("quote-degraded", block.blockIndex) {
+                        CompositionLocalProvider(LocalRaftCodeBlockCollapseHost provides null) {
+                            markdown(block.markdown)
+                        }
+                    }
                 is ThreadQuoteReplyBlock.Card ->
                     key("quote", block.blockIndex) {
-                        ThreadQuoteReplyChip(
-                            block = block,
-                            avatarLookup = avatarLookup,
-                            onJump = onJumpToQuotedMessage,
-                        )
+                        CompositionLocalProvider(LocalRaftCodeBlockCollapseHost provides null) {
+                            ThreadQuoteReplyChip(
+                                block = block,
+                                avatarLookup = avatarLookup,
+                                onJump = onJumpToQuotedMessage,
+                            )
+                        }
                     }
                 is ThreadQuoteReplyBlock.Status ->
                     key("quote-status", block.key) {
-                        val statusText =
-                            if (block.waiting) {
-                                null
-                            } else {
-                                when (block.status) {
-                                    QuoteBlockStatusKind.Deleted -> stringResource(Res.string.thread_quote_reply_deleted)
-                                    QuoteBlockStatusKind.Unavailable -> stringResource(Res.string.thread_quote_reply_cant_view)
-                                    QuoteBlockStatusKind.Edited -> stringResource(Res.string.thread_quote_reply_passage_edited)
+                        CompositionLocalProvider(LocalRaftCodeBlockCollapseHost provides null) {
+                            val statusText =
+                                if (block.waiting) {
+                                    null
+                                } else {
+                                    when (block.status) {
+                                        QuoteBlockStatusKind.Deleted -> stringResource(Res.string.thread_quote_reply_deleted)
+                                        QuoteBlockStatusKind.Unavailable -> stringResource(Res.string.thread_quote_reply_cant_view)
+                                        QuoteBlockStatusKind.Edited -> stringResource(Res.string.thread_quote_reply_passage_edited)
+                                    }
                                 }
-                            }
-                        ThreadQuoteStatusLine(
-                            text = statusText,
-                            modifier = Modifier.testTag(block.testTag),
-                        )
+                            ThreadQuoteStatusLine(
+                                text = statusText,
+                                modifier = Modifier.testTag(block.testTag),
+                            )
+                        }
                     }
             }
         }

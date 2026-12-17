@@ -123,6 +123,8 @@ internal fun LazyListScope.threadMessageItems(
     longMessageCollapseController: RaftLongMessageCollapseController,
     recordMessageItemHeight: (String, Int) -> Unit,
     toggleLongMessage: (String, Int) -> Unit,
+    onCodeBlockExpand: (String, Int, Boolean, Int) -> Unit = { _, _, _, _ -> },
+    onCodeBlockCollapse: (String, Int, Float?, Int) -> Unit = { _, _, _, _ -> },
     keepReadingAnchorAfterLayout: () -> Unit,
     onThreadEventKeepingAnchor: ThreadEventHandler,
     activeFocusedMessageIdState: State<String?>,
@@ -214,10 +216,16 @@ internal fun LazyListScope.threadMessageItems(
                 onToggleShareSelection = onToggleShareSelection,
                 longMessageCollapse =
                     longMessageCollapseController.takeIf {
-                        longMessageCollapseEnabled && !shareSelectionCaptureActive
+                        (longMessageCollapseEnabled || it.autoFoldEnabled) && !shareSelectionCaptureActive
                     },
                 onToggleLongMessage = { messageId ->
                     toggleLongMessage(messageId, ThreadOriginListItemIndex)
+                },
+                onCodeBlockExpand = { messageId, outerWasCollapsed, heightGrowPx ->
+                    onCodeBlockExpand(messageId, ThreadOriginListItemIndex, outerWasCollapsed, heightGrowPx)
+                },
+                onCodeBlockCollapse = { messageId, codeBlockTopInWindowPx, heightShrinkPx ->
+                    onCodeBlockCollapse(messageId, ThreadOriginListItemIndex, codeBlockTopInWindowPx, heightShrinkPx)
                 },
                 popupOpen =
                     renderPayload.originMessage?.id?.let { originId ->
@@ -936,12 +944,28 @@ internal fun LazyListScope.threadMessageItems(
                             activityPreviewRefreshing = renderConfig.backgroundRefreshing,
                             longMessageCollapse =
                                 longMessageCollapseController.takeIf {
-                                    longMessageCollapseEnabled && !shareSelectionCaptureActive
+                                    (longMessageCollapseEnabled || it.autoFoldEnabled) && !shareSelectionCaptureActive
                                 },
                             onToggleLongMessage = {
                                 toggleLongMessage(
                                     message.id,
                                     renderPayload.threadMessageListItemIndex(message.id)
+                                )
+                            },
+                            onCodeBlockExpand = { outerWasCollapsed, heightGrowPx ->
+                                onCodeBlockExpand(
+                                    message.id,
+                                    renderPayload.threadMessageListItemIndex(message.id),
+                                    outerWasCollapsed,
+                                    heightGrowPx,
+                                )
+                            },
+                            onCodeBlockCollapse = { codeBlockTopInWindowPx, heightShrinkPx ->
+                                onCodeBlockCollapse(
+                                    message.id,
+                                    renderPayload.threadMessageListItemIndex(message.id),
+                                    codeBlockTopInWindowPx,
+                                    heightShrinkPx,
                                 )
                             },
                             longPressGestureInstanceKey =

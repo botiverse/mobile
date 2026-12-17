@@ -440,22 +440,24 @@ internal fun ThreadAppLinkPreviewScope(
                 null
             } else {
                 RaftMarkdownBlockCardHost(view.results) { card ->
-                    ThreadAppLinkBlockCard(
-                        card,
-                        openUri = { address ->
-                            openThreadAppLinkAddress(
-                                address = address,
-                                card = card,
-                                preferredServerId = host.serverId,
-                                openLink = currentOnOpenLink,
-                                openAppEntry = openAppEntry,
-                                openInSystemBrowser = openInSystemBrowser,
-                                lookupInstalledApp = lookupInstalledApp,
-                                resolveInstalledAppAsync = resolveInstalledAppAsync,
-                            )
-                        },
-                        actions = actionHost,
-                    )
+                    CompositionLocalProvider(LocalRaftCodeBlockCollapseHost provides null) {
+                        ThreadAppLinkBlockCard(
+                            card,
+                            openUri = { address ->
+                                openThreadAppLinkAddress(
+                                    address = address,
+                                    card = card,
+                                    preferredServerId = host.serverId,
+                                    openLink = currentOnOpenLink,
+                                    openAppEntry = openAppEntry,
+                                    openInSystemBrowser = openInSystemBrowser,
+                                    lookupInstalledApp = lookupInstalledApp,
+                                    resolveInstalledAppAsync = resolveInstalledAppAsync,
+                                )
+                            },
+                            actions = actionHost,
+                        )
+                    }
                 }
             }
         }

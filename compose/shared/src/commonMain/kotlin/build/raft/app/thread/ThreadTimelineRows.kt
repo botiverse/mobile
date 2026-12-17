@@ -768,6 +768,8 @@ internal fun ThreadOriginCard(
     onToggleShareSelection: (String) -> Unit = {},
     longMessageCollapse: RaftLongMessageCollapseController? = null,
     onToggleLongMessage: (String) -> Unit = {},
+    onCodeBlockExpand: (String, Boolean, Int) -> Unit = { _, _, _ -> },
+    onCodeBlockCollapse: (String, Float?, Int) -> Unit = { _, _, _ -> },
     /** web MessageItem `data-popup-open`: the parent's menu or quick reactions are open. */
     popupOpen: Boolean = false,
     /** The parent's hover toolbar (web MessageHoverToolbar, no Reply in Thread in a thread). */
@@ -942,6 +944,12 @@ internal fun ThreadOriginCard(
                                     searchMatch = searchMatchMessageId == origin.id,
                                     longMessageCollapse = longMessageCollapse,
                                     onToggleLongMessage = { onToggleLongMessage(origin.id) },
+                                    onCodeBlockExpand = { outerWasCollapsed, heightGrowPx ->
+                                        onCodeBlockExpand(origin.id, outerWasCollapsed, heightGrowPx)
+                                    },
+                                    onCodeBlockCollapse = { codeBlockTopInWindowPx, heightShrinkPx ->
+                                        onCodeBlockCollapse(origin.id, codeBlockTopInWindowPx, heightShrinkPx)
+                                    },
                                     onRetryActivityPreview = { onThreadEvent("retryActivityPreview", origin.id, null, null) },
                                     translation = translation?.takeIf { it.messageId == origin.id },
                                     onToggleTranslationOriginal = onToggleTranslationOriginal,
