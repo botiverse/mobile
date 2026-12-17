@@ -483,7 +483,7 @@ class GameControllerPushToTalkTest {
         assertFalse(controller.state.value.bindModeActive)
         assertFalse(controller.state.value.holding)
         assertTrue(controller.state.value.requireReleaseBeforeNextPress)
-        assertEquals(listOf(l1), callbacks.boundButtons)
+        assertEquals(listOf<GameControllerButtonId>(l1), callbacks.boundButtons)
         assertEquals(listOf("bound:android:keycode:102"), callbacks.events)
 
         // Update preferences with bound button; releasing L1 clears latch without sending.
