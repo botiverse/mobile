@@ -124,6 +124,7 @@ final class RaftIosTabBarController: UIViewController {
     private var sharedSelectedKey: String?
     private var sharedPanelTabKey: String?
     private var lastPublishedVerticalBarTabCount = 0
+    private var isSyncingVerticalBarHosting = false
     private var tabBarVisible: Bool?
     private var reportedBand: RaftIosTabBarBand?
     private var tapGate = RaftIosTabTapGate()
@@ -165,11 +166,21 @@ final class RaftIosTabBarController: UIViewController {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        let tabs = systemTabBarController
         let viewToRemove = overlayView
+        // Only detach when still hosted on an external container (RaftIosNavigationHostViewController);
+        // if `self` is still `tabs.parent`, UIViewController's own dealloc tears down its children.
+        let detachIfExternallyHosted = {
+            if tabs.parent is RaftIosNavigationHostViewController {
+                RaftIosNavigationHostViewController.detachOverlayChild(tabs, overlayView: viewToRemove)
+            } else {
+                viewToRemove.removeFromSuperview()
+            }
+        }
         if Thread.isMainThread {
-            viewToRemove.removeFromSuperview()
+            detachIfExternallyHosted()
         } else {
-            DispatchQueue.main.async { viewToRemove.removeFromSuperview() }
+            DispatchQueue.main.async(execute: detachIfExternallyHosted)
         }
         bridge.detachListener()
         RaftNativeTabBarRegistry.shared.unregister(hostId: hostId, bridge: bridge)
@@ -178,8 +189,18 @@ final class RaftIosTabBarController: UIViewController {
     override func willMove(toParent parent: UIViewController?) {
         super.willMove(toParent: parent)
         if parent == nil {
-            overlayView.removeFromSuperview()
+            RaftIosNavigationHostViewController.detachOverlayChild(
+                systemTabBarController,
+                overlayView: overlayView
+            )
             notifyVerticalBarTabCountIfNeeded()
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if navigationController == nil {
+            syncVerticalBarHosting(animated: false)
         }
     }
 
@@ -294,12 +315,16 @@ final class RaftIosTabBarController: UIViewController {
     }
 
     /// Keeps the single live `UITabBarController` visible in iPhone Duo's vertical bar while pages
-    /// are pushed above the shell (`#4581 pt2` / `dm:@artin:#126`), by hoisting `overlayView` onto
-    /// `navigationController.view` below `navigationBar`. Off Duo (or on Duo inner portrait where
-    /// no vertical bar is active), `overlayView` stays inside `self.view` so normal iPhone push/pop
-    /// transitions remain unchanged.
+    /// are pushed above the shell (`#4581 pt2` / `dm:@artin:#126`), by hosting
+    /// `systemTabBarController` and its transparent `overlayView` as a sibling child of the
+    /// enclosing `RaftIosNavigationHostViewController` above `UINavigationController.view`. Off
+    /// Duo (or on Duo inner portrait where no vertical bar is active), `systemTabBarController`
+    /// and `overlayView` stay inside `self` so normal iPhone push/pop transitions remain unchanged.
     private func syncVerticalBarHosting(animated: Bool) {
-        guard isViewLoaded else { return }
+        guard isViewLoaded, !isSyncingVerticalBarHosting else { return }
+        isSyncingVerticalBarHosting = true
+        defer { isSyncingVerticalBarHosting = false }
+
         let nav = navigationController
         let window = nav?.view.window ?? view.window
         let sideColumnActive = RaftIosSideColumnIsActive(window)
@@ -307,25 +332,20 @@ final class RaftIosTabBarController: UIViewController {
         let isRootOfNav = nav != nil && shellPage != nil && nav?.viewControllers.first === shellPage
         let isAtShellRoot = nav == nil || (shellPage != nil && nav?.topViewController === shellPage)
         let topPageName = (nav?.topViewController as? RaftPageViewController)?.raftPageName
+        let host = nav?.parent as? RaftIosNavigationHostViewController
 
-        if sideColumnActive, let nav, isRootOfNav {
-            if overlayView.superview !== nav.view {
-                overlayView.removeFromSuperview()
-                overlayView.frame = nav.view.bounds
-                overlayView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                if nav.navigationBar.superview === nav.view {
-                    nav.view.insertSubview(overlayView, belowSubview: nav.navigationBar)
-                } else {
-                    nav.view.addSubview(overlayView)
-                }
-            } else if nav.navigationBar.superview === nav.view {
-                nav.view.insertSubview(overlayView, belowSubview: nav.navigationBar)
-            }
-        } else if overlayView.superview !== view {
-            overlayView.removeFromSuperview()
-            overlayView.frame = view.bounds
-            overlayView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            view.addSubview(overlayView)
+        if sideColumnActive, isRootOfNav, let host, host.isViewLoaded {
+            RaftIosNavigationHostViewController.hostOverlayChild(
+                systemTabBarController,
+                overlayView: overlayView,
+                in: host
+            )
+        } else {
+            RaftIosNavigationHostViewController.hostOverlayChild(
+                systemTabBarController,
+                overlayView: overlayView,
+                in: self
+            )
         }
 
         let shouldShow = RaftIosVerticalBarTabPolicy.shouldShowTabBar(
@@ -454,6 +474,7 @@ final class RaftIosTabBarController: UIViewController {
         }
         if visible {
             view.setNeedsLayout()
+            overlayView.superview?.setNeedsLayout()
         }
     }
 
