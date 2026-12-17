@@ -42,9 +42,11 @@ real iPhone with the system keyboard and a CJK/predictive IME:
 Remove this when upstream releases a stable Compose Multiplatform version with the fix (PR
 [#3622](https://github.com/JetBrains/compose-multiplatform-core/pull/3622) or a successor) and the
 app upgrades to it. Then delete the app's pin of the two artifacts, delete this directory and the
-workflow, and stop publishing `1.13.0-raft.N`. `upload_maven_dir.sh` is also used by
-`.github/workflows/compose-foundation-patch.yml`, `latex-renderer-patch.yml` and
-`mobilevlckit-trimmed.yml`: while any of those workflows exist, move the script instead of deleting it.
+workflow, and stop publishing `1.13.0-raft.N`. `reversion_artifact.py`, `compare_with_official.py`,
+and `upload_maven_dir.sh` are also used by `.github/workflows/compose-foundation-ios-patch.yml`
+(`upload_maven_dir.sh` is also used by `.github/workflows/compose-foundation-patch.yml`,
+`latex-renderer-patch.yml` and `mobilevlckit-trimmed.yml`): while any of those workflows exist,
+move the scripts instead of deleting them.
 
 ## How the build works
 

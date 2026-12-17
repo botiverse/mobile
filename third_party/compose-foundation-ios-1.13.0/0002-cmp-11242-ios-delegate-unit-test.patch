@@ -1,0 +1,165 @@
+Subject: [PATCH] Add iosTest unit test for CMP-11242 BasicTextFieldInputDelegate marked text
+
+Upstream PR #3724 adds its regression test under compose/ui/ui/src/uikitInstrumentedTest,
+which requires a full UIKit instrumented app runner. This test-only patch adds an
+iosSimulatorArm64Test unit test in :compose:foundation:foundation that captures the
+BasicTextFieldInputDelegate via LocalTextInputContainer and directly proves that
+setMarkedText("", ...) does not throw, markedTextRange is always null, and
+setMarkedText/unmarkText are no-ops. Test source only: does not affect the published klib
+or public ABI.
+---
+ .../BasicTextFieldInputDelegateMarkedTextTest.kt   | 146 +++++++++++++++++++++
+ 1 file changed, 146 insertions(+)
+
+diff --git a/compose/foundation/foundation/src/iosTest/kotlin/androidx/compose/foundation/text/BasicTextFieldInputDelegateMarkedTextTest.kt b/compose/foundation/foundation/src/iosTest/kotlin/androidx/compose/foundation/text/BasicTextFieldInputDelegateMarkedTextTest.kt
+new file mode 100644
+index 00000000..0cfe79ba
+--- /dev/null
++++ b/compose/foundation/foundation/src/iosTest/kotlin/androidx/compose/foundation/text/BasicTextFieldInputDelegateMarkedTextTest.kt
+@@ -0,0 +1,146 @@
++/*
++ * Copyright 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package androidx.compose.foundation.text
++
++import androidx.compose.foundation.text.input.TextFieldState
++import androidx.compose.runtime.CompositionLocalProvider
++import androidx.compose.ui.InternalComposeUiApi
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.geometry.Rect
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.platform.NativeTextInputContextMenuCustomAction
++import androidx.compose.ui.platform.TextInputContainer
++import androidx.compose.ui.platform.testTag
++import androidx.compose.ui.test.ExperimentalTestApi
++import androidx.compose.ui.test.runComposeUiTest
++import androidx.compose.ui.text.TextRange
++import androidx.compose.ui.uikit.LocalTextInputContainer
++import kotlin.test.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertNotNull
++import kotlin.test.assertNull
++
++@OptIn(ExperimentalTestApi::class, InternalComposeUiApi::class)
++class BasicTextFieldInputDelegateMarkedTextTest {
++
++    private class CapturingTextInputContainer : TextInputContainer {
++        var delegate: TextInputContainer.Delegate? = null
++
++        private object NoopHolder : TextInputContainer.Holder {
++            override fun setRect(rect: Rect) = Unit
++
++            override fun remove() = Unit
++
++            override fun showEditMenuAtRect(
++                targetRect: Rect,
++                copy: (() -> Unit)?,
++                cut: (() -> Unit)?,
++                paste: (() -> Unit)?,
++                selectAll: (() -> Unit)?,
++                customActions: List<NativeTextInputContextMenuCustomAction>?,
++            ) = Unit
++
++            override fun hideEditMenu() = Unit
++
++            override fun updateNativeTextInputEditMenuState(
++                copy: (() -> Unit)?,
++                cut: (() -> Unit)?,
++                paste: (() -> Unit)?,
++                selectAll: (() -> Unit)?,
++                customActions: List<NativeTextInputContextMenuCustomAction>?,
++            ) = Unit
++
++            override fun updateNativeTextInputTintColor(color: Color?) = Unit
++
++            override fun usingNativeTextInput(): Boolean = false
++        }
++
++        override fun createTextInput(
++            delegate: TextInputContainer.Delegate,
++        ): TextInputContainer.Holder {
++            this.delegate = delegate
++            return NoopHolder
++        }
++
++        override fun createSelectionContainer(
++            delegate: TextInputContainer.Delegate,
++        ): TextInputContainer.Holder = NoopHolder
++
++        override fun activeSessionUsesNativeTextInput(): Boolean = false
++    }
++
++    @Suppress("DEPRECATION")
++    @Test
++    fun setMarkedText_emptyString_isNoOpAndDoesNotCrash() = runComposeUiTest {
++        val state = TextFieldState(initialText = "你好!", initialSelection = TextRange(3))
++        val container = CapturingTextInputContainer()
++        setContent {
++            CompositionLocalProvider(LocalTextInputContainer provides container) {
++                BasicTextField(
++                    state = state,
++                    modifier = Modifier.testTag("input"),
++                )
++            }
++        }
++        waitForIdle()
++
++        val delegate = assertNotNull(container.delegate, "Expected BasicTextFieldInputDelegate")
++        assertNull(delegate.markedTextRange)
++
++        // On unpatched 1.13.0, setMarkedText("", ...) throws:
++        //   IllegalArgumentException: Do not set reversed or empty range: 3 > 3
++        delegate.setMarkedText("", TextRange.Zero)
++        delegate.setMarkedText("ㄇㄚ", TextRange(2, 2))
++        delegate.setMarkedText(null, TextRange.Zero)
++        delegate.unmarkText()
++
++        assertNull(delegate.markedTextRange)
++        assertEquals("你好!", state.text.toString())
++        assertEquals(TextRange(3), state.selection)
++        assertNull(state.composition)
++    }
++
++    @Suppress("DEPRECATION")
++    @Test
++    fun markedTextRange_isNull_and_unmarkText_isNoOp_whenStateHasComposition() = runComposeUiTest {
++        val state = TextFieldState(initialText = "你好ㄇㄚ", initialSelection = TextRange(4))
++        state.editAsUser(inputTransformation = null) {
++            setComposition(2, 4)
++        }
++        val container = CapturingTextInputContainer()
++        setContent {
++            CompositionLocalProvider(LocalTextInputContainer provides container) {
++                BasicTextField(
++                    state = state,
++                    modifier = Modifier.testTag("input"),
++                )
++            }
++        }
++        waitForIdle()
++
++        val delegate = assertNotNull(container.delegate, "Expected BasicTextFieldInputDelegate")
++        assertEquals(TextRange(2, 4), state.composition)
++        assertNull(delegate.markedTextRange)
++
++        delegate.setMarkedText("", TextRange.Zero)
++        delegate.unmarkText()
++
++        assertNull(delegate.markedTextRange)
++        assertEquals("你好ㄇㄚ", state.text.toString())
++        assertEquals(TextRange(2, 4), state.composition)
++    }
++}
