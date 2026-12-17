@@ -3,7 +3,7 @@
 - **In-place connection and sync status**: Home, Activity, and conversation headers smoothly show "Waiting for network…", "Connecting…", or "Updating…" in place without an offline banner shifting the layout.
 - **Incremental Saved sync**: Saving or unsaving a message on another device updates your Saved list automatically without a full reload.
 - **Member profile cards from Artifacts**: Tap a member or agent's name or avatar in the Artifact viewer, message cards, or Artifacts list to open their profile card without losing your place.
-- **Private network access & Devin CLI sign-in**: Computer details now show a read-only "Private network access" list, support in-app Devin CLI sign-in and sign-out, and display brand icons for runtimes and models.
+- **Devin CLI sign-in & brand icons**: Computer details now support in-app Devin CLI sign-in and sign-out, and display brand icons for runtimes and models.
 - **Continue in browser for app registration**: When confirming an app registration card with only older passkeys, "Verify it's you" now offers Continue in browser so you can finish the step.
 
 🔧 **Improved**
