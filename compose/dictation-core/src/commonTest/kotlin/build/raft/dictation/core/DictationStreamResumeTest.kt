@@ -9,6 +9,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -66,6 +67,7 @@ class DictationStreamResumeTest {
 
     private class FakeAudioSource(
         override val sampleRateHz: Int = DICTATION_DEFAULT_SAMPLE_RATE_HZ,
+        private val stopGate: CompletableDeferred<Unit>? = null,
     ) : DictationAudioSource {
         private var handler: ((ByteArray, Float?) -> Unit)? = null
         var stopCalls = 0
@@ -79,6 +81,7 @@ class DictationStreamResumeTest {
 
         override suspend fun stop() {
             stopCalls += 1
+            stopGate?.await()
             handler = null
         }
 
@@ -834,5 +837,356 @@ class DictationStreamResumeTest {
 
         assertEquals("kept", delivered.last().text)
         assertEquals(4, delivered.last().stableLen)
+    }
+
+    @Test
+    fun parseServerFrameRejectsWmMsAboveMaxFromMsCapAndPreventsByteOverflow() = runTest {
+        val validReady =
+            parseDictationV2ServerFrame(
+                """{"deck":"ready","session_id":"QmMIzPaI9yt4VZXTZXb_2Q","wm_ms":$DICTATION_RESUME_MAX_FROM_MS}""",
+            ) as? DictationV2ServerFrame.Ready
+        assertEquals(DICTATION_RESUME_MAX_FROM_MS, assertNotNull(validReady).wmMs)
+
+        val validText =
+            parseDictationV2ServerFrame(
+                """{"deck":"text","text":"ok","stable_len":2,"wm_ms":$DICTATION_RESUME_MAX_FROM_MS}""",
+            ) as? DictationV2ServerFrame.Text
+        assertEquals(DICTATION_RESUME_MAX_FROM_MS, assertNotNull(validText).wmMs)
+
+        val invalidWmValues =
+            listOf(
+                "${DICTATION_RESUME_MAX_FROM_MS + 1L}",
+                "${Long.MAX_VALUE}",
+                "99999999999999999999999",
+                "-1",
+                "12.5",
+                "\"500\"",
+            )
+        for (rawWm in invalidWmValues) {
+            val ready =
+                parseDictationV2ServerFrame(
+                    """{"deck":"ready","session_id":"QmMIzPaI9yt4VZXTZXb_2Q","wm_ms":$rawWm}""",
+                ) as? DictationV2ServerFrame.Ready
+            assertNull(assertNotNull(ready).wmMs, "ready wm_ms=$rawWm must be rejected")
+
+            val text =
+                parseDictationV2ServerFrame(
+                    """{"deck":"text","text":"ok","stable_len":2,"wm_ms":$rawWm}""",
+                ) as? DictationV2ServerFrame.Text
+            assertNull(assertNotNull(text).wmMs, "text wm_ms=$rawWm must be rejected")
+        }
+
+        // Direct ms->byte helper also saturates cleanly without signed Long overflow/wrap.
+        val hugeBytes = dictationResumeMsToByte(Long.MAX_VALUE, sampleRateHz = 48_000)
+        assertTrue(hugeBytes >= 0L, "ms->byte must never wrap negative: $hugeBytes")
+        assertEquals(0L, hugeBytes % DICTATION_PCM16_BYTES_PER_SAMPLE)
+
+        // End-to-end: a text frame with huge overflow wm_ms must not corrupt the stored watermark.
+        val rt0 = "hrt1.k1.eyJzZWciOjAsIndtIjowfQ.sigWm0"
+        val rt1 = "hrt1.k1.eyJzZWciOjAsIndtIjo1MDB9.sigWm1"
+        val rt2 = "hrt1.k1.eyJzZWciOjAsIndtIjo5OTl9.sigWm2"
+        val sockets = mutableListOf<FakeSocket>()
+        val audio = FakeAudioSource()
+        val engine =
+            DictationEngine(
+                deps =
+                    DictationDeps(
+                        permitProvider = { DictationPermitResult.Issued(wsPermit(streamResume = true, httpFallback = false)) },
+                        streamTransport = { _, _ -> FakeSocket().also { sockets += it } },
+                        audioSourceProvider = { audio },
+                        clock = DictationClock { testScheduler.currentTime },
+                        resumeRandom = { 0.5 },
+                    ),
+                config = DictationConfig(enableHttpFallback = false, enableCodecProbe = false, stopPostRollMs = 0L),
+                scope = backgroundScope,
+            )
+
+        engine.start(DictationStartRequest(scopeKey = "srv-1"), DictationTranscriptSink { DictationApplyResult.Applied })
+        runCurrent()
+        sockets[0].pushText("""{"deck":"ready","session_id":"QmMIzPaI9yt4VZXTZXb_2Q","wm_ms":0,"rt":"$rt0"}""")
+        runCurrent()
+        repeat(6) { audio.emit(pcmChunk(100, 1)) }
+        runCurrent()
+        sockets[0].pushText("""{"deck":"text","text":"hello","stable_len":5,"fin_len":5,"wm_ms":500,"rt":"$rt1"}""")
+        runCurrent()
+        // Huge wm_ms is rejected at parse (wmMs == null), so watermark stays at 500 ms.
+        sockets[0].pushText("""{"deck":"text","text":"hello there","stable_len":5,"fin_len":5,"wm_ms":${Long.MAX_VALUE},"rt":"$rt2"}""")
+        runCurrent()
+        sockets[0].closeFromServer(1006, unexpected = true)
+        runCurrent()
+
+        assertEquals(2, sockets.size)
+        val resumeObj = testJson.parseToJsonElement(sockets[1].sentTexts.single()).jsonObject.getValue("resume").jsonObject
+        assertEquals(200L, resumeObj.getValue("from_ms").jsonPrimitive.long)
+    }
+
+    @Test
+    fun fallbackAfterResumedReadyWithoutTokenSupersedesResumedLeaseWithoutSpentToken() = runTest {
+        val rt0 = "hrt1.k1.eyJzZWciOjAsIndtIjowfQ.sigNoRt0"
+        val sockets = mutableListOf<FakeSocket>()
+        val audio = FakeAudioSource()
+        val summaries = mutableListOf<DictationSessionSummary>()
+        val httpTransport =
+            FakeHttpTransport { _, _, _ ->
+                DictationHttpResponse(
+                    status = 200,
+                    bodyText = """{"text":"final segment fallback","duration_ms":300,"refined":false,"session_id":"http_sess_00000011"}""",
+                )
+            }
+        val engine =
+            DictationEngine(
+                deps =
+                    DictationDeps(
+                        permitProvider = { req ->
+                            if (req.mode == DictationPermitMode.Http) {
+                                DictationPermitResult.Issued(httpPermit())
+                            } else {
+                                DictationPermitResult.Issued(wsPermit(streamResume = true, httpFallback = true))
+                            }
+                        },
+                        streamTransport = { _, _ -> FakeSocket().also { sockets += it } },
+                        audioSourceProvider = { audio },
+                        httpTransport = httpTransport,
+                        httpFallbackGateCache =
+                            DictationHttpFallbackGateCache().apply {
+                                record("srv-1", httpFallback = true, opusAllowed = false, nowMs = testScheduler.currentTime)
+                            },
+                        clock = DictationClock { testScheduler.currentTime },
+                        onEvent = { ev -> if (ev is DictationEvent.SessionFinished) summaries += ev.summary },
+                        resumeRandom = { 0.5 },
+                    ),
+                config = DictationConfig(enableHttpFallback = true, enableCodecProbe = false, stopPostRollMs = 0L),
+                scope = backgroundScope,
+            )
+
+        engine.start(DictationStartRequest(scopeKey = "srv-1"), DictationTranscriptSink { DictationApplyResult.Applied })
+        runCurrent()
+        sockets[0].pushText("""{"deck":"ready","session_id":"QmMIzPaI9yt4VZXTZXb_2Q","wm_ms":0,"rt":"$rt0"}""")
+        runCurrent()
+        audio.emit(pcmChunk(100, 1))
+        runCurrent()
+
+        // First drop resumes cleanly to segment 1, whose `ready` carries NO `rt` (e.g. final allowed segment).
+        sockets[0].closeFromServer(1006, unexpected = true)
+        runCurrent()
+        assertEquals(2, sockets.size)
+        sockets[1].pushText(
+            """{"deck":"ready","session_id":"QmMIzPaI9yt4VZXTZXb_2Q","seg":1,"lease":"QmMIzPaI9yt4VZXTZXb_2Q.r1","wm_ms":100}""",
+        )
+        runCurrent()
+        assertFalse(engine.state.value.reconnecting)
+
+        // Segment 1 receives more audio, then drops -> cannot resume again (rt is null), enters HTTP fallback.
+        advanceTimeBy(600L)
+        audio.emit(pcmChunk(100, 2))
+        runCurrent()
+        sockets[1].closeFromServer(1006, unexpected = true)
+        runCurrent()
+        assertEquals(2, sockets.size, "no extra WS resume attempt when resumed ready carried no rt")
+
+        engine.stop(DictationStopReason.Button)
+        runCurrent()
+
+        assertEquals(1, httpTransport.posts.size)
+        val headers = httpTransport.posts[0].second.toMap()
+        assertEquals("mid_stream_drop", headers[DICTATION_HTTP_HEADER_FALLBACK_REASON])
+        assertEquals("QmMIzPaI9yt4VZXTZXb_2Q.r1", headers[DICTATION_HTTP_HEADER_SUPERSEDES_SESSION])
+        assertFalse(
+            DICTATION_HTTP_HEADER_RESUME_TOKEN in headers,
+            "spent segment-0 token must not be carried into fallback after resumed ready without rt",
+        )
+        assertEquals("1", headers[DICTATION_HTTP_HEADER_RESUME_ATTEMPTS])
+
+        val summary = assertNotNull(summaries.singleOrNull())
+        assertEquals(1, summary.resumes)
+        assertEquals(1, summary.resumeAttempts)
+        assertEquals(DictationResumeOutcome.Resumed, summary.resumeOutcome)
+        assertTrue(summary.resumeBufferPeakMs > 0L, "peak ms must be preserved when ring is cleared on enterHttpFallback")
+    }
+
+    @Test
+    fun stopWhileReconnectingWithSuspendingRecorderStopStartsSingleFallbackWithoutUserCancelRace() = runTest {
+        val rt0 = "hrt1.k1.eyJzZWciOjAsIndtIjowfQ.sigRace0"
+        val sockets = mutableListOf<FakeSocket>()
+        val stopGate = CompletableDeferred<Unit>()
+        val audio = FakeAudioSource(stopGate = stopGate)
+        val delivered = mutableListOf<DictationTranscript>()
+        val completedEvents = mutableListOf<DictationEvent.SessionCompleted>()
+        val failedEvents = mutableListOf<DictationEvent.Failed>()
+        val summaries = mutableListOf<DictationSessionSummary>()
+        val httpTransport =
+            FakeHttpTransport { _, _, _ ->
+                DictationHttpResponse(
+                    status = 200,
+                    bodyText = """{"text":"stopped race free","duration_ms":200,"refined":false,"session_id":"http_sess_00000012"}""",
+                )
+            }
+        val engine =
+            DictationEngine(
+                deps =
+                    DictationDeps(
+                        permitProvider = { req ->
+                            if (req.mode == DictationPermitMode.Http) {
+                                DictationPermitResult.Issued(httpPermit())
+                            } else {
+                                DictationPermitResult.Issued(wsPermit(streamResume = true, httpFallback = true))
+                            }
+                        },
+                        streamTransport = { _, _ -> FakeSocket().also { sockets += it } },
+                        audioSourceProvider = { audio },
+                        httpTransport = httpTransport,
+                        httpFallbackGateCache =
+                            DictationHttpFallbackGateCache().apply {
+                                record("srv-1", httpFallback = true, opusAllowed = false, nowMs = testScheduler.currentTime)
+                            },
+                        clock = DictationClock { testScheduler.currentTime },
+                        onEvent = { ev ->
+                            when (ev) {
+                                is DictationEvent.SessionCompleted -> completedEvents += ev
+                                is DictationEvent.Failed -> failedEvents += ev
+                                is DictationEvent.SessionFinished -> summaries += ev.summary
+                                else -> Unit
+                            }
+                        },
+                        resumeRandom = { 0.5 },
+                    ),
+                config = DictationConfig(enableHttpFallback = true, enableCodecProbe = false, stopPostRollMs = 0L),
+                scope = backgroundScope,
+            )
+
+        engine.start(
+            DictationStartRequest(scopeKey = "srv-1"),
+            DictationTranscriptSink { t ->
+                delivered += t
+                DictationApplyResult.Applied
+            },
+        )
+        runCurrent()
+        sockets[0].pushText("""{"deck":"ready","session_id":"QmMIzPaI9yt4VZXTZXb_2Q","wm_ms":0,"rt":"$rt0"}""")
+        runCurrent()
+        audio.emit(pcmChunk(100, 7))
+        runCurrent()
+
+        // Drop WS -> enters reconnecting and awaits resumed `ready` on socket[1].
+        sockets[0].closeFromServer(1006, unexpected = true)
+        runCurrent()
+        assertTrue(engine.state.value.reconnecting)
+        assertEquals(2, sockets.size)
+
+        // Tap Stop while reconnecting; `stopRecorderOnce()` suspends on `stopGate`, allowing `runJob`
+        // (woken from `resumeLoopJob` cancellation) to run to completion BEFORE `stop()` resumes!
+        engine.stop(DictationStopReason.Button)
+        runCurrent()
+
+        assertEquals(1, audio.stopCalls)
+        assertTrue(httpTransport.posts.isEmpty(), "runJob must not race stop() to start HTTP fallback")
+        assertTrue(completedEvents.isEmpty(), "runJob must not complete session while stop() owns fallback handoff")
+        assertTrue(failedEvents.isEmpty(), "runJob must not fail session while stop() owns fallback handoff")
+
+        // Now let `stopRecorderOnce()` finish so `stop()` completes the single HTTP fallback handoff.
+        stopGate.complete(Unit)
+        runCurrent()
+
+        assertEquals(1, httpTransport.posts.size, "exactly one HTTP fallback upload must start")
+        assertTrue(httpTransport.posts[0].third.isNotEmpty(), "retained audio must not be wiped before stop() hands off")
+        val headers = httpTransport.posts[0].second.toMap()
+        assertEquals("mid_stream_drop", headers[DICTATION_HTTP_HEADER_FALLBACK_REASON])
+        assertEquals("QmMIzPaI9yt4VZXTZXb_2Q", headers[DICTATION_HTTP_HEADER_SUPERSEDES_SESSION])
+        assertEquals(rt0, headers[DICTATION_HTTP_HEADER_RESUME_TOKEN])
+        assertEquals("1", headers[DICTATION_HTTP_HEADER_RESUME_ATTEMPTS])
+
+        assertEquals(1, completedEvents.size, "completeSession must only fire once (for fallback handoff, never USER_CANCEL)")
+        assertTrue(completedEvents.single().handedOffToFallback)
+        assertTrue(failedEvents.isEmpty())
+        assertEquals("stopped race free", delivered.last().text)
+
+        val summary = assertNotNull(summaries.singleOrNull())
+        assertEquals(DictationResumeOutcome.UserStopped, summary.resumeOutcome)
+        assertEquals(DictationFallbackResult.Ok, summary.fallbackResult)
+    }
+
+    @Test
+    fun streamResumeDisabledWithHttpFallbackEnabledDropsPostReadyWithPrePrBehavior() = runTest {
+        val rt0 = "hrt1.k1.eyJzZWciOjAsIndtIjowfQ.sigOff"
+        val sockets = mutableListOf<FakeSocket>()
+        val wsPermitRequests = mutableListOf<DictationPermitRequest>()
+        val audio = FakeAudioSource()
+        val summaries = mutableListOf<DictationSessionSummary>()
+        val resumeEvents = mutableListOf<DictationEvent.ResumeStateChanged>()
+        val httpTransport =
+            FakeHttpTransport { _, _, _ ->
+                DictationHttpResponse(
+                    status = 200,
+                    bodyText = """{"text":"flag off fallback","duration_ms":200,"refined":false,"session_id":"http_sess_00000013"}""",
+                )
+            }
+        val engine =
+            DictationEngine(
+                deps =
+                    DictationDeps(
+                        permitProvider = { req ->
+                            if (req.mode == DictationPermitMode.Http) {
+                                DictationPermitResult.Issued(httpPermit())
+                            } else {
+                                wsPermitRequests += req
+                                DictationPermitResult.Issued(wsPermit(streamResume = false, httpFallback = true))
+                            }
+                        },
+                        streamTransport = { _, _ -> FakeSocket().also { sockets += it } },
+                        audioSourceProvider = { audio },
+                        httpTransport = httpTransport,
+                        httpFallbackGateCache =
+                            DictationHttpFallbackGateCache().apply {
+                                record("srv-1", httpFallback = true, opusAllowed = false, nowMs = testScheduler.currentTime)
+                            },
+                        clock = DictationClock { testScheduler.currentTime },
+                        onEvent = { ev ->
+                            if (ev is DictationEvent.SessionFinished) summaries += ev.summary
+                            if (ev is DictationEvent.ResumeStateChanged) resumeEvents += ev
+                        },
+                        resumeRandom = { 0.5 },
+                    ),
+                config = DictationConfig(enableHttpFallback = true, enableCodecProbe = false, stopPostRollMs = 0L),
+                scope = backgroundScope,
+            )
+
+        engine.start(DictationStartRequest(scopeKey = "srv-1"), DictationTranscriptSink { DictationApplyResult.Applied })
+        runCurrent()
+        assertEquals(1, sockets.size)
+        // Even if the server frame carries wm_ms/rt, streamResume=false must ignore them completely.
+        sockets[0].pushText("""{"deck":"ready","session_id":"QmMIzPaI9yt4VZXTZXb_2Q","wm_ms":0,"rt":"$rt0"}""")
+        runCurrent()
+        audio.emit(pcmChunk(100, 3))
+        runCurrent()
+
+        // Drop WS after ready: zero resume attempts, routes directly to pre-PR HTTP fallback local recording.
+        advanceTimeBy(600L)
+        sockets[0].closeFromServer(1006, unexpected = true)
+        runCurrent()
+
+        assertEquals(1, sockets.size)
+        assertEquals(1, wsPermitRequests.size)
+        assertTrue(resumeEvents.isEmpty())
+        assertFalse(engine.state.value.reconnecting)
+        assertEquals(0, audio.stopCalls)
+
+        engine.stop(DictationStopReason.Button)
+        runCurrent()
+
+        assertEquals(1, httpTransport.posts.size)
+        val headers = httpTransport.posts[0].second.toMap()
+        assertEquals("mid_stream_drop", headers[DICTATION_HTTP_HEADER_FALLBACK_REASON])
+        assertEquals("QmMIzPaI9yt4VZXTZXb_2Q", headers[DICTATION_HTTP_HEADER_SUPERSEDES_SESSION])
+        assertFalse(DICTATION_HTTP_HEADER_RESUME_TOKEN in headers, "flag-off fallback must not send X-Holt-Resume-Token")
+        assertFalse(DICTATION_HTTP_HEADER_RESUME_ATTEMPTS in headers, "flag-off fallback must not send X-Holt-Resume-Attempts")
+
+        val summary = assertNotNull(summaries.singleOrNull())
+        assertEquals(DictationFallbackReason.MidStreamDrop, summary.fallbackReason)
+        assertEquals(DictationFallbackResult.Ok, summary.fallbackResult)
+        assertEquals(0, summary.resumes)
+        assertEquals(0, summary.resumeAttempts)
+        assertEquals(0L, summary.resumeReplayedMs)
+        assertEquals(0L, summary.resumeBufferPeakMs)
+        assertNull(summary.resumeOutcome)
     }
 }

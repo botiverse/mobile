@@ -301,8 +301,12 @@ fun buildDictationV2StopFrame(): String =
 fun parseDictationV2ServerFrame(rawJson: String): DictationV2ServerFrame? {
     val root = runCatching { dictationStreamJson.parseToJsonElement(rawJson) }.getOrNull() as? JsonObject ?: return null
     val deck = (root["deck"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull ?: return null
-    fun parseNonNegLong(key: String): Long? =
-        (root[key] as? JsonPrimitive)?.takeUnless(JsonPrimitive::isString)?.content?.toLongOrNull()?.takeIf { it >= 0L }
+    fun parseWmMs(): Long? =
+        (root["wm_ms"] as? JsonPrimitive)
+            ?.takeUnless(JsonPrimitive::isString)
+            ?.content
+            ?.toLongOrNull()
+            ?.takeIf { it in 0L..DICTATION_RESUME_MAX_FROM_MS }
 
     fun parseResumeToken(): String? =
         (root["rt"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull?.takeIf(::isValidDictationResumeToken)
@@ -328,7 +332,7 @@ fun parseDictationV2ServerFrame(rawJson: String): DictationV2ServerFrame? {
                     normalizeDictationSegmentLease(
                         (root["lease"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull,
                     ),
-                wmMs = parseNonNegLong("wm_ms"),
+                wmMs = parseWmMs(),
                 rt = parseResumeToken(),
             )
         "text" -> {
@@ -355,7 +359,7 @@ fun parseDictationV2ServerFrame(rawJson: String): DictationV2ServerFrame? {
                 stableLen = stableLen,
                 refined = refined,
                 finLen = finLen,
-                wmMs = parseNonNegLong("wm_ms"),
+                wmMs = parseWmMs(),
                 rt = parseResumeToken(),
             )
         }

@@ -307,7 +307,13 @@ private class RaftDictationStreamSocket(
         val deck = (root["deck"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull ?: return false
         return when (deck) {
             "start" -> {
-                if ("language" in root || "context" in root || "resume" in root) {
+                if ("resume" in root) {
+                    // Never fall through to plain `sendStart` when a resume `start` fails to send:
+                    // rebuilding without `"resume"` would open a fresh server segment while the engine
+                    // treats its `ready` as resumed and replays audio into it.
+                    return connection.sendRawStart(text)
+                }
+                if ("language" in root || "context" in root) {
                     if (connection.sendRawStart(text)) return true
                 }
                 val sampleRate = (root["sample_rate"] as? JsonPrimitive)?.intOrNull ?: return false

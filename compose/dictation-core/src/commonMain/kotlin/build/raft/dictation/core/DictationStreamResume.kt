@@ -261,8 +261,10 @@ fun dictationResumeMsToByte(
     ms: Long,
     sampleRateHz: Int = DICTATION_DEFAULT_SAMPLE_RATE_HZ,
 ): Long {
-    val safeMs = ms.coerceAtLeast(0L)
-    val bytesPerSecond = sampleRateHz.toLong().coerceAtLeast(1L) * DICTATION_PCM16_BYTES_PER_SAMPLE
+    val safeRate = sampleRateHz.toLong().coerceAtLeast(1L)
+    val bytesPerSecond = safeRate * DICTATION_PCM16_BYTES_PER_SAMPLE
+    val maxSafeMs = Long.MAX_VALUE / bytesPerSecond
+    val safeMs = ms.coerceIn(0L, maxSafeMs)
     val rawBytes = (safeMs * bytesPerSecond) / 1_000L
     return rawBytes - (rawBytes % DICTATION_PCM16_BYTES_PER_SAMPLE)
 }

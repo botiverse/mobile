@@ -72,6 +72,9 @@ class DictationEngine(
 
         data object Completed : ResumeLoopResult
 
+        /** Another owner (e.g. `stop()` while reconnecting or ring overflow) already took over fallback/completion. */
+        data object HandedOff : ResumeLoopResult
+
         data class DroppedAgain(val permit: DictationPermit) : ResumeLoopResult
 
         data class TerminalError(val error: DictationError) : ResumeLoopResult
@@ -198,6 +201,7 @@ class DictationEngine(
         var resumeSentByteOffset: Long = 0L
         var resumeBudgetJob: Job? = null
         var resumeLoopJob: Job? = null
+        var stopFallbackPending: Boolean = false
 
         fun syncResumePeakLocked() {
             val peak = resumeRing?.peakMs ?: return
@@ -208,7 +212,8 @@ class DictationEngine(
 
         fun releaseResumeLocked() {
             syncResumePeakLocked()
-            resumeRing?.clear()
+            resumeRing?.clear(forGood = true)
+            resumeRing = null
             resumeToken = null
             handoffToken = null
             reconnecting = false
@@ -362,8 +367,12 @@ class DictationEngine(
             val channelToClose =
                 synchronized(stateLock) {
                     preReadyQueue.clear()
-                    releaseResumeLocked()
-                    if (aborted || fallbackReason == null) releaseRetentionLocked()
+                    if (aborted || !stopFallbackPending) {
+                        releaseResumeLocked()
+                    }
+                    if (aborted || (fallbackReason == null && !stopFallbackPending)) {
+                        releaseRetentionLocked()
+                    }
                     liveAudioChannel
                 }
             channelToClose.close()
@@ -1071,7 +1080,9 @@ class DictationEngine(
                                                 )
                                         ) {
                                             ResumeLoopResult.NotEligible -> break
-                                            ResumeLoopResult.Completed -> {
+                                            ResumeLoopResult.Completed,
+                                            ResumeLoopResult.HandedOff,
+                                            -> {
                                                 resumeLoopDone = true
                                                 break
                                             }
@@ -1263,6 +1274,7 @@ class DictationEngine(
 
                 if (session.reconnecting) {
                     stoppedWhileReconnecting = true
+                    session.stopFallbackPending = true
                     session.reconnecting = false
                     session.metrics.resumeOutcome = DictationResumeOutcome.UserStopped
                     session.syncResumePeakLocked()
@@ -1393,8 +1405,13 @@ class DictationEngine(
                 if (!isLive(session)) return@launch
                 session.stopRecorderOnce()
                 if (stoppedWhileReconnecting) {
+                    if (!isLive(session)) return@launch
                     if (!enterHttpFallback(session, DictationFallbackReason.MidStreamDrop)) {
-                        completeSession(session, closeReason = DICTATION_CLOSE_REASON_USER_CANCEL)
+                        val fallbackAlreadyInFlight =
+                            synchronized(stateLock) { session.fallbackReason != null || session.fallbackHandedOff }
+                        if (!fallbackAlreadyInFlight) {
+                            completeSession(session, closeReason = DICTATION_CLOSE_REASON_USER_CANCEL)
+                        }
                     }
                     return@launch
                 }
@@ -1431,7 +1448,7 @@ class DictationEngine(
                 timeoutJob.cancel()
                 stopJob.cancel()
             } else {
-                if (session.drainTimeoutRescheduled || session.fallbackReason != null) {
+                if (stoppedWhileReconnecting || session.drainTimeoutRescheduled || session.fallbackReason != null) {
                     timeoutJob.cancel()
                 } else {
                     session.drainTimeoutJob = timeoutJob
@@ -2112,10 +2129,14 @@ class DictationEngine(
             if (session.fallbackReason != null) return true
             if (!httpFallbackAllowedLocked(session)) return false
             session.fallbackReason = reason
+            session.stopFallbackPending = false
             session.initialFailureWasNetwork = isNetworkFailure
             session.metrics.transport = DictationTransport.HttpFallback
             session.metrics.fallbackReason = reason
             session.syncResumePeakLocked()
+            session.resumeRing?.clear(forGood = true)
+            session.resumeRing = null
+            session.resumeToken = null
             session.reconnecting = false
             session.activeAttemptId += 1
             session.preReadyQueue.clear()
@@ -2210,7 +2231,7 @@ class DictationEngine(
                     val handoffSessionId =
                         when {
                             reason == DictationFallbackReason.ConnectFailed -> null
-                            afterResume && session.handoffToken != null && session.handoffLease != null -> session.handoffLease
+                            afterResume && session.handoffLease != null -> session.handoffLease
                             else -> session.leaseId ?: session.sessionId
                         }
                     FallbackContext(
@@ -3787,6 +3808,8 @@ class DictationEngine(
                         } else if (frame.seg != null && baseSid != null) {
                             session.leaseId = "$baseSid.r${frame.seg}"
                         }
+                        session.handoffLease = session.leaseId
+                        session.handoffToken = frame.rt
                         session.keptPrefix = session.dropKept
                         session.segText = ""
                         session.resumeToken = null
@@ -3856,6 +3879,8 @@ class DictationEngine(
                         val ring = session.resumeRing
                         if (ring != null) {
                             session.leaseId = frame.lease ?: frame.sessionId ?: session.sessionId
+                            session.handoffLease = session.leaseId
+                            session.handoffToken = null
                             session.resumeSentByteOffset = ring.endByte
                             if (frame.rt == null) {
                                 ring.clear(forGood = true)
@@ -4131,6 +4156,7 @@ class DictationEngine(
                 if (session.aborted) return
                 session.recordCloseReasonLocked(closeReason)
                 session.aborted = true
+                session.stopFallbackPending = false
                 session.syncResumePeakLocked()
                 usedFallback = session.usedFallback
                 sessionId = session.sessionId
@@ -4241,6 +4267,7 @@ class DictationEngine(
                 if (session.aborted) return
                 session.recordCloseReasonLocked(closeReason)
                 session.aborted = true
+                session.stopFallbackPending = false
                 session.syncResumePeakLocked()
                 val wasActive = activeSession === session
                 val wasBackground = backgroundSession === session
@@ -4372,6 +4399,7 @@ class DictationEngine(
                 }
                 active.recordCloseReasonLocked(closeReason)
                 active.aborted = true
+                active.stopFallbackPending = false
                 active.releaseRetentionLocked()
                 activeSession = null
                 helperJobsToCancel += collectHelperJobsLocked(active)
@@ -4400,6 +4428,7 @@ class DictationEngine(
                 }
                 bg.recordCloseReasonLocked(closeReason)
                 bg.aborted = true
+                bg.stopFallbackPending = false
                 bg.releaseRetentionLocked()
                 bgSubmitFlushDeferred = bg.submitFlushDeferred
                 bg.submitFlushDeferred = null
@@ -5124,37 +5153,36 @@ class DictationEngine(
 
         loopResult?.let { return it }
 
-        val finalOutcome = giveUpOutcome
-        if (finalOutcome != null) {
-            var emittedAttempt = 1
-            var emittedGapMs = 0L
-            val didGiveUp =
-                synchronized(stateLock) {
-                    if (session.aborted || !session.reconnecting || !isLiveLocked(session)) {
-                        false
-                    } else {
-                        session.reconnecting = false
-                        session.metrics.resumeOutcome = finalOutcome
-                        session.syncResumePeakLocked()
-                        emittedAttempt = session.dropAttempt.coerceAtLeast(1)
-                        emittedGapMs = (nowMillis() - session.dropAtMs).coerceAtLeast(0L)
-                        if (activeSession === session && stateFlow.value.reconnecting) {
-                            stateFlow.value = stateFlow.value.copy(reconnecting = false)
-                        }
-                        true
+        val finalOutcome = giveUpOutcome ?: return ResumeLoopResult.HandedOff
+        var emittedAttempt = 1
+        var emittedGapMs = 0L
+        val didGiveUp =
+            synchronized(stateLock) {
+                if (session.aborted || session.stopping || !session.reconnecting || !isLiveLocked(session)) {
+                    false
+                } else {
+                    session.reconnecting = false
+                    session.metrics.resumeOutcome = finalOutcome
+                    session.syncResumePeakLocked()
+                    emittedAttempt = session.dropAttempt.coerceAtLeast(1)
+                    emittedGapMs = (nowMillis() - session.dropAtMs).coerceAtLeast(0L)
+                    if (activeSession === session && stateFlow.value.reconnecting) {
+                        stateFlow.value = stateFlow.value.copy(reconnecting = false)
                     }
+                    true
                 }
-            if (didGiveUp) {
-                emitEvent(
-                    DictationEvent.ResumeStateChanged(
-                        key = session.key,
-                        state = DictationResumeState.GaveUp,
-                        attempt = emittedAttempt,
-                        gapMs = emittedGapMs,
-                    ),
-                )
             }
+        if (!didGiveUp) {
+            return ResumeLoopResult.HandedOff
         }
+        emitEvent(
+            DictationEvent.ResumeStateChanged(
+                key = session.key,
+                state = DictationResumeState.GaveUp,
+                attempt = emittedAttempt,
+                gapMs = emittedGapMs,
+            ),
+        )
         return ResumeLoopResult.GaveUp(
             error = DictationError(code = DictationErrorCode.ConnectionLost, isNetworkFailure = true),
             isNetworkFailure = true,

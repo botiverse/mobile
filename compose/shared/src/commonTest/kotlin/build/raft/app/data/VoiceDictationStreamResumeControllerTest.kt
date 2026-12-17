@@ -18,6 +18,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -502,5 +503,175 @@ class VoiceDictationStreamResumeControllerTest {
         assertEquals("1", headerMap[VOICE_DICTATION_HTTP_HEADER_RESUME_ATTEMPTS])
         val lastSummary = assertNotNull(summaries.lastOrNull())
         assertEquals(DictationResumeOutcome.UserStopped, lastSummary.resumeOutcome)
+    }
+
+    @Test
+    fun resumeStartNeverFallsBackToPlainStartWhenSendRawStartFails() = runTest {
+        val rt0 = "hrt1.k1.eyJzZWciOjAsIndtIjowfQ.noPlainStart"
+        val rt1 = "hrt1.k1.eyJzZWciOjEsIndtIjowfQ.noPlainStart1"
+        val connections = mutableListOf<Channel<DictationSocketEvent>>()
+        val summaries = mutableListOf<VoiceDictationSessionSummary>()
+        var seg0PlainStartCalls = 0
+        var resumeSocketPlainStartCalls = 0
+        var resumeSocketRawStartCalls = 0
+        var resumeSocketAudioCalls = 0
+        val resumeRawStartFrames = mutableListOf<String>()
+        var pcmHandler: ((ByteArray) -> Unit)? = null
+        val recorder =
+            object : RaftVoiceDictationAudioRecorder {
+                override fun hasRecordAudioPermission(): Boolean = true
+
+                override suspend fun start(
+                    onPcmChunk: (ByteArray) -> Unit,
+                    onAudioLevel: (Float) -> Unit,
+                ): VoiceDictationAudioStartResult {
+                    pcmHandler = onPcmChunk
+                    return VoiceDictationAudioStartResult.Started
+                }
+
+                override suspend fun stop() {
+                    pcmHandler = null
+                }
+            }
+        val permitApi =
+            object : VoiceDictationV2PermitApi {
+                override suspend fun requestPermit(
+                    serverId: String,
+                    language: String?,
+                    channelId: String?,
+                ): VoiceDictationV2PermitOutcome =
+                    requestPermit(serverId, language, channelId, null, null, null, null)
+
+                override suspend fun requestPermit(
+                    serverId: String,
+                    language: String?,
+                    channelId: String?,
+                    draftBefore: String?,
+                    draftAfter: String?,
+                    contactHints: List<String>?,
+                    resumeToken: String?,
+                ): VoiceDictationV2PermitOutcome =
+                    VoiceDictationV2PermitOutcome.Issued(
+                        VoiceDictationV2Permit(
+                            permit = "hv2.k1.ws.sig",
+                            url = "wss://live.example.test/v1/stream",
+                            expiresAtIso = "2027-01-01T00:00:00Z",
+                            expiresAtEpochMs = 2_000_000_000L,
+                            maxDurationSeconds = 600,
+                            quota = VoiceDictationV2Quota(0, 3600, 3600, "2027-01-02T00:00:00Z"),
+                            sessionId = "QmMIzPaI9yt4VZXTZXb_2Q",
+                            clientPolicy =
+                                resolveVoiceDictationClientPolicy(
+                                    dto = null,
+                                    hasFallbackUrl = false,
+                                    streamResume = true,
+                                ).copy(httpFallback = false),
+                        ),
+                    )
+            }
+        val connector =
+            object : VoiceDictationV2StreamConnector {
+                override suspend fun connect(url: String, permit: String): VoiceDictationV2StreamConnection {
+                    val idx = connections.size
+                    val ch = Channel<DictationSocketEvent>(Channel.UNLIMITED)
+                    connections += ch
+                    return object : VoiceDictationV2StreamConnection {
+                        override val events: Flow<VoiceDictationV2StreamEvent> = emptyFlow()
+                        override val rawSocketEvents: Flow<DictationSocketEvent> = ch.receiveAsFlow()
+
+                        override suspend fun sendStart(sampleRateHz: Int, mode: VoiceDictationSessionMode): Boolean {
+                            if (idx == 0) {
+                                seg0PlainStartCalls += 1
+                            } else {
+                                resumeSocketPlainStartCalls += 1
+                            }
+                            return true
+                        }
+
+                        override suspend fun sendRawStart(frameJson: String): Boolean {
+                            if (idx > 0) {
+                                resumeSocketRawStartCalls += 1
+                                // First resume attempt fails sendRawStart; must NOT fall through to plain sendStart.
+                                if (idx == 1) return false
+                                resumeRawStartFrames += frameJson
+                                return true
+                            }
+                            return true
+                        }
+
+                        override suspend fun sendAudio(pcm16LeMonoBytes: ByteArray): Boolean {
+                            if (idx == 1) resumeSocketAudioCalls += 1
+                            return true
+                        }
+
+                        override suspend fun sendStop(): Boolean = true
+
+                        override suspend fun close(code: Int, reason: String) {
+                            ch.close()
+                        }
+                    }
+                }
+            }
+        val controller =
+            VoiceDictationV2Controller(
+                permitApi = permitApi,
+                streamConnector = connector,
+                scope = backgroundScope,
+                audioRecorderProvider = { recorder },
+                stopPostRollMs = 0L,
+                httpUploader = null,
+                encoderDispatcher = null,
+                onDiagnosticLog = { _, _ -> },
+                reusablePool = null,
+                nowMillis = { testScheduler.currentTime },
+                onSessionTelemetry = { _, summary -> summaries += summary },
+            )
+
+        controller.start(serverId = "srv-1") { }
+        runCurrent()
+        assertEquals(1, seg0PlainStartCalls, "plain start on initial segment 0 still uses sendStart")
+        connections[0].trySend(
+            DictationSocketEvent.Text("""{"deck":"ready","session_id":"QmMIzPaI9yt4VZXTZXb_2Q","wm_ms":0,"rt":"$rt0"}"""),
+        )
+        runCurrent()
+        pcmHandler?.invoke(ByteArray(3_200) { 1 })
+        runCurrent()
+
+        // Drop WS -> attempt 1 calls sendRawStart which returns false; must NOT call sendStart or sendAudio.
+        connections[0].trySend(DictationSocketEvent.Closed(code = 1006, unexpected = true))
+        connections[0].close()
+        runCurrent()
+
+        assertEquals(1, resumeSocketRawStartCalls)
+        assertEquals(0, resumeSocketPlainStartCalls, "failed resume sendRawStart must never fall back to plain sendStart")
+        assertEquals(0, resumeSocketAudioCalls, "no audio may be sent on a failed resume socket")
+        assertTrue(controller.state.value.reconnecting, "failed resume attempt must retry cleanly within resume loop")
+
+        // After backoff (250 ms ± 20%, <= 300 ms), attempt 2 connects and succeeds via sendRawStart.
+        advanceTimeBy(350L)
+        runCurrent()
+        assertEquals(2, resumeSocketRawStartCalls)
+        assertEquals(0, resumeSocketPlainStartCalls)
+        assertEquals(1, resumeRawStartFrames.size)
+        assertTrue(""""resume"""" in resumeRawStartFrames[0])
+
+        connections[2].trySend(
+            DictationSocketEvent.Text(
+                """{"deck":"ready","session_id":"QmMIzPaI9yt4VZXTZXb_2Q","seg":1,"lease":"QmMIzPaI9yt4VZXTZXb_2Q.r1","wm_ms":0,"rt":"$rt1"}""",
+            ),
+        )
+        runCurrent()
+        assertFalse(controller.state.value.reconnecting)
+
+        advanceTimeBy(300L)
+        controller.stop(VoiceDictationStopReason.Button)
+        runCurrent()
+        connections[2].trySend(DictationSocketEvent.Text("""{"deck":"done"}"""))
+        runCurrent()
+
+        val summary = assertNotNull(summaries.singleOrNull())
+        assertEquals(1, summary.resumes)
+        assertEquals(2, summary.resumeAttempts)
+        assertEquals(DictationResumeOutcome.Resumed, summary.resumeOutcome)
     }
 }
