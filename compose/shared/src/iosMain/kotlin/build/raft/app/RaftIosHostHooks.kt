@@ -16,6 +16,7 @@ import build.raft.app.compat.pager.RaftPageRegistry
 import build.raft.app.image.RaftImageHost
 import build.raft.app.image.RaftManagedImageRead
 import build.raft.app.image.RaftManagedImageReader
+import build.raft.app.voice.RaftIosGameControllerPushToTalkObserver
 import build.raft.designsystem.components.RaftModifierCounters
 import build.raft.designsystem.theme.RaftPointerInputState
 import kotlin.experimental.ExperimentalNativeApi
@@ -332,6 +333,8 @@ object RaftIosHostHooks {
         if (raftPlatformIsiOSAppOnMac()) RaftPointerInputState.assumeNoTouchScreen()
         // An attached hardware keyboard (iPad): the "Enter sends" default and the keyboard inset follow it.
         RaftIosHardwareKeyboardState.install()
+        // OS game controller push-to-talk (GameController.framework, zero CoreBluetooth / zero polling).
+        RaftIosGameControllerPushToTalkObserver.install()
         // Settings > Appearance > Theme: the app-scope stores are installed (RaftIosAppScopeMMKV)
         // before these hooks, so the stored choice applies before the first page composes.
         RaftAppAppearanceRuntime.onSystemDarkChanged(

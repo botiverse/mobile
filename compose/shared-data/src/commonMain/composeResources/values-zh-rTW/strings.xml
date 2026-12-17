@@ -8512,4 +8512,15 @@
     <string name="thread_otter_pose">水獺 %1$d</string>
     <string name="thread_otter_original">檢視原圖</string>
     <string name="thread_otter_saved">收藏的表情</string>
+    <string name="settings_controller_ptt_title">手把按住說話</string>
+    <string name="settings_controller_ptt_description">按住已連線遊戲手把的按鍵，使用手機或耳機麥克風進行語音輸入。</string>
+    <string name="settings_controller_ptt_enabled_title">啟用手把按住說話</string>
+    <string name="settings_controller_ptt_auto_send_title">放開後自動傳送</string>
+    <string name="settings_controller_ptt_auto_send_description">放開手把按鍵後自動傳送轉寫文字；關閉則僅保留在輸入框草稿中。</string>
+    <string name="settings_controller_ptt_button_title">觸發按鍵</string>
+    <string name="settings_controller_ptt_button_default">預設（C 鍵 / Share / Options）</string>
+    <string name="settings_controller_ptt_bind_waiting">請按下手把上的任意按鍵以綁定…</string>
+    <string name="settings_controller_ptt_bind_action">綁定手把按鍵</string>
+    <string name="settings_controller_ptt_bind_cancel">取消綁定</string>
+    <string name="settings_controller_ptt_reset_action">恢復預設</string>
 </resources>

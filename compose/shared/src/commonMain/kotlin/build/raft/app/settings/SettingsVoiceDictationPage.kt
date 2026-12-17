@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -70,6 +71,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
+import build.raft.app.voice.GameControllerPushToTalkRuntime
+import build.raft.app.voice.raftPlatformSupportsGameControllerPushToTalk
 import build.raft.designsystem.components.RaftRemovableTag
 
 // Settings › Voice dictation (语音输入) › Personal dictionary (个人词典), #wg-live:#47. The web puts
@@ -82,6 +85,11 @@ internal const val SettingsVoiceDictionaryAddButtonTag = "settings-voice-diction
 internal const val SettingsVoiceDictionaryClearButtonTag = "settings-voice-dictionary-clear"
 internal const val SettingsVoiceDictionaryCountTag = "settings-voice-dictionary-count"
 internal const val SettingsVoiceDictionaryTagsTag = "settings-voice-dictionary-tags"
+internal const val SettingsControllerPttCardTag = "settings-controller-ptt-card"
+internal const val SettingsControllerPttEnabledTag = "settings-controller-ptt-enabled"
+internal const val SettingsControllerPttAutoSendTag = "settings-controller-ptt-auto-send"
+internal const val SettingsControllerPttBindButtonTag = "settings-controller-ptt-bind"
+internal const val SettingsControllerPttResetButtonTag = "settings-controller-ptt-reset"
 
 /**
  * The personal dictionary's words (web PersonalDictionaryVoiceDictationCard, slock #19210): each a
@@ -217,7 +225,119 @@ internal fun SettingsVoiceDictationContent(
                     )
             }
         }
+        if (raftPlatformSupportsGameControllerPushToTalk()) {
+            item {
+                SettingsGameControllerPushToTalkCard()
+            }
+        }
         item { Spacer(Modifier.height(bottomContentPadding)) }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SettingsGameControllerPushToTalkCard() {
+    LaunchedEffect(Unit) {
+        GameControllerPushToTalkRuntime.ensureLoaded()
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            GameControllerPushToTalkRuntime.cancelBindMode()
+        }
+    }
+
+    val prefs by GameControllerPushToTalkRuntime.preferences.collectAsState()
+    val runtimeState by GameControllerPushToTalkRuntime.state.collectAsState()
+    val customButton = prefs.customButton
+    val triggerLabel =
+        when {
+            runtimeState.bindModeActive -> stringResource(Res.string.settings_controller_ptt_bind_waiting)
+            customButton != null -> customButton.displayLabel()
+            else -> stringResource(Res.string.settings_controller_ptt_button_default)
+        }
+
+    SettingsFormSectionCard(
+        iconName = RaftLucideIconName.Mic,
+        title = stringResource(Res.string.settings_controller_ptt_title),
+        modifier = Modifier.testTag(SettingsControllerPttCardTag),
+    ) {
+        SettingsFormDetailText(stringResource(Res.string.settings_controller_ptt_description))
+        RaftListRowGroup(Modifier.fillMaxWidth()) {
+            SettingsVoiceDictionarySwitchRow(
+                title = stringResource(Res.string.settings_controller_ptt_enabled_title),
+                description = null,
+                checked = prefs.enabled,
+                enabled = true,
+                divider = false,
+                onCheckedChange = { checked ->
+                    if (!checked) {
+                        GameControllerPushToTalkRuntime.cancelBindMode()
+                    }
+                    GameControllerPushToTalkRuntime.setEnabled(checked)
+                },
+                modifier = Modifier.testTag(SettingsControllerPttEnabledTag),
+            )
+            SettingsVoiceDictionarySwitchRow(
+                title = stringResource(Res.string.settings_controller_ptt_auto_send_title),
+                description = stringResource(Res.string.settings_controller_ptt_auto_send_description),
+                checked = prefs.autoSendOnRelease,
+                enabled = prefs.enabled,
+                divider = true,
+                onCheckedChange = { checked ->
+                    GameControllerPushToTalkRuntime.setAutoSendOnRelease(checked)
+                },
+                modifier = Modifier.testTag(SettingsControllerPttAutoSendTag),
+            )
+            RaftListRow(
+                title = stringResource(Res.string.settings_controller_ptt_button_title),
+                variant = RaftListRowVariant.Plain,
+                divider = true,
+                description = triggerLabel,
+                wrapDescription = true,
+                titleMaxLines = Int.MAX_VALUE,
+            )
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            RaftButton(
+                text =
+                    stringResource(
+                        if (runtimeState.bindModeActive) {
+                            Res.string.settings_controller_ptt_bind_cancel
+                        } else {
+                            Res.string.settings_controller_ptt_bind_action
+                        },
+                    ),
+                onClick = {
+                    if (runtimeState.bindModeActive) {
+                        GameControllerPushToTalkRuntime.cancelBindMode()
+                    } else {
+                        GameControllerPushToTalkRuntime.startBindMode()
+                    }
+                },
+                variant = if (runtimeState.bindModeActive) RaftButtonVariant.Ghost else RaftButtonVariant.Default,
+                enabled = prefs.enabled,
+                size = RaftButtonSize.Md,
+                modifier = Modifier.testTag(SettingsControllerPttBindButtonTag),
+            )
+            if (customButton != null) {
+                RaftButton(
+                    text = stringResource(Res.string.settings_controller_ptt_reset_action),
+                    onClick = {
+                        GameControllerPushToTalkRuntime.cancelBindMode()
+                        GameControllerPushToTalkRuntime.resetCustomButton()
+                    },
+                    variant = RaftButtonVariant.Ghost,
+                    enabled = prefs.enabled,
+                    size = RaftButtonSize.Md,
+                    leadingIcon = { RaftSlotIcon(RaftLucideIconName.RotateCcw) },
+                    modifier = Modifier.testTag(SettingsControllerPttResetButtonTag),
+                )
+            }
+        }
     }
 }
 
@@ -445,6 +565,7 @@ private fun SettingsVoiceDictionarySwitchRow(
     enabled: Boolean,
     divider: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     RaftListRow(
         title = title,
@@ -454,6 +575,7 @@ private fun SettingsVoiceDictionarySwitchRow(
         wrapDescription = description != null,
         titleMaxLines = Int.MAX_VALUE,
         trailing = { RaftSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled, label = title) },
+        modifier = modifier,
     )
 }
 

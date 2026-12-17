@@ -569,6 +569,7 @@ internal class ThreadVoiceDictationHost(
     val onDictationInitiated: () -> Unit = {},
     val onMicPrewarmInteraction: () -> Unit = {},
     val onComposerFocusPrewarm: () -> Unit = {},
+    val active: Boolean = true,
 ) {
     fun canShow(composerEditable: Boolean): Boolean =
         canShowComposerVoiceDictation(
@@ -942,6 +943,7 @@ internal fun rememberComposerVoiceDictationHost(
     }
 
     return remember(
+        active,
         flagEnabled,
         reusableFlagEnabled,
         sampleFeedbackEnabled,
@@ -1069,6 +1071,7 @@ internal fun rememberComposerVoiceDictationHost(
             onDictationInitiated = onDictationInitiated,
             onMicPrewarmInteraction = onMicPrewarmInteraction,
             onComposerFocusPrewarm = onComposerFocusPrewarm,
+            active = active,
         )
     }
 }

@@ -8512,4 +8512,15 @@
     <string name="thread_otter_pose">Nutria %1$d</string>
     <string name="thread_otter_original">Ver imagen</string>
     <string name="thread_otter_saved">Favoritos</string>
+    <string name="settings_controller_ptt_title">Pulsar para hablar con mando</string>
+    <string name="settings_controller_ptt_description">Mantén pulsado un botón de un mando conectado para dictar con el micrófono del teléfono o los auriculares.</string>
+    <string name="settings_controller_ptt_enabled_title">Pulsar para hablar con mando</string>
+    <string name="settings_controller_ptt_auto_send_title">Enviar automáticamente al soltar</string>
+    <string name="settings_controller_ptt_auto_send_description">Envía el texto dictado automáticamente al soltar el botón. Desactívalo para dejarlo en el borrador.</string>
+    <string name="settings_controller_ptt_button_title">Botón activador</string>
+    <string name="settings_controller_ptt_button_default">Predeterminado (C / Share / Options)</string>
+    <string name="settings_controller_ptt_bind_waiting">Pulsa cualquier botón del mando para asignarlo…</string>
+    <string name="settings_controller_ptt_bind_action">Asignar botón del mando</string>
+    <string name="settings_controller_ptt_bind_cancel">Cancelar asignación</string>
+    <string name="settings_controller_ptt_reset_action">Restablecer predeterminado</string>
 </resources>

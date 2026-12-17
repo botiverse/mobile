@@ -8513,4 +8513,15 @@
     <string name="thread_otter_pose">カワウソ %1$d</string>
     <string name="thread_otter_original">元の画像を表示</string>
     <string name="thread_otter_saved">お気に入りの表情</string>
+    <string name="settings_controller_ptt_title">ゲームコントローラーでプッシュトゥトーク</string>
+    <string name="settings_controller_ptt_description">接続中のゲームコントローラーのボタンを押している間、スマホやヘッドセットのマイクで音声入力できます。</string>
+    <string name="settings_controller_ptt_enabled_title">コントローラーのプッシュトゥトーク</string>
+    <string name="settings_controller_ptt_auto_send_title">ボタンを離したら自動送信</string>
+    <string name="settings_controller_ptt_auto_send_description">ボタンを離すと音声入力したテキストを自動送信します。オフにすると下書きに残します。</string>
+    <string name="settings_controller_ptt_button_title">トリガーボタン</string>
+    <string name="settings_controller_ptt_button_default">デフォルト（C / Share / Options）</string>
+    <string name="settings_controller_ptt_bind_waiting">割り当てるコントローラーボタンを押してください…</string>
+    <string name="settings_controller_ptt_bind_action">ボタンを割り当て</string>
+    <string name="settings_controller_ptt_bind_cancel">割り当てをキャンセル</string>
+    <string name="settings_controller_ptt_reset_action">デフォルトに戻す</string>
 </resources>

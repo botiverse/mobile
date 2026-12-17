@@ -33,6 +33,7 @@ import build.raft.app.data.RaftServicesPrivacyGate
 import build.raft.app.settings.raftReleaseNotesUrlForVersion
 import build.raft.app.RaftWindowFocusScope
 import build.raft.app.RaftDatabaseLaunchReadiness
+import build.raft.app.voice.AndroidGameControllerPushToTalkHost
 import build.raft.designsystem.focus.RaftFocusCoordinator
 import android.graphics.Matrix
 import android.graphics.Rect
@@ -1908,7 +1909,13 @@ internal open class RaftCmpActivity :
         super.onSaveInstanceState(outState)
     }
 
+    override fun onStart() {
+        super.onStart()
+        AndroidGameControllerPushToTalkHost.onHostStarted(applicationContext)
+    }
+
     override fun onStop() {
+        AndroidGameControllerPushToTalkHost.onHostStopped(applicationContext)
         threadAttachmentPickerLatch.onHostPausedOrStopped()
         RaftRecentsTaskColor.recordStop(this, pageName, hostCanvasArgb, recentsTaskColor.appliedArgb)
         super.onStop()
@@ -2068,6 +2075,9 @@ internal open class RaftCmpActivity :
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
             windowFocusCoordinator.recordUserInteraction()
+        }
+        if (AndroidGameControllerPushToTalkHost.dispatchKeyEvent(event)) {
+            return true
         }
         return try {
             super.dispatchKeyEvent(event)
