@@ -69,7 +69,7 @@ import kotlinx.serialization.json.booleanOrNull
  * but the web reference (slock v2State `labelled`) labels dependent_select options too, and a form
  * without choices for it renders exactly as before. Keep both clients aligned.
  */
-private fun RuntimeFormV2Choice.labelledFor(field: RuntimeFormV2Field): RuntimeFormV2Choice {
+internal fun RuntimeFormV2Choice.labelledFor(field: RuntimeFormV2Field): RuntimeFormV2Choice {
     val text = field.choices[value]
     return copy(
         label = text?.label?.takeIf { it.isNotEmpty() } ?: label.takeIf { it.isNotEmpty() } ?: value,
@@ -288,15 +288,12 @@ private fun RuntimeFormV2Choice.labelledFor(field: RuntimeFormV2Field): RuntimeF
                 RuntimeFormV2Choices.Select(options, allowEmpty = false, allowCustom = allowCustom)
             }
         }
+        // DEPRECATED v2 compat (`x-optionsFrom` / DerivedSelect).
         RuntimeFormV2FieldKind.DerivedSelect -> {
-            val from = field.derivedFrom ?: return null
-            val selected = selectedOption(from.key, sources, values)
-            val options = (selected?.attributes?.get(from.attribute) as? JsonArray)
-                ?.mapNotNull { it.stringOrNull() }
-                ?.map { RuntimeFormV2Choice(it, it).labelledFor(field) }
-                .orEmpty()
-            // An empty value means "the runtime's default"; it is always a valid choice.
-            RuntimeFormV2Choices.Select(options, allowEmpty = true)
+            @Suppress("DEPRECATION")
+            RuntimeFormV2LegacyCompat.derivedSelectChoices(field) { key ->
+                selectedOption(key, sources, values)
+            }
         }
         else -> null
     }
@@ -319,13 +316,11 @@ private fun RuntimeFormV2Choice.labelledFor(field: RuntimeFormV2Field): RuntimeF
     sources: RuntimeFormV2Sources,
     values: RuntimeFormV2Values
 ): RuntimeFormV2EffortUnavailable? {
-    val from = field.derivedFrom
-    if (field.kind != RuntimeFormV2FieldKind.DerivedSelect || from?.attribute != "supportedReasoningEfforts") return null
-    val selected = selectedOption(from.key, sources, values) ?: return null
-    val levels = selected.attributes[from.attribute] as? JsonArray
-    if (levels != null && levels.any { it.stringOrNull() != null }) return null
-    selected.reasoningEffortUnavailableReason?.let { return RuntimeFormV2EffortUnavailable.Unreadable(it) }
-    return if (selected.reasoningEffortNone) RuntimeFormV2EffortUnavailable.None else null
+    // DEPRECATED v2 compat (`x-optionsFrom` reasoning effort unavailable).
+    @Suppress("DEPRECATION")
+    return RuntimeFormV2LegacyCompat.derivedEffortUnavailable(field) { key ->
+        selectedOption(key, sources, values)
+    }
 }
 
 private fun selectedOption(
@@ -383,11 +378,10 @@ private fun defaultFor(
                 else source?.defaultValueByValue?.get(parent) ?: ""
             )
         }
+        // DEPRECATED v2 compat (`x-optionsFrom` defaultAttribute).
         RuntimeFormV2FieldKind.DerivedSelect -> {
-            val from = field.derivedFrom
-            val selected = from?.let { selectedOption(it.key, sources, values) }
-            val fallback = from?.defaultAttribute?.let { selected?.attributes?.get(it) }.stringOrNull()
-            JsonPrimitive(fallback ?: "")
+            @Suppress("DEPRECATION")
+            RuntimeFormV2LegacyCompat.derivedSelectDefault(field) { key -> selectedOption(key, sources, values) }
         }
         RuntimeFormV2FieldKind.Unsupported -> JsonNull
         else -> JsonPrimitive("")
@@ -499,12 +493,10 @@ private fun storedFits(field: RuntimeFormV2Field, stored: JsonElement?): Boolean
             changed += field.key
         }
     }
-    // Moving onto or off a saved-connection selection (`provider.saved_connection`) hands the
-    // connectionOwned fields to the connection or back to the user: their old value must not survive.
-    if (runtimeFormV2ConnectionActive(form, sources, next) != runtimeFormV2ConnectionActive(form, sources, values)) {
-        for (field in form.fields) {
-            if (field.connectionOwned) next[field.key] = defaultFor(field, sources, next)
-        }
+    // DEPRECATED v2 compat (`x-connectionOwned`): reset connection-owned fields when toggling saved connections.
+    @Suppress("DEPRECATION")
+    RuntimeFormV2LegacyCompat.resetConnectionOwnedOnToggle(form, sources, values, next) { field ->
+        defaultFor(field, sources, next)
     }
     return next
 }
@@ -561,23 +553,10 @@ private fun hiddenAsUnavailable(field: RuntimeFormV2Field, values: RuntimeFormV2
 }
 
 /**
- * The values a visibility rule sees for [key]: the raw one, plus, when it holds a saved-connection
- * selection (`provider.saved_connection`), the connection's underlying provider id. A gateway
- * connection keeps the gateway's endpoint fields visible (as disabled managed fields) instead of
- * hiding them behind the raw `connection:<id>` value.
- */
-private fun visibilityValuesOf(key: String, values: RuntimeFormV2Values, sources: RuntimeFormV2Sources?): List<String> {
-    val raw = values.text(key)
-    val source = sources?.values?.firstOrNull { it.pointer == "/$key" && it.options != null } ?: return listOf(raw)
-    val underlying = source.options?.firstOrNull { it.value == raw }?.underlyingProviderId
-    return if (underlying != null) listOf(raw, underlying) else listOf(raw)
-}
-
-/**
- * Visibility rules (v2 `visibility`, v3 `rules`), plus (when [sources] is given) `option_source.status`:
- * an optional field whose source is unavailable is hidden, and so is an optional dependent_select whose
- * parent value has no key in its source. A field hidden by a v3 rule is not validated, not required and
- * not submitted.
+ * Visibility rules (v3 `rules`, plus deprecated v2 `visibility` fallback), plus (when [sources] is
+ * given) `option_source.status`: an optional field whose source is unavailable is hidden, and so is
+ * an optional dependent_select whose parent value has no key in its source. A field hidden by a v3
+ * rule is not validated, not required and not submitted.
  */
 @RaftCoreInternalApi fun isRuntimeFormV2FieldVisible(
     field: RuntimeFormV2Field,
@@ -586,14 +565,17 @@ private fun visibilityValuesOf(key: String, values: RuntimeFormV2Values, sources
 ): Boolean = !hiddenByVisibilityRule(field, values, sources) && !hiddenAsUnavailable(field, values, sources)
 
 /**
- * Hidden by an explicit visibility rule (v3 `rules` SHOW/HIDE, v2 `visibility`): the field does not apply
- * to the current values. Checked before [hiddenAsUnavailable] (slock #15565 v2State), so a field a rule
- * hides never carries its stored value into the submission, even when its dependent source has no key.
+ * Hidden by an explicit visibility rule (v3 `rules` SHOW/HIDE, plus deprecated v2 `visibility`
+ * fallback): the field does not apply to the current values. Checked before [hiddenAsUnavailable]
+ * (slock #15565 v2State), so a field a rule hides never carries its stored value into the
+ * submission, even when its dependent source has no key.
  */
 private fun hiddenByVisibilityRule(field: RuntimeFormV2Field, values: RuntimeFormV2Values, sources: RuntimeFormV2Sources?): Boolean {
     val rule = field.rule
     if (rule != null && evaluateRuntimeFormV3Condition(rule.condition, values) != (rule.effect == RuntimeFormV3Effect.Show)) return true
-    return !field.visibleWhen.all { visibility -> visibilityValuesOf(visibility.key, values, sources).any { it in visibility.values } }
+    // DEPRECATED v2 compat (`uiSchema.visibility`).
+    @Suppress("DEPRECATION")
+    return RuntimeFormV2LegacyCompat.isHiddenByVisibility(field, values, sources)
 }
 
 private val textLikeKinds = setOf(
@@ -621,8 +603,9 @@ private val httpUrl = Regex("^https?://", RegexOption.IGNORE_CASE)
             if (required) errors[field.key] = RuntimeFormV2ErrorCode.UnsupportedRequired
             continue
         }
-        // A bound-but-unavailable connection stays visible and blocks the save: it is never silently rewritten.
-        if (connectionActive && runtimeFormV2SelectedConnection(field, sources, values)?.unavailable == true) {
+        // DEPRECATED v2 compat (`Option.unavailable` on a selected connection).
+        @Suppress("DEPRECATION")
+        if (RuntimeFormV2LegacyCompat.isSelectedConnectionUnavailable(field, sources, values, connectionActive)) {
             errors[field.key] = RuntimeFormV2ErrorCode.ConnectionUnavailable
             continue
         }
@@ -641,9 +624,9 @@ private val httpUrl = Regex("^https?://", RegexOption.IGNORE_CASE)
             continue
         }
         val text = values.text(field.key).trim()
-        // While a saved connection is selected, the fields it owns are not the user's to fill, and a changed
-        // provider binding never demands a re-entered secret for them (the connection owns the credential).
-        val connectionOwnedNow = connectionActive && field.connectionOwned
+        // DEPRECATED v2 compat (`x-connectionOwned`).
+        @Suppress("DEPRECATION")
+        val connectionOwnedNow = RuntimeFormV2LegacyCompat.isConnectionOwnedActive(field, connectionActive)
         if (
             editing && field.kind == RuntimeFormV2FieldKind.Secret && text.isEmpty() && !connectionOwnedNow &&
             keepBindingChanged(form, sources, values, field.key)
@@ -714,9 +697,9 @@ private fun keepBindingChanged(
     val out = linkedMapOf<String, JsonElement>()
     val connectionActive = sources != null && runtimeFormV2ConnectionActive(form, sources, values)
     for (field in form.fields) {
-        // Connection-owned fields never enter formValues while a saved connection is selected, not even
-        // as empty strings: the server refuses any value for them on a connection submit.
-        if (connectionActive && field.connectionOwned) continue
+        // DEPRECATED v2 compat (`x-connectionOwned`): omit connection-owned fields from formValues.
+        @Suppress("DEPRECATION")
+        if (RuntimeFormV2LegacyCompat.isConnectionOwnedActive(field, connectionActive)) continue
         // A field its SHOW/HIDE rule hides does not apply to these values: never submit a stale stored
         // value for it, even when its dependent source also has no key (slock #15565).
         if (field.kind != RuntimeFormV2FieldKind.Unsupported && hiddenByVisibilityRule(field, values, sources)) continue
@@ -731,7 +714,7 @@ private fun keepBindingChanged(
                 value
             } else {
                 text.trim().takeIf { it.isNotEmpty() }?.let(::JsonPrimitive)
-                    ?: if (field.kind == RuntimeFormV2FieldKind.DerivedSelect) JsonNull else JsonPrimitive("")
+                    ?: @Suppress("DEPRECATION") RuntimeFormV2LegacyCompat.emptySubmissionValue(field)
             }
     }
     return JsonObject(out)
