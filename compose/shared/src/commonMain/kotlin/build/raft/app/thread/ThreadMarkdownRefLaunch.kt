@@ -215,9 +215,7 @@ internal class ThreadMarkdownRefLaunch(
     ): RaftThreadScreenPayload? {
         val session = readSession() ?: return null
         val home = referenceHomeSnapshot(session, actionId) ?: return null
-        val isJointSurface =
-            currentPayload.channelKind.equals("joint", ignoreCase = true) ||
-                currentPayload.parentChannelKind.equals("joint", ignoreCase = true)
+        val isJointSurface = home.isJointMarkdownSurface(currentPayload)
         return buildMarkdownChannelLaunchPayload(
             currentPayload = currentPayload,
             home = home,
@@ -251,9 +249,7 @@ internal class ThreadMarkdownRefLaunch(
     ): ChannelId? {
         val session = readSession() ?: return null
         val home = referenceHomeSnapshot(session, actionId) ?: return null
-        val isJointSurface =
-            currentPayload.channelKind.equals("joint", ignoreCase = true) ||
-                currentPayload.parentChannelKind.equals("joint", ignoreCase = true)
+        val isJointSurface = home.isJointMarkdownSurface(currentPayload)
         val conversation =
             resolveMarkdownChannelConversation(
                 home = home,
