@@ -24,12 +24,14 @@ import build.raft.app.RaftAppThemeState
 import com.tencent.kuiklybase.markdown.compose.elements.material.MarkdownBasicText
 import build.raft.app.raftArgbHex
 import build.raft.app.raftMultiWeightFontFamily
+import build.raft.app.raftPlatformIsAndroid
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.layout.IntrinsicMeasurable
@@ -201,7 +203,9 @@ import com.tencent.kuiklybase.markdown.compose.raftMarkdownLogSubTrace
 import com.tencent.kuiklybase.markdown.compose.raftMarkdownMonotonicNanosSince
 import com.tencent.kuiklybase.markdown.compose.raftMarkdownRenderTimingOrNull
 import com.tencent.kuiklybase.markdown.compose.components.markdownComponents
+import com.tencent.kuiklybase.markdown.model.DefaultMarkdownAnimation
 import com.tencent.kuiklybase.markdown.model.DefaultMarkdownColors
+import com.tencent.kuiklybase.markdown.model.DefaultMarkdownExtendedSpans
 import com.tencent.kuiklybase.markdown.model.DefaultMarkdownTypography
 import com.tencent.kuiklybase.markdown.model.ImageLinkHandlerImpl
 import com.tencent.kuiklybase.markdown.model.MarkdownAnnotator
@@ -221,10 +225,8 @@ import com.tencent.kuiklybase.markdown.model.NoOpImageTransformerImpl
 import com.tencent.kuiklybase.markdown.model.RaftMarkdownTokenTypes
 import com.tencent.kuiklybase.markdown.model.ReferenceLinkHandlerImpl
 import com.tencent.kuiklybase.markdown.model.TextProvider
-import com.tencent.kuiklybase.markdown.model.markdownAnimations
 import com.tencent.kuiklybase.markdown.model.markdownAnnotator
 import com.tencent.kuiklybase.markdown.model.markdownAnnotatorConfig
-import com.tencent.kuiklybase.markdown.model.markdownExtendedSpans
 import com.tencent.kuiklybase.markdown.model.parseMarkdownInlineSyntax
 import com.tencent.kuiklybase.markdown.model.parseMarkdownTopLevelNodes
 import com.tencent.kuiklybase.markdown.compose.elements.MarkdownCode
@@ -1813,9 +1815,10 @@ private object RaftMarkdownTextProvider : TextProvider {
                 remember(autospaced, text, findQuery, bodyClick) {
                     (autospaced ?: AnnotatedString(text)).withRaftMarkdownFindMarks(findQuery).withRaftMarkdownBodyClick(bodyClick)
                 }
+            val autospaceRenderNodeModifier = raftAutospaceRenderNodeModifier(hasAutospaceSpans = autospaced != null)
             KuiklyText(
                 text = displayText,
-                modifier = textModifier,
+                modifier = textModifier.then(autospaceRenderNodeModifier),
                 color = color,
                 fontSize = fontSize,
                 fontStyle = fontStyle,
@@ -2010,11 +2013,12 @@ private object RaftMarkdownTextProvider : TextProvider {
                     if (fontSize.isSpecified) fontSize else resolvedStyle.fontSize
                 )
             }
-        var decorationLayout by remember(layoutText) { mutableStateOf<TextLayoutResult?>(null) }
+        val decorationLayoutState = remember(layoutText) { mutableStateOf<TextLayoutResult?>(null) }
         // raft-ui markdown link hover (a mouse or trackpad, never a finger): the text deepens toward
         // the ink and its underline takes the text's full colour. Chips are never underlined
         // links, so they never change here.
-        var hoveredLink by remember(layoutText) { mutableStateOf<IntRange?>(null) }
+        val hoveredLinkState = remember(layoutText) { mutableStateOf<IntRange?>(null) }
+        val hoveredLink = hoveredLinkState.value
         val hoverInk = raftMarkdownLinkHoverInk()
         val findQuery = LocalRaftMarkdownFindQuery.current
         val displayText =
@@ -2027,18 +2031,23 @@ private object RaftMarkdownTextProvider : TextProvider {
         // ...and once the selection is gone, the tint it held drops (the pointer may have left).
         val holdsSelection = bodySelection?.holdsSelection == true
         if (holdsSelection) {
-            DisposableEffect(Unit) {
-                onDispose { if (hoveredLink != null) hoveredLink = null }
+            DisposableEffect(hoveredLinkState) {
+                onDispose { if (hoveredLinkState.value != null) hoveredLinkState.value = null }
             }
         }
         val hoverModifier =
-            if (inlineDecorations.underlines.isEmpty()) {
-                Modifier
-            } else {
-                Modifier.raftPointerHoverPosition { position ->
-                    if (bodySelection?.holdsSelection == true) return@raftPointerHoverPosition
-                    val next = position?.let { at -> decorationLayout?.let { raftMarkdownUnderlinedLinkAt(it, inlineDecorations, at) } }
-                    if (next != hoveredLink) hoveredLink = next
+            remember(inlineDecorations, bodySelection, decorationLayoutState, hoveredLinkState) {
+                if (inlineDecorations.underlines.isEmpty()) {
+                    Modifier
+                } else {
+                    Modifier.raftPointerHoverPosition { position ->
+                        if (bodySelection?.holdsSelection == true) return@raftPointerHoverPosition
+                        val next =
+                            position?.let { at ->
+                                decorationLayoutState.value?.let { raftMarkdownUnderlinedLinkAt(it, inlineDecorations, at) }
+                            }
+                        if (next != hoveredLinkState.value) hoveredLinkState.value = next
+                    }
                 }
             }
         // An @mention's profile card under a mouse or trackpad pointer (web MentionLink), where the
@@ -2055,23 +2064,44 @@ private object RaftMarkdownTextProvider : TextProvider {
         val appLinkCards = rememberRaftMarkdownAppLinkHoverCards(layoutText)
         // The hovered link's destination in the page's link status (a browser's status bar).
         val linkHoverStatus = rememberRaftMarkdownLinkHoverStatus(layoutText)
-        val linkHoverStatusModifier = linkHoverStatus?.let { Modifier.raftMarkdownLinkHoverStatus(it) } ?: Modifier
+        val linkHoverStatusModifier =
+            remember(linkHoverStatus) {
+                linkHoverStatus?.let { Modifier.raftMarkdownLinkHoverStatus(it) } ?: Modifier
+            }
+        val hasLinks = remember(layoutText) { layoutText.hasLinkAnnotations(0, layoutText.length) }
         // In a selectable message body, a mouse drag from a link selects (RaftMarkdownLinkDragSelect.kt).
         val linkDrag = rememberRaftMarkdownLinkDragText()
         val linkDragModifier =
-            linkDrag?.let { (selection, entry) ->
-                Modifier.raftMarkdownLinkDragSelect(selection, entry, hasLinks = layoutText.hasLinkAnnotations(0, layoutText.length))
-            } ?: Modifier
+            remember(linkDrag, hasLinks) {
+                linkDrag?.let { (selection, entry) ->
+                    Modifier.raftMarkdownLinkDragSelect(selection, entry, hasLinks = hasLinks)
+                } ?: Modifier
+            }
         // In a message row, a finger's long press on a link opens the message's menu with the link
         // (RaftMarkdownLinkLongPress.kt); elsewhere links keep only their own click.
         val linkLongPress = LocalRaftMarkdownLinkLongPress.current
         val linkLongPressText = remember { RaftMarkdownLinkLongPressText() }
         val linkLongPressModifier =
-            if (linkLongPress != null && layoutText.hasLinkAnnotations(0, layoutText.length)) {
-                Modifier.raftMarkdownLinkLongPress(linkLongPress, linkLongPressText)
-            } else {
-                Modifier
+            remember(linkLongPress, linkLongPressText, hasLinks) {
+                if (linkLongPress != null && hasLinks) {
+                    Modifier.raftMarkdownLinkLongPress(linkLongPress, linkLongPressText)
+                } else {
+                    Modifier
+                }
             }
+        val inlineDecorationsModifier =
+            remember(inlineDecorations, decorationLayoutState, hoveredLinkState, hoverInk) {
+                Modifier.raftInlineDecorations(
+                    decorations = inlineDecorations,
+                    hovered = { hoveredLinkState.value?.let { it to hoverInk } },
+                    layout = { decorationLayoutState.value },
+                )
+            }
+        // Only isolate in a sub-RenderNode on Android when autospace spans were actually emitted
+        // (`layoutText !== collapsedPlaceholders.text`); placed INNERMOST after `inlineDecorationsModifier`
+        // so `decorationLayoutState` updates only invalidate the outer `drawBehind`, not the text RenderNode.
+        val autospaceRenderNodeModifier =
+            raftAutospaceRenderNodeModifier(hasAutospaceSpans = layoutText !== collapsedPlaceholders.text)
         // Keep KuiklyText's onTextLayout identity-stable across recompositions when the caller's
         // onTextLayout hasn't changed so unchanged autospaced paragraphs never invalidate
         // TextAnnotatedStringNode measurement/draw. When hover/preview/drag helpers are recreated
@@ -2081,7 +2111,7 @@ private object RaftMarkdownTextProvider : TextProvider {
         SideEffect {
             layoutCallbackHolder.onLayout = { result ->
                 layoutCallbackHolder.lastResult = result
-                if (!inlineDecorations.isEmpty) decorationLayout = result
+                if (!inlineDecorations.isEmpty) decorationLayoutState.value = result
                 mentionCards?.layout = result
                 appLinkCards?.layout = result
                 linkHoverStatus?.layout = result
@@ -2091,7 +2121,7 @@ private object RaftMarkdownTextProvider : TextProvider {
             }
             val cachedLayout = layoutCallbackHolder.lastResult
             if (cachedLayout != null && cachedLayout.layoutInput.text == displayText) {
-                if (!inlineDecorations.isEmpty && decorationLayout == null) decorationLayout = cachedLayout
+                if (!inlineDecorations.isEmpty && decorationLayoutState.value == null) decorationLayoutState.value = cachedLayout
                 if (mentionCards != null && mentionCards.layout == null) mentionCards.layout = cachedLayout
                 if (appLinkCards != null && appLinkCards.layout == null) appLinkCards.layout = cachedLayout
                 if (linkHoverStatus != null && linkHoverStatus.layout == null) linkHoverStatus.layout = cachedLayout
@@ -2116,7 +2146,8 @@ private object RaftMarkdownTextProvider : TextProvider {
                         .then(linkHoverStatusModifier)
                         .then(linkDragModifier)
                         .then(linkLongPressModifier)
-                        .raftInlineDecorations(inlineDecorations, hovered = { hoveredLink?.let { it to hoverInk } }) { decorationLayout },
+                        .then(inlineDecorationsModifier)
+                        .then(autospaceRenderNodeModifier),
                 color = color,
                 fontSize = fontSize,
                 fontStyle = fontStyle,
@@ -2840,6 +2871,25 @@ internal fun prewarmRaftMarkdownAutospace(
     flushParagraph()
     return warmed
 }
+
+/**
+ * Lightweight display-list `RenderNode` isolation for Android message bodies carrying CJK/Latin
+ * autospace spans (`#proj-mobile:#625` PR #2). Uses default `CompositingStrategy.Auto` (`clip = false`,
+ * zero offscreen GPU texture) so parent-layer redraws replay via `canvas.drawRenderNode` instead of
+ * re-executing `StaticLayout.draw()` across hundreds of `LetterSpacingSpan` runs.
+ */
+private val AndroidAutospaceRenderNodeLayer: Modifier = Modifier.graphicsLayer()
+
+internal fun raftAutospaceRenderNodeModifier(
+    hasAutospaceSpans: Boolean,
+    isAndroid: Boolean = raftPlatformIsAndroid(),
+): Modifier = if (isAndroid && hasAutospaceSpans) AndroidAutospaceRenderNodeLayer else Modifier
+
+private val RaftMarkdownFlavour = RaftGFMFlavourDescriptor()
+private val RaftMarkdownParser = MarkdownParser(RaftMarkdownFlavour)
+private val RaftMarkdownImageTransformer = NoOpImageTransformerImpl()
+private val RaftMarkdownExtendedSpans = DefaultMarkdownExtendedSpans(null)
+private val RaftMarkdownAnimations = DefaultMarkdownAnimation { Modifier }
 
 private val EmptyRaftMarkdownTextLayout: (TextLayoutResult) -> Unit = {}
 
@@ -3592,16 +3642,23 @@ fun RaftMarkdownBody(
                     // Pass-through, no-op; just to keep the locals from being flagged unused.
                     @Suppress("UNUSED_EXPRESSION") refContent; refTypography; refAnnotator; refPadding; refComponents; refModifier; refColors; refTextProvider
                 }
+                val imageLinkHandler = remember(markdownParserContent) { ImageLinkHandlerImpl() }
                 traceMarkdownSection(RaftMarkdownTraceNames.LAYOUT_BLOCK, body.length) {
                     Markdown(
                         content = markdownParserContent,
                         colors = colors,
                         typography = typography,
+                        flavour = RaftMarkdownFlavour,
+                        parser = RaftMarkdownParser,
+                        imageTransformer = RaftMarkdownImageTransformer,
+                        imageLinkHandler = imageLinkHandler,
                         textProvider = RaftMarkdownTextProvider,
                         annotator = annotator,
+                        extendedSpans = RaftMarkdownExtendedSpans,
                         padding = padding,
                         dimens = RaftMarkdownDimens,
                         components = components,
+                        animations = RaftMarkdownAnimations,
                         modifier = markdownModifier
                     )
                 }
@@ -3660,10 +3717,10 @@ private fun RaftMarkdownSingleParagraphLightBody(
     externalMentionPinRegistry: RaftExternalMentionPinRegistry? = null,
 ) {
     val referenceLinkHandler = remember(paragraphNode) { ReferenceLinkHandlerImpl() }
-    val extendedSpans = markdownExtendedSpans()
-    val animations = markdownAnimations()
-    val imageTransformer = remember { NoOpImageTransformerImpl() }
-    val imageLinkHandler = remember { ImageLinkHandlerImpl() }
+    val extendedSpans = RaftMarkdownExtendedSpans
+    val animations = RaftMarkdownAnimations
+    val imageTransformer = RaftMarkdownImageTransformer
+    val imageLinkHandler = remember(paragraphNode) { ImageLinkHandlerImpl() }
     val nodeTiming = raftMarkdownRenderTimingOrNull()
     val renderStartMark = TimeSource.Monotonic.markNow()
     raftMarkdownLogSubTrace {

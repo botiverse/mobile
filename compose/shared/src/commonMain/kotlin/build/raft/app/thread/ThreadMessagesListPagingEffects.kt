@@ -60,7 +60,7 @@ internal fun ThreadMessagesListPagingEffects(
     olderPageSettledUserScrollGenerationState: MutableState<Int>,
     pendingOlderPageAnchorState: MutableState<ThreadVisibleMessageAnchor?>,
     previousOlderMessagesStatusState: MutableState<String>,
-    firstViewportProbeActiveState: MutableState<Boolean>,
+    firstViewportProbeActiveRef: ThreadMutableBooleanRef,
     liveComposerKeyboardInsetDpState: State<Float>,
     focusedAnchorState: ThreadFocusedAnchorState,
 ) {
@@ -72,7 +72,6 @@ internal fun ThreadMessagesListPagingEffects(
     var olderPageSettledUserScrollGeneration by olderPageSettledUserScrollGenerationState
     var pendingOlderPageAnchor by pendingOlderPageAnchorState
     var previousOlderMessagesStatus by previousOlderMessagesStatusState
-    var firstViewportProbeActive by firstViewportProbeActiveState
     val liveComposerKeyboardInsetDp by liveComposerKeyboardInsetDpState
     val consumedFocusedMessageAnchorIdentity by focusedAnchorState::consumedFocusedMessageAnchorIdentity
     val scrollInterruptedFocusedMessageAnchorIdentity by focusedAnchorState::scrollInterruptedFocusedMessageAnchorIdentity
@@ -149,7 +148,7 @@ internal fun ThreadMessagesListPagingEffects(
                             stats = stats
                         )
                     )
-                    firstViewportProbeActive = false
+                    firstViewportProbeActiveRef.value = false
                 }
                 return@LaunchedEffect
             }
@@ -165,7 +164,7 @@ internal fun ThreadMessagesListPagingEffects(
                             stats = stats
                         )
                     )
-                    firstViewportProbeActive = false
+                    firstViewportProbeActiveRef.value = false
                 }
             }
             awaitNextThreadFrame()

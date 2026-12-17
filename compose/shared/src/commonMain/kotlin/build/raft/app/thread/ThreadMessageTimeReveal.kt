@@ -356,16 +356,20 @@ internal fun ThreadTimeRevealRow(
         return
     }
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) -1f else 1f
-    Box(
-        // Clipped only while slid: the row's own overflow (a located glow) is untouched at rest.
-        Modifier.graphicsLayer { clip = state.offset.value > 0f }
-    ) {
-        val reducedMotion = state.reducedMotion
-        Box(
+    val reducedMotion = state.reducedMotion
+    val clipLayerModifier =
+        remember(state) {
+            // Clipped only while slid: the row's own overflow (a located glow) is untouched at rest.
+            Modifier.graphicsLayer { clip = state.offset.value > 0f }
+        }
+    val translateLayerModifier =
+        remember(state, reducedMotion, direction) {
             Modifier.graphicsLayer {
                 translationX = if (reducedMotion) 0f else direction * state.offset.value
             }
-        ) {
+        }
+    Box(clipLayerModifier) {
+        Box(translateLayerModifier) {
             CompositionLocalProvider(
                 LocalRaftHorizontalDragKeepers provides state.keepers,
                 LocalThreadTimeRevealGutter provides state.takeIf { reducedMotion && continuation },
