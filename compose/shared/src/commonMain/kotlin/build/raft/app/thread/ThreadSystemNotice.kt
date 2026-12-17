@@ -1,17 +1,32 @@
 package build.raft.app.thread
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import build.raft.app.channelAnnouncementNoticeLine
+import build.raft.app.data.AgentMigrationStarterNotice
+import build.raft.app.data.ChannelAnnouncementNotice
+import build.raft.app.data.DeliveryHoldNotice
 import build.raft.app.data.SystemNotice
 import build.raft.app.data.SystemNoticeDurationParts
 import build.raft.app.data.SystemNoticeSegment
+import build.raft.app.data.TaskAmendNotice
+import build.raft.app.data.TaskAssignmentLine
 import build.raft.app.data.TaskStatusNotice
 import build.raft.app.data.TaskStatusNoticeStatus
 import build.raft.app.data.actionCardDisplayLocale
+import build.raft.app.data.channelAnnouncementNoticeOf
+import build.raft.app.data.claimOrUnassignLine
+import build.raft.app.data.deliveryHoldNoticeOf
+import build.raft.app.data.readAgentMigrationStarterNotice
 import build.raft.app.data.renderSystemNoticeLine
 import build.raft.app.data.systemNoticeDurationParts
 import build.raft.app.data.systemNoticeOf
+import build.raft.app.data.taskAmendNoticeOf
+import build.raft.app.data.taskAssignmentNoticeOf
 import build.raft.app.data.taskStatusNoticeGlyph
 import build.raft.app.data.taskStatusNoticeOf
+import build.raft.app.deliveryHoldNoticeLine
+import build.raft.app.model.RaftTimeContext
 import build.raft.app.raftLocalizedShortDateTime
 import build.raft.app.resources.*
 import org.jetbrains.compose.resources.StringResource
@@ -32,6 +47,7 @@ internal fun RaftThreadMessageItem.systemNotice(): SystemNotice? = if (isSystemM
 internal fun systemNoticeText(
     notice: SystemNotice,
     displayLocale: String = actionCardDisplayLocale(rememberRaftUiLocaleTag()),
+    timeContext: RaftTimeContext? = null,
 ): String {
     val names = LocalThreadActionCardNames.current
     val viewerServerId = LocalThreadViewerServerId.current
@@ -44,7 +60,7 @@ internal fun systemNoticeText(
                 is SystemNoticeSegment.Ref ->
                     text.append(names.actionCardSpecEntityName(segment.ref, segment.ref.serverId, viewerServerId)?.takeIf { it.isNotBlank() } ?: segment.ref.fallback)
                 is SystemNoticeSegment.Duration -> text.append(systemNoticeDurationText(segment.ms))
-                is SystemNoticeSegment.Time -> text.append(raftLocalizedShortDateTime(segment.epochMs))
+                is SystemNoticeSegment.Time -> text.append(raftLocalizedShortDateTime(segment.epochMs, timeContext))
             }
         }
     }
@@ -115,4 +131,100 @@ internal fun taskStatusNoticeLine(notice: TaskStatusNotice): String {
     val line = stringResource(Res.string.task_status_notice_moved, actorName, taskNumber, notice.title, statusLabel)
     val glyph = taskStatusNoticeGlyph(notice.status)
     return if (glyph != null) "$glyph $line" else line
+}
+
+internal data class ResolvedLocalizedSystemNotice(
+    val text: String,
+    val appendExpandedDetails: Boolean,
+)
+
+private data class ParsedLocalizedSystemNotice(
+    val announcement: ChannelAnnouncementNotice?,
+    val taskAmend: TaskAmendNotice?,
+    val taskAssignmentLine: TaskAssignmentLine?,
+    val taskStatus: TaskStatusNotice?,
+    val deliveryHold: DeliveryHoldNotice?,
+    val systemNotice: SystemNotice?,
+    val starterNotice: AgentMigrationStarterNotice?,
+)
+
+/**
+ * Resolves a system message's localized display text from its structured metadata (or the legacy
+ * three-line migration shape when metadata is empty), matching web `MessageItem.tsx` precedence:
+ * `channel-announcement` -> `task-amend` -> `task-assignment` (claim/release/unassign) ->
+ * `task-status` -> `delivery-hold-notice` -> `system-notice` -> legacy 3-line migration split.
+ * Returns null when the stored English text should be shown verbatim.
+ */
+@Composable
+internal fun resolveLocalizedSystemNotice(
+    content: String,
+    systemSubtype: String?,
+    metadata: Map<String, String>,
+    isSystem: Boolean = true,
+    isDm: Boolean = false,
+    timeContext: RaftTimeContext? = null,
+): ResolvedLocalizedSystemNotice? {
+    val parsed =
+        remember(content, systemSubtype, metadata, isSystem) {
+            val systemNotice = if (isSystem) systemNoticeOf(metadata) else null
+            ParsedLocalizedSystemNotice(
+                announcement = channelAnnouncementNoticeOf(metadata),
+                taskAmend = taskAmendNoticeOf(metadata),
+                taskAssignmentLine = if (isSystem) taskAssignmentNoticeOf(metadata)?.claimOrUnassignLine() else null,
+                taskStatus = if (isSystem) taskStatusNoticeOf(metadata) else null,
+                deliveryHold = deliveryHoldNoticeOf(metadata),
+                systemNotice = systemNotice,
+                starterNotice =
+                    if (!isSystem || systemNotice != null) {
+                        null
+                    } else {
+                        readAgentMigrationStarterNotice(systemSubtype, content, metadata)
+                    },
+            )
+        }
+    parsed.announcement?.let {
+        return ResolvedLocalizedSystemNotice(
+            text = channelAnnouncementNoticeLine(it, isDm = isDm),
+            appendExpandedDetails = false,
+        )
+    }
+    parsed.taskAmend?.let {
+        return ResolvedLocalizedSystemNotice(
+            text = taskAmendNoticeLine(it),
+            appendExpandedDetails = false,
+        )
+    }
+    parsed.taskAssignmentLine?.let { line ->
+        taskAssignmentLineText(line)?.let { text ->
+            return ResolvedLocalizedSystemNotice(
+                text = text,
+                appendExpandedDetails = false,
+            )
+        }
+    }
+    parsed.taskStatus?.let {
+        return ResolvedLocalizedSystemNotice(
+            text = taskStatusNoticeLine(it),
+            appendExpandedDetails = true,
+        )
+    }
+    parsed.deliveryHold?.let {
+        return ResolvedLocalizedSystemNotice(
+            text = deliveryHoldNoticeLine(it, timeContext = timeContext),
+            appendExpandedDetails = false,
+        )
+    }
+    parsed.systemNotice?.let {
+        return ResolvedLocalizedSystemNotice(
+            text = systemNoticeText(it, timeContext = timeContext),
+            appendExpandedDetails = true,
+        )
+    }
+    parsed.starterNotice?.let {
+        return ResolvedLocalizedSystemNotice(
+            text = agentMigrationStarterNoticeText(it),
+            appendExpandedDetails = true,
+        )
+    }
+    return null
 }

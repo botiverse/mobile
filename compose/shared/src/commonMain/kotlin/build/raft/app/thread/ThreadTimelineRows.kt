@@ -20,10 +20,6 @@ import build.raft.app.components.RaftSlotIcon
 import build.raft.app.model.delegatedGroupKey
 import build.raft.app.markdown.ThreadMarkdownTag
 import build.raft.app.data.WORKER_ENDED_RECORD_SUBTYPE
-import build.raft.app.data.channelAnnouncementNoticeOf
-import build.raft.app.data.deliveryHoldNoticeOf
-import build.raft.app.data.taskAmendNoticeOf
-import build.raft.app.deliveryHoldNoticeLine
 import build.raft.app.fill
 import build.raft.app.get
 import build.raft.app.iconName
@@ -94,7 +90,6 @@ import build.raft.app.RaftRelativeTimestampText
 import build.raft.app.RaftTimestampDisplayGroup
 import build.raft.app.RaftTimestampDisplayMode
 import build.raft.app.RaftType
-import build.raft.app.channelAnnouncementNoticeLine
 import kotlinx.coroutines.delay
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.theme.RaftTheme
@@ -160,54 +155,23 @@ internal fun ThreadSystemMessageRow(
     }
     var expanded by remember(message.id) { mutableStateOf(false) }
     val timestampLayout = remember { threadSystemMessageTimestampLayoutSpec() }
-    // A channel or DM announcement's set, replace or remove line, in the reader's language (its
-    // text is the English record; web MessageItem `channelAnnouncementNoticeLine`).
-    val announcementNotice = remember(message.metadata) { channelAnnouncementNoticeOf(message.metadata) }
-    val announcementLine = announcementNotice?.let { channelAnnouncementNoticeLine(it, isDm = isDm) }
-    // A task's title/description edit line, in the reader's language (web MessageItem `taskAmendNoticeLine`).
-    val taskAmendNotice = remember(message.metadata) { taskAmendNoticeOf(message.metadata) }
-    val taskAmendLine = taskAmendNotice?.let { taskAmendNoticeLine(it) }
-    // A task claim, release, or unassign line, in the reader's language from its structure
-    // (its text is the English record; hand-offs are cards above; falls back to stored content
-    // when title, previousAssignee, or a required party name is unavailable). #proj-mobile:#644.
-    val taskAssignmentLine = remember(message.metadata, message.messageType) { message.taskClaimOrUnassignLine() }
-    val taskAssignmentText = taskAssignmentLine?.let { taskAssignmentLineText(it) }
-    // A task's status line, in the reader's language from its structure (botiverse/slock #19041,
-    // web MessageItem `taskStatusNoticeLine`); its stored text is the English record.
-    val taskStatusNotice = remember(message.metadata, message.messageType) { message.taskStatusNotice() }
-    val taskStatusText = taskStatusNotice?.let { taskStatusNoticeLine(it) }
-    // Owner notice of a long delivery hold or recovery, in the reader's language and time zone
-    // (its stored text is the English UTC record; web MessageItem `deliveryHoldNoticeLine`).
-    val deliveryHoldNotice = remember(message.metadata) { deliveryHoldNoticeOf(message.metadata) }
-    val deliveryHoldLine = deliveryHoldNotice?.let { deliveryHoldNoticeLine(it) }
-    // A generic system notice (botiverse/slock #19029), in the reader's language from its lines;
-    // its stored text is the English record, shown when the notice doesn't read (SystemNotice.kt).
-    val systemNotice = remember(message.metadata, message.messageType) { message.systemNotice() }
-    val systemNoticeLines = systemNotice?.let { systemNoticeText(it) }
-    // A legacy migration starter notice stored in English and Chinese (rows written before #19029,
-    // with no metadata): only the reader's language, then its support ref. Anything not in that
-    // exact three-line shape stays as stored.
-    val starterNotice =
-        remember(message.body, message.systemSubtype, message.messageType, message.metadata, systemNotice) {
-            if (systemNotice != null) null else message.agentMigrationStarterNotice()
-        }
-    val starterNoticeText = starterNotice?.let { agentMigrationStarterNoticeText(it) }
+    // Structured system notices (channel-announcement, task-amend, task-assignment claim/release/
+    // unassign, task-status, delivery-hold-notice, system-notice) and legacy three-line migration
+    // notices, in the reader's language; stored text is shown verbatim otherwise (#proj-mobile:#644).
+    val localizedNotice =
+        resolveLocalizedSystemNotice(
+            content = message.body,
+            systemSubtype = message.systemSubtype,
+            metadata = message.metadata,
+            isSystem = message.isSystemMessage(),
+            isDm = isDm,
+        )
     val systemBody =
-        remember(message.body, message.metadata, message.systemEventType, expanded, announcementLine, taskAmendLine, taskAssignmentText, taskStatusText, deliveryHoldLine, systemNoticeLines, starterNoticeText) {
+        remember(message.body, message.metadata, message.systemEventType, expanded, localizedNotice) {
             when {
-                announcementLine != null -> announcementLine
-                taskAmendLine != null -> taskAmendLine
-                taskAssignmentText != null -> taskAssignmentText
-                taskStatusText != null && expanded ->
-                    listOf(taskStatusText, message.expandedSystemDetails()).filter { it.isNotBlank() }.joinToString("\n")
-                taskStatusText != null -> taskStatusText
-                deliveryHoldLine != null -> deliveryHoldLine
-                systemNoticeLines != null && expanded ->
-                    listOf(systemNoticeLines, message.expandedSystemDetails()).filter { it.isNotBlank() }.joinToString("\n")
-                systemNoticeLines != null -> systemNoticeLines
-                starterNoticeText != null && expanded ->
-                    listOf(starterNoticeText, message.expandedSystemDetails()).filter { it.isNotBlank() }.joinToString("\n")
-                starterNoticeText != null -> starterNoticeText
+                localizedNotice != null && expanded && localizedNotice.appendExpandedDetails ->
+                    listOf(localizedNotice.text, message.expandedSystemDetails()).filter { it.isNotBlank() }.joinToString("\n")
+                localizedNotice != null -> localizedNotice.text
                 expanded -> message.expandedSystemContent()
                 else -> message.systemContentSummary()
             }
