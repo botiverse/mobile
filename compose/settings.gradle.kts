@@ -137,6 +137,29 @@ dependencyResolutionManagement {
         }
     }
 
+    // CMP-11242: the patched Compose foundation iOS klibs
+    // (third_party/compose-foundation-ios-1.13.0/README.md). Only these two modules at the patched
+    // version come from here; every other Compose artifact, including the root foundation module,
+    // foundation-layout, and foundation-iosarm64 / foundation-iossimulatorarm64 at any other
+    // version, stays on Maven Central. The version is raft.composeFoundationIosPatch.version in
+    // gradle.properties (root build.gradle.kts pins the two modules to it); without that property
+    // this repository is not added.
+    fun org.gradle.api.artifacts.dsl.RepositoryHandler.raftArtifactsComposeFoundationIosPatch() {
+        val patchedVersion = providers.gradleProperty("raft.composeFoundationIosPatch.version").orNull ?: return
+        exclusiveContent {
+            forRepository {
+                maven {
+                    name = "RaftArtifactsComposeFoundationIosPatch"
+                    url = uri("https://maven.artifacts.botiverse.dev")
+                }
+            }
+            filter {
+                includeVersion("org.jetbrains.compose.foundation", "foundation-iosarm64", patchedVersion)
+                includeVersion("org.jetbrains.compose.foundation", "foundation-iossimulatorarm64", patchedVersion)
+            }
+        }
+    }
+
     // iOS only: the patched latex-renderer klibs (glyph-width SIGABRT,
     // third_party/latex-renderer-1.7.2/README.md). Only these two modules at the patched version
     // come from here; the root latex-renderer module, latex-parser and every other target stay on
@@ -184,6 +207,7 @@ dependencyResolutionManagement {
         raftArtifactsKuiklyBase()
         raftArtifactsHands()
         raftArtifactsComposeUiPatch()
+        raftArtifactsComposeFoundationIosPatch()
         raftArtifactsLatexRendererPatch()
         raftArtifactsComposeFoundationPatch()
         mavenLocal()

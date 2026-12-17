@@ -16,6 +16,7 @@ our patched-dependency Maven repository. Nothing here is built by normal CI.
 | Workflow | `.github/workflows/compose-foundation-ios-patch.yml` (`workflow_dispatch` only; `publish` input, default `false`) |
 | Shared helper scripts | `third_party/compose-ui-1.13.0/reversion_artifact.py`, `third_party/compose-ui-1.13.0/compare_with_official.py`, and `third_party/compose-ui-1.13.0/upload_maven_dir.sh` |
 | Repository secrets | `COMPOSE_PATCH_MAVEN_URL`, `COMPOSE_PATCH_MAVEN_USER` (any non-empty name), `COMPOSE_PATCH_MAVEN_TOKEN` (the password); read only by the publish step |
+| App pin | iOS only: `raft.composeFoundationIosPatch.*` in `compose/gradle.properties`, `RaftArtifactsComposeFoundationIosPatch` in `compose/settings.gradle.kts`, the version rule and `verifyComposeFoundationIosPatch` in `compose/build.gradle.kts`, and `scripts/ci/check_compose_foundation_ios_patch_pin.py` (see [The app pin](#the-app-pin)) |
 
 ### Why
 
@@ -37,9 +38,30 @@ changing `TextInputContainer.Delegate`, preserving binary compatibility with `1.
 ### When to remove
 
 Remove this when upstream releases Compose Multiplatform `1.13.1+` or `1.14.0+` (which contains
-`eda6633a6404d3937c0238cab5cb4bfa985fefed` / CMP-11242) and the app upgrades to it. Then delete the
-app's pin of `foundation-iosarm64` and `foundation-iossimulatorarm64`, delete this directory and
-`.github/workflows/compose-foundation-ios-patch.yml`, and stop publishing `1.13.0-raft.N`.
+`eda6633a6404d3937c0238cab5cb4bfa985fefed` / CMP-11242) and the app upgrades to it. Then:
+
+1. Delete all four `raft.composeFoundationIosPatch.*` properties from `compose/gradle.properties`.
+2. Remove `raftArtifactsComposeFoundationIosPatch()` (and its call) from `compose/settings.gradle.kts`.
+3. Remove the `raftComposeFoundationIosPatch*` resolution rule and `verifyComposeFoundationIosPatch` task registration from `compose/build.gradle.kts`.
+4. Remove `:verifyComposeFoundationIosPatch` calls from `.github/workflows/test.yml`, `.github/workflows/ios-release.yml`, and `.github/workflows/ios-simulator-app.yml`.
+5. Remove `scripts/ci/check_compose_foundation_ios_patch_pin.py` and its calls in `.github/workflows/test.yml` and `.github/workflows/scripts-selftest.yml`.
+6. Delete `third_party/compose-foundation-ios-1.13.0/` and `.github/workflows/compose-foundation-ios-patch.yml`, and stop publishing `1.13.0-raft.N`.
+
+### The app pin
+
+Published in run `50028055266` to `https://maven.artifacts.botiverse.dev`:
+
+- `org.jetbrains.compose.foundation:foundation-iosarm64:1.13.0-raft.1`
+  - klib SHA-256: `330afdeba8aaa5ed6135419f1e6b6237e306eff57932135991de72fba217cb6b`
+- `org.jetbrains.compose.foundation:foundation-iossimulatorarm64:1.13.0-raft.1`
+  - klib SHA-256: `a9ae05b193b22d4169ab0c50e7f0db8e208d64eb3bfaf68c9e6afb5460b50bf5`
+
+The app wires this pin across:
+
+- `compose/gradle.properties`: `raft.composeFoundationIosPatch.{base,version}` and `raft.composeFoundationIosPatch.sha256.{foundation-iosarm64,foundation-iossimulatorarm64}`.
+- `compose/settings.gradle.kts`: `raftArtifactsComposeFoundationIosPatch()` adds an `exclusiveContent` Maven repository scoped strictly to `foundation-iosarm64` and `foundation-iossimulatorarm64` at `raft.composeFoundationIosPatch.version`.
+- `compose/build.gradle.kts`: `resolutionStrategy.eachDependency` rewrites only `org.jetbrains.compose.foundation:foundation-ios{arm64,simulatorarm64}` at `base` to `version`, and `:verifyComposeFoundationIosPatch` (wired into every iOS link task as well as `test.yml`, `ios-release.yml`, and `ios-simulator-app.yml`) asserts both targets resolve `version` and match the pinned klib SHA-256s byte for byte.
+- `scripts/ci/check_compose_foundation_ios_patch_pin.py`: CI guard (run in `test.yml` and `scripts-selftest.yml`) that fails if `composePlugin` in `compose/gradle/libs.versions.toml` moves off `base` or if `:verifyComposeFoundationIosPatch` wiring is dropped while the pin is active.
 
 ## How the build works
 
