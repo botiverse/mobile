@@ -508,16 +508,17 @@ jobs:
       # instabox-macos-large / xcode-27-xlarge, or 5g on macos-latest /
       # xcode-27) comes from the $GRADLE_USER_HOME/gradle.properties written
       # by the JVM config step above, which this ./gradlew reads directly.
-      - name: Verify Compose UI patch and compile iosArm64 klibs
+      - name: Verify Compose iOS patches and compile iosArm64 klibs
         working-directory: compose
         shell: bash
         run: |
-          # Run :verifyComposeUiPatch (CMP-10674 klib SHA-256 guard, which also touches
-          # iosSimulatorArm64 tasks) and :shared:compileKotlinIosArm64 in their own
-          # --no-daemon JVM so the release link step below starts with a completely fresh
-          # heap instead of sharing it with multi-target Kotlin/Native compile caches
-          # (1.31.0 run 45932861041 OOMed in DevirtualizationAnalysis when combined).
-          ./gradlew :verifyComposeUiPatch :shared:compileKotlinIosArm64 \
+          # Run :verifyComposeUiPatch (CMP-10674) and :verifyComposeFoundationIosPatch (CMP-11242)
+          # (klib SHA-256 guards, which also touch iosSimulatorArm64 tasks) and
+          # :shared:compileKotlinIosArm64 in their own --no-daemon JVM so the release link step
+          # below starts with a completely fresh heap instead of sharing it with multi-target
+          # Kotlin/Native compile caches (1.31.0 run 45932861041 OOMed in DevirtualizationAnalysis
+          # when combined).
+          ./gradlew :verifyComposeUiPatch :verifyComposeFoundationIosPatch :shared:compileKotlinIosArm64 \
             --no-daemon \
             --console=plain \
             --max-workers=${{ env.GRADLE_MAX_WORKERS }} \
