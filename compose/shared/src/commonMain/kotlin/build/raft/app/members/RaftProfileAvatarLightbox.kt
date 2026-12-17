@@ -198,8 +198,7 @@ internal fun profileAvatarDownloadFileName(displayName: String, imageUrl: String
             .replace(Regex("[^a-z0-9_-]+"), "-")
             .trim('-')
             .take(48)
-            .ifEmpty { "avatar" }
-    return "$stem-avatar.$ext"
+    return if (stem.isEmpty()) "avatar.$ext" else "$stem-avatar.$ext"
 }
 
 /**
