@@ -153,6 +153,114 @@ class VoiceDictationClientPolicyTest {
                         quotaWarning = VoiceDictationQuotaWarningLevel.None,
                     ),
             ),
+            PolicyVectorCase(
+                name = "reusable-permit-enabled",
+                hasFallbackUrl = false,
+                rawJson = """{"reusablePermit":true,"streamResume":false}""",
+                expected =
+                    ResolvedVoiceDictationClientPolicy(
+                        connectTimeoutMs = 10_000L,
+                        fallbackAfterMs = 4_000L,
+                        stopDrainTimeoutMs = 10_500L,
+                        stopPostRollMs = 300L,
+                        preReadyBufferMs = 10_000L,
+                        quotaWarning = VoiceDictationQuotaWarningLevel.None,
+                        reusablePermit = true,
+                        streamResume = false,
+                    ),
+            ),
+            PolicyVectorCase(
+                name = "reusable-permit-explicit-false",
+                hasFallbackUrl = false,
+                rawJson = """{"reusablePermit":false,"streamResume":false}""",
+                expected =
+                    ResolvedVoiceDictationClientPolicy(
+                        connectTimeoutMs = 10_000L,
+                        fallbackAfterMs = 4_000L,
+                        stopDrainTimeoutMs = 10_500L,
+                        stopPostRollMs = 300L,
+                        preReadyBufferMs = 10_000L,
+                        quotaWarning = VoiceDictationQuotaWarningLevel.None,
+                        reusablePermit = false,
+                        streamResume = false,
+                    ),
+            ),
+            PolicyVectorCase(
+                name = "reusable-permit-non-boolean-degrades-to-false",
+                hasFallbackUrl = false,
+                rawJson = """{"reusablePermit":"true"}""",
+                expected =
+                    ResolvedVoiceDictationClientPolicy(
+                        connectTimeoutMs = 10_000L,
+                        fallbackAfterMs = 4_000L,
+                        stopDrainTimeoutMs = 10_500L,
+                        stopPostRollMs = 300L,
+                        preReadyBufferMs = 10_000L,
+                        quotaWarning = VoiceDictationQuotaWarningLevel.None,
+                        reusablePermit = false,
+                        streamResume = false,
+                    ),
+            ),
+            PolicyVectorCase(
+                name = "stream-resume-enabled",
+                hasFallbackUrl = false,
+                rawJson = """{"streamResume":true}""",
+                expected =
+                    ResolvedVoiceDictationClientPolicy(
+                        connectTimeoutMs = 10_000L,
+                        fallbackAfterMs = 4_000L,
+                        stopDrainTimeoutMs = 10_500L,
+                        stopPostRollMs = 300L,
+                        preReadyBufferMs = 10_000L,
+                        quotaWarning = VoiceDictationQuotaWarningLevel.None,
+                        streamResume = true,
+                    ),
+            ),
+            PolicyVectorCase(
+                name = "stream-resume-explicit-false",
+                hasFallbackUrl = false,
+                rawJson = """{"streamResume":false}""",
+                expected =
+                    ResolvedVoiceDictationClientPolicy(
+                        connectTimeoutMs = 10_000L,
+                        fallbackAfterMs = 4_000L,
+                        stopDrainTimeoutMs = 10_500L,
+                        stopPostRollMs = 300L,
+                        preReadyBufferMs = 10_000L,
+                        quotaWarning = VoiceDictationQuotaWarningLevel.None,
+                        streamResume = false,
+                    ),
+            ),
+            PolicyVectorCase(
+                name = "stream-resume-non-boolean-degrades-to-false",
+                hasFallbackUrl = false,
+                rawJson = """{"streamResume":"true"}""",
+                expected =
+                    ResolvedVoiceDictationClientPolicy(
+                        connectTimeoutMs = 10_000L,
+                        fallbackAfterMs = 4_000L,
+                        stopDrainTimeoutMs = 10_500L,
+                        stopPostRollMs = 300L,
+                        preReadyBufferMs = 10_000L,
+                        quotaWarning = VoiceDictationQuotaWarningLevel.None,
+                        streamResume = false,
+                    ),
+            ),
+            PolicyVectorCase(
+                name = "stream-resume-null-and-number-degrade-to-false",
+                hasFallbackUrl = false,
+                rawJson = """{"streamResume":1}""",
+                expected =
+                    ResolvedVoiceDictationClientPolicy(
+                        connectTimeoutMs = 10_000L,
+                        fallbackAfterMs = 4_000L,
+                        stopDrainTimeoutMs = 10_500L,
+                        stopPostRollMs = 300L,
+                        preReadyBufferMs = 10_000L,
+                        quotaWarning = VoiceDictationQuotaWarningLevel.None,
+                        streamResume = false,
+                    ),
+            ),
         )
 
     @Test

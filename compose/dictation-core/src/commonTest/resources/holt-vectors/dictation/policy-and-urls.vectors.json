@@ -11,7 +11,8 @@
       "preReadyBufferMs": 10000,
       "quotaWarning": "none",
       "audioCodecs": ["pcm16"],
-      "httpFallback": false
+      "httpFallback": false,
+      "reusablePermit": false
     },
     "policyBounds": {
       "connectTimeoutMs": { "min": 2000, "max": 30000 },
@@ -35,10 +36,12 @@
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "omitted-with-fallback-grows-buffer",
@@ -53,10 +56,12 @@
         "preReadyBufferMs": 14000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "accel-route-policy-intact",
@@ -78,10 +83,12 @@
         "preReadyBufferMs": 15000,
         "quotaWarning": "low",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "non-integers-and-unknown-quota-fall-back-to-defaults",
@@ -103,10 +110,12 @@
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "clamp-below-min-no-fallback",
@@ -128,10 +137,12 @@
         "preReadyBufferMs": 2000,
         "quotaWarning": "critical",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "clamp-above-max-with-fallback-enforces-sum",
@@ -153,10 +164,12 @@
         "preReadyBufferMs": 30000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "single-dial-connect-grows-buffer",
@@ -174,10 +187,12 @@
         "preReadyBufferMs": 18000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "fallback-after-capped-by-connect-timeout-and-grows-buffer",
@@ -196,10 +211,12 @@
         "preReadyBufferMs": 4000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "explicit-zero-post-roll-preserved",
@@ -216,10 +233,12 @@
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "audio-codecs-opus-and-pcm16",
@@ -236,10 +255,12 @@
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["opus", "pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": true,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "audio-codecs-unknown-and-uppercase-degrade-to-pcm16",
@@ -256,10 +277,12 @@
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "audio-codecs-opus-only-appends-pcm16-and-deduplicates",
@@ -276,10 +299,12 @@
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["opus", "pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": true,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "audio-codecs-non-array-ignored",
@@ -296,10 +321,12 @@
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "http-fallback-enabled",
@@ -316,10 +343,12 @@
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": true
+        "httpFallback": true,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": true
+      "expectedHttpFallbackAllowed": true,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "http-fallback-explicit-false",
@@ -336,10 +365,12 @@
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "http-fallback-non-boolean-degrades-to-false",
@@ -356,10 +387,78 @@
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
+    },
+    {
+      "id": "reusable-permit-enabled",
+      "why": "Explicit reusablePermit=true enables dictation v3 1-hour reusable token caching and warm stream preconnect.",
+      "hasFallbackUrl": false,
+      "input": {
+        "reusablePermit": true
+      },
+      "expected": {
+        "connectTimeoutMs": 10000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 10000,
+        "quotaWarning": "none",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": false,
+        "reusablePermit": true
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": true
+    },
+    {
+      "id": "reusable-permit-explicit-false",
+      "why": "Explicit reusablePermit=false keeps v3 reusable permit caching disabled (kill-switch).",
+      "hasFallbackUrl": false,
+      "input": {
+        "reusablePermit": false
+      },
+      "expected": {
+        "connectTimeoutMs": 10000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 10000,
+        "quotaWarning": "none",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": false,
+        "reusablePermit": false
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
+    },
+    {
+      "id": "reusable-permit-non-boolean-degrades-to-false",
+      "why": "Non-boolean reusablePermit (string, number) never rejects the permit and degrades fail-closed to false.",
+      "hasFallbackUrl": false,
+      "input": {
+        "reusablePermit": "true"
+      },
+      "expected": {
+        "connectTimeoutMs": 10000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 10000,
+        "quotaWarning": "none",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": false,
+        "reusablePermit": false
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     }
   ],
   "wsUrlCases": [

@@ -7643,6 +7643,7 @@
     <string name="thread_voice_dictation_error_connection_lost">음성 입력 연결이 끊어졌습니다. 이미 변환된 텍스트는 유지되었습니다. 다시 시도하세요.</string>
     <string name="thread_voice_dictation_error_network">네트워크 오류가 발생했어요. 잠시 후 다시 시도하세요.</string>
     <string name="thread_voice_dictation_error_failed">음성 입력을 시작할 수 없습니다. 다시 시도하세요.</string>
+    <string name="thread_voice_dictation_reconnecting">다시 연결 중… 계속 말씀하세요.</string>
     <string name="thread_voice_dictation_fallback_uploading">녹음을 텍스트로 변환하는 중…</string>
     <string name="thread_voice_dictation_fallback_failed">녹음을 텍스트로 변환하지 못했어요. 이미 변환된 텍스트는 유지됐어요.</string>
     <string name="thread_voice_dictation_fallback_retry">다시 변환</string>

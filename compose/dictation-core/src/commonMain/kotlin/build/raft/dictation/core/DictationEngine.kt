@@ -59,9 +59,35 @@ class DictationEngine(
         ) : DialAttemptOutcome
 
         data class TerminalError(val error: DictationError) : DialAttemptOutcome
+
+        /** Resume start was refused by the server with a final (non-retryable) error. */
+        data class ResumeRefusedHard(val error: DictationError) : DialAttemptOutcome
+
+        /** Resume start was refused with a retryable reason (`store`, `prev_busy`, `unavailable`). */
+        data class ResumeRefusedRetryable(val error: DictationError) : DialAttemptOutcome
+    }
+
+    private sealed interface ResumeLoopResult {
+        data object NotEligible : ResumeLoopResult
+
+        data object Completed : ResumeLoopResult
+
+        /** Another owner (e.g. `stop()` while reconnecting or ring overflow) already took over fallback/completion. */
+        data object HandedOff : ResumeLoopResult
+
+        data class DroppedAgain(val permit: DictationPermit) : ResumeLoopResult
+
+        data class TerminalError(val error: DictationError) : ResumeLoopResult
+
+        data class GaveUp(
+            val error: DictationError,
+            val isNetworkFailure: Boolean,
+        ) : ResumeLoopResult
     }
 
     private class AttemptSettledCancellation(val outcome: DialAttemptOutcome) : CancellationException("attempt_settled")
+
+    private class ResumeGiveUpCancellation(val outcome: DictationResumeOutcome) : CancellationException("resume_give_up")
 
     private class QueuedAudioChunk(
         val bytes: ByteArray,
@@ -86,8 +112,8 @@ class DictationEngine(
         val reusablePermitEnabled: Boolean = false,
         val startContext: DictationStartContext? = null,
     ) {
-        val liveAudioChannel: Channel<QueuedAudioChunk> = Channel(Channel.UNLIMITED)
-        val readyReceived: CompletableDeferred<Unit> = CompletableDeferred()
+        var liveAudioChannel: Channel<QueuedAudioChunk> = Channel(Channel.UNLIMITED)
+        var readyReceived: CompletableDeferred<Unit> = CompletableDeferred()
         val recorderReleased: CompletableDeferred<Unit> = CompletableDeferred()
         val startModeDeferred: CompletableDeferred<DictationSessionMode> =
             CompletableDeferred<DictationSessionMode>().apply {
@@ -108,6 +134,7 @@ class DictationEngine(
         var ignoredFurtherText: Boolean = false
         var hasNonBlankTranscript: Boolean = false
         var transportReady: Boolean = false
+        var wasEverReady: Boolean = false
         var stopDispatchStarted: Boolean = false
         var stopFrameSent: Boolean = false
         var recorderNeedsStop: Boolean = false
@@ -151,6 +178,50 @@ class DictationEngine(
         var stopJob: Job? = null
         var drainTimeoutJob: Job? = null
         var durationWarningJob: Job? = null
+
+        // Stream disconnect-resume (`#wg-live:#85`, `@holtjs/live@0.7.1`); protected by [stateLock].
+        // `resumeRing` stays `null` whenever `clientPolicy.streamResume` is false (zero overhead).
+        var resumeRing: DictationResumeBuffer? = null
+        var resumeToken: String? = null
+        var resumeTokenWmMs: Long = 0L
+        var resumeTokenFinLen: Int = 0
+        var leaseId: String? = null
+        var handoffLease: String? = null
+        var handoffToken: String? = null
+        var segText: String = ""
+        var keptPrefix: String = ""
+        var shownText: String? = null
+        var shownStableLen: Int = -1
+        var reconnecting: Boolean = false
+        var hardErrorAfterReady: Boolean = false
+        var dropAtMs: Long = 0L
+        var dropAttempt: Int = 0
+        var dropFromMs: Long = 0L
+        var dropKept: String = ""
+        var resumeSentByteOffset: Long = 0L
+        var resumeBudgetJob: Job? = null
+        var resumeLoopJob: Job? = null
+        var stopFallbackPending: Boolean = false
+
+        fun syncResumePeakLocked() {
+            val peak = resumeRing?.peakMs ?: return
+            if (peak > metrics.resumeBufferPeakMs) {
+                metrics.resumeBufferPeakMs = peak
+            }
+        }
+
+        fun releaseResumeLocked() {
+            syncResumePeakLocked()
+            resumeRing?.clear(forGood = true)
+            resumeRing = null
+            resumeToken = null
+            handoffToken = null
+            reconnecting = false
+            resumeBudgetJob?.cancel()
+            resumeBudgetJob = null
+            resumeLoopJob?.cancel()
+            resumeLoopJob = null
+        }
 
         // Capture guards; protected by [stateLock].
         var heardNonZeroAudio: Boolean = false
@@ -293,11 +364,18 @@ class DictationEngine(
         }
 
         suspend fun cleanupResources() {
-            synchronized(stateLock) {
-                preReadyQueue.clear()
-                if (aborted || fallbackReason == null) releaseRetentionLocked()
-            }
-            liveAudioChannel.close()
+            val channelToClose =
+                synchronized(stateLock) {
+                    preReadyQueue.clear()
+                    if (aborted || !stopFallbackPending) {
+                        releaseResumeLocked()
+                    }
+                    if (aborted || (fallbackReason == null && !stopFallbackPending)) {
+                        releaseRetentionLocked()
+                    }
+                    liveAudioChannel
+                }
+            channelToClose.close()
             stopRecorderOnce()
             closeSocketOnce()
         }
@@ -318,12 +396,18 @@ class DictationEngine(
         val wsSessionId: String?,
         val wsTraceId: String?,
         val releasedAtMs: Long,
+        val resumeToken: String? = null,
+        val resumeAttempts: Int? = null,
     ) {
         fun release() {
             retained.release()
             retentionQueue?.cancel()
             retentionEncoderJob?.cancel()
         }
+
+        /** Never expose opaque `hrt1.` resume tokens in string representations or diagnostics. */
+        override fun toString(): String =
+            "FallbackContext(key=$key, scopeKey=$scopeKey, reason=$originalReason, hasResumeToken=${resumeToken != null}, resumeAttempts=$resumeAttempts)"
     }
 
     private sealed interface FallbackAttemptOutcome {
@@ -743,6 +827,7 @@ class DictationEngine(
                                 session.resolvedPolicy = policy
                                 session.opusWanted = policy.opusAllowed
                                 session.preReadyMaxChunks = dictationPreReadyMaxChunks(policy.preReadyBufferMs)
+                                initStreamResumeLocked(session, policy = policy, sampleRateHz = sampleRateHz)
                                 applyHttpFallbackGateLocked(session, permit)
                                 if (session.stopping && !session.submitFlush && config.stopDrainTimeoutMs == null) {
                                     val stopAt = session.metrics.stopRequestedAtMs ?: nowMillis()
@@ -979,8 +1064,66 @@ class DictationEngine(
                                     isFallbackAttempt = true
                                     continue
                                 }
+                                if (reachedReady) {
+                                    var resumePermit = currentPermit
+                                    var resumeOutcomeError = outcome.error
+                                    var resumeLoopDone = false
+                                    while (true) {
+                                        when (
+                                            val resumeResult =
+                                                runStreamResumeLoop(
+                                                    session = session,
+                                                    initialPermit = resumePermit,
+                                                    sampleRateHz = sampleRateHz,
+                                                    connectTimeoutMs = connectTimeoutMs,
+                                                    fallbackAfterMs = fallbackAfterMs,
+                                                )
+                                        ) {
+                                            ResumeLoopResult.NotEligible -> break
+                                            ResumeLoopResult.Completed,
+                                            ResumeLoopResult.HandedOff,
+                                            -> {
+                                                resumeLoopDone = true
+                                                break
+                                            }
+                                            is ResumeLoopResult.DroppedAgain -> {
+                                                resumePermit = resumeResult.permit
+                                                currentPermit = resumePermit
+                                                continue
+                                            }
+                                            is ResumeLoopResult.TerminalError -> {
+                                                failSession(
+                                                    session,
+                                                    error = resumeResult.error,
+                                                    closeReason = DICTATION_CLOSE_REASON_ERROR,
+                                                )
+                                                resumeLoopDone = true
+                                                break
+                                            }
+                                            is ResumeLoopResult.GaveUp -> {
+                                                resumeOutcomeError = resumeResult.error
+                                                break
+                                            }
+                                        }
+                                    }
+                                    if (resumeLoopDone) return@launch
+                                    if (synchronized(stateLock) { session.aborted || !isLiveLocked(session) || session.fallbackReason != null }) {
+                                        return@launch
+                                    }
+                                    val isNetworkFailure =
+                                        resumeOutcomeError.code == DictationErrorCode.ConnectionLost &&
+                                            resumeOutcomeError.streamErrorCode == null &&
+                                            resumeOutcomeError.isNetworkFailure
+                                    if (enterHttpFallback(session, DictationFallbackReason.MidStreamDrop, isNetworkFailure = isNetworkFailure)) return@launch
+                                    failSession(
+                                        session,
+                                        error = resumeOutcomeError,
+                                        closeReason = DICTATION_CLOSE_REASON_ERROR,
+                                    )
+                                    return@launch
+                                }
                                 val fallbackReason =
-                                    if (reachedReady) {
+                                    if (reachedReady || synchronized(stateLock) { session.wasEverReady }) {
                                         DictationFallbackReason.MidStreamDrop
                                     } else {
                                         DictationFallbackReason.ConnectFailed
@@ -997,6 +1140,9 @@ class DictationEngine(
                                 )
                                 return@launch
                             }
+                            is DialAttemptOutcome.ResumeRefusedHard,
+                            is DialAttemptOutcome.ResumeRefusedRetryable,
+                            -> return@launch
                         }
                     }
                 } finally {
@@ -1049,6 +1195,11 @@ class DictationEngine(
         var previousBgRunJob: Job? = null
         var previousBgHasSocket = false
         var previousBgSubmitFlush: CompletableDeferred<Boolean>? = null
+        var stoppedWhileReconnecting = false
+        var resumeStoppedAttempt = 1
+        var resumeStoppedGapMs = 0L
+        var resumeJobsToCancel: List<Job> = emptyList()
+        var resumeSocketToClose: DictationStreamSocket? = null
 
         // A released utterance in its post-roll gets its own upload instead of being superseded below.
         handOffReleasedFallbackSession()
@@ -1063,12 +1214,14 @@ class DictationEngine(
                 reason == DictationStopReason.Button &&
                     config.minRecordingMs > 0L &&
                     !session.hasNonBlankTranscript &&
+                    !session.reconnecting &&
                     elapsedRecordingMs < config.minRecordingMs
             if (!session.recorderNeedsStop) {
                 abortImmediately = true
             } else if (isIgnoredShortTap) {
                 session.recordCloseReasonLocked(DICTATION_CLOSE_REASON_USER_CANCEL)
                 session.aborted = true
+                session.syncResumePeakLocked()
                 session.releaseRetentionLocked()
                 session.metrics.freezeStop(stoppedBy = reason, stopAtMs = stopAt)
                 ignoredShortTapSummary =
@@ -1091,6 +1244,7 @@ class DictationEngine(
                         audioLevel = 0f,
                         error = null,
                         durationWarning = null,
+                        reconnecting = false,
                     )
             } else {
                 val existingBg = backgroundSession
@@ -1098,6 +1252,7 @@ class DictationEngine(
                     markFallbackAbortedLocked(existingBg, DICTATION_CLOSE_REASON_SUPERSEDED)
                     existingBg.recordCloseReasonLocked(DICTATION_CLOSE_REASON_SUPERSEDED)
                     existingBg.aborted = true
+                    existingBg.syncResumePeakLocked()
                     existingBg.releaseRetentionLocked()
                     previousBgSubmitFlush = existingBg.submitFlushDeferred
                     existingBg.submitFlushDeferred = null
@@ -1117,8 +1272,35 @@ class DictationEngine(
                     previousBgHelperJobs = collectHelperJobsLocked(existingBg)
                 }
 
+                if (session.reconnecting) {
+                    stoppedWhileReconnecting = true
+                    session.stopFallbackPending = true
+                    session.reconnecting = false
+                    session.metrics.resumeOutcome = DictationResumeOutcome.UserStopped
+                    session.syncResumePeakLocked()
+                    resumeStoppedAttempt = session.dropAttempt.coerceAtLeast(1)
+                    resumeStoppedGapMs = (stopAt - session.dropAtMs).coerceAtLeast(0L)
+                    session.activeAttemptId += 1
+                    resumeJobsToCancel =
+                        listOfNotNull(
+                            session.resumeBudgetJob,
+                            session.resumeLoopJob,
+                            session.handshakeTimeoutJob,
+                            session.senderJob,
+                        )
+                    session.resumeBudgetJob = null
+                    session.resumeLoopJob = null
+                    session.handshakeTimeoutJob = null
+                    session.senderJob = null
+                    val sock = session.socket
+                    if (sock != null && !session.connectionClosed) {
+                        session.connectionClosed = true
+                        resumeSocketToClose = sock
+                    }
+                }
+
                 effectivePostRollMs =
-                    if (reason == DictationStopReason.Button) {
+                    if (reason == DictationStopReason.Button && !stoppedWhileReconnecting) {
                         (config.stopPostRollMs ?: session.resolvedPolicy.stopPostRollMs).coerceAtLeast(0L)
                     } else {
                         0L
@@ -1140,6 +1322,7 @@ class DictationEngine(
                         audioLevel = 0f,
                         error = null,
                         durationWarning = null,
+                        reconnecting = false,
                         hasBackgroundDrain = true,
                         awaitingSubmitFlush = false,
                         keptRecordings = stateFlow.value.keptRecordings + 1,
@@ -1148,6 +1331,12 @@ class DictationEngine(
         }
 
         durationWarningJobToCancel?.cancel()
+        resumeJobsToCancel.forEach { it.cancel() }
+        resumeSocketToClose?.let { sock ->
+            scope.launch {
+                runCatching { sock.close(code = DICTATION_WS_NORMAL_CLOSURE, reason = DICTATION_CLOSE_REASON_USER_CANCEL) }
+            }
+        }
         modeToSettle?.let { (deferred, mode) -> deferred.complete(mode) }
 
         ignoredShortTap?.let { discarded ->
@@ -1190,6 +1379,16 @@ class DictationEngine(
         }
 
         val session = sessionToDrain ?: return
+        if (stoppedWhileReconnecting) {
+            emitEvent(
+                DictationEvent.ResumeStateChanged(
+                    key = session.key,
+                    state = DictationResumeState.GaveUp,
+                    attempt = resumeStoppedAttempt,
+                    gapMs = resumeStoppedGapMs,
+                ),
+            )
+        }
         emitEvent(DictationEvent.Stopped(key = session.key, kept = true, hasBackgroundDrain = true))
 
         val timeoutJob =
@@ -1205,6 +1404,17 @@ class DictationEngine(
                 }
                 if (!isLive(session)) return@launch
                 session.stopRecorderOnce()
+                if (stoppedWhileReconnecting) {
+                    if (!isLive(session)) return@launch
+                    if (!enterHttpFallback(session, DictationFallbackReason.MidStreamDrop)) {
+                        val fallbackAlreadyInFlight =
+                            synchronized(stateLock) { session.fallbackReason != null || session.fallbackHandedOff }
+                        if (!fallbackAlreadyInFlight) {
+                            completeSession(session, closeReason = DICTATION_CLOSE_REASON_USER_CANCEL)
+                        }
+                    }
+                    return@launch
+                }
                 if (synchronized(stateLock) { session.fallbackReason != null }) {
                     handOffSessionToFallback(session)
                     return@launch
@@ -1238,7 +1448,7 @@ class DictationEngine(
                 timeoutJob.cancel()
                 stopJob.cancel()
             } else {
-                if (session.drainTimeoutRescheduled || session.fallbackReason != null) {
+                if (stoppedWhileReconnecting || session.drainTimeoutRescheduled || session.fallbackReason != null) {
                     timeoutJob.cancel()
                 } else {
                     session.drainTimeoutJob = timeoutJob
@@ -1264,6 +1474,7 @@ class DictationEngine(
             if (
                 session.aborted ||
                 session.stopping ||
+                session.reconnecting ||
                 session.ignoredFurtherText ||
                 session.fallbackReason != null
             ) {
@@ -1918,9 +2129,15 @@ class DictationEngine(
             if (session.fallbackReason != null) return true
             if (!httpFallbackAllowedLocked(session)) return false
             session.fallbackReason = reason
+            session.stopFallbackPending = false
             session.initialFailureWasNetwork = isNetworkFailure
             session.metrics.transport = DictationTransport.HttpFallback
             session.metrics.fallbackReason = reason
+            session.syncResumePeakLocked()
+            session.resumeRing?.clear(forGood = true)
+            session.resumeRing = null
+            session.resumeToken = null
+            session.reconnecting = false
             session.activeAttemptId += 1
             session.preReadyQueue.clear()
             session.recordCloseReasonLocked(DICTATION_CLOSE_REASON_FALLBACK)
@@ -1935,11 +2152,18 @@ class DictationEngine(
                     session.senderJob,
                     session.handshakeTimeoutJob,
                     session.drainTimeoutJob,
+                    session.resumeBudgetJob,
+                    session.resumeLoopJob,
                     if (isBackground) session.stopJob else null,
                 )
             session.senderJob = null
             session.handshakeTimeoutJob = null
             session.drainTimeoutJob = null
+            session.resumeBudgetJob = null
+            session.resumeLoopJob = null
+            if (activeSession === session && stateFlow.value.reconnecting) {
+                stateFlow.value = stateFlow.value.copy(reconnecting = false)
+            }
             if (isBackground) {
                 session.stopJob = null
                 uploadNow = true
@@ -1965,7 +2189,11 @@ class DictationEngine(
     private fun onDrainTimeout(session: Session) {
         val reason =
             synchronized(stateLock) {
-                if (session.transportReady) DictationFallbackReason.StopTimeout else DictationFallbackReason.ConnectFailed
+                if (session.transportReady || session.wasEverReady) {
+                    DictationFallbackReason.StopTimeout
+                } else {
+                    DictationFallbackReason.ConnectFailed
+                }
             }
         if (enterHttpFallback(session, reason)) return
         completeSession(session, closeReason = DICTATION_CLOSE_REASON_DRAIN_TIMEOUT)
@@ -1997,7 +2225,15 @@ class DictationEngine(
                     session.retentionQueue?.close()
                     session.metrics.bufferedMs = retained.bufferedMs
                     session.metrics.fallbackAttempt = DictationFallbackAttempt.Auto
+                    session.syncResumePeakLocked()
                     session.deferTelemetry = true
+                    val afterResume = session.metrics.resumeAttempts > 0 && reason != DictationFallbackReason.ConnectFailed
+                    val handoffSessionId =
+                        when {
+                            reason == DictationFallbackReason.ConnectFailed -> null
+                            afterResume && session.handoffLease != null -> session.handoffLease
+                            else -> session.leaseId ?: session.sessionId
+                        }
                     FallbackContext(
                         key = session.key,
                         scopeKey = session.scopeKey,
@@ -2010,9 +2246,11 @@ class DictationEngine(
                         retentionEncoderJob = session.retentionEncoderJob,
                         originalReason = reason,
                         initialFailureWasNetwork = session.initialFailureWasNetwork,
-                        wsSessionId = session.sessionId,
+                        wsSessionId = handoffSessionId,
                         wsTraceId = session.traceId,
                         releasedAtMs = releasedAt,
+                        resumeToken = if (afterResume) session.handoffToken else null,
+                        resumeAttempts = if (afterResume) session.metrics.resumeAttempts else null,
                     ).also {
                         session.retained = null
                         session.retentionQueue = null
@@ -2183,7 +2421,13 @@ class DictationEngine(
         if (ctx.retained.isExpired(nowMillis())) return FallbackAttemptOutcome.Expired
         val uploadTraceId = permit.traceId ?: ctx.wsTraceId
         val request =
-            ctx.retained.buildRequest(reason = reason, supersedesSessionId = supersedes, traceId = uploadTraceId)
+            ctx.retained.buildRequest(
+                reason = reason,
+                supersedesSessionId = supersedes,
+                traceId = uploadTraceId,
+                resumeToken = ctx.resumeToken,
+                resumeAttempts = ctx.resumeAttempts,
+            )
                 ?: return FallbackAttemptOutcome.Final(
                     DictationError(
                         code = DictationErrorCode.ConnectionLost,
@@ -2552,6 +2796,11 @@ class DictationEngine(
                 -1L
             }
         var overflow = false
+        var resumeOverflowWhileReconnecting = false
+        var resumeOverflowAttempt = 1
+        var resumeOverflowGapMs = 0L
+        var resumeOverflowJobsToCancel: List<Job> = emptyList()
+        var resumeOverflowSocketToClose: DictationStreamSocket? = null
         var stopAtCap = false
         var deadMicTriggered = false
         var retentionOverflowBufferedMs: Long? = null
@@ -2588,15 +2837,83 @@ class DictationEngine(
                 retentionOverflowBufferedMs = overflowMs
                 if (session.fallbackReason != null) {
                     // WebSocket path given up: chunk lives only in retained segment.
-                } else if (session.transportReady) {
-                    session.liveAudioChannel.trySend(QueuedAudioChunk(copy, preReady = false))
-                } else if (session.preReadyQueue.size >= session.preReadyMaxChunks) {
-                    overflow = true
                 } else {
-                    session.preReadyQueue.addLast(copy)
-                    session.metrics.preReadyChunksQueued += 1
+                    val ring = session.resumeRing
+                    if (ring != null && !ring.overflowed) {
+                        val pushed = ring.push(copy)
+                        session.syncResumePeakLocked()
+                        if (!pushed) {
+                            if (session.reconnecting) {
+                                resumeOverflowWhileReconnecting = true
+                                session.reconnecting = false
+                                session.metrics.resumeOutcome = DictationResumeOutcome.Overflow
+                                ring.clear(forGood = true)
+                                session.activeAttemptId += 1
+                                resumeOverflowAttempt = session.dropAttempt.coerceAtLeast(1)
+                                resumeOverflowGapMs = (nowMillis() - session.dropAtMs).coerceAtLeast(0L)
+                                resumeOverflowJobsToCancel =
+                                    listOfNotNull(
+                                        session.resumeBudgetJob,
+                                        session.resumeLoopJob,
+                                        session.handshakeTimeoutJob,
+                                        session.senderJob,
+                                    )
+                                session.resumeBudgetJob = null
+                                session.resumeLoopJob = null
+                                session.handshakeTimeoutJob = null
+                                session.senderJob = null
+                                val sock = session.socket
+                                if (sock != null && !session.connectionClosed) {
+                                    session.connectionClosed = true
+                                    resumeOverflowSocketToClose = sock
+                                }
+                                if (activeSession === session && stateFlow.value.reconnecting) {
+                                    stateFlow.value = stateFlow.value.copy(reconnecting = false)
+                                }
+                            } else {
+                                ring.clear(forGood = true)
+                            }
+                        }
+                    }
+                    if (resumeOverflowWhileReconnecting || session.reconnecting) {
+                        // While reconnecting, audio stays in resumeRing (and retained fallback buffer); never sent pre-ready.
+                    } else if (session.transportReady) {
+                        session.liveAudioChannel.trySend(QueuedAudioChunk(copy, preReady = false))
+                        if (ring != null && !ring.overflowed) {
+                            session.resumeSentByteOffset = ring.endByte
+                        }
+                    } else if (session.preReadyQueue.size >= session.preReadyMaxChunks) {
+                        overflow = true
+                    } else {
+                        session.preReadyQueue.addLast(copy)
+                        session.metrics.preReadyChunksQueued += 1
+                    }
                 }
             }
+        }
+        if (resumeOverflowWhileReconnecting) {
+            resumeOverflowJobsToCancel.forEach { it.cancel() }
+            resumeOverflowSocketToClose?.let { sock ->
+                scope.launch {
+                    runCatching { sock.close(code = DICTATION_WS_NORMAL_CLOSURE, reason = DICTATION_CLOSE_REASON_FALLBACK) }
+                }
+            }
+            emitEvent(
+                DictationEvent.ResumeStateChanged(
+                    key = session.key,
+                    state = DictationResumeState.GaveUp,
+                    attempt = resumeOverflowAttempt,
+                    gapMs = resumeOverflowGapMs,
+                ),
+            )
+            if (!enterHttpFallback(session, DictationFallbackReason.MidStreamDrop)) {
+                failSession(
+                    session = session,
+                    error = DictationError(code = DictationErrorCode.ConnectionLost, reason = "resume_buffer_overflow", isNetworkFailure = true),
+                    closeReason = DICTATION_CLOSE_REASON_ERROR,
+                )
+            }
+            return
         }
         retentionOverflowBufferedMs?.let { bufferedMs ->
             runCatching {
@@ -2736,6 +3053,9 @@ class DictationEngine(
         dialTimeoutMs: Long,
         canSwitchOnPreReadyFailure: Boolean,
         preconnectedWarmSocket: DictationStreamSocket? = null,
+        isResumeAttempt: Boolean = false,
+        resumePayloadProvider: (() -> DictationResumeStartPayload?)? = null,
+        resumeReadyWaitMs: Long = DICTATION_RESUME_READY_WAIT_MS,
     ): DialAttemptOutcome =
         coroutineScope {
             var timedOut = false
@@ -2744,10 +3064,14 @@ class DictationEngine(
             var attemptSocket: DictationStreamSocket? = preconnectedWarmSocket
             var attemptSenderJob: Job? = null
             var dialTimerJob: Job? = null
+            var resumeStartSent = false
+            var resumeReadyTimerJob: Job? = null
             var attemptEncoder: DictationOpusEncoder? = null
             var attemptCodec = DictationAudioCodec.Pcm16
             var sawTerminalFrame = false
             val attemptOrigin = dictationStreamOrigin(attemptUrl)
+            val attemptAudioChannel = synchronized(stateLock) { session.liveAudioChannel }
+            val attemptReadySignal = synchronized(stateLock) { session.readyReceived }
 
             val attemptJob =
                 launch {
@@ -2762,17 +3086,21 @@ class DictationEngine(
                         val socket =
                             if (preconnectedWarmSocket != null) {
                                 val warmNow = nowMillis()
-                                synchronized(stateLock) {
-                                    session.wsConnectStartedAtMs = warmNow
-                                    session.wsConnectedAtMs = warmNow
+                                if (!isResumeAttempt) {
+                                    synchronized(stateLock) {
+                                        session.wsConnectStartedAtMs = warmNow
+                                        session.wsConnectedAtMs = warmNow
+                                    }
                                 }
                                 wsOpened = true
                                 preconnectedWarmSocket
                             } else {
                                 val wsConnectStartedAt = nowMillis()
-                                synchronized(stateLock) {
-                                    session.wsConnectStartedAtMs = wsConnectStartedAt
-                                    session.wsConnectedAtMs = null
+                                if (!isResumeAttempt) {
+                                    synchronized(stateLock) {
+                                        session.wsConnectStartedAtMs = wsConnectStartedAt
+                                        session.wsConnectedAtMs = null
+                                    }
                                 }
                                 val opened =
                                     try {
@@ -2812,8 +3140,10 @@ class DictationEngine(
                                     }
                                 wsOpened = true
                                 val wsConnectedAt = nowMillis()
-                                synchronized(stateLock) {
-                                    session.wsConnectedAtMs = wsConnectedAt
+                                if (!isResumeAttempt) {
+                                    synchronized(stateLock) {
+                                        session.wsConnectedAtMs = wsConnectedAt
+                                    }
                                 }
                                 opened
                             }
@@ -2843,6 +3173,21 @@ class DictationEngine(
                         if (!isLiveAttempt(session, attemptId)) {
                             settle(DialAttemptOutcome.Completed)
                         }
+                        val resumePayload =
+                            if (isResumeAttempt) {
+                                resumePayloadProvider?.invoke()
+                                    ?: settle(
+                                        DialAttemptOutcome.ResumeRefusedHard(
+                                            DictationError(
+                                                code = DictationErrorCode.ConnectionLost,
+                                                reason = "resume_payload_unavailable",
+                                                isNetworkFailure = false,
+                                            ),
+                                        ),
+                                    )
+                            } else {
+                                null
+                            }
                         val startSampleRateHz = encoder?.wireSampleRateHz ?: sampleRateHz
                         val startFrame =
                             buildDictationV2StartFrame(
@@ -2852,7 +3197,53 @@ class DictationEngine(
                                 reusable = permit.reusable,
                                 language = if (permit.reusable) session.language else null,
                                 context = if (permit.reusable) session.startContext else null,
+                                resume = resumePayload,
                             )
+                        if (isResumeAttempt) {
+                            // Protocol §5.3: once a resume `start` is sent, wait at least 5 s for `ready`
+                            // (server may wait up to 3 s for the previous segment to settle + store).
+                            val readyWaitMs = maxOf(DICTATION_RESUME_READY_WAIT_MS, resumeReadyWaitMs)
+                            val prevTimer =
+                                synchronized(stateLock) {
+                                    resumeStartSent = true
+                                    val prev = session.handshakeTimeoutJob
+                                    session.handshakeTimeoutJob = null
+                                    prev
+                                }
+                            prevTimer?.cancel()
+                            val targetAttemptJob = coroutineContext[Job]
+                            val resumeReadyTimer =
+                                this@coroutineScope.launch {
+                                    delay(readyWaitMs)
+                                    val shouldTimeout =
+                                        synchronized(stateLock) {
+                                            if (
+                                                !session.aborted &&
+                                                isLiveLocked(session) &&
+                                                !session.transportReady &&
+                                                session.activeAttemptId == attemptId
+                                            ) {
+                                                session.timedOutAttemptId = attemptId
+                                                timedOut = true
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                    if (shouldTimeout) {
+                                        targetAttemptJob?.cancel(CancellationException("voice_dictation_resume_ready_timeout"))
+                                    }
+                                }
+                            resumeReadyTimerJob = resumeReadyTimer
+                            dialTimerJob = resumeReadyTimer
+                            synchronized(stateLock) {
+                                if (session.aborted || !isLiveLocked(session) || session.transportReady || session.activeAttemptId != attemptId) {
+                                    resumeReadyTimer.cancel()
+                                } else {
+                                    session.handshakeTimeoutJob = resumeReadyTimer
+                                }
+                            }
+                        }
                         val startSent =
                             try {
                                 socket.sendText(startFrame)
@@ -2892,7 +3283,7 @@ class DictationEngine(
                                 ),
                             )
                         }
-                        if (permit.reusable) {
+                        if (permit.reusable && !isResumeAttempt) {
                             session.reusableScopeKey?.let { rScope ->
                                 deps.reusablePool?.scheduleWarmRefill(
                                     scopeKey = rScope,
@@ -2912,9 +3303,9 @@ class DictationEngine(
                         val senderEncoder = encoder
                         val sender =
                             scope.launch {
-                                session.readyReceived.await()
+                                attemptReadySignal.await()
                                 var drained = true
-                                for (chunk in session.liveAudioChannel) {
+                                for (chunk in attemptAudioChannel) {
                                     if (!isLiveAttempt(session, attemptId)) {
                                         drained = false
                                         break
@@ -2999,14 +3390,27 @@ class DictationEngine(
                                         is DictationV2ServerFrame.Text -> handleServerFrame(session, frame, attemptId = attemptId)
                                         DictationV2ServerFrame.Done -> {
                                             sawTerminalFrame = true
+                                            emitKeptSnapshotOnEmptyResumedDoneIfNeeded(session, attemptId)
                                             completeSession(session, closeReason = DICTATION_CLOSE_REASON_DONE)
                                             settle(DialAttemptOutcome.Completed)
                                         }
                                         is DictationV2ServerFrame.Error -> {
                                             sawTerminalFrame = true
-                                            val wasReady = synchronized(stateLock) { session.transportReady }
+                                            val (wasReady, isCurrentlyReconnecting, hasResumeRing) =
+                                                synchronized(stateLock) {
+                                                    Triple(session.transportReady, session.reconnecting, session.resumeRing != null)
+                                                }
                                             val err = DictationError.fromStreamError(code = frame.code, message = frame.message)
+                                            if (isResumeAttempt && isCurrentlyReconnecting && !wasReady) {
+                                                val verdict = classifyDictationResumeError(frame.code.wireCode, frame.why)
+                                                if (verdict == DictationResumeErrorVerdict.Hard) {
+                                                    settle(DialAttemptOutcome.ResumeRefusedHard(err))
+                                                } else {
+                                                    settle(DialAttemptOutcome.ResumeRefusedRetryable(err))
+                                                }
+                                            }
                                             if (
+                                                !isResumeAttempt &&
                                                 attemptCodec == DictationAudioCodec.Opus &&
                                                 frame.code == DictationV2ErrorCode.ProtocolError &&
                                                 !wasReady
@@ -3025,6 +3429,18 @@ class DictationEngine(
                                                     )
                                                 }
                                                 settle(DialAttemptOutcome.RetryWithPcm)
+                                            }
+                                            if (hasResumeRing && wasReady) {
+                                                val verdict = classifyDictationResumeError(frame.code.wireCode, frame.why)
+                                                if (verdict == DictationResumeErrorVerdict.Hard) {
+                                                    synchronized(stateLock) {
+                                                        session.hardErrorAfterReady = true
+                                                        session.metrics.resumeOutcome = DictationResumeOutcome.HardError
+                                                    }
+                                                    settle(DialAttemptOutcome.TerminalError(err))
+                                                } else {
+                                                    settle(DialAttemptOutcome.TransportFailure(err, wsOpened = wsOpened))
+                                                }
                                             }
                                             // D6: recoverable upstream errors (unavailable, upstream_failed,
                                             // unknown/null code) can switch to fallbackUrl pre-ready and hand off
@@ -3048,6 +3464,7 @@ class DictationEngine(
                                             val unexpected = event.unexpected ?: !(session.connectionClosed || sawTerminalFrame)
                                             if (
                                                 unexpected &&
+                                                !isResumeAttempt &&
                                                 !session.transportReady &&
                                                 event.code == DICTATION_WS_CLOSE_PROTOCOL_ERROR &&
                                                 attemptCodec == DictationAudioCodec.Opus &&
@@ -3107,6 +3524,7 @@ class DictationEngine(
                     val shouldTimeout =
                         synchronized(stateLock) {
                             if (
+                                !resumeStartSent &&
                                 !session.aborted &&
                                 isLiveLocked(session) &&
                                 !session.transportReady &&
@@ -3123,11 +3541,17 @@ class DictationEngine(
                         attemptJob.cancel(CancellationException("voice_dictation_dial_timeout"))
                     }
                 }
-            dialTimerJob = timerJob
             synchronized(stateLock) {
-                if (session.aborted || !isLiveLocked(session) || session.transportReady || session.activeAttemptId != attemptId) {
+                if (
+                    resumeStartSent ||
+                    session.aborted ||
+                    !isLiveLocked(session) ||
+                    session.transportReady ||
+                    session.activeAttemptId != attemptId
+                ) {
                     timerJob.cancel()
                 } else {
+                    dialTimerJob = timerJob
                     session.handshakeTimeoutJob = timerJob
                 }
             }
@@ -3136,8 +3560,9 @@ class DictationEngine(
                 attemptJob.join()
             } finally {
                 timerJob.cancel()
+                resumeReadyTimerJob?.cancel()
                 synchronized(stateLock) {
-                    if (session.handshakeTimeoutJob === timerJob) {
+                    if (session.handshakeTimeoutJob === timerJob || session.handshakeTimeoutJob === resumeReadyTimerJob) {
                         session.handshakeTimeoutJob = null
                     }
                 }
@@ -3185,12 +3610,16 @@ class DictationEngine(
                 val sock = attemptSocket
                 val reachedReady = synchronized(stateLock) { session.transportReady }
                 val redial =
-                    resolvedOutcome is DialAttemptOutcome.TransportFailure || resolvedOutcome is DialAttemptOutcome.RetryWithPcm
-                if (sock != null && !reachedReady && redial) {
+                    resolvedOutcome is DialAttemptOutcome.TransportFailure ||
+                        resolvedOutcome is DialAttemptOutcome.RetryWithPcm ||
+                        resolvedOutcome is DialAttemptOutcome.ResumeRefusedHard ||
+                        resolvedOutcome is DialAttemptOutcome.ResumeRefusedRetryable
+                if (sock != null && (!reachedReady || isResumeAttempt) && redial) {
                     val detached = synchronized(stateLock) { session.detachSocketLocked(sock) }
                     if (detached) {
                         val silentReason =
                             when {
+                                isResumeAttempt -> DICTATION_CLOSE_REASON_RESUME_FAILED
                                 resolvedOutcome is DialAttemptOutcome.RetryWithPcm -> DICTATION_CLOSE_REASON_CODEC_FALLBACK
                                 canSwitchOnPreReadyFailure -> DICTATION_CLOSE_REASON_FALLBACK
                                 didTimeOut -> DICTATION_CLOSE_REASON_CONNECT_TIMEOUT
@@ -3350,6 +3779,9 @@ class DictationEngine(
                 var phaseEnteredListening = false
                 var resolvedSessionId: String? = null
                 var resolvedTraceId: String? = null
+                var readySignalToComplete: CompletableDeferred<Unit>? = null
+                var resumeBudgetToCancel: Job? = null
+                var resumedEvent: DictationEvent.ResumeStateChanged? = null
                 val readyAt = nowMillis()
                 synchronized(stateLock) {
                     if (
@@ -3361,35 +3793,136 @@ class DictationEngine(
                     ) {
                         return false
                     }
-                    session.transportReady = true
-                    frame.sessionId?.let { session.sessionId = it }
-                    frame.traceId?.let { session.traceId = it }
-                    resolvedSessionId = session.sessionId
-                    resolvedTraceId = session.traceId
-                    if (session.connectedAtMs == null) {
-                        session.connectedAtMs = readyAt
-                    }
-                    if (session.metrics.connectedAtMs == null) {
-                        session.metrics.connectedAtMs = readyAt
-                    }
-                    while (session.preReadyQueue.isNotEmpty()) {
-                        session.liveAudioChannel.trySend(
-                            QueuedAudioChunk(session.preReadyQueue.removeFirst(), preReady = true),
-                        )
-                    }
-                    if (session.micFlushed) {
-                        session.liveAudioChannel.close()
-                        if (backgroundSession === session && !session.stopDispatchStarted) {
-                            session.stopDispatchStarted = true
-                            triggerStopSend = true
+                    if (session.reconnecting) {
+                        session.reconnecting = false
+                        session.transportReady = true
+                        resumeBudgetToCancel = session.resumeBudgetJob
+                        session.resumeBudgetJob = null
+                        val gapMs = (readyAt - session.dropAtMs).coerceAtLeast(0L)
+                        val baseSid =
+                            frame.sessionId
+                                ?: session.leaseId?.replace(Regex("\\.r\\d{1,2}$"), "")
+                                ?: session.sessionId
+                        if (frame.lease != null) {
+                            session.leaseId = frame.lease
+                        } else if (frame.seg != null && baseSid != null) {
+                            session.leaseId = "$baseSid.r${frame.seg}"
                         }
-                    }
-                    if (activeSession === session && stateFlow.value.phase == DictationPhase.Connecting) {
-                        stateFlow.value = stateFlow.value.copy(phase = DictationPhase.Listening)
-                        phaseEnteredListening = true
+                        session.handoffLease = session.leaseId
+                        session.handoffToken = frame.rt
+                        session.keptPrefix = session.dropKept
+                        session.segText = ""
+                        session.resumeToken = null
+                        session.resumeTokenFinLen = 0
+                        val ring = session.resumeRing
+                        val sampleRateHz = ring?.sampleRateHz ?: session.audioSource.sampleRateHz
+                        val fromByte = dictationResumeMsToByte(session.dropFromMs, sampleRateHz)
+                        val replayedMs =
+                            if (ring != null) {
+                                // Enqueue unconfirmed audio from `fromByte` to `ring.endByte` in order before live audio.
+                                var cursor = fromByte.coerceIn(ring.startByte, ring.endByte)
+                                val replayBytes = (ring.endByte - cursor).coerceAtLeast(0L)
+                                while (cursor < ring.endByte) {
+                                    val chunk = ring.read(cursor, DICTATION_RESUME_PUMP_CHUNK_BYTES) ?: break
+                                    session.liveAudioChannel.trySend(QueuedAudioChunk(chunk, preReady = false))
+                                    cursor += chunk.size.toLong()
+                                }
+                                session.resumeSentByteOffset = ring.endByte
+                                dictationResumeByteToMs(replayBytes, sampleRateHz)
+                            } else {
+                                0L
+                            }
+                        if (frame.wmMs != null) {
+                            session.resumeTokenWmMs = frame.wmMs
+                        }
+                        if (frame.rt != null) {
+                            acceptResumeTokenLocked(session, rt = frame.rt, wmMs = frame.wmMs, finLen = 0)
+                        }
+                        session.metrics.resumes += 1
+                        session.metrics.resumeReplayedMs += replayedMs
+                        session.metrics.resumeGapMsTotal += gapMs
+                        session.metrics.resumeGapMsMax = maxOf(session.metrics.resumeGapMsMax, gapMs)
+                        session.syncResumePeakLocked()
+                        session.metrics.resumeOutcome = DictationResumeOutcome.Resumed
+                        if (activeSession === session && stateFlow.value.reconnecting) {
+                            stateFlow.value = stateFlow.value.copy(reconnecting = false)
+                        }
+                        if (session.micFlushed) {
+                            session.liveAudioChannel.close()
+                            if (backgroundSession === session && !session.stopDispatchStarted) {
+                                session.stopDispatchStarted = true
+                                triggerStopSend = true
+                            }
+                        }
+                        readySignalToComplete = session.readyReceived
+                        resumedEvent =
+                            DictationEvent.ResumeStateChanged(
+                                key = session.key,
+                                state = DictationResumeState.Resumed,
+                                attempt = session.dropAttempt.coerceAtLeast(1),
+                                gapMs = gapMs,
+                                replayedMs = replayedMs,
+                            )
+                    } else {
+                        session.transportReady = true
+                        session.wasEverReady = true
+                        frame.sessionId?.let { session.sessionId = it }
+                        frame.traceId?.let { session.traceId = it }
+                        resolvedSessionId = session.sessionId
+                        resolvedTraceId = session.traceId
+                        if (session.connectedAtMs == null) {
+                            session.connectedAtMs = readyAt
+                        }
+                        if (session.metrics.connectedAtMs == null) {
+                            session.metrics.connectedAtMs = readyAt
+                        }
+                        val ring = session.resumeRing
+                        if (ring != null) {
+                            session.leaseId = frame.lease ?: frame.sessionId ?: session.sessionId
+                            session.handoffLease = session.leaseId
+                            session.handoffToken = null
+                            session.resumeSentByteOffset = ring.endByte
+                            if (frame.rt == null) {
+                                ring.clear(forGood = true)
+                            } else {
+                                acceptResumeTokenLocked(session, rt = frame.rt, wmMs = frame.wmMs ?: 0L, finLen = 0)
+                            }
+                        }
+                        while (session.preReadyQueue.isNotEmpty()) {
+                            session.liveAudioChannel.trySend(
+                                QueuedAudioChunk(session.preReadyQueue.removeFirst(), preReady = true),
+                            )
+                        }
+                        if (session.micFlushed) {
+                            session.liveAudioChannel.close()
+                            if (backgroundSession === session && !session.stopDispatchStarted) {
+                                session.stopDispatchStarted = true
+                                triggerStopSend = true
+                            }
+                        }
+                        if (activeSession === session && stateFlow.value.phase == DictationPhase.Connecting) {
+                            stateFlow.value = stateFlow.value.copy(phase = DictationPhase.Listening)
+                            phaseEnteredListening = true
+                        }
+                        readySignalToComplete = session.readyReceived
                     }
                 }
-                session.readyReceived.complete(Unit)
+                resumeBudgetToCancel?.cancel()
+                readySignalToComplete?.complete(Unit)
+                resumedEvent?.let { ev ->
+                    emitEvent(ev)
+                    if (triggerStopSend) {
+                        val stopDispatchJob = scope.launch { sendStopAfterSenderDrains(session) }
+                        synchronized(stateLock) {
+                            if (session.aborted || backgroundSession !== session) {
+                                stopDispatchJob.cancel()
+                            } else {
+                                session.stopJob = stopDispatchJob
+                            }
+                        }
+                    }
+                    return true
+                }
                 if (phaseEnteredListening) {
                     emitEvent(DictationEvent.Phase(key = session.key, phase = DictationPhase.Listening))
                 }
@@ -3418,11 +3951,38 @@ class DictationEngine(
                 val textAt = nowMillis()
                 var deliverTranscript: DictationTranscript? = null
                 var firstMetricsToSend: Pair<DictationStreamSocket, String>? = null
+                var effectiveText = frame.text
+                var effectiveStableLen = frame.stableLen
                 synchronized(stateLock) {
                     if (session.aborted || !isLiveLocked(session) || session.activeAttemptId != attemptId) {
                         return false
                     }
-                    if (frame.text.isNotBlank()) {
+                    if (session.resumeRing != null) {
+                        if (frame.rt != null) {
+                            acceptResumeTokenLocked(
+                                session = session,
+                                rt = frame.rt,
+                                wmMs = frame.wmMs,
+                                finLen = frame.finLen ?: 0,
+                            )
+                        }
+                        // Protocol §2/§3: token refresh frame with empty text before segment said anything
+                        // is NOT a transcript change; keep showing the last snapshot.
+                        if (frame.text.isEmpty() && session.segText.isEmpty()) {
+                            return false
+                        }
+                        session.segText = frame.text
+                        val stitched = session.keptPrefix + frame.text
+                        val stitchedStable = (session.keptPrefix.length + frame.stableLen).coerceIn(0, stitched.length)
+                        if (stitched == session.shownText && stitchedStable == session.shownStableLen && !frame.refined) {
+                            return false
+                        }
+                        session.shownText = stitched
+                        session.shownStableLen = stitchedStable
+                        effectiveText = stitched
+                        effectiveStableLen = stitchedStable
+                    }
+                    if (effectiveText.isNotBlank()) {
                         session.heardNonZeroAudio = true
                         session.hasNonBlankTranscript = true
                         if (session.firstPartialAtMs == null) {
@@ -3430,13 +3990,13 @@ class DictationEngine(
                         }
                     }
                     session.metrics.recordSnapshot(
-                        text = frame.text,
-                        stableLen = frame.stableLen,
+                        text = effectiveText,
+                        stableLen = effectiveStableLen,
                         refined = frame.refined,
                         timestampMs = textAt,
                         isActiveSession = activeSession === session,
                     )
-                    if (session.reusableActive && !session.firstMetricsSent && frame.text.isNotBlank()) {
+                    if (session.reusableActive && !session.firstMetricsSent && effectiveText.isNotBlank()) {
                         val sock = session.socket
                         val metricsJson =
                             if (sock != null) {
@@ -3453,8 +4013,8 @@ class DictationEngine(
                         deliverTranscript =
                             DictationTranscript(
                                 key = session.key,
-                                text = frame.text,
-                                stableLen = frame.stableLen,
+                                text = effectiveText,
+                                stableLen = effectiveStableLen,
                                 refined = frame.refined,
                                 source = DictationTranscriptSource.Stream,
                                 background = backgroundSession === session,
@@ -3470,11 +4030,11 @@ class DictationEngine(
                 if (applied) {
                     synchronized(stateLock) {
                         if (!session.aborted && isLiveLocked(session) && session.activeAttemptId == attemptId) {
-                            val clampedStable = frame.stableLen.coerceIn(0, frame.text.length)
+                            val clampedStable = effectiveStableLen.coerceIn(0, effectiveText.length)
                             session.hasProvisionalText =
-                                clampedStable < frame.text.length && frame.text.substring(clampedStable).isNotBlank()
-                            if (frame.text != session.lastEffectiveTranscriptText) {
-                                session.lastEffectiveTranscriptText = frame.text
+                                clampedStable < effectiveText.length && effectiveText.substring(clampedStable).isNotBlank()
+                            if (effectiveText != session.lastEffectiveTranscriptText) {
+                                session.lastEffectiveTranscriptText = effectiveText
                                 session.lastEffectiveTranscriptAtMs = textAt
                             }
                         }
@@ -3596,6 +4156,8 @@ class DictationEngine(
                 if (session.aborted) return
                 session.recordCloseReasonLocked(closeReason)
                 session.aborted = true
+                session.stopFallbackPending = false
+                session.syncResumePeakLocked()
                 usedFallback = session.usedFallback
                 sessionId = session.sessionId
                 connectedAtMs = session.connectedAtMs
@@ -3620,6 +4182,7 @@ class DictationEngine(
                                 audioLevel = 0f,
                                 error = null,
                                 durationWarning = null,
+                                reconnecting = false,
                                 keptRecordings = stateFlow.value.keptRecordings + 1,
                             )
                     }
@@ -3649,7 +4212,9 @@ class DictationEngine(
                 session.emittedSummary = summary
                 session.deferredTiming = timing
                 session.releaseRetentionLocked()
-                Triple(collectHelperJobsLocked(session), session.runJob, session.socket != null)
+                val jobs = collectHelperJobsLocked(session)
+                session.releaseResumeLocked()
+                Triple(jobs, session.runJob, session.socket != null)
             }
         if (wasSubmitFlush) {
             clearFallbackEntries(DictationFallbackResult.DiscardedUserEdited)
@@ -3702,9 +4267,11 @@ class DictationEngine(
                 if (session.aborted) return
                 session.recordCloseReasonLocked(closeReason)
                 session.aborted = true
+                session.stopFallbackPending = false
+                session.syncResumePeakLocked()
                 val wasActive = activeSession === session
                 val wasBackground = backgroundSession === session
-                val wasReady = session.transportReady
+                val wasReady = session.transportReady || session.wasEverReady
                 if (wasActive) {
                     activeSession = null
                     session.metrics.freezeStop(DictationStopReason.Error, failedAt)
@@ -3723,6 +4290,7 @@ class DictationEngine(
                             phase = DictationPhase.Idle,
                             audioLevel = 0f,
                             durationWarning = null,
+                            reconnecting = false,
                             error = error,
                         )
                 } else if (wasBackground) {
@@ -3760,7 +4328,9 @@ class DictationEngine(
                         )
                 }
                 session.releaseRetentionLocked()
-                Triple(collectHelperJobsLocked(session), session.runJob, session.socket != null)
+                val jobs = collectHelperJobsLocked(session)
+                session.releaseResumeLocked()
+                Triple(jobs, session.runJob, session.socket != null)
             }
         if (wasSubmitFlush) {
             clearFallbackEntries(DictationFallbackResult.DiscardedUserEdited)
@@ -3812,6 +4382,10 @@ class DictationEngine(
             if (active != null) {
                 if (!active.aborted) {
                     markFallbackAbortedLocked(active, closeReason)
+                    if (active.reconnecting) {
+                        active.metrics.resumeOutcome = DictationResumeOutcome.UserStopped
+                    }
+                    active.syncResumePeakLocked()
                     active.metrics.freezeStop(activeStopReason, abortAt)
                     active.metrics.buildSummary(
                         stoppedBy = activeStopReason,
@@ -3825,9 +4399,11 @@ class DictationEngine(
                 }
                 active.recordCloseReasonLocked(closeReason)
                 active.aborted = true
+                active.stopFallbackPending = false
                 active.releaseRetentionLocked()
                 activeSession = null
                 helperJobsToCancel += collectHelperJobsLocked(active)
+                active.releaseResumeLocked()
                 val hasSocket = active.socket != null
                 if (!hasSocket) {
                     active.runJob?.let { immediateRunJobsToCancel += it }
@@ -3852,6 +4428,7 @@ class DictationEngine(
                 }
                 bg.recordCloseReasonLocked(closeReason)
                 bg.aborted = true
+                bg.stopFallbackPending = false
                 bg.releaseRetentionLocked()
                 bgSubmitFlushDeferred = bg.submitFlushDeferred
                 bg.submitFlushDeferred = null
@@ -3871,12 +4448,14 @@ class DictationEngine(
                         audioLevel = 0f,
                         error = null,
                         durationWarning = null,
+                        reconnecting = false,
                         hasBackgroundDrain = false,
                         awaitingSubmitFlush = false,
                     )
-            } else if (stateFlow.value.hasBackgroundDrain || stateFlow.value.awaitingSubmitFlush) {
+            } else if (stateFlow.value.hasBackgroundDrain || stateFlow.value.awaitingSubmitFlush || stateFlow.value.reconnecting) {
                 stateFlow.value =
                     stateFlow.value.copy(
+                        reconnecting = false,
                         hasBackgroundDrain = false,
                         awaitingSubmitFlush = false,
                     )
@@ -4015,6 +4594,7 @@ class DictationEngine(
     private suspend fun requestPermitSafely(
         session: Session,
         purpose: DictationPermitPurpose = DictationPermitPurpose.Initial,
+        resumeToken: String? = null,
     ): DictationPermitResult {
         val startedAt = nowMillis()
         synchronized(stateLock) {
@@ -4032,6 +4612,7 @@ class DictationEngine(
                         language = session.language,
                         supersedesSessionId = null,
                         sessionTag = session.sessionTag,
+                        resumeToken = resumeToken,
                     ),
                 )
             } catch (cancellation: CancellationException) {
@@ -4041,7 +4622,7 @@ class DictationEngine(
                     error =
                         DictationError(
                             code = DictationErrorCode.Failed,
-                            reason = error.message,
+                            reason = sanitizeDictationResumeSecrets(error.message),
                             isNetworkFailure = true,
                             fromPermit = true,
                         ),
@@ -4200,7 +4781,519 @@ class DictationEngine(
             session.senderJob,
             session.handshakeTimeoutJob,
             session.durationWarningJob,
+            session.resumeBudgetJob,
+            session.resumeLoopJob,
         )
+
+    // ---- Mid-stream WebSocket disconnect-resume (`#wg-live:#85`, `@holtjs/live@0.7.1`) ----
+
+    private fun initStreamResumeLocked(
+        session: Session,
+        policy: DictationClientPolicy,
+        sampleRateHz: Int,
+    ) {
+        if (!config.enableStreamResume || !policy.streamResume) return
+        if (session.resumeRing != null) return
+        val maxBufMs =
+            config.resumeMaxBufferMs.coerceIn(
+                DICTATION_RESUME_MIN_BUFFER_MS,
+                DICTATION_RESUME_MAX_BUFFER_MS,
+            )
+        val ring = DictationResumeBuffer(maxMs = maxBufMs, sampleRateHz = sampleRateHz)
+        for (chunk in session.preReadyQueue) {
+            if (!ring.push(chunk)) {
+                ring.clear(forGood = true)
+                break
+            }
+        }
+        session.resumeRing = ring
+        session.metrics.resumeOutcome = DictationResumeOutcome.None
+        session.syncResumePeakLocked()
+    }
+
+    private fun acceptResumeTokenLocked(
+        session: Session,
+        rt: String,
+        wmMs: Long?,
+        finLen: Int,
+    ) {
+        val ring = session.resumeRing ?: return
+        session.resumeToken = rt
+        session.handoffToken = rt
+        session.handoffLease = session.leaseId
+        if (wmMs != null) {
+            session.resumeTokenWmMs = wmMs
+        }
+        session.resumeTokenFinLen = finLen
+        if (!ring.overflowed) {
+            val keepFromMs = (session.resumeTokenWmMs - DICTATION_RESUME_FROM_OVERLAP_MS).coerceAtLeast(0L)
+            val keepFromByte = dictationResumeMsToByte(keepFromMs, ring.sampleRateHz)
+            ring.trimTo(minOf(session.resumeSentByteOffset, keepFromByte))
+        }
+    }
+
+    private fun emitKeptSnapshotOnEmptyResumedDoneIfNeeded(
+        session: Session,
+        attemptId: Int,
+    ) {
+        val transcript =
+            synchronized(stateLock) {
+                if (session.aborted || !isLiveLocked(session) || session.activeAttemptId != attemptId) return
+                val ring = session.resumeRing ?: return
+                if (ring.overflowed && session.metrics.resumes <= 0) return
+                if (
+                    session.metrics.resumes > 0 &&
+                    session.segText.isEmpty() &&
+                    session.shownText != null &&
+                    session.shownText != session.keptPrefix
+                ) {
+                    session.shownText = session.keptPrefix
+                    session.shownStableLen = session.keptPrefix.length
+                    if (session.ignoredFurtherText) {
+                        null
+                    } else {
+                        DictationTranscript(
+                            key = session.key,
+                            text = session.keptPrefix,
+                            stableLen = session.keptPrefix.length,
+                            refined = false,
+                            source = DictationTranscriptSource.Stream,
+                            background = backgroundSession === session,
+                        )
+                    }
+                } else {
+                    null
+                }
+            }
+        if (transcript != null) {
+            session.sink.onTranscript(transcript)
+        }
+    }
+
+    private fun buildResumeStartPayloadLocked(
+        session: Session,
+        sampleRateHz: Int,
+    ): DictationResumeStartPayload? {
+        val token = session.resumeToken ?: return null
+        val ring = session.resumeRing ?: return null
+        if (ring.overflowed) return null
+        val fromByte = dictationResumeMsToByte(session.dropFromMs, ring.sampleRateHz)
+        if (fromByte < ring.startByte || fromByte > ring.endByte) return null
+        val replayMs =
+            dictationResumeByteToMs((ring.endByte - fromByte).coerceAtLeast(0L), sampleRateHz)
+                .coerceIn(0L, DICTATION_RESUME_TELEMETRY_MAX_MS)
+        val gapMs = (nowMillis() - session.dropAtMs).coerceIn(0L, DICTATION_RESUME_TELEMETRY_MAX_MS)
+        val priorTail = dictationResumePriorTail(session.dropKept, DICTATION_RESUME_PRIOR_TAIL_MAX_CODE_POINTS)
+        return DictationResumeStartPayload(
+            rt = token,
+            fromMs = session.dropFromMs.coerceIn(0L, DICTATION_RESUME_MAX_FROM_MS),
+            replayMs = replayMs,
+            gapMs = gapMs,
+            attempt = session.dropAttempt.coerceIn(1, DICTATION_RESUME_MAX_ATTEMPT),
+            priorChars = session.dropKept.length.coerceIn(0, DICTATION_RESUME_MAX_PRIOR_CHARS),
+            priorTail = priorTail,
+        )
+    }
+
+    private fun isRetryableResumePermitFailure(result: DictationPermitResult.Refused): Boolean {
+        if (result.networkFailure) return true
+        return when (result.error.code) {
+            DictationErrorCode.ConnectionLost,
+            DictationErrorCode.Unavailable,
+            DictationErrorCode.Timeout,
+            -> true
+            else -> false
+        }
+    }
+
+    private suspend fun runStreamResumeLoop(
+        session: Session,
+        initialPermit: DictationPermit,
+        sampleRateHz: Int,
+        connectTimeoutMs: Long,
+        fallbackAfterMs: Long,
+    ): ResumeLoopResult {
+        var prevSocketToClose: DictationStreamSocket? = null
+        var prevChannelToClose: Channel<QueuedAudioChunk>? = null
+        var prevSenderToCancel: Job? = null
+        var prevHandshakeToCancel: Job? = null
+        val dropAt = nowMillis()
+        val eligible =
+            synchronized(stateLock) {
+                val ring = session.resumeRing
+                if (
+                    ring == null ||
+                    session.aborted ||
+                    session.stopping ||
+                    session.submitFlush ||
+                    !session.transportReady ||
+                    session.reconnecting ||
+                    session.hardErrorAfterReady ||
+                    !isLiveLocked(session)
+                ) {
+                    false
+                } else if (ring.overflowed) {
+                    if (session.resumeToken != null) {
+                        session.metrics.resumeOutcome = DictationResumeOutcome.Overflow
+                    }
+                    false
+                } else if (session.resumeToken == null || !session.resolvedPolicy.streamResume) {
+                    false
+                } else {
+                    val fromMs = (session.resumeTokenWmMs - DICTATION_RESUME_FROM_OVERLAP_MS).coerceAtLeast(0L)
+                    val fromByte = dictationResumeMsToByte(fromMs, ring.sampleRateHz)
+                    if (fromByte < ring.startByte || fromByte > ring.endByte) {
+                        false
+                    } else {
+                        session.reconnecting = true
+                        session.transportReady = false
+                        session.dropAtMs = dropAt
+                        session.dropAttempt = 0
+                        session.dropFromMs = fromMs
+                        val finLen = session.resumeTokenFinLen.coerceIn(0, session.segText.length)
+                        session.dropKept = session.keptPrefix + session.segText.substring(0, finLen)
+                        prevSenderToCancel = session.senderJob
+                        session.senderJob = null
+                        prevHandshakeToCancel = session.handshakeTimeoutJob
+                        session.handshakeTimeoutJob = null
+                        prevChannelToClose = session.liveAudioChannel
+                        session.liveAudioChannel = Channel(Channel.UNLIMITED)
+                        session.readyReceived = CompletableDeferred()
+                        val oldSock = session.socket
+                        if (oldSock != null) {
+                            session.detachSocketLocked(oldSock)
+                            prevSocketToClose = oldSock
+                        }
+                        if (activeSession === session) {
+                            stateFlow.value = stateFlow.value.copy(reconnecting = true)
+                        }
+                        true
+                    }
+                }
+            }
+        if (!eligible) return ResumeLoopResult.NotEligible
+
+        prevSenderToCancel?.cancel()
+        prevHandshakeToCancel?.cancel()
+        prevChannelToClose?.close()
+        prevSocketToClose?.let { sock ->
+            withContext(NonCancellable) {
+                runCatching { sock.close(code = DICTATION_WS_NORMAL_CLOSURE, reason = DICTATION_CLOSE_REASON_RESUME) }
+            }
+        }
+        emitEvent(
+            DictationEvent.ResumeStateChanged(
+                key = session.key,
+                state = DictationResumeState.Reconnecting,
+                attempt = 1,
+                gapMs = 0L,
+            ),
+        )
+
+        val budgetMs =
+            config.resumeBudgetMs.coerceIn(
+                DICTATION_RESUME_MIN_BUDGET_MS,
+                DICTATION_RESUME_MAX_BUDGET_MS,
+            )
+        var currentPermit = initialPermit
+        var loopResult: ResumeLoopResult? = null
+        var giveUpOutcome: DictationResumeOutcome? = null
+
+        coroutineScope {
+            val attemptLoopJob =
+                launch {
+                    try {
+                        for (attemptIndex in 0..DICTATION_RESUME_MAX_RETRIES) {
+                            val delayMs = dictationResumeBackoffMs(attemptIndex, deps.resumeRandom())
+                            if (delayMs > 0L) {
+                                delay(delayMs)
+                            }
+                            val (stillReconnecting, attemptNumber, currentToken) =
+                                synchronized(stateLock) {
+                                    if (session.aborted || !session.reconnecting || !isLiveLocked(session)) {
+                                        Triple(false, 0, null)
+                                    } else {
+                                        session.dropAttempt += 1
+                                        session.metrics.resumeAttempts += 1
+                                        Triple(true, session.dropAttempt, session.resumeToken)
+                                    }
+                                }
+                            if (!stillReconnecting) return@launch
+                            if (currentToken == null) {
+                                giveUpOutcome = DictationResumeOutcome.GaveUpRefused
+                                return@launch
+                            }
+                            if (attemptNumber > 1) {
+                                emitEvent(
+                                    DictationEvent.ResumeStateChanged(
+                                        key = session.key,
+                                        state = DictationResumeState.Reconnecting,
+                                        attempt = attemptNumber,
+                                        gapMs = (nowMillis() - dropAt).coerceAtLeast(0L),
+                                    ),
+                                )
+                            }
+
+                            if (!currentPermit.reusable) {
+                                val permitResult =
+                                    requestPermitSafely(
+                                        session = session,
+                                        purpose = DictationPermitPurpose.Resume,
+                                        resumeToken = currentToken,
+                                    )
+                                if (synchronized(stateLock) { session.aborted || !session.reconnecting || !isLiveLocked(session) }) {
+                                    return@launch
+                                }
+                                when (permitResult) {
+                                    is DictationPermitResult.Issued -> {
+                                        val issued = permitResult.permit
+                                        val isCurrentDisplay =
+                                            synchronized(stateLock) {
+                                                session.resolvedPolicy = issued.policy
+                                                activeSession === session || (activeSession == null && backgroundSession === session)
+                                            }
+                                        emitEvent(
+                                            DictationEvent.PermitApplied(
+                                                key = session.key,
+                                                permit = issued,
+                                                isCurrentDisplaySession = isCurrentDisplay,
+                                            ),
+                                        )
+                                        if (
+                                            !issued.policy.streamResume ||
+                                            !isValidDictationStreamUrl(issued.url, allowInsecureLocalhost = config.allowInsecureLocalhost)
+                                        ) {
+                                            giveUpOutcome = DictationResumeOutcome.GaveUpRefused
+                                            return@launch
+                                        }
+                                        currentPermit = issued
+                                    }
+                                    is DictationPermitResult.Refused -> {
+                                        if (isRetryableResumePermitFailure(permitResult)) {
+                                            continue
+                                        }
+                                        giveUpOutcome = DictationResumeOutcome.GaveUpRefused
+                                        return@launch
+                                    }
+                                }
+                            }
+
+                            val dialResult =
+                                runResumeDialWithFallback(
+                                    session = session,
+                                    permit = currentPermit,
+                                    resumeToken = currentToken,
+                                    sampleRateHz = sampleRateHz,
+                                    connectTimeoutMs = connectTimeoutMs,
+                                    fallbackAfterMs = fallbackAfterMs,
+                                )
+                            currentPermit = dialResult.second
+                            when (val attemptOutcome = dialResult.first) {
+                                DialAttemptOutcome.Completed -> {
+                                    loopResult = ResumeLoopResult.Completed
+                                    return@launch
+                                }
+                                is DialAttemptOutcome.TerminalError -> {
+                                    loopResult = ResumeLoopResult.TerminalError(attemptOutcome.error)
+                                    return@launch
+                                }
+                                is DialAttemptOutcome.ResumeRefusedHard -> {
+                                    giveUpOutcome = DictationResumeOutcome.GaveUpRefused
+                                    return@launch
+                                }
+                                is DialAttemptOutcome.ResumeRefusedRetryable -> {
+                                    continue
+                                }
+                                is DialAttemptOutcome.TransportFailure -> {
+                                    val reachedReadyOnResumed = synchronized(stateLock) { session.transportReady && !session.reconnecting }
+                                    if (reachedReadyOnResumed) {
+                                        loopResult = ResumeLoopResult.DroppedAgain(currentPermit)
+                                        return@launch
+                                    }
+                                    continue
+                                }
+                                DialAttemptOutcome.RetryWithPcm -> continue
+                            }
+                        }
+                        giveUpOutcome = DictationResumeOutcome.GaveUpBudget
+                    } catch (giveUp: ResumeGiveUpCancellation) {
+                        giveUpOutcome = giveUp.outcome
+                    }
+                }
+
+            val budgetJob =
+                launch {
+                    delay(budgetMs)
+                    val stillReconnecting = synchronized(stateLock) { !session.aborted && session.reconnecting && isLiveLocked(session) }
+                    if (stillReconnecting) {
+                        attemptLoopJob.cancel(ResumeGiveUpCancellation(DictationResumeOutcome.GaveUpBudget))
+                    }
+                }
+
+            synchronized(stateLock) {
+                if (session.aborted || !session.reconnecting || !isLiveLocked(session)) {
+                    budgetJob.cancel()
+                    attemptLoopJob.cancel()
+                } else {
+                    session.resumeBudgetJob = budgetJob
+                    session.resumeLoopJob = attemptLoopJob
+                }
+            }
+
+            try {
+                attemptLoopJob.join()
+            } finally {
+                budgetJob.cancel()
+                synchronized(stateLock) {
+                    if (session.resumeBudgetJob === budgetJob) session.resumeBudgetJob = null
+                    if (session.resumeLoopJob === attemptLoopJob) session.resumeLoopJob = null
+                }
+            }
+        }
+
+        loopResult?.let { return it }
+
+        val finalOutcome = giveUpOutcome ?: return ResumeLoopResult.HandedOff
+        var emittedAttempt = 1
+        var emittedGapMs = 0L
+        val didGiveUp =
+            synchronized(stateLock) {
+                if (session.aborted || session.stopping || !session.reconnecting || !isLiveLocked(session)) {
+                    false
+                } else {
+                    session.reconnecting = false
+                    session.metrics.resumeOutcome = finalOutcome
+                    session.syncResumePeakLocked()
+                    emittedAttempt = session.dropAttempt.coerceAtLeast(1)
+                    emittedGapMs = (nowMillis() - session.dropAtMs).coerceAtLeast(0L)
+                    if (activeSession === session && stateFlow.value.reconnecting) {
+                        stateFlow.value = stateFlow.value.copy(reconnecting = false)
+                    }
+                    true
+                }
+            }
+        if (!didGiveUp) {
+            return ResumeLoopResult.HandedOff
+        }
+        emitEvent(
+            DictationEvent.ResumeStateChanged(
+                key = session.key,
+                state = DictationResumeState.GaveUp,
+                attempt = emittedAttempt,
+                gapMs = emittedGapMs,
+            ),
+        )
+        return ResumeLoopResult.GaveUp(
+            error = DictationError(code = DictationErrorCode.ConnectionLost, isNetworkFailure = true),
+            isNetworkFailure = true,
+        )
+    }
+
+    private suspend fun runResumeDialWithFallback(
+        session: Session,
+        permit: DictationPermit,
+        resumeToken: String,
+        sampleRateHz: Int,
+        connectTimeoutMs: Long,
+        fallbackAfterMs: Long,
+    ): Pair<DialAttemptOutcome, DictationPermit> {
+        var activePermit = permit
+        val fallbackUrl =
+            activePermit.fallbackUrl?.takeIf {
+                isValidDictationStreamUrl(it, allowInsecureLocalhost = config.allowInsecureLocalhost)
+            }
+        val primaryAttemptId =
+            synchronized(stateLock) {
+                if (session.aborted || !session.reconnecting || !isLiveLocked(session)) {
+                    -1
+                } else {
+                    session.activeAttemptId += 1
+                    session.activeAttemptId
+                }
+            }
+        if (primaryAttemptId < 0) return DialAttemptOutcome.Completed to activePermit
+
+        val primaryDialTimeoutMs = if (fallbackUrl != null) fallbackAfterMs else connectTimeoutMs
+        val primaryOutcome =
+            runDialAndCollectAttempt(
+                session = session,
+                attemptId = primaryAttemptId,
+                attemptUrl = activePermit.url,
+                permit = activePermit,
+                sampleRateHz = sampleRateHz,
+                dialTimeoutMs = primaryDialTimeoutMs,
+                canSwitchOnPreReadyFailure = fallbackUrl != null,
+                isResumeAttempt = true,
+                resumePayloadProvider = { synchronized(stateLock) { buildResumeStartPayloadLocked(session, sampleRateHz) } },
+                resumeReadyWaitMs = maxOf(DICTATION_RESUME_READY_WAIT_MS, connectTimeoutMs),
+            )
+        if (
+            primaryOutcome !is DialAttemptOutcome.TransportFailure ||
+            fallbackUrl == null ||
+            synchronized(stateLock) { session.transportReady || !session.reconnecting || session.aborted }
+        ) {
+            return primaryOutcome to activePermit
+        }
+
+        // Primary failed before `ready`: try `fallbackUrl` once; if single-use permit was spent on 101 upgrade, mint another.
+        var fallbackTargetUrl = fallbackUrl
+        if (!activePermit.reusable && primaryOutcome.wsOpened) {
+            val freshResult =
+                requestPermitSafely(
+                    session = session,
+                    purpose = DictationPermitPurpose.Resume,
+                    resumeToken = resumeToken,
+                )
+            when (freshResult) {
+                is DictationPermitResult.Issued -> {
+                    val fresh = freshResult.permit
+                    if (!fresh.policy.streamResume) {
+                        return DialAttemptOutcome.ResumeRefusedHard(
+                            DictationError(code = DictationErrorCode.ConnectionLost, isNetworkFailure = false),
+                        ) to activePermit
+                    }
+                    activePermit = fresh
+                    fallbackTargetUrl =
+                        fresh.fallbackUrl?.takeIf {
+                            isValidDictationStreamUrl(it, allowInsecureLocalhost = config.allowInsecureLocalhost)
+                        } ?: fallbackUrl
+                }
+                is DictationPermitResult.Refused -> {
+                    return if (isRetryableResumePermitFailure(freshResult)) {
+                        DialAttemptOutcome.ResumeRefusedRetryable(freshResult.error) to activePermit
+                    } else {
+                        DialAttemptOutcome.ResumeRefusedHard(freshResult.error) to activePermit
+                    }
+                }
+            }
+        }
+
+        val fallbackAttemptId =
+            synchronized(stateLock) {
+                if (session.aborted || !session.reconnecting || !isLiveLocked(session)) {
+                    -1
+                } else {
+                    session.activeAttemptId += 1
+                    session.activeAttemptId
+                }
+            }
+        if (fallbackAttemptId < 0) return DialAttemptOutcome.Completed to activePermit
+
+        val fallbackOutcome =
+            runDialAndCollectAttempt(
+                session = session,
+                attemptId = fallbackAttemptId,
+                attemptUrl = fallbackTargetUrl,
+                permit = activePermit,
+                sampleRateHz = sampleRateHz,
+                dialTimeoutMs = connectTimeoutMs,
+                canSwitchOnPreReadyFailure = false,
+                isResumeAttempt = true,
+                resumePayloadProvider = { synchronized(stateLock) { buildResumeStartPayloadLocked(session, sampleRateHz) } },
+                resumeReadyWaitMs = maxOf(DICTATION_RESUME_READY_WAIT_MS, connectTimeoutMs),
+            )
+        return fallbackOutcome to activePermit
+    }
 
     private fun scheduleCleanup(
         session: Session,

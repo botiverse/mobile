@@ -7644,6 +7644,7 @@
     <string name="thread_voice_dictation_error_connection_lost">语音识别连接已断开，已识别的文字已保留，可以重试。</string>
     <string name="thread_voice_dictation_error_network">网络异常，请稍后重试。</string>
     <string name="thread_voice_dictation_error_failed">语音输入未能启动，请重试。</string>
+    <string name="thread_voice_dictation_reconnecting">正在重连，请继续说话…</string>
     <string name="thread_voice_dictation_fallback_uploading">正在转写录音…</string>
     <string name="thread_voice_dictation_fallback_failed">录音未能转写，已识别的文字已保留。</string>
     <string name="thread_voice_dictation_fallback_retry">重试转写</string>

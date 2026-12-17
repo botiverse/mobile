@@ -12,11 +12,13 @@ import build.raft.app.data.generated.VoiceDictationV2PermitIssuedDto
 import build.raft.app.model.ServerId
 import build.raft.app.network.raftValidTraceIdOrNull
 import build.raft.dictation.core.DICTATION_PROTOCOL_VERSION
+import build.raft.dictation.core.DICTATION_RESUME_TOKEN_MAX_CHARS
 import build.raft.dictation.core.isValidDictationPermitToken
 import build.raft.dictation.core.isValidDictationStreamUrl
 import build.raft.dictation.core.isValidDictationWssUrl
 import build.raft.dictation.core.normalizeDictationLanguage
-import build.raft.dictation.core.normalizeDictationSessionId
+import build.raft.dictation.core.normalizeDictationSegmentLease
+import build.raft.dictation.core.sanitizeDictationResumeSecrets
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -229,9 +231,10 @@ fun hasVoiceDictationPermitCallerContext(
 
 /**
  * Encodes the strict JSON body for `POST /api/voice/dictation/permits`:
- * `{ "v": 2, "language"?: <iso639-1>, "channelId"?: <uuid>, "draftBefore"?: <string>, "draftAfter"?: <string>, "contactHints"?: [<string>, ...], "mode"?: "http", "supersedesSessionId"?: <jti> }`.
- * Omits `draftBefore` / `draftAfter` when null/blank, omits `contactHints` when null/empty, and
- * emits `supersedesSessionId` only for `mode: "http"` when it is a well-formed session ID.
+ * `{ "v": 2, "language"?: <iso639-1>, "channelId"?: <uuid>, "draftBefore"?: <string>, "draftAfter"?: <string>, "contactHints"?: [<string>, ...], "mode"?: "http", "supersedesSessionId"?: <jti|lease>, "resumeToken"?: <hrt1...> }`.
+ * Omits `draftBefore` / `draftAfter` when null/blank, omits `contactHints` when null/empty, emits
+ * `supersedesSessionId` only for `mode: "http"` when it is a well-formed session ID or segment lease,
+ * and emits `resumeToken` (1..2048 chars, never logged) ONLY for single-use `v: 2` WS permits.
  */
 @RaftCoreInternalApi
 fun buildVoiceDictationV2PermitRequestBody(
@@ -243,10 +246,11 @@ fun buildVoiceDictationV2PermitRequestBody(
     mode: VoiceDictationPermitModeDto? = null,
     supersedesSessionId: String? = null,
     reusable: Boolean = false,
+    resumeToken: String? = null,
 ): String {
     if (reusable && mode != VoiceDictationPermitModeDto.Http) {
         // Strict dictation v3 reusable payload (`slock#18437`): MUST omit channelId, language,
-        // draftBefore, draftAfter, contactHints, and mode (per-utterance context travels on `start`).
+        // draftBefore, draftAfter, contactHints, resumeToken, and mode (per-utterance context travels on `start`).
         val payload =
             JsonObject(
                 mapOf(
@@ -256,6 +260,12 @@ fun buildVoiceDictationV2PermitRequestBody(
             )
         return voiceDictationJson.encodeToString(JsonObject.serializer(), payload)
     }
+    val validResumeToken =
+        if (mode != VoiceDictationPermitModeDto.Http && !reusable) {
+            resumeToken?.takeIf { it.isNotEmpty() && it.length <= DICTATION_RESUME_TOKEN_MAX_CHARS }
+        } else {
+            null
+        }
     val dtoObj =
         voiceDictationJson.encodeToJsonElement(
             VoiceDictationPermitRequestDto.serializer(),
@@ -267,11 +277,12 @@ fun buildVoiceDictationV2PermitRequestBody(
                 language = normalizeVoiceDictationLanguage(language),
                 v = VOICE_DICTATION_PROTOCOL_VERSION.toLong(),
                 mode = mode?.takeIf { it != VoiceDictationPermitModeDto.Unknown },
+                resumeToken = validResumeToken,
             ),
         ).jsonObject
     val validSupersedes =
         if (mode == VoiceDictationPermitModeDto.Http) {
-            normalizeDictationSessionId(supersedesSessionId)
+            normalizeDictationSegmentLease(supersedesSessionId)
         } else {
             null
         }
@@ -350,12 +361,15 @@ fun parseVoiceDictationV2Permit(
             if (httpMode) isValidVoiceDictationHttpUrl(it) else isValidVoiceDictationWssUrl(it)
         }
     val reusablePermitPolicy =
-        (root["clientPolicy"] as? JsonObject)?.strictBoolean("reusablePermit")
+        dto.clientPolicy?.reusablePermit ?: (root["clientPolicy"] as? JsonObject)?.strictBoolean("reusablePermit")
+    val streamResumePolicy =
+        dto.clientPolicy?.streamResume ?: (root["clientPolicy"] as? JsonObject)?.strictBoolean("streamResume")
     val clientPolicy =
         resolveVoiceDictationClientPolicy(
             dto = dto.clientPolicy,
             hasFallbackUrl = fallbackUrl != null,
             reusablePermit = reusablePermitPolicy,
+            streamResume = streamResumePolicy,
         )
 
     return VoiceDictationV2Permit(
@@ -399,7 +413,10 @@ fun parseVoiceDictationV2PermitRefusal(response: HomeNetworkResponse): VoiceDict
             errorCode = root?.strictString("errorCode"),
             error = root?.strictString("error"),
         )?.lowercase()
-    val rawServerMessage = usableServerRefusalMessage(root?.strictString("error"))
+    fun sanitizedRefusalMessage(raw: String?): String? =
+        sanitizeDictationResumeSecrets(usableServerRefusalMessage(raw))
+
+    val rawServerMessage = sanitizedRefusalMessage(root?.strictString("error"))
 
     val bodyRetryAfter = root?.strictInt("retryAfterSeconds")?.takeIf { it > 0 }
     val headerRetryAfter =
@@ -428,7 +445,7 @@ fun parseVoiceDictationV2PermitRefusal(response: HomeNetworkResponse): VoiceDict
                 }
             VoiceDictationV2PermitFailure.Disabled(
                 traceId = traceId,
-                serverMessage = usableServerRefusalMessage(dto?.error) ?: rawServerMessage,
+                serverMessage = sanitizedRefusalMessage(dto?.error) ?: rawServerMessage,
             )
         }
 
@@ -453,7 +470,7 @@ fun parseVoiceDictationV2PermitRefusal(response: HomeNetworkResponse): VoiceDict
                     dto?.retryAfterSeconds?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()
                         ?: fallbackRetryAfterSeconds,
                 traceId = traceId,
-                serverMessage = usableServerRefusalMessage(dto?.error) ?: rawServerMessage,
+                serverMessage = sanitizedRefusalMessage(dto?.error) ?: rawServerMessage,
             )
         }
 
@@ -467,7 +484,7 @@ fun parseVoiceDictationV2PermitRefusal(response: HomeNetworkResponse): VoiceDict
                     dto?.retryAfterSeconds?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()
                         ?: fallbackRetryAfterSeconds,
                 traceId = traceId,
-                serverMessage = usableServerRefusalMessage(dto?.error) ?: rawServerMessage,
+                serverMessage = sanitizedRefusalMessage(dto?.error) ?: rawServerMessage,
             )
         }
 
@@ -478,7 +495,7 @@ fun parseVoiceDictationV2PermitRefusal(response: HomeNetworkResponse): VoiceDict
                 }
             VoiceDictationV2PermitFailure.Unavailable(
                 traceId = traceId,
-                serverMessage = usableServerRefusalMessage(dto?.error) ?: rawServerMessage,
+                serverMessage = sanitizedRefusalMessage(dto?.error) ?: rawServerMessage,
             )
         }
 
@@ -489,7 +506,7 @@ fun parseVoiceDictationV2PermitRefusal(response: HomeNetworkResponse): VoiceDict
                 }
             VoiceDictationV2PermitFailure.InvalidRequest(
                 traceId = traceId,
-                serverMessage = usableServerRefusalMessage(dto?.error) ?: rawServerMessage,
+                serverMessage = sanitizedRefusalMessage(dto?.error) ?: rawServerMessage,
             )
         }
 
@@ -549,6 +566,29 @@ interface VoiceDictationV2PermitApi {
             language = language,
             channelId = channelId,
             draftBefore = draftBefore,
+            contactHints = contactHints,
+        )
+
+    /**
+     * Single-use `v: 2` WS permit request carrying optional opaque `hrt1.` [resumeToken] for
+     * mid-stream disconnect-resume (`#wg-live:#85`). [resumeToken] MUST NEVER be logged.
+     * Defaults to delegating to the 6-arg overload so legacy fakes stay source-compatible.
+     */
+    suspend fun requestPermit(
+        serverId: String,
+        language: String?,
+        channelId: String?,
+        draftBefore: String?,
+        draftAfter: String?,
+        contactHints: List<String>?,
+        resumeToken: String?,
+    ): VoiceDictationV2PermitOutcome =
+        requestPermit(
+            serverId = serverId,
+            language = language,
+            channelId = channelId,
+            draftBefore = draftBefore,
+            draftAfter = draftAfter,
             contactHints = contactHints,
         )
 
@@ -762,6 +802,25 @@ class RaftVoiceDictationV2PermitApi(
         draftBefore: String?,
         draftAfter: String?,
         contactHints: List<String>?,
+    ): VoiceDictationV2PermitOutcome =
+        requestPermit(
+            serverId = serverId,
+            language = language,
+            channelId = channelId,
+            draftBefore = draftBefore,
+            draftAfter = draftAfter,
+            contactHints = contactHints,
+            resumeToken = null,
+        )
+
+    override suspend fun requestPermit(
+        serverId: String,
+        language: String?,
+        channelId: String?,
+        draftBefore: String?,
+        draftAfter: String?,
+        contactHints: List<String>?,
+        resumeToken: String?,
     ): VoiceDictationV2PermitOutcome {
         val cleanServerId = serverId.trim()
         if (cleanServerId.isEmpty()) {
@@ -769,6 +828,8 @@ class RaftVoiceDictationV2PermitApi(
                 VoiceDictationV2PermitFailure.InvalidRequest(),
             )
         }
+        val validResumeToken =
+            resumeToken?.takeIf { it.isNotEmpty() && it.length <= DICTATION_RESUME_TOKEN_MAX_CHARS }
         val normalizedDraftBefore = normalizeVoiceDictationDraftBefore(draftBefore)
         val normalizedDraftAfter = normalizeVoiceDictationDraftAfter(draftAfter)
         val normalizedContactHints = normalizeVoiceDictationContactHints(contactHints)
@@ -787,6 +848,7 @@ class RaftVoiceDictationV2PermitApi(
                         buildVoiceDictationV2PermitRequestBody(
                             language = language,
                             channelId = channelId,
+                            resumeToken = validResumeToken,
                         ),
                 )
             return when (compatOutcome) {
@@ -806,6 +868,7 @@ class RaftVoiceDictationV2PermitApi(
                         draftBefore = normalizedDraftBefore,
                         draftAfter = normalizedDraftAfter,
                         contactHints = normalizedContactHints,
+                        resumeToken = validResumeToken,
                     ),
             )
         if (
@@ -820,6 +883,7 @@ class RaftVoiceDictationV2PermitApi(
                         buildVoiceDictationV2PermitRequestBody(
                             language = language,
                             channelId = channelId,
+                            resumeToken = validResumeToken,
                         ),
                 )
             if (fallbackOutcome is VoiceDictationV2PermitOutcome.Issued) {
@@ -858,7 +922,7 @@ class RaftVoiceDictationV2PermitApi(
         if (cleanServerId.isEmpty()) {
             return VoiceDictationV2PermitOutcome.Refused(VoiceDictationV2PermitFailure.InvalidRequest())
         }
-        val validSupersedes = normalizeDictationSessionId(supersedesSessionId)
+        val validSupersedes = normalizeDictationSegmentLease(supersedesSessionId)
         val initialOutcome =
             executePermitRequest(
                 serverId = cleanServerId,

@@ -222,14 +222,26 @@ internal class RaftDictationPermitProvider(
                 request.mode == DictationPermitMode.Ws && request.reusable ->
                     permitApi.requestReusablePermit(serverId = request.scopeKey)
                 request.mode == DictationPermitMode.Ws ->
-                    permitApi.requestPermit(
-                        serverId = request.scopeKey,
-                        language = allowedLanguage,
-                        channelId = tag?.owner?.channelId,
-                        draftBefore = tag?.draftBefore,
-                        draftAfter = tag?.draftAfter,
-                        contactHints = tag?.contactHints,
-                    )
+                    if (request.resumeToken != null) {
+                        permitApi.requestPermit(
+                            serverId = request.scopeKey,
+                            language = allowedLanguage,
+                            channelId = tag?.owner?.channelId,
+                            draftBefore = tag?.draftBefore,
+                            draftAfter = tag?.draftAfter,
+                            contactHints = tag?.contactHints,
+                            resumeToken = request.resumeToken,
+                        )
+                    } else {
+                        permitApi.requestPermit(
+                            serverId = request.scopeKey,
+                            language = allowedLanguage,
+                            channelId = tag?.owner?.channelId,
+                            draftBefore = tag?.draftBefore,
+                            draftAfter = tag?.draftAfter,
+                            contactHints = tag?.contactHints,
+                        )
+                    }
                 else ->
                     permitApi.requestHttpFallbackPermit(
                         serverId = request.scopeKey,
@@ -295,6 +307,12 @@ private class RaftDictationStreamSocket(
         val deck = (root["deck"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull ?: return false
         return when (deck) {
             "start" -> {
+                if ("resume" in root) {
+                    // Never fall through to plain `sendStart` when a resume `start` fails to send:
+                    // rebuilding without `"resume"` would open a fresh server segment while the engine
+                    // treats its `ready` as resumed and replays audio into it.
+                    return connection.sendRawStart(text)
+                }
                 if ("language" in root || "context" in root) {
                     if (connection.sendRawStart(text)) return true
                 }

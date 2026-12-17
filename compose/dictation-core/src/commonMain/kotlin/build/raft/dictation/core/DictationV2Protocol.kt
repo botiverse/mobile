@@ -9,6 +9,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 // holt-live voice dictation WebSocket protocol v2 (`/v1/stream`): the client `start` / `stop` frames
@@ -72,6 +73,10 @@ sealed interface DictationV2ErrorCode {
         override val wireCode: String = "protocol_error"
     }
 
+    data object ResumeRefused : DictationV2ErrorCode {
+        override val wireCode: String = "resume_refused"
+    }
+
     data class Unknown(val raw: String) : DictationV2ErrorCode {
         override val wireCode: String get() = raw
     }
@@ -85,6 +90,7 @@ sealed interface DictationV2ErrorCode {
                 Busy.wireCode -> Busy
                 Unavailable.wireCode -> Unavailable
                 ProtocolError.wireCode -> ProtocolError
+                ResumeRefused.wireCode -> ResumeRefused
                 else -> Unknown(raw.orEmpty())
             }
     }
@@ -92,29 +98,48 @@ sealed interface DictationV2ErrorCode {
 
 /** Closed set of 4 server -> client frames on a v2 dictation WebSocket. */
 sealed interface DictationV2ServerFrame {
-    /** `{ "deck": "ready", "session_id"?: string, "trace_id"?: string }`: the stream accepted `start`; audio may flow. */
+    /**
+     * `{ "deck": "ready", "session_id"?: string, "trace_id"?: string, "seg"?: int, "lease"?: string, "wm_ms"?: int, "rt"?: string }`:
+     * the stream accepted `start`; audio may flow.
+     */
     data class Ready(
         val sessionId: String? = null,
         val traceId: String? = null,
-    ) : DictationV2ServerFrame
+        val seg: Int? = null,
+        val lease: String? = null,
+        val wmMs: Long? = null,
+        val rt: String? = null,
+    ) : DictationV2ServerFrame {
+        /** Never expose opaque `hrt1.` resume tokens in string representations or logs. */
+        override fun toString(): String =
+            "Ready(sessionId=$sessionId, traceId=$traceId, seg=$seg, lease=$lease, wmMs=$wmMs, hasRt=${rt != null})"
+    }
 
     /**
-     * `{ "deck": "text", "text": string, "stable_len"?: int, "refined"?: true }`: the complete session
-     * transcript snapshot with [stableLen] clamped into `0..text.length` (UTF-16 code units).
+     * `{ "deck": "text", "text": string, "stable_len"?: int, "refined"?: true, "fin_len"?: int, "wm_ms"?: int, "rt"?: string }`:
+     * the complete segment transcript snapshot with [stableLen] and [finLen] clamped into `0..text.length` (UTF-16 code units).
      */
     data class Text(
         val text: String,
         val stableLen: Int,
         val refined: Boolean,
-    ) : DictationV2ServerFrame
+        val finLen: Int? = null,
+        val wmMs: Long? = null,
+        val rt: String? = null,
+    ) : DictationV2ServerFrame {
+        /** Never expose transcript text or opaque `hrt1.` resume tokens in string representations or logs. */
+        override fun toString(): String =
+            "Text(len=${text.length}, stableLen=$stableLen, refined=$refined, finLen=$finLen, wmMs=$wmMs, hasRt=${rt != null})"
+    }
 
     /** `{ "deck": "done" }`: emitted once after `stop` flush + refine finished cleanly. */
     data object Done : DictationV2ServerFrame
 
-    /** `{ "deck": "error", "code": string, "message"?: string }`: terminal server error. */
+    /** `{ "deck": "error", "code": string, "message"?: string, "why"?: string }`: server error frame. */
     data class Error(
         val code: DictationV2ErrorCode,
         val message: String? = null,
+        val why: DictationResumeRefusalReason? = null,
     ) : DictationV2ServerFrame
 }
 
@@ -169,6 +194,7 @@ fun buildDictationV2StartFrame(
     reusable: Boolean = false,
     language: String? = null,
     context: DictationStartContext? = null,
+    resume: DictationResumeStartPayload? = null,
 ): String {
     require(sampleRateHz in DICTATION_MIN_SAMPLE_RATE_HZ..DICTATION_MAX_SAMPLE_RATE_HZ) {
         "Voice dictation sampleRateHz must be in $DICTATION_MIN_SAMPLE_RATE_HZ..$DICTATION_MAX_SAMPLE_RATE_HZ, got $sampleRateHz"
@@ -221,6 +247,20 @@ fun buildDictationV2StartFrame(
                 },
             )
         }
+        if (resume != null) {
+            put(
+                "resume",
+                buildJsonObject {
+                    put("rt", resume.rt)
+                    put("from_ms", resume.fromMs.coerceIn(0L, DICTATION_RESUME_MAX_FROM_MS))
+                    put("replay_ms", resume.replayMs.coerceIn(0L, DICTATION_RESUME_TELEMETRY_MAX_MS))
+                    put("gap_ms", resume.gapMs.coerceIn(0L, DICTATION_RESUME_TELEMETRY_MAX_MS))
+                    put("attempt", resume.attempt.coerceIn(1, DICTATION_RESUME_MAX_ATTEMPT))
+                    put("prior_chars", resume.priorChars.coerceIn(0, DICTATION_RESUME_MAX_PRIOR_CHARS))
+                    resume.priorTail?.takeIf { it.isNotEmpty() }?.let { put("prior_tail", it) }
+                },
+            )
+        }
     }.toString()
 }
 
@@ -261,6 +301,16 @@ fun buildDictationV2StopFrame(): String =
 fun parseDictationV2ServerFrame(rawJson: String): DictationV2ServerFrame? {
     val root = runCatching { dictationStreamJson.parseToJsonElement(rawJson) }.getOrNull() as? JsonObject ?: return null
     val deck = (root["deck"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull ?: return null
+    fun parseWmMs(): Long? =
+        (root["wm_ms"] as? JsonPrimitive)
+            ?.takeUnless(JsonPrimitive::isString)
+            ?.content
+            ?.toLongOrNull()
+            ?.takeIf { it in 0L..DICTATION_RESUME_MAX_FROM_MS }
+
+    fun parseResumeToken(): String? =
+        (root["rt"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull?.takeIf(::isValidDictationResumeToken)
+
     return when (deck) {
         "ready" ->
             DictationV2ServerFrame.Ready(
@@ -272,6 +322,18 @@ fun parseDictationV2ServerFrame(rawJson: String): DictationV2ServerFrame? {
                     normalizeDictationTraceId(
                         (root["trace_id"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull,
                     ),
+                seg =
+                    (root["seg"] as? JsonPrimitive)
+                        ?.takeUnless(JsonPrimitive::isString)
+                        ?.content
+                        ?.toIntOrNull()
+                        ?.takeIf { it in 1..99 },
+                lease =
+                    normalizeDictationSegmentLease(
+                        (root["lease"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull,
+                    ),
+                wmMs = parseWmMs(),
+                rt = parseResumeToken(),
             )
         "text" -> {
             val textPrimitive = root["text"] as? JsonPrimitive ?: return null
@@ -286,19 +348,37 @@ fun parseDictationV2ServerFrame(rawJson: String): DictationV2ServerFrame? {
                 (root["refined"] as? JsonPrimitive)
                     ?.takeUnless(JsonPrimitive::isString)
                     ?.booleanOrNull == true
+            val finLen =
+                (root["fin_len"] as? JsonPrimitive)
+                    ?.takeUnless(JsonPrimitive::isString)
+                    ?.content
+                    ?.toIntOrNull()
+                    ?.coerceIn(0, text.length)
             DictationV2ServerFrame.Text(
                 text = text,
                 stableLen = stableLen,
                 refined = refined,
+                finLen = finLen,
+                wmMs = parseWmMs(),
+                rt = parseResumeToken(),
             )
         }
         "done" -> DictationV2ServerFrame.Done
         "error" -> {
             val rawCode = (root["code"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull
+            val code = DictationV2ErrorCode.fromWire(rawCode)
             val message = (root["message"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull
+            val whyRaw = (root["why"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull
+            val why =
+                if (code == DictationV2ErrorCode.ResumeRefused) {
+                    DictationResumeRefusalReason.fromWireOrMessage(why = whyRaw, message = message)
+                } else {
+                    null
+                }
             DictationV2ServerFrame.Error(
-                code = DictationV2ErrorCode.fromWire(rawCode),
+                code = code,
                 message = message,
+                why = why,
             )
         }
         else -> null

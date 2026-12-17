@@ -153,6 +153,9 @@ internal val RUN_GROUPS: List<Triple<String, String, CaseCheck>> =
                 eq("policy", case.getValue("expected"), policy.toVectorJson()),
                 eq("opusAllowed", case.getValue("expectedOpusAllowed").jsonPrimitive.boolean, policy.opusAllowed),
                 eq("httpFallback", case.getValue("expectedHttpFallbackAllowed").jsonPrimitive.boolean, policy.httpFallback),
+                case["expectedReusablePermitAllowed"]?.jsonPrimitive?.booleanOrNull?.let { expectedReusable ->
+                    eq("reusablePermit", expectedReusable, policy.reusablePermit)
+                },
             )
         },
         runGroup("policy-and-urls", "wsUrlCases") { case ->
@@ -1196,6 +1199,7 @@ private fun DictationClientPolicy.toVectorJson(): JsonObject =
             "quotaWarning" to JsonPrimitive(quotaWarning.wire),
             "audioCodecs" to JsonArray(audioCodecs.map { JsonPrimitive(it.wire) }),
             "httpFallback" to JsonPrimitive(httpFallback),
+            "reusablePermit" to JsonPrimitive(reusablePermit),
         ),
     )
 
@@ -1253,6 +1257,97 @@ open class HoltDictationVectorsTest {
         val skippedSeen = results.flatMap { it.skipped }.toSet()
         assertEquals(emptySet(), SKIPPED_CASES.keys - skippedSeen, "SKIPPED_CASES ids that are not a case of a run group")
         println(vectorSummary(results))
+    }
+
+    @Test
+    fun wsV2ResumeVectorsMatchConstantsStartFramesServerFramesAndStitching() {
+        val doc = holtVectorFile("ws-v2-resume.vectors.json")
+        val constants = doc.getValue("constants").jsonObject
+        assertEquals(constants.getValue("resumeOverlapMs").jsonPrimitive.long, DICTATION_RESUME_SERVER_OVERLAP_MAX_MS)
+        assertEquals(
+            constants.getValue("resumePriorTailMaxCodePoints").jsonPrimitive.int,
+            DICTATION_RESUME_PRIOR_TAIL_MAX_CODE_POINTS,
+        )
+        assertEquals(constants.getValue("resumeTokenMaxChars").jsonPrimitive.int, DICTATION_RESUME_TOKEN_MAX_CHARS)
+        assertEquals(constants.getValue("refusalCloseCode").jsonPrimitive.int, DICTATION_WS_CLOSE_PROTOCOL_ERROR)
+        assertEquals(constants.getValue("refusalErrorCode").jsonPrimitive.content, DictationV2ErrorCode.ResumeRefused.wireCode)
+        val expectedReasons = constants.getValue("refusalReasons").jsonArray.map { it.jsonPrimitive.content }.toSet()
+        for (reason in expectedReasons) {
+            assertTrue(DictationResumeRefusalReason.fromWire(reason) != null, "missing refusal reason $reason")
+        }
+
+        // All 20 strict `resumeStart` cases.
+        for (case in doc.getValue("resumeStart").jsonArray.map { it.jsonObject }) {
+            val name = case.getValue("name").jsonPrimitive.content
+            val reusable = case.getValue("reusable").jsonPrimitive.boolean
+            val valid = case.getValue("valid").jsonPrimitive.boolean
+            val rawFrame = case.getValue("frame").toString()
+            val parsed = parseDictationResumeStartFrame(rawFrame, reusable = reusable)
+            if (!valid) {
+                assertEquals(null, parsed, "expected invalid resumeStart case '$name' to fail")
+            } else {
+                val exp = case.getValue("expected").jsonObject
+                val expectedPayload =
+                    DictationResumeStartPayload(
+                        rt = exp.getValue("rt").jsonPrimitive.content,
+                        fromMs = exp.getValue("fromMs").jsonPrimitive.long,
+                        replayMs = exp.getValue("replayMs").jsonPrimitive.long,
+                        gapMs = exp.getValue("gapMs").jsonPrimitive.long,
+                        attempt = exp.getValue("attempt").jsonPrimitive.int,
+                        priorChars = exp.getValue("priorChars").jsonPrimitive.int,
+                        priorTail = exp.str("priorTail"),
+                    )
+                assertEquals(expectedPayload, parsed, "resumeStart mismatch for '$name'")
+            }
+        }
+
+        // All 5 `serverFrames` cases.
+        for (case in doc.getValue("serverFrames").jsonArray.map { it.jsonObject }) {
+            val name = case.getValue("name").jsonPrimitive.content
+            val frameObj = case.getValue("frame").jsonObject
+            val parsed = parseDictationV2ServerFrame(frameObj.toString())
+            when (frameObj.str("deck")) {
+                "ready" -> {
+                    val ready = parsed as? DictationV2ServerFrame.Ready
+                    assertTrue(ready != null, "expected Ready for '$name'")
+                    assertEquals(frameObj.str("session_id"), ready.sessionId, name)
+                    assertEquals(frameObj.str("trace_id"), ready.traceId, name)
+                    assertEquals(frameObj["seg"]?.jsonPrimitive?.intOrNull, ready.seg, name)
+                    assertEquals(frameObj.str("lease"), ready.lease, name)
+                    assertEquals(frameObj["wm_ms"]?.jsonPrimitive?.long, ready.wmMs, name)
+                    assertEquals(frameObj.str("rt"), ready.rt, name)
+                }
+                "text" -> {
+                    val text = parsed as? DictationV2ServerFrame.Text
+                    assertTrue(text != null, "expected Text for '$name'")
+                    assertEquals(frameObj.str("text"), text.text, name)
+                    assertEquals(frameObj.getValue("stable_len").jsonPrimitive.int, text.stableLen, name)
+                    assertEquals(frameObj["fin_len"]?.jsonPrimitive?.intOrNull, text.finLen, name)
+                    assertEquals(frameObj["wm_ms"]?.jsonPrimitive?.long, text.wmMs, name)
+                    assertEquals(frameObj.str("rt"), text.rt, name)
+                }
+                "error" -> {
+                    val error = parsed as? DictationV2ServerFrame.Error
+                    assertTrue(error != null, "expected Error for '$name'")
+                    assertEquals(DictationV2ErrorCode.ResumeRefused, error.code, name)
+                    assertEquals(DictationResumeRefusalReason.fromWire(frameObj.str("why")), error.why, name)
+                }
+            }
+        }
+
+        // Both `stitching` cases (Latin seam & CJK seam).
+        for (case in doc.getValue("stitching").jsonArray.map { it.jsonObject }) {
+            val name = case.getValue("name").jsonPrimitive.content
+            val keptBefore = case.getValue("keptBefore").jsonPrimitive.content
+            val frames = case.getValue("segmentFrames").jsonArray.map { it.jsonObject }
+            val last = frames.last()
+            val stitchedText = keptBefore + last.getValue("text").jsonPrimitive.content
+            val stitchedStableLen = keptBefore.length + last.getValue("stable_len").jsonPrimitive.int
+            val stitchedFinLen = keptBefore.length + last.getValue("fin_len").jsonPrimitive.int
+            assertEquals(case.getValue("expectedText").jsonPrimitive.content, stitchedText, name)
+            assertEquals(case.getValue("expectedStableLen").jsonPrimitive.int, stitchedStableLen, name)
+            assertEquals(case.getValue("expectedFinLen").jsonPrimitive.int, stitchedFinLen, name)
+        }
     }
 }
 

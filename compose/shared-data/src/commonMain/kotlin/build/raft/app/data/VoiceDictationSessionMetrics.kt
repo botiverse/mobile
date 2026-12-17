@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.dictation.core.DictationResumeOutcome
 import build.raft.dictation.core.DictationSessionErrorCode
 import build.raft.dictation.core.DictationSessionMetrics
 import build.raft.dictation.core.DictationSessionMode
@@ -25,6 +26,10 @@ typealias VoiceDictationSessionMode = DictationSessionMode
 /** Closed stop reason for a voice dictation session (`stopped_by` attribute). */
 @RaftCoreInternalApi
 typealias VoiceDictationStopReason = DictationStopReason
+
+/** Closed `resume_outcome` enum emitted on `slock.composer.voice_dictation_session` (`#wg-live:#85`). */
+@RaftCoreInternalApi
+typealias VoiceDictationResumeOutcome = DictationResumeOutcome
 
 /**
  * Closed error code set matching `VOICE_DICTATION_ERROR_CODES` in web `voiceDictationTransport.ts`.
@@ -67,6 +72,7 @@ fun voiceDictationSessionErrorCode(error: VoiceDictationV2Error): VoiceDictation
                 VoiceDictationV2ErrorCode.Unavailable -> VoiceDictationSessionErrorCode.Unavailable
                 VoiceDictationV2ErrorCode.InvalidPermit,
                 VoiceDictationV2ErrorCode.ProtocolError,
+                VoiceDictationV2ErrorCode.ResumeRefused,
                 -> VoiceDictationSessionErrorCode.ConnectionLost
                 is VoiceDictationV2ErrorCode.Unknown -> {
                     val lower = code.raw.lowercase()
@@ -136,6 +142,13 @@ fun voiceDictationSessionTraceAttrs(
         summary.fallbackResult?.let { put("fallback_result", it.wire) }
         summary.releaseToTextMs?.let { put("release_to_text_ms", it.coerceAtLeast(0L)) }
         summary.bufferedMs?.let { put("buffered_ms", it.coerceAtLeast(0L)) }
+        put("resumes", summary.resumes.coerceAtLeast(0))
+        put("resume_attempts", summary.resumeAttempts.coerceAtLeast(0))
+        put("resume_replayed_ms", summary.resumeReplayedMs.coerceAtLeast(0L))
+        put("resume_gap_ms_total", summary.resumeGapMsTotal.coerceAtLeast(0L))
+        put("resume_gap_ms_max", summary.resumeGapMsMax.coerceAtLeast(0L))
+        put("resume_buffer_peak_ms", summary.resumeBufferPeakMs.coerceAtLeast(0L))
+        summary.resumeOutcome?.let { put("resume_outcome", it.wire) }
         if (summary.stoppedBy == VoiceDictationStopReason.Error) {
             put("error_code", (summary.errorCode ?: VoiceDictationSessionErrorCode.Failed).wire)
         }

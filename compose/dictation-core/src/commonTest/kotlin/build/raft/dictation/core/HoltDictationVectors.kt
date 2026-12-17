@@ -7,7 +7,7 @@ package build.raft.dictation.core
 // string constant is 65 535). Do not edit: re-vendor with the script.
 
 /** The botiverse-play/holt-live commit the vectors were copied at (`SOURCE_SHA`). */
-internal const val HOLT_DICTATION_VECTORS_SHA: String = "e173a9a54089648aaf7a3cdef4bef87c8d281c40"
+internal const val HOLT_DICTATION_VECTORS_SHA: String = "d60d1be2639c799733416e94a5d175b0304f20d6"
 
 private const val HOLT_CAPTURE_GUARDS_VECTORS_JSON_0: String = """{
   "schemaVersion": 1,
@@ -1203,7 +1203,8 @@ private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_0: String = """{
       "preReadyBufferMs": 10000,
       "quotaWarning": "none",
       "audioCodecs": ["pcm16"],
-      "httpFallback": false
+      "httpFallback": false,
+      "reusablePermit": false
     },
     "policyBounds": {
       "connectTimeoutMs": { "min": 2000, "max": 30000 },
@@ -1227,10 +1228,12 @@ private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_0: String = """{
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "omitted-with-fallback-grows-buffer",
@@ -1245,10 +1248,12 @@ private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_0: String = """{
         "preReadyBufferMs": 14000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "accel-route-policy-intact",
@@ -1270,10 +1275,12 @@ private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_0: String = """{
         "preReadyBufferMs": 15000,
         "quotaWarning": "low",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "non-integers-and-unknown-quota-fall-back-to-defaults",
@@ -1295,10 +1302,12 @@ private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_0: String = """{
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "clamp-below-min-no-fallback",
@@ -1320,10 +1329,12 @@ private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_0: String = """{
         "preReadyBufferMs": 2000,
         "quotaWarning": "critical",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "clamp-above-max-with-fallback-enforces-sum",
@@ -1345,10 +1356,12 @@ private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_0: String = """{
         "preReadyBufferMs": 30000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "single-dial-connect-grows-buffer",
@@ -1366,10 +1379,12 @@ private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_0: String = """{
         "preReadyBufferMs": 18000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "fallback-after-capped-by-connect-timeout-and-grows-buffer",
@@ -1388,10 +1403,12 @@ private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_0: String = """{
         "preReadyBufferMs": 4000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "explicit-zero-post-roll-preserved",
@@ -1408,10 +1425,12 @@ private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_0: String = """{
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "audio-codecs-opus-and-pcm16",
@@ -1428,10 +1447,12 @@ private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_0: String = """{
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["opus", "pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": true,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "audio-codecs-unknown-and-uppercase-degrade-to-pcm16",
@@ -1448,10 +1469,12 @@ private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_0: String = """{
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "audio-codecs-opus-only-appends-pcm16-and-deduplicates",
@@ -1468,10 +1491,12 @@ private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_0: String = """{
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["opus", "pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": true,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "audio-codecs-non-array-ignored",
@@ -1488,10 +1513,12 @@ private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_0: String = """{
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "http-fallback-enabled",
@@ -1508,10 +1535,12 @@ private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_0: String = """{
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": true
+        "httpFallback": true,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": true
+      "expectedHttpFallbackAllowed": true,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "http-fallback-explicit-false",
@@ -1528,10 +1557,12 @@ private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_0: String = """{
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     },
     {
       "id": "http-fallback-non-boolean-degrades-to-false",
@@ -1548,10 +1579,78 @@ private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_0: String = """{
         "preReadyBufferMs": 10000,
         "quotaWarning": "none",
         "audioCodecs": ["pcm16"],
-        "httpFallback": false
+        "httpFallback": false,
+        "reusablePermit": false
       },
       "expectedOpusAllowed": false,
-      "expectedHttpFallbackAllowed": false
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
+    },
+    {
+      "id": "reusable-permit-enabled",
+      "why": "Explicit reusablePermit=true enables dictation v3 1-hour reusable token caching and warm stream preconnect.",
+      "hasFallbackUrl": false,
+      "input": {
+        "reusablePermit": true
+      },
+      "expected": {
+        "connectTimeoutMs": 10000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 10000,
+        "quotaWarning": "none",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": false,
+        "reusablePermit": true
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": true
+    },
+    {
+      "id": "reusable-permit-explicit-false",
+      "why": "Explicit reusablePermit=false keeps v3 reusable permit caching disabled (kill-switch).",
+      "hasFallbackUrl": false,
+      "input": {
+        "reusablePermit": false
+      },
+      "expected": {
+        "connectTimeoutMs": 10000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 10000,
+        "quotaWarning": "none",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": false,
+        "reusablePermit": false
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
+    },
+    {
+      "id": "reusable-permit-non-boolean-degrades-to-false",
+      "why": "Non-boolean reusablePermit (string, number) never rejects the permit and degrades fail-closed to false.",
+      "hasFallbackUrl": false,
+      "input": {
+        "reusablePermit": "true"
+      },
+      "expected": {
+        "connectTimeoutMs": 10000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 10000,
+        "quotaWarning": "none",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": false,
+        "reusablePermit": false
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": false,
+      "expectedReusablePermitAllowed": false
     }
   ],
   "wsUrlCases": [
@@ -2046,7 +2145,9 @@ private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_0: String = """{
       "input": {
         "permit": "hv2.k1.http.sig",
         "url": "https://live.example.com/v1/dictate",
-        "expiresAt": "2030-01-01T00:01:00.000Z",
+        """
+
+private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_1: String = """"expiresAt": "2030-01-01T00:01:00.000Z",
         "maxDurationSeconds": 0
       },
       "expectedValid": false,
@@ -2058,7 +2159,7 @@ private const val HOLT_POLICY_AND_URLS_VECTORS_JSON_0: String = """{
 """
 
 /** `policy-and-urls.vectors.json` as vendored. */
-internal val HOLT_POLICY_AND_URLS_VECTORS_JSON: String = arrayOf(HOLT_POLICY_AND_URLS_VECTORS_JSON_0).joinToString("")
+internal val HOLT_POLICY_AND_URLS_VECTORS_JSON: String = arrayOf(HOLT_POLICY_AND_URLS_VECTORS_JSON_0, HOLT_POLICY_AND_URLS_VECTORS_JSON_1).joinToString("")
 
 private const val HOLT_RETENTION_BUFFER_VECTORS_JSON_0: String = """{
   "schemaVersion": 1,
@@ -3430,6 +3531,565 @@ private const val HOLT_WS_V2_PROTOCOL_VECTORS_JSON_0: String = """{
 /** `ws-v2-protocol.vectors.json` as vendored. */
 internal val HOLT_WS_V2_PROTOCOL_VECTORS_JSON: String = arrayOf(HOLT_WS_V2_PROTOCOL_VECTORS_JSON_0).joinToString("")
 
+private const val HOLT_WS_V2_RESUME_VECTORS_JSON_0: String = """{
+  "schemaVersion": 1,
+  "suite": "ws-v2-resume",
+  "description": "Resume on reconnect for WS /v1/stream protocol v2 (server option LiveCoreOptions.resume, @holtjs/live 0.7.0; 0.7.1 adds why on the refusal frame): the strict client resume start frame, the server's additive fields on ready/text frames, the resume refusal, and the client's stitching rule. Old clients ignore the added fields; a server without resume (or with it off for the connection) never sends them and answers a resume start with resume_refused 4003.",
+  "constants": {
+    "resumeOverlapMs": 1500,
+    "resumePriorTailMaxCodePoints": 500,
+    "resumeTokenMaxChars": 2048,
+    "resumeTokenPrefix": "hrt1.",
+    "resumeTokenTtlMsDefault": 120000,
+    "maxResumesDefault": 3,
+    "refusalCloseCode": 4003,
+    "refusalErrorCode": "resume_refused",
+    "segmentLeasePattern": "^[A-Za-z0-9_-]{16,32}(\\.r\\d{1,2})?${'$'}",
+    "refusalReasons": [
+      "disabled",
+      "token",
+      "expired",
+      "mismatch",
+      "max",
+      "replayed",
+      "overlap",
+      "store",
+      "prev_busy"
+    ],
+    "refusalReasonsNote": "each closes 4003 resume_refused, its reason also in the frame's why (0.7.1; older servers: message only); a resume refused for the day's quota closes 4008 quota_exceeded as any stream (event why: quota). Retryable: store, prev_busy; the rest are final for that token",
+    "resumePrevSettleWaitMs": 3000
+  },
+  "resumeStart": [
+    {
+      "name": "full resume start (single-use)",
+      "reusable": false,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "resume": {
+          "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+          "from_ms": 1200,
+          "replay_ms": 2400,
+          "gap_ms": 800,
+          "attempt": 1,
+          "prior_chars": 11,
+          "prior_tail": "hello world"
+        }
+      },
+      "valid": true,
+      "expected": {
+        "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+        "fromMs": 1200,
+        "replayMs": 2400,
+        "gapMs": 800,
+        "attempt": 1,
+        "priorChars": 11,
+        "priorTail": "hello world"
+      }
+    },
+    {
+      "name": "full resume start with mode and codec",
+      "reusable": false,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "mode": "tap",
+        "codec": "pcm16",
+        "resume": {
+          "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+          "from_ms": 1200,
+          "replay_ms": 2400,
+          "gap_ms": 800,
+          "attempt": 1,
+          "prior_chars": 11,
+          "prior_tail": "hello world"
+        }
+      },
+      "valid": true,
+      "expected": {
+        "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+        "fromMs": 1200,
+        "replayMs": 2400,
+        "gapMs": 800,
+        "attempt": 1,
+        "priorChars": 11,
+        "priorTail": "hello world"
+      }
+    },
+    {
+      "name": "reusable token: resume alongside context/language/hotwords",
+      "reusable": true,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "language": "en",
+        "context": {
+          "text": "x"
+        },
+        "hotwords": {
+          "Raft": 4
+        },
+        "resume": {
+          "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+          "from_ms": 1200,
+          "replay_ms": 2400,
+          "gap_ms": 800,
+          "attempt": 1,
+          "prior_chars": 11,
+          "prior_tail": "hello world"
+        }
+      },
+      "valid": true,
+      "expected": {
+        "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+        "fromMs": 1200,
+        "replayMs": 2400,
+        "gapMs": 800,
+        "attempt": 1,
+        "priorChars": 11,
+        "priorTail": "hello world"
+      }
+    },
+    {
+      "name": "prior_tail optional",
+      "reusable": false,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "resume": {
+          "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+          "from_ms": 1200,
+          "replay_ms": 2400,
+          "gap_ms": 800,
+          "attempt": 1,
+          "prior_chars": 11
+        }
+      },
+      "valid": true,
+      "expected": {
+        "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+        "fromMs": 1200,
+        "replayMs": 2400,
+        "gapMs": 800,
+        "attempt": 1,
+        "priorChars": 11
+      }
+    },
+    {
+      "name": "prior_tail of exactly 500 code points (CJK)",
+      "reusable": false,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "resume": {
+          "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+          "from_ms": 1200,
+          "replay_ms": 2400,
+          "gap_ms": 800,
+          "attempt": 1,
+          "prior_chars": 11,
+          "prior_tail": "字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字"
+        }
+      },
+      "valid": true,
+      "expected": {
+        "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+        "fromMs": 1200,
+        "replayMs": 2400,
+        "gapMs": 800,
+        "attempt": 1,
+        "priorChars": 11,
+        "priorTail": "字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字"
+      }
+    },
+    {
+      "name": "prior_tail over 500 code points",
+      "reusable": false,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "resume": {
+          "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+          "from_ms": 1200,
+          "replay_ms": 2400,
+          "gap_ms": 800,
+          "attempt": 1,
+          "prior_chars": 11,
+          "prior_tail": "字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字"
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "unknown key in resume",
+      "reusable": false,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "resume": {
+          "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+          "from_ms": 1200,
+          "replay_ms": 2400,
+          "gap_ms": 800,
+          "attempt": 1,
+          "prior_chars": 11,
+          "prior_tail": "hello world",
+          "extra": 1
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "missing rt",
+      "reusable": false,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "resume": {
+          "from_ms": 1200,
+          "replay_ms": 2400,
+          "gap_ms": 800,
+          "attempt": 1,
+          "prior_chars": 11,
+          "prior_tail": "hello world"
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "missing from_ms",
+      "reusable": false,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "resume": {
+          "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+          "replay_ms": 2400,
+          "gap_ms": 800,
+          "attempt": 1,
+          "prior_chars": 11,
+          "prior_tail": "hello world"
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "missing attempt",
+      "reusable": false,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "resume": {
+          "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+          "from_ms": 1200,
+          "replay_ms": 2400,
+          "gap_ms": 800,
+          "prior_chars": 11,
+          "prior_tail": "hello world"
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "rt not an hrt1 token",
+      "reusable": false,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "resume": {
+          "rt": "hv2.k1.body.sig",
+          "from_ms": 1200,
+          "replay_ms": 2400,
+          "gap_ms": 800,
+          "attempt": 1,
+          "prior_chars": 11,
+          "prior_tail": "hello world"
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "rt with an extra segment",
+      "reusable": false,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "resume": {
+          "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl.x",
+          "from_ms": 1200,
+          "replay_ms": 2400,
+          "gap_ms": 800,
+          "attempt": 1,
+          "prior_chars": 11,
+          "prior_tail": "hello world"
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "negative from_ms",
+      "reusable": false,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "resume": {
+          "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+          "from_ms": -1,
+          "replay_ms": 2400,
+          "gap_ms": 800,
+          "attempt": 1,
+          "prior_chars": 11,
+          "prior_tail": "hello world"
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "fractional from_ms",
+      "reusable": false,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "resume": {
+          "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+          "from_ms": 1.5,
+          "replay_ms": 2400,
+          "gap_ms": 800,
+          "attempt": 1,
+          "prior_chars": 11,
+          "prior_tail": "hello world"
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "from_ms over 1 800 000",
+      "reusable": false,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "resume": {
+          "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+          "from_ms": 1800001,
+          "replay_ms": 2400,
+          "gap_ms": 800,
+          "attempt": 1,
+          "prior_chars": 11,
+          "prior_tail": "hello world"
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "attempt 0",
+      "reusable": false,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "resume": {
+          "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+          "from_ms": 1200,
+          "replay_ms": 2400,
+          "gap_ms": 800,
+          "attempt": 0,
+          "prior_chars": 11,
+          "prior_tail": "hello world"
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "prior_chars as a string",
+      "reusable": false,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "resume": {
+          "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+          "from_ms": 1200,
+          "replay_ms": 2400,
+          "gap_ms": 800,
+          "attempt": 1,
+          "prior_chars": "11",
+          "prior_tail": "hello world"
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "resume null",
+      "reusable": false,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "resume": null
+      },
+      "valid": false
+    },
+    {
+      "name": "resume as an array",
+      "reusable": false,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "resume": [
+          {
+            "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+            "from_ms": 1200,
+            "replay_ms": 2400,
+            "gap_ms": 800,
+            "attempt": 1,
+            "prior_chars": 11,
+            "prior_tail": "hello world"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "resume start with an unknown top-level key",
+      "reusable": false,
+      "frame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "resume": {
+          "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl",
+          "from_ms": 1200,
+          "replay_ms": 2400,
+          "gap_ms": 800,
+          "attempt": 1,
+          "prior_chars": 11,
+          "prior_tail": "hello world"
+        },
+        "seg": 1
+      },
+      "valid": false
+    }
+  ],
+  "serverFrames": [
+    {
+      "name": "segment 0 ready (resume on): wm_ms and a first token",
+      "frame": {
+        "deck": "ready",
+        "session_id": "QmMIzPaI9yt4VZXTZXb_2Q",
+        "trace_id": "16b90ece78ab60cfd5eda602283ce425",
+        "wm_ms": 0,
+        "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl"
+      }
+    },
+    {
+      "name": "resumed segment ready: seg and lease (use the lease as X-Holt-Supersedes-Session)",
+      "frame": {
+        "deck": "ready",
+        "session_id": "QmMIzPaI9yt4VZXTZXb_2Q",
+        "trace_id": "16b90ece78ab60cfd5eda602283ce425",
+        "seg": 1,
+        "lease": "QmMIzPaI9yt4VZXTZXb_2Q.r1",
+        "wm_ms": 1100,
+        "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl"
+      }
+    },
+    {
+      "name": "text frame: committed prefix fin_len, watermark, token when the watermark moved",
+      "frame": {
+        "deck": "text",
+        "text": "w1 w2 w3 w4",
+        "stable_len": 8,
+        "fin_len": 8,
+        "wm_ms": 500,
+        "rt": "hrt1.k1.eyJ2IjoxfQ.c2lnbmF0dXJl"
+      }
+    },
+    {
+      "name": "text frame without a new token (watermark unchanged)",
+      "frame": {
+        "deck": "text",
+        "text": "w1 w2 w3 w4 w5",
+        "stable_len": 8,
+        "fin_len": 8,
+        "wm_ms": 500
+      }
+    },
+    {
+      "name": "refusal",
+      "frame": {
+        "deck": "error",
+        "code": "resume_refused",
+        "message": "resume token expired",
+        "why": "expired"
+      },
+      "closeCode": 4003
+    }
+  ],
+  "stitching": [
+    {
+      "name": "Latin seam: the resumed segment's text begins with the separator",
+      "keptBefore": "w1 w2 w3",
+      "segmentFrames": [
+        {
+          "text": " w4",
+          "stable_len": 0,
+          "fin_len": 0
+        },
+        {
+          "text": " w4 w5",
+          "stable_len": 6,
+          "fin_len": 6
+        }
+      ],
+      "expectedText": "w1 w2 w3 w4 w5",
+      "expectedStableLen": 14,
+      "expectedFinLen": 14
+    },
+    {
+      "name": "CJK seam: no separator",
+      "keptBefore": "你好",
+      "segmentFrames": [
+        {
+          "text": "世界",
+          "stable_len": 2,
+          "fin_len": 2
+        }
+      ],
+      "expectedText": "你好世界",
+      "expectedStableLen": 4,
+      "expectedFinLen": 4
+    }
+  ],
+  "clientRules": {
+    "keepOnDrop": "what earlier segments kept + the latest text frame's text.slice(0, fin_len), with fin_len taken from the frame that carried the latest rt (0 for a token from ready): text past it is re-recognized from the replay",
+    "fromMs": "max(0, the latest rt's wm_ms - 300), within [rt wm_ms - 1500, rt wm_ms]; replay the session audio from there",
+    "priorTail": "the last <= 500 code points of the kept text (omitted when it is empty); prior_chars: its full UTF-16 length",
+    "concatenate": "kept + frame.text; stable_len and fin_len offset by kept.length",
+    "tokenRefresh": "a text frame with text \"\" while the segment has shown nothing only refreshes rt: keep showing the last snapshot",
+    "lease": "ready.lease of the latest resumed segment (segment 0: session_id) is what an HTTP fallback supersedes, with that segment's latest rt"
+  }
+}
+"""
+
+/** `ws-v2-resume.vectors.json` as vendored. */
+internal val HOLT_WS_V2_RESUME_VECTORS_JSON: String = arrayOf(HOLT_WS_V2_RESUME_VECTORS_JSON_0).joinToString("")
+
 /** Every vendored vectors file by name. */
 internal val HOLT_DICTATION_VECTOR_FILES: Map<String, String> =
     linkedMapOf(
@@ -3439,4 +4099,5 @@ internal val HOLT_DICTATION_VECTOR_FILES: Map<String, String> =
     "policy-and-urls.vectors.json" to HOLT_POLICY_AND_URLS_VECTORS_JSON,
     "retention-buffer.vectors.json" to HOLT_RETENTION_BUFFER_VECTORS_JSON,
     "ws-v2-protocol.vectors.json" to HOLT_WS_V2_PROTOCOL_VECTORS_JSON,
+    "ws-v2-resume.vectors.json" to HOLT_WS_V2_RESUME_VECTORS_JSON,
     )
