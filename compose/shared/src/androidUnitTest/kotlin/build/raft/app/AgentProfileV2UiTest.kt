@@ -265,7 +265,7 @@ class AgentProfileV2UiTest {
                     machineStatusRow = {
                         MembersMachineStatusRow.Machine(
                             online = true,
-                            runLabel = MembersMachineRunLabel.ComputerOnline("1.4.2"),
+                            runLabel = MembersMachineRunLabel.ComputerVersion("1.4.2"),
                         )
                     },
                     offlineComputerInputs = MembersAgentOfflineComputerInputs(machines = listOf(sampleComputer())),
@@ -396,7 +396,7 @@ class AgentProfileV2UiTest {
                         machineStatusRow =
                             MembersMachineStatusRow.Machine(
                                 online = true,
-                                runLabel = MembersMachineRunLabel.ComputerOnline("1.4.2"),
+                                runLabel = MembersMachineRunLabel.ComputerVersion("1.4.2"),
                             ),
                         computer = sampleComputer(),
                         agentsOnComputerCount = 2,
