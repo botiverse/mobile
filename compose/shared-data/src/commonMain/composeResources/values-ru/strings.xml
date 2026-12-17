@@ -6888,6 +6888,11 @@
     <string name="task_status_notice_moved">%1$s: задача #%2$s «%3$s» перемещена в «%4$s»</string>
     <string name="task_status_notice_backlog">%1$s: задача #%2$s перемещена в «%3$s»</string>
     <string name="task_status_notice_backlog_reason">%1$s: задача #%2$s перемещена в «%3$s»: %4$s</string>
+    <string name="channel_membership_notice_added">Участник %1$s добавлен в этот канал</string>
+    <string name="channel_membership_notice_removed">Участник %1$s удалён из этого канала</string>
+    <string name="channel_membership_notice_joined">Участник %1$s присоединился к этому каналу</string>
+    <string name="channel_membership_notice_joined_as_guest">Гость %1$s присоединился к этому каналу</string>
+    <string name="channel_rename_notice_renamed">%1$s: канал переименован с #%2$s на #%3$s</string>
     <string name="agent_migration_notice_support_ref">Идентификатор переноса для поддержки: %1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d секунда</string>
     <string name="system_notice_duration_seconds_other">%1$d секунды</string>

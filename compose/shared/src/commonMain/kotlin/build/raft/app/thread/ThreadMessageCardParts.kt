@@ -41,7 +41,11 @@ import build.raft.app.markdown.RaftTaskStatusPixel
 import build.raft.app.markdown.raftTaskStatusOutline
 import build.raft.app.markdown.raftTaskStatusPixelStyle
 import build.raft.app.messages
+import build.raft.app.data.CHANNEL_MEMBERSHIP_NOTICE_KIND
+import build.raft.app.data.CHANNEL_RENAME_NOTICE_KIND
 import build.raft.app.data.isChannelAnnouncementNoticeMetadataKey
+import build.raft.app.data.isChannelMembershipNoticeMetadataKey
+import build.raft.app.data.isChannelRenameNoticeMetadataKey
 import build.raft.app.data.isTaskAmendNoticeMetadataKey
 import build.raft.app.data.isTaskAssignmentNoticeMetadataKey
 import build.raft.app.data.isTaskStatusNoticeMetadataKey
@@ -1645,10 +1649,12 @@ internal fun RaftThreadMessageItem.expandedSystemDetails(): String =
         systemEventType?.takeIf { it.isNotBlank() }?.let { add("Type: ${it.sanitizeThreadSystemText()}") }
         val typedSystemNotice =
             metadata[SystemNoticeMetadataKind] == SYSTEM_NOTICE_KIND ||
-                metadata[SystemNoticeMetadataKind] == TASK_STATUS_NOTICE_KIND
+                metadata[SystemNoticeMetadataKind] == TASK_STATUS_NOTICE_KIND ||
+                metadata[SystemNoticeMetadataKind] == CHANNEL_MEMBERSHIP_NOTICE_KIND ||
+                metadata[SystemNoticeMetadataKind] == CHANNEL_RENAME_NOTICE_KIND
         metadata.entries.sortedBy { it.key }.forEach { (key, value) ->
             if (typedSystemNotice && key in SystemNoticeShapeKeys) return@forEach
-            if (key.isNotBlank() && value.isNotBlank() && !isChannelAnnouncementNoticeMetadataKey(key) && !isTaskAssignmentNoticeMetadataKey(key) && !isTaskAmendNoticeMetadataKey(key) && !isTaskStatusNoticeMetadataKey(key) && !isDeliveryHoldNoticeMetadataKey(key) && !isDelegatedReceiptMetadataKey(key) && !isSystemNoticeMetadataKey(key) && !isMessageUiMetadataKey(key) && !isVoiceCallRecordMetadataKey(key)) {
+            if (key.isNotBlank() && value.isNotBlank() && !isChannelAnnouncementNoticeMetadataKey(key) && !isChannelMembershipNoticeMetadataKey(key) && !isChannelRenameNoticeMetadataKey(key) && !isTaskAssignmentNoticeMetadataKey(key) && !isTaskAmendNoticeMetadataKey(key) && !isTaskStatusNoticeMetadataKey(key) && !isDeliveryHoldNoticeMetadataKey(key) && !isDelegatedReceiptMetadataKey(key) && !isSystemNoticeMetadataKey(key) && !isMessageUiMetadataKey(key) && !isVoiceCallRecordMetadataKey(key)) {
                 add("${key.sanitizeThreadSystemText()}: ${value.sanitizeThreadSystemText()}")
             }
         }

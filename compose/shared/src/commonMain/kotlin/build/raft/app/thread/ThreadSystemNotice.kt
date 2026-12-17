@@ -3,8 +3,12 @@ package build.raft.app.thread
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import build.raft.app.channelAnnouncementNoticeLine
+import build.raft.app.data.ActionCardSpecEntityRef
 import build.raft.app.data.AgentMigrationStarterNotice
 import build.raft.app.data.ChannelAnnouncementNotice
+import build.raft.app.data.ChannelMembershipNotice
+import build.raft.app.data.ChannelMembershipNoticeAction
+import build.raft.app.data.ChannelRenameNotice
 import build.raft.app.data.DeliveryHoldNotice
 import build.raft.app.data.SystemNotice
 import build.raft.app.data.SystemNoticeDurationParts
@@ -15,6 +19,8 @@ import build.raft.app.data.TaskStatusNotice
 import build.raft.app.data.TaskStatusNoticeStatus
 import build.raft.app.data.actionCardDisplayLocale
 import build.raft.app.data.channelAnnouncementNoticeOf
+import build.raft.app.data.channelMembershipNoticeOf
+import build.raft.app.data.channelRenameNoticeOf
 import build.raft.app.data.claimOrUnassignLine
 import build.raft.app.data.deliveryHoldNoticeOf
 import build.raft.app.data.readAgentMigrationStarterNotice
@@ -133,6 +139,60 @@ internal fun taskStatusNoticeLine(notice: TaskStatusNotice): String {
     return if (glyph != null) "$glyph $line" else line
 }
 
+/**
+ * Resolves a typed system notice entity's display name strictly within the viewer's own server
+ * (matching web `useSystemNoticeEntityName`: never reads the local roster when `viewerServerId`
+ * is absent/blank or when the ref names a different server, and falls back on blank lookup results).
+ */
+private fun resolveTypedSystemNoticeEntityName(
+    ref: ActionCardSpecEntityRef,
+    names: ThreadActionCardNameLookup,
+    viewerServerId: String?,
+): String {
+    val cleanViewerServerId = viewerServerId?.trim()?.takeIf { it.isNotEmpty() } ?: return ref.fallback
+    val cleanRefServerId = ref.serverId?.trim()?.takeIf { it.isNotEmpty() }
+    if (cleanRefServerId != null && cleanRefServerId != cleanViewerServerId) return ref.fallback
+    return names.actionCardSpecEntityName(ref, cleanRefServerId, cleanViewerServerId)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?: ref.fallback
+}
+
+/**
+ * A channel membership line ("@carol was added to this channel.", "@ada joined this channel.") in
+ * the reader's language from its `channel-membership` structure (botiverse/slock #19388, web
+ * `channelMembershipNoticeLine`). The subject is named from the local server roster first
+ * (enforcing cross-server `serverId` isolation), else by fallback.
+ */
+@Composable
+internal fun channelMembershipNoticeLine(notice: ChannelMembershipNotice): String {
+    val names = LocalThreadActionCardNames.current
+    val viewerServerId = LocalThreadViewerServerId.current
+    val subjectName = resolveTypedSystemNoticeEntityName(notice.subject.toEntityRef(), names, viewerServerId)
+    val resource =
+        when (notice.action) {
+            ChannelMembershipNoticeAction.Added -> Res.string.channel_membership_notice_added
+            ChannelMembershipNoticeAction.Removed -> Res.string.channel_membership_notice_removed
+            ChannelMembershipNoticeAction.Joined -> Res.string.channel_membership_notice_joined
+            ChannelMembershipNoticeAction.JoinedAsGuest -> Res.string.channel_membership_notice_joined_as_guest
+        }
+    return stringResource(resource, subjectName)
+}
+
+/**
+ * A channel rename line ("@alice renamed this channel from #old to #new.") in the reader's
+ * language from its `channel-rename` structure (botiverse/slock #19388, web
+ * `channelRenameNoticeLine`). The actor is named from the local server roster first, else by
+ * fallback.
+ */
+@Composable
+internal fun channelRenameNoticeLine(notice: ChannelRenameNotice): String {
+    val names = LocalThreadActionCardNames.current
+    val viewerServerId = LocalThreadViewerServerId.current
+    val actorName = resolveTypedSystemNoticeEntityName(notice.actor.toEntityRef(), names, viewerServerId)
+    return stringResource(Res.string.channel_rename_notice_renamed, actorName, notice.oldName, notice.newName)
+}
+
 internal data class ResolvedLocalizedSystemNotice(
     val text: String,
     val appendExpandedDetails: Boolean,
@@ -140,6 +200,8 @@ internal data class ResolvedLocalizedSystemNotice(
 
 private data class ParsedLocalizedSystemNotice(
     val announcement: ChannelAnnouncementNotice?,
+    val membership: ChannelMembershipNotice?,
+    val rename: ChannelRenameNotice?,
     val taskAmend: TaskAmendNotice?,
     val taskAssignmentLine: TaskAssignmentLine?,
     val taskStatus: TaskStatusNotice?,
@@ -151,8 +213,9 @@ private data class ParsedLocalizedSystemNotice(
 /**
  * Resolves a system message's localized display text from its structured metadata (or the legacy
  * three-line migration shape when metadata is empty), matching web `MessageItem.tsx` precedence:
- * `channel-announcement` -> `task-amend` -> `task-assignment` (claim/release/unassign) ->
- * `task-status` -> `delivery-hold-notice` -> `system-notice` -> legacy 3-line migration split.
+ * `channel-announcement` -> `channel-membership` -> `channel-rename` -> `task-amend` ->
+ * `task-assignment` (claim/release/unassign) -> `task-status` -> `delivery-hold-notice` ->
+ * `system-notice` -> legacy 3-line migration split.
  * Returns null when the stored English text should be shown verbatim.
  */
 @Composable
@@ -169,6 +232,8 @@ internal fun resolveLocalizedSystemNotice(
             val systemNotice = if (isSystem) systemNoticeOf(metadata) else null
             ParsedLocalizedSystemNotice(
                 announcement = channelAnnouncementNoticeOf(metadata),
+                membership = if (isSystem) channelMembershipNoticeOf(metadata) else null,
+                rename = if (isSystem) channelRenameNoticeOf(metadata) else null,
                 taskAmend = taskAmendNoticeOf(metadata),
                 taskAssignmentLine = if (isSystem) taskAssignmentNoticeOf(metadata)?.claimOrUnassignLine() else null,
                 taskStatus = if (isSystem) taskStatusNoticeOf(metadata) else null,
@@ -186,6 +251,18 @@ internal fun resolveLocalizedSystemNotice(
         return ResolvedLocalizedSystemNotice(
             text = channelAnnouncementNoticeLine(it, isDm = isDm),
             appendExpandedDetails = false,
+        )
+    }
+    parsed.membership?.let {
+        return ResolvedLocalizedSystemNotice(
+            text = channelMembershipNoticeLine(it),
+            appendExpandedDetails = true,
+        )
+    }
+    parsed.rename?.let {
+        return ResolvedLocalizedSystemNotice(
+            text = channelRenameNoticeLine(it),
+            appendExpandedDetails = true,
         )
     }
     parsed.taskAmend?.let {

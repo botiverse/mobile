@@ -1,0 +1,340 @@
+{
+  "contract": "channel-membership.v1",
+  "cases": [
+    {
+      "name": "human_added",
+      "verdict": "accept",
+      "metadata": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "added",
+        "subject": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "carol"
+        }
+      },
+      "parsed": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "added",
+        "subject": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "carol"
+        }
+      },
+      "english": "@carol was added to this channel."
+    },
+    {
+      "name": "agent_added_with_server_id",
+      "verdict": "accept",
+      "metadata": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "added",
+        "subject": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "serverId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "fallback": "ada"
+        }
+      },
+      "parsed": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "added",
+        "subject": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "serverId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "fallback": "ada"
+        }
+      },
+      "english": "@ada was added to this channel."
+    },
+    {
+      "name": "agent_removed_with_unknown_key_ignored",
+      "verdict": "accept",
+      "metadata": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "removed",
+        "subject": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "ada",
+          "futureSubjectKey": true
+        },
+        "futureTopLevelKey": "ignored"
+      },
+      "parsed": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "removed",
+        "subject": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "ada"
+        }
+      },
+      "english": "@ada was removed from this channel."
+    },
+    {
+      "name": "agent_joined",
+      "verdict": "accept",
+      "metadata": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "joined",
+        "subject": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "serverId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "fallback": "ada"
+        }
+      },
+      "parsed": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "joined",
+        "subject": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "serverId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "fallback": "ada"
+        }
+      },
+      "english": "@ada joined this channel."
+    },
+    {
+      "name": "human_joined_as_guest",
+      "verdict": "accept",
+      "metadata": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "joined_as_guest",
+        "subject": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "guest-carol"
+        }
+      },
+      "parsed": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "joined_as_guest",
+        "subject": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "guest-carol"
+        }
+      },
+      "english": "@guest-carol joined as a guest."
+    },
+    {
+      "name": "refuse_other_kind",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "task-status",
+        "version": 1,
+        "action": "added",
+        "subject": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "carol"
+        }
+      }
+    },
+    {
+      "name": "refuse_unknown_version",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-membership",
+        "version": 2,
+        "action": "added",
+        "subject": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "carol"
+        }
+      }
+    },
+    {
+      "name": "refuse_unknown_action",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "left",
+        "subject": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "carol"
+        }
+      }
+    },
+    {
+      "name": "refuse_agent_joined_as_guest",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "joined_as_guest",
+        "subject": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "ada"
+        }
+      }
+    },
+    {
+      "name": "refuse_bare_name_subject",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "added",
+        "subject": "carol"
+      }
+    },
+    {
+      "name": "refuse_uppercase_uuid",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "added",
+        "subject": {
+          "kind": "user",
+          "id": "9B1D2C3E-4F5A-4B6C-8D7E-0F1A2B3C4D5E",
+          "fallback": "carol"
+        }
+      }
+    },
+    {
+      "name": "refuse_bad_server_id",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "added",
+        "subject": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "serverId": "not-a-uuid",
+          "fallback": "ada"
+        }
+      }
+    },
+    {
+      "name": "refuse_leading_at_in_fallback",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "added",
+        "subject": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "@carol"
+        }
+      }
+    },
+    {
+      "name": "refuse_multiline_fallback",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "added",
+        "subject": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "carol\nsecond"
+        }
+      }
+    },
+    {
+      "name": "refuse_blank_fallback",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "added",
+        "subject": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "   "
+        }
+      }
+    },
+    {
+      "name": "refuse_channel_subject_kind",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "added",
+        "subject": {
+          "kind": "channel",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "general"
+        }
+      }
+    },
+    {
+      "name": "accept_500_astral_code_points",
+      "verdict": "accept",
+      "metadata": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "added",
+        "subject": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        }
+      },
+      "parsed": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "added",
+        "subject": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        }
+      },
+      "english": "@😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 was added to this channel."
+    },
+    {
+      "name": "refuse_501_astral_code_points",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "added",
+        "subject": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        }
+      }
+    },
+    {
+      "name": "refuse_leading_space_at_fallback",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-membership",
+        "version": 1,
+        "action": "added",
+        "subject": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": " @carol"
+        }
+      }
+    }
+  ]
+}

@@ -7049,6 +7049,11 @@
     <string name="task_status_notice_moved">%1$s が #%2$s「%3$s」を%4$sに移動しました</string>
     <string name="task_status_notice_backlog">%1$s が #%2$s を%3$sに移動しました</string>
     <string name="task_status_notice_backlog_reason">%1$s が #%2$s を%3$sに移動しました：%4$s</string>
+    <string name="channel_membership_notice_added">%1$s がこのチャンネルに追加されました</string>
+    <string name="channel_membership_notice_removed">%1$s がこのチャンネルから削除されました</string>
+    <string name="channel_membership_notice_joined">%1$s がこのチャンネルに参加しました</string>
+    <string name="channel_membership_notice_joined_as_guest">%1$s がゲストとして参加しました</string>
+    <string name="channel_rename_notice_renamed">%1$s がチャンネル名を #%2$s から #%3$s に変更しました</string>
     <string name="agent_migration_notice_support_ref">移行サポート番号：%1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d 秒</string>
     <string name="system_notice_duration_seconds_other">%1$d 秒</string>
