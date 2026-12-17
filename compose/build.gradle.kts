@@ -222,6 +222,222 @@ if (raftComposeUiPatchOn) {
     }
 }
 
+// CMP-11242 (iOS 1.41.0 SIGABRT on late setMarkedText on inactive BasicTextFieldInputDelegate):
+// every configuration of every project that resolves the Compose Foundation iOS platform klibs at
+// the patch base version gets the patched build instead
+// (third_party/compose-foundation-ios-1.13.0/README.md). Kotlin Multiplatform reaches these
+// modules through the root `org.jetbrains.compose.foundation:foundation` module's `available-at`
+// redirect; that redirect is an ordinary dependency edge in Gradle's graph, so this rule rewrites
+// it like a direct dependency. The root `foundation` module, `foundation-layout`, Android/desktop
+// targets and everything else stay on the official release (or the separate Android foundation
+// patch). The versions and klib SHA-256s live in gradle.properties
+// (raft.composeFoundationIosPatch.*); scripts/ci/check_compose_foundation_ios_patch_pin.py fails
+// CI once composePlugin moves off the base. `:verifyComposeFoundationIosPatch` (below) proves the
+// rule took effect.
+val raftComposeFoundationIosPatchReadme = "third_party/compose-foundation-ios-1.13.0/README.md"
+val raftComposeFoundationIosPatchBase = providers.gradleProperty("raft.composeFoundationIosPatch.base").orNull
+val raftComposeFoundationIosPatchVersion = providers.gradleProperty("raft.composeFoundationIosPatch.version").orNull
+val raftComposeFoundationIosPatchOn =
+    raftComposeFoundationIosPatchBase != null && raftComposeFoundationIosPatchVersion != null
+// Kotlin/Native target name -> the Compose Foundation platform module (patched klib) it links.
+val raftComposeFoundationIosPatchModules = mapOf(
+    "ios_arm64" to "foundation-iosarm64",
+    "ios_simulator_arm64" to "foundation-iossimulatorarm64",
+)
+if (raftComposeFoundationIosPatchOn) {
+    val patchedModules = raftComposeFoundationIosPatchModules.values.toSet()
+    allprojects {
+        configurations.configureEach {
+            resolutionStrategy.eachDependency {
+                if (requested.group == "org.jetbrains.compose.foundation" &&
+                    requested.name in patchedModules &&
+                    requested.version == raftComposeFoundationIosPatchBase
+                ) {
+                    useVersion(raftComposeFoundationIosPatchVersion!!)
+                    because("CMP-11242 fix, see $raftComposeFoundationIosPatchReadme")
+                }
+            }
+        }
+    }
+}
+
+// Fails the build unless every iOS klib configuration and iOS link task resolves the patched
+// Compose Foundation klibs, byte for byte. Per Kotlin Multiplatform project with iOS targets, a
+// `verifyComposeFoundationIosPatch` task resolves, for each iOS target:
+// - every compilation's klib configuration (`<target>CompileKlibraries` for main,
+//   `<target>TestCompileKlibraries` for test):
+//   org.jetbrains.compose.foundation:foundation-ios* may resolve only at
+//   raft.composeFoundationIosPatch.version, the target's module must be there whenever the root
+//   `foundation` is (always in :shared), and its klib must match
+//   raft.composeFoundationIosPatch.sha256.<module>;
+// - the libraries and export libraries of every binary's link task (the cocoapods `pod`
+//   framework: linkPod{Debug,Release}FrameworkIos*): the klib files the linker gets must be the
+//   patched ones (file name and SHA-256), and in :shared the target's klib must be among them.
+// Every iOS link task depends on it, so no framework links without the check. With the pin
+// properties absent it only logs "pin off". CI also runs `:verifyComposeFoundationIosPatch`
+// explicitly in test.yml (iOS compile), ios-release.yml and ios-simulator-app.yml.
+tasks.register("verifyComposeFoundationIosPatch") {
+    group = "verification"
+    description = "Checks that iOS builds resolve the CMP-11242 patched Compose Foundation klibs ($raftComposeFoundationIosPatchReadme)."
+    val pinOn = raftComposeFoundationIosPatchOn
+    doLast {
+        if (!pinOn) {
+            logger.lifecycle(
+                "verifyComposeFoundationIosPatch: pin off (no raft.composeFoundationIosPatch.* in gradle.properties)"
+            )
+        }
+    }
+}
+if (raftComposeFoundationIosPatchOn) {
+    val patchedVersion = raftComposeFoundationIosPatchVersion!!
+    val readme = raftComposeFoundationIosPatchReadme
+    val targetModules = raftComposeFoundationIosPatchModules
+    val expectedSha256 = targetModules.values.associateWith { module ->
+        val key = "raft.composeFoundationIosPatch.sha256.$module"
+        val value = providers.gradleProperty(key).orNull?.trim()?.lowercase()
+        require(value != null && Regex("[0-9a-f]{64}").matches(value)) {
+            "gradle.properties: $key must be the 64-hex SHA-256 of $module-$patchedVersion.klib ($readme)"
+        }
+        value
+    }
+    fun sha256(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(1 shl 16)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+    allprojects {
+        val projectPath = path
+        // :shared links the app framework, so every iOS configuration / link task there must
+        // carry the patched klib; elsewhere only projects that resolve the root `foundation` must.
+        val anchor = projectPath == ":shared"
+        plugins.withId("org.jetbrains.kotlin.multiplatform") {
+            val task = tasks.register("verifyComposeFoundationIosPatch") {
+                group = "verification"
+                description = "Checks this project's iOS klibs are the CMP-11242 patched Compose Foundation ($readme)."
+                // (label, module this target must link, configuration)
+                val configs = mutableListOf<Triple<String, String, Configuration>>()
+                // (label, module this target must link, klib files the link task passes on)
+                val links = mutableListOf<Triple<String, String, FileCollection>>()
+                val kotlin = project.extensions.getByType(
+                    org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension::class.java
+                )
+                kotlin.targets.withType(org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget::class.java)
+                    .forEach { target ->
+                        val module = targetModules[target.konanTarget.name] ?: return@forEach
+                        target.compilations.forEach { compilation ->
+                            val name = compilation.compileDependencyConfigurationName
+                            configs += Triple("$projectPath:$name", module, project.configurations.getByName(name))
+                        }
+                        target.binaries.forEach { binary ->
+                            val link = binary.linkTaskProvider.get()
+                            val linked = project.files(link.libraries, link.exportLibraries)
+                            // Run after whatever produces those files (e.g. downloadKotlinNativeDistribution,
+                            // other projects' klibs); reading them earlier is an error in Gradle 9.
+                            dependsOn(linked)
+                            links += Triple("$projectPath:${link.name}", module, linked)
+                        }
+                    }
+                doLast {
+                    val errors = mutableListOf<String>()
+                    var checked = 0
+                    fun checkKlib(label: String, module: String, file: File) {
+                        val actual = sha256(file)
+                        if (actual != expectedSha256.getValue(module)) {
+                            errors += "$label: $module klib ${file.name} has SHA-256 $actual, expected " +
+                                "${expectedSha256.getValue(module)} (raft.composeFoundationIosPatch.sha256.$module). " +
+                                "The artifact repository served different bytes than the published patched build."
+                        }
+                    }
+                    configs.forEach { (label, module, configuration) ->
+                        checked++
+                        val components = configuration.incoming.resolutionResult.allComponents
+                            .mapNotNull { it.id as? org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+                            .filter { it.group == "org.jetbrains.compose.foundation" }
+                        val hasRootFoundation = components.any { it.module == "foundation" }
+                        val platform = components.filter { it.module in targetModules.values }
+                        platform.filter { it.version != patchedVersion }.forEach {
+                            errors += "$label resolved ${it.displayName}, not $patchedVersion: the CMP-11242 pin did not apply."
+                        }
+                        if ((anchor || hasRootFoundation) && platform.none { it.module == module }) {
+                            errors += "$label has no org.jetbrains.compose.foundation:$module at all" +
+                                (if (hasRootFoundation) " although it resolves the root foundation module" else "") + "."
+                        }
+                        // Only the two platform modules' klibs: nothing else is downloaded, and
+                        // project artifacts (task outputs not built yet) are never touched.
+                        configuration.incoming.artifactView {
+                            componentFilter {
+                                it is org.gradle.api.artifacts.component.ModuleComponentIdentifier &&
+                                    it.group == "org.jetbrains.compose.foundation" && it.module in targetModules.values
+                            }
+                        }.artifacts.artifacts.forEach { artifact ->
+                            val id = artifact.id.componentIdentifier as org.gradle.api.artifacts.component.ModuleComponentIdentifier
+                            if (id.version == patchedVersion) checkKlib(label, id.module, artifact.file)
+                        }
+                    }
+                    // A link task only sees files. Gradle's module cache keeps a klib at
+                    // .../<group>/<module>/<version>/<hash>/<file>; the file is named after the
+                    // .module's file name (foundation-iosArm64Main-<version>.klib), not the URL.
+                    val looksLikeFoundationKlib = Regex("""foundation-ios(arm64|simulatorarm64)(main)?-.*""")
+                    links.forEach { (label, module, files) ->
+                        checked++
+                        var found = false
+                        files.files.forEach { file ->
+                            val versionDir: File? = file.parentFile?.parentFile
+                            val moduleDir: File? = versionDir?.parentFile
+                            val cachedModule: String? = moduleDir?.name
+                                ?.takeIf { moduleDir?.parentFile?.name == "org.jetbrains.compose.foundation" }
+                                ?.takeIf { it in targetModules.values }
+                            if (cachedModule != null) {
+                                val version = versionDir?.name
+                                if (version != patchedVersion) {
+                                    errors += "$label links org.jetbrains.compose.foundation:$cachedModule:$version " +
+                                        "(${file.name}), not $patchedVersion: the CMP-11242 pin did not apply."
+                                } else if (!file.isFile) {
+                                    errors += "$label links ${file.path}, which is not a klib file."
+                                } else {
+                                    checkKlib(label, cachedModule, file)
+                                    if (cachedModule == module) found = true
+                                }
+                            } else if (looksLikeFoundationKlib.matches(file.name.lowercase())) {
+                                errors += "$label links ${file.path}, a Compose Foundation iOS klib outside Gradle's " +
+                                    "module cache layout; cannot tell its version."
+                            }
+                        }
+                        if (anchor && !found) {
+                            errors += "$label does not link org.jetbrains.compose.foundation:$module:$patchedVersion."
+                        }
+                    }
+                    if (errors.isNotEmpty()) {
+                        throw GradleException(
+                            "CMP-11242 Compose Foundation iOS patch check failed ($readme):\n" +
+                                errors.joinToString("\n") { "  - $it" }
+                        )
+                    }
+                    logger.lifecycle(
+                        "verifyComposeFoundationIosPatch $projectPath: $checked iOS configurations/link tasks use $patchedVersion"
+                    )
+                }
+            }
+            rootProject.tasks.named("verifyComposeFoundationIosPatch") { dependsOn(task) }
+            // Every iOS link (Xcode's nested syncFramework included) runs the check first.
+            project.extensions.getByType(org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension::class.java)
+                .targets.withType(org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget::class.java)
+                .configureEach {
+                    if (konanTarget.name in targetModules) {
+                        binaries.configureEach { linkTaskProvider.configure { dependsOn(task) } }
+                    }
+                }
+        }
+    }
+}
+
 // iOS SIGABRT in SkTypeface_Mac::onCharsToGlyphs while laying out a formula (Hands 4048b989,
 // f67238e4, 09e9da2a): latex-renderer's Apple glyph measuring called Skiko's
 // Font.measureTextWidth(String), which on Kotlin/Native reads a UTF-8 buffer as UTF-16. Every

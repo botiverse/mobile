@@ -387,16 +387,16 @@ jobs:
         working-directory: compose/iosApp
         run: pod install
 
-      # For Release builds, run :verifyComposeUiPatch + :shared:compileKotlinIosSimulatorArm64
-      # in its own --no-daemon JVM so the Release LTO link step starts with a completely fresh
-      # heap (same OOM guard as ios-release.yml).
-      - name: Verify Compose UI patch and compile iosSimulatorArm64 klibs (Release)
+      # For Release builds, run :verifyComposeUiPatch + :verifyComposeFoundationIosPatch +
+      # :shared:compileKotlinIosSimulatorArm64 in its own --no-daemon JVM so the Release LTO link
+      # step starts with a completely fresh heap (same OOM guard as ios-release.yml).
+      - name: Verify Compose iOS patches and compile iosSimulatorArm64 klibs (Release)
         if: ${{ steps.config.outputs.configuration == 'Release' }}
         working-directory: compose
         env:
           GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dkotlin.compiler.execution.strategy=in-process"
         run: |
-          ./gradlew :verifyComposeUiPatch :shared:compileKotlinIosSimulatorArm64 \
+          ./gradlew :verifyComposeUiPatch :verifyComposeFoundationIosPatch :shared:compileKotlinIosSimulatorArm64 \
             --no-daemon \
             --console=plain \
             --max-workers=1 \
@@ -414,7 +414,8 @@ jobs:
           ARCHS_INPUT: ${{ inputs.archs }}
           BUILD_CONFIG: ${{ steps.config.outputs.configuration }}
         run: |
-          # :verifyComposeUiPatch: the CMP-10674 patched Compose UI klibs (compose/build.gradle.kts).
+          # :verifyComposeUiPatch (CMP-10674) and :verifyComposeFoundationIosPatch (CMP-11242):
+          # the patched Compose iOS klibs (compose/build.gradle.kts).
           if [ "$BUILD_CONFIG" = "Release" ]; then
             export GRADLE_OPTS="-Dorg.gradle.daemon=false -Dkotlin.compiler.execution.strategy=in-process"
             ./gradlew :shared:syncFramework \
@@ -426,7 +427,7 @@ jobs:
               --max-workers=1 \
               --stacktrace
           else
-            ./gradlew :verifyComposeUiPatch :shared:syncFramework \
+            ./gradlew :verifyComposeUiPatch :verifyComposeFoundationIosPatch :shared:syncFramework \
               -Pkotlin.native.cocoapods.platform=iphonesimulator \
               -Pkotlin.native.cocoapods.archs="${ARCHS_INPUT:-arm64}" \
               -Pkotlin.native.cocoapods.configuration=Debug \
