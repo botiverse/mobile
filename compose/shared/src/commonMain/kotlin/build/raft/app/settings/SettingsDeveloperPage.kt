@@ -13,6 +13,7 @@ import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.DEVELOPER_ACTION_API_ENVIRONMENT
+import build.raft.app.data.MOBILE_IOS_NATIVE_TEXT_INPUT_FEATURE_FLAG_KEY
 import build.raft.app.data.SharedSettingsActionState
 import build.raft.app.data.SharedSettingsAboutSnapshot
 import build.raft.app.data.SharedSettingsApiEnvironmentOption
@@ -824,7 +825,7 @@ internal fun SharedSettingsDiagnosticsSnapshot.toLocalFeatureOverridesPayload():
                                 key = openLocalFeatureOverrideAction(flag.key),
                                 iconName = RaftLucideIconName.SlidersHorizontal,
                                 title = flag.localFeatureOverrideDisplayName(),
-                                detail = flag.key,
+                                detail = flag.localFeatureOverrideDetailSubtitle(),
                                 copyValue = flag.key,
                                 status = flag.localFeatureOverrideFinalStatus(),
                                 enabled = true,
@@ -841,7 +842,7 @@ internal fun SharedSettingsDiagnosticFeatureFlagSnapshot.toLocalFeatureOverrideD
     return RaftSharedSettingsPayload(
         instanceId = "shared-shell-local-feature-override-$key",
         title = localFeatureOverrideDisplayName(),
-        detail = key,
+        detail = localFeatureOverrideDetailSubtitle(),
         heroIconName = RaftLucideIconName.SlidersHorizontal,
         heroLabel = localFeatureOverrideDisplayName(),
         sections =
@@ -941,13 +942,25 @@ internal fun SharedSettingsDiagnosticFeatureFlagSnapshot.toLocalFeatureOverrideD
     )
 }
 
-private fun SharedSettingsDiagnosticFeatureFlagSnapshot.localFeatureOverrideDisplayName(): String =
-    key
-        .replace(Regex("_v[0-9]+$"), "")
-        .split('_')
-        .filter { it.isNotBlank() }
-        .joinToString(" ")
-        .replaceFirstChar { it.uppercase() }
+internal fun SharedSettingsDiagnosticFeatureFlagSnapshot.localFeatureOverrideDisplayName(): String =
+    when (key) {
+        MOBILE_IOS_NATIVE_TEXT_INPUT_FEATURE_FLAG_KEY ->
+            "Apple Pencil Scribble / Native Text Input (iOS only)"
+        else ->
+            key
+                .replace(Regex("_v[0-9]+$"), "")
+                .split('_')
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+                .replaceFirstChar { it.uppercase() }
+    }
+
+internal fun SharedSettingsDiagnosticFeatureFlagSnapshot.localFeatureOverrideDetailSubtitle(): String =
+    when (key) {
+        MOBILE_IOS_NATIVE_TEXT_INPUT_FEATURE_FLAG_KEY ->
+            "$key · iOS/iPadOS only (no-op on Android/Desktop)"
+        else -> key
+    }
         .ifBlank { key }
 
 private fun SharedSettingsDiagnosticFeatureFlagSnapshot.localFeatureOverrideFinalStatus(): String =

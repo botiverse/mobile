@@ -3,6 +3,7 @@ package build.raft.app
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -18,9 +19,12 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.shell.RaftAppShellTopBarState
+import build.raft.app.shell.RaftServerMenuAnchor
 import build.raft.app.shell.RaftServerMenuSideColumnWidth
+import build.raft.app.shell.RaftServerMenuTopBarWidth
 import build.raft.app.shell.RaftSideColumnPosture
 import build.raft.app.shell.RaftSideColumnScaffold
+import build.raft.app.shell.raftServerMenuAnchorWidth
 import build.raft.designsystem.components.RaftMobileNavServerPopover
 import build.raft.designsystem.components.RaftMobileNavServerPopoverState
 import build.raft.designsystem.components.RaftSideActionColumnSide
@@ -159,6 +163,43 @@ class RaftSideColumnScaffoldUiTest {
             assertTrue(
                 abs(bellBounds.left.value - 92f) <= 1f,
                 "expected notification popover left edge at 92dp (84 + 8), got ${bellBounds.left}"
+            )
+        }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w900dp-h678dp-mdpi")
+    fun sideColumnServerPopoverNeverShrinksBelowTopBarMinWidth() =
+        runRobolectricComposeUiTest {
+            val posture =
+                RaftSideColumnPosture(
+                    sideColumn = true,
+                    stripEdge = RaftSideActionColumnSide.Right,
+                    stripWidth = 84.dp,
+                )
+            setContent {
+                RaftDesignSystemTheme {
+                    RaftSideColumnScaffold(posture) {
+                        val serverState = remember { RaftMobileNavServerPopoverState().apply { show() } }
+                        RaftMobileNavServerPopover(
+                            state = serverState,
+                            alignment = AbsoluteAlignment.BottomRight,
+                        ) {
+                            Box(
+                                Modifier
+                                    .raftServerMenuAnchorWidth(RaftServerMenuAnchor.SideColumn)
+                                    .testTag(SERVER_POPOVER)
+                            ) {
+                                Box(Modifier.width(40.dp).height(40.dp))
+                            }
+                        }
+                    }
+                }
+            }
+            val serverBounds = onNodeWithTag(SERVER_POPOVER).getUnclippedBoundsInRoot()
+            val width = serverBounds.right - serverBounds.left
+            assertTrue(
+                abs(width.value - RaftServerMenuTopBarWidth.value) <= 1f,
+                "expected SideColumn server popover to hold min width ${RaftServerMenuTopBarWidth}, got $width",
             )
         }
 

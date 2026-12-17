@@ -316,8 +316,14 @@ public class GameControllerPushToTalkController(
     private var trackedConversationKey: String? = currentConversationKey()
 
     public fun setHasConnectedController(connected: Boolean) {
-        if (stateFlow.value.hasConnectedController == connected) return
-        stateFlow.value = stateFlow.value.copy(hasConnectedController = connected)
+        val current = stateFlow.value
+        val cancelBind = !connected && current.bindModeActive
+        if (current.hasConnectedController == connected && !cancelBind) return
+        stateFlow.value =
+            current.copy(
+                hasConnectedController = connected,
+                bindModeActive = if (cancelBind) false else current.bindModeActive,
+            )
     }
 
     public fun startBindMode() {
@@ -539,11 +545,15 @@ public class GameControllerPushToTalkController(
     /** Safety Guard 1: controller disconnected while owning a hold or release flush -> cancel without auto-send. */
     public fun onControllerDisconnected(controllerKey: String? = null) {
         val current = stateFlow.value
-        if (!current.controllerOwnsSession) return
-        if (controllerKey != null && current.activeControllerKey != null && current.activeControllerKey != controllerKey) {
+        if (current.bindModeActive && (controllerKey == null || !current.hasConnectedController)) {
+            stateFlow.value = current.copy(bindModeActive = false)
+        }
+        val latest = stateFlow.value
+        if (!latest.controllerOwnsSession) return
+        if (controllerKey != null && latest.activeControllerKey != null && latest.activeControllerKey != controllerKey) {
             return
         }
-        invalidateOwnedSessionAndCancel(latchRelease = current.holding)
+        invalidateOwnedSessionAndCancel(latchRelease = latest.holding)
     }
 
     /** Safety Guard 2: app backgrounded while owning a hold or release flush -> cancel without auto-send. */
@@ -721,7 +731,11 @@ public object GameControllerPushToTalkRuntime {
     }
 
     public fun setHasConnectedController(connected: Boolean) {
+        val wasBindMode = controller.state.value.bindModeActive
         controller.setHasConnectedController(connected)
+        if (wasBindMode != controller.state.value.bindModeActive) {
+            notifyPlatformConfigObserver()
+        }
     }
 
     public fun startBindMode() {
@@ -842,7 +856,11 @@ public object GameControllerPushToTalkRuntime {
     }
 
     public fun onControllerDisconnected(controllerKey: String? = null) {
+        val wasBindMode = controller.state.value.bindModeActive
         controller.onControllerDisconnected(controllerKey)
+        if (wasBindMode != controller.state.value.bindModeActive) {
+            notifyPlatformConfigObserver()
+        }
     }
 
     public fun onAppForegroundChanged(foreground: Boolean) {

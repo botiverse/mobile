@@ -177,11 +177,31 @@ internal val RaftServerMenuTopBarWidth = 256.dp
  */
 internal val RaftServerMenuSideColumnWidth = 360.dp
 
+internal fun raftServerMenuAnchorMinWidth(anchor: RaftServerMenuAnchor): Dp? =
+    when (anchor) {
+        RaftServerMenuAnchor.BottomBar -> null
+        RaftServerMenuAnchor.SideColumn,
+        RaftServerMenuAnchor.TopBar,
+        RaftServerMenuAnchor.RailHeader,
+        -> RaftServerMenuTopBarWidth
+    }
+
 internal fun raftServerMenuAnchorMaxWidth(anchor: RaftServerMenuAnchor): Dp? =
     when (anchor) {
         RaftServerMenuAnchor.BottomBar -> null
         RaftServerMenuAnchor.SideColumn -> RaftServerMenuSideColumnWidth
         RaftServerMenuAnchor.TopBar, RaftServerMenuAnchor.RailHeader -> RaftServerMenuTopBarWidth
+    }
+
+internal fun Modifier.raftServerMenuAnchorWidth(anchor: RaftServerMenuAnchor): Modifier =
+    when (anchor) {
+        RaftServerMenuAnchor.BottomBar -> this
+        RaftServerMenuAnchor.SideColumn ->
+            widthIn(
+                min = RaftServerMenuTopBarWidth,
+                max = RaftServerMenuSideColumnWidth,
+            )
+        RaftServerMenuAnchor.TopBar, RaftServerMenuAnchor.RailHeader -> width(RaftServerMenuTopBarWidth)
     }
 
 /** Maximum server rows shown without internal scrolling in the phone server popover. */
@@ -363,13 +383,7 @@ internal fun RaftAppServerMenuOverlay(
                 RaftMobileNavServerPopoverContent(
                     modifier =
                         Modifier
-                            .then(
-                                when (anchor) {
-                                    RaftServerMenuAnchor.BottomBar -> Modifier
-                                    RaftServerMenuAnchor.SideColumn -> Modifier.widthIn(max = RaftServerMenuSideColumnWidth)
-                                    RaftServerMenuAnchor.TopBar, RaftServerMenuAnchor.RailHeader -> Modifier.width(RaftServerMenuTopBarWidth)
-                                }
-                            )
+                            .raftServerMenuAnchorWidth(anchor)
                             .raftFloatingContentClickTarget(),
                     paneTitle = if (editMode) editNavBarLabel else panelTitle,
                     preserveListNaturalHeight = isPhoneBottomBar,

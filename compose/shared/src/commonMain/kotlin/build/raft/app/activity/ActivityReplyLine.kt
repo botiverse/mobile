@@ -47,6 +47,7 @@ import build.raft.app.data.SharedActivitySenderProfile
 import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.InboxItem
 import build.raft.app.data.latestRepliesUnread
+import build.raft.app.data.resolveEffectiveActivityReplyLineFlag
 import build.raft.app.data.shownLatestReplies
 import build.raft.app.markdown.RaftMarkdownPreview
 import build.raft.app.markdown.markdownToPreview
@@ -55,7 +56,6 @@ import build.raft.app.members.rememberRaftJointActor
 import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MemberKind
 import build.raft.app.model.ServerId
-import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
 import build.raft.app.network.sync.DiagnosticFeatureFlagScope
 import build.raft.app.network.sync.DiagnosticFeatureFlagScopeKind
@@ -97,19 +97,12 @@ internal fun resolveActivityReplyLineFlag(
     serverFeatureFlags: SharedServerFeatureFlags?,
     registry: DiagnosticFeatureFlagOverrideRegistry,
     serverId: String?,
-): Boolean {
-    val normalizedServerId = serverId?.trim().orEmpty()
-    val serverEffective =
-        normalizedServerId.isNotEmpty() &&
-            serverFeatureFlags?.isActivityReplyLineEnabled(ServerId(normalizedServerId)) == true
-    val snapshot = registry.snapshot(ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY)
-    if (!snapshot.entitled) return serverEffective
-    return when (snapshot.mode) {
-        DiagnosticFeatureFlagOverrideMode.ForceOn -> true
-        DiagnosticFeatureFlagOverrideMode.ForceOff -> false
-        DiagnosticFeatureFlagOverrideMode.Server -> serverEffective
-    }
-}
+): Boolean =
+    resolveEffectiveActivityReplyLineFlag(
+        serverFeatureFlags = serverFeatureFlags,
+        registry = registry,
+        serverId = serverId,
+    )
 
 /** Records the diagnostics override decision off composition when diagnostics are entitled. */
 internal fun recordActivityReplyLineFlagDecision(
@@ -259,6 +252,7 @@ internal fun InboxItem.activityConversationReplyLine(
     senderProfiles: Map<String, SharedActivitySenderProfile>,
     muted: Boolean,
     latestHiddenForMe: Boolean,
+    dmPeersByPeerId: Map<String, ActivityConversationDmPeer> = context.dmPeersByPeerId,
 ): ActivityConversationReplyLine? {
     if (!context.activityReplyLineEnabled) return null
     if (kind != InboxItemKind.Channel && kind != InboxItemKind.DirectMessage) return null
@@ -274,7 +268,7 @@ internal fun InboxItem.activityConversationReplyLine(
         shown.repliers.map { ref ->
             ActivityConversationReplierFace(
                 key = "${ref.type.wireValue}:${ref.id}",
-                avatarIdentity = ref.toReplierAvatarIdentity(context, joint),
+                avatarIdentity = ref.toReplierAvatarIdentity(context, dmPeersByPeerId, joint),
             )
         }
     val directorySenderName =
@@ -286,6 +280,7 @@ internal fun InboxItem.activityConversationReplyLine(
                 senderType = shown.latest.senderType,
                 context = context,
                 senderProfiles = senderProfiles,
+                dmPeersByPeerId = dmPeersByPeerId,
             )
         }
     val preview =
@@ -308,6 +303,7 @@ internal fun InboxItem.activityConversationReplyLine(
 
 private fun LatestMessageReplierRef.toReplierAvatarIdentity(
     context: ActivityConversationListContext,
+    dmPeersByPeerId: Map<String, ActivityConversationDmPeer>,
     joint: Boolean,
 ): ActivitySenderAvatarIdentity {
     if (type == LatestMessageReplierType.ExternalProjection) {
@@ -324,9 +320,9 @@ private fun LatestMessageReplierRef.toReplierAvatarIdentity(
         when (type) {
             LatestMessageReplierType.Agent ->
                 context.liveAgentAvatarsById[id]
-                    ?: context.dmPeersByChannelId.values.firstOrNull { it.peerId == id }?.avatarWireValue
+                    ?: dmPeersByPeerId[id]?.avatarWireValue
             LatestMessageReplierType.User ->
-                context.dmPeersByChannelId.values.firstOrNull { it.peerId == id }?.avatarWireValue
+                dmPeersByPeerId[id]?.avatarWireValue
             LatestMessageReplierType.ExternalProjection -> null
         }
     return ActivitySenderAvatarIdentity(
@@ -343,6 +339,7 @@ private fun resolveReplierDirectoryName(
     senderType: LatestMessageReplierType,
     context: ActivityConversationListContext,
     senderProfiles: Map<String, SharedActivitySenderProfile>,
+    dmPeersByPeerId: Map<String, ActivityConversationDmPeer>,
 ): String? {
     if (senderType == LatestMessageReplierType.ExternalProjection) return null
     val agentName =
@@ -353,8 +350,7 @@ private fun resolveReplierDirectoryName(
         }
     val profileName = senderProfiles[senderId]?.displayName?.trim()?.takeIf { it.isNotEmpty() }
     val dmPeerName =
-        context.dmPeersByChannelId.values
-            .firstOrNull { it.peerId == senderId }
+        dmPeersByPeerId[senderId]
             ?.displayName
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
