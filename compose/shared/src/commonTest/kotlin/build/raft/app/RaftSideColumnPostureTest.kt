@@ -3,14 +3,21 @@ package build.raft.app
 import androidx.compose.ui.unit.dp
 import build.raft.app.compat.json.JSONArray
 import build.raft.app.compat.json.JSONObject
+import build.raft.app.shell.RaftSideColumnControls
+import build.raft.app.shell.RaftSideColumnHostState
 import build.raft.app.shell.RaftSideColumnPosture
+import build.raft.app.shell.raftDuoWideUsesVerticalTabBar
+import build.raft.app.shell.raftSideColumnSystemSymbol
 import build.raft.app.shell.toRaftAdaptivePaneEventOrNull
 import build.raft.app.shell.toRaftSideColumnPosture
+import build.raft.designsystem.components.RaftSideAction
 import build.raft.designsystem.components.RaftSideActionColumnSide
 import build.raft.designsystem.components.RaftSideColumnKeepOut
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 /**
  * iPhone Duo (raft-design #859): the side column mapped from the host's [RaftAdaptivePaneEvent].
@@ -123,5 +130,42 @@ class RaftSideColumnPostureTest {
             ),
             event.toRaftSideColumnPosture(),
         )
+    }
+
+    @Test
+    fun `inner landscape Duo wide layout reuses the native vertical tab bar only when all three conditions hold`() {
+        assertTrue(raftDuoWideUsesVerticalTabBar(navRailActive = true, sideColumn = true, hasNativeTabBar = true))
+        // Inner portrait / iPad / desktop (no side column): keep normal layout.
+        assertFalse(raftDuoWideUsesVerticalTabBar(navRailActive = true, sideColumn = false, hasNativeTabBar = true))
+        // Outer folded screen (not wide): phone layout already uses the vertical tab bar.
+        assertFalse(raftDuoWideUsesVerticalTabBar(navRailActive = false, sideColumn = true, hasNativeTabBar = true))
+        // Non-iOS hosts without a native tab bar bridge keep the Compose rail.
+        assertFalse(raftDuoWideUsesVerticalTabBar(navRailActive = true, sideColumn = true, hasNativeTabBar = false))
+    }
+
+    @Test
+    fun `side column host orders Back then leading shell actions then active pane actions then trailing shell actions`() {
+        fun stubAction(id: String) = RaftSideAction(id = id, label = id, onClick = {}, icon = { _ -> })
+        val host = RaftSideColumnHostState()
+        val paneEntry = RaftSideColumnHostState.Entry().apply {
+            controls = RaftSideColumnControls(actions = listOf(stubAction("thread-search"), stubAction("thread-settings")))
+        }
+        host.add(paneEntry)
+        host.fallbackBack = stubAction("back")
+        host.leadingActions = listOf(stubAction("duo-sidebar-toggle"))
+        host.trailingActions = listOf(stubAction("home-bell"))
+
+        val resolved = host.controls
+        assertEquals(listOf("back"), resolved.primary.map { it.id })
+        assertEquals(
+            listOf("duo-sidebar-toggle", "thread-search", "thread-settings", "home-bell"),
+            resolved.actions.map { it.id },
+        )
+    }
+
+    @Test
+    fun `sidebar collapse and expand icons map to the sidebar SF Symbol for native iOS vertical bar rendering`() {
+        assertEquals("sidebar.left", RaftLucideIconName.PanelLeftClose.raftSideColumnSystemSymbol())
+        assertEquals("sidebar.left", RaftLucideIconName.PanelLeftOpen.raftSideColumnSystemSymbol())
     }
 }

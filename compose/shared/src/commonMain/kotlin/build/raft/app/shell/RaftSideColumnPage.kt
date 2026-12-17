@@ -176,11 +176,30 @@ internal class RaftSideColumnHostState {
     /** Back for a page whose own header has none: the wide layout's history (the inner screen). */
     internal var fallbackBack by mutableStateOf<RaftSideAction?>(null)
 
+    /**
+     * Actions pinned directly under Back before the active pane's own page actions (e.g., the
+     * sidebar collapse toggle on iPhone Duo inner landscape, Kirby #proj-mobile:7ac7017e).
+     */
+    internal var leadingActions by mutableStateOf<List<RaftSideAction>>(emptyList())
+
+    /**
+     * Lowest-priority shell actions appended after the active pane's own page actions (e.g., the
+     * Home notification bell on iPhone Duo inner landscape when on Home).
+     */
+    internal var trailingActions by mutableStateOf<List<RaftSideAction>>(emptyList())
+
     val controls: RaftSideColumnControls
         get() {
             val latest = entries.lastOrNull()?.controls ?: RaftSideColumnControls()
             val back = fallbackBack
-            return if (latest.primary.isEmpty() && back != null) latest.copy(primary = listOf(back)) else latest
+            val primary = if (latest.primary.isEmpty() && back != null) listOf(back) else latest.primary
+            val actions =
+                if (leadingActions.isEmpty() && trailingActions.isEmpty()) {
+                    latest.actions
+                } else {
+                    leadingActions + latest.actions + trailingActions
+                }
+            return RaftSideColumnControls(primary = primary, actions = actions)
         }
 
     internal fun add(entry: Entry) {
@@ -293,6 +312,30 @@ internal fun raftSideColumnFallbackBack(back: RaftSideAction): Boolean {
     return true
 }
 
+/**
+ * Pins shell-level [actions] directly under Back in the enclosing side column (before the active
+ * pane's own page actions), such as the wide sidebar collapse toggle on iPhone Duo inner landscape.
+ */
+@Composable
+internal fun raftSideColumnLeadingActions(actions: List<RaftSideAction>): Boolean {
+    val host = LocalRaftSideColumnHost.current ?: return false
+    SideEffect { host.leadingActions = actions }
+    DisposableEffect(host) { onDispose { host.leadingActions = emptyList() } }
+    return true
+}
+
+/**
+ * Appends shell-level [actions] after the active pane's own page actions in the enclosing side
+ * column (e.g., Home's notification bell while Home is selected on iPhone Duo inner landscape).
+ */
+@Composable
+internal fun raftSideColumnTrailingActions(actions: List<RaftSideAction>): Boolean {
+    val host = LocalRaftSideColumnHost.current ?: return false
+    SideEffect { host.trailingActions = actions }
+    DisposableEffect(host) { onDispose { host.trailingActions = emptyList() } }
+    return true
+}
+
 /** True inside a [RaftSideColumnScaffold] whose column is showing. */
 @Composable
 internal fun raftSideColumnActive(): Boolean = LocalRaftSideColumnHost.current != null
@@ -365,5 +408,6 @@ internal fun RaftLucideIconName.raftSideColumnSystemSymbol(): String? =
         RaftLucideIconName.Square -> "arrow.down.right.and.arrow.up.left"
         RaftLucideIconName.MessageSquareDot -> "message.badge"
         RaftLucideIconName.Trash2 -> "trash"
+        RaftLucideIconName.PanelLeftClose, RaftLucideIconName.PanelLeftOpen -> "sidebar.left"
         else -> null
     }

@@ -16,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
@@ -191,6 +192,13 @@ internal enum class RaftServerMenuAnchor {
     BottomBar,
 
     /**
+     * Beside iPhone Duo's vertical bar (inner screen held landscape, where the system tab bar holds
+     * the server tab at the bottom of the vertical strip): anchored at the strip's bottom-inner
+     * edge, 256dp wide, clear of the strip via `LocalRaftFrameInsets`.
+     */
+    SideColumn,
+
+    /**
      * Under the wide top bar's workspace button, at the top start, 256dp wide (web AppTopBar:
      * the server menu opens 8dp under the button, `w-64`). On a wide screen the button is the
      * one server entry.
@@ -245,7 +253,10 @@ internal fun RaftAppServerMenuOverlay(
     mobilePlacesConfig: RaftServerMenuMobilePlacesConfig? = null,
 ) {
     if (!state.open) return
-    val activeMobilePlaces = mobilePlacesConfig?.takeIf { anchor == RaftServerMenuAnchor.BottomBar }
+    val activeMobilePlaces =
+        mobilePlacesConfig?.takeIf {
+            anchor == RaftServerMenuAnchor.BottomBar || anchor == RaftServerMenuAnchor.SideColumn
+        }
     var editMode by remember(state.open, activeMobilePlaces != null) {
         mutableStateOf(activeMobilePlaces?.initialEditMode == true)
     }
@@ -301,6 +312,7 @@ internal fun RaftAppServerMenuOverlay(
             RaftServerMenuEntry.Settings to stringResource(Res.string.tab_settings),
         )
     val isPhoneBottomBar = anchor == RaftServerMenuAnchor.BottomBar
+    val sideColumnPosture = LocalRaftSideColumnPosture.current
     val maxHeightFraction =
         if (isPhoneBottomBar) {
             1f
@@ -321,6 +333,12 @@ internal fun RaftAppServerMenuOverlay(
                 alignment =
                     when (anchor) {
                         RaftServerMenuAnchor.TopBar, RaftServerMenuAnchor.RailHeader -> Alignment.TopStart
+                        RaftServerMenuAnchor.SideColumn ->
+                            if (sideColumnPosture.stripEdge == build.raft.designsystem.components.RaftSideActionColumnSide.Left) {
+                                AbsoluteAlignment.BottomLeft
+                            } else {
+                                AbsoluteAlignment.BottomRight
+                            }
                         RaftServerMenuAnchor.BottomBar -> Alignment.BottomCenter
                     },
                 maxHeightFraction = maxHeightFraction,
