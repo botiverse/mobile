@@ -246,6 +246,22 @@ const val MOBILE_REALTIME_PULL_REFRESH_OFF_FEATURE_FLAG_KEY: String = "mobile_re
 const val MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY: String = "mobile_text_autospace_v0"
 
 /**
+ * Opt-in to Compose Multiplatform's native iOS text input (`PlatformImeOptions { usingNativeTextInput(true) }`)
+ * to enable Apple Pencil Scribble on iPadOS and native `UITextInput` handling on iOS/iPadOS
+ * (`#proj-mobile:#678`, origin `#customer-support:#369`).
+ *
+ * Per server, default OFF (unresolved or missing evaluates false; non-last-known). Applies on
+ * iOS/iPadOS whenever enabled by the server flag or the process-local Diagnostics override
+ * ([build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry]) so both iPad Scribble
+ * and iPhone IME/paste regression testing can enable it cleanly. When OFF (or on non-iOS
+ * platforms), all text fields keep their exact existing `KeyboardOptions` with zero behavior
+ * change. Rollout note: upstream CMP-9999 (caret visibility during marked text) and CMP-10462
+ * (Pencil touch responsiveness after text selection) target CMP 1.14.0, so keep default OFF
+ * until iPad and iPhone regression checks pass.
+ */
+const val MOBILE_IOS_NATIVE_TEXT_INPUT_FEATURE_FLAG_KEY: String = "mobile_ios_native_text_input_v0"
+
+/**
  * Android dual-engine push: end-to-end silent FCM reachability probe + automatic direct-APK
  * foreground-service fallback/recovery + probed-reachability local notification gating + Play
  * dismissible notice (`#proj-mobile:#379`). Per server, default OFF (unresolved evaluates false).
@@ -663,6 +679,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MOBILE_REALTIME_PULL_REFRESH_OFF_FEATURE_FLAG_KEY,
     // CJK/Latin auto spacing in text and its Appearance switch (#proj-mobile:#625, default OFF).
     MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY,
+    // iOS/iPadOS CMP native text input for Apple Pencil Scribble (#proj-mobile:#678, default OFF).
+    MOBILE_IOS_NATIVE_TEXT_INPUT_FEATURE_FLAG_KEY,
     // Android silent FCM reachability probe + dual-engine fallback (#proj-mobile:#379, default OFF).
     MOBILE_FCM_PROBE_FEATURE_FLAG_KEY,
     // Long-lived Early access visibility & default-channel gates (#proj-mobile:e48030bc, default OFF).

@@ -440,7 +440,7 @@ internal fun RaftSearchRow(
             state = state,
             lineLimits = TextFieldLineLimits.SingleLine,
             inputTransformation = rememberRaftTextInputTraceTransformation("RaftSearchRow"),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search).withRaftNativeTextInput(LocalRaftUseNativeTextInput.current),
             onKeyboardAction = rememberRaftSearchKeyboardActionHandler(onSearch),
             textStyle = style,
             cursorBrush = SolidColor(colors.foreground),

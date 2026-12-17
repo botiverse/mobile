@@ -1,6 +1,8 @@
 package build.raft.app
 
 import build.raft.app.components.rememberRaftAppTextAutospace
+import build.raft.app.components.rememberRaftIosNativeTextInputFlag
+import build.raft.designsystem.components.LocalRaftUseNativeTextInput
 import build.raft.designsystem.text.LocalRaftTextAutospace
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
@@ -176,6 +178,8 @@ internal fun RaftProvideTextRendering(content: @Composable () -> Unit) {
                 LocalTextStyle provides LocalTextStyle.current.merge(raftTextRenderingStyle(RaftUiTextLocaleState.localeList)),
                 // CJK/Latin gaps in RaftText and message text: server flag and Appearance switch, once per page.
                 LocalRaftTextAutospace provides rememberRaftAppTextAutospace(),
+                // iOS/iPadOS CMP native text input (Apple Pencil Scribble, #proj-mobile:#678): server flag + diagnostics override.
+                LocalRaftUseNativeTextInput provides rememberRaftIosNativeTextInputFlag(),
                 content = content,
             )
         }

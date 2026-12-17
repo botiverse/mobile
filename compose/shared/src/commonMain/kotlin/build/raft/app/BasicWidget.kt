@@ -79,11 +79,13 @@ import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.then
+import build.raft.designsystem.components.LocalRaftUseNativeTextInput
 import build.raft.designsystem.components.raftTextFieldLineLimits
 import build.raft.designsystem.components.rememberRaftTextFieldState
 import build.raft.designsystem.components.rememberRaftTextInputTraceTransformation
 import build.raft.designsystem.components.toRaftKeyboardActionHandler
 import build.raft.designsystem.components.toRaftOutputTransformation
+import build.raft.designsystem.components.withRaftNativeTextInput
 import androidx.compose.foundation.text.input.OutputTransformation
 import build.raft.designsystem.components.toRaftTextFieldValue
 import androidx.compose.foundation.text.KeyboardOptions
@@ -2587,7 +2589,7 @@ private fun RaftAppStateTextField(
         readOnly = readOnly,
         inputTransformation = effectiveInputTransformation,
         textStyle = textStyle,
-        keyboardOptions = keyboardOptions,
+        keyboardOptions = keyboardOptions.withRaftNativeTextInput(LocalRaftUseNativeTextInput.current),
         onKeyboardAction = keyboardActions.toRaftKeyboardActionHandler(keyboardOptions.imeAction),
         lineLimits = raftTextFieldLineLimits(singleLine = raftTextFieldSingleLine(maxLines), maxLines = maxLines),
         onTextLayout = { getResult -> getResult()?.let(onTextLayout) },
