@@ -29,6 +29,7 @@ import build.raft.designsystem.components.RaftRemovableTag
 import build.raft.designsystem.components.RaftSpinner
 import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.theme.RaftTheme
+import dev.vcase.VCase
 import build.raft.designsystem.tokens.RaftUiPalette
 
 @Composable

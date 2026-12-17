@@ -62,7 +62,6 @@ import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.components.RaftAddSlotRow
-import build.raft.app.channel.ThreadAddMemberAvatarSize
 
 internal const val ExternalInviteEntryTag = "add-member-external-entry"
 internal const val ExternalInviteMembersPageButtonTag = "member-page-invite-outside"
