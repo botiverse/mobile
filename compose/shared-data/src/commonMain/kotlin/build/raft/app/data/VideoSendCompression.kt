@@ -77,21 +77,28 @@ import kotlinx.coroutines.sync.Mutex
 /**
  * Resolves the effective `video_send_compression_v0` gate for both upload execution and UI.
  *
- * - Default OFF: when [serverCapability] is null and [serverFlagEnabled] is false (and Diagnostics
- *   is in `Server` mode), returns `enabled = false` with zero overhead.
- * - Diagnostics `ForceOff`: disables compression even if the server advertises `videoCompression`.
- * - Diagnostics `ForceOn`: enables local compression with [serverCapability] or
+ * - Non-`ForceOn` (`Server` or non-entitled): [serverCapability] != null is the **sole**
+ *   server-side enabler. Even if [serverFlagEnabled] is true, compressing without a server-
+ *   advertised `videoCompression` capability would fall back to a hardcoded default profile and
+ *   omit `videoEncoding` on the wire, so compression stays OFF until `/upload-capabilities`
+ *   explicitly advertises `videoCompression`.
+ * - Diagnostics `ForceOff` (entitled): disables compression even if the server advertises
+ *   `videoCompression`.
+ * - Diagnostics `ForceOn` (entitled): enables local compression with [serverCapability] or
  *   [DEFAULT_VIDEO_COMPRESSION_CAPABILITY], while keeping [declareVideoEncodingOnWire] strictly
  *   tied to `serverCapability != null` so older servers never reject the create body with 400.
  */
 @RaftCoreInternalApi fun resolveEffectiveVideoSendCompression(
     serverCapability: AttachmentVideoCompressionCapability?,
+    @Suppress("UNUSED_PARAMETER")
     serverFlagEnabled: Boolean = serverCapability != null,
     scope: DiagnosticFeatureFlagScope? = null,
     overrideRegistry: DiagnosticFeatureFlagOverrideRegistry = ProcessDiagnosticFeatureFlagOverrides.registry,
     recordDecision: Boolean = true,
 ): EffectiveVideoSendCompressionConfig {
-    val serverEffective = serverCapability != null || serverFlagEnabled
+    // Non-ForceOn compression requires the server-advertised `videoCompression` capability
+    // (never fall back to DEFAULT_VIDEO_COMPRESSION_CAPABILITY outside Diagnostics ForceOn).
+    val serverEffective = serverCapability != null
     val finalEffective =
         if (recordDecision && scope != null && scope.isValidFor(DiagnosticFeatureFlagScopeKind.ServerExact)) {
             overrideRegistry.decide(
@@ -622,6 +629,10 @@ private class VideoCompressStallCancellation : CancellationException("video comp
             val elapsedMs = (nowMillis() - startedAt).coerceAtLeast(0L)
             return when (output) {
                 is PlatformVideoCompressOutput.FallbackOriginal ->
+                    // Caching `encode_error` / `encode_stalled` fallback per draft item is
+                    // intentional: retries keep byte-identical original payload identity for
+                    // chunked upload resume keys and fail fast instead of hanging or re-failing
+                    // the user's retry again.
                     originalResult(
                         reason = output.reason,
                         inputBytes = facts.sizeBytes,

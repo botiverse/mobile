@@ -13,9 +13,13 @@ import androidx.annotation.OptIn
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.ChannelMixingAudioProcessor
+import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.Presentation
+import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -31,6 +35,7 @@ import build.raft.app.data.PlatformFile
 import build.raft.app.data.PlatformVideoCompressOutput
 import build.raft.app.data.RaftPlatformVideoCompressor
 import build.raft.app.data.RaftSharedPlatformVideoCompressorProvider
+import build.raft.app.data.VIDEO_KEY_FRAME_INTERVAL_SEC
 import build.raft.app.data.VideoAudioPlan
 import build.raft.app.data.VideoCompressPlan
 import build.raft.app.data.VideoSourceCodec
@@ -43,6 +48,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
+import kotlin.math.sqrt
 
 /**
  * Android client-side H.264/AAC MP4 video compressor (`#wg-mobile-sync:#545`,
@@ -216,22 +222,37 @@ internal class AndroidPlatformVideoCompressor(
                                     add(FrameDropEffect.createDefaultFrameDropEffect(targetFps.toFloat()))
                                 }
                             }
+                        val audioProcessors: List<AudioProcessor> =
+                            when (val audioPlan = plan.audio) {
+                                is VideoAudioPlan.Encode -> listOf(buildChannelDownmixProcessor(audioPlan.channels))
+                                VideoAudioPlan.Passthrough,
+                                VideoAudioPlan.None -> emptyList()
+                            }
                         val editedItemBuilder =
                             EditedMediaItem.Builder(MediaItem.fromUri(uri))
-                                .setEffects(Effects(emptyList(), videoEffects))
+                                .setEffects(Effects(audioProcessors, videoEffects))
                         if (plan.audio is VideoAudioPlan.None) {
                             editedItemBuilder.setRemoveAudio(true)
                         }
                         val editedMediaItem = editedItemBuilder.build()
 
-                        val encoderFactory =
+                        val encoderFactoryBuilder =
                             DefaultEncoderFactory.Builder(appContext)
                                 .setRequestedVideoEncoderSettings(
                                     VideoEncoderSettings.Builder()
                                         .setBitrate(plan.bitrate)
+                                        .setiFrameIntervalSeconds(VIDEO_KEY_FRAME_INTERVAL_SEC.toFloat())
                                         .build()
                                 )
-                                .build()
+                        val audioPlan = plan.audio
+                        if (audioPlan is VideoAudioPlan.Encode && audioPlan.bitrate > 0) {
+                            encoderFactoryBuilder.setRequestedAudioEncoderSettings(
+                                AudioEncoderSettings.Builder()
+                                    .setBitrate(audioPlan.bitrate)
+                                    .build()
+                            )
+                        }
+                        val encoderFactory = encoderFactoryBuilder.build()
 
                         val builder =
                             Transformer.Builder(appContext)
@@ -395,6 +416,54 @@ internal class AndroidPlatformVideoCompressor(
         const val VIDEO_SEND_TEMP_DIR_NAME = "video-send"
         const val PROGRESS_POLL_INTERVAL_MS = 200L
     }
+}
+
+@OptIn(UnstableApi::class)
+private fun buildChannelDownmixProcessor(targetChannels: Int): ChannelMixingAudioProcessor {
+    val outChannels = targetChannels.coerceIn(1, 2)
+    return ChannelMixingAudioProcessor().apply {
+        for (inputChannels in 1..6) {
+            putChannelMixingMatrix(ChannelMixingMatrix.createForConstantPower(inputChannels, outChannels))
+        }
+        putChannelMixingMatrix(createHighChannelDownmixMatrix(7, outChannels))
+        putChannelMixingMatrix(createHighChannelDownmixMatrix(8, outChannels))
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun createHighChannelDownmixMatrix(
+    inputChannels: Int,
+    outputChannels: Int,
+): ChannelMixingMatrix {
+    val coefficients =
+        if (outputChannels == 1) {
+            val weight = 1f / sqrt(inputChannels.toFloat())
+            FloatArray(inputChannels) { weight }
+        } else if (inputChannels == 7) {
+            // 6.1 surround (FL, FR, C, LFE, BC, SL, SR) -> stereo
+            floatArrayOf(
+                1f, 0f,
+                0f, 1f,
+                0.7071f, 0.7071f,
+                0.5f, 0.5f,
+                0.7071f, 0.7071f,
+                0.7071f, 0f,
+                0f, 0.7071f,
+            )
+        } else {
+            // 7.1 surround (FL, FR, C, LFE, BL, BR, SL, SR) -> stereo
+            floatArrayOf(
+                1f, 0f,
+                0f, 1f,
+                0.7071f, 0.7071f,
+                0.5f, 0.5f,
+                0.7071f, 0f,
+                0f, 0.7071f,
+                0.7071f, 0f,
+                0f, 0.7071f,
+            )
+        }
+    return ChannelMixingMatrix(inputChannels, outputChannels, coefficients)
 }
 
 @kotlin.OptIn(RaftCoreInternalApi::class)

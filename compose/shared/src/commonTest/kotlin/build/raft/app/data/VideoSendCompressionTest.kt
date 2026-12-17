@@ -10,6 +10,7 @@ import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
 import build.raft.app.network.sync.DiagnosticFeatureFlagScope
 import build.raft.app.network.sync.ReadStateV1DiagnosticOverrideController
+import build.raft.app.thread.runThreadAttachmentUploadWithCompressionBeforePermit
 import build.raft.app.transfer.RaftComposerUploadPhase
 import build.raft.app.transfer.raftComposerUploadDisplay
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -19,6 +20,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
@@ -86,6 +88,19 @@ class VideoSendCompressionTest {
         assertNull(offConfig.capability)
         assertFalse(offConfig.declareVideoEncodingOnWire)
 
+        // Server mode + serverFlag == true + capability == null -> MUST stay OFF
+        // (never compress with a hardcoded fallback profile outside Diagnostics ForceOn).
+        val flagWithoutCapability =
+            resolveEffectiveVideoSendCompression(
+                serverCapability = null,
+                serverFlagEnabled = true,
+                scope = scope,
+                overrideRegistry = registry,
+            )
+        assertFalse(flagWithoutCapability.enabled)
+        assertNull(flagWithoutCapability.capability)
+        assertFalse(flagWithoutCapability.declareVideoEncodingOnWire)
+
         // Server ON, Diagnostics ForceOff -> disabled (zero work)
         registry.setMode(VIDEO_SEND_COMPRESSION_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff)
         val forcedOff =
@@ -113,12 +128,26 @@ class VideoSendCompressionTest {
         assertEquals(DEFAULT_VIDEO_COMPRESSION_CAPABILITY, forcedOnOlderServer.capability)
         assertFalse(forcedOnOlderServer.declareVideoEncodingOnWire)
 
-        // Server ON, Diagnostics Server -> enabled + declares videoEncoding on wire
+        // Non-entitled user with serverFlag == true + capability == null stays OFF even if ForceOn was set.
+        registry.configureEntitlement(false)
+        val nonEntitledFlagOnly =
+            resolveEffectiveVideoSendCompression(
+                serverCapability = null,
+                serverFlagEnabled = true,
+                scope = scope,
+                overrideRegistry = registry,
+            )
+        assertFalse(nonEntitledFlagOnly.enabled)
+        assertNull(nonEntitledFlagOnly.capability)
+        assertFalse(nonEntitledFlagOnly.declareVideoEncodingOnWire)
+        registry.configureEntitlement(true)
+
+        // Server ON (capability advertised), Diagnostics Server -> enabled + declares videoEncoding on wire
         registry.setMode(VIDEO_SEND_COMPRESSION_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.Server)
         val serverOn =
             resolveEffectiveVideoSendCompression(
                 serverCapability = profileV1,
-                serverFlagEnabled = true,
+                serverFlagEnabled = false,
                 scope = scope,
                 overrideRegistry = registry,
             )
@@ -834,6 +863,104 @@ class VideoSendCompressionTest {
         assertEquals("big.MOV", capturedCreate?.filename)
         assertEquals("video/quicktime", capturedCreate?.mimeType)
         assertNull(capturedCreate?.videoEncoding, "ForceOff must omit videoEncoding")
+        Unit
+    }
+
+    @Test
+    fun videoCompressionBeforeUploadPermitDoesNotStarveConcurrentImageUpload() = runBlocking {
+        val fake = FakePlatformVideoCompressor()
+        fake.nextFacts =
+            VideoSourceFacts(
+                sizeBytes = 50_000_000L,
+                durationSec = 10.0,
+                video = VideoTrackFacts(VideoSourceCodec.HEVC, 3840, 2160, hdr = false, frameRate = 30.0),
+                audio = AudioTrackFacts("aac", 128_000, 2),
+            )
+        val firstVideoCompressing = CompletableDeferred<Unit>()
+        val releaseVideoCompression = CompletableDeferred<Unit>()
+        var encodeIndex = 0
+        fake.onCompress = { _, _, _ ->
+            val seq = ++encodeIndex
+            if (seq == 1) {
+                firstVideoCompressing.complete(Unit)
+                releaseVideoCompression.await()
+            }
+            val ref = "file:///tmp/non-starving-$seq.mp4"
+            fake.addTempFile(ref, 12_000_000L)
+            PlatformVideoCompressOutput.Compressed(ref, 12_000_000L)
+        }
+        val videoCoordinator = VideoSendCompressionCoordinator(compressorProvider = { fake })
+        val enabledConfig =
+            EffectiveVideoSendCompressionConfig(
+                enabled = true,
+                capability = profileV1,
+                declareVideoEncodingOnWire = true,
+            )
+        // Strictest possible upload semaphore (single permit): if video compression held the permit,
+        // the concurrent image upload could never start until compression finished.
+        val uploadSemaphore = Semaphore(permits = 1)
+        val completionOrder = mutableListOf<String>()
+        val orderLock = SynchronizedObject()
+
+        val videoFile =
+            PlatformFile(
+                id = "vid-blocked",
+                fileName = "clip.MOV",
+                mimeType = "video/quicktime",
+                sizeBytes = 50_000_000L,
+                fileRef = "file:///picked/clip.MOV",
+            )
+        val imageFile =
+            PlatformFile(
+                id = "img-fast",
+                fileName = "photo.jpg",
+                mimeType = "image/jpeg",
+                sizeBytes = 2_000_000L,
+                fileRef = "file:///picked/photo.jpg",
+            )
+
+        val videoJob =
+            async {
+                runThreadAttachmentUploadWithCompressionBeforePermit(
+                    semaphore = uploadSemaphore,
+                    prepareBeforePermit = {
+                        val prepared =
+                            videoCoordinator.prepareForUpload(
+                                file = videoFile,
+                                config = enabledConfig,
+                                decisionKey = "draft:vid-blocked",
+                            )
+                        DataResult.Content(prepared.uploadFile)
+                    },
+                    uploadWithPermit = { candidate ->
+                        synchronized(orderLock) { completionOrder += "video:${candidate.fileName}" }
+                        DataResult.Content(candidate.fileName)
+                    },
+                )
+            }
+
+        // Wait until the video is actively blocked inside compression.
+        firstVideoCompressing.await()
+
+        // Concurrent image upload must acquire the 1-permit upload semaphore and finish immediately
+        // without waiting for video compression to complete.
+        val imageResult =
+            runThreadAttachmentUploadWithCompressionBeforePermit(
+                semaphore = uploadSemaphore,
+                prepareBeforePermit = { DataResult.Content(imageFile) },
+                uploadWithPermit = { candidate ->
+                    synchronized(orderLock) { completionOrder += "image:${candidate.fileName}" }
+                    DataResult.Content(candidate.fileName)
+                },
+            )
+        val imageContent = assertIs<DataResult.Content<String>>(imageResult)
+        assertEquals("photo.jpg", imageContent.data)
+        assertTrue(videoJob.isActive, "image must finish while video is still blocked in compression")
+
+        releaseVideoCompression.complete(Unit)
+        val videoContent = assertIs<DataResult.Content<String>>(videoJob.await())
+        assertEquals("clip.mp4", videoContent.data)
+        assertEquals(listOf("image:photo.jpg", "video:clip.mp4"), completionOrder)
         Unit
     }
 }

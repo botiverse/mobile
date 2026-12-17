@@ -836,34 +836,36 @@ internal class ThreadRouteAttachmentUploader(
                         var activeClientRequestId = clientRequestId
                         val uploadResult =
                             withContext(Dispatchers.Default + uploadAttempt.recorder) {
-                                attachmentUploadSemaphore.withPermit {
-                                    // Client-side H.264 video compression (#wg-mobile-sync:#545, #raft-architecture:#85),
-                                    // strictly gated behind `video_send_compression_v0` + Diagnostics override.
-                                    // Zero work/overhead when OFF or for non-video files.
-                                    val videoScope =
-                                        directUploadOperation?.authority?.let { auth ->
-                                            DiagnosticFeatureFlagScope(
-                                                environmentId = auth.environmentId,
-                                                accountId = auth.accountId,
-                                                serverId = auth.serverId,
+                                runThreadAttachmentUploadWithCompressionBeforePermit(
+                                    semaphore = attachmentUploadSemaphore,
+                                    prepareBeforePermit = {
+                                        // Client-side H.264 video compression (#wg-mobile-sync:#545, #raft-architecture:#85),
+                                        // strictly gated behind server-advertised `videoCompression` capability (or Diagnostics
+                                        // ForceOn). Runs BEFORE acquiring an upload semaphore permit so queued videos waiting
+                                        // on the single-slot compression Mutex never starve parallel image or small-file uploads.
+                                        val videoScope =
+                                            directUploadOperation?.authority?.let { auth ->
+                                                DiagnosticFeatureFlagScope(
+                                                    environmentId = auth.environmentId,
+                                                    accountId = auth.accountId,
+                                                    serverId = auth.serverId,
+                                                )
+                                            }
+                                        val serverFlagOn =
+                                            uploadServerId
+                                                ?.takeIf { it.isNotBlank() }
+                                                ?.let { sid ->
+                                                    RaftSharedStoreRegistry.currentOrNull()
+                                                        ?.serverFeatureFlags
+                                                        ?.isVideoSendCompressionEnabled(ServerId(sid)) == true
+                                                } ?: false
+                                        val effectiveVideoConfig =
+                                            resolveEffectiveVideoSendCompression(
+                                                serverCapability = taskCapabilities?.videoCompression,
+                                                serverFlagEnabled = serverFlagOn,
+                                                scope = videoScope,
+                                                overrideRegistry = ProcessDiagnosticFeatureFlagOverrides.registry,
                                             )
-                                        }
-                                    val serverFlagOn =
-                                        uploadServerId
-                                            ?.takeIf { it.isNotBlank() }
-                                            ?.let { sid ->
-                                                RaftSharedStoreRegistry.currentOrNull()
-                                                    ?.serverFeatureFlags
-                                                    ?.isVideoSendCompressionEnabled(ServerId(sid)) == true
-                                            } ?: false
-                                    val effectiveVideoConfig =
-                                        resolveEffectiveVideoSendCompression(
-                                            serverCapability = taskCapabilities?.videoCompression,
-                                            serverFlagEnabled = taskCapabilities?.videoCompression != null || serverFlagOn,
-                                            scope = videoScope,
-                                            overrideRegistry = ProcessDiagnosticFeatureFlagOverrides.registry,
-                                        )
-                                    val uploadCandidateFile: PlatformFile =
                                         if (effectiveVideoConfig.enabled && isVideoUploadMime(file.mimeType)) {
                                             val statedOriginal =
                                                 directUploadOperation
@@ -891,34 +893,35 @@ internal class ThreadRouteAttachmentUploader(
                                                 )
                                             preparedVideo = videoPrepared
                                             if (videoPrepared.originalUnreadableError) {
-                                                return@withPermit DataResult.Error(
+                                                DataResult.Error(
                                                     ScreenError(code = "attachment_read_failed", retryable = false)
                                                 )
+                                            } else {
+                                                if (videoPrepared.tempFileMissingOnRetry) {
+                                                    activeClientRequestId =
+                                                        if (identity != null) {
+                                                            threadDirectUploadClientRequestIds.reset(identity)
+                                                        } else {
+                                                            newAttachmentUploadClientRequestId()
+                                                        }
+                                                }
+                                                videoPrepared.effectiveEncoding?.let { enc ->
+                                                    uploadAttempt.recorder.recordVideoCompression(
+                                                        encoding = enc,
+                                                        originalReason = videoPrepared.originalReason,
+                                                        profile = videoPrepared.profile,
+                                                        compressMs = videoPrepared.compressMs,
+                                                        inputBytes = videoPrepared.inputSizeBytes,
+                                                        outputBytes = videoPrepared.outputSizeBytes,
+                                                    )
+                                                }
+                                                DataResult.Content(videoPrepared.uploadFile)
                                             }
-                                            if (videoPrepared.tempFileMissingOnRetry) {
-                                                activeClientRequestId =
-                                                    if (identity != null) {
-                                                        threadDirectUploadClientRequestIds.reset(identity)
-                                                    } else {
-                                                        newAttachmentUploadClientRequestId()
-                                                    }
-                                            }
-                                            videoPrepared.effectiveEncoding?.let { enc ->
-                                                uploadAttempt.recorder.recordVideoCompression(
-                                                    encoding = enc,
-                                                    originalReason = videoPrepared.originalReason,
-                                                    profile = videoPrepared.profile,
-                                                    compressMs = videoPrepared.compressMs,
-                                                    inputBytes = videoPrepared.inputSizeBytes,
-                                                    outputBytes = videoPrepared.outputSizeBytes,
-                                                )
-                                            }
-                                            videoPrepared.uploadFile
                                         } else {
-                                            file
+                                            DataResult.Content(file)
                                         }
-
-                                    val resolvedUpload =
+                                    },
+                                    uploadWithPermit = { uploadCandidateFile ->
                                         when (
                                             val resolved =
                                                 resolveThreadComposerDirectUpload(
@@ -940,93 +943,94 @@ internal class ThreadRouteAttachmentUploader(
                                                     },
                                                 )
                                         ) {
-                                            is DataResult.Content -> resolved.data
-                                            is DataResult.Error ->
-                                                return@withPermit resolved
-                                            is DataResult.NoPermission ->
-                                                return@withPermit resolved
+                                            is DataResult.Error -> resolved
+                                            is DataResult.NoPermission -> resolved
                                             is DataResult.Empty ->
-                                                return@withPermit DataResult.Error(
+                                                DataResult.Error(
                                                     ScreenError(
                                                         code = "attachment_size_unavailable",
                                                         retryable = false,
                                                     )
                                                 )
-                                        }
-                                    val uploadFile = resolvedUpload.file
-                                    val decision = resolvedUpload.decision
-                                    val wireVideoEncoding = preparedVideo?.videoEncodingForWire
-                                    val compressedTempRef = preparedVideo?.tempFileRef
-                                    // This attempt's upload meter. The engine reports the bytes it wrote; the percent stays
-                                    // at 99 until the server confirmed the upload (the ready attachment is the 100%). Until the
-                                    // first publish the chip says "Checking file…" (size, limits, upload session).
-                                    val uploadMeter = RaftTransferMeter(bytesTotal = uploadFile.sizeBytes)
-                                    val uploadMeterLock = SynchronizedObject()
-                                    fun publishTransfer(step: RaftTransferMeter.() -> RaftTransferProgress) {
-                                        val transfer = synchronized(uploadMeterLock) { uploadMeter.step() }
-                                        draftUploads.progress(draftKey, localAttachmentId, uploadAttemptToken, transfer)
-                                    }
-                                    fun publishPhaseProgress(phase: ThreadComposerDirectUploadPhase) {
-                                        when (phase) {
-                                            // Still checking: the upload session is being created.
-                                            ThreadComposerDirectUploadPhase.Creating -> Unit
-                                            ThreadComposerDirectUploadPhase.Putting -> publishTransfer { total(uploadFile.sizeBytes) }
-                                            // Every byte is with the storage; the server verifies before it confirms.
-                                            ThreadComposerDirectUploadPhase.Verifying -> publishTransfer { finishing() }
-                                        }
-                                    }
-                                    when (decision) {
-                                        ThreadComposerDirectUploadDecision.Cancelled ->
-                                            DataResult.Error(ScreenError(code = "cancelled", retryable = false))
-                                        ThreadComposerDirectUploadDecision.TooLarge ->
-                                            DataResult.Error(
-                                                ScreenError(code = "UPLOAD_TOO_LARGE", retryable = false)
-                                            )
-                                        ThreadComposerDirectUploadDecision.Direct -> {
-                                            val operation = directUploadOperation
-                                            if (operation == null) {
-                                                publishTransfer { total(uploadFile.sizeBytes) }
-                                                dataSource.uploadAttachments(
-                                                    channelId = channelId,
-                                                    files = listOf(uploadFile),
-                                                    onProgress = { progress -> publishTransfer { bytes(progress.bytesTransferred, progress.bytesTotal) } },
-                                                    videoEncoding = wireVideoEncoding,
-                                                )
-                                            } else {
-                                                when (
-                                                    val one =
-                                                        operation.uploadOneThreadFile(
-                                                            channelId = ChannelId(channelId),
-                                                            file = uploadFile,
-                                                            clientRequestId = activeClientRequestId,
-                                                            onPhase = ::publishPhaseProgress,
-                                                            onUploadProgress = { progress -> publishTransfer { bytes(progress.bytesTransferred, progress.bytesTotal) } },
-                                                            capabilities = taskCapabilities,
-                                                            videoEncoding = wireVideoEncoding,
-                                                            compressedTempFileRef = compressedTempRef,
-                                                            sourceFileName = if (compressedTempRef != null) file.fileName else null,
-                                                            sourceSizeBytes = preparedVideo?.inputSizeBytes,
+                                            is DataResult.Content -> {
+                                                val resolvedUpload = resolved.data
+                                                val uploadFile = resolvedUpload.file
+                                                val decision = resolvedUpload.decision
+                                                val wireVideoEncoding = preparedVideo?.videoEncodingForWire
+                                                val compressedTempRef = preparedVideo?.tempFileRef
+                                                // This attempt's upload meter. The engine reports the bytes it wrote; the percent stays
+                                                // at 99 until the server confirmed the upload (the ready attachment is the 100%). Until the
+                                                // first publish the chip says "Checking file…" (size, limits, upload session).
+                                                val uploadMeter = RaftTransferMeter(bytesTotal = uploadFile.sizeBytes)
+                                                val uploadMeterLock = SynchronizedObject()
+                                                fun publishTransfer(step: RaftTransferMeter.() -> RaftTransferProgress) {
+                                                    val transfer = synchronized(uploadMeterLock) { uploadMeter.step() }
+                                                    draftUploads.progress(draftKey, localAttachmentId, uploadAttemptToken, transfer)
+                                                }
+                                                fun publishPhaseProgress(phase: ThreadComposerDirectUploadPhase) {
+                                                    when (phase) {
+                                                        // Still checking: the upload session is being created.
+                                                        ThreadComposerDirectUploadPhase.Creating -> Unit
+                                                        ThreadComposerDirectUploadPhase.Putting -> publishTransfer { total(uploadFile.sizeBytes) }
+                                                        // Every byte is with the storage; the server verifies before it confirms.
+                                                        ThreadComposerDirectUploadPhase.Verifying -> publishTransfer { finishing() }
+                                                    }
+                                                }
+                                                when (decision) {
+                                                    ThreadComposerDirectUploadDecision.Cancelled ->
+                                                        DataResult.Error(ScreenError(code = "cancelled", retryable = false))
+                                                    ThreadComposerDirectUploadDecision.TooLarge ->
+                                                        DataResult.Error(
+                                                            ScreenError(code = "UPLOAD_TOO_LARGE", retryable = false)
                                                         )
-                                                ) {
-                                                    is DataResult.Content ->
-                                                        DataResult.Content(AttachmentUploadResult(listOf(one.data)))
-                                                    is DataResult.Error -> one
-                                                    is DataResult.NoPermission -> one
-                                                    is DataResult.Empty -> one
+                                                    ThreadComposerDirectUploadDecision.Direct -> {
+                                                        val operation = directUploadOperation
+                                                        if (operation == null) {
+                                                            publishTransfer { total(uploadFile.sizeBytes) }
+                                                            dataSource.uploadAttachments(
+                                                                channelId = channelId,
+                                                                files = listOf(uploadFile),
+                                                                onProgress = { progress -> publishTransfer { bytes(progress.bytesTransferred, progress.bytesTotal) } },
+                                                                videoEncoding = wireVideoEncoding,
+                                                            )
+                                                        } else {
+                                                            when (
+                                                                val one =
+                                                                    operation.uploadOneThreadFile(
+                                                                        channelId = ChannelId(channelId),
+                                                                        file = uploadFile,
+                                                                        clientRequestId = activeClientRequestId,
+                                                                        onPhase = ::publishPhaseProgress,
+                                                                        onUploadProgress = { progress -> publishTransfer { bytes(progress.bytesTransferred, progress.bytesTotal) } },
+                                                                        capabilities = taskCapabilities,
+                                                                        videoEncoding = wireVideoEncoding,
+                                                                        compressedTempFileRef = compressedTempRef,
+                                                                        sourceFileName = if (compressedTempRef != null) file.fileName else null,
+                                                                        sourceSizeBytes = preparedVideo?.inputSizeBytes,
+                                                                    )
+                                                            ) {
+                                                                is DataResult.Content ->
+                                                                    DataResult.Content(AttachmentUploadResult(listOf(one.data)))
+                                                                is DataResult.Error -> one
+                                                                is DataResult.NoPermission -> one
+                                                                is DataResult.Empty -> one
+                                                            }
+                                                        }
+                                                    }
+                                                    ThreadComposerDirectUploadDecision.LegacyMultipart -> {
+                                                        publishTransfer { total(uploadFile.sizeBytes) }
+                                                        dataSource.uploadAttachments(
+                                                            channelId = channelId,
+                                                            files = listOf(uploadFile),
+                                                            onProgress = { progress -> publishTransfer { bytes(progress.bytesTransferred, progress.bytesTotal) } },
+                                                            videoEncoding = wireVideoEncoding,
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
-                                        ThreadComposerDirectUploadDecision.LegacyMultipart -> {
-                                            publishTransfer { total(uploadFile.sizeBytes) }
-                                            dataSource.uploadAttachments(
-                                                channelId = channelId,
-                                                files = listOf(uploadFile),
-                                                onProgress = { progress -> publishTransfer { bytes(progress.bytesTransferred, progress.bytesTotal) } },
-                                                videoEncoding = wireVideoEncoding,
-                                            )
-                                        }
-                                    }
-                                }.also { settled ->
+                                    },
+                                ).also { settled ->
                                     if (settled is DataResult.Content) {
                                         RaftProcessVideoSendCompression.coordinator.release(
                                             decisionKey = decisionKey,
@@ -1172,6 +1176,31 @@ internal fun resolveThreadAttachmentUploadFailureCode(
         is DataResult.Empty,
         is DataResult.Content -> emptyCode
     }
+
+/**
+ * Runs video compression / pre-upload preparation BEFORE acquiring an upload [semaphore] permit so
+ * queued videos waiting on the single-slot compression mutex never starve parallel image or
+ * small-file uploads.
+ */
+internal suspend fun <T> runThreadAttachmentUploadWithCompressionBeforePermit(
+    semaphore: Semaphore,
+    prepareBeforePermit: suspend () -> DataResult<PlatformFile>,
+    uploadWithPermit: suspend (PlatformFile) -> DataResult<T>,
+): DataResult<T> {
+    val candidateFile =
+        when (val prepared = prepareBeforePermit()) {
+            is DataResult.Content -> prepared.data
+            is DataResult.Error -> return prepared
+            is DataResult.NoPermission -> return prepared
+            is DataResult.Empty ->
+                return DataResult.Error(
+                    ScreenError(code = "attachment_read_failed", retryable = false)
+                )
+        }
+    return semaphore.withPermit {
+        uploadWithPermit(candidateFile)
+    }
+}
 
 /** Upgrade gate opened automatically when an attachment upload fails on a plan limit. */
 internal fun threadAttachmentUploadFailureUpgradeGate(errorCode: String?): RaftUpgradeGate? =

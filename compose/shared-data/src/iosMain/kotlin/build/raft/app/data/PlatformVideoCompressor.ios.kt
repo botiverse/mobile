@@ -5,12 +5,16 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.cinterop.ObjCObjectVar
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.readValue
+import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.useContents
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -28,13 +32,18 @@ import platform.AVFAudio.AVLinearPCMIsNonInterleaved
 import platform.AVFAudio.AVNumberOfChannelsKey
 import platform.AVFAudio.AVSampleRateKey
 import platform.AVFoundation.AVAssetReader
+import platform.AVFoundation.AVAssetReaderStatusCancelled
 import platform.AVFoundation.AVAssetReaderStatusFailed
+import platform.AVFoundation.AVAssetReaderStatusReading
+import platform.AVFoundation.AVAssetReaderStatusUnknown
 import platform.AVFoundation.AVAssetReaderTrackOutput
 import platform.AVFoundation.AVAssetReaderVideoCompositionOutput
 import platform.AVFoundation.AVAssetTrack
 import platform.AVFoundation.AVAssetWriter
 import platform.AVFoundation.AVAssetWriterInput
 import platform.AVFoundation.AVAssetWriterStatusCompleted
+import platform.AVFoundation.AVAssetWriterStatusUnknown
+import platform.AVFoundation.AVAssetWriterStatusWriting
 import platform.AVFoundation.AVFileTypeMPEG4
 import platform.AVFoundation.AVMediaCharacteristicContainsHDRVideo
 import platform.AVFoundation.AVMediaTypeAudio
@@ -61,28 +70,37 @@ import platform.AVFoundation.naturalSize
 import platform.AVFoundation.nominalFrameRate
 import platform.AVFoundation.preferredTransform
 import platform.AVFoundation.tracksWithMediaType
+import platform.CoreFoundation.CFGetTypeID
 import platform.CoreFoundation.CFRelease
+import platform.CoreFoundation.CFTypeRef
 import platform.CoreGraphics.CGAffineTransformConcat
 import platform.CoreGraphics.CGAffineTransformMakeScale
 import platform.CoreGraphics.CGAffineTransformMakeTranslation
 import platform.CoreGraphics.CGRectApplyAffineTransform
 import platform.CoreGraphics.CGRectMake
 import platform.CoreGraphics.CGSizeMake
+import platform.CoreMedia.CMFormatDescriptionGetMediaType
+import platform.CoreMedia.CMFormatDescriptionGetTypeID
+import platform.CoreMedia.CMFormatDescriptionRef
 import platform.CoreMedia.CMSampleBufferGetPresentationTimeStamp
 import platform.CoreMedia.CMTimeGetSeconds
 import platform.CoreMedia.CMTimeMake
 import platform.CoreMedia.CMTimeRangeMake
+import platform.CoreMedia.kCMMediaType_Audio
 import platform.CoreMedia.kCMTimeZero
+import platform.Foundation.CFBridgingRetain
 import platform.Foundation.NSDate
 import platform.Foundation.NSError
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileModificationDate
 import platform.Foundation.NSFileSize
+import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSNumber
 import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
 import platform.Foundation.NSUUID
 import platform.Foundation.timeIntervalSince1970
+import platform.UIKit.UIApplicationDidEnterBackgroundNotification
 
 @RaftCoreInternalApi actual fun createDefaultPlatformVideoCompressor(): RaftPlatformVideoCompressor =
     RaftIosPlatformVideoCompressor()
@@ -168,6 +186,9 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
         onProgress: (percent: Int) -> Unit,
     ): PlatformVideoCompressOutput =
         withContext(Dispatchers.IO) {
+            if (plan.width <= 0 || plan.height <= 0 || plan.bitrate <= 0) {
+                return@withContext PlatformVideoCompressOutput.FallbackOriginal("unsupported_video_config")
+            }
             val fileRef = file.fileRef?.trim()?.takeIf { it.isNotEmpty() }
                 ?: return@withContext PlatformVideoCompressOutput.FallbackOriginal("unsupported_input")
             val scoped = openScopedFileUrl(fileRef)
@@ -183,35 +204,76 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                 )
             }
             val outputPath = "$dirPath/vc-${NSUUID().UUIDString}.mp4"
+            if (fm.fileExistsAtPath(outputPath)) {
+                fm.removeItemAtPath(outputPath, error = null)
+            }
             val outputUrl = NSURL.fileURLWithPath(outputPath)
+
+            // Observe ONLY UIApplicationDidEnterBackgroundNotification (never
+            // UIApplicationWillResignActiveNotification, which fires on notification center /
+            // incoming call banner / app switcher without suspending VideoToolbox).
+            // All AVAssetReader/AVAssetWriter mutations stay on this IO coroutine so the observer
+            // never races with copyNextSampleBuffer/appendSampleBuffer/finishWriting and cannot
+            // trigger an uncatchable Obj-C NSInternalInconsistencyException.
+            val backgroundLock = SynchronizedObject()
+            var backgrounded = false
+            var finishContinuation: CancellableContinuation<Boolean>? = null
+            val backgroundObserver =
+                NSNotificationCenter.defaultCenter.addObserverForName(
+                    name = UIApplicationDidEnterBackgroundNotification,
+                    `object` = null,
+                    queue = null,
+                ) { _ ->
+                    val cont =
+                        synchronized(backgroundLock) {
+                            backgrounded = true
+                            finishContinuation.also { finishContinuation = null }
+                        }
+                    if (cont != null && cont.isActive) {
+                        cont.resume(false)
+                    }
+                }
+            fun isBackgrounded(): Boolean = synchronized(backgroundLock) { backgrounded }
 
             var reader: AVAssetReader? = null
             var writer: AVAssetWriter? = null
+            var retainedAudioFormatRef: CFTypeRef? = null
+
+            fun abortAndCleanup(reason: String): PlatformVideoCompressOutput {
+                safeCancelReader(reader)
+                safeCancelWriter(writer)
+                deleteTempFile(outputPath)
+                return PlatformVideoCompressOutput.FallbackOriginal(reason)
+            }
+
             try {
+                if (isBackgrounded()) {
+                    return@withContext abortAndCleanup("encode_error")
+                }
                 val asset = AVURLAsset.URLAssetWithURL(scoped.url, options = null)
                 val durationSec = CMTimeGetSeconds(asset.duration).takeIf { it.isFinite() && it > 0.0 }
-                    ?: return@withContext PlatformVideoCompressOutput.FallbackOriginal("unsupported_input")
+                    ?: return@withContext abortAndCleanup("unsupported_input")
                 val videoTrack = asset.tracksWithMediaType(AVMediaTypeVideo).firstOrNull() as? AVAssetTrack
-                    ?: return@withContext PlatformVideoCompressOutput.FallbackOriginal("unsupported_input")
+                    ?: return@withContext abortAndCleanup("unsupported_input")
                 val audioTrack = asset.tracksWithMediaType(AVMediaTypeAudio).firstOrNull() as? AVAssetTrack
 
                 val assetReader =
                     memScoped {
                         val err = alloc<ObjCObjectVar<NSError?>>()
-                        AVAssetReader(asset = asset, error = err.ptr)
-                    }
+                        AVAssetReader.assetReaderWithAsset(asset = asset, error = err.ptr)
+                    } ?: return@withContext abortAndCleanup("encode_error")
                 reader = assetReader
-                val assetWriter: AVAssetWriter =
+                val assetWriter =
                     memScoped {
                         val err = alloc<ObjCObjectVar<NSError?>>()
-                        AVAssetWriter(uRL = outputUrl, fileType = AVFileTypeMPEG4, error = err.ptr)
-                    }
+                        AVAssetWriter.assetWriterWithURL(outputURL = outputUrl, fileType = AVFileTypeMPEG4, error = err.ptr)
+                    } ?: return@withContext abortAndCleanup("encode_error")
                 writer = assetWriter
                 assetWriter.shouldOptimizeForNetworkUse = true
 
                 val (natW, natH) = videoTrack.naturalSize.useContents { width to height }
-                if (natW <= 0.0 || natH <= 0.0) {
-                    return@withContext PlatformVideoCompressOutput.FallbackOriginal("unsupported_input")
+                if (!natW.isFinite() || !natH.isFinite() || natW <= 0.0 || natH <= 0.0) {
+                    return@withContext abortAndCleanup("unsupported_input")
                 }
                 val transformedRect =
                     CGRectApplyAffineTransform(
@@ -222,8 +284,21 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                     transformedRect.useContents {
                         TransformedBox(origin.x, origin.y, size.width, size.height)
                     }
-                if (dispW <= 0.0 || dispH <= 0.0) {
-                    return@withContext PlatformVideoCompressOutput.FallbackOriginal("unsupported_input")
+                if (
+                    !originX.isFinite() ||
+                    !originY.isFinite() ||
+                    !dispW.isFinite() ||
+                    !dispH.isFinite() ||
+                    dispW <= 0.0 ||
+                    dispH <= 0.0
+                ) {
+                    return@withContext abortAndCleanup("unsupported_input")
+                }
+
+                val scaleX = plan.width.toDouble() / dispW
+                val scaleY = plan.height.toDouble() / dispH
+                if (!scaleX.isFinite() || !scaleY.isFinite() || scaleX <= 0.0 || scaleY <= 0.0) {
+                    return@withContext abortAndCleanup("unsupported_video_config")
                 }
 
                 val shiftToOrigin =
@@ -234,7 +309,7 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                 val scaleToOutput =
                     CGAffineTransformConcat(
                         shiftToOrigin,
-                        CGAffineTransformMakeScale(plan.width.toDouble() / dispW, plan.height.toDouble() / dispH),
+                        CGAffineTransformMakeScale(scaleX, scaleY),
                     )
 
                 val layerInstruction =
@@ -246,7 +321,9 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                 instruction.setLayerInstructions(listOf(layerInstruction))
 
                 val sourceFps = videoTrack.nominalFrameRate.roundToInt().takeIf { it in 1..240 } ?: 30
-                val targetFps = plan.frameRate?.coerceIn(1, sourceFps) ?: sourceFps.coerceAtMost(VIDEO_MAX_FRAME_RATE)
+                val targetFps =
+                    (plan.frameRate?.coerceIn(1, sourceFps) ?: sourceFps.coerceAtMost(VIDEO_MAX_FRAME_RATE))
+                        .coerceIn(1, VIDEO_MAX_FRAME_RATE)
 
                 val videoComposition = AVMutableVideoComposition()
                 videoComposition.setRenderSize(CGSizeMake(plan.width.toDouble(), plan.height.toDouble()))
@@ -263,7 +340,7 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                 videoReaderOutput.videoComposition = videoComposition
                 videoReaderOutput.alwaysCopiesSampleData = false
                 if (!assetReader.canAddOutput(videoReaderOutput)) {
-                    return@withContext PlatformVideoCompressOutput.FallbackOriginal("unsupported_video_config")
+                    return@withContext abortAndCleanup("unsupported_video_config")
                 }
                 assetReader.addOutput(videoReaderOutput)
 
@@ -281,6 +358,9 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                         AVVideoScalingModeKey to AVVideoScalingModeResizeAspect,
                         AVVideoCompressionPropertiesKey to compressionProps,
                     )
+                if (!assetWriter.canApplyOutputSettings(videoWriterSettings, forMediaType = AVMediaTypeVideo)) {
+                    return@withContext abortAndCleanup("unsupported_video_config")
+                }
                 val videoWriterInput =
                     AVAssetWriterInput(
                         mediaType = AVMediaTypeVideo,
@@ -288,21 +368,46 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                     )
                 videoWriterInput.expectsMediaDataInRealTime = false
                 if (!assetWriter.canAddInput(videoWriterInput)) {
-                    return@withContext PlatformVideoCompressOutput.FallbackOriginal("unsupported_video_config")
+                    return@withContext abortAndCleanup("unsupported_video_config")
                 }
                 assetWriter.addInput(videoWriterInput)
 
                 var audioReaderOutput: AVAssetReaderTrackOutput? = null
                 var audioWriterInput: AVAssetWriterInput? = null
-                if (audioTrack != null && plan.audio !is VideoAudioPlan.None) {
+                if (plan.audio !is VideoAudioPlan.None) {
+                    // Never drop audio silently when the source plan expects an audio track:
+                    // missing track, missing format hint, invalid settings, or rejected reader/writer
+                    // attachment must fail open to the original file instead of producing a silent video.
+                    if (audioTrack == null) {
+                        return@withContext abortAndCleanup("encode_error")
+                    }
                     val (aReaderOut, aWriterIn) =
                         when (val audioPlan = plan.audio) {
                             VideoAudioPlan.Passthrough -> {
+                                val rawFormatDesc = audioTrack.formatDescriptions.firstOrNull()
+                                val retainedRef = rawFormatDesc?.let { CFBridgingRetain(it) }
+                                if (retainedRef == null || CFGetTypeID(retainedRef) != CMFormatDescriptionGetTypeID()) {
+                                    retainedRef?.let { CFRelease(it) }
+                                    return@withContext abortAndCleanup("encode_error")
+                                }
+                                retainedAudioFormatRef = retainedRef
+                                val formatHint: CMFormatDescriptionRef = retainedRef.reinterpret()
+                                if (CMFormatDescriptionGetMediaType(formatHint) != kCMMediaType_Audio) {
+                                    return@withContext abortAndCleanup("encode_error")
+                                }
                                 val rOut = AVAssetReaderTrackOutput(track = audioTrack, outputSettings = null)
-                                val wIn = AVAssetWriterInput(mediaType = AVMediaTypeAudio, outputSettings = null)
+                                val wIn =
+                                    AVAssetWriterInput(
+                                        mediaType = AVMediaTypeAudio,
+                                        outputSettings = null,
+                                        sourceFormatHint = formatHint,
+                                    )
                                 rOut to wIn
                             }
                             is VideoAudioPlan.Encode -> {
+                                if (audioPlan.bitrate <= 0 || audioPlan.channels !in 1..2) {
+                                    return@withContext abortAndCleanup("encode_error")
+                                }
                                 val pcmSettings: Map<Any?, Any?> =
                                     mapOf(
                                         AVFormatIDKey to AUDIO_FORMAT_LINEAR_PCM,
@@ -318,29 +423,38 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                                         AVNumberOfChannelsKey to audioPlan.channels,
                                         AVSampleRateKey to 44100.0,
                                     )
+                                if (!assetWriter.canApplyOutputSettings(aacSettings, forMediaType = AVMediaTypeAudio)) {
+                                    return@withContext abortAndCleanup("encode_error")
+                                }
                                 val rOut = AVAssetReaderTrackOutput(track = audioTrack, outputSettings = pcmSettings)
                                 val wIn = AVAssetWriterInput(mediaType = AVMediaTypeAudio, outputSettings = aacSettings)
                                 rOut to wIn
                             }
-                            VideoAudioPlan.None -> null to null
+                            VideoAudioPlan.None -> return@withContext abortAndCleanup("encode_error")
                         }
-                    if (aReaderOut != null && aWriterIn != null) {
-                        aReaderOut.alwaysCopiesSampleData = false
-                        aWriterIn.expectsMediaDataInRealTime = false
-                        if (assetReader.canAddOutput(aReaderOut) && assetWriter.canAddInput(aWriterIn)) {
-                            assetReader.addOutput(aReaderOut)
-                            assetWriter.addInput(aWriterIn)
-                            audioReaderOutput = aReaderOut
-                            audioWriterInput = aWriterIn
-                        }
+                    aReaderOut.alwaysCopiesSampleData = false
+                    aWriterIn.expectsMediaDataInRealTime = false
+                    if (!assetReader.canAddOutput(aReaderOut) || !assetWriter.canAddInput(aWriterIn)) {
+                        return@withContext abortAndCleanup("encode_error")
                     }
+                    assetReader.addOutput(aReaderOut)
+                    assetWriter.addInput(aWriterIn)
+                    audioReaderOutput = aReaderOut
+                    audioWriterInput = aWriterIn
                 }
 
-                if (!assetWriter.startWriting() || !assetReader.startReading()) {
-                    assetReader.cancelReading()
-                    assetWriter.cancelWriting()
-                    deleteTempFile(outputPath)
-                    return@withContext PlatformVideoCompressOutput.FallbackOriginal("encode_error")
+                if (
+                    isBackgrounded() ||
+                    assetWriter.status != AVAssetWriterStatusUnknown ||
+                    assetReader.status != AVAssetReaderStatusUnknown
+                ) {
+                    return@withContext abortAndCleanup("encode_error")
+                }
+                if (!assetWriter.startWriting() || assetWriter.status != AVAssetWriterStatusWriting || isBackgrounded()) {
+                    return@withContext abortAndCleanup("encode_error")
+                }
+                if (!assetReader.startReading() || assetReader.status != AVAssetReaderStatusReading || isBackgrounded()) {
+                    return@withContext abortAndCleanup("encode_error")
                 }
                 assetWriter.startSessionAtSourceTime(kCMTimeZero.readValue())
 
@@ -350,20 +464,29 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
 
                 while (!videoDone || !audioDone) {
                     currentCoroutineContext().ensureActive()
+                    if (
+                        isBackgrounded() ||
+                        assetReader.status == AVAssetReaderStatusFailed ||
+                        assetReader.status == AVAssetReaderStatusCancelled ||
+                        assetWriter.status != AVAssetWriterStatusWriting
+                    ) {
+                        return@withContext abortAndCleanup("encode_error")
+                    }
                     var didWork = false
 
                     if (!videoDone && videoWriterInput.isReadyForMoreMediaData()) {
+                        if (isBackgrounded() || assetReader.status != AVAssetReaderStatusReading) {
+                            return@withContext abortAndCleanup("encode_error")
+                        }
                         val sample = videoReaderOutput.copyNextSampleBuffer()
                         if (sample != null) {
                             didWork = true
                             val ptsSec = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample))
-                            val appended = videoWriterInput.appendSampleBuffer(sample)
+                            val canAppend = !isBackgrounded() && assetWriter.status == AVAssetWriterStatusWriting
+                            val appended = if (canAppend) videoWriterInput.appendSampleBuffer(sample) else false
                             CFRelease(sample)
                             if (!appended) {
-                                assetReader.cancelReading()
-                                assetWriter.cancelWriting()
-                                deleteTempFile(outputPath)
-                                return@withContext PlatformVideoCompressOutput.FallbackOriginal("encode_error")
+                                return@withContext abortAndCleanup("encode_error")
                             }
                             if (ptsSec.isFinite() && ptsSec >= 0.0) {
                                 val pct = ((ptsSec / durationSec) * 99.0).roundToInt().coerceIn(0, 99)
@@ -373,6 +496,9 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                                 }
                             }
                         } else {
+                            if (assetWriter.status != AVAssetWriterStatusWriting || isBackgrounded()) {
+                                return@withContext abortAndCleanup("encode_error")
+                            }
                             videoWriterInput.markAsFinished()
                             videoDone = true
                             didWork = true
@@ -382,28 +508,35 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                     val aReader = audioReaderOutput
                     val aWriter = audioWriterInput
                     if (!audioDone && aReader != null && aWriter != null && aWriter.isReadyForMoreMediaData()) {
+                        if (isBackgrounded() || assetReader.status != AVAssetReaderStatusReading) {
+                            return@withContext abortAndCleanup("encode_error")
+                        }
                         val sample = aReader.copyNextSampleBuffer()
                         if (sample != null) {
                             didWork = true
-                            val appended = aWriter.appendSampleBuffer(sample)
+                            val canAppend = !isBackgrounded() && assetWriter.status == AVAssetWriterStatusWriting
+                            val appended = if (canAppend) aWriter.appendSampleBuffer(sample) else false
                             CFRelease(sample)
                             if (!appended) {
-                                assetReader.cancelReading()
-                                assetWriter.cancelWriting()
-                                deleteTempFile(outputPath)
-                                return@withContext PlatformVideoCompressOutput.FallbackOriginal("encode_error")
+                                return@withContext abortAndCleanup("encode_error")
                             }
                         } else {
+                            if (assetWriter.status != AVAssetWriterStatusWriting || isBackgrounded()) {
+                                return@withContext abortAndCleanup("encode_error")
+                            }
                             aWriter.markAsFinished()
                             audioDone = true
                             didWork = true
                         }
                     }
 
-                    if (assetReader.status == AVAssetReaderStatusFailed) {
-                        assetWriter.cancelWriting()
-                        deleteTempFile(outputPath)
-                        return@withContext PlatformVideoCompressOutput.FallbackOriginal("encode_error")
+                    if (
+                        isBackgrounded() ||
+                        assetReader.status == AVAssetReaderStatusFailed ||
+                        assetReader.status == AVAssetReaderStatusCancelled ||
+                        assetWriter.status != AVAssetWriterStatusWriting
+                    ) {
+                        return@withContext abortAndCleanup("encode_error")
                     }
 
                     if (!didWork) {
@@ -411,13 +544,45 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                     }
                 }
 
-                suspendCancellableCoroutine<Unit> { cont ->
-                    assetWriter.finishWritingWithCompletionHandler {
-                        if (cont.isActive) cont.resume(Unit)
-                    }
+                if (isBackgrounded() || assetWriter.status != AVAssetWriterStatusWriting) {
+                    return@withContext abortAndCleanup("encode_error")
                 }
 
-                if (assetWriter.status != AVAssetWriterStatusCompleted) {
+                val finishedNormally =
+                    suspendCancellableCoroutine<Boolean> { cont ->
+                        val alreadyBg =
+                            synchronized(backgroundLock) {
+                                if (backgrounded) {
+                                    true
+                                } else {
+                                    finishContinuation = cont
+                                    false
+                                }
+                            }
+                        if (alreadyBg) {
+                            if (cont.isActive) cont.resume(false)
+                            return@suspendCancellableCoroutine
+                        }
+                        cont.invokeOnCancellation {
+                            synchronized(backgroundLock) {
+                                if (finishContinuation === cont) finishContinuation = null
+                            }
+                        }
+                        assetWriter.finishWritingWithCompletionHandler {
+                            val active =
+                                synchronized(backgroundLock) {
+                                    val taken = finishContinuation === cont
+                                    if (taken) finishContinuation = null
+                                    taken
+                                }
+                            if (active && cont.isActive) {
+                                cont.resume(true)
+                            }
+                        }
+                    }
+
+                if (!finishedNormally || isBackgrounded() || assetWriter.status != AVAssetWriterStatusCompleted) {
+                    safeCancelReader(assetReader)
                     deleteTempFile(outputPath)
                     return@withContext PlatformVideoCompressOutput.FallbackOriginal("encode_error")
                 }
@@ -432,19 +597,30 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                     sizeBytes = outSize,
                 )
             } catch (cancelled: CancellationException) {
-                runCatching { reader?.cancelReading() }
-                runCatching { writer?.cancelWriting() }
+                safeCancelReader(reader)
+                safeCancelWriter(writer)
                 deleteTempFile(outputPath)
                 throw cancelled
             } catch (_: Throwable) {
-                runCatching { reader?.cancelReading() }
-                runCatching { writer?.cancelWriting() }
-                deleteTempFile(outputPath)
-                PlatformVideoCompressOutput.FallbackOriginal("encode_error")
+                abortAndCleanup("encode_error")
             } finally {
+                NSNotificationCenter.defaultCenter.removeObserver(backgroundObserver)
+                retainedAudioFormatRef?.let { CFRelease(it) }
                 scoped.close()
             }
         }
+
+    private fun safeCancelReader(reader: AVAssetReader?) {
+        if (reader != null && reader.status == AVAssetReaderStatusReading) {
+            runCatching { reader.cancelReading() }
+        }
+    }
+
+    private fun safeCancelWriter(writer: AVAssetWriter?) {
+        if (writer != null && writer.status == AVAssetWriterStatusWriting) {
+            runCatching { writer.cancelWriting() }
+        }
+    }
 
     override suspend fun tempFileExists(fileRef: String): Boolean =
         withContext(Dispatchers.IO) {

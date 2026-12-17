@@ -370,8 +370,7 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
             resolveEffectiveVideoSendCompression(
                 serverCapability = capabilities.videoCompression,
                 serverFlagEnabled =
-                    capabilities.videoCompression != null ||
-                        serverFeatureFlags?.isVideoSendCompressionEnabled(authority?.serverId?.takeIf { it.isNotBlank() }?.let(::ServerId)) == true,
+                    serverFeatureFlags?.isVideoSendCompressionEnabled(authority?.serverId?.takeIf { it.isNotBlank() }?.let(::ServerId)) == true,
                 scope = videoCompressionScope,
                 overrideRegistry = videoCompressionOverrideRegistry,
             )
