@@ -17,20 +17,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 import build.raft.app.RaftAttachmentSaveDestination
 import build.raft.app.RaftAttachmentSaveFailure
 import build.raft.app.RaftAvatarKind
 import build.raft.app.RaftImageLightbox
 import build.raft.app.RaftImageLightboxItem
+import build.raft.app.RaftImageLightboxPrimaryAction
 import build.raft.app.RaftImageLightboxRequest
-import build.raft.app.RaftLiveRootAnchorRef
-import build.raft.app.RaftLucideIconName
-import build.raft.app.RaftPopoverAnchor
-import build.raft.app.RaftPopoverLocalPoint
 import build.raft.app.base.BridgeModule
-import build.raft.app.components.RaftUiControlledMenu
-import build.raft.app.components.RaftUiMenuItem
 import build.raft.app.currentAttachmentOwnerLease
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.RaftShellStoreScope
@@ -39,7 +33,6 @@ import build.raft.app.model.isRelativeAppAvatarPath
 import build.raft.app.raftAttachmentSaveFailure
 import build.raft.app.raftAvatarFaceWireValue
 import build.raft.app.raftAvatarImageCandidates
-import build.raft.app.raftCaptureLiveRootAnchor
 import build.raft.app.raftPlatformSupportsSaveImageToPhotos
 import build.raft.app.resources.*
 import build.raft.app.thread.RaftThreadAttachmentItem
@@ -51,7 +44,7 @@ import build.raft.designsystem.tokens.RaftRadius
 import kotlinx.coroutines.launch
 
 internal const val ProfileAvatarViewTriggerTag = "profile-avatar-view-trigger"
-internal const val ProfileAvatarMenuTriggerTag = "profile-avatar-menu-trigger"
+internal const val ProfileAvatarLightboxChangeButtonTag = "profile-avatar-lightbox-change"
 
 /**
  * Host-provided save action for a full-screen profile avatar lightbox: Save to Photos on mobile
@@ -235,9 +228,11 @@ internal fun profileAvatarImageLightboxRequest(
     )
 
 /**
- * Wraps a read-only large profile avatar so tapping a custom image avatar opens it full-screen in
- * [RaftProfileAvatarLightbox]. When [imageUrls] is empty (initials/placeholder/pixel preset), draws
- * [avatar] directly with no click handler or interactive semantics.
+ * Wraps a large profile avatar so tapping a custom image avatar opens it full-screen in
+ * [RaftProfileAvatarLightbox] for everyone (managers and non-managers alike). When [onChangeAvatar]
+ * is non-null, the viewer displays a "Change" button in its top bar that closes the viewer and
+ * launches the existing avatar-change flow. When [imageUrls] is empty (initials/placeholder/pixel
+ * preset), draws [avatar] directly with no click handler or interactive semantics.
  */
 @Composable
 internal fun ProfileAvatarViewTrigger(
@@ -245,6 +240,7 @@ internal fun ProfileAvatarViewTrigger(
     displayName: String,
     imageUrls: List<String>,
     modifier: Modifier = Modifier,
+    onChangeAvatar: (() -> Unit)? = null,
     avatar: @Composable () -> Unit,
 ) {
     if (imageUrls.isEmpty()) {
@@ -278,88 +274,16 @@ internal fun ProfileAvatarViewTrigger(
             displayName = displayName,
             imageUrls = imageUrls,
             onDismiss = { lightboxOpen = false },
-        )
-    }
-}
-
-/**
- * Editable agent profile hero avatar when the agent has a custom image URL: tapping opens a popover
- * menu offering both "View avatar" (full-screen lightbox) and "Change avatar" (avatar picker),
- * matching [build.raft.app.settings.HumanAvatarEditMenu] without disturbing the resting layout.
- */
-@Composable
-internal fun ProfileAvatarEditOrViewMenu(
-    anchorIdentity: String,
-    onViewAvatar: () -> Unit,
-    onChangeAvatar: () -> Unit,
-    modifier: Modifier = Modifier,
-    avatar: @Composable () -> Unit,
-) {
-    val anchorRef = remember(anchorIdentity) { RaftLiveRootAnchorRef(identity = anchorIdentity) }
-    var menuAnchor by remember { mutableStateOf<RaftPopoverAnchor?>(null) }
-    val changeAvatarLabel = stringResource(Res.string.member_action_choose_avatar)
-    val viewAvatarLabel = stringResource(Res.string.member_action_view_avatar)
-    val triggerSource = rememberRaftInteractionSource()
-
-    Box(
-        modifier =
-            modifier
-                .raftCaptureLiveRootAnchor(anchorRef)
-                .testTag(ProfileAvatarMenuTriggerTag)
-                .semantics { contentDescription = changeAvatarLabel }
-                .raftClickable(
-                    role = Role.Button,
-                    onClickLabel = changeAvatarLabel,
-                    shape = RoundedCornerShape(RaftRadius.Sticker),
-                    tier = RaftHoverTier.None,
-                    interactionSource = triggerSource,
-                    clipToShape = false,
-                    onClick = {
-                        menuAnchor = anchorRef.resolve(RaftPopoverLocalPoint.BottomStart)
-                    },
-                ),
-        contentAlignment = Alignment.Center,
-    ) {
-        RaftAvatarTrigger(triggerSource) { avatar() }
-    }
-
-    val anchor = menuAnchor
-    if (anchor != null) {
-        val items =
-            listOf(
-                RaftUiMenuItem(
-                    id = "view",
-                    label = viewAvatarLabel,
-                    icon = RaftLucideIconName.Maximize2,
-                ),
-                RaftUiMenuItem(
-                    id = "change",
-                    label = changeAvatarLabel,
-                    icon = RaftLucideIconName.Pencil,
-                ),
-            )
-        RaftUiControlledMenu(
-            expanded = true,
-            anchor = anchor,
-            items = items,
-            onSelect = { id ->
-                menuAnchor = null
-                when (id) {
-                    "view" -> onViewAvatar()
-                    "change" -> onChangeAvatar()
-                }
-            },
-            onDismiss = { menuAnchor = null },
-            verticalOffset = 6.dp,
-            showDividers = false,
+            onChangeAvatar = onChangeAvatar,
         )
     }
 }
 
 /**
  * Full-screen image viewer for a profile's custom avatar, reusing [RaftImageLightbox] (pinch-to-zoom,
- * double-tap zoom, swipe-down / tap-outside / Close / Back / Escape dismiss, and Save to Photos /
- * Download when the host provides [LocalRaftProfileAvatarSaver]).
+ * double-tap zoom, swipe-down / tap-outside / Close / Back / Escape dismiss, Save to Photos /
+ * Download when the host provides [LocalRaftProfileAvatarSaver], and a "Change" action when
+ * [onChangeAvatar] is provided for viewers permitted to edit the avatar).
  */
 @Composable
 internal fun RaftProfileAvatarLightbox(
@@ -367,6 +291,7 @@ internal fun RaftProfileAvatarLightbox(
     displayName: String,
     imageUrls: List<String>,
     onDismiss: () -> Unit,
+    onChangeAvatar: (() -> Unit)? = null,
 ) {
     if (imageUrls.isEmpty()) return
     var candidateIndex by remember(imageUrls) { mutableIntStateOf(0) }
@@ -403,6 +328,18 @@ internal fun RaftProfileAvatarLightbox(
             }
         }
     val saveToPhotos = raftPlatformSupportsSaveImageToPhotos()
+    val changeLabel = stringResource(Res.string.member_action_change_avatar_short)
+    val primaryAction =
+        onChangeAvatar?.let { change ->
+            RaftImageLightboxPrimaryAction(
+                label = changeLabel,
+                onClick = {
+                    onDismiss()
+                    change()
+                },
+                testTag = ProfileAvatarLightboxChangeButtonTag,
+            )
+        }
     RaftImageLightbox(
         request = request,
         resolveFullUrl = { activeUrl },
@@ -415,5 +352,6 @@ internal fun RaftProfileAvatarLightbox(
             }
         },
         onSaveToPhotos = if (saveToPhotos) saveAction else null,
+        primaryAction = primaryAction,
     )
 }

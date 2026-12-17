@@ -139,7 +139,6 @@ import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftAvatarKind
 import build.raft.app.members.LocalRaftProfileAvatarSaver
 import build.raft.app.members.ProfileAvatarViewTrigger
-import build.raft.app.members.RaftProfileAvatarLightbox
 import build.raft.app.members.rememberBridgeProfileAvatarSaver
 import build.raft.app.members.rememberProfileAvatarApiBaseUrl
 import build.raft.app.members.resolveProfileAvatarImageCandidates
@@ -1179,7 +1178,18 @@ private fun SettingsProfileAvatar(
                 apiBaseUrl = apiBaseUrl,
             )
         }
-    var avatarLightboxOpen by remember(profile.handle, viewableAvatarUrls) { mutableStateOf(false) }
+    val viewLightboxSpec =
+        remember(avatarCacheIdentity, profile.handle, profile.displayName, viewableAvatarUrls) {
+            if (viewableAvatarUrls.isNotEmpty()) {
+                HumanAvatarViewLightboxSpec(
+                    memberId = avatarCacheIdentity?.subject?.memberId ?: profile.handle.ifBlank { "self" },
+                    displayName = profile.displayName.ifBlank { profile.handle },
+                    imageUrls = viewableAvatarUrls,
+                )
+            } else {
+                null
+            }
+        }
     val avatarContent: @Composable () -> Unit = {
         Box(
             modifier = Modifier.size(51.dp),
@@ -1221,7 +1231,7 @@ private fun SettingsProfileAvatar(
                 avatarContent()
             }
         }
-        humanAvatarBuilder != null || viewableAvatarUrls.isNotEmpty() -> {
+        humanAvatarBuilder != null || viewLightboxSpec != null -> {
             HumanAvatarEditMenu(
                 avatarUrl = profile.avatarUrl,
                 busy = payload.avatarInProgress,
@@ -1229,7 +1239,7 @@ private fun SettingsProfileAvatar(
                 onUpload = { onEvent("uploadAvatar", null) },
                 builderUi = humanAvatarBuilder,
                 anchorIdentity = "settings-account-avatar",
-                onViewAvatar = if (viewableAvatarUrls.isNotEmpty()) ({ avatarLightboxOpen = true }) else null,
+                viewLightbox = viewLightboxSpec,
                 avatar = avatarContent,
             )
         }
@@ -1254,14 +1264,6 @@ private fun SettingsProfileAvatar(
                 avatarContent()
             }
         }
-    }
-    if (avatarLightboxOpen && viewableAvatarUrls.isNotEmpty()) {
-        RaftProfileAvatarLightbox(
-            memberId = avatarCacheIdentity?.subject?.memberId ?: profile.handle.ifBlank { "self" },
-            displayName = profile.displayName.ifBlank { profile.handle },
-            imageUrls = viewableAvatarUrls,
-            onDismiss = { avatarLightboxOpen = false },
-        )
     }
 }
 

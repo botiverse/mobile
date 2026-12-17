@@ -357,7 +357,6 @@ private fun MembersHumanProfileSummary(
                 apiBaseUrl = apiBaseUrl,
             )
         }
-    var avatarLightboxOpen by remember(member.id.value, viewableAvatarUrls) { mutableStateOf(false) }
     val canEditOwnAvatar = isSelf && departure == null && (onUploadOwnAvatar != null || onSaveOwnAvatarRecipe != null)
     val avatarUploadFailedFallback = stringResource(Res.string.avatar_builder_save_failed)
     Column(
@@ -424,7 +423,16 @@ private fun MembersHumanProfileSummary(
                             )
                         },
                     anchorIdentity = "member-self-avatar-${member.id.value}",
-                    onViewAvatar = if (viewableAvatarUrls.isNotEmpty()) ({ avatarLightboxOpen = true }) else null,
+                    viewLightbox =
+                        if (viewableAvatarUrls.isNotEmpty()) {
+                            build.raft.app.settings.HumanAvatarViewLightboxSpec(
+                                memberId = member.id.value,
+                                displayName = member.displayName.ifBlank { member.handle },
+                                imageUrls = viewableAvatarUrls,
+                            )
+                        } else {
+                            null
+                        },
                 ) {
                     androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
                         MembersStickerAvatar(member, RaftAvatarSize.Xl, memberAvatarResolver)
@@ -503,14 +511,6 @@ private fun MembersHumanProfileSummary(
                 size = build.raft.designsystem.components.RaftBannerSize.Sm,
             )
         }
-    }
-    if (avatarLightboxOpen && viewableAvatarUrls.isNotEmpty()) {
-        RaftProfileAvatarLightbox(
-            memberId = member.id.value,
-            displayName = member.displayName.ifBlank { member.handle },
-            imageUrls = viewableAvatarUrls,
-            onDismiss = { avatarLightboxOpen = false },
-        )
     }
 }
 

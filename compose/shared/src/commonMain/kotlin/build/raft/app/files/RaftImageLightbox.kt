@@ -64,6 +64,8 @@ import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.components.RaftSlotIcon
 import build.raft.designsystem.components.LocalRaftFrameInsets
 import build.raft.designsystem.components.LocalRaftWindowTitleBar
+import build.raft.designsystem.components.RaftButton
+import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftFrameInsets
 import build.raft.designsystem.components.RaftIconButton
@@ -122,6 +124,13 @@ internal data class RaftImageLightboxItem(
 internal data class RaftImageLightboxRequest(
     val items: List<RaftImageLightboxItem>,
     val index: Int
+)
+
+/** Optional labeled action button shown in the lightbox top bar (e.g. "Change" for editable profile avatars). */
+internal data class RaftImageLightboxPrimaryAction(
+    val label: String,
+    val onClick: () -> Unit,
+    val testTag: String? = null,
 )
 
 /** Desktop (a fine pointer) always; any other window as wide as the dual-pane layout. */
@@ -254,6 +263,8 @@ internal fun RaftImageLightbox(
     onFullUrlError: ((attachmentId: String, failedUrl: String) -> Unit)? = null,
     /** Save the image to the device's photo library; null where there is none (desktop). */
     onSaveToPhotos: ((RaftThreadAttachmentItem) -> Unit)? = null,
+    /** Optional labeled top-bar action (e.g. "Change" on an editable profile avatar). */
+    primaryAction: RaftImageLightboxPrimaryAction? = null,
 ) {
     // The window's top safe area, read in the page (the lightbox covers the whole window).
     val topSafeArea = raftWindowTopSafeAreaPadding()
@@ -269,6 +280,7 @@ internal fun RaftImageLightbox(
             onEdit = onEdit,
             onFullUrlError = onFullUrlError,
             onSaveToPhotos = onSaveToPhotos,
+            primaryAction = primaryAction,
         )
     }
 }
@@ -296,6 +308,7 @@ internal fun RaftImageLightboxContent(
      * the input (a tablet with a trackpad keeps its photos too); null where there is none (desktop).
      */
     onSaveToPhotos: ((RaftThreadAttachmentItem) -> Unit)? = null,
+    primaryAction: RaftImageLightboxPrimaryAction? = null,
     pageImage: @Composable (item: RaftImageLightboxItem, fullUrl: String?, onContentSize: (Size) -> Unit) -> Unit =
         { item, fullUrl, onContentSize ->
             RaftImageLightboxRemoteImage(
@@ -434,6 +447,7 @@ internal fun RaftImageLightboxContent(
                 onOpenWith = onOpenWith?.let { open -> { open(current.attachment) } },
                 onEdit = onEdit?.let { edit -> { edit(current.attachment) } },
                 onSaveToPhotos = onSaveToPhotos?.let { save -> { save(current.attachment) } },
+                primaryAction = primaryAction,
                 onClose = { currentOnDismiss() },
                 padding = barPadding,
                 // The window title bar's hit test sees the bar's events after its buttons.
@@ -602,6 +616,7 @@ private fun RaftImageLightboxTopBar(
     onEdit: (() -> Unit)? = null,
     /** Save to Photos (a device with a photo library), with the phone viewer's icon and words. */
     onSaveToPhotos: (() -> Unit)? = null,
+    primaryAction: RaftImageLightboxPrimaryAction? = null,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -654,6 +669,15 @@ private fun RaftImageLightboxTopBar(
         ) {
           // The bar's buttons take the head's bar-button size (36 in the wide touch head, 28 under a mouse).
           CompositionLocalProvider(LocalRaftBarButtons provides true) {
+            if (primaryAction != null) {
+                RaftButton(
+                    text = primaryAction.label,
+                    onClick = primaryAction.onClick,
+                    variant = RaftButtonVariant.Default,
+                    size = RaftButtonSize.Md,
+                    modifier = primaryAction.testTag?.let { Modifier.testTag(it) } ?: Modifier,
+                )
+            }
             if (onEdit != null) {
                 RaftIconButton(
                     onClick = onEdit,

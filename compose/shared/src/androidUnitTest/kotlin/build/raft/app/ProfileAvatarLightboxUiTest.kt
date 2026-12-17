@@ -29,7 +29,7 @@ import build.raft.app.data.stringDescLocaleType
 import build.raft.app.members.LocalRaftProfileAvatarSaver
 import build.raft.app.members.MembersAgentProfileHeader
 import build.raft.app.members.MembersHumanDetailSections
-import build.raft.app.members.ProfileAvatarMenuTriggerTag
+import build.raft.app.members.ProfileAvatarLightboxChangeButtonTag
 import build.raft.app.members.ProfileAvatarViewTriggerTag
 import build.raft.app.members.RaftProfileAvatarSaver
 import build.raft.app.members.profileAvatarDownloadFileName
@@ -244,7 +244,7 @@ class ProfileAvatarLightboxUiTest {
     }
 
     @Test
-    fun humanProfileCustomAvatarOpensLightboxWithDisplayNameAndDismissesCleanly() =
+    fun humanProfileCustomAvatarOpensLightboxWithoutChangeButtonForOtherViewers() =
         runRobolectricComposeUiTest {
             val savedUrls = mutableListOf<String>()
             val member = sampleHuman()
@@ -269,6 +269,8 @@ class ProfileAvatarLightboxUiTest {
             onNodeWithTag(RaftImageLightboxTag).assertIsDisplayed()
             onNodeWithTag(raftImageLightboxPageTag(expectedPageId)).assertExists()
             onNodeWithTag(RaftImageLightboxSenderTag).assertTextEquals("Alice Chen")
+            assertEquals(0, onAllNodesWithTag(ProfileAvatarLightboxChangeButtonTag).fetchSemanticsNodes().size)
+            assertEquals(0, onAllNodesWithText("Change").fetchSemanticsNodes().size)
 
             onNodeWithContentDescription("Save to Photos").assertIsDisplayed().performClick()
             waitForIdle()
@@ -300,7 +302,7 @@ class ProfileAvatarLightboxUiTest {
         }
 
     @Test
-    fun readOnlyAgentProfileCustomAvatarOpensLightboxAndPixelPresetDoesNot() =
+    fun nonManagerAgentProfileCustomAvatarOpensLightboxWithoutChangeButton() =
         runRobolectricComposeUiTest {
             val agentWithPhoto = sampleAgent()
             setContent {
@@ -325,6 +327,8 @@ class ProfileAvatarLightboxUiTest {
             onNodeWithTag(RaftImageLightboxTag).assertIsDisplayed()
             onNodeWithTag(raftImageLightboxPageTag(expectedPageId)).assertExists()
             onNodeWithTag(RaftImageLightboxSenderTag).assertTextEquals("Lagoon")
+            assertEquals(0, onAllNodesWithTag(ProfileAvatarLightboxChangeButtonTag).fetchSemanticsNodes().size)
+            assertEquals(0, onAllNodesWithText("Change").fetchSemanticsNodes().size)
 
             onNodeWithContentDescription("Close").performClick()
             waitForIdle()
@@ -332,7 +336,7 @@ class ProfileAvatarLightboxUiTest {
         }
 
     @Test
-    fun readOnlyAgentProfileWithDefaultPixelPresetHasNoViewTrigger() =
+    fun nonManagerAgentProfileWithDefaultPixelPresetHasNoViewTrigger() =
         runRobolectricComposeUiTest {
             setContent {
                 ProfileTestHost {
@@ -353,7 +357,7 @@ class ProfileAvatarLightboxUiTest {
         }
 
     @Test
-    fun editableAgentProfileWithCustomAvatarSupportsBothViewingAndEditing() =
+    fun managerAgentProfileWithCustomAvatarOpensViewerFirstWithChangeButton() =
         runRobolectricComposeUiTest {
             var changeAvatarClicks = 0
             val agent = sampleAgent()
@@ -372,29 +376,24 @@ class ProfileAvatarLightboxUiTest {
             }
             waitForIdle()
 
-            // First tap opens the menu offering both View avatar and Change avatar.
-            onNodeWithTag(ProfileAvatarMenuTriggerTag).assertIsDisplayed().performClick()
-            waitForIdle()
-            onNodeWithText("View avatar").assertIsDisplayed().performClick()
+            // Manager tapping a custom avatar opens the full-screen viewer first (`view_then_edit`).
+            onNodeWithTag(ProfileAvatarViewTriggerTag).assertIsDisplayed().performClick()
             waitForIdle()
 
             onNodeWithTag(RaftImageLightboxTag).assertIsDisplayed()
             onNodeWithTag(RaftImageLightboxSenderTag).assertTextEquals("Lagoon")
-            onNodeWithContentDescription("Close").performClick()
-            waitForIdle()
-            assertEquals(0, onAllNodesWithTag(RaftImageLightboxTag).fetchSemanticsNodes().size)
             assertEquals(0, changeAvatarClicks)
 
-            // Re-opening the menu and picking Change avatar preserves avatar editing.
-            onNodeWithTag(ProfileAvatarMenuTriggerTag).performClick()
+            // "Change" button inside the viewer closes the viewer and triggers the avatar picker.
+            onNodeWithTag(ProfileAvatarLightboxChangeButtonTag).assertIsDisplayed().assertTextEquals("Change").performClick()
             waitForIdle()
-            onNodeWithText("Change avatar").assertIsDisplayed().performClick()
-            waitForIdle()
+
+            assertEquals(0, onAllNodesWithTag(RaftImageLightboxTag).fetchSemanticsNodes().size)
             assertEquals(1, changeAvatarClicks)
         }
 
     @Test
-    fun editableAgentProfileWithoutCustomAvatarOpensEditorDirectly() =
+    fun managerAgentProfileWithoutCustomAvatarOpensEditorDirectly() =
         runRobolectricComposeUiTest {
             var changeAvatarClicks = 0
 
@@ -412,7 +411,7 @@ class ProfileAvatarLightboxUiTest {
             }
             waitForIdle()
 
-            assertEquals(0, onAllNodesWithTag(ProfileAvatarMenuTriggerTag).fetchSemanticsNodes().size)
+            assertEquals(0, onAllNodesWithTag(ProfileAvatarViewTriggerTag).fetchSemanticsNodes().size)
             onNodeWithContentDescription("Change avatar").assertIsDisplayed().performClick()
             waitForIdle()
             assertEquals(1, changeAvatarClicks)
@@ -420,7 +419,7 @@ class ProfileAvatarLightboxUiTest {
         }
 
     @Test
-    fun editableOwnHumanProfileWithCustomAvatarSupportsBothViewAndEdit() =
+    fun selfHumanProfileWithCustomAvatarOpensViewerFirstWithChangeButton() =
         runRobolectricComposeUiTest {
             var uploadCalls = 0
             val selfMember = sampleHuman(id = "user-self", displayName = "Self User", handle = "self")
@@ -441,29 +440,22 @@ class ProfileAvatarLightboxUiTest {
             }
             waitForIdle()
 
-            onNodeWithTag(HumanAvatarEditTriggerTag).assertIsDisplayed().performClick()
-            waitForIdle()
-            onNodeWithText("View avatar").assertIsDisplayed()
-            onNodeWithText("Upload a photo").assertIsDisplayed()
-
-            onNodeWithText("View avatar").performClick()
+            // Tapping own custom avatar opens the viewer first with "Change" in the top bar.
+            onNodeWithTag(ProfileAvatarViewTriggerTag).assertIsDisplayed().performClick()
             waitForIdle()
             onNodeWithTag(RaftImageLightboxTag).assertIsDisplayed()
             onNodeWithTag(RaftImageLightboxSenderTag).assertTextEquals("Self User")
+            assertEquals(0, uploadCalls)
 
-            onNodeWithContentDescription("Close").performClick()
+            // Tapping "Change" closes the viewer and launches the upload flow.
+            onNodeWithTag(ProfileAvatarLightboxChangeButtonTag).assertIsDisplayed().assertTextEquals("Change").performClick()
             waitForIdle()
             assertEquals(0, onAllNodesWithTag(RaftImageLightboxTag).fetchSemanticsNodes().size)
-
-            onNodeWithTag(HumanAvatarEditTriggerTag).performClick()
-            waitForIdle()
-            onNodeWithText("Upload a photo").performClick()
-            waitForIdle()
             assertEquals(1, uploadCalls)
         }
 
     @Test
-    fun settingsAccountAvatarWithCustomPhotoOffersViewAlongsideEdit() =
+    fun settingsAccountAvatarWithCustomPhotoOpensViewerFirstAndChangeOpensEditMenu() =
         runRobolectricComposeUiTest {
             var uploadTriggered = false
             val payload =
@@ -494,30 +486,24 @@ class ProfileAvatarLightboxUiTest {
             }
             waitForIdle()
 
-            onNodeWithTag(HumanAvatarEditTriggerTag).assertIsDisplayed().performClick()
-            waitForIdle()
-            onNodeWithText("View avatar").assertIsDisplayed()
-            onNodeWithText("Upload a photo").assertIsDisplayed()
-            onNodeWithText("Build an avatar").assertIsDisplayed()
-
-            onNodeWithText("View avatar").performClick()
+            onNodeWithTag(ProfileAvatarViewTriggerTag).assertIsDisplayed().performClick()
             waitForIdle()
             onNodeWithTag(RaftImageLightboxTag).assertIsDisplayed()
             onNodeWithTag(RaftImageLightboxSenderTag).assertTextEquals("Alice Chen")
 
-            onNodeWithContentDescription("Close").performClick()
+            onNodeWithTag(ProfileAvatarLightboxChangeButtonTag).assertIsDisplayed().assertTextEquals("Change").performClick()
             waitForIdle()
             assertEquals(0, onAllNodesWithTag(RaftImageLightboxTag).fetchSemanticsNodes().size)
 
-            onNodeWithTag(HumanAvatarEditTriggerTag).performClick()
-            waitForIdle()
+            onNodeWithText("Upload a photo").assertIsDisplayed()
+            onNodeWithText("Build an avatar").assertIsDisplayed()
             onNodeWithText("Upload a photo").performClick()
             waitForIdle()
             assertTrue(uploadTriggered)
         }
 
     @Test
-    fun settingsAccountAvatarWithoutCustomPhotoHidesViewOption() =
+    fun settingsAccountAvatarWithoutCustomPhotoOpensEditMenuDirectly() =
         runRobolectricComposeUiTest {
             val payload =
                 RaftSettingsAccountPayload(
@@ -545,9 +531,10 @@ class ProfileAvatarLightboxUiTest {
             }
             waitForIdle()
 
+            assertEquals(0, onAllNodesWithTag(ProfileAvatarViewTriggerTag).fetchSemanticsNodes().size)
             onNodeWithTag(HumanAvatarEditTriggerTag).assertIsDisplayed().performClick()
             waitForIdle()
-            assertEquals(0, onAllNodesWithText("View avatar").fetchSemanticsNodes().size)
+            assertEquals(0, onAllNodesWithTag(RaftImageLightboxTag).fetchSemanticsNodes().size)
             onNodeWithText("Upload a photo").assertIsDisplayed()
             onNodeWithText("Build an avatar").assertIsDisplayed()
         }

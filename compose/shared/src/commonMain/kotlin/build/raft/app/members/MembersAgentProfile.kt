@@ -582,61 +582,40 @@ internal fun MembersAgentProfileHeader(
                     apiBaseUrl = apiBaseUrl,
                 )
             }
-        var avatarLightboxOpen by remember(member.id.value, viewableAvatarUrls) { mutableStateOf(false) }
         val canEditAvatar = canEdit && member.managedByAppInstallId.isNullOrBlank()
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = RaftAppSpacing.Xs),
             horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Md),
             verticalAlignment = Alignment.Top
         ) {
-            // Web `agent-change-avatar`: the hero sticker is the change-avatar button. An App's
-            // bot wears the App's logo, changed only in the App's config, so it has none.
-            // When the agent has a custom image avatar: read-only viewers (and App bots) open the
-            // full-screen lightbox directly, while editors get a menu with both View and Change.
-            when {
-                canEditAvatar && viewableAvatarUrls.isNotEmpty() ->
-                    ProfileAvatarEditOrViewMenu(
-                        anchorIdentity = "agent-avatar-${member.id.value}",
-                        onViewAvatar = { avatarLightboxOpen = true },
-                        onChangeAvatar = onChangeAvatar,
-                    ) {
-                        MembersRaftAvatar(
-                            member = member,
-                            size = RaftAvatarSize.Xl,
-                            memberAvatarResolver = memberAvatarResolver,
-                        )
-                    }
-                canEditAvatar ->
-                    MembersAgentAvatarEditTrigger(
-                        enabled = true,
-                        onClick = onChangeAvatar,
-                    ) {
-                        MembersRaftAvatar(
-                            member = member,
-                            size = RaftAvatarSize.Xl,
-                            memberAvatarResolver = memberAvatarResolver,
-                        )
-                    }
-                else ->
-                    ProfileAvatarViewTrigger(
-                        memberId = member.id.value,
-                        displayName = member.displayName.ifBlank { member.handle },
-                        imageUrls = viewableAvatarUrls,
-                    ) {
-                        MembersRaftAvatar(
-                            member = member,
-                            size = RaftAvatarSize.Xl,
-                            memberAvatarResolver = memberAvatarResolver,
-                        )
-                    }
-            }
-            if (avatarLightboxOpen && viewableAvatarUrls.isNotEmpty()) {
-                RaftProfileAvatarLightbox(
+            // Custom image avatar (`view_then_edit`, #triage:#902): tapping opens the full-screen
+            // image viewer first for everyone; managers see a "Change" button inside the viewer.
+            // Built-in pixel presets / default avatars keep tap-to-change for managers and no-op
+            // for non-managers (and App bots wear their App's logo, never editable here).
+            if (viewableAvatarUrls.isNotEmpty()) {
+                ProfileAvatarViewTrigger(
                     memberId = member.id.value,
                     displayName = member.displayName.ifBlank { member.handle },
                     imageUrls = viewableAvatarUrls,
-                    onDismiss = { avatarLightboxOpen = false },
-                )
+                    onChangeAvatar = if (canEditAvatar) onChangeAvatar else null,
+                ) {
+                    MembersRaftAvatar(
+                        member = member,
+                        size = RaftAvatarSize.Xl,
+                        memberAvatarResolver = memberAvatarResolver,
+                    )
+                }
+            } else {
+                MembersAgentAvatarEditTrigger(
+                    enabled = canEditAvatar,
+                    onClick = onChangeAvatar,
+                ) {
+                    MembersRaftAvatar(
+                        member = member,
+                        size = RaftAvatarSize.Xl,
+                        memberAvatarResolver = memberAvatarResolver,
+                    )
+                }
             }
             Column(
                 modifier = Modifier.weight(1f).padding(top = RaftAppSpacing.Xs)
