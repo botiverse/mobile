@@ -77,6 +77,8 @@ private final class RaftIosToastOverlayRootViewController: UIViewController {
         while true {
             if let presented = current.presentedViewController, !presented.isBeingDismissed {
                 current = presented
+            } else if let host = current as? RaftIosNavigationHostViewController {
+                current = host.hostedNavigationController
             } else if let nav = current as? UINavigationController, let top = nav.topViewController {
                 current = top
             } else if let tab = current as? UITabBarController, let selected = tab.selectedViewController {

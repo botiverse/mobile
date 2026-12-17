@@ -351,5 +351,124 @@ final class RaftIosTabBarItemMappingTests: XCTestCase {
             .popAndSelect
         )
     }
+
+    // MARK: - Navigation host container & UIKit overlay containment
+
+    private func owningViewController(of view: UIView) -> UIViewController? {
+        var current: UIView? = view.superview
+        while let candidate = current {
+            if let controller = candidate.next as? UIViewController, controller.viewIfLoaded === candidate {
+                return controller
+            }
+            current = candidate.superview
+        }
+        return nil
+    }
+
+    private func makeTestWindow(rootViewController: UIViewController) -> UIWindow {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let fallbackBounds = CGRect(x: 0, y: 0, width: 466, height: 678)
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: fallbackBounds)
+        window.frame = scene?.coordinateSpace.bounds ?? fallbackBounds
+        window.rootViewController = rootViewController
+        window.isHidden = false
+        rootViewController.view.layoutIfNeeded()
+        return window
+    }
+
+    func testNavigationHostWrapsNavigationControllerAndForwardsAppearanceQueries() {
+        let root = UIViewController()
+        let host = RaftIosNavigationHostViewController(rootViewController: root)
+        let window = makeTestWindow(rootViewController: host)
+        defer { window.isHidden = true }
+
+        XCTAssertTrue(host.hostedNavigationController.parent === host)
+        XCTAssertTrue(host.hostedNavigationController.view.superview === host.view)
+        XCTAssertEqual(host.hostedNavigationController.viewControllers, [root])
+        XCTAssertTrue(root.navigationController === host.hostedNavigationController)
+        XCTAssertTrue(host.childForStatusBarStyle === host.hostedNavigationController)
+        XCTAssertTrue(host.childForStatusBarHidden === host.hostedNavigationController)
+        XCTAssertTrue(host.childForHomeIndicatorAutoHidden === host.hostedNavigationController)
+        XCTAssertTrue(host.childForScreenEdgesDeferringSystemGestures === host.hostedNavigationController)
+        XCTAssertEqual(host.supportedInterfaceOrientations, host.hostedNavigationController.supportedInterfaceOrientations)
+        XCTAssertEqual(host.shouldAutorotate, host.hostedNavigationController.shouldAutorotate)
+    }
+
+    func testOverlayChildReparentingPreservesUiKitHierarchyAcrossHoistPushPopUnhoistAndDetach() {
+        let shellPage = UIViewController()
+        let innerTabHost = UIViewController()
+        let systemTabs = UITabBarController()
+        let overlayView = UIView()
+
+        let host = RaftIosNavigationHostViewController(rootViewController: shellPage)
+        let window = makeTestWindow(rootViewController: host)
+        defer { window.isHidden = true }
+
+        // Embed innerTabHost inside shellPage (mirroring RaftPageViewController -> RaftIosTabBarController).
+        shellPage.addChild(innerTabHost)
+        innerTabHost.view.frame = shellPage.view.bounds
+        innerTabHost.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        shellPage.view.addSubview(innerTabHost.view)
+        innerTabHost.didMove(toParent: shellPage)
+
+        // Attach systemTabs inside overlayView initially owned by innerTabHost.
+        systemTabs.view.frame = overlayView.bounds
+        systemTabs.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        overlayView.addSubview(systemTabs.view)
+        RaftIosNavigationHostViewController.hostOverlayChild(systemTabs, overlayView: overlayView, in: innerTabHost)
+        host.view.layoutIfNeeded()
+
+        XCTAssertTrue(systemTabs.parent === innerTabHost)
+        XCTAssertTrue(overlayView.superview === innerTabHost.view)
+        XCTAssertTrue(owningViewController(of: systemTabs.view) === innerTabHost)
+
+        // Hoist onto RaftIosNavigationHostViewController (iPhone Duo vertical bar active).
+        RaftIosNavigationHostViewController.hostOverlayChild(systemTabs, overlayView: overlayView, in: host)
+        host.view.layoutIfNeeded()
+        systemTabs.view.layoutIfNeeded()
+
+        XCTAssertTrue(systemTabs.parent === host)
+        XCTAssertTrue(overlayView.superview === host.view)
+        XCTAssertTrue(owningViewController(of: systemTabs.view) === host)
+        XCTAssertFalse(host.hostedNavigationController.children.contains(systemTabs))
+        XCTAssertTrue(host.view.subviews.last === overlayView)
+
+        // Repeated layout-time calls must be strictly idempotent.
+        RaftIosNavigationHostViewController.hostOverlayChild(systemTabs, overlayView: overlayView, in: host)
+        XCTAssertTrue(systemTabs.parent === host)
+        XCTAssertTrue(overlayView.superview === host.view)
+        XCTAssertEqual(host.children.count, 2)
+
+        // Pushing and popping pages on the hosted navigation controller keeps containment valid.
+        let pushedPage = UIViewController()
+        host.hostedNavigationController.pushViewController(pushedPage, animated: false)
+        host.view.layoutIfNeeded()
+        XCTAssertTrue(host.hostedNavigationController.topViewController === pushedPage)
+        XCTAssertTrue(systemTabs.parent === host)
+        XCTAssertTrue(owningViewController(of: systemTabs.view) === host)
+        XCTAssertTrue(systemTabs.view.window === window)
+
+        host.hostedNavigationController.popViewController(animated: false)
+        host.view.layoutIfNeeded()
+        XCTAssertTrue(host.hostedNavigationController.topViewController === shellPage)
+        XCTAssertTrue(systemTabs.parent === host)
+
+        // Un-hoist back to innerTabHost (leaving Duo vertical bar mode).
+        RaftIosNavigationHostViewController.hostOverlayChild(systemTabs, overlayView: overlayView, in: innerTabHost)
+        host.view.layoutIfNeeded()
+        XCTAssertTrue(systemTabs.parent === innerTabHost)
+        XCTAssertTrue(overlayView.superview === innerTabHost.view)
+        XCTAssertTrue(owningViewController(of: systemTabs.view) === innerTabHost)
+        XCTAssertEqual(host.children.count, 1)
+
+        // Hoist again and verify clean teardown detaches systemTabs so host never retains a stale bar.
+        RaftIosNavigationHostViewController.hostOverlayChild(systemTabs, overlayView: overlayView, in: host)
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(host.children.count, 2)
+        RaftIosNavigationHostViewController.detachOverlayChild(systemTabs, overlayView: overlayView)
+        XCTAssertNil(systemTabs.parent)
+        XCTAssertNil(overlayView.superview)
+        XCTAssertEqual(host.children.count, 1)
+    }
 }
 

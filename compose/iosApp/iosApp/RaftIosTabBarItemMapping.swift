@@ -216,6 +216,102 @@ enum RaftIosVerticalBarTabPolicy {
     }
 }
 
+/// UIKit container hosting a root `UINavigationController` alongside stack-level overlay child
+/// view controllers (such as `RaftIosTabBarController`'s `UITabBarController` when hoisted for
+/// iPhone Duo's persistent vertical bar).
+///
+/// UIKit enforces that a child view controller's `parent` owns the ancestor view its view is
+/// embedded in (`UIViewControllerHierarchyInconsistency`), while `UINavigationController` reserves
+/// its child list for its navigation stack. Wrapping `UINavigationController` in this container
+/// gives stack-level overlays a legal UIKit parent above the navigation stack without mutating the
+/// navigation controller's children.
+final class RaftIosNavigationHostViewController: UIViewController {
+    let hostedNavigationController: UINavigationController
+
+    init(rootViewController: UIViewController) {
+        self.hostedNavigationController = UINavigationController(rootViewController: rootViewController)
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    init(navigationController: UINavigationController) {
+        self.hostedNavigationController = navigationController
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+        addChild(hostedNavigationController)
+        hostedNavigationController.view.frame = view.bounds
+        hostedNavigationController.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(hostedNavigationController.view)
+        hostedNavigationController.didMove(toParent: self)
+    }
+
+    override var childForStatusBarStyle: UIViewController? { hostedNavigationController }
+    override var childForStatusBarHidden: UIViewController? { hostedNavigationController }
+    override var childForHomeIndicatorAutoHidden: UIViewController? { hostedNavigationController }
+    override var childForScreenEdgesDeferringSystemGestures: UIViewController? { hostedNavigationController }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        hostedNavigationController.supportedInterfaceOrientations
+    }
+    override var shouldAutorotate: Bool { hostedNavigationController.shouldAutorotate }
+
+    /// Reparents [child] and its wrapper [overlayView] (which contains `child.view`) into
+    /// [targetParent] using UIKit's full containment protocol (`willMove` / `removeFromParent` /
+    /// `addChild` / `didMove`). Strictly idempotent when [child] is already a child of
+    /// [targetParent] and [overlayView] is already a direct subview of `targetParent.view`, so
+    /// calling it from layout passes never loops.
+    static func hostOverlayChild(
+        _ child: UIViewController,
+        overlayView: UIView,
+        in targetParent: UIViewController
+    ) {
+        guard targetParent.isViewLoaded else { return }
+        if child.parent === targetParent && overlayView.superview === targetParent.view {
+            return
+        }
+        let movingParent = child.parent !== targetParent
+        if movingParent, child.parent != nil {
+            child.willMove(toParent: nil)
+        }
+        if overlayView.superview != nil {
+            overlayView.removeFromSuperview()
+        }
+        if movingParent, child.parent != nil {
+            child.removeFromParent()
+        }
+        if movingParent {
+            targetParent.addChild(child)
+        }
+        overlayView.frame = targetParent.view.bounds
+        overlayView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        targetParent.view.addSubview(overlayView)
+        if movingParent {
+            child.didMove(toParent: targetParent)
+        }
+    }
+
+    /// Cleanly detaches [child] and its wrapper [overlayView] from whichever parent currently owns
+    /// [child], ensuring no overlay child is left stranded on a container after teardown.
+    static func detachOverlayChild(_ child: UIViewController, overlayView: UIView) {
+        if child.parent != nil {
+            child.willMove(toParent: nil)
+        }
+        if overlayView.superview != nil {
+            overlayView.removeFromSuperview()
+        }
+        if child.parent != nil {
+            child.removeFromParent()
+        }
+    }
+}
+
 /// One action per tap on a tab bar item.
 ///
 /// UIKit can ask the delegate `tabBarController(_:shouldSelect:)` more than once for a single tap
