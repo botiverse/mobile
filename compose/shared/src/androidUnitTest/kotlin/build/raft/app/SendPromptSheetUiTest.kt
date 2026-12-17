@@ -31,7 +31,9 @@ import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.AppLocale
 import build.raft.app.data.RaftComposerSendKey
 import build.raft.app.data.RaftComposerSendKeyRuntime
+import build.raft.app.data.WireActionCardMetadata
 import build.raft.app.data.stringDescLocaleType
+import build.raft.app.data.toMessageItemMetadata
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
@@ -43,6 +45,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.serialization.json.Json
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -481,5 +484,150 @@ class SendPromptSheetUiTest {
             } finally {
                 RaftComposerSendKeyRuntime.setSendKey(previousSendKey)
             }
+        }
+
+    @Test
+    fun dmPreviewLocalizesStructuredSystemNoticesAndFallsBackWhenUnreadable() =
+        runRobolectricComposeUiTest {
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            val wireJson = Json { ignoreUnknownKeys = true }
+            fun meta(json: String): Map<String, String> =
+                wireJson.decodeFromString(WireActionCardMetadata.serializer(), json).toMessageItemMetadata()
+
+            val ada = agent(SystemNoticeFixtures.AGENT_ID, "Ada Lovelace", role = "member")
+            val dmId = ChannelId("dm-ada")
+
+            val deliveryHoldMeta =
+                meta(
+                    """
+                    {
+                      "kind": "delivery-hold-notice",
+                      "version": 1,
+                      "notice": "held_long",
+                      "computerName": "mac-mini",
+                      "agents": [
+                        { "id": "${SystemNoticeFixtures.AGENT_ID}", "name": "ada", "runtime": "claude", "model": "claude-opus-4-6" }
+                      ],
+                      "reason": "provider_limit",
+                      "detail": "quota_exhausted",
+                      "window": "seven_day_opus",
+                      "model": "Fable",
+                      "untilMs": 1795534200000
+                    }
+                    """.trimIndent()
+                )
+            val dmAnnouncementMeta =
+                meta(
+                    """
+                    {
+                      "kind": "channel-announcement",
+                      "change": "set",
+                      "actor": { "type": "user", "id": "user-1", "name": "Artin" },
+                      "artifactId": "artifact-1"
+                    }
+                    """.trimIndent()
+                )
+            val previewMessages =
+                listOf(
+                    SendPromptPreviewMessage(
+                        id = "sys-notice-v1",
+                        senderName = "System",
+                        content = SystemNoticeFixtures.completed.body,
+                        isSystem = true,
+                        systemSubtype = "agent.migration_completed_starter_notice",
+                        metadata = SystemNoticeFixtures.completed.metadata,
+                    ),
+                    SendPromptPreviewMessage(
+                        id = "sys-delivery-hold",
+                        senderName = "System",
+                        content = "@ada on the computer \"mac-mini\" has not been able to reply for over an hour.",
+                        isSystem = true,
+                        systemSubtype = "agent.runtime_action_required",
+                        metadata = deliveryHoldMeta,
+                    ),
+                    SendPromptPreviewMessage(
+                        id = "sys-dm-announcement",
+                        senderName = "System",
+                        content = "@Artin set the announcement.",
+                        isSystem = true,
+                        systemSubtype = "channel.announcement",
+                        metadata = dmAnnouncementMeta,
+                    ),
+                    SendPromptPreviewMessage(
+                        id = "sys-task-status",
+                        senderName = "System",
+                        content = TaskStatusNoticeFixtures.done.body,
+                        isSystem = true,
+                        systemSubtype = "task.lifecycle_thread",
+                        metadata = TaskStatusNoticeFixtures.done.metadata,
+                    ),
+                    SendPromptPreviewMessage(
+                        id = "sys-legacy-3line",
+                        senderName = "System",
+                        content = SystemNoticeLanguageFixtures.completed.body,
+                        isSystem = true,
+                        systemSubtype = "agent.migration_completed_starter_notice",
+                        metadata = emptyMap(),
+                    ),
+                    SendPromptPreviewMessage(
+                        id = "sys-unreadable",
+                        senderName = "System",
+                        content = SystemNoticeFixtures.UNREADABLE_CONTENT,
+                        isSystem = true,
+                        systemSubtype = "agent.migration_completed_starter_notice",
+                        metadata = SystemNoticeFixtures.unreadable.metadata,
+                    ),
+                )
+
+            setContent {
+                DialogTestShell {
+                    ThreadTaskHandoffFixtures.WithTime {
+                        SendPromptDialog(
+                            prompt = "Check migration status",
+                            serverId = "srv-1",
+                            recipients = listOf(ada),
+                            officialOnboardingAgentId = null,
+                            recentAgentIds = emptyList(),
+                            dmChannelByAgent = mapOf(ada.id.value to dmId),
+                            loadPreview = { SendPromptDmPreviewResult.Loaded(previewMessages) },
+                            onSend = { _, _ -> true },
+                            onClose = {},
+                            requestKey = "req-sys-notices",
+                        )
+                    }
+                }
+            }
+
+            waitForIdle()
+            // 1. system-notice v1 localized in zh-CN with live recipient displayName ("Ada Lovelace") overriding fallback ("Ada")
+            onNode(
+                hasText("迁移完成：Ada Lovelace 已从 Old Box 迁移到 New Box，用时 16 分钟。\n迁移支持编号：mig_7f3a"),
+                useUnmergedTree = true,
+            ).assertExists()
+            // 2. delivery-hold-notice v1 localized in zh-CN
+            onNode(
+                hasText("计算机“mac-mini”上的 @ada 已超过一小时无法回复：", substring = true),
+                useUnmergedTree = true,
+            ).assertExists()
+            // 3. DM channel-announcement localized with isDm = true wording
+            onNode(
+                hasText("Artin 在此私信里置顶了内容"),
+                useUnmergedTree = true,
+            ).assertExists()
+            // 4. task-status v1 localized in zh-CN with live recipient displayName
+            onNode(
+                hasText("✅ Ada Lovelace 把 #7「Plan the DB migration」的状态改为已完成"),
+                useUnmergedTree = true,
+            ).assertExists()
+            // 5. Legacy 3-line bilingual migration notice (no metadata) still splits cleanly to zh-CN
+            onNode(
+                hasText(SystemNoticeLanguageFixtures.COMPLETED_ZH + "\n迁移支持编号：mig_7f3a"),
+                useUnmergedTree = true,
+            ).assertExists()
+            // 6. Unreadable version-2 system-notice falls back verbatim to stored English content
+            onNode(
+                hasText(SystemNoticeFixtures.UNREADABLE_CONTENT),
+                useUnmergedTree = true,
+            ).assertExists()
         }
 }

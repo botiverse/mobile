@@ -30,7 +30,11 @@ import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.ThreadActionCardEntityKind
 import build.raft.app.thread.ThreadActionCardNameLookup
 import build.raft.app.thread.ThreadActionCardSpecHost
+import build.raft.app.thread.ThreadSystemMessageFold
 import build.raft.app.thread.ThreadSystemMessageRow
+import build.raft.app.thread.threadSystemMessageFolds
+import build.raft.app.thread.threadSystemMessageGroupSummary
+import build.raft.designsystem.text.RaftText
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -307,6 +311,35 @@ class ThreadSystemNoticeLanguageUiTest {
             rows(row)
             onNodeWithText("结构化支持编号：mig_v1", useUnmergedTree = true).assertExists()
             onNode(hasText(SystemNoticeLanguageFixtures.COMPLETED_ZH, substring = true), useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun claimAndStatusMoveFoldAsPureTaskUpdatesInEnglish() =
+        runRobolectricComposeUiTest {
+            val folds = threadSystemMessageFolds(listOf(SystemNoticeLanguageFixtures.took, TaskStatusNoticeFixtures.inProgress))
+            val summary = folds[0] as ThreadSystemMessageFold.Summary
+
+            setContent {
+                RaftDesignSystemTheme {
+                    RaftText(text = threadSystemMessageGroupSummary(summary))
+                }
+            }
+            onNodeWithText("There are 2 task updates", useUnmergedTree = true).assertExists()
+        }
+
+    @Test
+    fun claimAndStatusMoveFoldAsPureTaskUpdatesInSimplifiedChinese() =
+        runRobolectricComposeUiTest {
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            val folds = threadSystemMessageFolds(listOf(SystemNoticeLanguageFixtures.took, TaskStatusNoticeFixtures.inProgress))
+            val summary = folds[0] as ThreadSystemMessageFold.Summary
+
+            setContent {
+                RaftDesignSystemTheme {
+                    RaftText(text = threadSystemMessageGroupSummary(summary))
+                }
+            }
+            onNodeWithText("有 2 条任务更新", useUnmergedTree = true).assertExists()
         }
 }
 

@@ -40,9 +40,9 @@ internal data class SendPromptPreviewMessage(
     val createdAtEpochMillis: Long? = null,
     val timestampLabel: String = "",
     val isSystem: Boolean = false,
-    /** A system line's producer (`systemSubtype`): a legacy migration starter notice shows in the reader's language. */
+    /** A system line's producer (`systemSubtype`), used for localized system notice rendering and legacy migration fallback. */
     val systemSubtype: String? = null,
-    /** Projected message metadata: legacy migration splitting only applies when metadata is empty. */
+    /** Projected message metadata used to render structured system notices in the reader's language (legacy migration splitting applies only when empty). */
     val metadata: Map<String, String> = emptyMap(),
 )
 

@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
@@ -48,7 +49,6 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.components.raftLookOverlaySurface
 import build.raft.app.data.ChannelRepository
 import build.raft.app.data.ConversationRepository
-import build.raft.app.data.readAgentMigrationStarterNotice
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
 import build.raft.app.data.HomeDirectMessageRow
@@ -76,8 +76,14 @@ import build.raft.app.model.ServerId
 import build.raft.app.model.ThreadId
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.resources.*
+import build.raft.app.thread.LocalThreadActionCardNames
+import build.raft.app.thread.LocalThreadViewerServerId
+import build.raft.app.thread.ThreadActionCardEntityKind
+import build.raft.app.thread.ThreadActionCardNameLookup
 import build.raft.app.thread.ThreadDateDivider
 import build.raft.app.thread.localizedLabel
+import build.raft.app.thread.resolveLocalizedSystemNotice
+import build.raft.app.thread.threadActionCardNameLookup
 import build.raft.app.thread.toThreadLaunchConversationIdentity
 import build.raft.app.toThreadLaunchConversationIdentity
 import build.raft.designsystem.components.RaftBanner
@@ -228,9 +234,28 @@ internal fun AppShellSendPromptHost(
     }
     val dmByAgent = remember(directMessages) { sendPromptDmChannelByAgent(directMessages) }
     val recentAgentIds = remember(directMessages) { recentSendPromptAgentIds(directMessages) }
+    val actionCardNames =
+        remember(membersEntry, request.serverId, homeSnapshot?.channels) {
+            val base = threadActionCardNameLookup(members = membersEntry, serverId = request.serverId)
+            val channelNamesById =
+                homeSnapshot?.channels.orEmpty().associate { channel ->
+                    channel.channelId.value.trim() to channel.name.removePrefix("#")
+                }
+            ThreadActionCardNameLookup { kind, rawId ->
+                if (kind == ThreadActionCardEntityKind.Channel) {
+                    channelNamesById[rawId.trim()]?.takeIf { it.isNotBlank() } ?: base.name(kind, rawId)
+                } else {
+                    base.name(kind, rawId)
+                }
+            }
+        }
 
     key(request.requestId) {
-        SendPromptDialog(
+        CompositionLocalProvider(
+            LocalThreadActionCardNames provides actionCardNames,
+            LocalThreadViewerServerId provides request.serverId,
+        ) {
+            SendPromptDialog(
             prompt = request.prompt,
             serverId = request.serverId,
             recipients = recipients,
@@ -278,6 +303,7 @@ internal fun AppShellSendPromptHost(
             onClose = { hostState.dismiss() },
             requestKey = request.requestId.toString(),
         )
+        }
     }
 }
 
@@ -458,6 +484,28 @@ internal fun SendPromptDialog(
             else -> SendPromptDmPreviewResult.Loading
         }
 
+    val ambientActionCardNames = LocalThreadActionCardNames.current
+    val ambientViewerServerId = LocalThreadViewerServerId.current
+    val effectiveActionCardNames =
+        remember(ambientActionCardNames, recipients) {
+            if (ambientActionCardNames !== ThreadActionCardNameLookup.None) {
+                ambientActionCardNames
+            } else {
+                val agentsById = recipients.associateBy { it.id.value.trim() }
+                ThreadActionCardNameLookup { kind, rawId ->
+                    if (kind == ThreadActionCardEntityKind.Agent) {
+                        agentsById[rawId.trim()]?.let { profile ->
+                            profile.displayName.takeIf { it.isNotBlank() } ?: profile.handle.takeIf { it.isNotBlank() }
+                        }
+                    } else {
+                        null
+                    }
+                }
+            }
+        }
+    val effectiveViewerServerId =
+        ambientViewerServerId?.trim()?.takeIf { it.isNotEmpty() } ?: serverId.trim().takeIf { it.isNotEmpty() }
+
     SendPromptDmWindow(
         pickedAgent = pickedAgent,
         orderedAgents = ordered,
@@ -467,6 +515,8 @@ internal fun SendPromptDialog(
         sending = sending,
         sendFailed = sendFailed,
         previewResult = previewResult,
+        actionCardNames = effectiveActionCardNames,
+        viewerServerId = effectiveViewerServerId,
         onPickAgent = { picked -> selectedAgentId = picked.id.value },
         onDraftChange = { draftText = it },
         // Avoid Kotlin local function references (::submit / ::cancel): their equals() ignores
@@ -487,6 +537,8 @@ private fun SendPromptDmWindow(
     sending: Boolean,
     sendFailed: Boolean,
     previewResult: SendPromptDmPreviewResult,
+    actionCardNames: ThreadActionCardNameLookup,
+    viewerServerId: String?,
     onPickAgent: (MemberProfile) -> Unit,
     onDraftChange: (String) -> Unit,
     onSubmit: (String) -> Unit,
@@ -501,6 +553,10 @@ private fun SendPromptDmWindow(
         onDismissRequest = onCancel,
         properties = RaftWindowDialogProperties(dismissOnBackPress = !sending, drawScrim = false),
     ) {
+        CompositionLocalProvider(
+            LocalThreadActionCardNames provides actionCardNames,
+            LocalThreadViewerServerId provides viewerServerId,
+        ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val centered = raftDialogSheetCentered(maxWidth)
             val frameContent: @Composable () -> Unit = {
@@ -581,6 +637,7 @@ private fun SendPromptDmWindow(
                     frameContent()
                 }
             }
+        }
         }
     }
 }
@@ -855,9 +912,18 @@ private fun SendPromptPreviewMessageRow(
         }
 
     if (message.isSystem) {
-        // A legacy migration starter notice (stored in English and Chinese, no metadata) in the reader's language (#proj-mobile:#644).
-        val starterNotice = remember(message.systemSubtype, message.content, message.metadata) { readAgentMigrationStarterNotice(message.systemSubtype, message.content, message.metadata) }
-        val systemText = starterNotice?.let { build.raft.app.thread.agentMigrationStarterNoticeText(it) } ?: message.content
+        // Structured system notices (system-notice, delivery-hold-notice, DM channel-announcement,
+        // task-status, task-amend, task-assignment) and legacy 3-line migration notices in the
+        // reader's language (parity with web SendPromptDialog -> MessageItem, #proj-mobile:#644).
+        val systemText =
+            resolveLocalizedSystemNotice(
+                content = message.content,
+                systemSubtype = message.systemSubtype,
+                metadata = message.metadata,
+                isSystem = true,
+                isDm = true,
+                timeContext = timeContext,
+            )?.text ?: message.content
         RaftText(
             text = systemText,
             style = typography.callout,

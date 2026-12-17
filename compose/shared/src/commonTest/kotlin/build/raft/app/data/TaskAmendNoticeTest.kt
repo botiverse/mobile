@@ -187,4 +187,88 @@ class TaskAmendNoticeTest {
         assertNull(legacySummary.taskAmendSummary)
         assertEquals(listOf(ThreadSystemMessageCategory.System, ThreadSystemMessageCategory.System), legacySummary.categories)
     }
+
+    @Test
+    fun structuredTaskAssignmentLinesClassifyAsTaskUpdatesWhileHandoffsDoNotFold() {
+        val wireJson = Json { ignoreUnknownKeys = true }
+        fun assignmentMessage(
+            id: String,
+            body: String,
+            actorJson: String,
+            assigneeJson: String?,
+            previousJson: String?,
+            includePrevious: Boolean = true,
+        ): RaftThreadMessageItem {
+            val prevPart = if (includePrevious) ""","previousAssignee":${previousJson ?: "null"}""" else ""
+            val metaJson =
+                """{"kind":"task-assignment","taskNumber":7,"actor":$actorJson,"assignee":${assigneeJson ?: "null"}$prevPart}"""
+            val wire = wireJson.decodeFromString(WireActionCardMetadata.serializer(), metaJson)
+            return RaftThreadMessageItem(
+                id = id,
+                authorId = "system",
+                authorName = "System",
+                authorKind = "system",
+                messageType = "system",
+                body = body,
+                timestampLabel = "2026-12-17T08:00:00Z",
+                metadata = wire.toMessageItemMetadata(),
+            )
+        }
+
+        val ada = """{"type":"agent","id":"3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b","name":"ada","displayName":"Ada"}"""
+        val bob = """{"type":"user","id":"9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e","name":"bob","displayName":"Bob"}"""
+
+        val took = assignmentMessage("ta1", """📌 Ada took #7 "Ship it"""", ada, ada, null)
+        val tookFrom = assignmentMessage("ta2", """📌 Ada took #7 "Ship it" from @bob""", ada, ada, bob)
+        val released = assignmentMessage("ta3", """🔓 Ada released #7 "Ship it"""", ada, null, ada)
+        val unassigned = assignmentMessage("ta4", """🔓 Ada unassigned #7 "Ship it"""", ada, null, bob)
+        val legacyRecorded = assignmentMessage("ta5", """🔓 Ada unassigned #7 "Ship it"""", ada, null, null, includePrevious = false)
+        val handoff = assignmentMessage("ta6", """📌 Ada assigned #7 "Ship it" to @bob""", ada, bob, ada)
+        val statusInProgress =
+            RaftThreadMessageItem(
+                id = "ts1",
+                authorId = "system",
+                authorName = "System",
+                authorKind = "system",
+                messageType = "system",
+                body = """🔄 Ada moved #7 "Ship it" to In Progress""",
+                timestampLabel = "2026-12-17T08:00:01Z",
+                metadata =
+                    wireJson.decodeFromString(
+                        WireActionCardMetadata.serializer(),
+                        """{"kind":"task-status","version":1,"taskNumber":7,"actor":{"kind":"agent","id":"3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b","fallback":"Ada"},"status":"in_progress","title":"Ship it"}""",
+                    ).toMessageItemMetadata(),
+            )
+        val plainTookWithoutMeta =
+            RaftThreadMessageItem(
+                id = "plain1",
+                authorId = "system",
+                authorName = "System",
+                authorKind = "system",
+                messageType = "system",
+                body = """📌 Ada took #7 "Ship it"""",
+                timestampLabel = "2026-12-17T08:00:02Z",
+            )
+
+        // All non-handoff structured task-assignment lines classify as TaskUpdate (including took/unassigned).
+        assertEquals(ThreadSystemMessageCategory.TaskUpdate, took.threadSystemMessageCategory())
+        assertEquals(ThreadSystemMessageCategory.TaskUpdate, tookFrom.threadSystemMessageCategory())
+        assertEquals(ThreadSystemMessageCategory.TaskUpdate, released.threadSystemMessageCategory())
+        assertEquals(ThreadSystemMessageCategory.TaskUpdate, unassigned.threadSystemMessageCategory())
+        assertEquals(ThreadSystemMessageCategory.TaskUpdate, legacyRecorded.threadSystemMessageCategory())
+        // Hand-offs render as cards and never fold.
+        assertNull(handoff.threadSystemMessageCategory())
+        // No English regex added for took without structured metadata.
+        assertEquals(ThreadSystemMessageCategory.System, plainTookWithoutMeta.threadSystemMessageCategory())
+
+        // Claim pair (took + moved to In Progress) folds as 2 pure TaskUpdates, not 1 TaskUpdate + 1 System.
+        val claimFolds = threadSystemMessageFolds(listOf(took, statusInProgress))
+        val claimSummary = assertNotNull(claimFolds[0] as? ThreadSystemMessageFold.Summary)
+        assertNull(claimSummary.taskAmendSummary)
+        assertEquals(listOf(ThreadSystemMessageCategory.TaskUpdate, ThreadSystemMessageCategory.TaskUpdate), claimSummary.categories)
+        assertTrue(claimFolds[1] is ThreadSystemMessageFold.Member)
+
+        // A hand-off card still breaks an adjacent run of task updates.
+        assertEquals(listOf(null, null, null), threadSystemMessageFolds(listOf(took, handoff, statusInProgress)))
+    }
 }
