@@ -10,7 +10,6 @@ import build.raft.app.SharedThreadStoreTestFixtures.startLocalSendForCurrentOwne
 import build.raft.app.data.DataResult
 import build.raft.app.data.InMemoryRaftAuthSessionStore
 import build.raft.app.data.InboxItem
-import build.raft.app.data.InboxItemKind
 import build.raft.app.data.PermissionBlocker
 import build.raft.app.data.RaftFreshnessEvent
 import build.raft.app.data.RaftFreshnessTrigger
@@ -23,6 +22,7 @@ import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.ConversationPermissions
 import build.raft.app.model.ConversationSummary
+import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
@@ -226,7 +226,7 @@ class ThreadDeclarativeReplyHydratorTest {
                     displayName = "Owner",
                     handle = "owner",
                     kind = MemberKind.Human,
-                    presence = Presence.Online,
+                    presence = Presence.Active,
                 ),
             timestampLabel = "2026-12-16T09:00:00Z",
             body = "body-$id",
@@ -1626,7 +1626,7 @@ class ThreadDeclarativeReplyHydratorTest {
         store.accept(SharedThreadIntent.Start(basePayload()))
         inFlightStarted.await()
 
-        sessionStore.saveSession(sampleSession().copy(currentServerId = "server-2"))
+        sessionStore.saveSession(sampleSession().copy(selectedServerId = "server-2"))
         assertNotNull(ds.captureReplyCacheProducerContext())
         inFlightRelease.complete(Unit)
         advanceUntilIdle()
