@@ -74,7 +74,8 @@ enum RaftIosSideActionItems {
             finalOverflow = Array(visible.dropFirst(keepVisible)) + overflow
         }
 
-        // A button shows its symbol only (its label is for VoiceOver); a ⋯ row shows both.
+        // A button shows its symbol only (its label is for VoiceOver); a ⋯ row — and a bar button's
+        // menuRepresentation when UIKit overflows it into its system … menu — shows both.
         func action(_ item: [String: Any], titled: Bool) -> UIAction {
             let id = item["id"] as? String ?? ""
             var attributes: UIMenuElement.Attributes = []
@@ -91,6 +92,10 @@ enum RaftIosSideActionItems {
         }
         func button(_ item: [String: Any]) -> UIBarButtonItem {
             let button = UIBarButtonItem(primaryAction: action(item, titled: false))
+            // Keep the bar button icon-only, while giving UIKit's system "…" overflow menu
+            // (e.g. when the keyboard shrinks iPhone Duo's outer-screen vertical bar) a titled row
+            // with menu-sized glyph, attributes, and attention subtitle.
+            button.menuRepresentation = action(item, titled: true)
             button.accessibilityLabel = item["label"] as? String
             button.accessibilityValue = attentionDescription(item)
             button.isEnabled = item["enabled"] as? Bool ?? true
@@ -101,12 +106,28 @@ enum RaftIosSideActionItems {
         let leading = primary.map(button)
         var trailing = finalVisible.map(button)
         if !finalOverflow.isEmpty {
-            let more = UIBarButtonItem(title: nil, image: RaftNativeNavIcon.image(asset: "lucide-ellipsis", symbol: "ellipsis"), primaryAction: nil, menu: UIMenu(children: finalOverflow.map { action($0, titled: true) }))
-            more.accessibilityLabel = (column["overflowLabel"] as? String)?.nilIfEmpty
+            let overflowLabel = (column["overflowLabel"] as? String)?.nilIfEmpty
             let overflowAttention = (column["overflowAttention"] as? Bool == true) || finalOverflow.contains(where: wantsAttention)
+            let overflowAttentionValue = overflowAttention
+                ? finalOverflow.compactMap(attentionDescription).joined(separator: ", ").nilIfEmpty
+                : nil
+            let more = UIBarButtonItem(
+                title: nil,
+                image: RaftNativeNavIcon.image(asset: "lucide-ellipsis", symbol: "ellipsis"),
+                primaryAction: nil,
+                menu: UIMenu(children: finalOverflow.map { action($0, titled: true) })
+            )
+            let moreMenuRepresentation = UIMenu(
+                title: overflowLabel ?? "More",
+                image: RaftNativeNavIcon.image(asset: "lucide-ellipsis", symbol: "ellipsis", pointSize: RaftNativeNavIcon.menuPointSize),
+                children: finalOverflow.map { action($0, titled: true) }
+            )
+            moreMenuRepresentation.subtitle = overflowAttentionValue
+            more.menuRepresentation = moreMenuRepresentation
+            more.accessibilityLabel = overflowLabel
             if overflowAttention {
                 more.badge = MainActor.assumeIsolated { .indicator() }
-                more.accessibilityValue = finalOverflow.compactMap(attentionDescription).joined(separator: ", ").nilIfEmpty
+                more.accessibilityValue = overflowAttentionValue
             }
             trailing.append(more)
         }

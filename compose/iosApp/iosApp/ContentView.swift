@@ -557,6 +557,16 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
                 menu: nil
             )
             back.accessibilityLabel = "Back"
+            if #available(iOS 16.0, *) {
+                back.menuRepresentation = UIAction(
+                    title: back.accessibilityLabel ?? "Back",
+                    image: RaftNativeNavIcon.image(
+                        asset: "lucide-arrow-left",
+                        symbol: "chevron.backward",
+                        pointSize: RaftNativeNavIcon.menuPointSize
+                    )
+                ) { [weak self] _ in _ = self?.bridge.actionTapped(id: "back") }
+            }
             leadingItems.insert(back, at: 0)
             if !isStackRoot {
                 item.hidesBackButton = true
@@ -615,6 +625,17 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
                 title: nil, image: RaftNativeNavIcon.image(asset: "lucide-ellipsis", symbol: "ellipsis"), primaryAction: nil, menu: menu
             )
             more.accessibilityLabel = "More"
+            if #available(iOS 16.0, *) {
+                more.menuRepresentation = UIMenu(
+                    title: more.accessibilityLabel ?? "More",
+                    image: RaftNativeNavIcon.image(
+                        asset: "lucide-ellipsis",
+                        symbol: "ellipsis",
+                        pointSize: RaftNativeNavIcon.menuPointSize
+                    ),
+                    children: menuElements(overflow)
+                )
+            }
             barItems.append(more)
         }
         // rightBarButtonItems run from the trailing edge in: the ⋯ outermost, then the buttons
@@ -781,6 +802,9 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
         }
         button.isEnabled = action.enabled
         button.accessibilityLabel = action.label
+        if #available(iOS 16.0, *) {
+            button.menuRepresentation = menuElement(action)
+        }
         if let count = action.badge, count > 0 {
             if #available(iOS 26.0, *) {
                 // The bridge always calls on the main thread; the Badge factory is main-actor.
@@ -816,6 +840,9 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
         item.isEnabled = action.enabled
         item.accessibilityLabel = action.label
         item.accessibilityValue = count
+        if #available(iOS 16.0, *) {
+            item.menuRepresentation = menuElement(action)
+        }
         return item
     }
 

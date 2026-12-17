@@ -171,4 +171,97 @@ final class RaftIosSideActionItemsTests: XCTestCase {
             ["thread-search", "thread-settings", "thread-timeline", "thread-follow", "thread-delete"]
         )
     }
+
+    /// Visible bar buttons stay icon-only (`primaryAction.title == ""`), while `menuRepresentation`
+    /// provides a titled `UIAction` with glyph, attributes, and attention subtitle so UIKit's
+    /// system "…" overflow menu (e.g. when the keyboard shrinks iPhone Duo's outer-screen vertical
+    /// bar) shows localized labels instead of blank rows (#711 / Hands 7ca5ea27).
+    @available(iOS 27.1, *)
+    func testBarButtonsStayIconOnlyWhileProvidingTitledMenuRepresentation() throws {
+        let json = """
+        {"version":1,
+         "primary":[{"id":"back","label":"返回","systemSymbol":"chevron.backward","enabled":true,"attention":false}],
+         "actions":[{"id":"thread-tasks","label":"任务","systemSymbol":"checklist","enabled":true,"attention":false},
+                    {"id":"thread-settings","label":"设置","systemSymbol":"gearshape","enabled":true,"attention":true,"attentionDescription":"2 new"},
+                    {"id":"thread-mute","label":"静音","systemSymbol":"bell.slash","enabled":false,"attention":false},
+                    {"id":"thread-delete","label":"删除","systemSymbol":"trash","enabled":true,"attention":false},
+                    {"id":"thread-timeline","label":"时间线","systemSymbol":"list.bullet","enabled":true,"attention":false}],
+         "visibleActionIds":["thread-tasks","thread-settings","thread-mute","thread-delete"],
+         "overflowActionIds":["thread-timeline"],
+         "overflowLabel":"更多操作",
+         "overflowAttention":false}
+        """
+        var tapped: [String] = []
+        let items = try XCTUnwrap(RaftIosSideActionItems.make(json: json, onTap: { tapped.append($0) }))
+
+        XCTAssertEqual(items.leading.count, 1)
+        let back = items.leading[0]
+        XCTAssertEqual(back.primaryAction?.title, "", "bar button stays icon-only")
+        let backMenuRep = try XCTUnwrap(back.menuRepresentation as? UIAction)
+        XCTAssertEqual(backMenuRep.identifier.rawValue, "back")
+        XCTAssertEqual(backMenuRep.title, "返回")
+        XCTAssertNotNil(backMenuRep.image)
+        XCTAssertNil(backMenuRep.subtitle)
+        XCTAssertFalse(backMenuRep.attributes.contains(.disabled))
+        XCTAssertFalse(backMenuRep.attributes.contains(.destructive))
+
+        XCTAssertEqual(items.trailing.count, 5, "4 visible actions + ⋯")
+        let visibleItems = Array(items.trailing.prefix(4))
+        for item in visibleItems {
+            XCTAssertEqual(item.primaryAction?.title, "", "visible bar buttons stay icon-only")
+        }
+
+        let menuReps = try visibleItems.map { try XCTUnwrap($0.menuRepresentation as? UIAction) }
+        XCTAssertEqual(menuReps.map(\.identifier.rawValue), ["thread-tasks", "thread-settings", "thread-mute", "thread-delete"])
+        XCTAssertEqual(menuReps.map(\.title), ["任务", "设置", "静音", "删除"])
+        XCTAssertEqual(menuReps.map(\.subtitle), [nil, "2 new", nil, nil])
+        XCTAssertEqual(menuReps.map { $0.attributes.contains(.disabled) }, [false, false, true, false])
+        XCTAssertEqual(menuReps.map { $0.attributes.contains(.destructive) }, [false, false, false, true])
+        for rep in menuReps {
+            XCTAssertNotNil(rep.image)
+        }
+
+        // Verify invoking the menuRepresentation action forwards the tap by id.
+        let perform = NSSelectorFromString("performWithSender:target:")
+        if menuReps[0].responds(to: perform) {
+            menuReps[0].perform(perform, with: nil, with: nil)
+            XCTAssertEqual(tapped, ["thread-tasks"])
+        }
+
+        let more = items.trailing[4]
+        let moreMenuRep = try XCTUnwrap(more.menuRepresentation as? UIMenu)
+        XCTAssertEqual(moreMenuRep.title, "更多操作")
+        XCTAssertNotNil(moreMenuRep.image)
+        XCTAssertNil(moreMenuRep.subtitle)
+        let moreMenuRepRows = try XCTUnwrap(moreMenuRep.children as? [UIAction])
+        XCTAssertEqual(moreMenuRepRows.map(\.identifier.rawValue), ["thread-timeline"])
+        XCTAssertEqual(moreMenuRepRows.map(\.title), ["时间线"])
+    }
+
+    /// When `overflowLabel` is absent, `more.menuRepresentation` falls back to `"More"`, and when
+    /// attention items live in overflow, `more.menuRepresentation` carries their attention subtitle
+    /// and titled child actions.
+    @available(iOS 27.1, *)
+    func testOverflowMenuRepresentationFallbackTitleAndAttentionSubtitle() throws {
+        let json = """
+        {"version":1,
+         "primary":[],
+         "actions":[{"id":"thread-search","label":"Search","systemSymbol":"magnifyingglass","enabled":true,"attention":false},
+                    {"id":"thread-settings","label":"Settings","systemSymbol":"gearshape","enabled":true,"attention":true,"attentionDescription":"2 new"}],
+         "visibleActionIds":["thread-search"],
+         "overflowActionIds":["thread-settings"],
+         "overflowAttention":false}
+        """
+        let items = try XCTUnwrap(RaftIosSideActionItems.make(json: json, onTap: { _ in }))
+
+        XCTAssertEqual(items.trailing.count, 2)
+        let more = items.trailing[1]
+        let moreMenuRep = try XCTUnwrap(more.menuRepresentation as? UIMenu)
+        XCTAssertEqual(moreMenuRep.title, "More")
+        XCTAssertNotNil(moreMenuRep.image)
+        XCTAssertEqual(moreMenuRep.subtitle, "2 new")
+        let moreMenuRepRows = try XCTUnwrap(moreMenuRep.children as? [UIAction])
+        XCTAssertEqual(moreMenuRepRows.map(\.title), ["Settings"])
+        XCTAssertEqual(moreMenuRepRows.map(\.subtitle), ["2 new"])
+    }
 }
