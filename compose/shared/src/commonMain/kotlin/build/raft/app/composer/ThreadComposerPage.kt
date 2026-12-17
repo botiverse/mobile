@@ -4097,6 +4097,7 @@ private fun ThreadComposerContentLeafBody(
         instanceId = state.instanceId,
         editorOwner = editorOwner,
         composerEnabled = composerEnabled,
+        isComposerFocused = focused,
         canSend = { composerAcceptsSend },
         onStartVoiceDictation = {
             startComposerVoiceDictation(

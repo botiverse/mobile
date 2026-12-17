@@ -4,8 +4,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import build.raft.app.ThreadComposerEditorOwner
 import build.raft.app.data.RaftProcessForegroundGate
 import build.raft.app.data.VoiceDictationComposerUpdate
@@ -21,7 +23,8 @@ import build.raft.app.thread.ThreadVoiceDictationSubmitFlushCoordinator
  *   transcript is present. When `autoSendOnRelease` is disabled, stops dictation and leaves the
  *   transcribed text in the composer draft.
  * - Cancels dictation and any pending submit flush without sending on disconnect, backgrounding,
- *   or conversation/session switch.
+ *   or conversation/session switch — strictly when the controller owns the active session or
+ *   pending release flush (never disturbing mic-button dictation).
  */
 @Composable
 internal fun ThreadComposerGameControllerPushToTalkEffect(
@@ -30,6 +33,7 @@ internal fun ThreadComposerGameControllerPushToTalkEffect(
     instanceId: String,
     editorOwner: ThreadComposerEditorOwner,
     composerEnabled: Boolean,
+    isComposerFocused: Boolean,
     canSend: () -> Boolean,
     onStartVoiceDictation: () -> Unit,
     onSendComposerMessage: () -> Unit,
@@ -40,6 +44,7 @@ internal fun ThreadComposerGameControllerPushToTalkEffect(
     val currentVoiceSubmitFlush by rememberUpdatedState(voiceSubmitFlush)
     val currentEditorOwner by rememberUpdatedState(editorOwner)
     val currentComposerEnabled by rememberUpdatedState(composerEnabled)
+    val currentIsComposerFocused by rememberUpdatedState(isComposerFocused)
     val currentCanSend by rememberUpdatedState(canSend)
     val currentOnStartVoiceDictation by rememberUpdatedState(onStartVoiceDictation)
     val currentOnSendComposerMessage by rememberUpdatedState(onSendComposerMessage)
@@ -78,11 +83,17 @@ internal fun ThreadComposerGameControllerPushToTalkEffect(
         }
     }
 
+    var registeredTarget by remember(eligible, conversationKey) {
+        mutableStateOf<GameControllerPushToTalkComposerTarget?>(null)
+    }
+
     DisposableEffect(eligible, conversationKey) {
         if (!eligible) {
+            registeredTarget = null
             onDispose {}
         } else {
             var pressGeneration = 0L
+            var ownedSessionGeneration: Long? = null
             var initialDraftText = ""
             var initialLastUpdate: VoiceDictationComposerUpdate? = null
 
@@ -96,33 +107,54 @@ internal fun ThreadComposerGameControllerPushToTalkEffect(
                     }
 
                     override fun onStartDictation() {
+                        val hadPreviousOwnedSession = ownedSessionGeneration != null
                         pressGeneration += 1L
+                        ownedSessionGeneration = pressGeneration
+                        if (hadPreviousOwnedSession) {
+                            currentVoiceSubmitFlush.cancel(currentHost?.controller)
+                        }
                         initialDraftText = currentEditorOwner.text
                         initialLastUpdate = currentHost?.controller?.state?.value?.lastUpdate
                         currentOnStartVoiceDictation()
                     }
 
                     override fun onStopDictationKeepDraft() {
+                        val hadOwnedSession = ownedSessionGeneration != null
                         pressGeneration += 1L
+                        ownedSessionGeneration = null
+                        if (!hadOwnedSession) return
                         currentHost?.controller?.stop(VoiceDictationStopReason.Button)
                     }
 
                     override fun onStopDictationAndAutoSend() {
-                        val expectedGeneration = pressGeneration
+                        val expectedGeneration = ownedSessionGeneration
+                        if (expectedGeneration == null) {
+                            GameControllerPushToTalkRuntime.onReleaseFlushFinished(this)
+                            return
+                        }
                         val sourceSessionId = currentEditorOwner.editorSessionId
                         val startDraft = initialDraftText
                         val startUpdate = initialLastUpdate
-                        val controller = currentHost?.controller ?: return
+                        val controller = currentHost?.controller
+                        if (controller == null) {
+                            if (ownedSessionGeneration == expectedGeneration) {
+                                ownedSessionGeneration = null
+                            }
+                            GameControllerPushToTalkRuntime.onReleaseFlushFinished(this)
+                            return
+                        }
                         currentVoiceSubmitFlush.submit(
                             controller = controller,
                             isStillActive = {
                                 pressGeneration == expectedGeneration &&
+                                    ownedSessionGeneration == expectedGeneration &&
                                     currentEditorOwner.isActiveSession(sourceSessionId) &&
                                     RaftProcessForegroundGate.foreground.value
                             },
                             dispatchNow = {
                                 if (
                                     pressGeneration != expectedGeneration ||
+                                    ownedSessionGeneration != expectedGeneration ||
                                     !currentEditorOwner.isActiveSession(sourceSessionId) ||
                                     !RaftProcessForegroundGate.foreground.value
                                 ) {
@@ -139,20 +171,44 @@ internal fun ThreadComposerGameControllerPushToTalkEffect(
                                     currentOnSendComposerMessage()
                                 }
                             },
+                            onSettled = {
+                                if (ownedSessionGeneration == expectedGeneration) {
+                                    ownedSessionGeneration = null
+                                    GameControllerPushToTalkRuntime.onReleaseFlushFinished(this)
+                                }
+                            },
                         )
                     }
 
                     override fun onCancelDictationNoSend() {
+                        val hadOwnedSession = ownedSessionGeneration != null
                         pressGeneration += 1L
+                        ownedSessionGeneration = null
+                        if (!hadOwnedSession) return
                         currentVoiceSubmitFlush.cancel(currentHost?.controller)
                         currentHost?.controller?.cancel()
                     }
                 }
 
-            GameControllerPushToTalkRuntime.registerComposerTarget(target)
+            registeredTarget = target
+            GameControllerPushToTalkRuntime.registerComposerTarget(
+                target = target,
+                isFocused = currentIsComposerFocused,
+            )
             onDispose {
+                if (registeredTarget === target) {
+                    registeredTarget = null
+                }
                 GameControllerPushToTalkRuntime.unregisterComposerTarget(target)
             }
         }
+    }
+
+    DisposableEffect(registeredTarget, isComposerFocused) {
+        val target = registeredTarget
+        if (target != null) {
+            GameControllerPushToTalkRuntime.updateComposerTargetFocus(target, isComposerFocused)
+        }
+        onDispose {}
     }
 }

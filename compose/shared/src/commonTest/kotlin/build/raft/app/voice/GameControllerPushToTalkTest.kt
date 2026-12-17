@@ -575,4 +575,308 @@ class GameControllerPushToTalkTest {
         )
         assertEquals(listOf("start", "stop_auto_send"), targetB.events)
     }
+
+    @Test
+    fun nonControllerDictationSurvivesBackgroundConversationSwitchAndDisconnect() {
+        var prefs = GameControllerPushToTalkPreferences(enabled = true, autoSendOnRelease = true)
+        var conversation: String? = "conv-a"
+        var foreground = true
+        val callbacks = RecordingCallbacks()
+        val controller =
+            GameControllerPushToTalkController(
+                preferencesProvider = { prefs },
+                canStartDictation = { conversation != null },
+                currentConversationKey = { conversation },
+                isAppForeground = { foreground },
+                callbacks = callbacks,
+            )
+
+        // Mic-button dictation active with NO controller hold or pending flush:
+        // Control Center / notification banner / mic permission alert (resign-active) or Android
+        // attachment picker (onHostStopped) must NEVER cancel non-controller dictation.
+        assertFalse(controller.state.value.controllerOwnsSession)
+        foreground = false
+        controller.onAppForegroundChanged(false)
+        foreground = true
+        controller.onAppForegroundChanged(true)
+
+        // Switching conversations or disconnecting a controller must also NEVER cancel mic-button dictation.
+        conversation = "conv-b"
+        controller.onConversationChanged("conv-b")
+        controller.onControllerDisconnected("ios:gc:1")
+        controller.onControllerDisconnected(null)
+        assertTrue(callbacks.events.isEmpty())
+
+        // Backgrounding while Bind Mode is active (no controller hold) exits Bind Mode without cancelling dictation.
+        controller.startBindMode()
+        assertTrue(controller.state.value.bindModeActive)
+        foreground = false
+        controller.onAppForegroundChanged(false)
+        assertFalse(controller.state.value.bindModeActive)
+        assertTrue(callbacks.events.isEmpty())
+        foreground = true
+        controller.onAppForegroundChanged(true)
+
+        // After a controller dictation with auto-send ON settles, ownership clears and later
+        // mic-button dictation again survives all three guards.
+        val shareButton = GameControllerButtonId.IosGcButton(IOS_GC_INPUT_BUTTON_SHARE)
+        assertTrue(controller.onButtonEvent(shareButton, isPressed = true, controllerKey = "ios:gc:1"))
+        assertTrue(controller.state.value.controllerOwnsSession)
+        assertTrue(controller.onButtonEvent(shareButton, isPressed = false, controllerKey = "ios:gc:1"))
+        assertTrue(controller.state.value.pendingReleaseFlush)
+        assertTrue(controller.state.value.controllerOwnsSession)
+
+        controller.onReleaseFlushFinished("conv-b")
+        assertFalse(controller.state.value.pendingReleaseFlush)
+        assertFalse(controller.state.value.controllerOwnsSession)
+
+        foreground = false
+        controller.onAppForegroundChanged(false)
+        foreground = true
+        conversation = "conv-c"
+        controller.onConversationChanged("conv-c")
+        controller.onControllerDisconnected("ios:gc:1")
+        assertEquals(listOf("start", "stop_auto_send"), callbacks.events)
+
+        // After a controller dictation with auto-send OFF (keep draft), ownership clears immediately
+        // on release and later mic-button dictation survives all three guards.
+        prefs = prefs.copy(autoSendOnRelease = false)
+        assertTrue(controller.onButtonEvent(shareButton, isPressed = true, controllerKey = "ios:gc:1"))
+        assertTrue(controller.onButtonEvent(shareButton, isPressed = false, controllerKey = "ios:gc:1"))
+        assertFalse(controller.state.value.controllerOwnsSession)
+
+        foreground = false
+        controller.onAppForegroundChanged(false)
+        foreground = true
+        conversation = "conv-d"
+        controller.onConversationChanged("conv-d")
+        controller.onControllerDisconnected("ios:gc:1")
+        assertEquals(listOf("start", "stop_auto_send", "start", "stop_keep_draft"), callbacks.events)
+    }
+
+    @Test
+    fun controllerPendingReleaseFlushIsCancelledByAllThreeGuardsWithoutLatchingRelease() {
+        var conversation: String? = "conv-a"
+        var foreground = true
+        val callbacks = RecordingCallbacks()
+        val controller =
+            GameControllerPushToTalkController(
+                preferencesProvider = { GameControllerPushToTalkPreferences(enabled = true, autoSendOnRelease = true) },
+                canStartDictation = { conversation != null },
+                currentConversationKey = { conversation },
+                isAppForeground = { foreground },
+                callbacks = callbacks,
+            )
+        val shareButton = GameControllerButtonId.IosGcButton(IOS_GC_INPUT_BUTTON_SHARE)
+
+        // Guard 1: disconnect during pending post-release flush cancels without auto-send.
+        assertTrue(controller.onButtonEvent(shareButton, isPressed = true, controllerKey = "ios:gc:1"))
+        assertTrue(controller.onButtonEvent(shareButton, isPressed = false, controllerKey = "ios:gc:1"))
+        assertFalse(controller.state.value.holding)
+        assertTrue(controller.state.value.pendingReleaseFlush)
+
+        // Unrelated controller disconnect and mismatched conversation finish do NOT disturb active flush.
+        controller.onControllerDisconnected("ios:gc:99")
+        controller.onReleaseFlushFinished("conv-other")
+        assertTrue(controller.state.value.pendingReleaseFlush)
+        assertEquals(listOf("start", "stop_auto_send"), callbacks.events)
+
+        controller.onControllerDisconnected("ios:gc:1")
+        assertFalse(controller.state.value.pendingReleaseFlush)
+        assertFalse(controller.state.value.requireReleaseBeforeNextPress)
+        assertEquals(listOf("start", "stop_auto_send", "cancel_no_send"), callbacks.events)
+
+        // Guard 2: backgrounding during pending post-release flush cancels without auto-send and
+        // does not falsely latch release since the button was already released.
+        assertTrue(controller.onButtonEvent(shareButton, isPressed = true, controllerKey = "ios:gc:2"))
+        assertTrue(controller.onButtonEvent(shareButton, isPressed = false, controllerKey = "ios:gc:2"))
+        assertTrue(controller.state.value.pendingReleaseFlush)
+
+        foreground = false
+        controller.onAppForegroundChanged(false)
+        assertFalse(controller.state.value.pendingReleaseFlush)
+        assertFalse(controller.state.value.requireReleaseBeforeNextPress)
+        assertEquals(listOf("start", "stop_auto_send", "cancel_no_send", "start", "stop_auto_send", "cancel_no_send"), callbacks.events)
+
+        // Guard 3: conversation switch during pending post-release flush cancels without auto-send.
+        foreground = true
+        controller.onAppForegroundChanged(true)
+        assertTrue(controller.onButtonEvent(shareButton, isPressed = true, controllerKey = "ios:gc:2"))
+        assertTrue(controller.onButtonEvent(shareButton, isPressed = false, controllerKey = "ios:gc:2"))
+        assertTrue(controller.state.value.pendingReleaseFlush)
+
+        conversation = "conv-b"
+        controller.onConversationChanged("conv-b")
+        assertFalse(controller.state.value.pendingReleaseFlush)
+        assertFalse(controller.state.value.requireReleaseBeforeNextPress)
+        assertEquals(
+            listOf(
+                "start",
+                "stop_auto_send",
+                "cancel_no_send",
+                "start",
+                "stop_auto_send",
+                "cancel_no_send",
+                "start",
+                "stop_auto_send",
+                "cancel_no_send",
+            ),
+            callbacks.events,
+        )
+    }
+
+    @Test
+    fun runtimeDoesNotCancelNonControllerDictationAcrossGuardsAndTracksFlushCompletion() {
+        val store = InMemoryPreferenceStore()
+        val repo = KeyValueGameControllerPushToTalkSettingsRepository(store)
+        var foreground = true
+        GameControllerPushToTalkRuntime.resetForTests(
+            repository = repo,
+            foregroundProvider = { foreground },
+        )
+
+        val targetA = FakeComposerTarget("server1|chanA||inst1|1")
+        val targetB = FakeComposerTarget("server1|chanB||inst2|2")
+        GameControllerPushToTalkRuntime.registerComposerTarget(targetA, isFocused = true)
+
+        // No controller session active: guards must not emit cancel_no_send on targetA or targetB.
+        foreground = false
+        GameControllerPushToTalkRuntime.onAppForegroundChanged(false)
+        foreground = true
+        GameControllerPushToTalkRuntime.onAppForegroundChanged(true)
+        GameControllerPushToTalkRuntime.onControllerDisconnected(null)
+        GameControllerPushToTalkRuntime.registerComposerTarget(targetB, isFocused = true)
+        assertTrue(targetA.events.isEmpty())
+        assertTrue(targetB.events.isEmpty())
+
+        // Controller starts & releases on targetB -> pending release flush IS cancelled on background.
+        assertTrue(GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = true, controllerKey = "ios:gc:1"))
+        assertTrue(GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = false, controllerKey = "ios:gc:1"))
+        assertTrue(GameControllerPushToTalkRuntime.state.value.pendingReleaseFlush)
+        foreground = false
+        GameControllerPushToTalkRuntime.onAppForegroundChanged(false)
+        assertEquals(listOf("start", "stop_auto_send", "cancel_no_send"), targetB.events)
+        assertFalse(GameControllerPushToTalkRuntime.state.value.pendingReleaseFlush)
+
+        // Once a release flush settles cleanly, subsequent guards emit zero cancellations.
+        foreground = true
+        GameControllerPushToTalkRuntime.onAppForegroundChanged(true)
+        assertTrue(GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = true, controllerKey = "ios:gc:1"))
+        assertTrue(GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = false, controllerKey = "ios:gc:1"))
+        GameControllerPushToTalkRuntime.onReleaseFlushFinished(targetB)
+        assertFalse(GameControllerPushToTalkRuntime.state.value.pendingReleaseFlush)
+
+        foreground = false
+        GameControllerPushToTalkRuntime.onAppForegroundChanged(false)
+        GameControllerPushToTalkRuntime.onControllerDisconnected("ios:gc:1")
+        GameControllerPushToTalkRuntime.unregisterComposerTarget(targetB)
+        assertEquals(listOf("start", "stop_auto_send", "cancel_no_send", "start", "stop_auto_send"), targetB.events)
+    }
+
+    @Test
+    fun iosSystemGestureSuppressionTracksActiveTriggerBindModeAndPreferencesChanges() {
+        val defaultPrefs = GameControllerPushToTalkPreferences(enabled = true, autoSendOnRelease = true, customButtonId = null)
+        assertTrue(shouldDisableIosSystemGestureForButton(listOf("Button Share"), defaultPrefs, bindModeActive = false))
+        assertTrue(shouldDisableIosSystemGestureForButton(listOf("Capture", "Button Share"), defaultPrefs, bindModeActive = false))
+        assertTrue(shouldDisableIosSystemGestureForButton(listOf("Button Options"), defaultPrefs, bindModeActive = false))
+        assertFalse(shouldDisableIosSystemGestureForButton(listOf("Button A"), defaultPrefs, bindModeActive = false))
+        assertFalse(shouldDisableIosSystemGestureForButton(listOf("Right Shoulder"), defaultPrefs, bindModeActive = false))
+        assertFalse(shouldDisableIosSystemGestureForButton(listOf("Button Home"), defaultPrefs, bindModeActive = false))
+
+        // Disabled -> every button restores to system gesture enabled, even if bindModeActive were true.
+        val disabledPrefs = defaultPrefs.copy(enabled = false)
+        assertFalse(shouldDisableIosSystemGestureForButton(listOf("Button Share"), disabledPrefs, bindModeActive = false))
+        assertFalse(shouldDisableIosSystemGestureForButton(listOf("Button Options"), disabledPrefs, bindModeActive = false))
+        assertFalse(shouldDisableIosSystemGestureForButton(listOf("Button Share"), disabledPrefs, bindModeActive = true))
+
+        // Custom trigger -> disables system gesture on custom button and restores Button Share / Options.
+        val customPrefs = defaultPrefs.copy(customButtonId = "ios:gc:Right Shoulder")
+        assertTrue(shouldDisableIosSystemGestureForButton(listOf("Right Shoulder"), customPrefs, bindModeActive = false))
+        assertFalse(shouldDisableIosSystemGestureForButton(listOf("Button Share"), customPrefs, bindModeActive = false))
+        assertFalse(shouldDisableIosSystemGestureForButton(listOf("Button Options"), customPrefs, bindModeActive = false))
+
+        // Bind Mode active while enabled -> suppresses system gestures on all buttons so binding Share won't screenshot.
+        assertTrue(shouldDisableIosSystemGestureForButton(listOf("Button Share"), customPrefs, bindModeActive = true))
+        assertTrue(shouldDisableIosSystemGestureForButton(listOf("Button A"), customPrefs, bindModeActive = true))
+
+        // Runtime platform config observer receives immediate notifications on all config/bind changes.
+        val store = InMemoryPreferenceStore()
+        val repo = KeyValueGameControllerPushToTalkSettingsRepository(store)
+        GameControllerPushToTalkRuntime.resetForTests(repository = repo, foregroundProvider = { true })
+        val observed = mutableListOf<Pair<GameControllerPushToTalkPreferences, Boolean>>()
+        GameControllerPushToTalkRuntime.setPlatformConfigObserver { prefs, bindActive ->
+            observed.add(prefs to bindActive)
+        }
+        assertEquals(1, observed.size)
+        assertEquals(defaultPrefs to false, observed.last())
+
+        GameControllerPushToTalkRuntime.startBindMode()
+        assertEquals(defaultPrefs to true, observed.last())
+
+        GameControllerPushToTalkRuntime.onAppForegroundChanged(false)
+        assertEquals(defaultPrefs to false, observed.last())
+
+        GameControllerPushToTalkRuntime.setCustomButton(GameControllerButtonId.IosGcButton("Right Shoulder"))
+        assertEquals("ios:gc:Right Shoulder", observed.last().first.customButtonId)
+        assertFalse(observed.last().second)
+
+        GameControllerPushToTalkRuntime.setEnabled(false)
+        assertFalse(observed.last().first.enabled)
+
+        GameControllerPushToTalkRuntime.setEnabled(true)
+        GameControllerPushToTalkRuntime.resetCustomButton()
+        assertTrue(observed.last().first.enabled)
+        assertNull(observed.last().first.customButtonId)
+    }
+
+    @Test
+    fun focusedComposerWinsInSplitViewAndUnmountingFallsBackCleanly() {
+        val store = InMemoryPreferenceStore()
+        val repo = KeyValueGameControllerPushToTalkSettingsRepository(store)
+        GameControllerPushToTalkRuntime.resetForTests(repository = repo, foregroundProvider = { true })
+
+        val mainTarget = FakeComposerTarget("server1|chanMain||main|1")
+        val threadTarget = FakeComposerTarget("server1|chanMain|thread42|thread|2")
+
+        // Main channel composer mounts focused; thread pane composer mounts unfocused afterward.
+        GameControllerPushToTalkRuntime.registerComposerTarget(mainTarget, isFocused = true)
+        GameControllerPushToTalkRuntime.registerComposerTarget(threadTarget, isFocused = false)
+
+        // Focused main composer must win over the later-mounted unfocused thread composer.
+        assertTrue(GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = true, controllerKey = "ios:gc:1"))
+        assertTrue(GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = false, controllerKey = "ios:gc:1"))
+        GameControllerPushToTalkRuntime.onReleaseFlushFinished(mainTarget)
+        assertEquals(listOf("start", "stop_auto_send"), mainTarget.events)
+        assertTrue(threadTarget.events.isEmpty())
+
+        // Switching focus to thread pane routes subsequent presses to threadTarget.
+        GameControllerPushToTalkRuntime.updateComposerTargetFocus(mainTarget, isFocused = false)
+        GameControllerPushToTalkRuntime.updateComposerTargetFocus(threadTarget, isFocused = true)
+        assertTrue(GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = true, controllerKey = "ios:gc:1"))
+        assertTrue(GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = false, controllerKey = "ios:gc:1"))
+        GameControllerPushToTalkRuntime.onReleaseFlushFinished(threadTarget)
+        assertEquals(listOf("start", "stop_auto_send"), threadTarget.events)
+        assertEquals(listOf("start", "stop_auto_send"), mainTarget.events)
+
+        // Blurring threadTarget (e.g. dismissing keyboard) keeps most-recently-focused threadTarget active.
+        GameControllerPushToTalkRuntime.updateComposerTargetFocus(threadTarget, isFocused = false)
+        assertTrue(GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = true, controllerKey = "ios:gc:1"))
+        assertEquals(listOf("start", "stop_auto_send", "start"), threadTarget.events)
+
+        // Focusing mainTarget while threadTarget is holding cancels threadTarget without auto-send and latches release.
+        GameControllerPushToTalkRuntime.updateComposerTargetFocus(mainTarget, isFocused = true)
+        assertEquals(listOf("start", "stop_auto_send", "start", "cancel_no_send"), threadTarget.events)
+        assertEquals(listOf("start", "stop_auto_send"), mainTarget.events)
+        assertTrue(GameControllerPushToTalkRuntime.state.value.requireReleaseBeforeNextPress)
+
+        // Release clears latch without sending on mainTarget.
+        assertTrue(GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = false, controllerKey = "ios:gc:1"))
+        assertEquals(listOf("start", "stop_auto_send"), mainTarget.events)
+
+        // Unmounting mainTarget cleanly falls back to the remaining mounted threadTarget.
+        GameControllerPushToTalkRuntime.unregisterComposerTarget(mainTarget)
+        assertTrue(GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = true, controllerKey = "ios:gc:1"))
+        assertTrue(GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = false, controllerKey = "ios:gc:1"))
+        assertEquals(listOf("start", "stop_auto_send", "start", "cancel_no_send", "start", "stop_auto_send"), threadTarget.events)
+    }
 }

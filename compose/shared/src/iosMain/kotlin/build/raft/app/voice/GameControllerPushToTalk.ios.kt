@@ -3,13 +3,17 @@ package build.raft.app.voice
 import platform.Foundation.NSNotification
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
+import platform.Foundation.NSThread
 import platform.GameController.GCController
 import platform.GameController.GCControllerButtonInput
 import platform.GameController.GCControllerDidConnectNotification
 import platform.GameController.GCControllerDidDisconnectNotification
+import platform.GameController.GCSystemGestureStateDisabled
+import platform.GameController.GCSystemGestureStateEnabled
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIApplicationDidEnterBackgroundNotification
 import platform.UIKit.UIApplicationWillResignActiveNotification
+import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 
 internal actual fun raftPlatformSupportsGameControllerPushToTalk(): Boolean = true
@@ -21,14 +25,23 @@ internal actual fun raftPlatformSupportsGameControllerPushToTalk(): Boolean = tr
  * - Attaches `pressedChangedHandler` on each connected controller's `physicalInputProfile.buttons`
  *   only while a controller is actually connected — zero polling, zero overhead without a controller,
  *   and zero `CoreBluetooth` usage or permissions.
+ * - Sets `preferredSystemGestureState = GCSystemGestureStateDisabled` on active PTT trigger button(s)
+ *   (such as `Button Share`, which otherwise triggers iOS screenshot / screen recording) whenever PTT
+ *   is enabled (or during Bind Mode), and restores `GCSystemGestureStateEnabled` on non-trigger
+ *   buttons, when disabled/rebound/reset, or on controller detach.
  * - Reports initially held buttons on connect so a held trigger is latched until cleanly released.
  * - Emits disconnect (Safety Guard 1) and background/resign-active (Safety Guard 2) cancellations.
  */
 internal object RaftIosGameControllerPushToTalkObserver {
+    private class TrackedButton(
+        val button: GCControllerButtonInput,
+        val aliases: List<String>,
+    )
+
     private class AttachedController(
         val controller: GCController,
         val controllerKey: String,
-        val buttons: List<GCControllerButtonInput>,
+        val buttons: List<TrackedButton>,
     )
 
     private var installed: Boolean = false
@@ -40,6 +53,15 @@ internal object RaftIosGameControllerPushToTalkObserver {
         if (installed) return
         installed = true
         GameControllerPushToTalkRuntime.ensureLoaded()
+        GameControllerPushToTalkRuntime.setPlatformConfigObserver { _, _ ->
+            if (NSThread.isMainThread) {
+                syncAllSystemGestureStates()
+            } else {
+                dispatch_async(dispatch_get_main_queue()) {
+                    syncAllSystemGestureStates()
+                }
+            }
+        }
 
         val center = NSNotificationCenter.defaultCenter
         center.addObserverForName(
@@ -116,7 +138,7 @@ internal object RaftIosGameControllerPushToTalkObserver {
         }
 
         val initiallyPressed = mutableSetOf<GameControllerButtonId>()
-        val trackedButtons = mutableListOf<GCControllerButtonInput>()
+        val trackedButtons = mutableListOf<TrackedButton>()
 
         aliasesByButton.forEach { (button, names) ->
             val canonicalName =
@@ -132,15 +154,20 @@ internal object RaftIosGameControllerPushToTalkObserver {
                     controllerKey = controllerKey,
                 )
             }
-            trackedButtons.add(button)
+            trackedButtons.add(TrackedButton(button = button, aliases = names.toList()))
         }
 
-        attached.add(
+        val entry =
             AttachedController(
                 controller = controller,
                 controllerKey = controllerKey,
                 buttons = trackedButtons,
-            ),
+            )
+        attached.add(entry)
+        syncSystemGestureStates(
+            entry = entry,
+            preferences = GameControllerPushToTalkRuntime.preferences.value,
+            bindModeActive = GameControllerPushToTalkRuntime.state.value.bindModeActive,
         )
         if (initiallyPressed.isNotEmpty()) {
             GameControllerPushToTalkRuntime.onControllerAttached(
@@ -157,9 +184,44 @@ internal object RaftIosGameControllerPushToTalkObserver {
             return
         }
         val entry = attached.removeAt(index)
-        entry.buttons.forEach { button ->
-            button.pressedChangedHandler = null
+        entry.buttons.forEach { tracked ->
+            tracked.button.preferredSystemGestureState = GCSystemGestureStateEnabled
+            tracked.button.pressedChangedHandler = null
         }
         GameControllerPushToTalkRuntime.onControllerDisconnected(entry.controllerKey)
+    }
+
+    private fun syncAllSystemGestureStates() {
+        if (attached.isEmpty()) return
+        val preferences = GameControllerPushToTalkRuntime.preferences.value
+        val bindModeActive = GameControllerPushToTalkRuntime.state.value.bindModeActive
+        attached.forEach { entry ->
+            syncSystemGestureStates(
+                entry = entry,
+                preferences = preferences,
+                bindModeActive = bindModeActive,
+            )
+        }
+    }
+
+    private fun syncSystemGestureStates(
+        entry: AttachedController,
+        preferences: GameControllerPushToTalkPreferences,
+        bindModeActive: Boolean,
+    ) {
+        entry.buttons.forEach { tracked ->
+            val disableSystemGesture =
+                shouldDisableIosSystemGestureForButton(
+                    inputNames = tracked.aliases,
+                    preferences = preferences,
+                    bindModeActive = bindModeActive,
+                )
+            tracked.button.preferredSystemGestureState =
+                if (disableSystemGesture) {
+                    GCSystemGestureStateDisabled
+                } else {
+                    GCSystemGestureStateEnabled
+                }
+        }
     }
 }

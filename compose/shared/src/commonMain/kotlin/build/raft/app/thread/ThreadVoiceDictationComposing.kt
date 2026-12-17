@@ -564,31 +564,41 @@ internal class ThreadVoiceDictationSubmitFlushCoordinator(
         controller: VoiceDictationV2Controller?,
         isStillActive: () -> Boolean,
         dispatchNow: () -> Unit,
+        onSettled: () -> Unit = {},
     ) {
         if (activeJob?.isActive == true || controller?.isAwaitingSubmitFinal() == true) {
+            onSettled()
             return
         }
-        if (!isStillActive()) return
+        if (!isStillActive()) {
+            onSettled()
+            return
+        }
         if (controller != null && controller.shouldWaitForSubmitFlush()) {
             val flushDeferred = controller.beginSubmitFlush()
             if (flushDeferred != null) {
                 awaitingSubmitFlush = true
                 val job =
                     scope.launch {
-                        var shouldSend = false
                         try {
-                            shouldSend = flushDeferred.await()
-                        } catch (cancellation: CancellationException) {
-                            controller.cancelSubmitFlush(stoppedBy = VoiceDictationStopReason.Reset)
-                            throw cancellation
-                        } finally {
-                            if (activeJob === coroutineContext[Job]) {
-                                activeJob = null
+                            val shouldSend =
+                                try {
+                                    flushDeferred.await()
+                                } catch (cancellation: CancellationException) {
+                                    controller.cancelSubmitFlush(stoppedBy = VoiceDictationStopReason.Reset)
+                                    throw cancellation
+                                } finally {
+                                    if (activeJob === coroutineContext[Job]) {
+                                        activeJob = null
+                                    }
+                                    awaitingSubmitFlush = controller.isAwaitingSubmitFinal()
+                                }
+                            if (shouldSend && isStillActive()) {
+                                dispatchNow()
                             }
-                            awaitingSubmitFlush = controller.isAwaitingSubmitFinal()
+                        } finally {
+                            onSettled()
                         }
-                        if (!shouldSend || !isStillActive()) return@launch
-                        dispatchNow()
                     }
                 if (job.isActive) {
                     activeJob = job
@@ -596,8 +606,12 @@ internal class ThreadVoiceDictationSubmitFlushCoordinator(
                 return
             }
         }
-        controller?.finishForSubmit()
-        dispatchNow()
+        try {
+            controller?.finishForSubmit()
+            dispatchNow()
+        } finally {
+            onSettled()
+        }
     }
 
     fun cancel(controller: VoiceDictationV2Controller? = null) {

@@ -151,6 +151,29 @@ public fun matchesGameControllerPttButton(
         }
     }
 
+/**
+ * Whether an iOS `GCControllerButtonInput` with [inputNames] should request
+ * `GCSystemGestureStateDisabled` so holding it for push-to-talk (or capturing it in Bind Mode)
+ * does not trigger iOS system gestures such as screenshot or screen recording on `Button Share`.
+ */
+public fun shouldDisableIosSystemGestureForButton(
+    inputNames: Collection<String>,
+    preferences: GameControllerPushToTalkPreferences,
+    bindModeActive: Boolean,
+): Boolean {
+    if (!preferences.enabled) return false
+    if (bindModeActive) return true
+    val custom = preferences.customButton
+    return inputNames.any { rawName ->
+        val normalized = rawName.trim()
+        normalized.isNotEmpty() &&
+            matchesGameControllerPttButton(
+                button = GameControllerButtonId.IosGcButton(normalized),
+                customButton = custom,
+            )
+    }
+}
+
 private fun androidKeyCodeDisplayLabel(keyCode: Int): String =
     when (keyCode) {
         96 -> "Button A"
@@ -237,12 +260,17 @@ public class KeyValueGameControllerPushToTalkSettingsRepository(
 /** Observable state of [GameControllerPushToTalkController]. */
 public data class GameControllerPushToTalkState(
     val holding: Boolean = false,
+    val pendingReleaseFlush: Boolean = false,
     val activeButton: GameControllerButtonId? = null,
     val activeControllerKey: String? = null,
     val activeConversationKey: String? = null,
     val requireReleaseBeforeNextPress: Boolean = false,
     val bindModeActive: Boolean = false,
-)
+) {
+    /** True while the controller owns either an active hold or its own pending post-release flush. */
+    public val controllerOwnsSession: Boolean
+        get() = holding || pendingReleaseFlush
+}
 
 /** Side-effect callbacks invoked by [GameControllerPushToTalkController]. */
 public interface GameControllerPushToTalkCallbacks {
@@ -287,7 +315,10 @@ public class GameControllerPushToTalkController(
     private var trackedConversationKey: String? = currentConversationKey()
 
     public fun startBindMode() {
-        cancelActiveHoldIfNeeded(latchRelease = true)
+        val current = stateFlow.value
+        if (current.controllerOwnsSession) {
+            cancelOwnedSessionIfNeeded(latchRelease = current.holding)
+        }
         stateFlow.value = stateFlow.value.copy(bindModeActive = true)
     }
 
@@ -359,8 +390,8 @@ public class GameControllerPushToTalkController(
 
         val prefs = preferencesProvider()
         if (!prefs.enabled) {
-            if (current.holding) {
-                cancelActiveHoldIfNeeded(latchRelease = isPressed)
+            if (current.controllerOwnsSession) {
+                cancelOwnedSessionIfNeeded(latchRelease = current.holding && isPressed)
             }
             return false
         }
@@ -406,6 +437,7 @@ public class GameControllerPushToTalkController(
         stateFlow.value =
             current.copy(
                 holding = true,
+                pendingReleaseFlush = false,
                 activeButton = button,
                 activeControllerKey = controllerKey,
                 activeConversationKey = conversationKey,
@@ -438,72 +470,105 @@ public class GameControllerPushToTalkController(
                 activeConversation != null &&
                 activeConversation == nowConversation
 
-        stateFlow.value =
-            current.copy(
-                holding = false,
-                activeButton = null,
-                activeControllerKey = null,
-                activeConversationKey = null,
-                requireReleaseBeforeNextPress = false,
-            )
-
         if (!pressStillValid) {
+            stateFlow.value =
+                current.copy(
+                    holding = false,
+                    pendingReleaseFlush = false,
+                    activeButton = null,
+                    activeControllerKey = null,
+                    activeConversationKey = null,
+                    requireReleaseBeforeNextPress = false,
+                )
             callbacks.onCancelDictationNoSend()
             return true
         }
 
         val prefs = preferencesProvider()
         if (prefs.autoSendOnRelease) {
+            stateFlow.value =
+                current.copy(
+                    holding = false,
+                    pendingReleaseFlush = true,
+                    activeButton = null,
+                    activeControllerKey = current.activeControllerKey,
+                    activeConversationKey = activeConversation,
+                    requireReleaseBeforeNextPress = false,
+                )
             callbacks.onStopDictationAndAutoSend()
         } else {
+            stateFlow.value =
+                current.copy(
+                    holding = false,
+                    pendingReleaseFlush = false,
+                    activeButton = null,
+                    activeControllerKey = null,
+                    activeConversationKey = null,
+                    requireReleaseBeforeNextPress = false,
+                )
             callbacks.onStopDictationKeepDraft()
         }
         return true
     }
 
-    /** Safety Guard 1: controller disconnected while holding -> cancel without auto-send and latch release. */
+    /**
+     * Marks a controller-initiated post-release submit flush as settled (sent, dropped, or
+     * cancelled) so subsequent backgrounding/conversation switches will never touch an unrelated
+     * dictation session.
+     */
+    public fun onReleaseFlushFinished(conversationKey: String? = null) {
+        val current = stateFlow.value
+        if (!current.pendingReleaseFlush) return
+        if (conversationKey != null && current.activeConversationKey != null && current.activeConversationKey != conversationKey) {
+            return
+        }
+        stateFlow.value =
+            current.copy(
+                pendingReleaseFlush = false,
+                activeControllerKey = if (current.holding) current.activeControllerKey else null,
+                activeConversationKey = if (current.holding) current.activeConversationKey else null,
+            )
+    }
+
+    /** Safety Guard 1: controller disconnected while owning a hold or release flush -> cancel without auto-send. */
     public fun onControllerDisconnected(controllerKey: String? = null) {
         val current = stateFlow.value
-        if (!current.holding) return
+        if (!current.controllerOwnsSession) return
         if (controllerKey != null && current.activeControllerKey != null && current.activeControllerKey != controllerKey) {
             return
         }
-        invalidateHoldAndCancel()
+        invalidateOwnedSessionAndCancel(latchRelease = current.holding)
     }
 
-    /** Safety Guard 2: app backgrounded while holding -> cancel without auto-send and latch release. */
+    /** Safety Guard 2: app backgrounded while owning a hold or release flush -> cancel without auto-send. */
     public fun onAppForegroundChanged(foreground: Boolean) {
         if (foreground) return
         val current = stateFlow.value
         if (current.bindModeActive) {
             stateFlow.value = current.copy(bindModeActive = false)
         }
-        if (stateFlow.value.holding) {
-            invalidateHoldAndCancel()
-        } else {
-            // Also abort any in-flight release submit-flush so backgrounding never auto-sends.
-            callbacks.onCancelDictationNoSend()
+        val latest = stateFlow.value
+        if (latest.controllerOwnsSession) {
+            invalidateOwnedSessionAndCancel(latchRelease = latest.holding)
         }
     }
 
-    /** Safety Guard 3: active conversation / thread changed while holding -> cancel without auto-send and latch release. */
+    /** Safety Guard 3: active conversation / thread changed while owning a hold or release flush -> cancel without auto-send. */
     public fun onConversationChanged(conversationKey: String?) {
         val previous = trackedConversationKey
         trackedConversationKey = conversationKey
         if (previous == conversationKey) return
         val current = stateFlow.value
-        if (current.holding && current.activeConversationKey != conversationKey) {
-            invalidateHoldAndCancel()
-        } else if (previous != null) {
-            // Abort any pending submit-flush from the previous conversation.
-            callbacks.onCancelDictationNoSend()
+        if (current.controllerOwnsSession && current.activeConversationKey != conversationKey) {
+            invalidateOwnedSessionAndCancel(latchRelease = current.holding)
         }
     }
 
     /** Called when preferences change (e.g., user disables controller PTT). */
     public fun onPreferencesChanged(preferences: GameControllerPushToTalkPreferences) {
-        if (!preferences.enabled && stateFlow.value.holding) {
-            invalidateHoldAndCancel()
+        val current = stateFlow.value
+        if (!preferences.enabled && current.controllerOwnsSession) {
+            invalidateOwnedSessionAndCancel(latchRelease = current.holding)
         }
     }
 
@@ -512,27 +577,20 @@ public class GameControllerPushToTalkController(
         stateFlow.value = GameControllerPushToTalkState()
     }
 
-    private fun cancelActiveHoldIfNeeded(latchRelease: Boolean) {
-        if (!stateFlow.value.holding) return
-        stateFlow.value =
-            stateFlow.value.copy(
-                holding = false,
-                activeButton = null,
-                activeControllerKey = null,
-                activeConversationKey = null,
-                requireReleaseBeforeNextPress = latchRelease,
-            )
-        callbacks.onCancelDictationNoSend()
+    private fun cancelOwnedSessionIfNeeded(latchRelease: Boolean) {
+        if (!stateFlow.value.controllerOwnsSession) return
+        invalidateOwnedSessionAndCancel(latchRelease = latchRelease)
     }
 
-    private fun invalidateHoldAndCancel() {
+    private fun invalidateOwnedSessionAndCancel(latchRelease: Boolean) {
         stateFlow.value =
             stateFlow.value.copy(
                 holding = false,
+                pendingReleaseFlush = false,
                 activeButton = null,
                 activeControllerKey = null,
                 activeConversationKey = null,
-                requireReleaseBeforeNextPress = true,
+                requireReleaseBeforeNextPress = latchRelease || stateFlow.value.requireReleaseBeforeNextPress,
             )
         callbacks.onCancelDictationNoSend()
     }
@@ -558,12 +616,23 @@ public interface GameControllerPushToTalkComposerTarget {
  * `InputManager`, iOS `GCController`) with Settings preferences/Bind Mode and the active composer.
  */
 public object GameControllerPushToTalkRuntime {
+    private data class RegisteredComposerTarget(
+        val target: GameControllerPushToTalkComposerTarget,
+        val registeredSeq: Long,
+        var isFocused: Boolean,
+        var lastFocusedSeq: Long,
+    )
+
     @Volatile
     private var loaded: Boolean = false
 
     private var repositoryOverride: GameControllerPushToTalkSettingsRepository? = null
     private var foregroundOverride: (() -> Boolean)? = null
+    private var platformConfigObserver: ((GameControllerPushToTalkPreferences, Boolean) -> Unit)? = null
     private var activeTarget: GameControllerPushToTalkComposerTarget? = null
+    private val registeredTargets: MutableList<RegisteredComposerTarget> = mutableListOf()
+    private var composerRegistrationSeq: Long = 0L
+    private var composerFocusSeq: Long = 0L
 
     private val preferencesFlow = MutableStateFlow(GameControllerPushToTalkPreferences())
     public val preferences: StateFlow<GameControllerPushToTalkPreferences> = preferencesFlow.asStateFlow()
@@ -606,12 +675,24 @@ public object GameControllerPushToTalkRuntime {
     private fun repository(): GameControllerPushToTalkSettingsRepository =
         repositoryOverride ?: KeyValueGameControllerPushToTalkSettingsRepository(raftSharedPreferenceStore())
 
+    /**
+     * Registers a lightweight platform observer notified whenever preferences or Bind Mode change
+     * (used on iOS to keep `GCControllerButtonInput.preferredSystemGestureState` in sync).
+     */
+    internal fun setPlatformConfigObserver(
+        observer: ((preferences: GameControllerPushToTalkPreferences, bindModeActive: Boolean) -> Unit)?,
+    ) {
+        platformConfigObserver = observer
+        observer?.invoke(preferencesFlow.value, controller.state.value.bindModeActive)
+    }
+
     /** Idempotently loads saved preferences from the local store once stores are ready. */
     public fun ensureLoaded() {
         if (loaded) return
         val stored = runCatching { repository().readSync() }.getOrNull() ?: return
         loaded = true
         preferencesFlow.value = stored
+        notifyPlatformConfigObserver()
     }
 
     public fun setEnabled(enabled: Boolean) {
@@ -635,28 +716,64 @@ public object GameControllerPushToTalkRuntime {
 
     public fun startBindMode() {
         ensureLoaded()
+        val wasBindMode = controller.state.value.bindModeActive
         controller.startBindMode()
+        if (wasBindMode != controller.state.value.bindModeActive) {
+            notifyPlatformConfigObserver()
+        }
     }
 
     public fun cancelBindMode() {
+        val wasBindMode = controller.state.value.bindModeActive
         controller.cancelBindMode()
+        if (wasBindMode != controller.state.value.bindModeActive) {
+            notifyPlatformConfigObserver()
+        }
     }
 
-    public fun registerComposerTarget(target: GameControllerPushToTalkComposerTarget) {
-        val previous = activeTarget
-        if (previous != null && previous !== target && previous.conversationKey != target.conversationKey) {
-            // Cancel on the outgoing target before switching activeTarget so the previous composer
-            // receives Safety Guard 3 cancellation cleanly.
-            controller.onConversationChanged(target.conversationKey)
+    public fun registerComposerTarget(
+        target: GameControllerPushToTalkComposerTarget,
+        isFocused: Boolean = false,
+    ) {
+        val existing = registeredTargets.firstOrNull { it.target === target }
+        if (existing != null) {
+            updateComposerTargetFocus(target, isFocused)
+            return
         }
-        activeTarget = target
-        controller.onConversationChanged(target.conversationKey)
+        val regSeq = ++composerRegistrationSeq
+        val focusSeq = if (isFocused) ++composerFocusSeq else 0L
+        registeredTargets.add(
+            RegisteredComposerTarget(
+                target = target,
+                registeredSeq = regSeq,
+                isFocused = isFocused,
+                lastFocusedSeq = focusSeq,
+            ),
+        )
+        syncActiveTarget()
+    }
+
+    public fun updateComposerTargetFocus(
+        target: GameControllerPushToTalkComposerTarget,
+        isFocused: Boolean,
+    ) {
+        val entry = registeredTargets.firstOrNull { it.target === target } ?: return
+        if (entry.isFocused == isFocused) return
+        entry.isFocused = isFocused
+        if (isFocused) {
+            entry.lastFocusedSeq = ++composerFocusSeq
+        }
+        syncActiveTarget()
     }
 
     public fun unregisterComposerTarget(target: GameControllerPushToTalkComposerTarget) {
-        if (activeTarget !== target) return
-        controller.onConversationChanged(null)
-        activeTarget = null
+        val removed = registeredTargets.removeAll { it.target === target }
+        if (!removed) return
+        syncActiveTarget()
+    }
+
+    public fun onReleaseFlushFinished(target: GameControllerPushToTalkComposerTarget) {
+        controller.onReleaseFlushFinished(conversationKey = target.conversationKey)
     }
 
     public fun onAndroidKeyEvent(
@@ -667,13 +784,19 @@ public object GameControllerPushToTalkRuntime {
         deviceId: Int,
     ): Boolean {
         if (keyCode <= 0) return false
-        return controller.onButtonEvent(
-            button = GameControllerButtonId.AndroidKeyCode(keyCode),
-            isPressed = isDown,
-            controllerKey = androidGameControllerKey(deviceId),
-            androidSources = sources,
-            isRepeat = repeatCount > 0,
-        )
+        val wasBindMode = controller.state.value.bindModeActive
+        val consumed =
+            controller.onButtonEvent(
+                button = GameControllerButtonId.AndroidKeyCode(keyCode),
+                isPressed = isDown,
+                controllerKey = androidGameControllerKey(deviceId),
+                androidSources = sources,
+                isRepeat = repeatCount > 0,
+            )
+        if (wasBindMode != controller.state.value.bindModeActive) {
+            notifyPlatformConfigObserver()
+        }
+        return consumed
     }
 
     public fun onIosButtonEvent(
@@ -683,11 +806,17 @@ public object GameControllerPushToTalkRuntime {
     ): Boolean {
         val normalized = inputName.trim()
         if (normalized.isEmpty()) return false
-        return controller.onButtonEvent(
-            button = GameControllerButtonId.IosGcButton(normalized),
-            isPressed = isPressed,
-            controllerKey = controllerKey,
-        )
+        val wasBindMode = controller.state.value.bindModeActive
+        val consumed =
+            controller.onButtonEvent(
+                button = GameControllerButtonId.IosGcButton(normalized),
+                isPressed = isPressed,
+                controllerKey = controllerKey,
+            )
+        if (wasBindMode != controller.state.value.bindModeActive) {
+            notifyPlatformConfigObserver()
+        }
+        return consumed
     }
 
     public fun onControllerAttached(
@@ -707,7 +836,39 @@ public object GameControllerPushToTalkRuntime {
     }
 
     public fun onAppForegroundChanged(foreground: Boolean) {
+        val wasBindMode = controller.state.value.bindModeActive
         controller.onAppForegroundChanged(foreground)
+        if (wasBindMode != controller.state.value.bindModeActive) {
+            notifyPlatformConfigObserver()
+        }
+    }
+
+    private fun resolveActiveTarget(): GameControllerPushToTalkComposerTarget? =
+        registeredTargets
+            .maxWithOrNull(
+                compareBy<RegisteredComposerTarget>(
+                    { it.isFocused },
+                    { it.lastFocusedSeq },
+                    { it.registeredSeq },
+                ),
+            )?.target
+
+    private fun syncActiveTarget() {
+        val previous = activeTarget
+        val next = resolveActiveTarget()
+        if (previous === next) {
+            if (next != null) {
+                controller.onConversationChanged(next.conversationKey)
+            }
+            return
+        }
+        if (previous != null) {
+            // Cancel any controller-owned hold/flush on the outgoing target before switching
+            // activeTarget so the previous composer receives Safety Guard 3 cancellation cleanly.
+            controller.onConversationChanged(next?.conversationKey)
+        }
+        activeTarget = next
+        controller.onConversationChanged(next?.conversationKey)
     }
 
     private fun updatePreferences(next: GameControllerPushToTalkPreferences) {
@@ -715,13 +876,22 @@ public object GameControllerPushToTalkRuntime {
         preferencesFlow.value = next
         runCatching { repository().saveSync(next) }
         controller.onPreferencesChanged(next)
+        notifyPlatformConfigObserver()
+    }
+
+    private fun notifyPlatformConfigObserver() {
+        platformConfigObserver?.invoke(preferencesFlow.value, controller.state.value.bindModeActive)
     }
 
     internal fun resetForTests(
         repository: GameControllerPushToTalkSettingsRepository? = null,
         foregroundProvider: (() -> Boolean)? = null,
     ) {
+        registeredTargets.clear()
+        composerRegistrationSeq = 0L
+        composerFocusSeq = 0L
         activeTarget = null
+        platformConfigObserver = null
         repositoryOverride = repository
         foregroundOverride = foregroundProvider
         loaded = false
