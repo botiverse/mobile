@@ -1,0 +1,312 @@
+{
+  "contract": "channel-rename.v1",
+  "cases": [
+    {
+      "name": "human_renamed",
+      "verdict": "accept",
+      "metadata": {
+        "kind": "channel-rename",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "alice"
+        },
+        "oldName": "rename-before",
+        "newName": "rename-after"
+      },
+      "parsed": {
+        "kind": "channel-rename",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "alice"
+        },
+        "oldName": "rename-before",
+        "newName": "rename-after"
+      },
+      "english": "@alice renamed this channel from #rename-before to #rename-after."
+    },
+    {
+      "name": "agent_renamed_with_server_id_and_unknown_key",
+      "verdict": "accept",
+      "metadata": {
+        "kind": "channel-rename",
+        "version": 1,
+        "actor": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "serverId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "fallback": "ada",
+          "futureActorKey": 1
+        },
+        "oldName": "design",
+        "newName": "design-systems",
+        "futureTopLevelKey": "ignored"
+      },
+      "parsed": {
+        "kind": "channel-rename",
+        "version": 1,
+        "actor": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "serverId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "fallback": "ada"
+        },
+        "oldName": "design",
+        "newName": "design-systems"
+      },
+      "english": "@ada renamed this channel from #design to #design-systems."
+    },
+    {
+      "name": "refuse_other_kind",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-membership",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "alice"
+        },
+        "oldName": "a",
+        "newName": "b"
+      }
+    },
+    {
+      "name": "refuse_unknown_version",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-rename",
+        "version": 2,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "alice"
+        },
+        "oldName": "a",
+        "newName": "b"
+      }
+    },
+    {
+      "name": "refuse_same_old_and_new_name",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-rename",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "alice"
+        },
+        "oldName": "same",
+        "newName": "same"
+      }
+    },
+    {
+      "name": "refuse_leading_hash_old_name",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-rename",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "alice"
+        },
+        "oldName": "#old",
+        "newName": "new"
+      }
+    },
+    {
+      "name": "refuse_leading_hash_new_name",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-rename",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "alice"
+        },
+        "oldName": "old",
+        "newName": "#new"
+      }
+    },
+    {
+      "name": "refuse_leading_at_actor_fallback",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-rename",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "@alice"
+        },
+        "oldName": "old",
+        "newName": "new"
+      }
+    },
+    {
+      "name": "refuse_bare_name_actor",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-rename",
+        "version": 1,
+        "actor": "alice",
+        "oldName": "old",
+        "newName": "new"
+      }
+    },
+    {
+      "name": "refuse_multiline_new_name",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-rename",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "alice"
+        },
+        "oldName": "old",
+        "newName": "new\nline"
+      }
+    },
+    {
+      "name": "refuse_blank_old_name",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-rename",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "alice"
+        },
+        "oldName": "  ",
+        "newName": "new"
+      }
+    },
+    {
+      "name": "accept_500_astral_code_points",
+      "verdict": "accept",
+      "metadata": {
+        "kind": "channel-rename",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        "oldName": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "newName": "b"
+      },
+      "parsed": {
+        "kind": "channel-rename",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        "oldName": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "newName": "b"
+      },
+      "english": "@😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 renamed this channel from #😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 to #b."
+    },
+    {
+      "name": "refuse_501_astral_code_points",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-rename",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "alice"
+        },
+        "oldName": "a",
+        "newName": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+      }
+    },
+    {
+      "name": "refuse_uppercase_uuid",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-rename",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9B1D2C3E-4F5A-4B6C-8D7E-0F1A2B3C4D5E",
+          "fallback": "alice"
+        },
+        "oldName": "old",
+        "newName": "new"
+      }
+    },
+    {
+      "name": "refuse_bad_server_id",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-rename",
+        "version": 1,
+        "actor": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "serverId": "not-a-uuid",
+          "fallback": "ada"
+        },
+        "oldName": "old",
+        "newName": "new"
+      }
+    },
+    {
+      "name": "refuse_other_actor_kind",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-rename",
+        "version": 1,
+        "actor": {
+          "kind": "channel",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "general"
+        },
+        "oldName": "old",
+        "newName": "new"
+      }
+    },
+    {
+      "name": "refuse_leading_space_at_actor_fallback",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-rename",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": " @alice"
+        },
+        "oldName": "old",
+        "newName": "new"
+      }
+    },
+    {
+      "name": "refuse_leading_space_hash_old_name",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "channel-rename",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "alice"
+        },
+        "oldName": " #old",
+        "newName": "new"
+      }
+    }
+  ]
+}

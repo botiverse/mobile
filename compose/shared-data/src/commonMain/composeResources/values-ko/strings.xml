@@ -6890,6 +6890,11 @@
     <string name="task_status_notice_moved">%1$s님이 #%2$s "%3$s"의 상태를 %4$s(으)로 바꿨어요</string>
     <string name="task_status_notice_backlog">%1$s님이 #%2$s의 상태를 %3$s(으)로 바꿨어요</string>
     <string name="task_status_notice_backlog_reason">%1$s님이 #%2$s의 상태를 %3$s(으)로 바꿨어요: %4$s</string>
+    <string name="channel_membership_notice_added">%1$s님이 이 채널에 추가되었어요</string>
+    <string name="channel_membership_notice_removed">%1$s님이 이 채널에서 제외되었어요</string>
+    <string name="channel_membership_notice_joined">%1$s님이 이 채널에 참여했어요</string>
+    <string name="channel_membership_notice_joined_as_guest">%1$s님이 게스트로 참여했어요</string>
+    <string name="channel_rename_notice_renamed">%1$s님이 채널 이름을 #%2$s에서 #%3$s(으)로 변경했어요</string>
     <string name="agent_migration_notice_support_ref">이전 지원 참조 번호: %1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d초</string>
     <string name="system_notice_duration_seconds_other">%1$d초</string>

@@ -7052,6 +7052,11 @@
     <string name="task_status_notice_moved">%1$s moved #%2$s "%3$s" to %4$s</string>
     <string name="task_status_notice_backlog">%1$s moved #%2$s to %3$s</string>
     <string name="task_status_notice_backlog_reason">%1$s moved #%2$s to %3$s: %4$s</string>
+    <string name="channel_membership_notice_added">%1$s was added to this channel</string>
+    <string name="channel_membership_notice_removed">%1$s was removed from this channel</string>
+    <string name="channel_membership_notice_joined">%1$s joined this channel</string>
+    <string name="channel_membership_notice_joined_as_guest">%1$s joined as a guest</string>
+    <string name="channel_rename_notice_renamed">%1$s renamed this channel from #%2$s to #%3$s</string>
     <string name="agent_migration_notice_support_ref">Migration support ref: %1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d second</string>
     <string name="system_notice_duration_seconds_other">%1$d seconds</string>

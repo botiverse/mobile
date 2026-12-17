@@ -6890,6 +6890,11 @@
     <string name="task_status_notice_moved">%1$s moveu #%2$s “%3$s” para %4$s</string>
     <string name="task_status_notice_backlog">%1$s moveu #%2$s para %3$s</string>
     <string name="task_status_notice_backlog_reason">%1$s moveu #%2$s para %3$s: %4$s</string>
+    <string name="channel_membership_notice_added">%1$s agora faz parte deste canal</string>
+    <string name="channel_membership_notice_removed">%1$s não faz mais parte deste canal</string>
+    <string name="channel_membership_notice_joined">%1$s entrou neste canal</string>
+    <string name="channel_membership_notice_joined_as_guest">%1$s entrou com acesso de convidado</string>
+    <string name="channel_rename_notice_renamed">%1$s renomeou este canal de #%2$s para #%3$s</string>
     <string name="agent_migration_notice_support_ref">Referência de suporte da migração: %1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d segundo</string>
     <string name="system_notice_duration_seconds_other">%1$d segundos</string>

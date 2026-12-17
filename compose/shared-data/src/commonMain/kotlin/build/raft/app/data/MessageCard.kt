@@ -111,6 +111,8 @@ data class RaftMessageCard(
             .ifEmpty { meta.messageUiMetadata() }
             .ifEmpty { meta.voiceCallRecordMetadata() }
             .ifEmpty { meta.channelAnnouncementNotice()?.toMessageMetadata().orEmpty() }
+            .ifEmpty { meta.channelMembershipNotice()?.toMessageMetadata().orEmpty() }
+            .ifEmpty { meta.channelRenameNotice()?.toMessageMetadata().orEmpty() }
             .ifEmpty { meta.taskAssignmentNotice()?.toMessageMetadata().orEmpty() }
             .ifEmpty { meta.taskAmendNotice()?.toMessageMetadata().orEmpty() }
             .ifEmpty { meta.taskStatusNotice()?.toMessageMetadata().orEmpty() }

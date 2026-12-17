@@ -7051,6 +7051,11 @@
     <string name="task_status_notice_moved">%1$s 把 #%2$s「%3$s」的状态改为%4$s</string>
     <string name="task_status_notice_backlog">%1$s 把 #%2$s 的状态改为%3$s</string>
     <string name="task_status_notice_backlog_reason">%1$s 把 #%2$s 的状态改为%3$s：%4$s</string>
+    <string name="channel_membership_notice_added">%1$s 被加入此频道</string>
+    <string name="channel_membership_notice_removed">%1$s 已被移出此频道</string>
+    <string name="channel_membership_notice_joined">%1$s 加入了此频道</string>
+    <string name="channel_membership_notice_joined_as_guest">%1$s 作为访客加入了此频道</string>
+    <string name="channel_rename_notice_renamed">%1$s 将此频道名称从 #%2$s 改为 #%3$s</string>
     <string name="agent_migration_notice_support_ref">迁移支持编号：%1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d 秒</string>
     <string name="system_notice_duration_seconds_other">%1$d 秒</string>

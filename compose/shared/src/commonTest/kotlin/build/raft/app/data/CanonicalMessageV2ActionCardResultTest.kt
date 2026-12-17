@@ -292,6 +292,8 @@ class CanonicalMessageV2ActionCardResultTest {
                 node("m4", 4, """{"kind":"task-status","version":1,"taskNumber":7,"status":"done","actor":{"kind":"agent","id":"$AGENT_ID","fallback":"Reef"},"title":"Ship"}"""),
                 node("m5", 5, """{"kind":"system-notice","version":1,"lines":[{"key":"systemNotice.test.plain","text":{"en":"Channel updated"}}]}"""),
                 node("m6", 6, """{"kind":"future-unknown-kind","version":1,"payload":{"a":1}}"""),
+                node("m7", 7, """{"kind":"channel-membership","version":1,"action":"added","subject":{"kind":"agent","id":"$AGENT_ID","fallback":"Reef"}}"""),
+                node("m8", 8, """{"kind":"channel-rename","version":1,"actor":{"kind":"agent","id":"$AGENT_ID","fallback":"Reef"},"oldName":"old-room","newName":"new-room"}"""),
             ).joinToString(",") + "]",
         ) as JsonArray
         val rows = CanonicalMessageV2RestSnapshotFetcher(RecordingNetworkClient(canonicalV2TestPage())).convertPageRows(
@@ -305,9 +307,9 @@ class CanonicalMessageV2ActionCardResultTest {
         assertTrue(rows.rejectedSeqs.isEmpty(), "expected zero rejected seqs, got ${rows.rejectedSeqs}")
         assertEquals(0, rows.rejectedWithoutSeq)
         assertNull(rows.firstRefusal)
-        assertEquals(listOf("m1", "m2", "m3", "m4", "m5", "m6"), rows.envelopes.map { it.fact.id })
+        assertEquals(listOf("m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"), rows.envelopes.map { it.fact.id })
         assertEquals(
-            listOf(null, "message-card", "task-assignment", "task-status", "system-notice", "future-unknown-kind"),
+            listOf(null, "message-card", "task-assignment", "task-status", "system-notice", "future-unknown-kind", "channel-membership", "channel-rename"),
             rows.envelopes.map { it.fact.actionMetadata?.canonicalActionMetadataKindOrNull() },
         )
 
@@ -325,6 +327,8 @@ class CanonicalMessageV2ActionCardResultTest {
                 "m3" -> assertNotNull(taskAssignmentNoticeOf(projected.metadata))
                 "m4" -> assertNotNull(taskStatusNoticeOf(projected.metadata))
                 "m5" -> assertNotNull(systemNoticeOf(projected.metadata))
+                "m7" -> assertNotNull(channelMembershipNoticeOf(projected.metadata))
+                "m8" -> assertNotNull(channelRenameNoticeOf(projected.metadata))
             }
         }
     }

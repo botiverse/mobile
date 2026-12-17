@@ -216,6 +216,157 @@ class ThreadSystemNoticeUiTest {
             onNodeWithText(f.UNKNOWN_VERSION_CONTENT, useUnmergedTree = true).assertExists()
             onNodeWithText(f.UNKNOWN_STATUS_CONTENT, useUnmergedTree = true).assertExists()
         }
+
+    @Test
+    fun channelMembershipAndRenameLinesRenderInEnglish() =
+        runRobolectricComposeUiTest {
+            val f = ChannelMembershipAndRenameFixtures
+            rows(f.added, f.removed, f.joined, f.joinedAsGuest, f.renamed)
+            onNodeWithText("carol was added to this channel", useUnmergedTree = true).assertExists()
+            onNodeWithText("Ada was removed from this channel", useUnmergedTree = true).assertExists()
+            onNodeWithText("Ada joined this channel", useUnmergedTree = true).assertExists()
+            onNodeWithText("carol joined as a guest", useUnmergedTree = true).assertExists()
+            onNodeWithText("carol renamed this channel from #old-name to #new-name", useUnmergedTree = true).assertExists()
+        }
+
+    @Test
+    fun channelMembershipAndRenameLinesRenderInSimplifiedChinese() =
+        runRobolectricComposeUiTest {
+            val f = ChannelMembershipAndRenameFixtures
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            rows(f.added, f.removed, f.joined, f.joinedAsGuest, f.renamed)
+            onNodeWithText("carol 被加入此频道", useUnmergedTree = true).assertExists()
+            onNodeWithText("Ada 已被移出此频道", useUnmergedTree = true).assertExists()
+            onNodeWithText("Ada 加入了此频道", useUnmergedTree = true).assertExists()
+            onNodeWithText("carol 作为访客加入了此频道", useUnmergedTree = true).assertExists()
+            onNodeWithText("carol 将此频道名称从 #old-name 改为 #new-name", useUnmergedTree = true).assertExists()
+        }
+
+    @Test
+    fun channelMembershipAndRenameLinesUseGenderNeutralSpanishCopy() =
+        runRobolectricComposeUiTest {
+            val f = ChannelMembershipAndRenameFixtures
+            StringDesc.localeType = AppLocale.Spanish.stringDescLocaleType
+            rows(f.added, f.removed, f.joined, f.joinedAsGuest, f.renamed)
+            onNodeWithText("Se añadió a carol a este canal", useUnmergedTree = true).assertExists()
+            onNodeWithText("Se eliminó a Ada de este canal", useUnmergedTree = true).assertExists()
+            onNodeWithText("Ada se unió a este canal", useUnmergedTree = true).assertExists()
+            onNodeWithText("carol se unió con acceso de invitado", useUnmergedTree = true).assertExists()
+            onNodeWithText("carol cambió el nombre de este canal de #old-name a #new-name", useUnmergedTree = true).assertExists()
+        }
+
+    @Test
+    fun channelMembershipAndRenameLinesUseGenderNeutralBrazilianPortugueseCopy() =
+        runRobolectricComposeUiTest {
+            val f = ChannelMembershipAndRenameFixtures
+            StringDesc.localeType = AppLocale.BrazilianPortuguese.stringDescLocaleType
+            rows(f.added, f.removed, f.joined, f.joinedAsGuest, f.renamed)
+            onNodeWithText("carol agora faz parte deste canal", useUnmergedTree = true).assertExists()
+            onNodeWithText("Ada não faz mais parte deste canal", useUnmergedTree = true).assertExists()
+            onNodeWithText("Ada entrou neste canal", useUnmergedTree = true).assertExists()
+            onNodeWithText("carol entrou com acesso de convidado", useUnmergedTree = true).assertExists()
+            onNodeWithText("carol renomeou este canal de #old-name para #new-name", useUnmergedTree = true).assertExists()
+        }
+
+    @Test
+    fun channelMembershipAndRenameResolveLocalRosterAndIsolateCrossServerIds() =
+        runRobolectricComposeUiTest {
+            val f = ChannelMembershipAndRenameFixtures
+            val names =
+                ThreadActionCardNameLookup { kind, id ->
+                    when {
+                        kind == ThreadActionCardEntityKind.Human && id == f.USER_ID -> "  Carol Lin  "
+                        kind == ThreadActionCardEntityKind.Agent && id == f.AGENT_ID -> "Ada Live"
+                        else -> null
+                    }
+                }
+            rows(
+                f.added,
+                f.joined,
+                f.sameServerRemoved,
+                f.crossServerAdded,
+                f.renamed,
+                f.crossServerRenamed,
+                names = names,
+                viewerServerId = "  ${f.VIEWER_SERVER_ID}  ",
+            )
+            onNodeWithText("Carol Lin was added to this channel", useUnmergedTree = true).assertExists()
+            onNodeWithText("Ada Live joined this channel", useUnmergedTree = true).assertExists()
+            onNodeWithText("Ada Live was removed from this channel", useUnmergedTree = true).assertExists()
+            onNodeWithText("Carol Lin renamed this channel from #old-name to #new-name", useUnmergedTree = true).assertExists()
+            // Another server's subject/actor keeps its fallback instead of resolving against the viewer's local roster.
+            onNodeWithText("Ada was added to this channel", useUnmergedTree = true).assertExists()
+            onNodeWithText("Ada renamed this channel from #remote-old to #remote-new", useUnmergedTree = true).assertExists()
+        }
+
+    @Test
+    fun channelMembershipAndRenameKeepFallbackWhenViewerServerMissing() =
+        runRobolectricComposeUiTest {
+            val f = ChannelMembershipAndRenameFixtures
+            val names =
+                ThreadActionCardNameLookup { kind, id ->
+                    when {
+                        kind == ThreadActionCardEntityKind.Human && id == f.USER_ID -> "Carol Lin"
+                        kind == ThreadActionCardEntityKind.Agent && id == f.AGENT_ID -> "Ada Live"
+                        else -> null
+                    }
+                }
+            rows(
+                f.added,
+                f.sameServerRemoved,
+                f.crossServerAdded,
+                f.renamed,
+                f.crossServerRenamed,
+                names = names,
+                viewerServerId = null,
+            )
+            onNodeWithText("carol was added to this channel", useUnmergedTree = true).assertExists()
+            onNodeWithText("Ada was removed from this channel", useUnmergedTree = true).assertExists()
+            onNodeWithText("Ada was added to this channel", useUnmergedTree = true).assertExists()
+            onNodeWithText("carol renamed this channel from #old-name to #new-name", useUnmergedTree = true).assertExists()
+            onNodeWithText("Ada renamed this channel from #remote-old to #remote-new", useUnmergedTree = true).assertExists()
+            onNode(hasText("Carol Lin", substring = true), useUnmergedTree = true).assertDoesNotExist()
+            onNode(hasText("Ada Live", substring = true), useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun channelMembershipAndRenameFallBackWhenRosterReturnsBlank() =
+        runRobolectricComposeUiTest {
+            val f = ChannelMembershipAndRenameFixtures
+            val blankNames = ThreadActionCardNameLookup { _, _ -> "   " }
+            rows(f.added, f.renamed, names = blankNames, viewerServerId = f.VIEWER_SERVER_ID)
+            onNodeWithText("carol was added to this channel", useUnmergedTree = true).assertExists()
+            onNodeWithText("carol renamed this channel from #old-name to #new-name", useUnmergedTree = true).assertExists()
+        }
+
+    @Test
+    fun expandedChannelMembershipAndRenameKeepLocalizedLineWithoutLeakingMetadata() =
+        runRobolectricComposeUiTest {
+            val f = ChannelMembershipAndRenameFixtures
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            rows(f.added, f.renamed)
+            onNode(hasText("carol 被加入此频道", substring = true), useUnmergedTree = true).performClick()
+            onNode(hasText("将此频道名称从 #old-name 改为 #new-name", substring = true), useUnmergedTree = true).performClick()
+            waitForIdle()
+            onNodeWithText("carol 被加入此频道", useUnmergedTree = true).assertExists()
+            onNodeWithText("carol 将此频道名称从 #old-name 改为 #new-name", useUnmergedTree = true).assertExists()
+            onNode(hasText("channelMembershipNotice", substring = true), useUnmergedTree = true).assertDoesNotExist()
+            onNode(hasText("channelRenameNotice", substring = true), useUnmergedTree = true).assertDoesNotExist()
+            onNode(hasText("channel-membership", substring = true), useUnmergedTree = true).assertDoesNotExist()
+            onNode(hasText("channel-rename", substring = true), useUnmergedTree = true).assertDoesNotExist()
+            onNode(hasText("version:", substring = true), useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun unreadableChannelMembershipAndRenameFallBackToStoredEnglishContent() =
+        runRobolectricComposeUiTest {
+            val f = ChannelMembershipAndRenameFixtures
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            rows(f.unknownMembershipVersion, f.unknownMembershipAction, f.unknownRenameVersion)
+            onNodeWithText(f.UNKNOWN_MEMBERSHIP_VERSION_CONTENT, useUnmergedTree = true).assertExists()
+            onNodeWithText(f.UNKNOWN_MEMBERSHIP_ACTION_CONTENT, useUnmergedTree = true).assertExists()
+            onNodeWithText(f.UNKNOWN_RENAME_VERSION_CONTENT, useUnmergedTree = true).assertExists()
+        }
 }
 
 /** The rows [ThreadSystemNoticeUiTest] and its screenshots draw, in the copy of botiverse/slock `systemNoticeMessages.ts`. */
@@ -396,5 +547,121 @@ internal object TaskStatusNoticeFixtures {
             "2026-11-10T12:08:00.000Z",
             UNKNOWN_STATUS_CONTENT,
             """{"kind":"task-status","version":1,"taskNumber":7,"actor":$ADA,"status":"cancelled","title":"Plan the DB migration"}""",
+        )
+}
+
+/** Channel membership & rename notice rows (`channel-membership` / `channel-rename`, botiverse/slock #19388) for [ThreadSystemNoticeUiTest]. */
+internal object ChannelMembershipAndRenameFixtures {
+    const val AGENT_ID = "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b"
+    const val USER_ID = "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e"
+    const val VIEWER_SERVER_ID = "11111111-2222-4333-8444-555555555555"
+    const val OTHER_SERVER_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+    const val UNKNOWN_MEMBERSHIP_VERSION_CONTENT = "@carol was added to this channel."
+    const val UNKNOWN_MEMBERSHIP_ACTION_CONTENT = "@carol left this channel."
+    const val UNKNOWN_RENAME_VERSION_CONTENT = "@carol renamed this channel from #old-name to #new-name."
+
+    private const val ADA = """{"kind":"agent","id":"$AGENT_ID","fallback":"Ada"}"""
+    private const val CAROL = """{"kind":"user","id":"$USER_ID","fallback":"carol"}"""
+    private const val LOCAL_ADA = """{"kind":"agent","id":"$AGENT_ID","serverId":"$VIEWER_SERVER_ID","fallback":"Ada"}"""
+    private const val REMOTE_ADA = """{"kind":"agent","id":"$AGENT_ID","serverId":"$OTHER_SERVER_ID","fallback":"Ada"}"""
+    private val wireJson = Json { ignoreUnknownKeys = true }
+
+    private fun row(id: String, at: String, content: String, metadataJson: String): RaftThreadMessageItem =
+        RaftThreadMessageItem(
+            id = id,
+            authorId = "system",
+            authorName = "system",
+            timestampLabel = at,
+            messageType = "system",
+            metadata = wireJson.decodeFromString(WireActionCardMetadata.serializer(), metadataJson).toMessageItemMetadata(),
+            body = content,
+        )
+
+    val added =
+        row(
+            "cm1",
+            "2026-11-10T13:00:00.000Z",
+            "@carol was added to this channel.",
+            """{"kind":"channel-membership","version":1,"action":"added","subject":$CAROL}""",
+        )
+
+    val removed =
+        row(
+            "cm2",
+            "2026-11-10T13:01:00.000Z",
+            "@Ada was removed from this channel.",
+            """{"kind":"channel-membership","version":1,"action":"removed","subject":$ADA}""",
+        )
+
+    val joined =
+        row(
+            "cm3",
+            "2026-11-10T13:02:00.000Z",
+            "@Ada joined this channel.",
+            """{"kind":"channel-membership","version":1,"action":"joined","subject":$ADA}""",
+        )
+
+    val joinedAsGuest =
+        row(
+            "cm4",
+            "2026-11-10T13:03:00.000Z",
+            "@carol joined as a guest.",
+            """{"kind":"channel-membership","version":1,"action":"joined_as_guest","subject":$CAROL}""",
+        )
+
+    val sameServerRemoved =
+        row(
+            "cm5a",
+            "2026-11-10T13:03:30.000Z",
+            "@Ada was removed from this channel.",
+            """{"kind":"channel-membership","version":1,"action":"removed","subject":$LOCAL_ADA}""",
+        )
+
+    val crossServerAdded =
+        row(
+            "cm5",
+            "2026-11-10T13:04:00.000Z",
+            "@Ada was added to this channel.",
+            """{"kind":"channel-membership","version":1,"action":"added","subject":$REMOTE_ADA}""",
+        )
+
+    val renamed =
+        row(
+            "cr1",
+            "2026-11-10T13:05:00.000Z",
+            "@carol renamed this channel from #old-name to #new-name.",
+            """{"kind":"channel-rename","version":1,"actor":$CAROL,"oldName":"old-name","newName":"new-name"}""",
+        )
+
+    val crossServerRenamed =
+        row(
+            "cr2",
+            "2026-11-10T13:06:00.000Z",
+            "@Ada renamed this channel from #remote-old to #remote-new.",
+            """{"kind":"channel-rename","version":1,"actor":$REMOTE_ADA,"oldName":"remote-old","newName":"remote-new"}""",
+        )
+
+    val unknownMembershipVersion =
+        row(
+            "cm6",
+            "2026-11-10T13:07:00.000Z",
+            UNKNOWN_MEMBERSHIP_VERSION_CONTENT,
+            """{"kind":"channel-membership","version":2,"action":"added","subject":$CAROL}""",
+        )
+
+    val unknownMembershipAction =
+        row(
+            "cm7",
+            "2026-11-10T13:08:00.000Z",
+            UNKNOWN_MEMBERSHIP_ACTION_CONTENT,
+            """{"kind":"channel-membership","version":1,"action":"left","subject":$CAROL}""",
+        )
+
+    val unknownRenameVersion =
+        row(
+            "cr3",
+            "2026-11-10T13:09:00.000Z",
+            UNKNOWN_RENAME_VERSION_CONTENT,
+            """{"kind":"channel-rename","version":2,"actor":$CAROL,"oldName":"old-name","newName":"new-name"}""",
         )
 }

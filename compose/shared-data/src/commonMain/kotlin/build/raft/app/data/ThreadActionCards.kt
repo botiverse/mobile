@@ -711,6 +711,18 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     val backlogReason: JsonElement? = null,
     val backlogReasonPresent: Boolean = backlogReason != null,
     /*
+     * Channel membership & channel rename notices (`kind: "channel-membership"` / `"channel-rename"`,
+     * ChannelMembershipNotice.kt / ChannelRenameNotice.kt, botiverse/slock #19388; both reuse
+     * [version] and rename reuses [actor]): `channel-membership` carries a string `"action"`
+     * whereas action cards carry an object `"action"`, so [WireActionCardMetadataSerializer] routes
+     * non-object `"action"` values into [noticeAction] on deserialize and restores `"action"` on
+     * serialize without disturbing existing action-card callers.
+     */
+    val noticeAction: JsonElement? = null,
+    val subject: JsonElement? = null,
+    val oldName: JsonElement? = null,
+    val newName: JsonElement? = null,
+    /*
      * A delegated-send receipt's lines (`kind: "delegated-receipt"`, AssistantDmCards.kt): kept as
      * JSON for the same reason.
      */
@@ -846,6 +858,37 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     )
 }
 
+/** The channel membership notice this `actionMetadata` carries, read as the shared reader reads it; null for anything else. */
+@RaftCoreInternalApi fun WireActionCardMetadata.channelMembershipNotice(): ChannelMembershipNotice? {
+    if (kind != CHANNEL_MEMBERSHIP_NOTICE_KIND) return null
+    return readChannelMembershipNotice(
+        JsonObject(
+            buildMap {
+                put("kind", JsonPrimitive(CHANNEL_MEMBERSHIP_NOTICE_KIND))
+                version?.let { put("version", JsonPrimitive(it)) }
+                (noticeAction ?: action)?.let { put("action", it) }
+                subject?.let { put("subject", it) }
+            }
+        )
+    )
+}
+
+/** The channel rename notice this `actionMetadata` carries, read as the shared reader reads it; null for anything else. */
+@RaftCoreInternalApi fun WireActionCardMetadata.channelRenameNotice(): ChannelRenameNotice? {
+    if (kind != CHANNEL_RENAME_NOTICE_KIND) return null
+    return readChannelRenameNotice(
+        JsonObject(
+            buildMap {
+                put("kind", JsonPrimitive(CHANNEL_RENAME_NOTICE_KIND))
+                version?.let { put("version", JsonPrimitive(it)) }
+                actor?.let { put("actor", it) }
+                oldName?.let { put("oldName", it) }
+                newName?.let { put("newName", it) }
+            }
+        )
+    )
+}
+
 /** The task status notice this `actionMetadata` carries, read as the shared reader reads it; null for anything else. */
 @RaftCoreInternalApi fun WireActionCardMetadata.taskStatusNotice(): TaskStatusNotice? {
     if (kind != TASK_STATUS_NOTICE_KIND) return null
@@ -900,7 +943,12 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
                         -> if (value is JsonPrimitive && value.isString) put(key, value)
                         "state" -> if (value is JsonPrimitive && value.isString) put(key, value)
                         "version", "confirmationVersion", "revision" -> value.wireSafeIntOrNull()?.let { put(key, JsonPrimitive(it)) }
-                        "action" -> if (value is JsonObject) put(key, value)
+                        "action" ->
+                            if (value is JsonObject) {
+                                put(key, value)
+                            } else {
+                                put("noticeAction", value)
+                            }
                         "forwardedItems" ->
                             if (value is JsonArray &&
                                 runCatching {
@@ -914,6 +962,7 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
                         "card", "actions", "for", "answererCanClose", "closedBy", "handledBy", "seatOutcome",
                         "change", "actor", "artifactId", "title", "taskNumber", "assignee", "previousAssignee",
                         "reason", "answers", "changed", "foldKey", "status", "backlogReason",
+                        "subject", "oldName", "newName",
                         "delegatedReceipt", "delegatedReceipts", "joinedChannels", "joinedNotForwarded",
                         "notice", "computerName", "agents", "detail", "window", "model", "untilMs", "noticeAtMs", "lines",
                         "source", "sourceHash", "registryVersion", "snapshot",
@@ -929,12 +978,26 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
         return JsonObject(sanitized)
     }
 
-    override fun transformSerialize(element: JsonElement): JsonElement =
-        if (element is JsonObject && ("previousAssigneePresent" in element || "backlogReasonPresent" in element)) {
-            JsonObject(element - "previousAssigneePresent" - "backlogReasonPresent")
-        } else {
-            element
-        }
+    override fun transformSerialize(element: JsonElement): JsonElement {
+        if (element !is JsonObject) return element
+        val hasInternalFlags = "previousAssigneePresent" in element || "backlogReasonPresent" in element
+        val hasNoticeAction = "noticeAction" in element
+        if (!hasInternalFlags && !hasNoticeAction) return element
+        val noticeActionValue = element["noticeAction"]?.takeUnless { it is JsonNull }
+        val actionMissingOrNull = element["action"] == null || element["action"] is JsonNull
+        return JsonObject(
+            buildMap {
+                for ((key, value) in element) {
+                    if (key == "previousAssigneePresent" || key == "backlogReasonPresent" || key == "noticeAction") continue
+                    if (key == "action" && actionMissingOrNull && noticeActionValue != null) continue
+                    put(key, value)
+                }
+                if (actionMissingOrNull && noticeActionValue != null) {
+                    put("action", noticeActionValue)
+                }
+            }
+        )
+    }
 }
 
 private fun JsonElement?.wireSafeIntOrNull(): Int? =
