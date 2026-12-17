@@ -1373,7 +1373,7 @@ private fun ThreadMessagesListContent(
                     controller = longMessageCollapseController,
                     listState = listState,
                     timelinePlacementTracker = timelinePlacementTracker,
-                    viewportState = viewportControllerMutableState.value,
+                    viewportIntent = viewportControllerMutableState.value.intent,
                     viewportLayoutGeneration = viewportLayoutGenerationState.value,
                     expandRevealOwner = expandRevealOwner,
                     keepTappedRow = keepTappedRowForLongMessageRef.value,
@@ -3381,7 +3381,7 @@ private fun handleThreadCodeBlockCollapse(
     controller: RaftLongMessageCollapseController,
     listState: ThreadListViewport,
     timelinePlacementTracker: ThreadTimelinePlacementTracker,
-    viewportState: LazyViewportState,
+    viewportIntent: LazyViewportIntent,
     viewportLayoutGeneration: Long,
     expandRevealOwner: ThreadExpandRevealOwner,
     keepTappedRow: (String, Int, Boolean) -> Unit,
@@ -3409,7 +3409,7 @@ private fun handleThreadCodeBlockCollapse(
         forwardItem != null &&
             rawItem != null &&
             !listState.isScrollInProgress &&
-            (topAboveViewport || viewportState.intent != LazyViewportIntent.FollowingLatest)
+            (topAboveViewport || viewportIntent != LazyViewportIntent.FollowingLatest)
     if (ownsViewport && forwardItem != null && rawItem != null) {
         if (!topAboveViewport && reverseLayout) {
             keepTappedRow(messageId, forwardItem.offset, false)
