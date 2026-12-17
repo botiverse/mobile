@@ -5217,6 +5217,7 @@
     <string name="agent_migration_target_agents_show_all">Show all %1$d agents</string>
     <string name="agent_migration_target_offline">Offline</string>
     <string name="agent_migration_target_details">Details for %1$s</string>
+    <string name="agent_migration_target_refresh_usage">Refresh usage</string>
     <string name="agent_migration_target_memory">Memory</string>
     <string name="agent_migration_target_used_detail">%1$s used · %2$s free of %3$s</string>
     <string name="agent_migration_target_memory_unknown">Not reported yet</string>

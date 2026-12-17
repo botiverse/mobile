@@ -184,6 +184,8 @@ fun RaftTextLink(
     leavesRaft: Boolean = false,
     /** What a tap does, for a screen reader ("Show computers needing attention"), where [text] alone does not say. */
     onClickLabel: String? = null,
+    /** Optional font weight override (e.g. bold for a clickable card or sheet title); null uses [variant]'s weight. */
+    fontWeight: FontWeight? = null,
 ) {
     val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val colors = RaftTheme.colors
@@ -193,7 +195,7 @@ fun RaftTextLink(
     val isFocused = raftIsFocused(source)
     val focused = enabled && isFocused
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    val resolved = style.merge(TextStyle(color = look.ink, fontWeight = look.weight))
+    val resolved = style.merge(TextStyle(color = look.ink, fontWeight = fontWeight ?: look.weight))
     val density = LocalDensity.current
     val shown = remember(text, leavesRaft) {
         buildAnnotatedString {

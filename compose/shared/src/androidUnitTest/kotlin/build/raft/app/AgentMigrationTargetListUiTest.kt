@@ -25,12 +25,14 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -38,6 +40,16 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
+import build.raft.app.compat.ui.LocalRaftPageActive
+import build.raft.app.data.HomeNetworkResponse
+import build.raft.app.data.RaftComputersApi
+import build.raft.app.data.RaftComputersApiClient
+import build.raft.app.data.RuntimeAccountUsageViewer
+import build.raft.app.data.SharedComputersOwner
+import build.raft.app.data.SharedRuntimeAccountUsageStore
+import build.raft.app.members.LocalMembersRuntimeAccountUsageAccess
+import build.raft.app.members.MembersRuntimeAccountUsageAccess
+import build.raft.app.model.ServerId
 import kotlin.math.abs
 import build.raft.app.data.AgentMigrationDataSource
 import build.raft.app.data.AgentMigrationIntent
@@ -126,6 +138,7 @@ class AgentMigrationTargetListUiTest {
         private val eligibility: Map<String, AgentMigrationTargetEligibility>? = null,
     ) : AgentMigrationDataSource {
         val starts = mutableListOf<AgentMigrationTarget>()
+        var migrationTargetsCalls = 0
         override suspend fun migrationStatus(agentId: MemberId, priority: DataRequestPriority) =
             DataResult.Content(AgentMigrationStatusSnapshot(null))
         override suspend fun startMigration(
@@ -146,7 +159,10 @@ class AgentMigrationTargetListUiTest {
         override suspend fun confirmHostedMigration(agentId: MemberId, migrationRef: String, expectedRevision: Int) = DataResult.Content(Unit)
         override suspend fun dismissMigration(agentId: MemberId, migrationRef: String, expectedRevision: Int) = DataResult.Content(Unit)
         override suspend fun billingPlan() = DataResult.Content(RaftBillingPlanSnapshot("pro"))
-        override suspend fun migrationTargets(agentId: MemberId) = DataResult.Content(eligibility)
+        override suspend fun migrationTargets(agentId: MemberId): DataResult<Map<String, AgentMigrationTargetEligibility>?> {
+            migrationTargetsCalls += 1
+            return DataResult.Content(eligibility)
+        }
     }
 
     private val agentId = MemberId("9f1c3b0e-1a2b-4c3d-8e9f-0a1b2c3d4e5f")
@@ -1322,6 +1338,378 @@ class AgentMigrationTargetListUiTest {
                 abs(row12CenterAfterSettle - viewportCenterY) > 20f,
                 "Settling must not override user's manual scroll (row12Center=$row12CenterAfterSettle, viewport=$viewport)",
             )
+        }
+
+    private class FakeCardUsageApi(
+        var getAnswer: (machineId: String, provider: String) -> HomeNetworkResponse = { _, _ ->
+            HomeNetworkResponse(code = 200, bodyText = """{"state":"missing","snapshot":null}""")
+        },
+        var refreshAnswer: (machineId: String, provider: String, body: String) -> HomeNetworkResponse = { _, _, _ ->
+            HomeNetworkResponse(code = 200, bodyText = """{"accepted":false,"state":"timeout"}""")
+        },
+    ) : RaftComputersApi {
+        val getCalls = mutableListOf<Pair<String, String>>()
+        val refreshCalls = mutableListOf<Triple<String, String, String>>()
+
+        override suspend fun runtimeAccountUsage(serverId: ServerId, machineId: String, provider: String): HomeNetworkResponse {
+            getCalls += machineId to provider
+            return getAnswer(machineId, provider)
+        }
+
+        override suspend fun refreshRuntimeAccountUsage(
+            serverId: ServerId,
+            machineId: String,
+            provider: String,
+            body: String,
+            priority: DataRequestPriority,
+        ): HomeNetworkResponse {
+            refreshCalls += Triple(machineId, provider, body)
+            return refreshAnswer(machineId, provider, body)
+        }
+
+        override suspend fun machines(serverId: ServerId): HomeNetworkResponse = error("unused")
+        override suspend fun registerMachine(serverId: ServerId, body: String): HomeNetworkResponse = error("unused")
+        override suspend fun renameMachine(serverId: ServerId, machineId: String, body: String): HomeNetworkResponse = error("unused")
+        override suspend fun deleteMachine(serverId: ServerId, machineId: String): HomeNetworkResponse = error("unused")
+        override suspend fun rotateMachineKey(serverId: ServerId, machineId: String): HomeNetworkResponse = error("unused")
+        override suspend fun machineWorkspaces(serverId: ServerId, machineId: String): HomeNetworkResponse = error("unused")
+        override suspend fun runtimeModels(serverId: ServerId, machineId: String, runtime: String): HomeNetworkResponse = error("unused")
+        override suspend fun deleteMachineWorkspace(serverId: ServerId, machineId: String, directoryName: String): HomeNetworkResponse =
+            error("unused")
+    }
+
+    private fun cardUsageSnapshotJson(collectedAt: String, usedRatio: Double = 0.25): String =
+        """
+        {
+          "protocolVersion": 2,
+          "provider": "claude",
+          "collectedAt": "$collectedAt",
+          "staleAfter": "2099-01-01T00:00:00.000Z",
+          "collectorVersion": "test",
+          "accounts": [{
+            "accountKey": "${"c".repeat(64)}",
+            "planLabel": "max",
+            "maskedLabel": "k****y@example.com",
+            "health": "ok",
+            "windows": [{
+              "id": "five_hour",
+              "label": "Current session",
+              "status": "ok",
+              "usedRatio": $usedRatio,
+              "resetsAt": "2099-01-01T05:00:00.000Z"
+            }]
+          }]
+        }
+        """.trimIndent()
+
+    @Test
+    fun computerCardOpenTriggersFreshGetAndManualRefreshUpdatesCardRowAndEligibility() =
+        runRobolectricComposeUiTest {
+            val api = FakeCardUsageApi()
+            val owner = SharedComputersOwner(environmentId = "https://raft.example", accountId = "u-1")
+            val usageStore =
+                SharedRuntimeAccountUsageStore(
+                    client = RaftComputersApiClient(api),
+                    currentIdentity = { owner },
+                    clock = { now },
+                )
+            val usageAccess =
+                MembersRuntimeAccountUsageAccess(
+                    store = usageStore,
+                    owner = owner,
+                    serverId = "server-1",
+                    viewer = RuntimeAccountUsageViewer(currentUserId = "u-1", canEditMachines = true),
+                )
+            val computers =
+                listOf(
+                    AgentMigrationComputer(id = sourceId, name = "Source", isComputer = true, online = true, mine = true, runtimes = listOf("claude")),
+                    AgentMigrationComputer(id = "m-south", name = "south", isComputer = true, online = true, mine = true, attachedByCurrentUser = true, runtimes = listOf("claude")),
+                    AgentMigrationComputer(id = "m-offline", name = "attic", isComputer = true, online = false, offline = true, mine = true, attachedByCurrentUser = true, runtimes = listOf("claude")),
+                )
+            val dataSource =
+                FakeDataSource(
+                    mapOf(
+                        "m-south" to AgentMigrationTargetEligibility(ok = true, reasons = emptyList()),
+                    ),
+                )
+
+            setContent {
+                MigrationFixtureHost {
+                    CompositionLocalProvider(
+                        LocalRaftTimeContextProvider provides RaftTimeContextProvider(RaftTimeContext(0, now)),
+                        LocalMembersRuntimeAccountUsageAccess provides usageAccess,
+                    ) {
+                        val scope = rememberCoroutineScope()
+                        val store =
+                            remember {
+                                AgentMigrationStore(dataSource, scope).also {
+                                    it.dispatch(AgentMigrationIntent.PrepareStart(agentId, checkPlan = false))
+                                }
+                            }
+                        val state by store.state.collectAsState()
+                        val inputs =
+                            AgentMigrationSectionInputs(
+                                sourceMachineId = sourceId,
+                                computers = computers,
+                                hostedAvailable = false,
+                                proGate = RaftProGateDecision.Allowed,
+                                proGateChecking = false,
+                                onIntent = store::dispatch,
+                                onOpenBilling = {},
+                                onCopy = {},
+                                formatTimestamp = { it },
+                                onAgentPlacementChanged = {},
+                                agentRuntime = "claude",
+                                agentName = "Kirby",
+                                nowMillis = { now },
+                            )
+                        AgentMigrationStartDialog(
+                            state = state,
+                            inputs = inputs,
+                            initialTarget = "m-south",
+                            onStart = { _, _, _ -> },
+                            onDismiss = {},
+                        )
+                    }
+                }
+            }
+
+            waitUntil(5_000) { api.getCalls.any { it.first == "m-south" } && dataSource.migrationTargetsCalls >= 1 }
+            val initialSouthGets = api.getCalls.count { it.first == "m-south" }
+            val eligibilityBeforeOpen = dataSource.migrationTargetsCalls
+
+            // Server has a fresh reading by the time the card opens: open-time GET reads past 60s cache (no POST).
+            api.getAnswer = { machineId, _ ->
+                if (machineId == "m-south") {
+                    HomeNetworkResponse(
+                        code = 200,
+                        bodyText = """{"state":"fresh","snapshot":${cardUsageSnapshotJson("2026-10-23T11:55:00.000Z", 0.25)}}""",
+                    )
+                } else {
+                    HomeNetworkResponse(code = 200, bodyText = """{"state":"missing","snapshot":null}""")
+                }
+            }
+
+            onNodeWithTag(AgentMigrationTargetTestTags.detailsButton("m-south")).performClick()
+            waitUntil(5_000) { api.getCalls.count { it.first == "m-south" } == initialSouthGets + 1 }
+            waitForIdle()
+            assertEquals(0, api.refreshCalls.size, "open-time read must never send POST /refresh")
+            onNodeWithText("k****y@example.com").assertIsDisplayed()
+            waitUntil(5_000) { dataSource.migrationTargetsCalls >= eligibilityBeforeOpen + 1 }
+
+            // Manual refresh button sends POST /refresh with reason=manual, updates card & row, and re-reads eligibility.
+            val eligibilityBeforeManual = dataSource.migrationTargetsCalls
+            api.refreshAnswer = { _, _, _ ->
+                HomeNetworkResponse(
+                    code = 200,
+                    bodyText = """{"accepted":true,"state":"fresh","snapshot":${cardUsageSnapshotJson("2026-10-23T11:59:00.000Z", 0.50)}}""",
+                )
+            }
+            onNodeWithTag(AgentMigrationTargetTestTags.refreshUsage("m-south")).assertIsDisplayed().performClick()
+            waitUntil(5_000) { api.refreshCalls.size == 1 && dataSource.migrationTargetsCalls >= eligibilityBeforeManual + 1 }
+            waitForIdle()
+            assertTrue(api.refreshCalls[0].third.contains("\"manual\""))
+            onNodeWithText("50% used", substring = true).assertIsDisplayed()
+
+            // Offline computer hides the Refresh usage button and renders plain title when onOpenComputer is null.
+            onNodeWithTag(AgentMigrationTargetTestTags.openComputer("m-south")).assertDoesNotExist()
+        }
+
+    @Test
+    fun offlineComputerHidesRefreshButtonAndFailurePreservesOldNumbers() =
+        runRobolectricComposeUiTest {
+            val api =
+                FakeCardUsageApi(
+                    getAnswer = { machineId, _ ->
+                        if (machineId == "m-online") {
+                            HomeNetworkResponse(
+                                code = 200,
+                                bodyText = """{"state":"fresh","snapshot":${cardUsageSnapshotJson("2026-10-23T11:50:00.000Z", 0.25)}}""",
+                            )
+                        } else {
+                            HomeNetworkResponse(code = 200, bodyText = """{"state":"missing","snapshot":null}""")
+                        }
+                    },
+                    refreshAnswer = { _, _, _ ->
+                        HomeNetworkResponse(code = 200, bodyText = """{"accepted":false,"state":"timeout"}""")
+                    },
+                )
+            val owner = SharedComputersOwner(environmentId = "https://raft.example", accountId = "u-1")
+            val usageAccess =
+                MembersRuntimeAccountUsageAccess(
+                    store =
+                        SharedRuntimeAccountUsageStore(
+                            client = RaftComputersApiClient(api),
+                            currentIdentity = { owner },
+                            clock = { now },
+                        ),
+                    owner = owner,
+                    serverId = "server-1",
+                    viewer = RuntimeAccountUsageViewer(currentUserId = "u-1", canEditMachines = true),
+                )
+            val targets =
+                listOf(
+                    AgentMigrationComputer(id = "m-online", name = "south", isComputer = true, online = true, mine = true, attachedByCurrentUser = true, runtimes = listOf("claude")),
+                    AgentMigrationComputer(id = "m-offline", name = "attic", isComputer = true, online = false, offline = true, mine = true, attachedByCurrentUser = true, runtimes = listOf("claude")),
+                )
+
+            setContent {
+                MigrationFixtureHost {
+                    CompositionLocalProvider(LocalRaftTimeContextProvider provides RaftTimeContextProvider(RaftTimeContext(0, now))) {
+                        AgentMigrationTargetList(
+                            targets = targets,
+                            hostedOption = null,
+                            selected = "m-online",
+                            enabled = true,
+                            agentRuntime = "claude",
+                            usage = usageAccess,
+                            onSelect = {},
+                        )
+                    }
+                }
+            }
+
+            waitForIdle()
+            onNodeWithTag(AgentMigrationTargetTestTags.detailsButton("m-online")).performClick()
+            waitForIdle()
+            onNodeWithText("25% used", substring = true).assertIsDisplayed()
+
+            onNodeWithTag(AgentMigrationTargetTestTags.refreshUsage("m-online")).performClick()
+            waitUntil(5_000) { api.refreshCalls.size == 1 }
+            waitForIdle()
+            // Old numbers stay while the Updated line reports the timeout.
+            onNodeWithText("25% used", substring = true).assertIsDisplayed()
+            onNodeWithText("This check timed out", substring = true).assertIsDisplayed()
+        }
+
+    @Test
+    fun offlineComputerCardHasNoRefreshButton() =
+        runRobolectricComposeUiTest {
+            val api = FakeCardUsageApi()
+            val owner = SharedComputersOwner(environmentId = "https://raft.example", accountId = "u-1")
+            val usageAccess =
+                MembersRuntimeAccountUsageAccess(
+                    store =
+                        SharedRuntimeAccountUsageStore(
+                            client = RaftComputersApiClient(api),
+                            currentIdentity = { owner },
+                            clock = { now },
+                        ),
+                    owner = owner,
+                    serverId = "server-1",
+                    viewer = RuntimeAccountUsageViewer(currentUserId = "u-1", canEditMachines = true),
+                )
+            val targets =
+                listOf(
+                    AgentMigrationComputer(id = "m-offline", name = "attic", isComputer = true, online = false, offline = true, mine = true, attachedByCurrentUser = true, runtimes = listOf("claude")),
+                )
+
+            setContent {
+                MigrationFixtureHost {
+                    CompositionLocalProvider(LocalRaftTimeContextProvider provides RaftTimeContextProvider(RaftTimeContext(0, now))) {
+                        AgentMigrationTargetList(
+                            targets = targets,
+                            hostedOption = null,
+                            selected = null,
+                            enabled = true,
+                            agentRuntime = "claude",
+                            usage = usageAccess,
+                            onSelect = {},
+                        )
+                    }
+                }
+            }
+
+            waitForIdle()
+            onNodeWithTag(AgentMigrationTargetTestTags.detailsButton("m-offline")).performClick()
+            waitForIdle()
+            onNodeWithText("No usage yet").assertIsDisplayed()
+            onNodeWithTag(AgentMigrationTargetTestTags.refreshUsage("m-offline")).assertDoesNotExist()
+            onNodeWithContentDescription("Refresh usage").assertDoesNotExist()
+        }
+
+    @Test
+    fun clickingCardTitleOpensComputerAndReturningRestoresDialogWithSelectedTarget() =
+        runRobolectricComposeUiTest {
+            val openedComputers = mutableListOf<String>()
+            var pageActive by mutableStateOf(true)
+            val computers =
+                listOf(
+                    AgentMigrationComputer(id = sourceId, name = "Source", isComputer = true, online = true, mine = true, runtimes = listOf("claude")),
+                    AgentMigrationComputer(id = "m-north", name = "north", isComputer = true, online = true, mine = true, runtimes = listOf("claude")),
+                    AgentMigrationComputer(id = "m-south", name = "south", isComputer = true, online = true, mine = true, runtimes = listOf("claude")),
+                )
+            val dataSource =
+                FakeDataSource(
+                    mapOf(
+                        "m-north" to AgentMigrationTargetEligibility(ok = true, reasons = emptyList()),
+                        "m-south" to AgentMigrationTargetEligibility(ok = true, reasons = emptyList()),
+                    ),
+                )
+
+            setContent {
+                MigrationFixtureHost {
+                    CompositionLocalProvider(
+                        LocalRaftTimeContextProvider provides RaftTimeContextProvider(RaftTimeContext(0, now)),
+                        LocalRaftPageActive provides pageActive,
+                    ) {
+                        val scope = rememberCoroutineScope()
+                        val store =
+                            remember {
+                                AgentMigrationStore(dataSource, scope).also {
+                                    it.dispatch(AgentMigrationIntent.PrepareStart(agentId, checkPlan = false))
+                                }
+                            }
+                        val state by store.state.collectAsState()
+                        AgentMigrationSection(
+                            state = state,
+                            inputs =
+                                AgentMigrationSectionInputs(
+                                    sourceMachineId = sourceId,
+                                    computers = computers,
+                                    hostedAvailable = false,
+                                    proGate = RaftProGateDecision.Allowed,
+                                    proGateChecking = false,
+                                    onIntent = store::dispatch,
+                                    onOpenBilling = {},
+                                    onCopy = {},
+                                    formatTimestamp = { it },
+                                    onAgentPlacementChanged = {},
+                                    agentRuntime = "claude",
+                                    agentName = "Kirby",
+                                    nowMillis = { now },
+                                    onOpenComputer = { machineId ->
+                                        openedComputers += machineId
+                                        pageActive = false
+                                    },
+                                ),
+                        )
+                    }
+                }
+            }
+
+            waitForIdle()
+            // Open Move dialog from AgentMigrationSection.
+            onNodeWithText("Move to another computer").performClick()
+            waitForIdle()
+
+            // Pick south, then inspect north's info card and click north's title.
+            onNodeWithTag(AgentMigrationTargetTestTags.row("m-south")).performClick()
+            waitForIdle()
+            onNodeWithTag(AgentMigrationTargetTestTags.detailsButton("m-north")).performClick()
+            waitForIdle()
+            onNodeWithTag(AgentMigrationTargetTestTags.openComputer("m-north")).assertIsDisplayed().performClick()
+            waitForIdle()
+
+            assertEquals(listOf("m-north"), openedComputers)
+            // Dialog closed cleanly while on north's Computer page.
+            onNodeWithTag(AgentMigrationTargetTestTags.ScrollList).assertDoesNotExist()
+
+            // Return from Computer detail page -> Move dialog reopens with south still selected.
+            pageActive = true
+            waitForIdle()
+            onNodeWithTag(AgentMigrationTargetTestTags.ScrollList).assertExists()
+            onNodeWithTag(AgentMigrationTargetTestTags.row("m-south")).assertIsSelected()
         }
 
     /** The "·"s placed on [machineId]'s facts line (a [RaftChoiceListMetaLine]): none where a group starts a line. */

@@ -334,7 +334,9 @@ internal class MembersAgentMigrationBinding(
     /** The server's migration log, opened on this agent; null for anyone but owners and admins. */
     val onOpenLog: (() -> Unit)? = null,
     /** Info toast for non-blocking migration notices such as an unverified preflight. */
-    val onInfoToast: ((String) -> Unit)? = null
+    val onInfoToast: ((String) -> Unit)? = null,
+    /** Opens a target computer's detail page from the Move dialog's info card title link. */
+    val onOpenComputer: ((String) -> Unit)? = null,
 )
 
 @Composable
@@ -1845,7 +1847,9 @@ internal fun MembersDetailContent(
                                                 },
                                                 computerAgents = migrationBinding.computerAgents,
                                                 onOpenMigrationLog = migrationBinding.onOpenLog,
-                                                onInfoToast = migrationBinding.onInfoToast
+                                                onInfoToast = migrationBinding.onInfoToast,
+                                                onOpenComputer = migrationBinding.onOpenComputer,
+                                                pageVisibleTick = pageVisibleTick,
                                             ),
                                         // The list's own item spacing is the web section's `py-4` bottom.
                                         bottomPadding = 0.dp

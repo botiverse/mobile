@@ -41,6 +41,7 @@ import androidx.compose.ui.layout.Measured
 import androidx.compose.ui.layout.HorizontalAlignmentLine
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
@@ -316,6 +317,8 @@ fun RaftSheetSurface(
     onClose: (() -> Unit)? = null,
     closeLabel: String = LocalRaftStrings.current.close,
     rowActions: (@Composable RowScope.() -> Unit)? = null,
+    onTitleClick: (() -> Unit)? = null,
+    titleModifier: Modifier = Modifier,
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) = RaftSheetSurfaceImpl(
     title,
@@ -327,6 +330,8 @@ fun RaftSheetSurface(
     onClose = onClose,
     closeLabel = closeLabel,
     rowActions = rowActions,
+    onTitleClick = onTitleClick,
+    titleModifier = titleModifier,
 )
 
 /**
@@ -353,6 +358,8 @@ internal fun RaftSheetSurfaceImpl(
     onClose: (() -> Unit)? = null,
     closeLabel: String = "",
     rowActions: (@Composable RowScope.() -> Unit)? = null,
+    onTitleClick: (() -> Unit)? = null,
+    titleModifier: Modifier = Modifier,
 ) {
     require(actions == null || rowActions == null) { "RaftSheet takes actions or rowActions, not both" }
     val colors = RaftTheme.colors
@@ -375,13 +382,29 @@ internal fun RaftSheetSurfaceImpl(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                val titleNode: @Composable (Modifier) -> Unit = { layoutMod ->
+                    val resolvedMod = layoutMod.then(titleModifier).semantics { heading() }
+                    if (onTitleClick != null) {
+                        RaftTextLink(
+                            text = title,
+                            onClick = onTitleClick,
+                            modifier = resolvedMod,
+                            variant = RaftTextLinkVariant.Strong,
+                            style = typography.headline,
+                            fontWeight = typography.headline.fontWeight ?: FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    } else {
+                        RaftText(title, resolvedMod, style = typography.headline, color = colors.foreground)
+                    }
+                }
                 if (headerAction != null || onClose != null) {
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        RaftText(title, Modifier.weight(1f).semantics { heading() }, style = typography.headline, color = colors.foreground)
+                        titleNode(Modifier.weight(1f))
                         // A 28dp text button beside a 22dp title line: `-my-[3px] -mr-2`.
                         if (headerAction != null) Box(Modifier.raftBleed(end = 8.dp, vertical = 3.dp)) { headerAction() }
                         if (onClose != null) {
@@ -392,7 +415,7 @@ internal fun RaftSheetSurfaceImpl(
                         }
                     }
                 } else {
-                    RaftText(title, Modifier.semantics { heading() }, style = typography.headline, color = colors.foreground)
+                    titleNode(Modifier)
                 }
                 if (description != null) RaftText(description, style = typography.callout, color = colors.foregroundMuted)
             }
@@ -460,6 +483,8 @@ fun RaftSheet(
     showClose: Boolean = false,
     closeLabel: String = LocalRaftStrings.current.close,
     rowActions: (@Composable RowScope.() -> Unit)? = null,
+    onTitleClick: (() -> Unit)? = null,
+    titleModifier: Modifier = Modifier,
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     RaftSheetWindow(onDismissRequest, modifier) { surfaceModifier ->
@@ -473,6 +498,8 @@ fun RaftSheet(
             onClose = if (showClose) onDismissRequest else null,
             closeLabel = closeLabel,
             rowActions = rowActions,
+            onTitleClick = onTitleClick,
+            titleModifier = titleModifier,
         )
     }
 }

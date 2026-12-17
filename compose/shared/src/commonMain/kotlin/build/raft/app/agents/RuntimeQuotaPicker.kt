@@ -4,10 +4,14 @@ import build.raft.app.resources.*
 import build.raft.app.thread.key
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import build.raft.app.data.RuntimeAccountUsageKey
 import build.raft.app.data.RuntimeAccountUsageLoad
+import build.raft.app.data.RuntimeAccountUsageRead
 import build.raft.app.data.RuntimeQuotaLineCopy
 import build.raft.app.data.RuntimeQuotaSummary
 import build.raft.app.data.canViewMachineRuntimeAccountUsage
@@ -95,10 +99,31 @@ internal fun rememberRuntimeQuotaLineCopy(): RuntimeQuotaLineCopy {
     }
 }
 
+/** The reading's `collectedAt` timestamp when [this] carries a snapshot, else null. */
+internal fun RuntimeAccountUsageLoad?.availableCollectedAtOrNull(): String? =
+    ((this as? RuntimeAccountUsageLoad.Loaded)?.read as? RuntimeAccountUsageRead.Available)?.snapshot?.collectedAt
+
+/**
+ * Whether [after] is a newer reading replacing an earlier known entry [before] (web
+ * `useTargetUsageReads`, botiverse/slock #19332): the first read (`before == null`) is never
+ * counted as newer; replacing missing/failed or an earlier `collectedAt` with a snapshot whose
+ * `collectedAt` differs is.
+ */
+internal fun runtimeAccountUsageReadingIsNewer(
+    before: RuntimeAccountUsageLoad?,
+    after: RuntimeAccountUsageLoad,
+): Boolean {
+    if (before == null) return false
+    val afterAt = after.availableCollectedAtOrNull() ?: return false
+    return afterAt != before.availableCollectedAtOrNull()
+}
+
 /**
  * The usage read of each of [requests] [access] may read, by option id: absent while it loads.
- * Reads go through [access]'s store (60 s cache, one request per key in flight); nothing is read
- * without [access] (no usage on this route) or for a machine the viewer may not see.
+ * Reads go through [access]'s store (60 s cache, one request per key in flight) and follow
+ * [SharedRuntimeAccountUsageStore.cacheChanges] so a manual refresh or open-time GET updates both
+ * the details sheet and the row's quota line; nothing is read without [access] (no usage on this
+ * route) or for a machine the viewer may not see.
  */
 @Composable
 internal fun rememberRuntimeQuotaLoads(
@@ -107,24 +132,57 @@ internal fun rememberRuntimeQuotaLoads(
 ): RuntimeQuotaLoads {
     val keys = remember(access, requests) { runtimeQuotaKeys(access, requests) }
     val loads = remember(access) { mutableStateMapOf<RuntimeAccountUsageKey, RuntimeAccountUsageLoad>() }
-    LaunchedEffect(access, keys.values.toSet()) {
+    var newerReadings by remember(access) { mutableIntStateOf(0) }
+    val keySet = remember(keys) { keys.values.toSet() }
+    LaunchedEffect(access, keySet) {
         val store = access?.store ?: return@LaunchedEffect
-        keys.values.toSet().filter { it !in loads }.forEach { key ->
+        if (keySet.isEmpty()) return@LaunchedEffect
+        fun record(key: RuntimeAccountUsageKey, value: RuntimeAccountUsageLoad, preserveLoadedOnFailure: Boolean) {
+            val shown = value.shownRuntimeAccountUsage() ?: return
+            val before = loads[key]
+            if (preserveLoadedOnFailure && shown is RuntimeAccountUsageLoad.Failed && before is RuntimeAccountUsageLoad.Loaded) {
+                return
+            }
+            if (runtimeAccountUsageReadingIsNewer(before, shown)) {
+                newerReadings += 1
+            }
+            loads[key] = shown
+        }
+        launch {
+            store.cacheChanges.collect { change ->
+                if (change.key in keySet) {
+                    record(change.key, change.value, preserveLoadedOnFailure = true)
+                }
+            }
+        }
+        keySet.filter { it !in loads }.forEach { key ->
             launch {
                 val result = store.read(key)
                 access.log("runtime_quota_read provider=${key.provider.wire} result=${result.diagnosticsLabel()}")
-                result.shownRuntimeAccountUsage()?.let { loads[key] = it }
-                if (result is RuntimeAccountUsageLoad.Superseded) access.onIdentityChanged()
+                if (result is RuntimeAccountUsageLoad.Superseded) {
+                    access.onIdentityChanged()
+                } else {
+                    record(key, result, preserveLoadedOnFailure = false)
+                }
             }
         }
     }
-    return RuntimeQuotaLoads(keys, keys.mapNotNull { (optionId, key) -> loads[key]?.let { optionId to it } }.toMap())
+    return RuntimeQuotaLoads(
+        keys = keys,
+        loads = keys.mapNotNull { (optionId, key) -> loads[key]?.let { optionId to it } }.toMap(),
+        newerReadings = newerReadings,
+    )
 }
 
-/** What [rememberRuntimeQuotaLoads] read: the [keys] it may read and the [loads] that came back. */
+/**
+ * What [rememberRuntimeQuotaLoads] read: the [keys] it may read, the [loads] that came back, and
+ * [newerReadings] (how many times a newer snapshot replaced an earlier entry, used by the Move
+ * dialog to re-read `/agents/:id/migration-targets`).
+ */
 internal data class RuntimeQuotaLoads(
     val keys: Map<String, RuntimeAccountUsageKey>,
-    val loads: Map<String, RuntimeAccountUsageLoad>
+    val loads: Map<String, RuntimeAccountUsageLoad>,
+    val newerReadings: Int = 0,
 )
 
 /**
