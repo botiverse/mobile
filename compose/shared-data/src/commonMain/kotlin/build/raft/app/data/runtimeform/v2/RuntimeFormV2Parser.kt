@@ -176,8 +176,12 @@ private val runtimeFormV2Json = Json { ignoreUnknownKeys = true }
 @RaftCoreInternalApi fun parseRuntimeFormV2(value: JsonElement): ParsedRuntimeFormV2? {
     val root = value as? JsonObject ?: return null
     val protocolVersion = root["protocolVersion"].jsonNumberOrNull()
-    if (protocolVersion != RUNTIME_FORM_V2_PROTOCOL_VERSION && protocolVersion != RUNTIME_FORM_V3_PROTOCOL_VERSION) return null
-    val v3 = protocolVersion == RUNTIME_FORM_V3_PROTOCOL_VERSION
+    // DEPRECATED v2 compat: isolate legacy pre-2026-11-12 self-hosted v2 forms out of the v3 main path.
+    if (protocolVersion == RUNTIME_FORM_V2_PROTOCOL_VERSION) {
+        @Suppress("DEPRECATION")
+        return RuntimeFormV2LegacyCompat.parseForm(root)
+    }
+    if (protocolVersion != RUNTIME_FORM_V3_PROTOCOL_VERSION) return null
     if (!clientMeetsRequiredCapabilities(root["requiredClientCapabilities"])) return null
     val dataSchema = root["dataSchema"] as? JsonObject ?: return null
     val properties = dataSchema["properties"] as? JsonObject ?: return null
@@ -187,48 +191,24 @@ private val runtimeFormV2Json = Json { ignoreUnknownKeys = true }
     val localization = uiSchema["localization"] as? JsonObject ?: JsonObject(emptyMap())
     val required = dataSchema["required"].stringList().toSet()
     val advanced = layout["advanced"].stringList().mapNotNull(::propertyKey).toSet()
-
-    val optionSources = linkedMapOf<String, RuntimeFormV2OptionSourceKey>()
-    (root["optionSources"] as? JsonObject)?.forEach { (sourceId, source) ->
-        if (source !is JsonObject) return@forEach
-        val key = propertyKey(source["pointer"].stringOrNull()) ?: return@forEach
-        val kind = RuntimeFormV2SourceKind.fromWire(source["kind"].stringOrNull()) ?: return@forEach
-        val dependsOn =
-            if (kind == RuntimeFormV2SourceKind.DependentSelect) {
-                propertyKey(source["dependsOn"].stringOrNull()) ?: return@forEach
-            } else {
-                null
-            }
-        optionSources[sourceId] = RuntimeFormV2OptionSourceKey(sourceId, kind, key, dependsOn)
-    }
-
-    val visibility = linkedMapOf<String, MutableList<RuntimeFormV2VisibleWhen>>()
-    (uiSchema["visibility"] as? JsonArray)?.forEach { rule ->
-        if (rule !is JsonObject) return@forEach
-        val condition = rule["when"] as? JsonObject ?: return@forEach
-        val key = propertyKey(rule["pointer"].stringOrNull()) ?: return@forEach
-        val on = propertyKey(condition["pointer"].stringOrNull()) ?: return@forEach
-        visibility.getOrPut(key) { mutableListOf() } += RuntimeFormV2VisibleWhen(on, condition["in"].stringList())
-    }
+    val optionSources = parseRuntimeFormOptionSources(root["optionSources"])
 
     // v3 rules and conditional required; anything this client cannot evaluate refuses the form.
     val rules = linkedMapOf<String, RuntimeFormV3Rule>()
     val requiredWhen = linkedMapOf<String, MutableList<RuntimeFormV3RequiredWhen>>()
-    if (v3) {
-        (uiSchema["rules"] as? JsonArray)?.forEach { rule ->
-            val parsed = runtimeFormV3Rule(rule) ?: return null
-            if (rules.put(parsed.first, parsed.second) != null) return null
-        }
-        (dataSchema["allOf"] as? JsonArray)?.forEach { entry ->
-            val clauses = entry as? JsonObject ?: return null
-            val condition = clauses["if"] as? JsonObject
-            if (!isSupportedRuntimeFormV3Schema(condition)) return null
-            for ((branch, whenResult) in listOf("then" to true, "else" to false)) {
-                val clause = clauses[branch] ?: continue
-                val keys = ((clause as? JsonObject)?.get("required") as? JsonArray) ?: return null
-                keys.stringList().forEach { key ->
-                    requiredWhen.getOrPut(key) { mutableListOf() } += RuntimeFormV3RequiredWhen(condition!!, whenResult)
-                }
+    (uiSchema["rules"] as? JsonArray)?.forEach { rule ->
+        val parsed = runtimeFormV3Rule(rule) ?: return null
+        if (rules.put(parsed.first, parsed.second) != null) return null
+    }
+    (dataSchema["allOf"] as? JsonArray)?.forEach { entry ->
+        val clauses = entry as? JsonObject ?: return null
+        val condition = clauses["if"] as? JsonObject
+        if (!isSupportedRuntimeFormV3Schema(condition)) return null
+        for ((branch, whenResult) in listOf("then" to true, "else" to false)) {
+            val clause = clauses[branch] ?: continue
+            val keys = ((clause as? JsonObject)?.get("required") as? JsonArray) ?: return null
+            keys.stringList().forEach { key ->
+                requiredWhen.getOrPut(key) { mutableListOf() } += RuntimeFormV3RequiredWhen(condition!!, whenResult)
             }
         }
     }
@@ -240,10 +220,9 @@ private val runtimeFormV2Json = Json { ignoreUnknownKeys = true }
         val schema = properties[key] as? JsonObject ?: return@mapNotNull null
         val copy = localization[key] as? JsonObject ?: JsonObject(emptyMap())
         val source = schema[RUNTIME_FORM_V2_OPTION_SOURCE_KEY].stringOrNull()?.let { optionSources[it] }
-        val derived = derivedFrom(schema[RUNTIME_FORM_V2_OPTIONS_FROM_KEY], properties)
         RuntimeFormV2Field(
             key = key,
-            kind = fieldKind(schema, source, derived),
+            kind = runtimeFormFieldKind(schema, source, derived = null),
             required = key in required,
             advanced = key in advanced,
             label = copy["label"].stringOrNull() ?: schema["title"].stringOrNull() ?: key,
@@ -251,10 +230,10 @@ private val runtimeFormV2Json = Json { ignoreUnknownKeys = true }
             placeholder = copy["placeholder"].stringOrNull()?.takeIf { it.isNotEmpty() },
             optionSourceId = source?.sourceId,
             dependsOn = source?.dependsOn,
-            derivedFrom = derived,
-            visibleWhen = visibility[key].orEmpty(),
-            choices = choiceCopy(copy["choices"]),
-            connectionOwned = schema[RUNTIME_FORM_V2_CONNECTION_OWNED_KEY].booleanOrNullStrict() == true,
+            derivedFrom = null,
+            visibleWhen = emptyList(),
+            choices = parseRuntimeFormChoiceCopy(copy["choices"]),
+            connectionOwned = false,
             rule = rules[key],
             requiredWhen = requiredWhen[key].orEmpty()
         )
@@ -268,9 +247,26 @@ private val runtimeFormV2Json = Json { ignoreUnknownKeys = true }
         blockingFieldKeys = fields.filter { it.kind == RuntimeFormV2FieldKind.Unsupported && it.required }.map { it.key },
         values = root["values"] as? JsonObject,
         revision = root["revision"].stringOrNull()?.takeIf { it.isNotEmpty() },
-        writeOnlyKeepRequiresUnchanged = keepRequiresUnchanged(root["writeOnlyKeepRequiresUnchanged"], fields),
-        protocolVersion = if (v3) RUNTIME_FORM_V3_PROTOCOL_VERSION else RUNTIME_FORM_V2_PROTOCOL_VERSION
+        writeOnlyKeepRequiresUnchanged = parseRuntimeFormKeepRequiresUnchanged(root["writeOnlyKeepRequiresUnchanged"], fields),
+        protocolVersion = RUNTIME_FORM_V3_PROTOCOL_VERSION
     )
+}
+
+internal fun parseRuntimeFormOptionSources(value: JsonElement?): Map<String, RuntimeFormV2OptionSourceKey> {
+    val optionSources = linkedMapOf<String, RuntimeFormV2OptionSourceKey>()
+    (value as? JsonObject)?.forEach { (sourceId, source) ->
+        if (source !is JsonObject) return@forEach
+        val key = propertyKey(source["pointer"].stringOrNull()) ?: return@forEach
+        val kind = RuntimeFormV2SourceKind.fromWire(source["kind"].stringOrNull()) ?: return@forEach
+        val dependsOn =
+            if (kind == RuntimeFormV2SourceKind.DependentSelect) {
+                propertyKey(source["dependsOn"].stringOrNull()) ?: return@forEach
+            } else {
+                null
+            }
+        optionSources[sourceId] = RuntimeFormV2OptionSourceKey(sourceId, kind, key, dependsOn)
+    }
+    return optionSources
 }
 
 /** One v3 `uiSchema.rules` entry as (field key, rule); null when any part of it is unsupported. */
@@ -290,7 +286,7 @@ private fun runtimeFormV3Rule(value: JsonElement): Pair<String, RuntimeFormV3Rul
 }
 
 /** `writeOnlyKeepRequiresUnchanged` by field key; anything malformed is ignored (tolerant, like slock v2.ts). */
-private fun keepRequiresUnchanged(value: JsonElement?, fields: List<RuntimeFormV2Field>): Map<String, List<String>> {
+internal fun parseRuntimeFormKeepRequiresUnchanged(value: JsonElement?, fields: List<RuntimeFormV2Field>): Map<String, List<String>> {
     val entries = value as? JsonObject ?: return emptyMap()
     val kinds = fields.associate { it.key to it.kind }
     return entries.mapNotNull { (pointer, bound) ->
@@ -305,21 +301,13 @@ private fun keepRequiresUnchanged(value: JsonElement?, fields: List<RuntimeFormV
  * A safety gate, so it fails closed: absent means nothing is required; present but
  * not an array of strings counts as an unknown requirement (the form cannot be used).
  */
-private fun clientMeetsRequiredCapabilities(value: JsonElement?): Boolean {
+internal fun clientMeetsRequiredCapabilities(value: JsonElement?): Boolean {
     if (value == null || value is kotlinx.serialization.json.JsonNull) return true
     val required = value as? JsonArray ?: return false
     return required.all { item -> item.stringOrNull()?.let { it in RUNTIME_FORM_V2_CLIENT_CAPABILITIES } == true }
 }
 
-private fun derivedFrom(value: JsonElement?, properties: JsonObject): RuntimeFormV2DerivedFrom? {
-    val from = value as? JsonObject ?: return null
-    val field = from["field"].stringOrNull() ?: return null
-    val attribute = from["attribute"].stringOrNull() ?: return null
-    if (field !in properties) return null
-    return RuntimeFormV2DerivedFrom(field, attribute, from["defaultAttribute"].stringOrNull())
-}
-
-private fun fieldKind(
+internal fun runtimeFormFieldKind(
     schema: JsonObject,
     source: RuntimeFormV2OptionSourceKey?,
     derived: RuntimeFormV2DerivedFrom?
@@ -358,11 +346,11 @@ private fun fieldKind(
 private fun JsonElement?.jsonNumberOrNull(): Int? =
     (this as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
 
-private fun JsonElement?.booleanOrNullStrict(): Boolean? =
+internal fun JsonElement?.booleanOrNullStrict(): Boolean? =
     (this as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
 
 /** FieldCopy.choices, keeping only entries with a string label; unknown keys inside an entry are ignored. */
-private fun choiceCopy(value: JsonElement?): Map<String, RuntimeFormV2ChoiceCopy> {
+internal fun parseRuntimeFormChoiceCopy(value: JsonElement?): Map<String, RuntimeFormV2ChoiceCopy> {
     val entries = value as? JsonObject ?: return emptyMap()
     return entries.mapNotNull { (optionValue, entry) ->
         val copy = entry as? JsonObject ?: return@mapNotNull null
