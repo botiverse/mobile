@@ -22,6 +22,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+internal const val RAFT_CMP_MANAGED_EDITOR_REF: Int = -1
+
 /**
  * Source-side orchestration for one standalone-Thread → detail-pane adoption (task #18).
  *
@@ -166,10 +168,10 @@ internal class RaftAdaptiveDetailOpenInitiator(
             }
             // Bound the prepare wait: the bridge may wedge and native contract gives no
             // guarantee a reply is emitted for every request.
-            if (preparedDraft.editorNativeRef < 0) {
-                // No attributable editor instance — the native commit-time fence cannot
-                // bind this capture to a concrete AutoHeightTextAreaView; treat as a
-                // capture failure rather than arming a guard we cannot honor.
+            // CMP text fields pass editorNativeRef == RAFT_CMP_MANAGED_EDITOR_REF (-1) because
+            // Compose owns the TextFieldState and the pre-commit fence below enforces exact
+            // snapshot equality; only strictly invalid negative values (< -1) abort capture.
+            if (preparedDraft.editorNativeRef < RAFT_CMP_MANAGED_EDITOR_REF) {
                 logWarn(
                     "adaptive_initiate_editor_ref_missing requestId=$requestId " +
                         "identity=${identity.key}"

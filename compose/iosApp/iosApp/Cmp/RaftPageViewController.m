@@ -119,6 +119,8 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     RaftAdaptiveNavigationSession *_raftNavigationSession;
     __weak RaftPageViewController *_raftNavigationTarget;
     __weak UIWindow *_raftNavigationWindow;
+    NSDictionary *_raftPreparedCmpEditorState;
+    NSString *_raftPreparedCmpRequestId;
     NSString *_pageName;
     NSDictionary *_pageData;
     UIViewController *_contentController;
@@ -803,10 +805,28 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
                        @"geometry": _raftNavigationGeometry ?: @"" } : @{};
 }
 
-// TODO(cmp-switch): the draft editor was the Kuikly KRTextAreaView (a UITextView) bound by ref
-// tag. CMP text fields are not UITextViews, so there is no native editor to snapshot: prepare
-// rejects with editor_drift and shared keeps the compact route (no native pop) until the shared
-// side hands the draft over itself.
+// Returns YES when any active text input inside `view` holds uncommitted IME marked text
+// (Pinyin/Kana/Hangul). Adoption must defer until composition ends rather than popping mid-IME.
+static BOOL RaftViewHasMarkedTextInput(UIView *view) {
+    if (view == nil) return NO;
+    if (view.isFirstResponder && [view conformsToProtocol:@protocol(UITextInput)]) {
+        id<UITextInput> input = (id<UITextInput>)view;
+        if ([input respondsToSelector:@selector(markedTextRange)] && input.markedTextRange != nil) {
+            return YES;
+        }
+    }
+    for (UIView *subview in view.subviews) {
+        if (RaftViewHasMarkedTextInput(subview)) return YES;
+    }
+    return NO;
+}
+
+static const NSInteger RaftCmpManagedEditorRefTag = -1;
+
+// CMP text fields are owned by Compose rather than Kuikly UITextViews; shared persists and
+// fences the draft snapshot across prepare/commit and sends refTag == -1. Native still binds
+// the session to this controller's loaded view and rejects whenever an active UITextInput
+// holds uncommitted IME markedTextRange.
 - (UITextView *)raftAdaptiveEditor {
     return nil;
 }
@@ -819,24 +839,49 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     NSString *requestId = string(@"requestId");
     NSString *action = string(@"action");
     NSString *token = string(@"token");
-    if ([action isEqual:@"cancel"]) return [_raftNavigationSession cancel:requestId token:token];
+    if ([action isEqual:@"cancel"]) {
+        if ([_raftPreparedCmpRequestId isEqual:requestId]) {
+            _raftPreparedCmpEditorState = nil;
+            _raftPreparedCmpRequestId = nil;
+        }
+        return [_raftNavigationSession cancel:requestId token:token];
+    }
     RaftPageViewController *target = [self raftAdaptiveNavigationTarget];
     NSDictionary *context = [self raftAdaptiveNavigationContext:target];
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if ([action isEqual:@"prepare"]) {
         NSDictionary *expectedEditor = [params[@"expectedEditor"] isKindOfClass:NSDictionary.class]
             ? params[@"expectedEditor"] : nil;
-        UITextView *editor = [self raftAdaptiveEditor];
-        NSDictionary *editorState = RaftAdaptiveEditorSnapshot(editor);
         NSString *expectedText = expectedEditor[@"text"];
-        if (![expectedText isKindOfClass:NSString.class] || ![editorState[@"text"] isEqual:expectedText]) {
-            editorState = nil;
+        NSNumber *expectedRefTag = [expectedEditor[@"refTag"] isKindOfClass:NSNumber.class]
+            ? expectedEditor[@"refTag"] : nil;
+        id editor = nil;
+        NSDictionary *editorState = nil;
+        BOOL cmpManaged = NO;
+        if (expectedRefTag != nil && expectedRefTag.integerValue == RaftCmpManagedEditorRefTag) {
+            UIView *hostView = self.viewIfLoaded;
+            if (hostView != nil &&
+                [expectedText isKindOfClass:NSString.class] &&
+                !RaftViewHasMarkedTextInput(hostView)) {
+                editor = hostView;
+                editorState = @{ @"text": [expectedText copy], @"cmpManaged": @YES };
+                cmpManaged = YES;
+            }
+        } else {
+            UITextView *nativeEditor = [self raftAdaptiveEditor];
+            editor = nativeEditor;
+            editorState = RaftAdaptiveEditorSnapshot(nativeEditor);
+            if (![expectedText isKindOfClass:NSString.class] || ![editorState[@"text"] isEqual:expectedText]) {
+                editorState = nil;
+            }
         }
         NSDictionary *result = [_raftNavigationSession prepare:requestId context:context
                                                          editor:editor editorState:editorState now:now];
         if ([result[@"status"] isEqual:@"prepared"]) {
             _raftNavigationTarget = target;
             _raftNavigationWindow = self.viewIfLoaded.window;
+            _raftPreparedCmpEditorState = cmpManaged ? editorState : nil;
+            _raftPreparedCmpRequestId = cmpManaged ? [requestId copy] : nil;
         }
         return result;
     }
@@ -846,8 +891,19 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     // Keep the destination alive through pop. Never use a source callback as the success receipt.
     RaftPageViewController *preparedTarget = _raftNavigationTarget;
     if (target != preparedTarget || self.viewIfLoaded.window != _raftNavigationWindow) context = @{};
-    UITextView *editor = [self raftAdaptiveEditor];
-    NSDictionary *editorState = RaftAdaptiveEditorSnapshot(editor);
+    id editor = nil;
+    NSDictionary *editorState = nil;
+    if (_raftPreparedCmpEditorState != nil && [_raftPreparedCmpRequestId isEqual:requestId]) {
+        UIView *hostView = self.viewIfLoaded;
+        if (hostView != nil && !RaftViewHasMarkedTextInput(hostView)) {
+            editor = hostView;
+            editorState = _raftPreparedCmpEditorState;
+        }
+    } else {
+        UITextView *nativeEditor = [self raftAdaptiveEditor];
+        editor = nativeEditor;
+        editorState = RaftAdaptiveEditorSnapshot(nativeEditor);
+    }
     NSDictionary *result = [_raftNavigationSession commit:requestId token:token context:context
                                                    editor:editor editorState:editorState now:now perform:^BOOL {
         UINavigationController *nav = self.navigationController;
@@ -859,6 +915,10 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
         return removed == self && nav.topViewController == preparedTarget &&
             ![nav.viewControllers containsObject:self];
     }];
+    if ([_raftPreparedCmpRequestId isEqual:requestId]) {
+        _raftPreparedCmpEditorState = nil;
+        _raftPreparedCmpRequestId = nil;
+    }
     NSMutableDictionary *receipt = [result mutableCopy];
     receipt[@"sourceControllerToken"] = _raftControllerToken;
     receipt[@"targetControllerToken"] = preparedTarget ? preparedTarget->_raftControllerToken : @"";

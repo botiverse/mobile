@@ -72,6 +72,7 @@ import build.raft.app.data.PlatformFile
 import build.raft.app.data.realtime.RealtimeEventMapper
 import build.raft.app.data.AgentDetailSnapshot
 import build.raft.app.data.AgentDetailSummary
+import build.raft.app.RaftAdaptiveDisplay
 import build.raft.app.data.AgentSkillsSnapshot
 import build.raft.app.data.AuthLossSignal
 import build.raft.app.data.ForwardMessageTargetRepository
@@ -791,7 +792,13 @@ private fun ThreadPageScreen(
         adaptiveCloseRequest == null &&
             !params.optBoolean(RAFT_EMBEDDED_CHILD_PAGE_PARAM, false)
     val adaptiveInitiationEnabled =
-        params.optBoolean(RAFT_ADAPTIVE_INITIATION_ENABLED, false)
+        if (params.has(RAFT_ADAPTIVE_INITIATION_ENABLED)) {
+            params.optBoolean(RAFT_ADAPTIVE_INITIATION_ENABLED, false)
+        } else {
+            pager.pageData.isIOS &&
+                (adaptivePaneEvent?.display == RaftAdaptiveDisplay.DuoOuter ||
+                    adaptivePaneEvent?.display == RaftAdaptiveDisplay.DuoInner)
+        }
     val adaptiveInitiationCaptureHolder =
         remember { ThreadAdaptiveInitiationCaptureHolder() }
     val adaptiveNativeEditingStateReader =
