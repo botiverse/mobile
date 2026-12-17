@@ -1674,6 +1674,10 @@ private fun ThreadMessageCardContent(
                 } else {
                     rowFill.compositeOver(RaftColor.Canvas)
                 }
+            val rowHoverModifier =
+                remember(rowHover) {
+                    Modifier.raftStateOverlay(rowHover, RectangleShape)
+                }
             Column(
                 modifier =
                     Modifier
@@ -1687,7 +1691,7 @@ private fun ThreadMessageCardContent(
                         // The row wash spans the whole row; the content sits at px-2
                         // `py-timeline-row` (4) inside it.
                         .background(rowFill)
-                        .raftStateOverlay(rowHover, RectangleShape)
+                        .then(rowHoverModifier)
                         // The wash runs edge to edge; the message stays out of the safe area.
                         .raftSafeAreaHorizontalPadding()
                         .padding(horizontal = outerPadding, vertical = ThreadMessageTimelineRowInset),

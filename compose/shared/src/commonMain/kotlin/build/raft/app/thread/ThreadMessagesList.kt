@@ -1195,7 +1195,7 @@ private fun ThreadMessagesListContent(
         ThreadImeTailDrawProbe(enabled = imeTailDiagnosticsEnabled)
     }
     val viewportPixelProbeBounds = remember(threadInstanceKey) { ThreadViewportPixelProbeBounds() }
-    val firstViewportProbeActiveState = remember(threadInstanceKey) { mutableStateOf(true) }
+    val firstViewportProbeActiveRef = remember(threadInstanceKey) { ThreadMutableBooleanRef(true) }
     val postFirstFrameBeyondBoundsEnabledRef = remember(threadInstanceKey) { ThreadMutableBooleanRef(false) }
     val menuState = remember(threadInstanceKey) { ThreadMessageMenuState() }
     // Only the user's own scroll closes the author popover: a programmatic scroll such as the
@@ -2493,7 +2493,7 @@ private fun ThreadMessagesListContent(
         olderPageSettledUserScrollGenerationState = olderPageSettledUserScrollGenerationState,
         pendingOlderPageAnchorState = pendingOlderPageAnchorState,
         previousOlderMessagesStatusState = previousOlderMessagesStatusState,
-        firstViewportProbeActiveState = firstViewportProbeActiveState,
+        firstViewportProbeActiveRef = firstViewportProbeActiveRef,
         liveComposerKeyboardInsetDpState = liveComposerKeyboardInsetDpState,
         focusedAnchorState = focusedAnchorState,
     )
@@ -3017,7 +3017,7 @@ private fun ThreadMessagesListContent(
                 threadRowProbeSessionMarker = threadRowProbeSessionMarker,
                 firstViewportProbe = firstViewportProbe,
                 imeTailDrawProbe = imeTailDrawProbe,
-                firstViewportProbeActiveState = firstViewportProbeActiveState,
+                firstViewportProbeActiveRef = firstViewportProbeActiveRef,
                 menuState = menuState,
                 longMessageCollapseController = longMessageCollapseController,
                 recordMessageItemHeight = recordMessageItemHeight,

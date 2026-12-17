@@ -118,7 +118,7 @@ internal fun LazyListScope.threadMessageItems(
     threadRowProbeSessionMarker: String,
     firstViewportProbe: ThreadFirstViewportProbe,
     imeTailDrawProbe: ThreadImeTailDrawProbe,
-    firstViewportProbeActiveState: State<Boolean>,
+    firstViewportProbeActiveRef: ThreadMutableBooleanRef,
     menuState: ThreadMessageMenuState,
     longMessageCollapseController: RaftLongMessageCollapseController,
     recordMessageItemHeight: (String, Int) -> Unit,
@@ -140,7 +140,6 @@ internal fun LazyListScope.threadMessageItems(
     outlineOriginJumpRequestState: MutableState<Int>,
     timeReveal: ThreadTimeRevealState?,
 ) {
-    val firstViewportProbeActive by firstViewportProbeActiveState
     val activeFocusedMessageId by activeFocusedMessageIdState
     val expandedSystemMessageGroups by expandedSystemMessageGroupsState
     val threadListSegments = mutableListOf<LazyListScope.() -> Unit>()
@@ -592,6 +591,9 @@ internal fun LazyListScope.threadMessageItems(
                     .zIndex(if (raisedForHoverToolbar) 1f else 0f)
                     .onPlaced { coordinates ->
                         recordMessageItemHeight(message.id, coordinates.size.height)
+                        if (firstViewportProbeActiveRef.value) {
+                            firstViewportProbe.recordPlacedMessage(message.id, absoluteMessageIndex)
+                        }
                         if (imeTailDrawProbe.enabled) imeTailDrawProbe.recordPlaced(message.id)
                     }
                     .let { baseModifier ->
@@ -619,15 +621,6 @@ internal fun LazyListScope.threadMessageItems(
             Box(
                 modifier =
                     Modifier
-                        .then(
-                            if (firstViewportProbeActive) {
-                                Modifier.onPlaced {
-                                    firstViewportProbe.recordPlacedMessage(message.id, absoluteMessageIndex)
-                                }
-                            } else {
-                                Modifier
-                            }
-                        )
                         .then(
                             if (captureShareBounds) {
                                 Modifier.onGloballyPositioned { coordinates ->
@@ -941,7 +934,7 @@ internal fun LazyListScope.threadMessageItems(
                                 translationStore?.retryTranslation(displayMessage.toTranslationCandidate())
                             },
                             onOpenForwardBundle = onOpenForwardBundle,
-                            activityPreviewRefreshing = renderConfig.backgroundRefreshing,
+                            activityPreviewRefreshing = message.activityPreviewSeed && renderConfig.backgroundRefreshing,
                             longMessageCollapse =
                                 longMessageCollapseController.takeIf {
                                     (longMessageCollapseEnabled || it.autoFoldEnabled) && !shareSelectionCaptureActive
