@@ -27,6 +27,7 @@ import build.raft.app.model.AgentStatus
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberPresenceUpdated
+import build.raft.app.model.NON_RETRYABLE_SPAWN_FAILURE_REASONS
 import build.raft.app.model.Presence
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
@@ -192,12 +193,82 @@ class AgentAttentionStateTest {
 
     @Test
     fun startFailureAttentionShortTitlesMapKnownAndFallbackReasons() {
+        assertTrue("agent_folder_unreachable" in NON_RETRYABLE_SPAWN_FAILURE_REASONS)
         assertEquals(Res.string.agent_status_attention_model_unavailable, agentStartFailureAttentionShortRes("model_unsupported"))
         assertEquals(Res.string.agent_status_runtime_sign_in_short, agentStartFailureAttentionShortRes("runtime_login_required"))
         assertEquals(Res.string.agent_status_attention_needs_restart, agentStartFailureAttentionShortRes("session_needs_reset"))
+        assertEquals(Res.string.agent_status_attention_folder_unreachable, agentStartFailureAttentionShortRes("agent_folder_unreachable"))
         assertEquals(Res.string.agent_readiness_generic_title, agentStartFailureAttentionShortRes("env_var_not_allowed"))
         assertEquals(Res.string.agent_readiness_generic_title, agentStartFailureAttentionShortRes("runtime_config_invalid"))
         assertEquals(Res.string.agent_readiness_generic_title, agentStartFailureAttentionShortRes(null))
+    }
+
+    @Test
+    fun storedAgentFolderUnreachableStartFailureResolvesErrorAttention() = runTest {
+        val folderErrorText = "This agent's folder on this Computer could not be reached."
+        val body =
+            """
+            [
+              {
+                "id": "agent-folder-live",
+                "serverId": "srv-1",
+                "name": "folder-live",
+                "displayName": "Folder Live",
+                "status": "inactive",
+                "runtime": "antigravity",
+                "lastRuntimeError": {
+                  "message": "$folderErrorText",
+                  "actionRequired": true,
+                  "spawnFailureReason": "agent_folder_unreachable"
+                }
+              },
+              {
+                "id": "agent-folder-stored",
+                "serverId": "srv-1",
+                "name": "folder-stored",
+                "displayName": "Folder Stored",
+                "status": "inactive",
+                "runtime": "antigravity",
+                "lastRuntimeError": {
+                  "message": "$folderErrorText",
+                  "actionRequired": true,
+                  "spawnFailureReason": "agent_folder_unreachable"
+                }
+              }
+            ]
+            """.trimIndent()
+        val (store, registry) = storeWithAgents(body)
+        store.refreshMembers(serverId, force = true, reason = "test")
+        registry.apply(
+            owner,
+            MemberPresenceUpdated(
+                memberId = MemberId("agent-folder-live"),
+                presence = Presence.Offline,
+                kind = MemberKind.Agent,
+                agentStatus = AgentStatus.Offline,
+                statusLabel = folderErrorText,
+                detailKind = AgentActivityDetailKindRuntimeUnavailable,
+                serverSeq = null,
+            ),
+            registry.writeGeneration,
+            transport,
+        )
+
+        for (agentId in listOf("agent-folder-live", "agent-folder-stored")) {
+            val status = assertNotNull(store.currentMemberStatus(serverId, agentId))
+            assertEquals(AgentStatus.Error, status.status, agentId)
+            assertEquals(AgentActivityDetailKindRuntimeUnavailable, status.detailKind, agentId)
+            val attention = assertIs<AgentAttention.StartFailure>(status.attention, agentId)
+            assertEquals("agent_folder_unreachable", attention.spawnFailure.reason)
+            assertTrue(attention.spawnFailure.autoRestartPaused)
+
+            val indicator = status.toRaftAgentStatusIndicatorState()
+            assertEquals(AgentStatus.Error, indicator.status, agentId)
+            assertEquals(RaftColor.AccentOrange, indicator.color, agentId)
+            assertEquals(attention, indicator.attention, agentId)
+            assertEquals(RaftColor.AccentOrange, indicator.withoutActivityDetail().color, agentId)
+            assertEquals(attention, indicator.withoutActivityDetail().attention, agentId)
+        }
     }
 
     @Test

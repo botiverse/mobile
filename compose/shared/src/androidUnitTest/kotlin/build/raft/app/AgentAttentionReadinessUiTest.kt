@@ -359,6 +359,146 @@ class AgentAttentionReadinessUiTest {
         }
 
     @Test
+    fun profileStoredAgentFolderUnreachableShowsFolderChipPausedCopyAndRetryWithoutChangeModel() =
+        runRobolectricComposeUiTest {
+            val daemonDetail = "This agent's folder on this Computer could not be reached."
+            val state =
+                SharedServerMemberStatus(
+                    status = AgentStatus.Offline,
+                    presence = Presence.Offline,
+                    runtime = "antigravity",
+                    model = "gemini-4-neon",
+                    external = false,
+                    lastRuntimeErrorSpawnFailureReason = "agent_folder_unreachable",
+                    lastRuntimeErrorMessage = daemonDetail,
+                    lifecycleStatus = "inactive",
+                ).toRaftAgentStatusIndicatorState()
+
+            setContent {
+                RaftDesignSystemTheme {
+                    Column(Modifier.fillMaxSize()) {
+                        MembersAgentProfileHeader(
+                            member = agentMember(),
+                            summary = AgentDetailSummary(id = "agent-muse", name = "muse", displayName = "Muse", runtime = "antigravity", model = "gemini-4-neon"),
+                            canEdit = true,
+                            agentStatusObservedState = state,
+                            agentStatusIndicatorState = state,
+                            onChangeAvatar = {},
+                            showActivityDetail = true,
+                            onChangeModel = {},
+                            onRetry = {},
+                        )
+                    }
+                }
+            }
+
+            onNode(
+                hasAnyAncestor(hasTestTag(AgentReadinessTestTags.ProfileChip)) and hasText("Folder unreachable"),
+                useUnmergedTree = true,
+            ).assertExists()
+            onNodeWithTag(AgentSpawnFailureStatusTestTags.Text, useUnmergedTree = true)
+                .assertTextEquals(
+                    "$daemonDetail — automatic wakes are paused until the folder is reachable on this computer and you restart the agent",
+                )
+            onNode(
+                hasAnyAncestor(hasTestTag(AgentStatusRetryTestTags.Row)) and hasTestTag(AgentStatusRetryTestTags.Retry),
+                useUnmergedTree = true,
+            ).assertIsDisplayed()
+            onAllNodesWithTag(AgentSpawnFailureStatusTestTags.ChangeModel, useUnmergedTree = true).assertCountEquals(0)
+        }
+
+    @Test
+    fun profileStoredAgentFolderUnreachableLocalizesToSimplifiedChinese() =
+        runRobolectricComposeUiTest {
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            val daemonDetail = "This agent's folder on this Computer could not be reached."
+            val state =
+                SharedServerMemberStatus(
+                    status = AgentStatus.Offline,
+                    presence = Presence.Offline,
+                    runtime = "antigravity",
+                    model = "gemini-4-neon",
+                    external = false,
+                    lastRuntimeErrorSpawnFailureReason = "agent_folder_unreachable",
+                    lastRuntimeErrorMessage = daemonDetail,
+                    lifecycleStatus = "inactive",
+                ).toRaftAgentStatusIndicatorState()
+
+            setContent {
+                RaftDesignSystemTheme {
+                    Column(Modifier.fillMaxSize()) {
+                        MembersAgentProfileHeader(
+                            member = agentMember(),
+                            summary = AgentDetailSummary(id = "agent-muse", name = "muse", displayName = "Muse", runtime = "antigravity", model = "gemini-4-neon"),
+                            canEdit = true,
+                            agentStatusObservedState = state,
+                            agentStatusIndicatorState = state,
+                            onChangeAvatar = {},
+                            showActivityDetail = true,
+                            onChangeModel = {},
+                            onRetry = {},
+                        )
+                    }
+                }
+            }
+
+            onNode(
+                hasAnyAncestor(hasTestTag(AgentReadinessTestTags.ProfileChip)) and hasText("无法访问目录"),
+                useUnmergedTree = true,
+            ).assertExists()
+            onNodeWithTag(AgentSpawnFailureStatusTestTags.Text, useUnmergedTree = true)
+                .assertTextEquals(
+                    "$daemonDetail——已暂停自动唤醒，等这台计算机上的目录可访问并手动重启 Agent 后恢复",
+                )
+        }
+
+    @Test
+    fun profileStoredAgentFolderUnreachableWithBlankDetailOmitsDanglingSublineAndKeepsChipAndRetry() =
+        runRobolectricComposeUiTest {
+            val state =
+                SharedServerMemberStatus(
+                    status = AgentStatus.Offline,
+                    presence = Presence.Offline,
+                    runtime = "antigravity",
+                    model = "gemini-4-neon",
+                    external = false,
+                    lastRuntimeErrorSpawnFailureReason = "agent_folder_unreachable",
+                    lastRuntimeErrorMessage = null,
+                    lifecycleStatus = "inactive",
+                ).toRaftAgentStatusIndicatorState()
+
+            setContent {
+                RaftDesignSystemTheme {
+                    Column(Modifier.fillMaxSize()) {
+                        MembersAgentProfileHeader(
+                            member = agentMember(),
+                            summary = AgentDetailSummary(id = "agent-muse", name = "muse", displayName = "Muse", runtime = "antigravity", model = "gemini-4-neon"),
+                            canEdit = true,
+                            agentStatusObservedState = state,
+                            agentStatusIndicatorState = state,
+                            onChangeAvatar = {},
+                            showActivityDetail = true,
+                            onChangeModel = {},
+                            onRetry = {},
+                        )
+                    }
+                }
+            }
+
+            onNode(
+                hasAnyAncestor(hasTestTag(AgentReadinessTestTags.ProfileChip)) and hasText("Folder unreachable"),
+                useUnmergedTree = true,
+            ).assertExists()
+            onAllNodesWithTag(AgentSpawnFailureStatusTestTags.Text, useUnmergedTree = true).assertCountEquals(0)
+            onAllNodesWithTag(AgentAttentionTestTags.ProfileStartFailureDetail, useUnmergedTree = true).assertCountEquals(0)
+            onNode(
+                hasAnyAncestor(hasTestTag(AgentStatusRetryTestTags.Row)) and hasTestTag(AgentStatusRetryTestTags.Retry),
+                useUnmergedTree = true,
+            ).assertIsDisplayed()
+            onAllNodesWithTag(AgentSpawnFailureStatusTestTags.ChangeModel, useUnmergedTree = true).assertCountEquals(0)
+        }
+
+    @Test
     fun profileStoredSessionNeedsResetShowsNeedsRestartChangeModelAndNoRetryBeforeActivityLoads() =
         runRobolectricComposeUiTest {
             val state =

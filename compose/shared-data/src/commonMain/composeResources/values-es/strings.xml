@@ -5825,6 +5825,7 @@
     <string name="agent_status_runtime_sign_in_short">Hay que iniciar sesión</string>
     <string name="agent_status_attention_model_unavailable">Modelo no disponible</string>
     <string name="agent_status_attention_needs_restart">Hay que reiniciar</string>
+    <string name="agent_status_attention_folder_unreachable">Carpeta inaccesible</string>
     <string name="agent_status_attention_with_detail">%1$s: %2$s</string>
     <string name="agent_status_runtime_sign_in_detail">%1$s no puede iniciarse hasta que %2$s tenga la sesión iniciada en %3$s. Inicia sesión allí o cambia %1$s a otro runtime.</string>
     <string name="agent_status_credential_plan_model">El plan no incluye %1$s</string>
@@ -5891,6 +5892,7 @@
     <string name="agent_status_repeated_failure_paused">Tras iniciarse, falló varias veces de la misma manera: las activaciones automáticas están en pausa; Raft volverá a intentarlo por sí solo más tarde. Reinicia el agente para intentarlo ahora</string>
     <string name="agent_status_repeated_failure_paused_at">Tras iniciarse, falló varias veces de la misma manera: las activaciones automáticas están en pausa; Raft volverá a intentarlo por sí solo (próximo intento: %1$s). Reinicia el agente para intentarlo ahora</string>
     <string name="agent_status_session_needs_reset">El contexto es demasiado grande y reducirlo automáticamente no lo resolvió. Restablece la sesión y reinicia; si un mensaje es muy grande por sí solo, cambia a un modelo con un contexto más grande o separa el contenido en partes.</string>
+    <string name="agent_status_agent_folder_unreachable_paused">%1$s: las activaciones automáticas están en pausa hasta que se pueda acceder a la carpeta en esta computadora y reinicies el agente</string>
     <string name="agent_status_start_timeout_paused">%1$s: las activaciones automáticas están en pausa; Raft volverá a intentarlo por sí solo más tarde. Reinicia el agente o cambia su modelo para reanudarlo ahora</string>
     <string name="agent_status_start_timeout_paused_at">%1$s: las activaciones automáticas están en pausa; Raft volverá a intentarlo por sí solo (próximo intento: %2$s). Reinicia el agente o cambia su modelo para reanudarlo ahora</string>
     <string name="agent_runtime_error_billing_exhausted">Saldo insuficiente en el servicio de modelos</string>

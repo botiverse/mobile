@@ -35,6 +35,7 @@ internal fun agentStartFailureAttentionShortRes(reason: String?): StringResource
         "model_unsupported" -> Res.string.agent_status_attention_model_unavailable
         "runtime_login_required" -> Res.string.agent_status_runtime_sign_in_short
         "session_needs_reset" -> Res.string.agent_status_attention_needs_restart
+        "agent_folder_unreachable" -> Res.string.agent_status_attention_folder_unreachable
         else -> Res.string.agent_readiness_generic_title
     }
 
