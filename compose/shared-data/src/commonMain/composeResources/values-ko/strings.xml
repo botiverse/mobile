@@ -8504,4 +8504,15 @@
     <string name="thread_otter_pose">수달 %1$d</string>
     <string name="thread_otter_original">원본 보기</string>
     <string name="thread_otter_saved">즐겨찾는 표정</string>
+    <string name="settings_controller_ptt_title">게임 컨트롤러 눌러서 말하기</string>
+    <string name="settings_controller_ptt_description">연결된 게임 컨트롤러 버튼을 누른 채 휴대폰 또는 헤드셋 마이크로 음성 입력을 사용합니다.</string>
+    <string name="settings_controller_ptt_enabled_title">컨트롤러 눌러서 말하기</string>
+    <string name="settings_controller_ptt_auto_send_title">버튼을 놓으면 자동 전송</string>
+    <string name="settings_controller_ptt_auto_send_description">버튼을 놓으면 변환된 텍스트를 자동으로 전송합니다. 끄면 입력창 초안으로 유지됩니다.</string>
+    <string name="settings_controller_ptt_button_title">트리거 버튼</string>
+    <string name="settings_controller_ptt_button_default">기본값(C / Share / Options)</string>
+    <string name="settings_controller_ptt_bind_waiting">지정할 컨트롤러 버튼을 누르세요…</string>
+    <string name="settings_controller_ptt_bind_action">컨트롤러 버튼 지정</string>
+    <string name="settings_controller_ptt_bind_cancel">지정 취소</string>
+    <string name="settings_controller_ptt_reset_action">기본값으로 재설정</string>
 </resources>

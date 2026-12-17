@@ -8505,4 +8505,15 @@
     <string name="thread_otter_pose">水獭 %1$d</string>
     <string name="thread_otter_original">查看原图</string>
     <string name="thread_otter_saved">收藏的表情</string>
+    <string name="settings_controller_ptt_title">手柄按住说话</string>
+    <string name="settings_controller_ptt_description">按住已连接游戏手柄的按键，使用手机或耳机麦克风语音输入。</string>
+    <string name="settings_controller_ptt_enabled_title">启用手柄按住说话</string>
+    <string name="settings_controller_ptt_auto_send_title">松开后自动发送</string>
+    <string name="settings_controller_ptt_auto_send_description">松开手柄按键后自动发送转写文本；关闭则仅保留在输入框草稿中。</string>
+    <string name="settings_controller_ptt_button_title">触发按键</string>
+    <string name="settings_controller_ptt_button_default">默认（C 键 / Share / Options）</string>
+    <string name="settings_controller_ptt_bind_waiting">请按下手柄上的任意按键进行绑定…</string>
+    <string name="settings_controller_ptt_bind_action">绑定手柄按键</string>
+    <string name="settings_controller_ptt_bind_cancel">取消绑定</string>
+    <string name="settings_controller_ptt_reset_action">恢复默认</string>
 </resources>

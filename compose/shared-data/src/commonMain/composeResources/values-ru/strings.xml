@@ -8504,4 +8504,15 @@
     <string name="thread_otter_pose">Выдра %1$d</string>
     <string name="thread_otter_original">Открыть изображение</string>
     <string name="thread_otter_saved">Избранное</string>
+    <string name="settings_controller_ptt_title">Рация с геймпада</string>
+    <string name="settings_controller_ptt_description">Удерживайте кнопку подключённого геймпада для голосового ввода через микрофон телефона или гарнитуры.</string>
+    <string name="settings_controller_ptt_enabled_title">Голосовой ввод по удержанию с геймпада</string>
+    <string name="settings_controller_ptt_auto_send_title">Автоотправка при отпускании</string>
+    <string name="settings_controller_ptt_auto_send_description">Автоматически отправлять надиктованный текст после отпускания кнопки. Отключите, чтобы оставлять его в черновике.</string>
+    <string name="settings_controller_ptt_button_title">Кнопка активации</string>
+    <string name="settings_controller_ptt_button_default">По умолчанию (C / Share / Options)</string>
+    <string name="settings_controller_ptt_bind_waiting">Нажмите любую кнопку на геймпаде для назначения…</string>
+    <string name="settings_controller_ptt_bind_action">Назначить кнопку геймпада</string>
+    <string name="settings_controller_ptt_bind_cancel">Отменить назначение</string>
+    <string name="settings_controller_ptt_reset_action">Сбросить по умолчанию</string>
 </resources>

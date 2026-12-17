@@ -30,6 +30,7 @@ import build.raft.app.RaftInputFocusOwnerRegistry
 import build.raft.app.ThreadComposerEditorOwner
 import build.raft.app.ThreadComposerQuoteController
 import build.raft.app.ThreadComposerSuggestionSelectionDispatcher
+import build.raft.app.data.VoiceDictationSessionMode
 import build.raft.app.data.VoiceDictationStopReason
 import build.raft.app.data.VoiceDictationTextRange
 import build.raft.app.data.VoiceDictationV2Controller
@@ -415,6 +416,7 @@ internal fun startThreadComposerVoiceDictation(
     onQuoteBlockIdChanged: (String?) -> Unit,
     onEmitChange: (String) -> Unit,
     deferStartMode: Boolean = false,
+    mode: VoiceDictationSessionMode = VoiceDictationSessionMode.Tap,
     isComposerFocused: Boolean = true,
     onRequestFocusWithoutKeyboard: ((segmentedBlockId: String?, selStart: Int, selEnd: Int) -> Unit)? = null,
 ) {
@@ -480,6 +482,7 @@ internal fun startThreadComposerVoiceDictation(
         draftAfter = draftAfter,
         contactHints = contactHints,
         conversationText = conversationText,
+        mode = mode,
         deferStartMode = deferStartMode,
         targetKey = targetBlockId,
         reusablePermitEnabled = host.reusablePermitEnabled,

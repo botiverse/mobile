@@ -102,7 +102,9 @@ import build.raft.app.components.raftControlSurface
 import build.raft.app.components.raftLookOverlaySurface
 import build.raft.app.data.RaftComposerSendKey
 import build.raft.app.data.SharedMembersLoadStatus
+import build.raft.app.data.VoiceDictationSessionMode
 import build.raft.app.data.VoiceDictationStopReason
+import build.raft.app.voice.ThreadComposerGameControllerPushToTalkEffect
 import build.raft.app.displaySizeLabel
 import build.raft.app.format.RaftFormat
 import build.raft.app.localized
@@ -3552,15 +3554,17 @@ private fun ThreadComposerContentLeafBody(
     }
     val composerEnabled = state.enabled && surface.sendChannelId != null
     val hasReplyTextForSend = if (isSegmentedQuoteComposer) quoteController.hasReplyText else text.isNotBlank()
-    val canSend =
+    val composerAcceptsSend =
         composerEnabled &&
-            !voiceSubmitFlush.awaitingSubmitFlush &&
             state.composerMode != "sending" &&
             state.composerMode != "uploading" &&
             state.composerMode != "no_permission" &&
             !state.pendingAttachments.hasFailedThreadAttachmentUpload() &&
             !state.pendingAttachments.hasRemovingThreadAttachment() &&
-            !state.pendingAttachments.hasDiscardFailedThreadAttachment() &&
+            !state.pendingAttachments.hasDiscardFailedThreadAttachment()
+    val canSend =
+        composerAcceptsSend &&
+            !voiceSubmitFlush.awaitingSubmitFlush &&
             (hasReplyTextForSend || state.pendingAttachments.isNotEmpty())
     val activeComposerSendKey =
         threadComposerActiveSendKey(
@@ -4053,6 +4057,56 @@ private fun ThreadComposerContentLeafBody(
         }
         return false
     }
+    fun startComposerVoiceDictation(
+        deferStartMode: Boolean,
+        mode: VoiceDictationSessionMode = VoiceDictationSessionMode.Tap,
+    ) {
+        startThreadComposerVoiceDictation(
+            host = currentVoiceDictationHost,
+            composerEnabled = composerEnabled,
+            editorOwner = editorOwner,
+            quoteController = quoteController,
+            suggestionSelectionDispatcher = suggestionSelectionDispatcher,
+            onQuoteBlockIdChanged = { voiceDictationQuoteBlockId = it },
+            onEmitChange = { nextText -> currentOnEvent("change", nextText, currentAsTask, null) },
+            deferStartMode = deferStartMode,
+            mode = mode,
+            isComposerFocused = focused,
+            onRequestFocusWithoutKeyboard = { segmentedBlockId, selStart, selEnd ->
+                focusThreadComposerForVoiceDictation(
+                    focusCoordinator = focusCoordinator,
+                    targetKey = composerFocusTargetKey,
+                    region = focusRegion,
+                    modalToken = focusModalToken,
+                    focusOwnerRegistry = focusOwnerRegistry,
+                    composerFocusScope = composerFocusScope,
+                    composerKeyboardIntent = composerKeyboardIntent,
+                    composerFocusRequester = composerFocusRequester,
+                    quoteController = quoteController,
+                    segmentedBlockId = segmentedBlockId,
+                    selStart = selStart,
+                    selEnd = selEnd,
+                )
+            },
+        )
+    }
+
+    ThreadComposerGameControllerPushToTalkEffect(
+        voiceDictationHost = voiceDictationHost,
+        voiceSubmitFlush = voiceSubmitFlush,
+        instanceId = state.instanceId,
+        editorOwner = editorOwner,
+        composerEnabled = composerEnabled,
+        canSend = { composerAcceptsSend },
+        onStartVoiceDictation = {
+            startComposerVoiceDictation(
+                deferStartMode = false,
+                mode = VoiceDictationSessionMode.Hold,
+            )
+        },
+        onSendComposerMessage = { sendComposerMessage() },
+    )
+
     val composerKeyboardActions =
         if (composerUsesImeAction) {
             KeyboardActions(onSend = { handleKeyboardSend(fromHardwareEnter = this === RaftHardwareEnterKeyboardActionScope) })
@@ -4737,33 +4791,7 @@ private fun ThreadComposerContentLeafBody(
                         },
                         voiceDictationHost = voiceDictationHost,
                         onStartVoiceDictation = { deferStartMode ->
-                            startThreadComposerVoiceDictation(
-                                host = currentVoiceDictationHost,
-                                composerEnabled = composerEnabled,
-                                editorOwner = editorOwner,
-                                quoteController = quoteController,
-                                suggestionSelectionDispatcher = suggestionSelectionDispatcher,
-                                onQuoteBlockIdChanged = { voiceDictationQuoteBlockId = it },
-                                onEmitChange = { nextText -> currentOnEvent("change", nextText, currentAsTask, null) },
-                                deferStartMode = deferStartMode,
-                                isComposerFocused = focused,
-                                onRequestFocusWithoutKeyboard = { segmentedBlockId, selStart, selEnd ->
-                                    focusThreadComposerForVoiceDictation(
-                                        focusCoordinator = focusCoordinator,
-                                        targetKey = composerFocusTargetKey,
-                                        region = focusRegion,
-                                        modalToken = focusModalToken,
-                                        focusOwnerRegistry = focusOwnerRegistry,
-                                        composerFocusScope = composerFocusScope,
-                                        composerKeyboardIntent = composerKeyboardIntent,
-                                        composerFocusRequester = composerFocusRequester,
-                                        quoteController = quoteController,
-                                        segmentedBlockId = segmentedBlockId,
-                                        selStart = selStart,
-                                        selEnd = selEnd,
-                                    )
-                                },
-                            )
+                            startComposerVoiceDictation(deferStartMode = deferStartMode)
                         },
                         canExpandComposer = canExpandComposer,
                         onExpandToggle = {

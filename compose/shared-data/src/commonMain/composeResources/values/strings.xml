@@ -8506,4 +8506,15 @@
     <string name="thread_otter_pose">Otter %1$d</string>
     <string name="thread_otter_original">Open image</string>
     <string name="thread_otter_saved">Favorite poses</string>
+    <string name="settings_controller_ptt_title">Game controller push-to-talk</string>
+    <string name="settings_controller_ptt_description">Hold a connected game controller button to dictate with your phone or headset microphone.</string>
+    <string name="settings_controller_ptt_enabled_title">Controller push-to-talk</string>
+    <string name="settings_controller_ptt_auto_send_title">Auto-send on release</string>
+    <string name="settings_controller_ptt_auto_send_description">Send the dictated text automatically when you release the button. Turn off to keep it in the draft.</string>
+    <string name="settings_controller_ptt_button_title">Trigger button</string>
+    <string name="settings_controller_ptt_button_default">Default (C / Share / Options)</string>
+    <string name="settings_controller_ptt_bind_waiting">Press any controller button to bind…</string>
+    <string name="settings_controller_ptt_bind_action">Bind controller button</string>
+    <string name="settings_controller_ptt_bind_cancel">Cancel binding</string>
+    <string name="settings_controller_ptt_reset_action">Reset to default</string>
 </resources>
