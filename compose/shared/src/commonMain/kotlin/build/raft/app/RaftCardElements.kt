@@ -75,6 +75,7 @@ import build.raft.app.data.RaftAppLinkCardElement
 import build.raft.app.data.RaftAppLinkTextTone
 import build.raft.app.data.appLinkDomain
 import build.raft.app.data.actionCardScopeGroupLabel
+import build.raft.app.data.cardCodePoints
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.renderActionCardMsg
 import build.raft.app.data.renderActionCardMsgParts
@@ -765,19 +766,61 @@ internal fun actionCardEntityMention(ref: ActionCardSpecEntityRef, context: Raft
     }
 }
 
-/** Question answer lines whose chosen option (`answer` param) renders semibold (slock #17489). */
+/** Question answer lines whose chosen option (`answer` param) renders semibold (slock #17489, #19400). */
 internal val ACTION_CARD_QUESTION_ANSWERED_KEYS: Set<String> =
-    setOf("actionCard.question.answeredLine", "actionCard.question.answeredMore")
+    setOf(
+        "actionCard.question.answeredLine",
+        "actionCard.question.answeredMore",
+        "actionCard.question.answeredLineFrom",
+        "actionCard.question.answeredMoreFrom",
+    )
 
-/** All server-built question answer / record line keys (web `ANSWER_LINE_KEYS`, slock #17489). */
+/** Record-line keys for answers sent from another server on a joint channel (`slock#19400`, `#triage:#906`). */
+internal val ACTION_CARD_QUESTION_ANSWER_FROM_KEYS: Set<String> =
+    setOf(
+        "actionCard.question.answeredLineFrom",
+        "actionCard.question.answeredMoreFrom",
+        "actionCard.question.wroteLineFrom",
+        "actionCard.question.skippedLineFrom",
+    )
+
+/** All server-built question answer / record line keys (web `ANSWER_LINE_KEYS`, slock #17489, #19400). */
 internal val ACTION_CARD_QUESTION_ANSWER_LINE_KEYS: Set<String> =
-    ACTION_CARD_QUESTION_ANSWERED_KEYS + setOf("actionCard.question.wroteLine", "actionCard.question.skippedLine")
+    ACTION_CARD_QUESTION_ANSWERED_KEYS +
+        setOf(
+            "actionCard.question.wroteLine",
+            "actionCard.question.skippedLine",
+            "actionCard.question.wroteLineFrom",
+            "actionCard.question.skippedLineFrom",
+        )
+
+/** Max Unicode code points for a question card record line's `{server}` param (`slock#19400` `clip(server, 80)`). */
+internal const val ACTION_CARD_QUESTION_ANSWER_SERVER_MAX_CODE_POINTS: Int = 80
 
 /**
- * Renders a question answer or record line (`slock#17489`, raft-design `questions.md`): the person
- * is named in plain weight as prose (no chip, no semibold); in `"Ava answered Tue 10:00"` (and its
- * `"+2"`) only the chosen option (`answer` param) is semibold, while `"Ava wrote: …"` and
- * `"Ava didn't answer"` stay plain.
+ * Clips [value] to at most [maxCodePoints] Unicode code points with a trailing `…`, matching
+ * `slock` `actionCardSpecBuilder.ts` `clip()`.
+ */
+internal fun clipActionCardCodePoints(value: String, maxCodePoints: Int): String {
+    if (maxCodePoints <= 0) return ""
+    if (cardCodePoints(value) <= maxCodePoints) return value
+    val keep = maxCodePoints - 1
+    var count = 0
+    var index = 0
+    while (index < value.length && count < keep) {
+        val ch = value[index]
+        index += if (ch.isHighSurrogate() && index + 1 < value.length && value[index + 1].isLowSurrogate()) 2 else 1
+        count++
+    }
+    return value.substring(0, index) + "…"
+}
+
+/**
+ * Renders a question answer or record line (`slock#17489`, `slock#19400`, raft-design `questions.md`):
+ * the person (`user` entity ref) and any remote server name (`server` param, clipped to 80 code
+ * points) render in plain weight as prose (no chip, no semibold); in `"Ava answered Tue 10:00"`,
+ * `"Ava · from Lumen Labs answered Tue 10:00"`, and their `"+2"` twins only the chosen option
+ * (`answer` param) is semibold, while `"wrote"` and `"skipped"` lines stay plain.
  */
 internal fun actionCardAnswerMsgText(
     msg: ActionCardSpecMsg,
@@ -785,6 +828,7 @@ internal fun actionCardAnswerMsgText(
     answerBoldColor: Color = Color.Unspecified,
 ): AnnotatedString {
     val boldAnswer = msg.key in ACTION_CARD_QUESTION_ANSWERED_KEYS
+    val clipServer = msg.key in ACTION_CARD_QUESTION_ANSWER_FROM_KEYS
     return buildAnnotatedString {
         renderActionCardMsgParts(msg, context.displayLocale).forEach { part ->
             when (part) {
@@ -793,6 +837,8 @@ internal fun actionCardAnswerMsgText(
                         withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = answerBoldColor)) {
                             append(part.text)
                         }
+                    } else if (clipServer && part.paramName == "server") {
+                        append(clipActionCardCodePoints(part.text, ACTION_CARD_QUESTION_ANSWER_SERVER_MAX_CODE_POINTS))
                     } else {
                         append(part.text)
                     }
