@@ -71,7 +71,6 @@ import build.raft.app.raftFloatingContentClickTarget
 import build.raft.app.raftMemberAvatarCacheSubject
 import build.raft.app.members.EmptyRaftMemberAvatarResolver
 import build.raft.app.members.LocalRaftJointActorSurface
-import build.raft.app.members.RaftMemberAvatarResolver
 import build.raft.app.members.rememberRaftJointActor
 import build.raft.app.members.rememberRaftMemberAvatarPending
 import build.raft.app.members.rememberRaftMemberAvatarWireValue
