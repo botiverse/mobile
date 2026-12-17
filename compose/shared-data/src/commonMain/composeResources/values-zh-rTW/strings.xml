@@ -6023,8 +6023,8 @@
     <string name="settings_computers_private_network_description">這台電腦的「擁有者」是本伺服器的擁有者或管理員，因此這台電腦上的 Agent 可以透過私人位址存取這些應用程式。</string>
     <string name="settings_computers_private_network_not_applied">這台電腦上的 Agent 無法透過私人位址存取這些應用程式。必須在本頁將「擁有者」設為本伺服器的擁有者或管理員。</string>
     <string name="settings_computers_private_network_ranges">位址範圍：%1$s</string>
-    <string name="settings_computers_private_network_allowed_by">由 %1$s 於 %2$s 允許。</string>
-    <string name="settings_computers_private_network_allowed_on">於 %1$s 允許。</string>
+    <string name="settings_computers_private_network_allowed_by">由 %1$s 於 %2$s允許。</string>
+    <string name="settings_computers_private_network_allowed_on">於 %1$s允許。</string>
     <string name="settings_computers_owner_dialog_title">轉移擁有者</string>
     <string name="settings_computers_owner_dialog_description">Raft 會將一個人記錄為 %1$s 的擁有者。請選擇是誰，或將它設為公用、不設擁有者。</string>
     <string name="settings_computers_owner_dialog_choice_person">此伺服器中的一位成員</string>
