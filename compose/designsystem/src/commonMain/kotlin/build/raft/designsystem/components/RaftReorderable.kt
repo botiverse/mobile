@@ -26,6 +26,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.isOutOfBounds
 import androidx.compose.ui.input.pointer.pointerInput
@@ -67,7 +68,8 @@ object RaftReorderDefaults {
 
     /**
      * dnd-kit's `activationConstraint: { distance: 6 }` (web SortableRailTabs): in a list that
-     * doesn't scroll, a pointer that moves this far drags the row at once, no hold needed.
+     * doesn't scroll, a mouse or stylus that moves this far drags the row at once, no hold needed.
+     * A finger always waits the [HoldMillis] hold (raft-ui: every touch drag waits the hold).
      */
     val DragDistance: Dp = 6.dp
 
@@ -453,10 +455,12 @@ fun Modifier.raftReorderableViewport(state: RaftReorderState, scrollState: Scrol
  * clicks nothing. Screen readers get [moveUpLabel] / [moveDownLabel] actions. Put it first on
  * the row's modifier, before its click.
  *
- * [dragDistance], for a column that doesn't scroll (the app rail): a pointer (finger or mouse)
- * that moves that far lifts the row at once, as web dnd-kit's distance constraint, and the hold
- * still lifts it too; events another handler consumed (a long-press tooltip) don't end it.
- * Without it a move past [RaftReorderDefaults.HoldSlop] is a scroll and lifts nothing.
+ * [dragDistance], for a column that doesn't scroll (the app rail): a mouse or stylus that moves
+ * that far lifts the row at once, as web dnd-kit's distance constraint, and the hold still lifts
+ * it too; events another handler consumed (a long-press tooltip) don't end the hold. A finger
+ * never lifts by distance: it waits the hold, and a move past [RaftReorderDefaults.HoldSlop]
+ * before it ends it (#proj-mobile:#705). Without [dragDistance] a move past the slop is a scroll
+ * and lifts nothing, whatever the pointer.
  *
  * In a Row ([RaftReorderState.orientation] horizontal) [moveUpLabel] moves the tile one place
  * toward the start and [moveDownLabel] toward the end (pass "Move left" / "Move right" for a
@@ -512,6 +516,8 @@ fun Modifier.raftReorderableItem(
                 // The slop is measured on the screen: once the list scrolls, the row moves with
                 // the finger, so the finger barely moves on the row.
                 val downRoot = root(down.position) ?: down.position
+                // Only a mouse or stylus lifts by distance; a finger waits the hold (#705).
+                val instantLift = liftDistance?.takeIf { down.type != PointerType.Touch }
                 // The hold: a lift, a move past the slop, a second finger or a consumed event
                 // ends it; nothing here is consumed, so taps and scrolls
                 // stay the row's and the list's.
@@ -525,11 +531,11 @@ fun Modifier.raftReorderableItem(
                             if (!change.pressed || (change.isConsumed && liftDistance == null)) break
                             val at = root(change.position) ?: change.position
                             val moved = (at - downRoot).getDistance()
-                            if (liftDistance != null && moved > liftDistance) {
+                            if (instantLift != null && moved > instantLift) {
                                 held = true
                                 break
                             }
-                            if (liftDistance == null && moved > slop) break
+                            if (instantLift == null && moved > slop) break
                         }
                     }
                 } catch (_: PointerEventTimeoutCancellationException) {

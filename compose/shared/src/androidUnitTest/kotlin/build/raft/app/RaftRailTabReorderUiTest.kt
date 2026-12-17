@@ -14,6 +14,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTouchInput
 import build.raft.app.shell.RaftBottomTabItemPayload
 import build.raft.app.shell.RaftNavigationRailTabBar
@@ -31,7 +32,8 @@ import org.robolectric.annotation.Config
 /**
  * The rail's tabs reordered on a real composition, wired as SettingsHomePage wires them (the
  * order the rail reports goes back in as its items): a tap opens the tab and moves nothing; a
- * finger or a mouse dragged past 6dp moves the tab and opens nothing. mdpi: 1dp = 1px, so an
+ * mouse dragged past 6dp moves the tab and opens nothing; a finger must hold 500ms first, and a
+ * finger swiped without the hold moves nothing (#proj-mobile:#705). mdpi: 1dp = 1px, so an
  * item's slot is 40 + 6.
  */
 @OptIn(ExperimentalTestApi::class)
@@ -57,7 +59,7 @@ class RaftRailTabReorderUiTest {
         }
 
     @Test
-    fun aFingerDraggedPastTheThresholdMovesTheTabAndOpensNothing() =
+    fun aFingerSwipedWithoutTheHoldMovesNothing() =
         runRobolectricComposeUiTest {
             setContent { Rail() }
 
@@ -67,6 +69,46 @@ class RaftRailTabReorderUiTest {
                 moveBy(Offset(0f, 46f))
                 moveBy(Offset(0f, 46f))
                 up()
+            }
+            waitForIdle()
+
+            assertEquals(emptyList(), commits)
+            assertEquals(emptyList(), selected)
+            assertTrue(tab("home").top() < tab("activity").top(), "the swiped tab stays in its slot")
+        }
+
+    @Test
+    fun aFingerHeldThenDraggedMovesTheTabAndOpensNothing() =
+        runRobolectricComposeUiTest {
+            setContent { Rail() }
+
+            tab("home").performTouchInput {
+                down(center)
+                advanceEventTime(600)
+                moveBy(Offset(0f, 8f))
+                moveBy(Offset(0f, 46f))
+                moveBy(Offset(0f, 46f))
+                up()
+            }
+            waitForIdle()
+
+            assertEquals(listOf(listOf("activity", "tasks", "home", "members")), commits)
+            assertEquals(emptyList(), selected)
+            assertTrue(tab("home").top() > tab("tasks").top(), "the dropped tab shows in its new slot")
+        }
+
+    @Test
+    fun aMouseDraggedPastTheThresholdMovesTheTabAndOpensNothing() =
+        runRobolectricComposeUiTest {
+            setContent { Rail() }
+
+            tab("home").performMouseInput {
+                moveTo(center)
+                press()
+                moveBy(Offset(0f, 8f))
+                moveBy(Offset(0f, 46f))
+                moveBy(Offset(0f, 46f))
+                release()
             }
             waitForIdle()
 
@@ -83,6 +125,7 @@ class RaftRailTabReorderUiTest {
             // Dragging a fixed tab leaves the order unchanged.
             tab("home").performTouchInput {
                 down(center)
+                advanceEventTime(600)
                 moveBy(Offset(0f, 8f))
                 moveBy(Offset(0f, 92f))
                 up()
@@ -93,6 +136,7 @@ class RaftRailTabReorderUiTest {
             // Dragging a movable tab below fixed tabs reorders only the movable slice and preserves fixed prefixes.
             tab("tasks").performTouchInput {
                 down(center)
+                advanceEventTime(600)
                 moveBy(Offset(0f, 8f))
                 moveBy(Offset(0f, 46f))
                 up()
