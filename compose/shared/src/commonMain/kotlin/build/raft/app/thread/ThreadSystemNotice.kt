@@ -306,17 +306,18 @@ internal fun workerEndedNoticeLine(notice: WorkerEndedNotice): String {
         }
         is WorkerEndedNotice.Ended -> {
             val span = membersWorkerSpanText(notice.durationMs)
-            val note =
+            val rawNote = notice.note
+            val note: String =
                 when {
-                    notice.note == null -> stringResource(Res.string.member_activity_workers_event_ended_no_note)
+                    rawNote == null -> stringResource(Res.string.member_activity_workers_event_ended_no_note)
                     notice.noteTruncated ->
                         stringResource(
                             Res.string.worker_ended_notice_note_truncated,
-                            notice.note,
+                            rawNote,
                             WorkerEndedNoticeLimits.MAX_NOTE_LENGTH,
                             parent,
                         )
-                    else -> notice.note
+                    else -> rawNote
                 }
             val head =
                 when (notice.reason) {
