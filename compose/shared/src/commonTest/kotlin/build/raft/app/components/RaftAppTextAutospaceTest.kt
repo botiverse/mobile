@@ -28,7 +28,7 @@ import kotlinx.coroutines.runBlocking
 
 /**
  * #proj-mobile:#625: CJK/Latin auto spacing is drawn only when the server flag is on (unknown is
- * off) and the Appearance switch, off by default, is on.
+ * off) and the Appearance switch, on by default, is on.
  */
 class RaftAppTextAutospaceTest {
     private var now = 1_000L
@@ -139,16 +139,48 @@ class RaftAppTextAutospaceTest {
     }
 
     @Test
-    fun theSettingIsOffUntilTurnedOnAndIsKeptOnTheDevice() {
+    fun theSettingIsOnUntilTurnedOffAndIsKeptOnTheDevice() {
         val store = SyncTestPreferences()
+        assertTrue(RaftTextAutospacePreference.enabled { store })
+        RaftTextAutospacePreference.setEnabled(false) { store }
+        assertFalse(RaftTextAutospacePreference.enabled { store })
+        RaftTextAutospacePreference.resetForTest() // the next app start reads it back
         assertFalse(RaftTextAutospacePreference.enabled { store })
         RaftTextAutospacePreference.setEnabled(true) { store }
+        RaftTextAutospacePreference.resetForTest()
         assertTrue(RaftTextAutospacePreference.enabled { store })
-        RaftTextAutospacePreference.resetForTest() // the next app start reads it back
+    }
+
+    @Test
+    fun storageFailureFallsBackToDefaultOn() {
+        assertTrue(RaftTextAutospacePreference.enabled { error("storage unavailable") })
+    }
+
+    @Test
+    fun firstStartDefaultIsOnWithFlagOnAndRemoteFlagOffOverridesLocalTrue() = runBlocking {
+        val store = SyncTestPreferences()
+        val serverOn = flags(true)
+        serverOn.prefetch(server)
+        val serverOff = flags(false)
+        serverOff.prefetch(server)
+
+        // First start: local switch defaults to ON, so autospace is active when server flag is ON.
         assertTrue(RaftTextAutospacePreference.enabled { store })
+        assertSame(
+            RaftAppTextAutospace,
+            resolveRaftTextAutospace(flagOn = flagOn(serverOn), settingOn = RaftTextAutospacePreference.enabled { store }),
+        )
+        // Remote kill-switch: server flag OFF forces autospace OFF regardless of local true.
+        assertNull(
+            resolveRaftTextAutospace(flagOn = flagOn(serverOff), settingOn = RaftTextAutospacePreference.enabled { store }),
+        )
+        // Explicitly turning the local switch OFF persists across restart and disables autospace even while flag is ON.
         RaftTextAutospacePreference.setEnabled(false) { store }
         RaftTextAutospacePreference.resetForTest()
         assertFalse(RaftTextAutospacePreference.enabled { store })
+        assertNull(
+            resolveRaftTextAutospace(flagOn = flagOn(serverOn), settingOn = RaftTextAutospacePreference.enabled { store }),
+        )
     }
 
     @Test

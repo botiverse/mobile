@@ -36,7 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * - the server flag [MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY] for the session's current server
  *   (off when unresolved, missing, or without a session), then the diagnostics override;
  * - while the flag is on, the Settings > Appearance switch "Space between Chinese and English",
- *   stored on this device and off until someone turns it on ([RaftTextAutospacePreference]).
+ *   stored on this device and on until someone turns it off ([RaftTextAutospacePreference]).
  * [RaftDesignSystemTheme] provides the result as [LocalRaftTextAutospace].
  *
  * The language: Chrome puts a gap between an ideograph and narrow punctuation (`,` `.` `:` `!` `%`
@@ -63,7 +63,7 @@ internal fun resolveRaftTextAutospace(flagOn: Boolean, settingOn: Boolean, chine
 /** Whether [locale], the App's UI language, is Chinese, as Blink's `IsMacrolanguageChinese` reads `lang`. */
 internal fun isRaftChineseUi(locale: RaftFormatLocale): Boolean = locale.languageTag.substringBefore('-').equals("zh", ignoreCase = true)
 
-/** The Appearance switch "Space between Chinese and English": this device, off by default (#proj-mobile:db46169c). */
+/** The Appearance switch "Space between Chinese and English": this device, on by default (#proj-mobile:db46169c). */
 internal object RaftTextAutospacePreference {
     const val KEY: String = "mobile:text_autospace:enabled"
 
@@ -73,9 +73,9 @@ internal object RaftTextAutospacePreference {
     /** Read from storage once per process (plain cache). */
     private var stored: Boolean? = null
 
-    /** The switch: a storage failure reads off (the default). */
+    /** The switch: a storage failure reads on (the default). */
     fun enabled(store: () -> SharedPreferenceStore = ::raftSharedPreferenceStore): Boolean =
-        changed.value ?: stored ?: runCatching { store().getBoolean(KEY, false) }.getOrDefault(false).also { stored = it }
+        changed.value ?: stored ?: runCatching { store().getBoolean(KEY, true) }.getOrDefault(true).also { stored = it }
 
     /** [enabled], recomposing when the switch changes. */
     @Composable
