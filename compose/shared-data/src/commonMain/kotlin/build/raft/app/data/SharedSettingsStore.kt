@@ -991,7 +991,16 @@ class SharedSettingsDataSource(
         )
     },
     private val clearWebViewAuthStorage: suspend () -> Unit = { RaftWebViewAuthStorageHooks.clearAuthStorage?.invoke() },
+    /**
+     * Optional override for the strictly device-local app font size store (tests). Null uses
+     * [RaftAppFontSizeRuntime]. Never synced to or from the server.
+     */
+    private val appFontSizeStore: AppFontSizeLocalStore? = null,
 ) {
+    private fun readLocalAppFontSize(): String = appFontSizeStore?.read() ?: RaftAppFontSizeRuntime.selectedKey
+
+    private fun writeLocalAppFontSize(tierKey: String): String =
+        appFontSizeStore?.write(tierKey) ?: RaftAppFontSizeRuntime.select(tierKey)
     private var avatarCacheRuntime: RaftAvatarCacheRuntime? = null
     private var avatarCacheNativeCache: RaftAvatarNativeCache = UnsupportedRaftAvatarNativeCache
 
@@ -1650,14 +1659,26 @@ class SharedSettingsDataSource(
         return loadLanguageRegion()
     }
 
-    suspend fun loadAppearance(): DataResult<SettingsAppearanceSnapshot> =
-        settingsRepository?.getAppearanceSettings() ?: DataResult.Empty(EmptyReason.NoSettingsAvailable)
+    suspend fun loadAppearance(): DataResult<SettingsAppearanceSnapshot> {
+        val localFontSize = readLocalAppFontSize()
+        return when (val result = settingsRepository?.getAppearanceSettings() ?: DataResult.Empty(EmptyReason.NoSettingsAvailable)) {
+            is DataResult.Content ->
+                // Never overwrite device-local font size from a server response.
+                DataResult.Content(localFontSize.toSettingsAppearanceSnapshot(composerSendKey = result.data.composerSendKey))
+            else -> result
+        }
+    }
 
     suspend fun updateAppearance(
         request: SettingsAppearanceUpdateRequest
-    ): DataResult<SettingsAppearanceSnapshot> =
-        settingsRepository?.updateAppearanceSettings(request)
-            ?: DataResult.Empty(EmptyReason.NoSettingsAvailable)
+    ): DataResult<SettingsAppearanceSnapshot> {
+        // Strictly device-local: persist locally with ZERO network / repository calls.
+        val selectedKey = writeLocalAppFontSize(request.preferredMessageBodyFontSize)
+        val composerSendKey =
+            sessionStore.readSession()?.user?.composerSendKey?.let(RaftComposerSendKey::fromWire)
+                ?: RaftComposerSendKeyRuntime.sendKey
+        return DataResult.Content(selectedKey.toSettingsAppearanceSnapshot(composerSendKey = composerSendKey))
+    }
 
     suspend fun updateComposerSendKey(
         sendKey: RaftComposerSendKey
@@ -6514,7 +6535,7 @@ private fun StoredAuthSession?.toSharedSettingsHomeSnapshot(): SharedSettingsHom
             listOf(
                 nav(SharedSettingsDestination.Account, "Account", "Profile, email, password, connected accounts", this?.user?.bestDisplayName),
                 nav(SharedSettingsDestination.LanguageRegion, "Language & Region", "Language, timezone, translation", null),
-                nav(SharedSettingsDestination.Appearance, "Appearance", "Message font size and reading density", null),
+                nav(SharedSettingsDestination.Appearance, "Appearance", "Font size and display preferences", null),
                 nav(SharedSettingsDestination.Notifications, "Notifications", "Push status and workspace mute", null),
                 nav(SharedSettingsDestination.Storage, "Storage", "Local cache and temporary files", null),
                 nav(SharedSettingsDestination.Server, "Server Profile", "Workspace name, slug, role", server?.role?.titleLabel()),

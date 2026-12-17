@@ -176,6 +176,21 @@ fun RaftCmpToastLayer(
     externalWindow: RaftCmpToastWindow? = null,
     content: @Composable () -> Unit,
 ) {
+    RaftCmpRouter.WrapFontScale {
+        RaftCmpToastLayerBody(
+            origin = origin,
+            externalWindow = externalWindow,
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun RaftCmpToastLayerBody(
+    origin: HostCapabilities?,
+    externalWindow: RaftCmpToastWindow?,
+    content: @Composable () -> Unit,
+) {
     val inherited = LocalRaftCmpToastWindow.current
     if (inherited != null && externalWindow == null) {
         if (origin != null) DisposableEffect(inherited, origin) { onDispose(inherited.addOrigin(origin)) }

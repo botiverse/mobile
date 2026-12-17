@@ -63,6 +63,7 @@ import build.raft.app.data.isRefreshing
 import build.raft.app.data.runCatchingPreservingCancellation
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.DataResult
+import build.raft.app.data.RaftAppFontSizeRuntime
 import build.raft.app.data.SettingsAppearanceUpdateRequest
 import build.raft.app.data.SettingsServerDeleteRequest
 import build.raft.app.data.loadServerBillingSubscriptionSummary
@@ -642,10 +643,9 @@ internal fun SettingsNativeDetailPageContent(
     var serverProfileName by remember { mutableStateOf("") }
     var serverProfileNameBaseline by remember { mutableStateOf<String?>(null) }
     var languageRegionPick by remember { mutableStateOf<SettingsLanguageRegionPick?>(null) }
-    var appearanceMessageFontSizeDraft by remember { mutableStateOf("md") }
+    val currentAppFontSize = RaftAppFontSizeRuntime.observeSelectedKey()
     val currentServerSnapshot = settingsState.server.currentContent()
     val currentLanguageRegionSnapshot = settingsState.languageRegion.currentContent()
-    val currentAppearanceSnapshot = settingsState.appearance.currentContent()
     val currentServerProfile = settingsState.server.currentContent()?.profile
     val currentServerName = currentServerProfile?.name ?: session?.currentServerSummary()?.name.orEmpty()
     // The saved name moves (first load, Save, a rename elsewhere): the draft follows it only while it is
@@ -657,11 +657,6 @@ internal fun SettingsNativeDetailPageContent(
             serverProfileName = currentServerName
         }
         serverProfileNameBaseline = currentServerName
-    }
-    LaunchedEffect(currentAppearanceSnapshot?.messageBodyFontSize?.selectedKey) {
-        currentAppearanceSnapshot?.let { snapshot ->
-            appearanceMessageFontSizeDraft = snapshot.messageBodyFontSize.selectedKey
-        }
     }
 
     // `app_setting_changed.surface`: the app preference rows are all under Appearance (1.27.0).
@@ -766,16 +761,17 @@ internal fun SettingsNativeDetailPageContent(
                 SettingsAppearanceContent(
                     state = settingsState.appearance,
                     actionState = settingsState.actionState,
-                    fontSizeDraft = appearanceMessageFontSizeDraft,
+                    fontSizeDraft = currentAppFontSize,
                     bottomContentPadding = bottomContentPadding,
-                    onFontSizeDraftChange = { appearanceMessageFontSizeDraft = it },
-                    onSave = {
+                    onFontSizeDraftChange = { selected ->
+                        RaftAppFontSizeRuntime.select(selected)
                         onSettingsIntent(
                             SharedSettingsIntent.UpdateAppearance(
-                                SettingsAppearanceUpdateRequest(appearanceMessageFontSizeDraft)
+                                SettingsAppearanceUpdateRequest(selected)
                             )
                         )
                     },
+                    onSave = {},
                     onComposerSendKeyChange = { sendKey ->
                         onSettingsIntent(SharedSettingsIntent.UpdateComposerSendKey(sendKey))
                     },

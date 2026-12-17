@@ -48,6 +48,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
+import build.raft.app.data.RaftProvideAppFontScale
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -1634,6 +1635,9 @@ fun Modal(
         // describes the activity window underneath (RaftHostImeInsets).
         // A full-window layer again: its content keeps the window's top safe area even when the
         // page that opened it sits under the wide top bar.
+        // Re-apply whole-app font scale inside Android Dialog windows (where ProvideAndroidCompositionLocals
+        // resets LocalDensity to Resources density); idempotent no-op on iOS/Desktop where it inherits.
+        RaftProvideAppFontScale {
         CompositionLocalProvider(
             LocalRaftHostImeInsets provides null,
             LocalRaftTopSafeAreaConsumed provides false,
@@ -1646,6 +1650,7 @@ fun Modal(
                     }
                 }
             }
+        }
         }
     }
 }

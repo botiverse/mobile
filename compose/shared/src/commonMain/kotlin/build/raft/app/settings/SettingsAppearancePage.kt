@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,7 +24,9 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftAgentStatusResolver
@@ -55,9 +58,12 @@ import build.raft.app.data.APPEARANCE_ACTION_COMPOSER_SEND_KEY
 import build.raft.app.data.APPEARANCE_ACTION_MESSAGE_FONT_SIZE
 import build.raft.app.data.ASSISTANT_ACTION_SETTINGS
 import build.raft.app.data.AssistantSettingChange
+import build.raft.app.data.LocalRaftAppScaledDensity
 import build.raft.app.data.MyAssistantRecord
 import build.raft.app.data.MyAssistantState
 import build.raft.app.data.RaftAppAppearanceRuntime
+import build.raft.app.data.RaftAppFontScaleMedium
+import build.raft.app.data.RaftAppFontSizeRuntime
 import build.raft.app.data.RaftComposerSendKey
 import build.raft.app.data.RaftComposerSendKeyRuntime
 import build.raft.app.data.RaftDisplayPreferenceRuntime
@@ -69,6 +75,9 @@ import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.SharedSettingsActionState
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.defaultNowMillis
+import build.raft.app.data.normalizeSettingsMessageBodyFontSize
+import build.raft.app.data.raftAppFontScaleMultiplier
+import build.raft.app.data.toSettingsAppearanceSnapshot
 import build.raft.app.iconName
 import build.raft.app.localizedUserFacingMessage
 import build.raft.app.raftPlatformShortcutsUseCommand
@@ -78,7 +87,7 @@ import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.ThreadMessageCard
 import build.raft.app.thread.isKnownThreadMarkdownTag
 import build.raft.app.thread.key
-import build.raft.app.thread.raftMessageBodyTextStyle
+import build.raft.app.thread.rememberRaftMessageBodyTextStyle
 import build.raft.app.traceId
 import build.raft.designsystem.components.RaftListRow
 import build.raft.designsystem.components.RaftListRowChevron
@@ -182,9 +191,10 @@ internal fun SettingsAppearanceContent(
 ) {
     val visual = LocalSettingsAppearanceVisualSwitches.current
     val appRows = preferences?.takeIf { visual?.showAppOnlyRows != false }
-    val fontSizeSnapshot = (state as? ScreenLoadState.Content)?.data
+    val localFontSizeKey = RaftAppFontSizeRuntime.observeSelectedKey()
+    val fontSizeSnapshot = (state as? ScreenLoadState.Content)?.data ?: localFontSizeKey.toSettingsAppearanceSnapshot()
     val observedComposerSendKey = RaftComposerSendKeyRuntime.observeSendKey()
-    val composerSendKey = fontSizeSnapshot?.composerSendKey ?: observedComposerSendKey
+    val composerSendKey = (state as? ScreenLoadState.Content)?.data?.composerSendKey ?: observedComposerSendKey
     // Web `AssistantOtterSettingsSection`: shown only when `personal_assistant` is on, the viewer
     // is not a guest, and they have an assistant here; hidden in visual screenshot fixtures so
     // existing SettingsAppearanceVisual baselines stay unaffected.
@@ -290,15 +300,13 @@ internal fun SettingsAppearanceContent(
                     iconName = RaftLucideIconName.Type,
                     title = stringResource(Res.string.settings_appearance_title),
                 ) {
-                    fontSizeSnapshot?.let { snapshot ->
-                        SettingsAppearanceFontSizeGroup(
-                            snapshot = snapshot,
-                            fontSizeDraft = fontSizeDraft,
-                            actionState = actionState,
-                            onFontSizeDraftChange = onFontSizeDraftChange,
-                            onSubmit = onSave,
-                        )
-                    }
+                    SettingsAppearanceFontSizeGroup(
+                        snapshot = fontSizeSnapshot,
+                        fontSizeDraft = fontSizeDraft,
+                        actionState = actionState,
+                        onFontSizeDraftChange = onFontSizeDraftChange,
+                        onSubmit = onSave,
+                    )
                     SettingsAppearanceDisplayGroup(
                         visual = visual,
                         appRows = appRows,
@@ -669,12 +677,15 @@ private val AppearancePreviewStatusResolver: RaftAgentStatusResolver = { memberI
 }
 
 /**
- * The Web's preview: a real message row (`MessageItem`) from the agent Cindy in the reader's
- * message size, with a mention, a channel and inline code. It follows "Show agent model" too.
+ * Live preview: a real message row (`MessageItem`) from the agent Cindy, with a mention, a
+ * channel, and inline code. Uses the base body style (no separate ±2sp override) so it scales
+ * uniformly with the whole-app `LocalDensity.fontScale` without double-scaling; in standalone
+ * previews outside [build.raft.app.data.RaftProvideAppFontScale], applies [fontSizeKey]'s
+ * multiplier locally so the preview still reflects the chosen tier.
  */
 @Composable
 private fun SettingsAppearancePreview(fontSizeKey: String) {
-    val bodyStyle = raftMessageBodyTextStyle(fontSizeKey)
+    val bodyStyle = rememberRaftMessageBodyTextStyle(null)
     val body = stringResource(Res.string.settings_appearance_preview_message)
     val pinnedTime = LocalSettingsAppearancePreviewTimeLabel.current
     val previewDateContext = currentRaftEffectiveDateTimeContext()
@@ -701,31 +712,55 @@ private fun SettingsAppearancePreview(fontSizeKey: String) {
     val knownChannels = remember { setOf("proj-uiux") }
     // The Web previews @Joy as plain text (no member of that name is loaded there).
     val knownMentions = remember { emptySet<String>() }
-    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(RaftAppRadius.Control)).background(RaftColor.Canvas)) {
-        ThreadMessageCard(
-            message = message,
-            messageBodyTextStyle = bodyStyle,
-            interactive = false,
-            showReplyAction = false,
-            showSaveAction = false,
-            taskOpenEnabled = false,
-            taskStatusActionsEnabled = false,
-            isMarkdownTagValid = { tag -> tag.isKnownThreadMarkdownTag(knownChannels, knownMentions, emptySet()) },
-            markdownTagContextSignature = "appearance-preview",
-            onShowActions = {},
-            onOpenMember = {},
-            onOpenThread = {},
-            onOpenTask = {},
-            onOpenTaskStatusMenu = {},
-            onToggleReaction = {},
-            onOpenAttachment = {},
-            onOpenMarkdownTag = { _, _ -> },
-            onOpenMarkdownUrl = {},
-            agentStatusResolver = AppearancePreviewStatusResolver,
-            memberAvatarResolver = AppearancePreviewAvatarResolver,
-            memberModelLabelResolver = AppearancePreviewModelLabelResolver,
-            outerPadding = 0.dp,
-        )
+    val baseDensity = LocalDensity.current
+    val runtimeFontSizeKey = RaftAppFontSizeRuntime.observeSelectedKey()
+    val rootFontScaleMatches =
+        LocalRaftAppScaledDensity.current.let { it != null && it == baseDensity } &&
+            runtimeFontSizeKey == normalizeSettingsMessageBodyFontSize(fontSizeKey)
+    val previewMultiplier =
+        if (rootFontScaleMatches) {
+            RaftAppFontScaleMedium
+        } else {
+            raftAppFontScaleMultiplier(fontSizeKey)
+        }
+    val previewDensity =
+        if (previewMultiplier == RaftAppFontScaleMedium) {
+            baseDensity
+        } else {
+            remember(baseDensity, previewMultiplier) {
+                Density(
+                    density = baseDensity.density,
+                    fontScale = baseDensity.fontScale * previewMultiplier,
+                )
+            }
+        }
+    CompositionLocalProvider(LocalDensity provides previewDensity) {
+        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(RaftAppRadius.Control)).background(RaftColor.Canvas)) {
+            ThreadMessageCard(
+                message = message,
+                messageBodyTextStyle = bodyStyle,
+                interactive = false,
+                showReplyAction = false,
+                showSaveAction = false,
+                taskOpenEnabled = false,
+                taskStatusActionsEnabled = false,
+                isMarkdownTagValid = { tag -> tag.isKnownThreadMarkdownTag(knownChannels, knownMentions, emptySet()) },
+                markdownTagContextSignature = "appearance-preview",
+                onShowActions = {},
+                onOpenMember = {},
+                onOpenThread = {},
+                onOpenTask = {},
+                onOpenTaskStatusMenu = {},
+                onToggleReaction = {},
+                onOpenAttachment = {},
+                onOpenMarkdownTag = { _, _ -> },
+                onOpenMarkdownUrl = {},
+                agentStatusResolver = AppearancePreviewStatusResolver,
+                memberAvatarResolver = AppearancePreviewAvatarResolver,
+                memberModelLabelResolver = AppearancePreviewModelLabelResolver,
+                outerPadding = 0.dp,
+            )
+        }
     }
 }
 

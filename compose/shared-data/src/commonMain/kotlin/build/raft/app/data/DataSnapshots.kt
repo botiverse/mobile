@@ -3378,7 +3378,7 @@ data class SettingsAppearanceSnapshot(
             selectedKey = "md",
             selectedLabel = "Medium",
             statusLabel = "Medium",
-            detail = "Adjusts message body text only.",
+            detail = "Scales text across the entire app on this device only.",
             options =
                 listOf(
                     SettingsMobileSelectionOptionSnapshot("sm", "Small"),

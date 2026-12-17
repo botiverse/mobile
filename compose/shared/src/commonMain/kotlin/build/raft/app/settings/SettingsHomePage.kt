@@ -1567,14 +1567,6 @@ private fun RaftAppShellReadyContent(
                 logger = raftLogger("SlockSettingsRepository", "shared_settings_repository"),
                 warningLogger = raftLogger("SlockSettingsRepository", "shared_settings_repository_warning", RaftLogLevel.Warn),
                 channelRepository = channelRepository,
-                onAppearanceSnapshot = { ownerId, snapshot ->
-                    messageBodyFontSizeOwnerKey(
-                        sharedStores.apiEnvironmentStore.current().apiBaseUrl,
-                        ownerId,
-                    )?.let { ownerKey ->
-                        sharedStores.messageBodyFontSizeStore.acceptAuthoritative(ownerKey, snapshot)
-                    }
-                },
                 serverNotificationLastKnownStore = sharedStores.settingsServerNotificationLastKnownStore,
                 onTimeFormatUpdated = RaftTimeFormatRuntime::update,
                 onTimeZoneUpdated = RaftTimeZoneRuntime::update,

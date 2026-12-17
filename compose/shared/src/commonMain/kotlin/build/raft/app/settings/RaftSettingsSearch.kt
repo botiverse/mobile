@@ -154,7 +154,7 @@ internal val RaftSettingsSearchEntries: List<RaftSettingsSearchEntry> =
         RaftSettingsSearchEntry(
             "message-font-size",
             "appearance",
-            words(listOf("font", "text size", "zoom"), listOf("字号", "字体大小", "文字大小", "字体")),
+            words(listOf("font", "font size", "app font size", "text size", "zoom"), listOf("字号", "字体大小", "文字大小", "字体", "界面字号", "界面字体")),
             Appearance,
         ),
         RaftSettingsSearchEntry(

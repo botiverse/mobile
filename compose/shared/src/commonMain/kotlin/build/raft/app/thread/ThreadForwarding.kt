@@ -50,7 +50,6 @@ import build.raft.app.data.ForwardMessageTargetKind
 import build.raft.app.data.ForwardMessageTargetRepository
 import build.raft.app.data.ForwardMessageTargetRequiredAction
 import build.raft.app.data.isForwardConversationTarget
-import build.raft.app.data.RealSettingsRepository
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
 import build.raft.app.data.NetworkRaftThreadApi
@@ -62,7 +61,6 @@ import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.RaftTimeFormatRuntime
 import build.raft.app.data.RaftTimeZoneRuntime
-import build.raft.app.data.messageBodyFontSizeOwnerKey
 import build.raft.app.fill
 import build.raft.app.get
 import build.raft.app.iconName
@@ -845,7 +843,6 @@ private fun ThreadForwardBundleScreen() {
         params.raftShellStoreScope(RaftShellStoreScope.Legacy.shellInstanceId)
     }
     val sharedStores = remember(bridge) { RaftSharedStoreRegistry.get(bridge) }
-    val messageBodyFontSizeState by sharedStores.messageBodyFontSizeStore.state.collectAsState()
     val authStore = remember(sharedStores, storeScope) { sharedStores.authStore(storeScope) }
     val routeOwner = remember(params.toString()) { params.authenticatedRouteOwnerOrNull() }
     val authorityGateway = remember(sharedStores, storeScope) {
@@ -860,35 +857,9 @@ private fun ThreadForwardBundleScreen() {
             routeOwner != null &&
             routeOwner.serverId == route.serverId.value &&
             liveOwner == routeOwner
-    val messageBodyOwnerKey =
-        remember(routeOwner) {
-            routeOwner?.let { owner ->
-                messageBodyFontSizeOwnerKey(owner.environmentId, owner.accountId)
-            }
-        }
-    LaunchedEffect(routeOwner, productionAuthorityValid) {
-        if (!productionAuthorityValid) return@LaunchedEffect
-        val owner = routeOwner ?: return@LaunchedEffect
-        val receipt = authorityGateway.capture(owner) ?: return@LaunchedEffect
-        val messageBodySettingsRepository =
-            RealSettingsRepository(
-                sessionStore = authStore,
-                networkClient = authorityGateway.networkClient(receipt),
-                logger = { message -> bridge.log("forward_bundle_message_body_font_repository $message") },
-                warningLogger = { message -> bridge.logWarn("forward_bundle_message_body_font_repository $message") },
-            )
-        val ownerKey = messageBodyOwnerKey ?: return@LaunchedEffect
-        sharedStores.messageBodyFontSizeStore.ensureLoaded(ownerKey) {
-            val result = messageBodySettingsRepository.getAppearanceSettings()
-            if (authorityGateway.isCurrent(receipt)) {
-                result
-            } else {
-                build.raft.app.data.authenticatedRouteAuthorityChanged()
-            }
-        }
-    }
-    val selectedMessageBodyFontSize = messageBodyFontSizeState.selectedKey(messageBodyOwnerKey)
-    val resolvedMessageBodyTextStyle = rememberRaftMessageBodyTextStyle(selectedMessageBodyFontSize)
+    // Whole-app LocalDensity.fontScale scales message body text uniformly; keep base body style
+    // (no separate +/-2sp message-body override) to avoid double-scaling.
+    val resolvedMessageBodyTextStyle = rememberRaftMessageBodyTextStyle(null)
     val repository =
         if (routeOwner != null && route != null && routeOwner.serverId == route.serverId.value) {
             remember(sharedStores, storeScope, authStore, routeOwner, authorityGateway) {

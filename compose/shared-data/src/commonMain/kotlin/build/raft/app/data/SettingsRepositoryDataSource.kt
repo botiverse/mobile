@@ -334,7 +334,16 @@ class RealSettingsRepository(
     private val onPreferredTranslationDisplayUpdated: (TranslationDisplayPreference) -> Unit = {},
     private val onServerTranslationSettingsUpdated: (serverId: String, snapshot: SettingsServerTranslationSnapshot) -> Unit = { _, _ -> },
     private val deviceTimeZoneIdProvider: () -> String = ::raftCurrentTimeZoneId,
+    /**
+     * Optional override for the strictly device-local app font size store (tests). Null uses
+     * [RaftAppFontSizeRuntime]. Never synced to or from `/api/auth/me`.
+     */
+    private val appFontSizeStore: AppFontSizeLocalStore? = null,
 ) : SettingsRepository, SettingsServerActionRepository, SettingsServerManagementRepository {
+    private fun readLocalAppFontSize(): String = appFontSizeStore?.read() ?: RaftAppFontSizeRuntime.selectedKey
+
+    private fun writeLocalAppFontSize(tierKey: String): String =
+        appFontSizeStore?.write(tierKey) ?: RaftAppFontSizeRuntime.select(tierKey)
     private val computersApiClient = RaftComputersApiClient(RaftComputersNetworkApi(networkClient))
     private val secondFactorStepUpRepository = SecondFactorStepUpRepository(networkClient)
     private val deviceLoginApprovalRepository = DeviceLoginApprovalRepository(networkClient)
@@ -1568,7 +1577,7 @@ class RealSettingsRepository(
             block = { networkClient.settingsAccount(DataRequestPriority.Visible) },
             errorTextDecoder = HomeNetworkResponse::settingsAccountRouteErrorTextOrNull,
             mapper = { bodyText ->
-                parseSharedAppearanceSettingsSnapshot(bodyText)
+                parseSharedAppearanceSettingsSnapshot(bodyText, localFontSizeKey = readLocalAppFontSize())
                     ?: throw IllegalStateException("Appearance settings response missing preferences")
             }
         ).also { result ->
@@ -1582,27 +1591,12 @@ class RealSettingsRepository(
     override suspend fun updateAppearanceSettings(
         request: SettingsAppearanceUpdateRequest
     ): DataResult<SettingsAppearanceSnapshot> {
-        val session = sessionStore.readSession() ?: return authRequired()
-        return executeSettings(
-            emptyReason = EmptyReason.NoSettingsAvailable,
-            source = "settings_appearance_update",
-            warningLogger = warningLogger,
-            block = {
-                networkClient.updateSettingsAccount(
-                    DataRequestPriority.Foreground,
-                    buildSharedAppearanceUpdateBody(request)
-                )
-            },
-            errorTextDecoder = HomeNetworkResponse::settingsAccountRouteErrorTextOrNull,
-            mapper = { bodyText ->
-                parseSharedAppearanceSettingsSnapshot(bodyText)
-                    ?: throw IllegalStateException("Appearance update response missing preferences")
-            }
-        ).also { result ->
-            (result as? DataResult.Content)?.data?.let { snapshot ->
-                onAppearanceSnapshot(session.user.id, snapshot)
-            }
-        }
+        // Whole-app UI font size is strictly device-local: persist locally with ZERO network calls.
+        val selectedKey = writeLocalAppFontSize(request.preferredMessageBodyFontSize)
+        val composerSendKey = RaftComposerSendKey.fromWire(sessionStore.readSession()?.user?.composerSendKey)
+        return DataResult.Content(
+            selectedKey.toSettingsAppearanceSnapshot(composerSendKey = composerSendKey)
+        )
     }
 
     override suspend fun updateComposerSendKey(
@@ -1621,7 +1615,7 @@ class RealSettingsRepository(
             },
             errorTextDecoder = HomeNetworkResponse::settingsAccountRouteErrorTextOrNull,
             mapper = { bodyText ->
-                parseSharedAppearanceSettingsSnapshot(bodyText)
+                parseSharedAppearanceSettingsSnapshot(bodyText, localFontSizeKey = readLocalAppFontSize())
                     ?: throw IllegalStateException("Composer send key update response missing preferences")
             }
         ).also { result ->

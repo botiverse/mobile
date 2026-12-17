@@ -1,135 +1,121 @@
 package build.raft.app.data
 
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class SharedMessageBodyFontSizeStoreTest {
-    @Test
-    fun coldConversationLoadUsesServerPreference() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        val store =
-            SharedMessageBodyFontSizeStore(
-                scope = scope,
-            )
-
-        store.ensureLoaded("env|user-1") { DataResult.Content("lg".toSettingsAppearanceSnapshot()) }
-
-        assertEquals("lg", store.state.value.selectedKey("env|user-1"))
-        assertTrue("env|user-1" in store.state.value.loadedOwners)
-        scope.cancel()
+    @AfterTest
+    fun tearDown() {
+        RaftAppFontSizeRuntime.resetForTest(null)
     }
 
     @Test
-    fun settingsResponseWinsOverStaleConversationLoad() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        val load = CompletableDeferred<DataResult<SettingsAppearanceSnapshot>>()
-        val store =
-            SharedMessageBodyFontSizeStore(
-                scope = scope,
-            )
-
-        val loadJob = launch(start = CoroutineStart.UNDISPATCHED) { store.ensureLoaded("env|user-1") { load.await() } }
-        store.acceptAuthoritative("env|user-1", "sm".toSettingsAppearanceSnapshot())
-        load.complete(DataResult.Content("lg".toSettingsAppearanceSnapshot()))
-        loadJob.join()
-
-        assertEquals("sm", store.state.value.selectedKey("env|user-1"))
-        assertTrue("env|user-1" in store.state.value.loadedOwners)
-        scope.cancel()
+    fun defaultsToMediumAndMultipliersMatchTiers() {
+        assertEquals(RaftAppFontScaleMedium, raftAppFontScaleMultiplier("md"))
+        assertEquals(1.0f, raftAppFontScaleMultiplier("md"))
+        assertEquals(1.0f, raftAppFontScaleMultiplier(null))
+        assertEquals(1.0f, raftAppFontScaleMultiplier("unknown"))
+        assertTrue(raftAppFontScaleMultiplier("sm") < 1.0f)
+        assertEquals(RaftAppFontScaleSmall, raftAppFontScaleMultiplier("sm"))
+        assertTrue(raftAppFontScaleMultiplier("lg") > 1.0f)
+        assertEquals(RaftAppFontScaleLarge, raftAppFontScaleMultiplier("lg"))
     }
 
     @Test
-    fun ownerPartitionsNeverBleedAcrossAccounts() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        val store =
-            SharedMessageBodyFontSizeStore(
-                scope = scope,
-            )
-        store.acceptAuthoritative("env|user-1", "lg".toSettingsAppearanceSnapshot())
-        store.acceptAuthoritative("env|user-2", "sm".toSettingsAppearanceSnapshot())
-
-        assertEquals("lg", store.state.value.selectedKey("env|user-1"))
-        assertEquals("sm", store.state.value.selectedKey("env|user-2"))
-        assertEquals("md", store.state.value.selectedKey("env|unknown"))
-        assertFalse("env|unknown" in store.state.value.loadedOwners)
-        scope.cancel()
-    }
-
-    @Test
-    fun failedLoadClearsInflightAndCanRetry() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        val store = SharedMessageBodyFontSizeStore(scope = scope)
-
-        store.ensureLoaded("env|user-1") { error("offline") }
-        assertFalse("env|user-1" in store.state.value.loadingOwners)
-        assertFalse("env|user-1" in store.state.value.loadedOwners)
-
-        store.ensureLoaded("env|user-1") { DataResult.Content("lg".toSettingsAppearanceSnapshot()) }
-        assertEquals("lg", store.state.value.selectedKey("env|user-1"))
-        assertTrue("env|user-1" in store.state.value.loadedOwners)
-        scope.cancel()
-    }
-
-    /**
-     * iPhone report (1.27): the channel page drew messages at md (16sp) after a cold start and
-     * switched to the account's size seconds later, when the appearance settings load returned.
-     * The last-known size is now on disk per owner and in the state before the server answers.
-     */
-    @Test
-    fun coldStartDrawsLastKnownSizeBeforeTheServerAnswers() = runBlocking {
+    fun localSelectionPersistsDeviceWideAcrossAccountsWithoutServerSync() = runBlocking {
         val disk = InMemoryRaftKeyValueStore()
-        val firstRun = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        SharedMessageBodyFontSizeStore(scope = firstRun, lastKnown = MessageBodyFontSizeLastKnownStore(disk))
-            .ensureLoaded("env|user-1") { DataResult.Content("sm".toSettingsAppearanceSnapshot()) }
-        firstRun.cancel()
-
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        val load = CompletableDeferred<DataResult<SettingsAppearanceSnapshot>>()
-        val store = SharedMessageBodyFontSizeStore(scope = scope, lastKnown = MessageBodyFontSizeLastKnownStore(disk))
-        assertEquals("sm", store.state.value.selectedKey("env|user-1"), "first frame after a cold start")
+        val store = SharedMessageBodyFontSizeStore(scope = scope, localStore = AppFontSizeLocalStore(disk))
 
-        val loadJob = launch(start = CoroutineStart.UNDISPATCHED) { store.ensureLoaded("env|user-1") { load.await() } }
-        assertEquals("sm", store.state.value.selectedKey("env|user-1"), "while the server load is in flight")
-        assertFalse("env|user-1" in store.state.value.loadedOwners, "a seeded size still asks the server")
+        assertEquals("md", store.state.value.selectedKey("env|user-1"))
+        assertEquals("md", store.state.value.selectedKey("env|user-2"))
 
-        load.complete(DataResult.Content("lg".toSettingsAppearanceSnapshot()))
-        loadJob.join()
+        store.select("lg")
         assertEquals("lg", store.state.value.selectedKey("env|user-1"))
-        assertEquals("lg", MessageBodyFontSizeLastKnownStore(disk).read("env|user-1"), "the server answer is stored")
+        assertEquals("lg", store.state.value.selectedKey("env|user-2"))
+        assertEquals("lg", disk.getString(RaftAppFontSizeStorageKey))
         scope.cancel()
+
+        // Cold restart reads the single device-wide key regardless of active account.
+        val restartScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val restarted = SharedMessageBodyFontSizeStore(scope = restartScope, localStore = AppFontSizeLocalStore(disk))
+        assertEquals("lg", restarted.state.value.selectedKey("env|user-1"))
+        assertEquals("lg", restarted.state.value.selectedKey("env|other-user"))
+        restartScope.cancel()
     }
 
     @Test
-    fun lastKnownSizeStaysWithItsAccount() = runBlocking {
+    fun serverLoadAndAuthoritativeSnapshotNeverOverwriteLocalFontSize() = runBlocking {
         val disk = InMemoryRaftKeyValueStore()
-        val firstRun = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        SharedMessageBodyFontSizeStore(scope = firstRun, lastKnown = MessageBodyFontSizeLastKnownStore(disk)).apply {
-            acceptAuthoritative("env|user-2", "sm".toSettingsAppearanceSnapshot())
-            acceptAuthoritative("env|user-1", "lg".toSettingsAppearanceSnapshot())
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val store = SharedMessageBodyFontSizeStore(scope = scope, localStore = AppFontSizeLocalStore(disk))
+        store.select("sm")
+
+        var serverCalls = 0
+        store.ensureLoaded("env|user-1") {
+            serverCalls += 1
+            DataResult.Content("lg".toSettingsAppearanceSnapshot())
         }
-        firstRun.cancel()
+        store.acceptAuthoritative("env|user-1", "lg".toSettingsAppearanceSnapshot())
+
+        assertEquals(0, serverCalls, "ensureLoaded must never query the server for font size")
+        assertEquals("sm", store.state.value.selectedKey("env|user-1"))
+        assertEquals("sm", disk.getString(RaftAppFontSizeStorageKey))
+        scope.cancel()
+    }
+
+    @Test
+    fun migratesLegacyLastKnownLocalValueOnceWhenDeviceKeyUnset() = runBlocking {
+        val disk = InMemoryRaftKeyValueStore()
+        MessageBodyFontSizeLastKnownStore(disk).write("env|user-1", "lg")
+        assertEquals(null, disk.getString(RaftAppFontSizeStorageKey))
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        val load = CompletableDeferred<DataResult<SettingsAppearanceSnapshot>>()
-        val store = SharedMessageBodyFontSizeStore(scope = scope, lastKnown = MessageBodyFontSizeLastKnownStore(disk))
-        assertEquals("lg", store.state.value.selectedKey("env|user-1"), "the last account, from construction")
-        assertEquals("md", store.state.value.selectedKey("env|unknown"), "never another account's size")
+        val store =
+            SharedMessageBodyFontSizeStore(
+                scope = scope,
+                lastKnown = MessageBodyFontSizeLastKnownStore(disk),
+            )
+        assertEquals("lg", store.state.value.selectedKey("env|user-1"), "seeds from legacy local last-known value")
+        assertEquals("lg", store.state.value.selectedKey("env|user-2"), "migrated value is device-wide")
+        assertEquals("lg", disk.getString(RaftAppFontSizeStorageKey), "persists into new device-wide key")
 
-        val loadJob = launch(start = CoroutineStart.UNDISPATCHED) { store.ensureLoaded("env|user-2") { load.await() } }
-        assertEquals("sm", store.state.value.selectedKey("env|user-2"), "another known account, once its load starts")
-        load.complete(DataResult.Error(ScreenError(code = "offline", retryable = true)))
-        loadJob.join()
-        assertEquals("sm", store.state.value.selectedKey("env|user-2"), "a failed load keeps the last-known size")
+        // Subsequent explicit local change takes precedence over legacy key on restart.
+        store.select("sm")
         scope.cancel()
+
+        val restartScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val restarted =
+            SharedMessageBodyFontSizeStore(
+                scope = restartScope,
+                lastKnown = MessageBodyFontSizeLastKnownStore(disk),
+            )
+        assertEquals("sm", restarted.state.value.selectedKey("env|user-1"))
+        restartScope.cancel()
+    }
+
+    @Test
+    fun runtimeMigratesLegacyValueAndPersistsLocalChanges() {
+        val disk = InMemoryRaftKeyValueStore()
+        MessageBodyFontSizeLastKnownStore(disk).write("env|user-1", "sm")
+        RaftAppFontSizeRuntime.resetForTest(disk)
+
+        assertEquals("sm", RaftAppFontSizeRuntime.selectedKey)
+        assertEquals(RaftAppFontScaleSmall, RaftAppFontSizeRuntime.fontScaleMultiplier)
+        assertEquals("sm", disk.getString(RaftAppFontSizeStorageKey))
+
+        RaftAppFontSizeRuntime.select("lg")
+        assertEquals("lg", RaftAppFontSizeRuntime.selectedKey)
+        assertEquals(RaftAppFontScaleLarge, RaftAppFontSizeRuntime.fontScaleMultiplier)
+        assertEquals("lg", disk.getString(RaftAppFontSizeStorageKey))
+        assertFalse(RaftAppFontSizeRuntime.fontScaleMultiplier == RaftAppFontScaleMedium)
     }
 }

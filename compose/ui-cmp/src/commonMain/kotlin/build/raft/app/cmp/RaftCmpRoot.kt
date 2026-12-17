@@ -198,6 +198,7 @@ private fun RaftCmpPage(
         LocalRaftBackSwipeRegions provides backSwipeRegions,
         LocalRaftStatusBarScrollToTopRegistry provides statusBarScrollToTopRegistry,
     ) {
+        RaftCmpRouter.WrapFontScale {
         RaftTheme(systemDark = systemDark ?: isSystemInDarkTheme()) {
             val canvas = RaftTheme.colors.layerCanvas
             val statusBarBackdrop = remember { RaftStatusBarBackdrop() }
@@ -228,6 +229,7 @@ private fun RaftCmpPage(
                     }
                 }
             }
+        }
         }
     }
 }
