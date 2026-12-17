@@ -97,6 +97,8 @@
     <string name="header_status_updating">更新中…</string>
     <string name="common_copied">已複製</string>
     <string name="markdown_code_block_wrap_lines">自動換行</string>
+    <string name="markdown_code_block_show_all_lines_one">顯示全部 %1$d 行</string>
+    <string name="markdown_code_block_show_all_lines_other">顯示全部 %1$d 行</string>
     <string name="common_copy">複製</string>
     <string name="common_more_actions">更多操作</string>
     <string name="common_remove_value">移除 %1$s</string>
@@ -1586,6 +1588,7 @@
     <string name="thread_find_load_failed">無法載入此討論串</string>
     <string name="thread_long_message_show_more">展開全文</string>
     <string name="thread_long_message_show_less">收起</string>
+    <string name="thread_long_message_collapse">收合</string>
     <string name="composer_state_no_matching_members">沒有符合的成員</string>
     <string name="composer_state_no_matching_channels">沒有符合的頻道</string>
     <string name="inbox_action_mark_all_read">全部已讀</string>

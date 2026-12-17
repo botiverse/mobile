@@ -97,6 +97,8 @@
     <string name="header_status_updating">Actualizando…</string>
     <string name="common_copied">Copiado</string>
     <string name="markdown_code_block_wrap_lines">Ajustar líneas</string>
+    <string name="markdown_code_block_show_all_lines_one">Mostrar %1$d línea</string>
+    <string name="markdown_code_block_show_all_lines_other">Mostrar las %1$d líneas</string>
     <string name="common_copy">Copiar</string>
     <string name="common_more_actions">Más acciones</string>
     <string name="common_remove_value">Quitar %1$s</string>
@@ -1586,6 +1588,7 @@
     <string name="thread_find_load_failed">No se pudo cargar este hilo</string>
     <string name="thread_long_message_show_more">Mostrar más</string>
     <string name="thread_long_message_show_less">Mostrar menos</string>
+    <string name="thread_long_message_collapse">Mostrar menos</string>
     <string name="composer_state_no_matching_members">No hay miembros que coincidan</string>
     <string name="composer_state_no_matching_channels">No hay canales que coincidan</string>
     <string name="inbox_action_mark_all_read">Marcar todo como leído</string>

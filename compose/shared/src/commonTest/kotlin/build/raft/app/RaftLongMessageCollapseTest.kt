@@ -5,6 +5,9 @@ import build.raft.app.data.HomeDirectMessageRow
 import build.raft.app.data.HomeSnapshot
 import build.raft.app.data.InMemoryRaftKeyValueStore
 import build.raft.app.data.KeyValueChatLayoutPreferenceStore
+import build.raft.app.data.LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY
+import build.raft.app.data.REGISTERED_SERVER_FEATURE_FLAG_KEYS
+import build.raft.app.data.SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS
 import build.raft.app.data.RaftAgentLounge
 import build.raft.app.data.RaftLongMessageCollapsePreferenceStore
 import build.raft.app.data.SharedHomeContentState
@@ -23,16 +26,33 @@ import build.raft.app.model.Presence
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
 import build.raft.app.model.ThreadId
+import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
+import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
+import build.raft.app.network.sync.ReadStateV1DiagnosticOverrideController
+import build.raft.app.resources.parseRaftPluralForms
+import build.raft.app.resources.raftPluralFormFor
+import build.raft.app.thread.RaftCodeBlockExpansionCacheLimit
 import build.raft.app.thread.RaftLongMessageBodyLayoutState
 import build.raft.app.thread.RaftLongMessageCollapseController
 import build.raft.app.thread.RaftLongMessageRawScrollRequest
+import build.raft.app.thread.RaftStickyCollapseCandidate
 import build.raft.app.thread.RaftThreadScreenPayload
+import build.raft.app.thread.ThreadQuoteReplyBlock
 import build.raft.app.thread.longMessageCollapseConversationId
+import build.raft.app.thread.parseThreadQuoteRenderSegments
+import build.raft.app.thread.raftCodeBlockCollapseKey
+import build.raft.app.thread.raftCodeBlockCollapseScrollPlan
+import build.raft.app.thread.raftCodeBlockSourceLineCount
+import build.raft.app.thread.raftCollapseThresholdPx
 import build.raft.app.thread.raftForwardPreviewTruncatedText
 import build.raft.app.thread.raftLongMessageCollapsible
+import build.raft.app.thread.raftLongMessageFadeHeightPx
 import build.raft.app.thread.raftLongMessageMayExceedCollapseThreshold
 import build.raft.app.thread.raftLongMessageSearchHitInBody
 import build.raft.app.thread.raftLongMessageToggleScrollPlan
+import build.raft.app.thread.resolveLongMessageAutoFoldFlag
+import build.raft.app.thread.selectStickyCollapseTarget
+import build.raft.app.thread.threadQuoteReplyBlocksFromRenderSegments
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -648,6 +668,372 @@ class RaftLongMessageCollapseTest {
                 fontScale = 1.5f,
             )
         )
+        // Auto-fold ON admits short fenced code blocks so chat code-block folding always attaches,
+        // while keeping plain short messages on the zero-overhead pass-through.
+        assertFalse(
+            raftLongMessageMayExceedCollapseThreshold(
+                body = "```kotlin\nval a = 1\n```",
+                hasBilingualOriginalBody = false,
+                autoFoldEnabled = false,
+            )
+        )
+        assertTrue(
+            raftLongMessageMayExceedCollapseThreshold(
+                body = "```kotlin\nval a = 1\n```",
+                hasBilingualOriginalBody = false,
+                autoFoldEnabled = true,
+            )
+        )
+        assertTrue(
+            raftLongMessageMayExceedCollapseThreshold(
+                body = "~~~\nval a = 1\n~~~",
+                hasBilingualOriginalBody = false,
+                autoFoldEnabled = true,
+            )
+        )
+        assertFalse(
+            raftLongMessageMayExceedCollapseThreshold(
+                body = "Looks good!",
+                hasBilingualOriginalBody = false,
+                autoFoldEnabled = true,
+            )
+        )
+    }
+
+    // --- long_message_auto_fold_v0 parity (slock#19321/#19328/#19336, #proj-chat:#76) ------
+
+    @Test
+    fun autoFoldFeatureFlagIsRegisteredDefaultOffAndSupportsDiagnosticOverrides() {
+        assertTrue(LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+        assertEquals(REGISTERED_SERVER_FEATURE_FLAG_KEYS.distinct(), REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+        assertFalse(LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
+
+        val now = { 1_000L }
+        val registry = DiagnosticFeatureFlagOverrideRegistry(now, ReadStateV1DiagnosticOverrideController(now))
+        assertTrue(LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY in registry.supportedKeys)
+        assertFalse(resolveLongMessageAutoFoldFlag(serverFeatureFlags = null, registry = registry, serverId = "srv-1"))
+
+        registry.configureEntitlement(true)
+        registry.setMode(LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOn)
+        assertTrue(resolveLongMessageAutoFoldFlag(serverFeatureFlags = null, registry = registry, serverId = "srv-1"))
+
+        registry.setMode(LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff)
+        assertFalse(resolveLongMessageAutoFoldFlag(serverFeatureFlags = null, registry = registry, serverId = "srv-1"))
+    }
+
+    @Test
+    fun autoFoldThresholdsMatchWebMessageAndCodeBlockFormulas() {
+        // Default 600dp / 80%, compact 320dp / 80%, code block 360dp / 60%, 160dp floor, 28dp toggle reserve.
+        assertEquals(0, raftCollapseThresholdPx(0, 600, 0.8f, 160, 28, 48))
+        assertEquals(600, raftCollapseThresholdPx(800, 600, 0.8f, 160, 28, 48))
+        assertEquals(400, raftCollapseThresholdPx(500, 600, 0.8f, 160, 28, 48))
+        assertEquals(152, raftCollapseThresholdPx(180, 600, 0.8f, 160, 28, 48))
+        assertEquals(80, raftCollapseThresholdPx(100, 600, 0.8f, 160, 28, 48))
+        assertEquals(48, raftCollapseThresholdPx(60, 600, 0.8f, 160, 28, 48))
+
+        assertEquals(320, raftCollapseThresholdPx(800, 320, 0.8f, 160, 28, 48))
+        assertEquals(360, raftCollapseThresholdPx(800, 360, 0.6f, 160, 28, 48))
+        assertEquals(240, raftCollapseThresholdPx(400, 360, 0.6f, 160, 28, 48))
+        assertEquals(160, raftCollapseThresholdPx(220, 360, 0.6f, 160, 28, 48))
+
+        // Short fade below 120dp, full fade at >= 120dp.
+        assertEquals(24f, raftLongMessageFadeHeightPx(119, shortFadeMinHeightPx = 120, shortFadePx = 24f, longFadePx = 48f))
+        assertEquals(48f, raftLongMessageFadeHeightPx(120, shortFadeMinHeightPx = 120, shortFadePx = 24f, longFadePx = 48f))
+        assertEquals(48f, raftLongMessageFadeHeightPx(0, shortFadeMinHeightPx = 120, shortFadePx = 24f, longFadePx = 48f))
+    }
+
+    @Test
+    fun controllerSwitchesBetweenFlagOffDefault600AndCompact320AndClearsLatchOnGrowth() {
+        val controller = RaftLongMessageCollapseController(initialAutoFoldEnabled = false, initialCompactMode = true)
+        controller.onViewportMeasured(
+            width = 390,
+            height = 800,
+            defaultMaxPx = 600,
+            compactMaxPx = 320,
+            codeBlockMaxPx = 360,
+            minFloorPx = 160,
+            minSafeFloorPx = 48,
+            toggleReservePx = 28,
+        )
+        assertEquals(320, controller.thresholdPx)
+        assertEquals(0, controller.codeBlockThresholdPx)
+
+        // Enable auto-fold with compact OFF -> 600dp outer + 360dp code block.
+        assertTrue(controller.recordMeasurement("m1", "m1:body", contentHeightPx = 620, minHiddenPx = 48))
+        assertTrue(controller.isCollapsible("m1:body"))
+
+        controller.updateMode(autoFoldEnabled = true, compactMode = false)
+        assertEquals(600, controller.thresholdPx)
+        assertEquals(360, controller.codeBlockThresholdPx)
+        // Latch cleared on threshold growth: 620 is within 600 + 48 hysteresis band -> no longer collapses.
+        assertFalse(controller.isCollapsible("m1:body"))
+        assertFalse(controller.recordMeasurement("m1", "m1:body", contentHeightPx = 620, minHiddenPx = 48))
+
+        // Compact opt-in ON while auto-fold ON -> 320dp outer + 360dp code block.
+        controller.updateMode(autoFoldEnabled = true, compactMode = true)
+        assertEquals(320, controller.thresholdPx)
+        assertEquals(360, controller.codeBlockThresholdPx)
+        assertTrue(controller.recordMeasurement("m1", "m1:body", contentHeightPx = 620, minHiddenPx = 48))
+    }
+
+    @Test
+    fun codeBlockSourceLineCountIgnoresSingleTrailingNewlineSentinel() {
+        assertEquals(0, raftCodeBlockSourceLineCount(""))
+        assertEquals(1, raftCodeBlockSourceLineCount("\n"))
+        assertEquals(1, raftCodeBlockSourceLineCount("\r\n"))
+        assertEquals(1, raftCodeBlockSourceLineCount("\r"))
+        assertEquals(1, raftCodeBlockSourceLineCount("val x = 1"))
+        assertEquals(1, raftCodeBlockSourceLineCount("val x = 1\n"))
+        assertEquals(3, raftCodeBlockSourceLineCount("a\nb\nc\n"))
+        assertEquals(3, raftCodeBlockSourceLineCount("a\r\nb\r\nc\r\n"))
+        assertEquals(4, raftCodeBlockSourceLineCount("a\nb\nc\n\n"))
+        assertEquals(3, raftCodeBlockSourceLineCount("a\rb\nc"))
+    }
+
+    @Test
+    fun codeBlockKeysKeepIdenticalBlocksIndependentAndEvictLruAtLimit() {
+        val k1 = raftCodeBlockCollapseKey("m1", "", "0", "println(1)\n")
+        val k2 = raftCodeBlockCollapseKey("m1", "", "42", "println(1)\n")
+        val k3 = raftCodeBlockCollapseKey("m1", "orig", "0", "println(1)\n")
+        assertTrue(k1 != k2 && k1 != k3 && k2 != k3)
+
+        val controller = RaftLongMessageCollapseController(initialAutoFoldEnabled = true, initialCompactMode = false)
+        controller.setCodeBlockExpanded(k1, true)
+        assertTrue(controller.isCodeBlockExpanded(k1))
+        assertFalse(controller.isCodeBlockExpanded(k2))
+
+        val keys = (1..(RaftCodeBlockExpansionCacheLimit + 5)).map { idx ->
+            raftCodeBlockCollapseKey("m-lru-$idx", "", "$idx", "line $idx")
+        }
+        keys.forEach { key ->
+            controller.setCodeBlockExpanded(key, true)
+            controller.registerExpandedOverflowingChild(key.substringBefore(':'), key)
+        }
+        assertEquals(RaftCodeBlockExpansionCacheLimit, controller.expandedCodeBlockCountForTest())
+        assertFalse(controller.isCodeBlockExpanded(keys.first()))
+        assertEquals(0, controller.suppressedChildCount("m-lru-1"), "LRU eviction must prune child suppression too")
+        assertTrue(controller.isCodeBlockExpanded(keys.last()))
+        assertEquals(1, controller.suppressedChildCount("m-lru-${RaftCodeBlockExpansionCacheLimit + 5}"))
+    }
+
+    @Test
+    fun suppressedMeasurementDoesNotLatchHysteresisBandMessage() {
+        val controller = RaftLongMessageCollapseController(initialAutoFoldEnabled = true, initialCompactMode = false)
+        controller.onViewportMeasured(
+            width = 390,
+            height = 900,
+            defaultMaxPx = 600,
+            compactMaxPx = 320,
+            codeBlockMaxPx = 360,
+            minFloorPx = 160,
+            minSafeFloorPx = 48,
+            toggleReservePx = 28,
+        )
+        // 620px sits inside the 48px hysteresis band above 600px -> NOT collapsible initially.
+        assertFalse(controller.recordMeasurement("m-hyst", "m-hyst:v1", contentHeightPx = 620, minHiddenPx = 48))
+        // Inner code block expands -> message grows to 1400px while suppressed -> must NOT latch collapsibleKeys.
+        controller.recordSuppressedMeasurement("m-hyst", contentHeightPx = 1400)
+        assertFalse(controller.isCollapsible("m-hyst:v1"))
+        // Inner code block collapses back -> 620px still does not spuriously fold to hide 20px.
+        assertFalse(controller.recordMeasurement("m-hyst", "m-hyst:v1", contentHeightPx = 620, minHiddenPx = 48))
+    }
+
+    @Test
+    fun degradedQuoteReplyIsolatesIntoDegradedQuoteBlockWhenRequested() {
+        val body = "Before\n\n> ```kotlin\n> val x = 1\n> ```\n> msg=deadbeef\n\nAfter"
+        val segments = parseThreadQuoteRenderSegments(body)
+        val isolated =
+            threadQuoteReplyBlocksFromRenderSegments(
+                segments = segments,
+                resolvedQuotes = emptyMap(),
+                isolateDegradedQuotes = true,
+            )
+        assertTrue(isolated.any { it is ThreadQuoteReplyBlock.DegradedQuote })
+        val degraded = isolated.filterIsInstance<ThreadQuoteReplyBlock.DegradedQuote>().single()
+        assertTrue(degraded.markdown.contains("val x = 1"))
+    }
+
+    @Test
+    fun collapsingOuterMessageSynchronouslyCollapsesChildCodeBlocksAndClearsSuppression() {
+        val controller = RaftLongMessageCollapseController(initialAutoFoldEnabled = true, initialCompactMode = false)
+        val k1 = raftCodeBlockCollapseKey("m1", "", "0", "code1")
+        val k2 = raftCodeBlockCollapseKey("m1", "", "100", "code2")
+        val other = raftCodeBlockCollapseKey("m2", "", "0", "code-other")
+
+        controller.setExpanded("m1", true)
+        controller.setCodeBlockExpanded(k1, true)
+        controller.setCodeBlockExpanded(k2, true)
+        controller.setCodeBlockExpanded(other, true)
+        controller.registerExpandedOverflowingChild("m1", k1)
+        controller.registerExpandedOverflowingChild("m1", k2)
+        assertEquals(2, controller.suppressedChildCount("m1"))
+        val genBefore = controller.collapseGeneration("m1")
+
+        // Unregistering one non-overflowing block immediately drops count to 1.
+        controller.unregisterExpandedOverflowingChild("m1", k2)
+        assertEquals(1, controller.suppressedChildCount("m1"))
+
+        // Collapsing outer message synchronously collapses all child code blocks of m1 only.
+        controller.setExpanded("m1", false)
+        assertFalse(controller.isExpanded("m1"))
+        assertFalse(controller.isCodeBlockExpanded(k1))
+        assertFalse(controller.isCodeBlockExpanded(k2))
+        assertTrue(controller.isCodeBlockExpanded(other))
+        assertEquals(0, controller.suppressedChildCount("m1"))
+        assertEquals(genBefore + 1, controller.collapseGeneration("m1"))
+
+        // Editing content key prunes stale child registrations without collapsing other messages.
+        controller.syncMessageContentKey("m3", "m3:v1")
+        controller.registerExpandedOverflowingChild("m3", raftCodeBlockCollapseKey("m3", "", "0", "x"))
+        assertEquals(1, controller.suppressedChildCount("m3"))
+        controller.syncMessageContentKey("m3", "m3:v2")
+        assertEquals(0, controller.suppressedChildCount("m3"))
+    }
+
+    @Test
+    fun codeBlockCollapseScrollPlanAlignsOnlyCodeBlockTopWithoutJumpingToMessageTop() {
+        // 2700px enclosing message: 1200px prose + 1500px expanded code block.
+        // Message top is -1600px, code block top is -400px, bottom is +1100px in 800px viewport.
+        // Reversed list: rawItemOffsetBefore = 800 - 1100 = -300. Shrinking 1500 -> 360 (shrink = 1140).
+        val reversedAbove =
+            raftCodeBlockCollapseScrollPlan(
+                reverseLayout = true,
+                forwardIndex = 5,
+                totalItemsCount = 10,
+                itemTopBefore = -1600,
+                rawItemOffsetBefore = -300,
+                codeBlockTopBefore = -400,
+                heightShrinkPx = 1140,
+            )
+        // Shifts row down by +400 -> message top lands at -1200 (so code block top lands at 0, NOT message top!).
+        assertEquals(-1200, reversedAbove.desiredTop)
+        assertEquals(RaftLongMessageRawScrollRequest(rawIndex = 4, scrollOffset = -440), reversedAbove.rawScrollRequest)
+
+        // Forward list: same scenario -> requestScrollToItem(5, scrollOffset = 1200).
+        val forwardAbove =
+            raftCodeBlockCollapseScrollPlan(
+                reverseLayout = false,
+                forwardIndex = 5,
+                totalItemsCount = 10,
+                itemTopBefore = -1600,
+                rawItemOffsetBefore = -1600,
+                codeBlockTopBefore = -400,
+                heightShrinkPx = 1140,
+            )
+        assertEquals(-1200, forwardAbove.desiredTop)
+        assertEquals(RaftLongMessageRawScrollRequest(rawIndex = 5, scrollOffset = 1200), forwardAbove.rawScrollRequest)
+
+        // Code block top already inside viewport (+120px): keep row & code block top stationary.
+        val forwardVisible =
+            raftCodeBlockCollapseScrollPlan(
+                reverseLayout = false,
+                forwardIndex = 5,
+                totalItemsCount = 10,
+                itemTopBefore = -200,
+                rawItemOffsetBefore = -200,
+                codeBlockTopBefore = 120,
+                heightShrinkPx = 1140,
+            )
+        assertEquals(-200, forwardVisible.desiredTop)
+        assertNull(forwardVisible.rawScrollRequest)
+    }
+
+    @Test
+    fun stickyCollapseTargetArbitrationShowsSingleWinnerOnlyWhileStraddlingViewportBottom() {
+        val noop = {}
+        val outer =
+            RaftStickyCollapseCandidate(
+                targetKey = "msg:m1",
+                messageId = "m1",
+                isCodeBlock = false,
+                alignEnd = false,
+                topY = 100f,
+                bottomY = 1200f,
+                startX = 72f,
+                endX = 370f,
+                onCollapse = noop,
+            )
+        val inner =
+            RaftStickyCollapseCandidate(
+                targetKey = "code:m1:0",
+                messageId = "m1",
+                isCodeBlock = true,
+                alignEnd = false,
+                topY = 200f,
+                bottomY = 1100f,
+                startX = 72f,
+                endX = 370f,
+                onCollapse = noop,
+            )
+
+        // Outer always wins over inner code block when both straddle viewport bottom (800px).
+        val winner =
+            selectStickyCollapseTarget(
+                candidates = listOf(inner, outer),
+                viewportLeftPx = 16f,
+                viewportWidthPx = 390f,
+                effectiveViewportBottomPx = 800f,
+                stickyBarHeightPx = 32f,
+            )
+        assertEquals("msg:m1", winner?.targetKey)
+        assertEquals(56, winner?.startOffsetPx)
+
+        // Inner wins when outer is not registered.
+        val innerWinner =
+            selectStickyCollapseTarget(
+                candidates = listOf(inner),
+                viewportLeftPx = 16f,
+                viewportWidthPx = 390f,
+                effectiveViewportBottomPx = 800f,
+                stickyBarHeightPx = 32f,
+            )
+        assertEquals("code:m1:0", innerWinner?.targetKey)
+
+        // Hidden once the in-flow Collapse toggle rises inside viewport bottom.
+        val unpinned =
+            selectStickyCollapseTarget(
+                candidates = listOf(outer.copy(bottomY = 790f)),
+                viewportLeftPx = 16f,
+                viewportWidthPx = 390f,
+                effectiveViewportBottomPx = 800f,
+                stickyBarHeightPx = 32f,
+            )
+        assertNull(unpinned)
+
+        // Hidden when expanded block sits below the bar's pin ceiling (not yet visible above bar).
+        val belowViewport =
+            selectStickyCollapseTarget(
+                candidates = listOf(outer.copy(topY = 780f, bottomY = 1400f)),
+                viewportLeftPx = 16f,
+                viewportWidthPx = 390f,
+                effectiveViewportBottomPx = 800f,
+                stickyBarHeightPx = 32f,
+            )
+        assertNull(belowViewport)
+    }
+
+    @Test
+    fun russianCodeBlockLineCountPluralsSelectOneFewManyForms() {
+        val forms =
+            parseRaftPluralForms(
+                """
+                {
+                  "markdown_code_block_show_all_lines": {
+                    "one": "Показать все %1${'$'}d строку",
+                    "few": "Показать все %1${'$'}d строки",
+                    "many": "Показать все %1${'$'}d строк",
+                    "other": "Показать все %1${'$'}d строки"
+                  }
+                }
+                """.trimIndent()
+            )
+        assertEquals("Показать все 1 строку", raftPluralFormFor(forms, "ru", "markdown_code_block_show_all_lines_one", listOf(1)))
+        assertEquals("Показать все 21 строку", raftPluralFormFor(forms, "ru", "markdown_code_block_show_all_lines_other", listOf(21)))
+        assertEquals("Показать все 2 строки", raftPluralFormFor(forms, "ru", "markdown_code_block_show_all_lines_other", listOf(2)))
+        assertEquals("Показать все 24 строки", raftPluralFormFor(forms, "ru", "markdown_code_block_show_all_lines_other", listOf(24)))
+        assertEquals("Показать все 5 строк", raftPluralFormFor(forms, "ru", "markdown_code_block_show_all_lines_other", listOf(5)))
+        assertEquals("Показать все 11 строк", raftPluralFormFor(forms, "ru", "markdown_code_block_show_all_lines_other", listOf(11)))
+        assertEquals("Показать все 60 строк", raftPluralFormFor(forms, "ru", "markdown_code_block_show_all_lines_other", listOf(60)))
     }
 
     /** The global switch stored ON (no revision bump), as a person who turned collapsing on has it. */

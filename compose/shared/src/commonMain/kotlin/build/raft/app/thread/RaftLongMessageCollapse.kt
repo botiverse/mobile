@@ -4,15 +4,23 @@ import build.raft.app.resources.*
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,12 +35,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.available
+import build.raft.app.data.LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY
 import build.raft.app.data.RaftLongMessageCollapseConversationPreference
 import build.raft.app.data.RaftLongMessageCollapseDetailKind
 import build.raft.app.data.raftLongMessageCollapseDetailKind
@@ -44,9 +57,17 @@ import build.raft.app.data.RaftAgentLounge
 import build.raft.app.data.RaftAgentLounges
 import build.raft.app.data.RaftMessageDisplayPrefsResult
 import build.raft.app.data.RaftMessageDisplayPrefsStore
+import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.SharedHomeContentState
+import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.raftMessageDisplayPrefsKey
 import build.raft.app.model.ChannelId
+import build.raft.app.model.ServerId
+import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
+import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
+import build.raft.app.network.sync.DiagnosticFeatureFlagScope
+import build.raft.app.network.sync.DiagnosticFeatureFlagScopeKind
+import build.raft.app.network.sync.ProcessDiagnosticFeatureFlagOverrides
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -69,23 +90,153 @@ import kotlin.math.roundToInt
  * short viewport (landscape, split screen) still shows the toggle on screen.
  */
 
-/** Height a collapsed body is clipped to (dp); web: fixed 320px. */
+/** Height a collapsed body is clipped to in compact opt-in / legacy mode (dp); web: 320px. */
 internal const val RaftLongMessageCollapseMaxHeightDp = 320
+
+/** Default wall-of-text guardrail height when `long_message_auto_fold_v0` is enabled (dp); web: 600px. */
+internal const val RaftLongMessageAutoFoldMaxHeightDp = 600
+
+/** Height a collapsed chat code block is clipped to when `long_message_auto_fold_v0` is enabled (dp); web: 360px. */
+internal const val RaftCodeBlockCollapseMaxHeightDp = 360
 
 /** Share of the thread viewport height a collapsed body may take at most (short viewports). */
 internal const val RaftLongMessageCollapseViewportFraction = 0.8f
 
+/** Share of the thread viewport height a collapsed chat code block may take at most (web: 60%). */
+internal const val RaftCodeBlockCollapseViewportFraction = 0.6f
+
 /**
- * A body must exceed the threshold by at least this much before it collapses, so "Show More"
- * never reveals only a line or two (dp).
+ * A body or code block must exceed the threshold by at least this much before it collapses, so
+ * "Show more" / "Show all N lines" never reveals only a line or two (dp).
  */
 internal const val RaftLongMessageCollapseMinHiddenDp = 48
+
+/** Floor for collapsed thresholds in short viewports (dp); web `COLLAPSE_MIN_FLOOR_PX`. */
+internal const val RaftLongMessageCollapseMinFloorDp = 160
+
+/** Minimum safe floor even in ultra-short viewports (dp); web `Math.max(48, ...)`. */
+internal const val RaftLongMessageCollapseMinSafeFloorDp = 48
+
+/** Below this collapsed height, use the 24dp edge fade instead of the 48dp fade (dp); web `LONG_FADE_MIN_HEIGHT_PX`. */
+internal const val RaftLongMessageCollapseShortFadeMinHeightDp = 120
+
+/** Edge fade height when collapsed height is below [RaftLongMessageCollapseShortFadeMinHeightDp] (dp). */
+internal const val RaftLongMessageCollapseShortFadeDp = 24
 
 /** Height of the bottom fade on a collapsed body (dp); web: `h-12`. */
 internal const val RaftLongMessageCollapseFadeDp = 48
 
-/** Fixed height of the Show More / Show Less row, so its space can be reserved in the same pass (dp). */
+/** Fixed height of the Show More / Collapse row, so its space can be reserved in the same pass (dp). */
 internal const val RaftLongMessageCollapseToggleRowDp = 28
+
+/** Height of the viewport-bottom pinned opaque Collapse bar (dp). */
+internal const val RaftLongMessageCollapseStickyBarHeightDp = 32
+internal val RaftLongMessageCollapseStickyBarHeight = RaftLongMessageCollapseStickyBarHeightDp.dp
+
+internal const val RAFT_LONG_MESSAGE_TOGGLE_TAG = "long-message-collapse-toggle"
+internal const val RAFT_LONG_MESSAGE_STICKY_COLLAPSE_BAR_TAG = "long-message-sticky-collapse-bar"
+internal const val RAFT_LONG_MESSAGE_STICKY_COLLAPSE_BUTTON_TAG = "long-message-sticky-collapse-button"
+
+internal const val RaftCodeBlockExpansionCacheLimit = 200
+
+/**
+ * Read-only evaluation of [LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY] for [serverId] + diagnostics
+ * override [registry]. Safe to call in composition (never writes registry state).
+ */
+internal fun resolveLongMessageAutoFoldFlag(
+    serverFeatureFlags: SharedServerFeatureFlags?,
+    registry: DiagnosticFeatureFlagOverrideRegistry,
+    serverId: String?,
+): Boolean {
+    val normalizedServerId = serverId?.trim().orEmpty()
+    val serverEffective =
+        normalizedServerId.isNotEmpty() &&
+            serverFeatureFlags?.isEnabled(ServerId(normalizedServerId), LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY) == true
+    val snapshot = registry.snapshot(LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY)
+    if (!snapshot.entitled) return serverEffective
+    return when (snapshot.mode) {
+        DiagnosticFeatureFlagOverrideMode.ForceOn -> true
+        DiagnosticFeatureFlagOverrideMode.ForceOff -> false
+        DiagnosticFeatureFlagOverrideMode.Server -> serverEffective
+    }
+}
+
+/** Records the diagnostics override decision off composition when diagnostics are entitled. */
+internal fun recordLongMessageAutoFoldFlagDecision(
+    serverFeatureFlags: SharedServerFeatureFlags?,
+    registry: DiagnosticFeatureFlagOverrideRegistry,
+    environmentId: String,
+    accountId: String,
+    serverId: String,
+) {
+    val scope =
+        DiagnosticFeatureFlagScope(
+            environmentId = environmentId.trim().trimEnd('/'),
+            accountId = accountId.trim(),
+            serverId = serverId.trim(),
+        )
+    if (!scope.isValidFor(DiagnosticFeatureFlagScopeKind.ServerExact)) return
+    if (!registry.snapshot(LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY).entitled) return
+    val serverEffective =
+        serverFeatureFlags?.isEnabled(ServerId(scope.serverId), LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY) == true
+    registry.decide(key = LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY, serverEffective = serverEffective, scope = scope)
+}
+
+/**
+ * Observes [LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY] for [serverId] plus local diagnostics overrides.
+ */
+@Composable
+internal fun rememberLongMessageAutoFoldFlag(
+    provider: RaftSharedStoreProvider?,
+    serverId: String?,
+): Boolean {
+    val flags = provider?.serverFeatureFlags
+    val flagRevision = flags?.snapshotRevision?.collectAsState()?.value ?: 0L
+    val overrideRevisions =
+        remember { ProcessDiagnosticFeatureFlagOverrides.registry.revisionFor(LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY) }
+    val overrideRevision by overrideRevisions.collectAsState()
+    var sessionRevision by remember(provider) { mutableLongStateOf(0L) }
+    LaunchedEffect(provider) {
+        provider?.authStore?.sessionChanges?.collect { sessionRevision += 1L }
+    }
+    val scope =
+        remember(provider, serverId, sessionRevision) {
+            readLongMessageAutoFoldScope(provider, serverId)
+        }
+    LaunchedEffect(provider, scope, flagRevision) {
+        recordLongMessageAutoFoldFlagDecision(
+            serverFeatureFlags = flags,
+            registry = ProcessDiagnosticFeatureFlagOverrides.registry,
+            environmentId = scope.environmentId,
+            accountId = scope.accountId,
+            serverId = scope.serverId,
+        )
+    }
+    return remember(flags, scope.serverId, flagRevision, overrideRevision) {
+        resolveLongMessageAutoFoldFlag(
+            serverFeatureFlags = flags,
+            registry = ProcessDiagnosticFeatureFlagOverrides.registry,
+            serverId = scope.serverId,
+        )
+    }
+}
+
+private fun readLongMessageAutoFoldScope(
+    provider: RaftSharedStoreProvider?,
+    serverId: String?,
+): DiagnosticFeatureFlagScope {
+    val session = runCatching { provider?.authStore?.readCommittedSessionSnapshot() }.getOrNull()
+    val effectiveServerId =
+        serverId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: session?.currentServerId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: session?.servers?.firstOrNull()?.id?.trim().orEmpty()
+    val environmentId = runCatching { provider?.apiEnvironmentStore?.current()?.apiBaseUrl }.getOrNull().orEmpty()
+    return DiagnosticFeatureFlagScope(
+        environmentId = environmentId.trim().trimEnd('/'),
+        accountId = session?.user?.id?.trim().orEmpty(),
+        serverId = effectiveServerId,
+    )
+}
 
 /** Width x height of the thread viewport that caps the threshold (px). */
 internal data class RaftLongMessageViewport(val width: Int, val height: Int)
@@ -119,6 +270,84 @@ internal fun raftLongMessageCollapseThresholdPx(
     } else {
         minOf(maxThresholdPx, (viewportHeightPx * fraction).roundToInt()).coerceAtLeast(0)
     }
+
+/**
+ * Web `resolveCollapseThresholdPx` parity (`slock#19321`): applies [maxThresholdPx], caps at
+ * [fraction] of [viewportHeightPx], and keeps at least `min(minFloorPx, max(minSafeFloorPx,
+ * viewportHeightPx - toggleReservePx))` so short split-screen / landscape viewports never fold
+ * into an unusable sliver. Without a viewport yet, returns `0` (nothing collapses).
+ */
+internal fun raftCollapseThresholdPx(
+    viewportHeightPx: Int,
+    maxThresholdPx: Int,
+    fraction: Float,
+    minFloorPx: Int,
+    toggleReservePx: Int,
+    minSafeFloorPx: Int,
+): Int {
+    if (viewportHeightPx <= 0) return 0
+    val floorPx = minOf(minFloorPx, maxOf(minSafeFloorPx, viewportHeightPx - toggleReservePx))
+    val cappedPx = (viewportHeightPx * fraction).toInt()
+    return minOf(maxThresholdPx, maxOf(floorPx, cappedPx)).coerceAtLeast(0)
+}
+
+/**
+ * Web `fadeMaskClassForHeight` parity: below `120dp` (`shortFadeMinHeightPx`) use the `24dp` edge
+ * fade instead of the `48dp` fade so the collapsed preview remains legible.
+ */
+internal fun raftLongMessageFadeHeightPx(
+    thresholdPx: Int,
+    shortFadeMinHeightPx: Int,
+    shortFadePx: Float,
+    longFadePx: Float,
+): Float = if (thresholdPx in 1 until shortFadeMinHeightPx) shortFadePx else longFadePx
+
+/**
+ * Counts source lines in a code block (web `countCodeSourceLines`, `slock#19321`): ignores a single
+ * trailing `\r\n`, `\n`, or `\r` sentinel appended by Markdown fences, and counts logical source
+ * lines rather than soft-wrapped visual lines.
+ */
+internal fun raftCodeBlockSourceLineCount(code: String): Int {
+    if (code.isEmpty()) return 0
+    val endExclusive =
+        when {
+            code.endsWith("\r\n") -> code.length - 2
+            code.endsWith('\n') || code.endsWith('\r') -> code.length - 1
+            else -> code.length
+        }
+    if (endExclusive <= 0) return 1
+    var lines = 1
+    var index = 0
+    while (index < endExclusive) {
+        val ch = code[index]
+        if (ch == '\r') {
+            lines += 1
+            if (index + 1 < endExclusive && code[index + 1] == '\n') {
+                index += 1
+            }
+        } else if (ch == '\n') {
+            lines += 1
+        }
+        index += 1
+    }
+    return lines
+}
+
+/** Stable cache key per chat code block (`messageId + scopePrefix + blockKey + length + FNV-1a`). */
+internal fun raftCodeBlockCollapseKey(
+    messageId: String,
+    scopePrefix: String,
+    blockKey: String?,
+    code: String,
+): String {
+    var hash = 0x811C9DC5u
+    for (i in code.indices) {
+        hash = hash xor code[i].code.toUInt()
+        hash *= 0x01000193u
+    }
+    val slot = if (scopePrefix.isEmpty()) blockKey.orEmpty() else "$scopePrefix:${blockKey.orEmpty()}"
+    return "$messageId:$slot:${code.length}:${hash.toString(36)}"
+}
 
 /**
  * Whether a body is collapsible after a measurement. The body must exceed the threshold by
@@ -160,19 +389,21 @@ internal fun raftLongMessageSearchHitInBody(body: String, query: String): Boolea
 
 /**
  * Cheap pre-check for [RaftLongMessageCollapsibleBody]: returns `false` when a message body
- * cannot reach the 320dp + 48dp collapse threshold (short text with no bilingual duplicate, no
- * inline markdown image, no resolved quote cards, and normal font scale), allowing the row to take
- * the zero-overhead pass-through (`controller = null`).
+ * cannot reach the collapse threshold (short text with no bilingual duplicate, no inline markdown
+ * image, no resolved quote cards, no code fence when [autoFoldEnabled], and normal font scale),
+ * allowing the row to take the zero-overhead pass-through (`controller = null`).
  */
 internal fun raftLongMessageMayExceedCollapseThreshold(
     body: String,
     hasBilingualOriginalBody: Boolean,
     hasResolvedQuotes: Boolean = false,
     fontScale: Float = 1f,
+    autoFoldEnabled: Boolean = false,
 ): Boolean {
     if (hasBilingualOriginalBody || hasResolvedQuotes) return true
     if (fontScale > 1.3f) return true
     if (body.length >= 180) return true
+    if (autoFoldEnabled && ("```" in body || "~~~" in body)) return true
     var newlines = 0
     for (i in body.indices) {
         if (body[i] == '\n') {
@@ -241,46 +472,394 @@ internal fun raftLongMessageToggleScrollPlan(
 }
 
 /**
- * Per-thread collapse state, remembered for the life of one thread open: the expanded message ids
- * (kept while rows scroll away and back), the one-way collapsible latch per rendered content, the
- * last measured body heights (for scroll anchoring) and the threshold.
+ * Scroll plan when collapsing an inner chat code block (`#proj-chat:#76`, web
+ * `scrollElementTopIntoViewAfterShrink`):
+ * - If the code block's own top ([codeBlockTopBefore]) is already inside the viewport (`>= 0`),
+ *   keep both the enclosing row's top and the code block's top stationary.
+ * - If the code block's own top has scrolled above the viewport top (`< 0`), shift the row down
+ *   ONLY by `-codeBlockTopBefore` so the code block's own top lands at `0` (never jumping up to
+ *   the top of a long enclosing message).
+ */
+internal fun raftCodeBlockCollapseScrollPlan(
+    reverseLayout: Boolean,
+    forwardIndex: Int,
+    totalItemsCount: Int,
+    itemTopBefore: Int,
+    rawItemOffsetBefore: Int,
+    codeBlockTopBefore: Int,
+    heightShrinkPx: Int,
+): RaftLongMessageToggleScrollPlan {
+    val topShift = if (codeBlockTopBefore < 0) -codeBlockTopBefore else 0
+    val desiredItemTop = itemTopBefore + topShift
+    if (!reverseLayout) {
+        val request =
+            if (topShift != 0) {
+                RaftLongMessageRawScrollRequest(rawIndex = forwardIndex, scrollOffset = -desiredItemTop)
+            } else {
+                null
+            }
+        return RaftLongMessageToggleScrollPlan(desiredItemTop, request)
+    }
+    val heightDelta = -heightShrinkPx.coerceAtLeast(0)
+    val bottomShift = heightDelta + topShift
+    if (bottomShift == 0) return RaftLongMessageToggleScrollPlan(desiredItemTop, null)
+    val rawOffsetAfter = rawItemOffsetBefore - bottomShift
+    return RaftLongMessageToggleScrollPlan(
+        desiredTop = desiredItemTop,
+        rawScrollRequest =
+            RaftLongMessageRawScrollRequest(
+                rawIndex = reversedThreadListIndex(forwardIndex, totalItemsCount),
+                scrollOffset = -rawOffsetAfter,
+            )
+    )
+}
+
+/** Snapshot of an expanded overflowing block evaluated for viewport-bottom pinning. */
+internal data class RaftStickyCollapseCandidate(
+    val targetKey: String,
+    val messageId: String,
+    val isCodeBlock: Boolean,
+    val alignEnd: Boolean,
+    val topY: Float,
+    val bottomY: Float,
+    val startX: Float,
+    val endX: Float,
+    val onCollapse: () -> Unit,
+)
+
+/** Active single-winner target rendered by the viewport-bottom opaque Collapse bar overlay. */
+@Immutable
+internal data class RaftStickyCollapseTarget(
+    val targetKey: String,
+    val messageId: String,
+    val isCodeBlock: Boolean,
+    val alignEnd: Boolean,
+    val startOffsetPx: Int,
+    val endOffsetPx: Int,
+    val onCollapse: () -> Unit,
+) {
+    fun visuallyMatches(other: RaftStickyCollapseTarget?): Boolean =
+        other != null &&
+            targetKey == other.targetKey &&
+            alignEnd == other.alignEnd &&
+            startOffsetPx == other.startOffsetPx &&
+            endOffsetPx == other.endOffsetPx
+}
+
+/**
+ * Selects the single expanded block whose in-flow `Collapse` toggle sits below
+ * [effectiveViewportBottomPx] while its expanded body is still visible above the pinned bar.
+ * An outer message always takes precedence over an inner code block so two bars never stack.
+ */
+internal fun selectStickyCollapseTarget(
+    candidates: Collection<RaftStickyCollapseCandidate>,
+    viewportLeftPx: Float,
+    viewportWidthPx: Float,
+    effectiveViewportBottomPx: Float,
+    stickyBarHeightPx: Float,
+): RaftStickyCollapseTarget? {
+    if (candidates.isEmpty() || viewportWidthPx <= 0f || effectiveViewportBottomPx <= 0f) return null
+    val pinCeilingY = effectiveViewportBottomPx - stickyBarHeightPx
+    var winner: RaftStickyCollapseCandidate? = null
+    for (candidate in candidates) {
+        if (candidate.topY < pinCeilingY && candidate.bottomY > effectiveViewportBottomPx + 0.5f) {
+            val current = winner
+            val replaces =
+                when {
+                    current == null -> true
+                    !candidate.isCodeBlock && current.isCodeBlock -> true
+                    candidate.isCodeBlock && !current.isCodeBlock -> false
+                    else -> candidate.topY > current.topY
+                }
+            if (replaces) winner = candidate
+        }
+    }
+    val chosen = winner ?: return null
+    val maxInsetPx = (viewportWidthPx * 0.75f).coerceAtLeast(0f)
+    val startOffsetPx = (chosen.startX - viewportLeftPx).coerceIn(0f, maxInsetPx).roundToInt()
+    val viewportRightPx = viewportLeftPx + viewportWidthPx
+    val endOffsetPx = (viewportRightPx - chosen.endX).coerceIn(0f, maxInsetPx).roundToInt()
+    return RaftStickyCollapseTarget(
+        targetKey = chosen.targetKey,
+        messageId = chosen.messageId,
+        isCodeBlock = chosen.isCodeBlock,
+        alignEnd = chosen.alignEnd,
+        startOffsetPx = startOffsetPx,
+        endOffsetPx = endOffsetPx,
+        onCollapse = chosen.onCollapse,
+    )
+}
+
+/**
+ * Context contract bridging chat message bodies (`RaftLongMessageCollapsibleBody`) and Markdown
+ * fenced/indented code blocks (`RaftMarkdownCodeBlockContent`). Null outside chat message bodies
+ * (or when `long_message_auto_fold_v0` is OFF), so document/attachment previews, quoted replies,
+ * forwarded bundles, Mermaid fallbacks, and share captures never fold code blocks.
  */
 @Stable
-internal class RaftLongMessageCollapseController {
+internal interface RaftCodeBlockCollapseHost {
+    val messageId: String
+    val blockKeyPrefix: String
+    val thresholdPx: Int
+    val collapseGeneration: Int
+    val messageHasStickyCollapse: Boolean
+    fun fadePaint(): Paint
+    fun isExpanded(cacheKey: String): Boolean
+    fun registerExpandedOverflowingChild(cacheKey: String)
+    fun unregisterExpandedOverflowingChild(cacheKey: String)
+    fun onChildExpand(cacheKey: String, heightGrowPx: Int)
+    fun onChildCollapse(cacheKey: String, codeBlockTopInWindowPx: Float?, heightShrinkPx: Int)
+    fun updateStickyCandidate(targetKey: String, coordinates: LayoutCoordinates, onCollapse: () -> Unit)
+    fun unregisterStickyCandidate(targetKey: String)
+}
+
+internal val LocalRaftCodeBlockCollapseHost = compositionLocalOf<RaftCodeBlockCollapseHost?> { null }
+
+/**
+ * Derives a scoped [RaftCodeBlockCollapseHost] with a distinct [prefix] when a message body
+ * renders multiple independent Markdown trees (quote-reply segments, bilingual original text) so
+ * identical code blocks at the same AST offset never collide on collapse state.
+ */
+@Composable
+internal fun RaftCodeBlockCollapseScopedHost(
+    prefix: String,
+    content: @Composable () -> Unit,
+) {
+    val parent = LocalRaftCodeBlockCollapseHost.current
+    if (parent == null) {
+        content()
+        return
+    }
+    val scoped =
+        remember(parent, prefix) {
+            val combinedPrefix = if (parent.blockKeyPrefix.isEmpty()) prefix else "${parent.blockKeyPrefix}:$prefix"
+            object : RaftCodeBlockCollapseHost by parent {
+                override val blockKeyPrefix: String = combinedPrefix
+            }
+        }
+    CompositionLocalProvider(LocalRaftCodeBlockCollapseHost provides scoped, content = content)
+}
+
+/** Stable sticky-collapse target key for an outer message body. */
+internal fun raftOuterMessageStickyTargetKey(messageId: String): String = "msg:$messageId"
+
+/** Stable sticky-collapse target key for an inner chat code block. */
+internal fun raftCodeBlockStickyTargetKey(cacheKey: String): String = "code:$cacheKey"
+
+/**
+ * Per-thread collapse state, remembered for the life of one thread open: the expanded message ids
+ * (kept while rows scroll away and back), expanded chat code-block keys (bounded LRU), outer/inner
+ * coordination state, viewport-bottom sticky `Collapse` arbitration, and the active thresholds.
+ */
+@Stable
+internal class RaftLongMessageCollapseController(
+    initialAutoFoldEnabled: Boolean = false,
+    initialCompactMode: Boolean = false,
+) {
+    private class LiveStickyCandidate(
+        val targetKey: String,
+        val messageId: String,
+        val isCodeBlock: Boolean,
+        val alignEnd: Boolean,
+        var coordinates: LayoutCoordinates,
+        var onCollapse: () -> Unit,
+    )
+
+    private data class ViewportThresholdMetrics(
+        val defaultMaxPx: Int,
+        val compactMaxPx: Int,
+        val codeBlockMaxPx: Int,
+        val minFloorPx: Int,
+        val minSafeFloorPx: Int,
+        val toggleReservePx: Int,
+    )
+
     // One MutableState per key: a row reads only its own entry, so a toggle or a newly collapsible
     // body recomposes/remeasures that row alone (a SnapshotStateMap read subscribes to the map).
     private val expandedIds = HashMap<String, MutableState<Boolean>>()
     private val collapsibleKeys = HashMap<String, MutableState<Boolean>>()
     private val contentHeights = HashMap<String, Int>()
+    private val lastContentKeyByMessageId = HashMap<String, String>()
+
+    // Bounded LRU of expanded chat code blocks (web CODE_BLOCK_EXPANSION_CACHE_LIMIT = 200).
+    private val expandedCodeBlocks = LinkedHashMap<String, Boolean>()
+    private val codeBlockExpandedStates = HashMap<String, MutableState<Boolean>>()
+    private val collapseGenerations = HashMap<String, MutableIntState>()
+    private val expandedChildCodeBlockIds = HashMap<String, MutableSet<String>>()
+    private val suppressedChildCounts = HashMap<String, MutableIntState>()
+
+    // Plain viewport/candidate mirrors (#proj-mobile:#486): zero snapshot writes on idle scroll.
     private var viewport: RaftLongMessageViewport? = null
+    private var lastThresholdMetrics: ViewportThresholdMetrics? = null
+    private var legacyMaxThresholdPx: Int = 0
     private var cachedFadePaint: Paint? = null
+    private var latestViewportCoordinates: LayoutCoordinates? = null
+    private var lastBottomInsetPx: Float = 0f
+    private var lastStickyBarHeightPx: Float = 0f
+    internal var topContentInsetPx: Int = 0
+
+    private val stickyCandidates = LinkedHashMap<String, LiveStickyCandidate>()
+    private var publishedHasStickyCandidates: Boolean = false
+    private val hasStickyCandidatesState = mutableStateOf(false)
+    private var publishedStickyTarget: RaftStickyCollapseTarget? = null
+    private val activeStickyCollapseTargetState = mutableStateOf<RaftStickyCollapseTarget?>(null)
+
+    var autoFoldEnabled by mutableStateOf(initialAutoFoldEnabled)
+        private set
+
+    var compactMode by mutableStateOf(initialCompactMode)
+        private set
 
     var thresholdPx by mutableIntStateOf(0)
         private set
 
+    var codeBlockThresholdPx by mutableIntStateOf(0)
+        private set
+
+    /** True only while at least one expanded overflowing block is mounted in the list. */
+    val hasStickyCandidates: Boolean
+        get() = hasStickyCandidatesState.value
+
+    /** Currently pinned bottom Collapse target, or null when no expanded block extends past bottom. */
+    val activeStickyCollapseTarget: RaftStickyCollapseTarget?
+        get() = activeStickyCollapseTargetState.value
+
     /**
-     * Single lazily-allocated [Paint] reused across all clipped rows on the UI draw thread so
-     * short messages and unclipped lists never allocate native Skia `SkPaint` objects per row.
+     * Single lazily-allocated [Paint] reused across all clipped rows and code blocks on the UI draw
+     * thread so short messages and unclipped lists never allocate native Skia `SkPaint` objects.
      */
     internal fun fadePaint(): Paint = cachedFadePaint ?: Paint().also { cachedFadePaint = it }
 
     /** Non-allocating read of [expandedIds] for measure passes before a row becomes collapsible. */
     internal fun isExpandedPeek(messageId: String): Boolean = expandedIds[messageId]?.value == true
 
+    /** Non-allocating peek of active expanded overflowing code blocks inside [messageId]. */
+    internal fun suppressedChildCountPeek(messageId: String): Int =
+        expandedChildCodeBlockIds[messageId]?.size ?: 0
+
+    /** Reactive read of active expanded overflowing code blocks inside [messageId]. */
+    internal fun suppressedChildCount(messageId: String): Int =
+        suppressedChildCounts.getOrPut(messageId) {
+            mutableIntStateOf(expandedChildCodeBlockIds[messageId]?.size ?: 0)
+        }.intValue
+
+    internal fun collapseGeneration(messageId: String): Int =
+        collapseGenerations.getOrPut(messageId) { mutableIntStateOf(0) }.intValue
+
     internal fun expandedStateCountForTest(): Int = expandedIds.size
+
+    internal fun expandedCodeBlockCountForTest(): Int = expandedCodeBlocks.size
 
     internal fun hasFadePaintAllocatedForTest(): Boolean = cachedFadePaint != null
 
     /**
-     * Called from the list container's measure pass, so the first frame already has a threshold.
+     * Updates the active feature flag ([autoFoldEnabled]) and per-conversation compact preference
+     * ([compactMode]), recomputing thresholds immediately from the latest measured viewport.
+     */
+    fun updateMode(autoFoldEnabled: Boolean, compactMode: Boolean) {
+        val wasAutoFold = this.autoFoldEnabled
+        val modeChanged = wasAutoFold != autoFoldEnabled || this.compactMode != compactMode
+        if (!modeChanged) return
+        this.autoFoldEnabled = autoFoldEnabled
+        this.compactMode = compactMode
+        if (!autoFoldEnabled && wasAutoFold) {
+            clearStickyCandidates()
+        }
+        recomputeThresholds()
+    }
+
+    /**
+     * Legacy viewport measurement hook (kept for flag-OFF callers and unit tests).
      * [maxThresholdPx] is [RaftLongMessageCollapseMaxHeightDp] in px.
      */
     fun onViewportMeasured(width: Int, height: Int, maxThresholdPx: Int) {
         if (width <= 0 || height <= 0) return
         val next = raftLongMessageStableViewport(viewport, RaftLongMessageViewport(width, height))
         viewport = next
+        legacyMaxThresholdPx = maxThresholdPx
+        lastThresholdMetrics = null
         val threshold = raftLongMessageCollapseThresholdPx(next.height, maxThresholdPx)
-        if (threshold != thresholdPx) thresholdPx = threshold
+        applyOuterThreshold(threshold)
+    }
+
+    /**
+     * Viewport measurement hook with full web-parity metrics (`600dp`/`320dp` at `80%`, `360dp` at
+     * `60%`, `160dp` floor, `28dp` toggle reserve).
+     */
+    fun onViewportMeasured(
+        width: Int,
+        height: Int,
+        defaultMaxPx: Int,
+        compactMaxPx: Int,
+        codeBlockMaxPx: Int,
+        minFloorPx: Int,
+        minSafeFloorPx: Int,
+        toggleReservePx: Int,
+    ) {
+        if (width <= 0 || height <= 0) return
+        val next = raftLongMessageStableViewport(viewport, RaftLongMessageViewport(width, height))
+        viewport = next
+        lastThresholdMetrics =
+            ViewportThresholdMetrics(
+                defaultMaxPx = defaultMaxPx,
+                compactMaxPx = compactMaxPx,
+                codeBlockMaxPx = codeBlockMaxPx,
+                minFloorPx = minFloorPx,
+                minSafeFloorPx = minSafeFloorPx,
+                toggleReservePx = toggleReservePx,
+            )
+        recomputeThresholds()
+    }
+
+    private fun recomputeThresholds() {
+        val currentViewport = viewport ?: return
+        val metrics = lastThresholdMetrics
+        if (metrics == null) {
+            if (legacyMaxThresholdPx > 0) {
+                applyOuterThreshold(raftLongMessageCollapseThresholdPx(currentViewport.height, legacyMaxThresholdPx))
+            }
+            return
+        }
+        if (autoFoldEnabled) {
+            val outerMaxPx = if (compactMode) metrics.compactMaxPx else metrics.defaultMaxPx
+            val nextOuter =
+                raftCollapseThresholdPx(
+                    viewportHeightPx = currentViewport.height,
+                    maxThresholdPx = outerMaxPx,
+                    fraction = RaftLongMessageCollapseViewportFraction,
+                    minFloorPx = metrics.minFloorPx,
+                    toggleReservePx = metrics.toggleReservePx,
+                    minSafeFloorPx = metrics.minSafeFloorPx,
+                )
+            val nextCode =
+                raftCollapseThresholdPx(
+                    viewportHeightPx = currentViewport.height,
+                    maxThresholdPx = metrics.codeBlockMaxPx,
+                    fraction = RaftCodeBlockCollapseViewportFraction,
+                    minFloorPx = metrics.minFloorPx,
+                    toggleReservePx = metrics.toggleReservePx,
+                    minSafeFloorPx = metrics.minSafeFloorPx,
+                )
+            applyOuterThreshold(nextOuter)
+            if (nextCode != codeBlockThresholdPx) codeBlockThresholdPx = nextCode
+        } else {
+            val nextOuter = raftLongMessageCollapseThresholdPx(currentViewport.height, metrics.compactMaxPx)
+            applyOuterThreshold(nextOuter)
+            if (codeBlockThresholdPx != 0) codeBlockThresholdPx = 0
+        }
+    }
+
+    private fun applyOuterThreshold(nextThreshold: Int) {
+        val previous = thresholdPx
+        if (nextThreshold == previous) return
+        // When threshold grows (e.g. compact 320dp -> default 600dp or viewport taller), clear the
+        // one-way hysteresis latch so bodies inside the new hysteresis band re-evaluate cleanly.
+        if (nextThreshold > previous) {
+            collapsibleKeys.values.forEach { state ->
+                if (state.value) state.value = false
+            }
+        }
+        thresholdPx = nextThreshold
     }
 
     private fun expandedState(messageId: String): MutableState<Boolean> =
@@ -294,6 +873,9 @@ internal class RaftLongMessageCollapseController {
     fun setExpanded(messageId: String, expanded: Boolean) {
         val state = expandedState(messageId)
         if (state.value != expanded) state.value = expanded
+        if (!expanded) {
+            collapseChildCodeBlocksForMessage(messageId)
+        }
     }
 
     /** Jump-to-message and in-body search hits open the message fully. */
@@ -304,6 +886,42 @@ internal class RaftLongMessageCollapseController {
 
     fun isCollapsible(contentKey: String): Boolean = collapsibleState(contentKey).value
 
+    /**
+     * Whether [messageId] is currently collapsed at the outer message threshold (collapsible, not
+     * expanded, and not suppressed by an expanded child code block).
+     */
+    internal fun isOuterMessageCollapsed(messageId: String, contentKey: String): Boolean =
+        collapsibleKeys[contentKey]?.value == true &&
+            !isExpandedPeek(messageId) &&
+            suppressedChildCountPeek(messageId) == 0
+
+    /**
+     * Prunes stale child-code-block suppression entries if [messageId]'s rendered body changed
+     * (e.g. message edit or translation toggle) so removed blocks cannot suppress outer folding.
+     */
+    internal fun syncMessageContentKey(
+        messageId: String,
+        contentKey: String,
+        hasBilingualOriginalBody: Boolean = true,
+    ) {
+        val previous = lastContentKeyByMessageId[messageId]
+        if (previous != null && previous != contentKey) {
+            val cleared = expandedChildCodeBlockIds.remove(messageId)
+            if (!cleared.isNullOrEmpty()) {
+                suppressedChildCounts[messageId]?.let { if (it.intValue != 0) it.intValue = 0 }
+            }
+        } else if (!hasBilingualOriginalBody) {
+            val origPrefix = "$messageId:orig:"
+            val set = expandedChildCodeBlockIds[messageId]
+            if (set != null && set.removeAll { it.startsWith(origPrefix) }) {
+                val nextSize = set.size
+                if (nextSize == 0) expandedChildCodeBlockIds.remove(messageId)
+                suppressedChildCounts[messageId]?.let { if (it.intValue != nextSize) it.intValue = nextSize }
+            }
+        }
+        lastContentKeyByMessageId[messageId] = contentKey
+    }
+
     /** Records a measurement and returns whether the body is collapsible (see [raftLongMessageCollapsible]). */
     fun recordMeasurement(messageId: String, contentKey: String, contentHeightPx: Int, minHiddenPx: Int): Boolean {
         contentHeights[messageId] = contentHeightPx
@@ -313,6 +931,15 @@ internal class RaftLongMessageCollapseController {
         return now
     }
 
+    /**
+     * Records body height while outer folding is suppressed by an expanded inner code block without
+     * latching `collapsibleKeys[contentKey]` — preventing a body inside the 48dp hysteresis band
+     * (e.g. 620dp at 600dp threshold) from spuriously collapsing once the inner block folds back.
+     */
+    internal fun recordSuppressedMeasurement(messageId: String, contentHeightPx: Int) {
+        contentHeights[messageId] = contentHeightPx
+    }
+
     /** Height change of [messageId]'s body when it expands (positive) or collapses (negative). */
     fun toggleHeightDelta(messageId: String, expanding: Boolean): Int {
         val content = contentHeights[messageId] ?: return 0
@@ -320,6 +947,209 @@ internal class RaftLongMessageCollapseController {
         if (threshold <= 0 || content <= threshold) return 0
         val hidden = content - threshold
         return if (expanding) hidden else -hidden
+    }
+
+    // --- Independent chat code-block collapse state -----------------------------------------
+
+    fun isCodeBlockExpanded(cacheKey: String): Boolean =
+        codeBlockExpandedStates.getOrPut(cacheKey) {
+            mutableStateOf(expandedCodeBlocks.containsKey(cacheKey))
+        }.value
+
+    fun setCodeBlockExpanded(cacheKey: String, expanded: Boolean) {
+        if (expanded) {
+            expandedCodeBlocks.remove(cacheKey)
+            expandedCodeBlocks[cacheKey] = true
+            while (expandedCodeBlocks.size > RaftCodeBlockExpansionCacheLimit) {
+                val oldest = expandedCodeBlocks.entries.iterator().next().key
+                expandedCodeBlocks.remove(oldest)
+                codeBlockExpandedStates[oldest]?.let { if (it.value) it.value = false }
+                unregisterExpandedOverflowingChild(oldest.substringBefore(':'), oldest)
+                unregisterStickyCandidate(raftCodeBlockStickyTargetKey(oldest))
+            }
+        } else {
+            expandedCodeBlocks.remove(cacheKey)
+        }
+        val state = codeBlockExpandedStates.getOrPut(cacheKey) { mutableStateOf(expanded) }
+        if (state.value != expanded) state.value = expanded
+    }
+
+    fun registerExpandedOverflowingChild(messageId: String, cacheKey: String) {
+        val set = expandedChildCodeBlockIds.getOrPut(messageId) { HashSet() }
+        if (set.add(cacheKey)) {
+            suppressedChildCounts.getOrPut(messageId) { mutableIntStateOf(0) }.intValue = set.size
+        }
+    }
+
+    fun unregisterExpandedOverflowingChild(messageId: String, cacheKey: String) {
+        val set = expandedChildCodeBlockIds[messageId] ?: return
+        if (set.remove(cacheKey)) {
+            val nextSize = set.size
+            if (nextSize == 0) expandedChildCodeBlockIds.remove(messageId)
+            suppressedChildCounts[messageId]?.let { if (it.intValue != nextSize) it.intValue = nextSize }
+        }
+    }
+
+    private fun collapseChildCodeBlocksForMessage(messageId: String) {
+        val prefix = "$messageId:"
+        val keysToRemove = expandedCodeBlocks.keys.filter { it.startsWith(prefix) }
+        for (key in keysToRemove) {
+            expandedCodeBlocks.remove(key)
+        }
+        codeBlockExpandedStates.forEach { (key, state) ->
+            if (key.startsWith(prefix) && state.value) {
+                state.value = false
+            }
+        }
+        expandedChildCodeBlockIds.remove(messageId)
+        suppressedChildCounts[messageId]?.let { if (it.intValue != 0) it.intValue = 0 }
+        val genState = collapseGenerations.getOrPut(messageId) { mutableIntStateOf(0) }
+        genState.intValue += 1
+        unregisterStickyCandidatesForMessage(messageId)
+    }
+
+    // --- Viewport-bottom sticky Collapse bar tracking ---------------------------------------
+
+    internal fun viewportTopInWindowPx(): Float? =
+        latestViewportCoordinates?.takeIf { it.isAttached }?.positionInWindow()?.y
+
+    internal fun onViewportPlaced(coordinates: LayoutCoordinates) {
+        latestViewportCoordinates = coordinates
+        if (stickyCandidates.isNotEmpty()) {
+            recomputeStickyCollapseTarget()
+        }
+    }
+
+    internal fun updateStickyCandidate(
+        targetKey: String,
+        messageId: String,
+        isCodeBlock: Boolean,
+        alignEnd: Boolean,
+        coordinates: LayoutCoordinates,
+        onCollapse: () -> Unit,
+    ) {
+        if (!autoFoldEnabled) return
+        val existing = stickyCandidates[targetKey]
+        if (existing != null) {
+            existing.coordinates = coordinates
+            existing.onCollapse = onCollapse
+        } else {
+            stickyCandidates[targetKey] =
+                LiveStickyCandidate(
+                    targetKey = targetKey,
+                    messageId = messageId,
+                    isCodeBlock = isCodeBlock,
+                    alignEnd = alignEnd,
+                    coordinates = coordinates,
+                    onCollapse = onCollapse,
+                )
+        }
+        publishHasStickyCandidates(stickyCandidates.isNotEmpty())
+        recomputeStickyCollapseTarget()
+    }
+
+    internal fun unregisterStickyCandidate(targetKey: String) {
+        if (stickyCandidates.remove(targetKey) != null) {
+            publishHasStickyCandidates(stickyCandidates.isNotEmpty())
+            recomputeStickyCollapseTarget()
+        }
+    }
+
+    private fun unregisterStickyCandidatesForMessage(messageId: String) {
+        var removed = false
+        val iterator = stickyCandidates.entries.iterator()
+        while (iterator.hasNext()) {
+            if (iterator.next().value.messageId == messageId) {
+                iterator.remove()
+                removed = true
+            }
+        }
+        if (removed) {
+            publishHasStickyCandidates(stickyCandidates.isNotEmpty())
+            recomputeStickyCollapseTarget()
+        }
+    }
+
+    private fun clearStickyCandidates() {
+        if (stickyCandidates.isNotEmpty()) {
+            stickyCandidates.clear()
+        }
+        publishHasStickyCandidates(false)
+        publishStickyTarget(null)
+    }
+
+    internal fun lastBottomInsetPxForSync(): Float = lastBottomInsetPx
+
+    internal fun updateStickyBarMetrics(bottomInsetPx: Float, stickyBarHeightPx: Float) {
+        lastBottomInsetPx = bottomInsetPx
+        if (stickyBarHeightPx > 0f) lastStickyBarHeightPx = stickyBarHeightPx
+        if (stickyCandidates.isNotEmpty()) {
+            recomputeStickyCollapseTarget(bottomInsetPx = bottomInsetPx, stickyBarHeightPx = stickyBarHeightPx)
+        }
+    }
+
+    internal fun recomputeStickyCollapseTarget(
+        bottomInsetPx: Float = lastBottomInsetPx,
+        stickyBarHeightPx: Float = lastStickyBarHeightPx,
+    ) {
+        lastBottomInsetPx = bottomInsetPx
+        if (stickyBarHeightPx > 0f) lastStickyBarHeightPx = stickyBarHeightPx
+        if (!autoFoldEnabled || stickyCandidates.isEmpty()) {
+            publishStickyTarget(null)
+            return
+        }
+        val viewportCoords = latestViewportCoordinates?.takeIf { it.isAttached }
+        if (viewportCoords == null) {
+            publishStickyTarget(null)
+            return
+        }
+        val viewportPos = viewportCoords.positionInWindow()
+        val viewportWidth = viewportCoords.size.width.toFloat()
+        val effectiveBottom = viewportPos.y + viewportCoords.size.height.toFloat() - bottomInsetPx
+        val barHeight = lastStickyBarHeightPx.coerceAtLeast(1f)
+        val snapshots = ArrayList<RaftStickyCollapseCandidate>(stickyCandidates.size)
+        for (candidate in stickyCandidates.values) {
+            val coords = candidate.coordinates
+            if (!coords.isAttached) continue
+            val pos = coords.positionInWindow()
+            snapshots.add(
+                RaftStickyCollapseCandidate(
+                    targetKey = candidate.targetKey,
+                    messageId = candidate.messageId,
+                    isCodeBlock = candidate.isCodeBlock,
+                    alignEnd = candidate.alignEnd,
+                    topY = pos.y,
+                    bottomY = pos.y + coords.size.height.toFloat(),
+                    startX = pos.x,
+                    endX = pos.x + coords.size.width.toFloat(),
+                    onCollapse = candidate.onCollapse,
+                )
+            )
+        }
+        val next =
+            selectStickyCollapseTarget(
+                candidates = snapshots,
+                viewportLeftPx = viewportPos.x,
+                viewportWidthPx = viewportWidth,
+                effectiveViewportBottomPx = effectiveBottom,
+                stickyBarHeightPx = barHeight,
+            )
+        publishStickyTarget(next)
+    }
+
+    private fun publishHasStickyCandidates(value: Boolean) {
+        if (publishedHasStickyCandidates != value) {
+            publishedHasStickyCandidates = value
+            hasStickyCandidatesState.value = value
+        }
+    }
+
+    private fun publishStickyTarget(next: RaftStickyCollapseTarget?) {
+        val current = publishedStickyTarget
+        if (current == null && next == null) return
+        if (next != null && next.visuallyMatches(current) && next.onCollapse === current?.onCollapse) return
+        publishedStickyTarget = next
+        activeStickyCollapseTargetState.value = next
     }
 }
 
@@ -331,25 +1161,72 @@ internal class RaftLongMessageCollapseController {
 @Composable
 internal fun Modifier.raftLongMessageCollapseViewport(
     controller: RaftLongMessageCollapseController,
-    verticalContentPaddingPx: Int
-): Modifier =
-    this then
-        remember(controller, verticalContentPaddingPx) {
-            raftLongMessageCollapseViewportModifier(controller, verticalContentPaddingPx)
+    verticalContentPaddingPx: Int,
+    autoFoldEnabled: Boolean = false,
+    compactMode: Boolean = true,
+): Modifier {
+    val density = LocalDensity.current
+    val defaultMaxPx = with(density) { RaftLongMessageAutoFoldMaxHeightDp.dp.roundToPx() }
+    val compactMaxPx = with(density) { RaftLongMessageCollapseMaxHeightDp.dp.roundToPx() }
+    val codeBlockMaxPx = with(density) { RaftCodeBlockCollapseMaxHeightDp.dp.roundToPx() }
+    val minFloorPx = with(density) { RaftLongMessageCollapseMinFloorDp.dp.roundToPx() }
+    val minSafeFloorPx = with(density) { RaftLongMessageCollapseMinSafeFloorDp.dp.roundToPx() }
+    val toggleReservePx = with(density) { RaftLongMessageCollapseToggleRowDp.dp.roundToPx() }
+    val stickyBarHeightPx = with(density) { RaftLongMessageCollapseStickyBarHeight.toPx() }
+    SideEffect {
+        controller.updateMode(autoFoldEnabled = autoFoldEnabled, compactMode = compactMode)
+        controller.updateStickyBarMetrics(
+            bottomInsetPx = controller.lastBottomInsetPxForSync(),
+            stickyBarHeightPx = stickyBarHeightPx,
+        )
+    }
+    return this then
+        remember(
+            controller,
+            verticalContentPaddingPx,
+            defaultMaxPx,
+            compactMaxPx,
+            codeBlockMaxPx,
+            minFloorPx,
+            minSafeFloorPx,
+            toggleReservePx,
+        ) {
+            raftLongMessageCollapseViewportModifier(
+                controller = controller,
+                verticalContentPaddingPx = verticalContentPaddingPx,
+                defaultMaxPx = defaultMaxPx,
+                compactMaxPx = compactMaxPx,
+                codeBlockMaxPx = codeBlockMaxPx,
+                minFloorPx = minFloorPx,
+                minSafeFloorPx = minSafeFloorPx,
+                toggleReservePx = toggleReservePx,
+            )
         }
+}
 
 // Remembered by the caller: a fresh `layout {}` lambda per recomposition would make the
 // LazyColumn's modifier chain unequal and re-run its layout node update every time.
 private fun raftLongMessageCollapseViewportModifier(
     controller: RaftLongMessageCollapseController,
-    verticalContentPaddingPx: Int
+    verticalContentPaddingPx: Int,
+    defaultMaxPx: Int,
+    compactMaxPx: Int,
+    codeBlockMaxPx: Int,
+    minFloorPx: Int,
+    minSafeFloorPx: Int,
+    toggleReservePx: Int,
 ): Modifier =
     Modifier.layout { measurable, constraints ->
         if (constraints.hasBoundedWidth && constraints.hasBoundedHeight) {
             controller.onViewportMeasured(
-                constraints.maxWidth,
-                (constraints.maxHeight - verticalContentPaddingPx).coerceAtLeast(0),
-                RaftLongMessageCollapseMaxHeightDp.dp.roundToPx()
+                width = constraints.maxWidth,
+                height = (constraints.maxHeight - verticalContentPaddingPx).coerceAtLeast(0),
+                defaultMaxPx = defaultMaxPx,
+                compactMaxPx = compactMaxPx,
+                codeBlockMaxPx = codeBlockMaxPx,
+                minFloorPx = minFloorPx,
+                minSafeFloorPx = minSafeFloorPx,
+                toggleReservePx = toggleReservePx,
             )
         }
         val placeable = measurable.measure(constraints)
@@ -397,21 +1274,118 @@ internal fun RaftLongMessageCollapsibleBody(
     contentKey: String,
     alignEnd: Boolean,
     onToggle: () -> Unit,
+    bodyIdentityKey: String = contentKey,
+    hasBilingualOriginalBody: Boolean = false,
+    onCodeBlockExpand: (outerWasCollapsed: Boolean, heightGrowPx: Int) -> Unit = { _, _ -> },
+    onCodeBlockCollapse: (codeBlockTopInWindowPx: Float?, heightShrinkPx: Int) -> Unit = { _, _ -> },
     content: @Composable () -> Unit
 ) {
     if (controller == null) {
         content()
         return
     }
+    val autoFoldEnabled = controller.autoFoldEnabled
     val density = LocalDensity.current
     val minHiddenPx = with(density) { RaftLongMessageCollapseMinHiddenDp.dp.roundToPx() }
-    val fadePx = with(density) { RaftLongMessageCollapseFadeDp.dp.toPx() }
+    val shortFadeMinHeightPx = with(density) { RaftLongMessageCollapseShortFadeMinHeightDp.dp.roundToPx() }
+    val shortFadePx = with(density) { RaftLongMessageCollapseShortFadeDp.dp.toPx() }
+    val longFadePx = with(density) { RaftLongMessageCollapseFadeDp.dp.toPx() }
+    val fadePx =
+        if (autoFoldEnabled) {
+            raftLongMessageFadeHeightPx(
+                thresholdPx = controller.thresholdPx,
+                shortFadeMinHeightPx = shortFadeMinHeightPx,
+                shortFadePx = shortFadePx,
+                longFadePx = longFadePx,
+            )
+        } else {
+            longFadePx
+        }
     val toggleRowPx = with(density) { RaftLongMessageCollapseToggleRowDp.dp.roundToPx() }
+    if (autoFoldEnabled) {
+        SideEffect { controller.syncMessageContentKey(messageId, bodyIdentityKey, hasBilingualOriginalBody) }
+    }
     val collapsible = controller.isCollapsible(contentKey)
     // Short messages (~95% of rows) never collapse; skip allocating/subscribing an expanded
     // MutableState entry until the row actually becomes collapsible. Measure still peeks
     // `controller.isExpandedPeek(messageId)` so pre-expanded focused/search messages never flash.
     val expanded = if (collapsible) controller.isExpanded(messageId) else false
+    val suppressedChildCount = if (autoFoldEnabled) controller.suppressedChildCount(messageId) else 0
+    val effectiveCollapsible = collapsible && !(autoFoldEnabled && suppressedChildCount > 0 && !expanded)
+    val outerHasStickyCollapse = autoFoldEnabled && effectiveCollapsible && expanded
+    val latestOnToggle = rememberUpdatedState(onToggle)
+    val latestOnCodeBlockExpand = rememberUpdatedState(onCodeBlockExpand)
+    val latestOnCodeBlockCollapse = rememberUpdatedState(onCodeBlockCollapse)
+    val outerHasStickyCollapseState = rememberUpdatedState(outerHasStickyCollapse)
+    val outerStickyTargetKey = remember(messageId) { raftOuterMessageStickyTargetKey(messageId) }
+    if (autoFoldEnabled) {
+        DisposableEffect(controller, outerStickyTargetKey, outerHasStickyCollapse) {
+            if (!outerHasStickyCollapse) {
+                controller.unregisterStickyCandidate(outerStickyTargetKey)
+            }
+            onDispose {
+                controller.unregisterStickyCandidate(outerStickyTargetKey)
+            }
+        }
+    }
+    val codeBlockHost =
+        if (autoFoldEnabled) {
+            remember(controller, messageId, contentKey) {
+                object : RaftCodeBlockCollapseHost {
+                    override val messageId: String = messageId
+                    override val blockKeyPrefix: String = ""
+                    override val thresholdPx: Int
+                        get() = controller.codeBlockThresholdPx
+                    override val collapseGeneration: Int
+                        get() = controller.collapseGeneration(messageId)
+                    override val messageHasStickyCollapse: Boolean
+                        get() = outerHasStickyCollapseState.value
+                    override fun fadePaint(): Paint = controller.fadePaint()
+                    override fun isExpanded(cacheKey: String): Boolean = controller.isCodeBlockExpanded(cacheKey)
+                    override fun registerExpandedOverflowingChild(cacheKey: String) {
+                        controller.registerExpandedOverflowingChild(messageId, cacheKey)
+                    }
+                    override fun unregisterExpandedOverflowingChild(cacheKey: String) {
+                        controller.unregisterExpandedOverflowingChild(messageId, cacheKey)
+                    }
+                    override fun onChildExpand(cacheKey: String, heightGrowPx: Int) {
+                        val outerWasCollapsed = controller.isOuterMessageCollapsed(messageId, contentKey)
+                        controller.setCodeBlockExpanded(cacheKey, true)
+                        controller.registerExpandedOverflowingChild(messageId, cacheKey)
+                        latestOnCodeBlockExpand.value(outerWasCollapsed, heightGrowPx)
+                    }
+                    override fun onChildCollapse(
+                        cacheKey: String,
+                        codeBlockTopInWindowPx: Float?,
+                        heightShrinkPx: Int,
+                    ) {
+                        controller.setCodeBlockExpanded(cacheKey, false)
+                        controller.unregisterExpandedOverflowingChild(messageId, cacheKey)
+                        controller.unregisterStickyCandidate(raftCodeBlockStickyTargetKey(cacheKey))
+                        latestOnCodeBlockCollapse.value(codeBlockTopInWindowPx, heightShrinkPx)
+                    }
+                    override fun updateStickyCandidate(
+                        targetKey: String,
+                        coordinates: LayoutCoordinates,
+                        onCollapse: () -> Unit,
+                    ) {
+                        controller.updateStickyCandidate(
+                            targetKey = targetKey,
+                            messageId = messageId,
+                            isCodeBlock = true,
+                            alignEnd = false,
+                            coordinates = coordinates,
+                            onCollapse = onCollapse,
+                        )
+                    }
+                    override fun unregisterStickyCandidate(targetKey: String) {
+                        controller.unregisterStickyCandidate(targetKey)
+                    }
+                }
+            }
+        } else {
+            null
+        }
     val layoutState = remember(contentKey) { RaftLongMessageBodyLayoutState() }
     val drawFadeModifier =
         remember(controller, layoutState, fadePx) {
@@ -437,14 +1411,42 @@ internal fun RaftLongMessageCollapsibleBody(
                 }
             }
         }
+    val outerCollapseCallback = remember(latestOnToggle) { { latestOnToggle.value() } }
+    val outerTrackingModifier =
+        remember(controller, outerHasStickyCollapse, outerStickyTargetKey, messageId, alignEnd, outerCollapseCallback) {
+            if (outerHasStickyCollapse) {
+                Modifier.onGloballyPositioned { coordinates ->
+                    controller.updateStickyCandidate(
+                        targetKey = outerStickyTargetKey,
+                        messageId = messageId,
+                        isCodeBlock = false,
+                        alignEnd = alignEnd,
+                        coordinates = coordinates,
+                        onCollapse = outerCollapseCallback,
+                    )
+                }
+            } else {
+                Modifier
+            }
+        }
     Layout(
+        modifier = outerTrackingModifier,
         content = {
             Layout(
-                content = content,
+                content = {
+                    if (codeBlockHost != null) {
+                        CompositionLocalProvider(
+                            LocalRaftCodeBlockCollapseHost provides codeBlockHost,
+                            content = content,
+                        )
+                    } else {
+                        content()
+                    }
+                },
                 modifier =
                     // Hit testing: content below the visible window must not take taps meant
                     // for rows underneath. Drawing is clipped in the same frame by drawFadeModifier.
-                    if (collapsible && !expanded) {
+                    if (effectiveCollapsible && !expanded) {
                         Modifier.clipToBounds().then(drawFadeModifier)
                     } else {
                         drawFadeModifier
@@ -452,20 +1454,27 @@ internal fun RaftLongMessageCollapsibleBody(
             ) { measurables, constraints ->
                 val unbounded = constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
                 val effectiveExpanded = expanded || controller.isExpandedPeek(messageId)
+                val suppressed =
+                    autoFoldEnabled && !effectiveExpanded && controller.suppressedChildCountPeek(messageId) > 0
                 if (measurables.size == 1) {
                     val placeable = measurables[0].measure(unbounded)
                     val width = placeable.width.coerceIn(constraints.minWidth, constraints.maxWidth)
                     val contentHeight = placeable.height
-                    val nowCollapsible =
-                        controller.recordMeasurement(messageId, contentKey, contentHeight, minHiddenPx)
+                    val nowEffectiveCollapsible =
+                        if (suppressed) {
+                            controller.recordSuppressedMeasurement(messageId, contentHeight)
+                            false
+                        } else {
+                            controller.recordMeasurement(messageId, contentKey, contentHeight, minHiddenPx)
+                        }
                     val visibleHeight =
                         raftLongMessageVisibleBodyHeight(
                             contentHeight,
                             controller.thresholdPx,
-                            nowCollapsible,
+                            nowEffectiveCollapsible,
                             effectiveExpanded
                         )
-                    layoutState.collapsible = nowCollapsible
+                    layoutState.collapsible = nowEffectiveCollapsible
                     layoutState.clipped = visibleHeight < contentHeight
                     layout(width, visibleHeight) {
                         placeable.place(0, 0)
@@ -475,24 +1484,34 @@ internal fun RaftLongMessageCollapsibleBody(
                     val width =
                         (placeables.maxOfOrNull { it.width } ?: 0).coerceIn(constraints.minWidth, constraints.maxWidth)
                     val contentHeight = placeables.maxOfOrNull { it.height } ?: 0
-                    val nowCollapsible =
-                        controller.recordMeasurement(messageId, contentKey, contentHeight, minHiddenPx)
+                    val nowEffectiveCollapsible =
+                        if (suppressed) {
+                            controller.recordSuppressedMeasurement(messageId, contentHeight)
+                            false
+                        } else {
+                            controller.recordMeasurement(messageId, contentKey, contentHeight, minHiddenPx)
+                        }
                     val visibleHeight =
                         raftLongMessageVisibleBodyHeight(
                             contentHeight,
                             controller.thresholdPx,
-                            nowCollapsible,
+                            nowEffectiveCollapsible,
                             effectiveExpanded
                         )
-                    layoutState.collapsible = nowCollapsible
+                    layoutState.collapsible = nowEffectiveCollapsible
                     layoutState.clipped = visibleHeight < contentHeight
                     layout(width, visibleHeight) {
                         placeables.forEach { it.place(0, 0) }
                     }
                 }
             }
-            if (collapsible) {
-                RaftLongMessageToggle(expanded = expanded, alignEnd = alignEnd, onClick = onToggle)
+            if (effectiveCollapsible) {
+                RaftLongMessageToggle(
+                    expanded = expanded,
+                    autoFoldEnabled = autoFoldEnabled,
+                    alignEnd = alignEnd,
+                    onClick = onToggle,
+                )
             }
         }
     ) { measurables, constraints ->
@@ -521,15 +1540,19 @@ internal fun RaftLongMessageCollapsibleBody(
 @Composable
 private fun RaftLongMessageToggle(
     expanded: Boolean,
+    autoFoldEnabled: Boolean,
     alignEnd: Boolean,
     onClick: () -> Unit
 ) {
     val hoistedRowStrings = LocalThreadMessageRowStrings.current
     val label =
-        if (expanded) {
-            hoistedRowStrings?.longMessageShowLess ?: stringResource(Res.string.thread_long_message_show_less)
-        } else {
-            hoistedRowStrings?.longMessageShowMore ?: stringResource(Res.string.thread_long_message_show_more)
+        when {
+            !expanded ->
+                hoistedRowStrings?.longMessageShowMore ?: stringResource(Res.string.thread_long_message_show_more)
+            autoFoldEnabled ->
+                hoistedRowStrings?.longMessageCollapse ?: stringResource(Res.string.thread_long_message_collapse)
+            else ->
+                hoistedRowStrings?.longMessageShowLess ?: stringResource(Res.string.thread_long_message_show_less)
         }
     Box(
         modifier = Modifier.height(RaftLongMessageCollapseToggleRowDp.dp),
@@ -539,7 +1562,10 @@ private fun RaftLongMessageToggle(
             text = label,
             onClick = onClick,
             // #498: a finger just beside "Show more" toggles it instead of opening the thread.
-            modifier = Modifier.threadMessageInlineControl(role = "long_message_toggle", onNearTap = onClick),
+            modifier =
+                Modifier
+                    .testTag(RAFT_LONG_MESSAGE_TOGGLE_TAG)
+                    .threadMessageInlineControl(role = "long_message_toggle", onNearTap = onClick),
             style = RaftTheme.typography.footnote
         )
     }

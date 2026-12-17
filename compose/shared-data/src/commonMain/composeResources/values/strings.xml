@@ -97,6 +97,8 @@
     <string name="header_status_updating">Updating…</string>
     <string name="common_copied">Copied</string>
     <string name="markdown_code_block_wrap_lines">Wrap lines</string>
+    <string name="markdown_code_block_show_all_lines_one">Show all %1$d line</string>
+    <string name="markdown_code_block_show_all_lines_other">Show all %1$d lines</string>
     <string name="common_copy">Copy</string>
     <string name="common_more_actions">More actions</string>
     <string name="common_remove_value">Remove %1$s</string>
@@ -1587,6 +1589,7 @@
     <string name="thread_find_load_failed">Couldn't load this thread</string>
     <string name="thread_long_message_show_more">Show more</string>
     <string name="thread_long_message_show_less">Show less</string>
+    <string name="thread_long_message_collapse">Collapse</string>
     <string name="composer_state_no_matching_members">No matching members</string>
     <string name="composer_state_no_matching_channels">No matching channels</string>
     <string name="inbox_action_mark_all_read">Mark all read</string>

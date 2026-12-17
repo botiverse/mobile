@@ -113,6 +113,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import kotlin.time.TimeSource
 
 /** Unread-thread jump (task #73): the least space kept below the parent's replies summary block. */
@@ -151,6 +152,7 @@ private data class ThreadMessagesListData(
     val currentServerSlug: String?,
     val contentExtrasVisible: Boolean,
     val longMessageCollapseEnabled: Boolean,
+    val longMessageAutoFoldEnabledOverride: Boolean? = null,
     val jumpInputs: ThreadJumpInputs,
     val newMessageMenuEnabled: Boolean,
     val inlineSearchVisible: Boolean,
@@ -231,6 +233,7 @@ internal fun ThreadMessagesList(
     currentServerSlug: String? = null,
     contentExtrasVisible: Boolean = true,
     longMessageCollapseEnabled: Boolean = false,
+    longMessageAutoFoldEnabledOverride: Boolean? = null,
     jumpInputs: ThreadJumpInputs = ThreadJumpInputs(),
     newMessageMenuEnabled: Boolean = false,
     inlineSearchVisible: Boolean = false,
@@ -298,6 +301,7 @@ internal fun ThreadMessagesList(
                 currentServerSlug = currentServerSlug,
                 contentExtrasVisible = contentExtrasVisible,
                 longMessageCollapseEnabled = longMessageCollapseEnabled,
+                longMessageAutoFoldEnabledOverride = longMessageAutoFoldEnabledOverride,
                 jumpInputs = jumpInputs,
                 newMessageMenuEnabled = newMessageMenuEnabled,
                 inlineSearchVisible = inlineSearchVisible,
@@ -1206,11 +1210,22 @@ private fun ThreadMessagesListContent(
     // Expand reveal (ThreadExpandReveal.kt, artin dm:@artin:#151): after a user expand keeps its
     // control in place, this owner smoothly brings the opened content into view.
     val expandRevealOwner = remember(threadInstanceKey) { ThreadExpandRevealOwner() }
-    // Long-message collapse: expanded ids, one-way collapsible latch and threshold live for the
-    // whole thread open, so a row keeps its state when it scrolls away and back.
+    // Long-message collapse: expanded ids, code-block expansion LRU, sticky Collapse arbitration,
+    // and thresholds live for the whole thread open so rows keep state across scroll recycling.
+    val longMessageAutoFoldServerId =
+        (LocalThreadViewerServerId.current ?: adaptiveStoreScope.initialServerId)?.trim()?.takeIf { it.isNotEmpty() }
+    val longMessageAutoFoldEnabled =
+        data.longMessageAutoFoldEnabledOverride
+            ?: rememberLongMessageAutoFoldFlag(
+                provider = adaptiveSharedStores,
+                serverId = longMessageAutoFoldServerId,
+            )
     val longMessageCollapseController =
         remember(threadInstanceKey) {
-            RaftLongMessageCollapseController().apply {
+            RaftLongMessageCollapseController(
+                initialAutoFoldEnabled = longMessageAutoFoldEnabled,
+                initialCompactMode = longMessageCollapseEnabled,
+            ).apply {
                 autoExpand(renderPayload.focusedMessageId)
             }
         }
@@ -1310,6 +1325,61 @@ private fun ThreadMessagesListContent(
                 latestDiagnosticsLoggerState.value(
                     "thread_long_message_toggle messageId=${messageId.take(8)} expanded=$expanding " +
                         "delta=$heightDelta anchored=$ownsViewport reverse=$currentReverseLayout"
+                )
+            }
+        }
+    val handleCodeBlockExpand: (String, Int, Boolean, Int) -> Unit =
+        remember(
+            threadInstanceKey,
+            timelinePlacementTracker,
+            listState,
+            viewportControllerMutableState,
+            viewportLayoutGenerationState,
+            toggleLongMessage,
+        ) {
+            { messageId, listItemIndex, outerWasCollapsed, heightGrowPx ->
+                handleThreadCodeBlockExpand(
+                    messageId = messageId,
+                    listItemIndex = listItemIndex,
+                    outerWasCollapsed = outerWasCollapsed,
+                    heightGrowPx = heightGrowPx,
+                    reverseLayout = latestReverseLayoutState.value,
+                    listState = listState,
+                    timelinePlacementTracker = timelinePlacementTracker,
+                    viewportLayoutGeneration = viewportLayoutGenerationState.value,
+                    keepTappedRow = keepTappedRowForLongMessageRef.value,
+                    dispatchViewportEvent = latestDispatchViewportEventState.value,
+                    toggleLongMessage = toggleLongMessage,
+                    diagnosticsLogger = latestDiagnosticsLoggerState.value,
+                )
+            }
+        }
+    val handleCodeBlockCollapse: (String, Int, Float?, Int) -> Unit =
+        remember(
+            threadInstanceKey,
+            timelinePlacementTracker,
+            longMessageCollapseController,
+            listState,
+            viewportControllerMutableState,
+            viewportLayoutGenerationState,
+            expandRevealOwner,
+        ) {
+            { messageId, listItemIndex, codeBlockTopInWindowPx, heightShrinkPx ->
+                handleThreadCodeBlockCollapse(
+                    messageId = messageId,
+                    listItemIndex = listItemIndex,
+                    codeBlockTopInWindowPx = codeBlockTopInWindowPx,
+                    heightShrinkPx = heightShrinkPx,
+                    reverseLayout = latestReverseLayoutState.value,
+                    controller = longMessageCollapseController,
+                    listState = listState,
+                    timelinePlacementTracker = timelinePlacementTracker,
+                    viewportIntent = viewportControllerMutableState.value.intent,
+                    viewportLayoutGeneration = viewportLayoutGenerationState.value,
+                    expandRevealOwner = expandRevealOwner,
+                    keepTappedRow = keepTappedRowForLongMessageRef.value,
+                    dispatchViewportEvent = latestDispatchViewportEventState.value,
+                    diagnosticsLogger = latestDiagnosticsLoggerState.value,
                 )
             }
         }
@@ -2734,27 +2804,38 @@ private fun ThreadMessagesListContent(
                 LocalThreadMessageGutterClockWidth provides hoistedGutterClockWidth,
                 LocalThreadMessageRowStrings provides hoistedRowStrings,
             ) {
+            val longMessageTopContentInsetPx =
+                with(LocalDensity.current) {
+                    ((if (offlineLastKnownChrome.insetActive) ThreadOfflineLastKnownTipHeight else 0.dp) +
+                        threadFindBarTopInset).roundToPx()
+                }
+            SideEffect {
+                longMessageCollapseController.topContentInsetPx = longMessageTopContentInsetPx
+            }
+            val viewportPlacedModifier =
+                remember(longMessageCollapseController, inPlaceSelectionViewportHost) {
+                    Modifier.onPlaced { coordinates ->
+                        longMessageCollapseController.onViewportPlaced(coordinates)
+                        if (inPlaceSelectionViewportHost?.enabled == true) {
+                            // In-place selection bar stays inside the list's visible viewport.
+                            inPlaceSelectionViewportHost.onViewportPlaced(coordinates)
+                        }
+                    }
+                }
             LazyColumn(
                 state = listState.raw,
                 reverseLayout = reverseLayout,
                 modifier = Modifier.fillMaxSize()
                     .detachSafeLazyListPrefetch(threadListPrefetch)
-                    .then(
-                        if (inPlaceSelectionViewportHost?.enabled == true) {
-                            // In-place selection bar stays inside the list's visible viewport.
-                            Modifier.onPlaced { coordinates ->
-                                inPlaceSelectionViewportHost.onViewportPlaced(coordinates)
-                            }
-                        } else {
-                            Modifier
-                        }
-                    )
+                    .then(viewportPlacedModifier)
                     .raftLongMessageCollapseViewport(
                         controller = longMessageCollapseController,
                         verticalContentPaddingPx =
                             with(LocalDensity.current) {
                                 (if (offlineLastKnownChrome.insetActive) ThreadOfflineLastKnownTipHeight else 0.dp).roundToPx()
-                            }
+                            },
+                        autoFoldEnabled = longMessageAutoFoldEnabled,
+                        compactMode = longMessageCollapseEnabled,
                     )
                     // Initial focused alignment and reading anchor: must run post-measure/layout
                     // (not inside onPlaced, where UNDISPATCHED scrollToItem -> forceRemeasure throws).
@@ -2941,6 +3022,8 @@ private fun ThreadMessagesListContent(
                 longMessageCollapseController = longMessageCollapseController,
                 recordMessageItemHeight = recordMessageItemHeight,
                 toggleLongMessage = toggleLongMessage,
+                onCodeBlockExpand = handleCodeBlockExpand,
+                onCodeBlockCollapse = handleCodeBlockCollapse,
                 keepReadingAnchorAfterLayout = keepReadingAnchorAfterLayout,
                 onThreadEventKeepingAnchor = onThreadEventKeepingAnchor,
                 activeFocusedMessageIdState = activeFocusedMessageIdState,
@@ -3224,6 +3307,7 @@ private fun ThreadMessagesListContent(
             nextUnreadThread = nextUnreadThread,
             unreadThreadPill = unreadThreadPill,
             entryUnreadJump = entryUnreadJumpContext,
+            longMessageCollapseController = longMessageCollapseController,
             onThreadEvent = onThreadEventKeepingAnchor,
             diagnosticsLogger = diagnosticsLogger,
         )
@@ -3251,6 +3335,119 @@ private fun ThreadMessagesListContent(
     }
     }
     }
+}
+
+private fun handleThreadCodeBlockExpand(
+    messageId: String,
+    listItemIndex: Int,
+    outerWasCollapsed: Boolean,
+    heightGrowPx: Int,
+    reverseLayout: Boolean,
+    listState: ThreadListViewport,
+    timelinePlacementTracker: ThreadTimelinePlacementTracker,
+    viewportLayoutGeneration: Long,
+    keepTappedRow: (String, Int, Boolean) -> Unit,
+    dispatchViewportEvent: (LazyViewportEvent) -> Unit,
+    toggleLongMessage: (String, Int) -> Unit,
+    diagnosticsLogger: (String) -> Unit,
+) {
+    if (outerWasCollapsed) {
+        toggleLongMessage(messageId, listItemIndex)
+        return
+    }
+    timelinePlacementTracker.clear()
+    val forwardItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listItemIndex }
+    if (forwardItem != null && !listState.isScrollInProgress) {
+        listState.noteUserNavigation()
+        if (reverseLayout) {
+            keepTappedRow(messageId, forwardItem.offset, true)
+        } else {
+            dispatchViewportEvent(
+                LazyViewportEvent.Anchor(
+                    target = LazyViewportAnchorTarget.Message(messageId),
+                    offset = forwardItem.offset,
+                    layoutGeneration = viewportLayoutGeneration,
+                    fallback = LazyViewportAnchorFallback.Free,
+                )
+            )
+        }
+    }
+    diagnosticsLogger(
+        "thread_code_block_toggle messageId=${messageId.take(8)} expanded=true " +
+            "outerWasCollapsed=false grow=$heightGrowPx reverse=$reverseLayout"
+    )
+}
+
+private fun handleThreadCodeBlockCollapse(
+    messageId: String,
+    listItemIndex: Int,
+    codeBlockTopInWindowPx: Float?,
+    heightShrinkPx: Int,
+    reverseLayout: Boolean,
+    controller: RaftLongMessageCollapseController,
+    listState: ThreadListViewport,
+    timelinePlacementTracker: ThreadTimelinePlacementTracker,
+    viewportIntent: LazyViewportIntent,
+    viewportLayoutGeneration: Long,
+    expandRevealOwner: ThreadExpandRevealOwner,
+    keepTappedRow: (String, Int, Boolean) -> Unit,
+    dispatchViewportEvent: (LazyViewportEvent) -> Unit,
+    diagnosticsLogger: (String) -> Unit,
+) {
+    timelinePlacementTracker.clear()
+    expandRevealOwner.cancel()
+    val forwardItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listItemIndex }
+    val rawCount = listState.raw.layoutInfo.totalItemsCount
+    val rawIndex = if (reverseLayout) reversedThreadListIndex(listItemIndex, rawCount) else listItemIndex
+    val rawItem = listState.raw.layoutInfo.visibleItemsInfo.firstOrNull { it.index == rawIndex }
+    val viewportTopInWindow = controller.viewportTopInWindowPx()
+    val codeBlockTopInViewport =
+        if (codeBlockTopInWindowPx != null && viewportTopInWindow != null) {
+            (codeBlockTopInWindowPx - (viewportTopInWindow + controller.topContentInsetPx)).roundToInt()
+        } else {
+            forwardItem?.offset ?: 0
+        }
+    val topAboveViewport = codeBlockTopInViewport < 0
+    if (forwardItem != null && !listState.isScrollInProgress) {
+        listState.noteUserNavigation()
+    }
+    val ownsViewport =
+        forwardItem != null &&
+            rawItem != null &&
+            !listState.isScrollInProgress &&
+            (topAboveViewport || viewportIntent != LazyViewportIntent.FollowingLatest)
+    if (ownsViewport && forwardItem != null && rawItem != null) {
+        if (!topAboveViewport && reverseLayout) {
+            keepTappedRow(messageId, forwardItem.offset, false)
+        } else {
+            val plan =
+                raftCodeBlockCollapseScrollPlan(
+                    reverseLayout = reverseLayout,
+                    forwardIndex = listItemIndex,
+                    totalItemsCount = rawCount,
+                    itemTopBefore = forwardItem.offset,
+                    rawItemOffsetBefore = rawItem.offset,
+                    codeBlockTopBefore = codeBlockTopInViewport,
+                    heightShrinkPx = heightShrinkPx,
+                )
+            plan.rawScrollRequest?.let { request ->
+                listState.raw.requestScrollToItem(request.rawIndex, request.scrollOffset)
+                listState.noteRawViewportWrite(ThreadViewportOwnerTag.LongMessageToggle)
+            }
+            dispatchViewportEvent(
+                LazyViewportEvent.Anchor(
+                    target = LazyViewportAnchorTarget.Message(messageId),
+                    offset = plan.desiredTop,
+                    layoutGeneration = viewportLayoutGeneration,
+                    fallback = LazyViewportAnchorFallback.Free,
+                )
+            )
+        }
+    }
+    diagnosticsLogger(
+        "thread_code_block_toggle messageId=${messageId.take(8)} expanded=false " +
+            "codeTop=$codeBlockTopInViewport shrink=$heightShrinkPx anchored=$ownsViewport reverse=$reverseLayout"
+    )
 }
 
 internal const val ThreadBottomScrollPaddingListItemKey = "thread-page:bottom-scroll-padding"

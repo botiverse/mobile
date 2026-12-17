@@ -97,6 +97,8 @@
     <string name="header_status_updating">更新中…</string>
     <string name="common_copied">コピーしました</string>
     <string name="markdown_code_block_wrap_lines">行を折り返す</string>
+    <string name="markdown_code_block_show_all_lines_one">全 %1$d 行を表示</string>
+    <string name="markdown_code_block_show_all_lines_other">全 %1$d 行を表示</string>
     <string name="common_copy">コピー</string>
     <string name="common_more_actions">その他の操作</string>
     <string name="common_remove_value">%1$s を削除</string>
@@ -1586,6 +1588,7 @@
     <string name="thread_find_load_failed">このスレッドを読み込めませんでした</string>
     <string name="thread_long_message_show_more">全文を表示</string>
     <string name="thread_long_message_show_less">折りたたむ</string>
+    <string name="thread_long_message_collapse">折りたたむ</string>
     <string name="composer_state_no_matching_members">一致するメンバーがいません</string>
     <string name="composer_state_no_matching_channels">一致するチャンネルがありません</string>
     <string name="inbox_action_mark_all_read">すべて既読にする</string>

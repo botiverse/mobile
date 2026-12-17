@@ -97,6 +97,8 @@
     <string name="header_status_updating">업데이트 중…</string>
     <string name="common_copied">복사됨</string>
     <string name="markdown_code_block_wrap_lines">줄 바꿈</string>
+    <string name="markdown_code_block_show_all_lines_one">%1$d줄 모두 보기</string>
+    <string name="markdown_code_block_show_all_lines_other">%1$d줄 모두 보기</string>
     <string name="common_copy">복사</string>
     <string name="common_more_actions">더 보기</string>
     <string name="common_remove_value">‘%1$s’ 제거</string>
@@ -1586,6 +1588,7 @@
     <string name="thread_find_load_failed">이 스레드를 불러오지 못했어요</string>
     <string name="thread_long_message_show_more">더 보기</string>
     <string name="thread_long_message_show_less">접기</string>
+    <string name="thread_long_message_collapse">접기</string>
     <string name="composer_state_no_matching_members">일치하는 멤버가 없어요</string>
     <string name="composer_state_no_matching_channels">일치하는 채널이 없어요</string>
     <string name="inbox_action_mark_all_read">모두 읽음</string>

@@ -97,6 +97,8 @@
     <string name="header_status_updating">更新中…</string>
     <string name="common_copied">已复制</string>
     <string name="markdown_code_block_wrap_lines">自动换行</string>
+    <string name="markdown_code_block_show_all_lines_one">显示全部 %1$d 行</string>
+    <string name="markdown_code_block_show_all_lines_other">显示全部 %1$d 行</string>
     <string name="common_copy">复制</string>
     <string name="common_more_actions">更多操作</string>
     <string name="common_remove_value">移除 %1$s</string>
@@ -2946,6 +2948,7 @@
     <string name="translation_state_show_translation">显示翻译</string>
     <string name="thread_long_message_show_more">展开全文</string>
     <string name="thread_long_message_show_less">收起</string>
+    <string name="thread_long_message_collapse">收起</string>
     <string name="pagination_next">下一页</string>
     <string name="announcement_action_got_it">知道了</string>
     <string name="announcement_whats_new">最新动态</string>
