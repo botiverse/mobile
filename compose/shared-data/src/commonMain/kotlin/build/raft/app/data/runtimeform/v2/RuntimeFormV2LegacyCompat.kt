@@ -1,10 +1,17 @@
 package build.raft.app.data.runtimeform.v2
 
+import build.raft.app.RaftCoreInternalApi
+import build.raft.app.data.RaftClientTraceEvents
+import build.raft.app.model.ServerId
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * Isolated legacy compatibility adapter for `runtime_form` `protocolVersion == 2` (pre-2026-11-12
@@ -182,4 +189,65 @@ internal object RuntimeFormV2LegacyCompat {
         values: RuntimeFormV2Values,
         connectionActive: Boolean
     ): Boolean = connectionActive && runtimeFormV2SelectedConnection(field, sources, values)?.unavailable == true
+
+    private val telemetryDedupLock = SynchronizedObject()
+    private val reportedLegacyV2Keys = mutableSetOf<String>()
+
+    /**
+     * Builds the `mobile.runtime_form.legacy_v2_hit` trace payload for a `protocolVersion == 2`
+     * form so we can measure real-world hits against pre-2026-11-12 self-hosted servers before
+     * deleting this file (`dm:@artin:#109`).
+     */
+    fun legacyV2HitAttrs(form: ParsedRuntimeFormV2, mode: String): JsonObject =
+        buildJsonObject {
+            put("protocol_version", form.protocolVersion)
+            put("runtime_id", form.runtimeId)
+            put("mode", mode)
+            put("has_legacy_visibility", form.fields.any { it.visibleWhen.isNotEmpty() })
+            put("has_legacy_options_from", form.fields.any { it.kind == RuntimeFormV2FieldKind.DerivedSelect })
+            put("has_legacy_connection_owned", form.fields.any { it.connectionOwned })
+        }
+
+    /**
+     * Emits `mobile.runtime_form.legacy_v2_hit` at most once per `(serverId, runtimeId, mode)` per
+     * process session when a server serves a legacy `protocolVersion == 2` runtime form.
+     */
+    fun recordLegacyV2HitIfNeeded(
+        serverId: ServerId,
+        form: ParsedRuntimeFormV2,
+        mode: String,
+        emit: (String, JsonObject) -> Unit = RaftClientTraceEvents::emitRuntimeFormLegacyV2Hit,
+    ): Boolean {
+        if (form.protocolVersion != RUNTIME_FORM_V2_PROTOCOL_VERSION) return false
+        val normalizedServer = serverId.value.trim()
+        if (normalizedServer.isEmpty()) return false
+        val key = "$normalizedServer:${form.runtimeId}:$mode"
+        val firstHit = synchronized(telemetryDedupLock) { reportedLegacyV2Keys.add(key) }
+        if (!firstHit) return false
+        emit(normalizedServer, legacyV2HitAttrs(form, mode))
+        return true
+    }
+
+    internal fun resetLegacyV2HitTelemetryForTest() {
+        synchronized(telemetryDedupLock) { reportedLegacyV2Keys.clear() }
+    }
+}
+
+@Deprecated("Legacy runtime_form protocolVersion=2 telemetry; remove with RuntimeFormV2LegacyCompat.")
+@RaftCoreInternalApi
+fun recordLegacyRuntimeFormV2HitIfNeeded(
+    serverId: ServerId,
+    form: ParsedRuntimeFormV2,
+    mode: String,
+    emit: (String, JsonObject) -> Unit = RaftClientTraceEvents::emitRuntimeFormLegacyV2Hit,
+): Boolean {
+    @Suppress("DEPRECATION")
+    return RuntimeFormV2LegacyCompat.recordLegacyV2HitIfNeeded(serverId, form, mode, emit)
+}
+
+@Deprecated("Legacy runtime_form protocolVersion=2 telemetry test hook; remove with RuntimeFormV2LegacyCompat.")
+@RaftCoreInternalApi
+fun resetLegacyRuntimeFormV2HitTelemetryForTest() {
+    @Suppress("DEPRECATION")
+    RuntimeFormV2LegacyCompat.resetLegacyV2HitTelemetryForTest()
 }
