@@ -224,6 +224,46 @@ interface RaftNetworkClient {
         serverIdOverride: ServerId? = null,
     ): HomeNetworkResponse = authorityBindingRequiredResponse()
 
+    suspend fun listActiveAttachmentUploadSessions(
+        priority: DataRequestPriority,
+        channelId: ChannelId,
+        serverIdOverride: ServerId? = null,
+    ): HomeNetworkResponse = authorityBindingRequiredResponse()
+
+    suspend fun getAttachmentUploadSessionParts(
+        priority: DataRequestPriority,
+        uploadId: String,
+        serverIdOverride: ServerId? = null,
+    ): HomeNetworkResponse = authorityBindingRequiredResponse()
+
+    suspend fun getAttachmentUploadPartUrls(
+        priority: DataRequestPriority,
+        uploadId: String,
+        partNumbers: List<Int>,
+        serverIdOverride: ServerId? = null,
+    ): HomeNetworkResponse = authorityBindingRequiredResponse()
+
+    suspend fun putAttachmentUploadPartBytes(
+        priority: DataRequestPriority,
+        part: AttachmentUploadPartUrl,
+        bytes: ByteArray,
+        onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)? = null,
+    ): HomeNetworkResponse = authorityBindingRequiredResponse()
+
+    suspend fun putAttachmentUploadPartFileRange(
+        priority: DataRequestPriority,
+        part: AttachmentUploadPartUrl,
+        file: PlatformFile,
+        offsetBytes: Long,
+        lengthBytes: Long,
+        onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)? = null,
+    ): HomeNetworkResponse = authorityBindingRequiredResponse()
+
+    suspend fun computeAttachmentUploadFileHeadSha256(
+        file: PlatformFile,
+        headBytes: Long,
+    ): String? = null
+
     /**
      * Release a completed, unsent draft attachment (`DELETE /api/attachments/:id/draft`,
      * botiverse/slock #17244) with a 15 s whole-call budget.
@@ -389,6 +429,49 @@ interface RaftNetworkClient {
         expectedAuthority: RaftExpectedAuthBinding,
     ): HomeNetworkResponse = HomeNetworkResponse(code = 501, bodyText = null)
 
+    suspend fun listActiveAttachmentUploadSessionsBound(
+        priority: DataRequestPriority,
+        channelId: ChannelId,
+        expectedAuthority: RaftExpectedAuthBinding,
+    ): HomeNetworkResponse = HomeNetworkResponse(code = 501, bodyText = null)
+
+    suspend fun getAttachmentUploadSessionPartsBound(
+        priority: DataRequestPriority,
+        uploadId: String,
+        expectedAuthority: RaftExpectedAuthBinding,
+    ): HomeNetworkResponse = HomeNetworkResponse(code = 501, bodyText = null)
+
+    suspend fun getAttachmentUploadPartUrlsBound(
+        priority: DataRequestPriority,
+        uploadId: String,
+        partNumbers: List<Int>,
+        expectedAuthority: RaftExpectedAuthBinding,
+    ): HomeNetworkResponse = HomeNetworkResponse(code = 501, bodyText = null)
+
+    suspend fun putAttachmentUploadPartBytesBound(
+        priority: DataRequestPriority,
+        part: AttachmentUploadPartUrl,
+        bytes: ByteArray,
+        expectedAuthority: RaftExpectedAuthBinding,
+        onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)? = null,
+    ): HomeNetworkResponse = HomeNetworkResponse(code = 501, bodyText = null)
+
+    suspend fun putAttachmentUploadPartFileRangeBound(
+        priority: DataRequestPriority,
+        part: AttachmentUploadPartUrl,
+        file: PlatformFile,
+        offsetBytes: Long,
+        lengthBytes: Long,
+        expectedAuthority: RaftExpectedAuthBinding,
+        onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)? = null,
+    ): HomeNetworkResponse = HomeNetworkResponse(code = 501, bodyText = null)
+
+    suspend fun computeAttachmentUploadFileHeadSha256Bound(
+        file: PlatformFile,
+        headBytes: Long,
+        expectedAuthority: RaftExpectedAuthBinding,
+    ): String? = null
+
     suspend fun discardDraftAttachmentBound(
         priority: DataRequestPriority,
         attachmentId: String,
@@ -537,6 +620,64 @@ interface RaftNetworkClient {
         ): HomeNetworkResponse =
             bound?.statusAttachmentUploadSessionBound(priority, uploadId, expectedAuthority)
                 ?: authorityBindingUnsupportedResponse()
+
+        override suspend fun listActiveAttachmentUploadSessions(
+            priority: DataRequestPriority,
+            channelId: ChannelId,
+            serverIdOverride: ServerId?,
+        ): HomeNetworkResponse =
+            bound?.listActiveAttachmentUploadSessionsBound(priority, channelId, expectedAuthority)
+                ?: authorityBindingUnsupportedResponse()
+
+        override suspend fun getAttachmentUploadSessionParts(
+            priority: DataRequestPriority,
+            uploadId: String,
+            serverIdOverride: ServerId?,
+        ): HomeNetworkResponse =
+            bound?.getAttachmentUploadSessionPartsBound(priority, uploadId, expectedAuthority)
+                ?: authorityBindingUnsupportedResponse()
+
+        override suspend fun getAttachmentUploadPartUrls(
+            priority: DataRequestPriority,
+            uploadId: String,
+            partNumbers: List<Int>,
+            serverIdOverride: ServerId?,
+        ): HomeNetworkResponse =
+            bound?.getAttachmentUploadPartUrlsBound(priority, uploadId, partNumbers, expectedAuthority)
+                ?: authorityBindingUnsupportedResponse()
+
+        override suspend fun putAttachmentUploadPartBytes(
+            priority: DataRequestPriority,
+            part: AttachmentUploadPartUrl,
+            bytes: ByteArray,
+            onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)?,
+        ): HomeNetworkResponse =
+            bound?.putAttachmentUploadPartBytesBound(priority, part, bytes, expectedAuthority, onUploadProgress)
+                ?: authorityBindingUnsupportedResponse()
+
+        override suspend fun putAttachmentUploadPartFileRange(
+            priority: DataRequestPriority,
+            part: AttachmentUploadPartUrl,
+            file: PlatformFile,
+            offsetBytes: Long,
+            lengthBytes: Long,
+            onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)?,
+        ): HomeNetworkResponse =
+            bound?.putAttachmentUploadPartFileRangeBound(
+                priority,
+                part,
+                file,
+                offsetBytes,
+                lengthBytes,
+                expectedAuthority,
+                onUploadProgress,
+            ) ?: authorityBindingUnsupportedResponse()
+
+        override suspend fun computeAttachmentUploadFileHeadSha256(
+            file: PlatformFile,
+            headBytes: Long,
+        ): String? =
+            bound?.computeAttachmentUploadFileHeadSha256Bound(file, headBytes, expectedAuthority)
 
         override suspend fun discardDraftAttachment(
             priority: DataRequestPriority,

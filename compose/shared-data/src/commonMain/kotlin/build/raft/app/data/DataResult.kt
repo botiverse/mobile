@@ -64,6 +64,16 @@ data class ScreenError(
      */
     val retryAfterSeconds: Long? = null,
     /**
+     * Millisecond retry hint from upload-session error envelopes (`retryAfterMs` on 409
+     * `UPLOAD_VERIFICATION_IN_PROGRESS`, 429 `UPLOAD_RATE_LIMITED`, 503 `UPLOAD_STORAGE_UNAVAILABLE`).
+     */
+    val retryAfterMillis: Long? = null,
+    /**
+     * Missing 1-based part numbers returned by 409 `UPLOAD_PARTS_INCOMPLETE` on chunked upload
+     * complete (#raft-architecture:#85). Empty for every other error.
+     */
+    val missingPartNumbers: List<Int> = emptyList(),
+    /**
      * A refusal's other machine-readable string fields a caller needs to tell refusals apart
      * (an install card's 409 `current_text_revision_id`). Never user-facing copy.
      */

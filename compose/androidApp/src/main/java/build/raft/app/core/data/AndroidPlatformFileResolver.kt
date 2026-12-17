@@ -2,6 +2,7 @@ package build.raft.app.core.data
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import build.raft.app.data.RaftPlatformFileChunkSource
 import build.raft.app.data.RaftPlatformFileReadResult
@@ -9,6 +10,7 @@ import build.raft.app.data.RaftPlatformFileResolver
 import build.raft.app.data.RaftPlatformFileStatResult
 import build.raft.app.data.RaftSharedPlatformFileResolverProvider
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
@@ -43,7 +45,8 @@ internal class AndroidPlatformFileResolver(
                     ?: throw IOException("Attachment size unavailable")
                 RaftPlatformFileStatResult(
                     code = 200,
-                    sizeBytes = sizeBytes
+                    sizeBytes = sizeBytes,
+                    lastModifiedMillis = fileRefLastModifiedMillis(uri),
                 )
             }.getOrElse { throwable ->
                 RaftPlatformFileStatResult(
@@ -69,6 +72,55 @@ internal class AndroidPlatformFileResolver(
                 )
             }
             input.toRaftPlatformFileChunkSource()
+        }
+
+    override suspend fun openFileRangeStream(
+        fileRef: String,
+        expectedSizeBytes: Long,
+        offsetBytes: Long,
+        lengthBytes: Long,
+    ): RaftPlatformFileChunkSource =
+        withContext(Dispatchers.IO) {
+            require(offsetBytes >= 0L && lengthBytes > 0L && offsetBytes + lengthBytes <= expectedSizeBytes) {
+                "Invalid file range [$offsetBytes, ${offsetBytes + lengthBytes}) for size $expectedSizeBytes"
+            }
+            val uri = Uri.parse(fileRef)
+            val input = openFileRefStream(uri)
+            try {
+                val actualSizeBytes = fileRefSize(uri)
+                if (actualSizeBytes == null || actualSizeBytes != expectedSizeBytes) {
+                    throw IOException(
+                        "Attachment size changed: expected=$expectedSizeBytes actual=${actualSizeBytes ?: "unknown"}"
+                    )
+                }
+                if (offsetBytes > 0L) {
+                    var sought = false
+                    if (input is FileInputStream) {
+                        sought = runCatching {
+                            input.channel.position(offsetBytes)
+                            true
+                        }.getOrDefault(false)
+                    }
+                    if (!sought) {
+                        var remainingToSkip = offsetBytes
+                        val skipBuf = ByteArray(8 * 1024)
+                        while (remainingToSkip > 0L) {
+                            val skipped = input.skip(remainingToSkip)
+                            if (skipped > 0L) {
+                                remainingToSkip -= skipped
+                            } else {
+                                val read = input.read(skipBuf, 0, minOf(skipBuf.size.toLong(), remainingToSkip).toInt())
+                                if (read < 0) throw IOException("Attachment ended before range offset")
+                                remainingToSkip -= read.toLong()
+                            }
+                        }
+                    }
+                }
+                input.toBoundedRaftPlatformFileChunkSource(lengthBytes)
+            } catch (error: Throwable) {
+                runCatching { input.close() }
+                throw error
+            }
         }
 
     private fun openFileRefStream(uri: Uri): java.io.InputStream {
@@ -99,6 +151,50 @@ internal class AndroidPlatformFileResolver(
                         }
                     }
         }
+
+    private fun fileRefLastModifiedMillis(uri: Uri): Long? =
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            uri.path?.let(::File)?.takeIf { it.isFile }?.lastModified()?.takeIf { it >= 0L }
+        } else {
+            runCatching {
+                appContext.contentResolver
+                    .query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)
+                    ?.use { cursor ->
+                        if (cursor.moveToFirst() && !cursor.isNull(0)) {
+                            cursor.getLong(0).takeIf { it >= 0L }
+                        } else {
+                            null
+                        }
+                    }
+            }.getOrNull()
+        }
+}
+
+private fun InputStream.toBoundedRaftPlatformFileChunkSource(maxLengthBytes: Long): RaftPlatformFileChunkSource {
+    val input = this
+    var remaining = maxLengthBytes
+    return object : RaftPlatformFileChunkSource {
+        override suspend fun read(maxBytes: Int): ByteArray =
+            withContext(Dispatchers.IO) {
+                if (remaining <= 0L) return@withContext ByteArray(0)
+                val requested = minOf(maxBytes.toLong(), remaining).toInt()
+                var read: Int
+                do {
+                    val buffer = ByteArray(requested)
+                    read = input.read(buffer)
+                    if (read < 0) return@withContext ByteArray(0)
+                    if (read > 0) {
+                        remaining -= read.toLong()
+                        return@withContext if (read == buffer.size) buffer else buffer.copyOf(read)
+                    }
+                } while (read == 0)
+                ByteArray(0)
+            }
+
+        override fun close() {
+            runCatching { input.close() }
+        }
+    }
 }
 
 internal fun InputStream.toRaftPlatformFileChunkSource(): RaftPlatformFileChunkSource {

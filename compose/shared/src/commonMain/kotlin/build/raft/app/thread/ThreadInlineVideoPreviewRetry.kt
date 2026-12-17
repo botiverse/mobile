@@ -45,7 +45,11 @@ internal enum class ThreadInlineVideoFailureKind {
 }
 
 internal sealed interface ThreadInlineVideoFetchOutcome {
-    data class Ready(val url: String, val expiresAt: String?) : ThreadInlineVideoFetchOutcome
+    data class Ready(
+        val url: String,
+        val expiresAt: String?,
+        val variant: String? = null,
+    ) : ThreadInlineVideoFetchOutcome
 
     data class Failed(val code: Int, val kind: ThreadInlineVideoFailureKind) : ThreadInlineVideoFetchOutcome
 }
@@ -66,7 +70,7 @@ internal fun ThreadApiResult<ThreadAttachmentOpenTarget>.toInlineVideoFetchOutco
         is ThreadApiResult.Success -> {
             val url = data.url.trim()
             if (url.isNotBlank()) {
-                ThreadInlineVideoFetchOutcome.Ready(url, data.expiresAt)
+                ThreadInlineVideoFetchOutcome.Ready(url, data.expiresAt, data.variant)
             } else {
                 ThreadInlineVideoFetchOutcome.Failed(200, ThreadInlineVideoFailureKind.Transient)
             }
@@ -96,7 +100,8 @@ internal suspend fun runThreadInlineVideoPreviewFetch(
                         status = ThreadInlineVideoPreviewStatus.Ready,
                         url = outcome.url,
                         expiresAt = outcome.expiresAt,
-                        attempt = attempt
+                        attempt = attempt,
+                        variant = outcome.variant,
                     )
                 )
                 return outcome

@@ -80,6 +80,7 @@ import kotlinx.serialization.json.put
 
 @RaftCoreInternalApi const val RaftAttachmentUploadRouteLegacy = "legacy"
 @RaftCoreInternalApi const val RaftAttachmentUploadRouteDirect = "direct"
+@RaftCoreInternalApi const val RaftAttachmentUploadRouteChunked = "chunked"
 @RaftCoreInternalApi const val RaftAttachmentUploadRouteUnknown = "unknown"
 
 /** The web's `AttachmentUploadPhase` values the app can tell apart. */
@@ -171,6 +172,12 @@ import kotlinx.serialization.json.put
         val controlTimeoutPhase: String?,
         /** `control_ms`: the timed control calls' summed time; null when none was reached. */
         val controlMs: Long? = null,
+        /** Chunked route stats (null for single-PUT and legacy uploads). */
+        val chunkedParts: Int? = null,
+        val chunkedPartRetries: Int? = null,
+        val chunkedResumed: Boolean? = null,
+        val chunkedConcurrency: Int? = null,
+        val chunkedStaleRelease: String? = null,
     )
 
     private val lock = SynchronizedObject()
@@ -185,6 +192,11 @@ import kotlinx.serialization.json.put
     private var controlMs: Long? = null
     /** Control time recorded before the first upload request: the probe, which is not preparation. */
     private var controlBeforePrepareMs = 0L
+    private var chunkedParts: Int? = null
+    private var chunkedPartRetries: Int? = null
+    private var chunkedResumed: Boolean? = null
+    private var chunkedConcurrency: Int? = null
+    private var chunkedStaleRelease: String? = null
 
     private fun now(): Long? = runCatching(elapsedMs).getOrNull()
 
@@ -247,6 +259,24 @@ import kotlinx.serialization.json.put
         }
     }
 
+    /** Records aggregate chunked upload stats (no ids or URLs; contract "Telemetry"). */
+    fun recordChunkedStats(
+        parts: Int,
+        partRetries: Int,
+        resumed: Boolean,
+        concurrency: Int,
+        staleRelease: String?,
+    ) {
+        synchronized(lock) {
+            this.route = RaftAttachmentUploadRouteChunked
+            this.chunkedParts = parts
+            this.chunkedPartRetries = partRetries
+            this.chunkedResumed = resumed
+            this.chunkedConcurrency = concurrency
+            this.chunkedStaleRelease = staleRelease
+        }
+    }
+
     fun snapshot(): Snapshot =
         synchronized(lock) {
             val first = firstProgressAtMs
@@ -260,6 +290,11 @@ import kotlinx.serialization.json.put
                 progressSpanMs = if (first != null && last != null) (last - first).coerceAtLeast(0L) else null,
                 controlTimeoutPhase = controlTimeoutPhase,
                 controlMs = controlMs,
+                chunkedParts = chunkedParts,
+                chunkedPartRetries = chunkedPartRetries,
+                chunkedResumed = chunkedResumed,
+                chunkedConcurrency = chunkedConcurrency,
+                chunkedStaleRelease = chunkedStaleRelease,
             )
         }
 }
@@ -342,6 +377,11 @@ import kotlinx.serialization.json.put
     val controlMs: Long? = null,
     /** [RaftAttachmentUploadCancelReason.wire]; written only when the outcome is `cancelled` (`other` when null). */
     val cancelReason: String? = null,
+    val chunkedParts: Int? = null,
+    val chunkedPartRetries: Int? = null,
+    val chunkedResumed: Boolean? = null,
+    val chunkedConcurrency: Int? = null,
+    val chunkedStaleRelease: String? = null,
 )
 
 /** Web `directPutSizeBucket`. */
@@ -408,6 +448,7 @@ private val RaftAttachmentUploadTimeoutAppCodes = setOf("network_timeout", "atta
         "UPLOAD_SESSION_CANCELED", "UPLOAD_SESSION_NOT_FOUND", "UPLOAD_INVALID_REQUEST", "UPLOAD_TOO_LARGE",
         "UPLOAD_FORBIDDEN", "UPLOAD_RATE_LIMITED", "UPLOAD_IDEMPOTENCY_CONFLICT", "UPLOAD_QUOTA_EXCEEDED",
         "FILE_UPLOAD_QUOTA_EXCEEDED", "ATTACHMENT_UPLOAD_DISABLED", "ATTACHMENT_TOO_LARGE",
+        "UPLOAD_PARTS_INCOMPLETE", "UPLOAD_STORAGE_UNAVAILABLE", "UPLOAD_PART_URLS_FAILED",
     )
 
 /** App conditions the web names with a contract code. */
@@ -530,6 +571,13 @@ private val RaftAttachmentUploadTransportErrorPattern = Regex("""^[A-Za-z][A-Za-
         requestBytes?.let { put("request_bytes", it) }
         if (finished.bodySends > 1) put("body_sends", finished.bodySends)
         facts?.edgePop?.let { put("edge_pop", it) }
+        if (finished.route == RaftAttachmentUploadRouteChunked) {
+            finished.chunkedParts?.let { put("parts", it) }
+            finished.chunkedPartRetries?.let { put("part_retries", it) }
+            finished.chunkedResumed?.let { put("resumed", it) }
+            finished.chunkedConcurrency?.let { put("concurrency", it) }
+            finished.chunkedStaleRelease?.let { put("stale_release", it) }
+        }
     }
 }
 
@@ -643,6 +691,11 @@ private val RaftAttachmentUploadTransportErrorPattern = Regex("""^[A-Za-z][A-Za-
                         controlTimeoutPhase = timing.controlTimeoutPhase,
                         controlMs = timing.controlMs,
                         cancelReason = if (result == null) cancellation?.reason?.wire else null,
+                        chunkedParts = timing.chunkedParts,
+                        chunkedPartRetries = timing.chunkedPartRetries,
+                        chunkedResumed = timing.chunkedResumed,
+                        chunkedConcurrency = timing.chunkedConcurrency,
+                        chunkedStaleRelease = timing.chunkedStaleRelease,
                     )
                 )
             log(raftAttachmentUploadFinishedLogLine(attrs, recorder.traceIds.traceId))

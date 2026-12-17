@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.isConversationAccessLost
+import build.raft.app.model.Attachment
 import build.raft.app.model.AttachmentId
 import build.raft.app.model.ChannelId
 import build.raft.app.network.MultipartFile
@@ -113,6 +114,172 @@ class DirectAttachmentUploadNetworkContractTest {
         assertEquals(PresignedUrl, executor.byteBodies.single().url)
         assertEquals(listOf<Byte>(1, 2, 3), executor.byteBodies.single().bytes.toList())
         assertTrue("Authorization" !in executor.byteBodies.single().headers)
+    }
+
+    @Test
+    fun chunkedUploadNetworkContractSlicesPartsOmitsContentTypeRefreshes403AndHandlesPartsIncomplete() = runBlocking {
+        val partUrl1 = "https://r2.raft.test/multipart/part-1?sig=secret-1"
+        val partUrl2 = "https://r2.raft.test/multipart/part-2?sig=secret-2"
+        val partUrl2Fresh = "https://r2.raft.test/multipart/part-2?sig=secret-2-fresh"
+        val partUrl3 = "https://r2.raft.test/multipart/part-3?sig=secret-3"
+        val partUrl3Retry = "https://r2.raft.test/multipart/part-3?sig=secret-3-retry"
+        val payload = ByteArray(10) { idx -> (idx + 1).toByte() }
+        val diagnostics = mutableListOf<String>()
+        val kv = InMemoryRaftKeyValueStore()
+        val resumeStore = KeyValueChunkedUploadResumeKeyStore(kv, nowMillis = { 10_000L })
+
+        var part2FirstCall = true
+        var completeCallCount = 0
+        var partUrlsCallCount = 0
+        val createdBodies = mutableListOf<String>()
+        val partPutHeaders = mutableListOf<Map<String, String>>()
+        val partPutSlices = mutableListOf<Pair<String, List<Byte>>>()
+
+        val executor =
+            object : RaftHttpExecutor {
+                override suspend fun execute(
+                    priority: RaftRequestPriority,
+                    url: String,
+                    method: String,
+                    headers: Map<String, String>,
+                    bodyText: String?,
+                    jsonBody: Boolean,
+                ): RaftHttpExecutorResponse =
+                    when {
+                        method == "GET" && url.endsWith("/attachments/upload-capabilities") ->
+                            response(
+                                body =
+                                    """{"directUploadEnabled":true,"directUploadThresholdBytes":8,"maxBytes":1048576,"sessionExpiresInSeconds":600,"chunkedUpload":{"minBytes":8,"partSizeBytes":4,"maxConcurrency":2,"sessionExpiresInSeconds":21600,"acceptsFileLastModifiedMs":true}}"""
+                            )
+                        method == "GET" && url.endsWith("/attachments/upload-sessions/channel-1/active") ->
+                            response(body = """{"uploads":[]}""")
+                        method == "POST" && url.endsWith("/attachments/upload-sessions") -> {
+                            createdBodies += bodyText.orEmpty()
+                            response(
+                                code = 201,
+                                body =
+                                    """{"uploadId":"$UploadId","attachmentId":"$AttachmentIdValue","state":"pending","expiresAt":"2026-09-02T06:00:00Z","chunked":{"partSizeBytes":4,"partCount":3,"maxConcurrency":2,"partUrlsExpireAt":"2026-09-02T01:00:00Z","parts":[{"partNumber":1,"url":"$partUrl1","headers":{"Content-Length":"4"}},{"partNumber":2,"url":"$partUrl2","headers":{"Content-Length":"4"}},{"partNumber":3,"url":"$partUrl3","headers":{"Content-Length":"2"}}]}}"""
+                            )
+                        }
+                        method == "POST" && url.endsWith("/attachments/upload-sessions/$UploadId/part-urls") -> {
+                            partUrlsCallCount += 1
+                            val body =
+                                if (partUrlsCallCount == 1) {
+                                    """{"parts":[{"partNumber":2,"url":"$partUrl2Fresh","headers":{"Content-Length":"4"}}],"partUrlsExpireAt":"2026-09-02T02:00:00Z"}"""
+                                } else {
+                                    """{"parts":[{"partNumber":3,"url":"$partUrl3Retry","headers":{"Content-Length":"2"}}],"partUrlsExpireAt":"2026-09-02T02:00:00Z"}"""
+                                }
+                            response(code = 200, body = body)
+                        }
+                        method == "POST" && url.endsWith("/attachments/upload-sessions/$UploadId/complete") -> {
+                            completeCallCount += 1
+                            if (completeCallCount == 1) {
+                                response(
+                                    code = 409,
+                                    body = """{"code":"UPLOAD_PARTS_INCOMPLETE","message":"Missing part 3","retryable":true,"missingPartNumbers":[3]}"""
+                                )
+                            } else {
+                                response(
+                                    code = 200,
+                                    body = """{"uploadId":"$UploadId","state":"completed","attachment":{"id":"$AttachmentIdValue","filename":"clip.mp4","mimeType":"video/mp4","sizeBytes":10}}"""
+                                )
+                            }
+                        }
+                        else -> error("unexpected request: $method $url")
+                    }
+
+                override suspend fun executeMultipart(
+                    priority: RaftRequestPriority,
+                    url: String,
+                    fields: Map<String, String>,
+                    files: List<MultipartFile>,
+                    headers: Map<String, String>,
+                    onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)?,
+                ): RaftHttpExecutorResponse = error("multipart unused")
+
+                override suspend fun executeBytes(
+                    priority: RaftRequestPriority,
+                    url: String,
+                    method: String,
+                    headers: Map<String, String>,
+                    bodyBytes: ByteArray,
+                    onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)?,
+                ): RaftHttpExecutorResponse {
+                    partPutHeaders += headers
+                    partPutSlices += url to bodyBytes.toList()
+                    onUploadProgress?.invoke(
+                        build.raft.app.network.RaftWireTransferProgress(
+                            bytesTransferred = bodyBytes.size.toLong(),
+                            bytesTotal = bodyBytes.size.toLong(),
+                        )
+                    )
+                    if (url == partUrl2 && part2FirstCall) {
+                        part2FirstCall = false
+                        return response(code = 403, body = "")
+                    }
+                    return response(code = 200, body = "")
+                }
+            }
+
+        val sessionStore = authenticatedSessionStore()
+        val repository =
+            RealConversationRepository(
+                sessionStore = sessionStore,
+                networkClient = client(executor = executor, warningLogger = diagnostics::add),
+                routeEnvironmentIdProvider = { ApiBaseUrl },
+            )
+        val operation =
+            requireNotNull(
+                repository.directAttachmentUploadOperation(
+                    expectedAuthority = expectedBinding(),
+                    diagnosticsLogger = diagnostics::add,
+                    resumeKeyStore = resumeStore,
+                )
+            )
+        val caps = assertIs<DataResult.Content<AttachmentUploadCapabilities>>(operation.capabilities()).data
+        val videoFile =
+            PlatformFile(
+                id = "local-video-1",
+                fileName = "clip.mp4",
+                mimeType = "video/mp4",
+                sizeBytes = 10L,
+                bytes = payload,
+                lastModifiedMillis = 1_700_000_000_000L,
+            )
+        val uploaded =
+            assertIs<DataResult.Content<Attachment>>(
+                operation.uploadOneThreadFile(
+                    channelId = ChannelId("channel-1"),
+                    file = videoFile,
+                    clientRequestId = "00000000-0000-4000-8000-000000000999",
+                    capabilities = caps,
+                )
+            ).data
+
+        assertEquals(AttachmentId(AttachmentIdValue), uploaded.id)
+        assertEquals(1, createdBodies.size)
+        assertContains(createdBodies.single(), "\"transfer\":\"chunked\"")
+        assertContains(createdBodies.single(), "\"fileLastModifiedMs\":1700000000000")
+        assertEquals(2, partUrlsCallCount)
+        assertEquals(2, completeCallCount)
+        // Verify exact byte slices for parts 1, 2, 3
+        assertTrue(partPutSlices.any { it.first == partUrl1 && it.second == listOf<Byte>(1, 2, 3, 4) })
+        assertTrue(partPutSlices.any { it.first == partUrl2Fresh && it.second == listOf<Byte>(5, 6, 7, 8) })
+        assertTrue(partPutSlices.any { it.first == partUrl3Retry && it.second == listOf<Byte>(9, 10) })
+        // Verify ONLY Content-Length header on every UploadPart PUT — NO Content-Type, Authorization, or traceparent!
+        partPutHeaders.forEach { headers ->
+            assertEquals(setOf("Content-Length"), headers.keys)
+            assertTrue(headers.keys.none { it.equals("Content-Type", ignoreCase = true) })
+            assertTrue(headers.keys.none { it.equals("Authorization", ignoreCase = true) })
+            assertTrue(headers.keys.none { it.equals("traceparent", ignoreCase = true) })
+        }
+        // Verify presigned URLs never appear in diagnostics logs or persisted store!
+        diagnostics.forEach { line ->
+            assertFalse(line.contains("secret-1"), "presigned URL leaked to diagnostics: $line")
+            assertFalse(line.contains("secret-2"), "presigned URL leaked to diagnostics: $line")
+            assertFalse(line.contains("secret-3"), "presigned URL leaked to diagnostics: $line")
+        }
+        assertNull(kv.getString("raft.chunkedUploadResumeKeys.v1"), "resume key must be cleared on completion")
     }
 
     /**
@@ -939,7 +1106,7 @@ class DirectAttachmentUploadNetworkContractTest {
     }
 
     private fun client(
-        executor: RecordingExecutor,
+        executor: RaftHttpExecutor,
         resolver: RaftPlatformFileResolver? = null,
         warningLogger: (String) -> Unit = {},
         requestScheduler: RaftRequestScheduler = RaftRequestScheduler(logger = warningLogger),

@@ -905,6 +905,7 @@ internal class ThreadRouteAttachmentUploader(
                                                             clientRequestId = clientRequestId,
                                                             onPhase = ::publishPhaseProgress,
                                                             onUploadProgress = { progress -> publishTransfer { bytes(progress.bytesTransferred, progress.bytesTotal) } },
+                                                            capabilities = taskCapabilities,
                                                         )
                                                 ) {
                                                     is DataResult.Content ->

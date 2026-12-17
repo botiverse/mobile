@@ -1208,6 +1208,17 @@ private fun JsonObject.optNullableBoolean(key: String): Boolean? =
         disposition: String? = null
     ): HomeNetworkResponse
     /**
+     * `GET /api/attachments/:id/url` with an optional `variant` (`"playback"` for video playback
+     * renditions, #raft-architecture:#85 §4.5). Fakes that only implement the 3-arg overload
+     * inherit it seamlessly.
+     */
+    suspend fun attachmentUrl(
+        priority: DataRequestPriority,
+        attachmentId: String,
+        disposition: String?,
+        variant: String?,
+    ): HomeNetworkResponse = attachmentUrl(priority, attachmentId, disposition)
+    /**
      * `POST /api/attachments/urls` batch inline URL resolution (#proj-mobile:#293, web
      * `inlineAttachmentUrlCache.ts`). Fakes that only implement [attachmentUrl] inherit 404,
      * which [RaftThreadApiClient] falls back from cleanly.
@@ -1216,6 +1227,12 @@ private fun JsonObject.optNullableBoolean(key: String): Boolean? =
         priority: DataRequestPriority,
         attachmentIds: List<String>,
     ): HomeNetworkResponse = HomeNetworkResponse(code = 404, bodyText = null)
+    /** `POST /api/attachments/urls` with an optional `variant` (`"playback"`, #raft-architecture:#85 §4.5). */
+    suspend fun attachmentUrls(
+        priority: DataRequestPriority,
+        attachmentIds: List<String>,
+        variant: String?,
+    ): HomeNetworkResponse = attachmentUrls(priority, attachmentIds)
     suspend fun attachmentHtmlPreviewUrl(attachmentId: String): HomeNetworkResponse
     suspend fun attachmentComments(attachmentId: String): HomeNetworkResponse
     suspend fun sendAttachmentComment(

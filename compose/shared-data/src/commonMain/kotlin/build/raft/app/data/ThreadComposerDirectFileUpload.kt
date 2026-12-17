@@ -9,6 +9,7 @@ import build.raft.app.ThreadAttachmentUploadAttemptIdentity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -140,6 +141,11 @@ private val COMPLETE_RETRY_CODES =
     clientRequestId: String,
     onPhase: (ThreadComposerDirectUploadPhase) -> Unit = {},
     onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)? = null,
+    capabilities: AttachmentUploadCapabilities? = null,
+    authority: RaftExpectedAuthBinding? = null,
+    resumeKeyStore: ChunkedUploadResumeKeyStore? = null,
+    delayMillis: suspend (Long) -> Unit = ::delay,
+    nowMillis: () -> Long = ::defaultNowMillis,
 ): DataResult<Attachment> {
     val prepared =
         when (val preparedResult = prepare(file.copy(sizeBytes = null))) {
@@ -153,6 +159,43 @@ private val COMPLETE_RETRY_CODES =
         prepared.sizeBytes
             ?: return DataResult.Error(ScreenError(code = "attachment_size_unavailable", retryable = false))
     currentCoroutineContext().ensureActive()
+
+    // Chunked resumable path when the server advertises `chunkedUpload` and `sizeBytes >= minBytes`
+    // (#raft-architecture:#85). When absent (older server or flag OFF), keep 100% single-PUT path.
+    val chunkedCap = capabilities?.chunkedUpload
+    if (chunkedCap != null && sizeBytes >= chunkedCap.minBytes) {
+        return when (
+            val chunkedOutcome =
+                runChunkedUploadLifecycle(
+                    channelId = channelId,
+                    file = prepared,
+                    sizeBytes = sizeBytes,
+                    clientRequestId = clientRequestId,
+                    chunkedCapability = chunkedCap,
+                    authority = authority,
+                    resumeKeyStore = resumeKeyStore,
+                    onPhase = onPhase,
+                    onUploadProgress = onUploadProgress,
+                    runSingleUploadFallback = { created ->
+                        runSingleThreadFilePutAndComplete(
+                            created = created,
+                            prepared = prepared,
+                            onPhase = onPhase,
+                            onUploadProgress = onUploadProgress,
+                        )
+                    },
+                    delayMillis = delayMillis,
+                    nowMillis = nowMillis,
+                )
+        ) {
+            is DataResult.Content -> DataResult.Content(chunkedOutcome.data.attachment)
+            is DataResult.Error -> chunkedOutcome
+            is DataResult.NoPermission -> chunkedOutcome
+            is DataResult.Empty ->
+                DataResult.Error(ScreenError(code = "attachment_upload_session_complete_failed", retryable = true))
+        }
+    }
+
     onPhase(ThreadComposerDirectUploadPhase.Creating)
     val createRequest =
         AttachmentUploadSessionCreateRequest(
@@ -171,10 +214,30 @@ private val COMPLETE_RETRY_CODES =
             is DataResult.Empty ->
                 return DataResult.Error(ScreenError(code = "attachment_upload_session_create_failed", retryable = true))
         }
+    return runSingleThreadFilePutAndComplete(
+        created = created,
+        prepared = prepared,
+        onPhase = onPhase,
+        onUploadProgress = onUploadProgress,
+    )
+}
+
+private suspend fun DirectAttachmentUploadSessionGateway.runSingleThreadFilePutAndComplete(
+    created: AttachmentUploadSessionCreateResult,
+    prepared: PlatformFile,
+    onPhase: (ThreadComposerDirectUploadPhase) -> Unit,
+    onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)?,
+): DataResult<Attachment> {
+    val upload =
+        created.upload
+            ?: run {
+                cancelCreatedSession(created.uploadId)
+                return DataResult.Error(ScreenError(code = "attachment_upload_session_contract_invalid", retryable = false))
+            }
     return try {
         currentCoroutineContext().ensureActive()
         onPhase(ThreadComposerDirectUploadPhase.Putting)
-        val putResult = put(created.upload, prepared, onUploadProgress)
+        val putResult = put(upload, prepared, onUploadProgress)
         if (putResult !is DataResult.Content) {
             val recovered =
                 recoverSameSessionAfterUncertainPut(

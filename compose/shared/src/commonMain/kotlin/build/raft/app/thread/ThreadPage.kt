@@ -3274,6 +3274,19 @@ private fun SharedThreadRouteContentContent(
             if (inlineVideoPreviewStates.values.any { it.status == ThreadInlineVideoPreviewStatus.Processing }) {
                 inlineVideoPreviewRetryNudges.tryEmit(null)
             }
+            // Contract §4.5 (#raft-architecture:#85): the server marks every message carrying a
+            // video changed when its playback copy is ready. Drop cached `variant=playback` entries
+            // that still point at the original so remounts / refreshes pick up the ready copy.
+            val pendingPlaybackIds =
+                inlineVideoPreviewStates
+                    .filterValues { state ->
+                        state.status == ThreadInlineVideoPreviewStatus.Ready &&
+                            !state.variant.equals(build.raft.app.data.ATTACHMENT_URL_VARIANT_PLAYBACK, ignoreCase = true)
+                    }
+                    .keys
+            if (pendingPlaybackIds.isNotEmpty()) {
+                raftFilePreviewAttachmentUrlCache().invalidatePendingPlaybackOriginals(pendingPlaybackIds)
+            }
         }
     }
     val inlineAudioPreviewStatesHolder = remember(threadInstanceKey) {

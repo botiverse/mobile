@@ -48,8 +48,13 @@ import build.raft.app.toRaftJsonString
     override suspend fun statFile(fileRef: String): RaftPlatformFileStatResult =
         withContext(Dispatchers.IO) {
             runCatching {
-                val size = readableFile(fileRef).length().takeIf { it > 0L } ?: throw IOException("Empty file")
-                RaftPlatformFileStatResult(code = 200, sizeBytes = size)
+                val file = readableFile(fileRef)
+                val size = file.length().takeIf { it > 0L } ?: throw IOException("Empty file")
+                RaftPlatformFileStatResult(
+                    code = 200,
+                    sizeBytes = size,
+                    lastModifiedMillis = file.lastModified().takeIf { it >= 0L },
+                )
             }.getOrElse {
                 RaftPlatformFileStatResult(
                     code = 400,
@@ -66,6 +71,32 @@ import build.raft.app.toRaftJsonString
                 throw IOException("Attachment size changed: expected=$expectedSizeBytes actual=${file.length()}")
             }
             file.inputStream().toChunkSource()
+        }
+
+    override suspend fun openFileRangeStream(
+        fileRef: String,
+        expectedSizeBytes: Long,
+        offsetBytes: Long,
+        lengthBytes: Long,
+    ): RaftPlatformFileChunkSource =
+        withContext(Dispatchers.IO) {
+            require(offsetBytes >= 0L && lengthBytes > 0L && offsetBytes + lengthBytes <= expectedSizeBytes) {
+                "Invalid file range [$offsetBytes, ${offsetBytes + lengthBytes}) for size $expectedSizeBytes"
+            }
+            val file = readableFile(fileRef)
+            if (file.length() != expectedSizeBytes) {
+                throw IOException("Attachment size changed: expected=$expectedSizeBytes actual=${file.length()}")
+            }
+            val stream = file.inputStream()
+            try {
+                if (offsetBytes > 0L) {
+                    stream.channel.position(offsetBytes)
+                }
+                BoundedLengthChunkSource(stream.toChunkSource(), lengthBytes)
+            } catch (error: Throwable) {
+                runCatching { stream.close() }
+                throw error
+            }
         }
 
     /** An absolute path, or the `file:` URI the image editor writes its output as. */

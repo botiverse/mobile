@@ -7,6 +7,7 @@ import build.raft.app.model.ChannelId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.random.Random
@@ -42,6 +43,32 @@ import kotlin.random.Random
     suspend fun complete(uploadId: String): DataResult<AttachmentUploadSessionCompleteResult>
     suspend fun cancel(uploadId: String): DataResult<AttachmentUploadSessionView>
     suspend fun status(uploadId: String): DataResult<AttachmentUploadSessionView>
+
+    suspend fun listActive(channelId: ChannelId): DataResult<List<AttachmentUploadRecoveryView>> =
+        DataResult.Content(emptyList())
+
+    suspend fun parts(uploadId: String): DataResult<AttachmentUploadPartsView> =
+        DataResult.Error(ScreenError("attachment_upload_session_unavailable", retryable = false))
+
+    suspend fun partUrls(
+        uploadId: String,
+        partNumbers: List<Int>,
+    ): DataResult<AttachmentUploadPartUrlsResponse> =
+        DataResult.Error(ScreenError("attachment_upload_session_unavailable", retryable = false))
+
+    suspend fun putPart(
+        part: AttachmentUploadPartUrl,
+        file: PlatformFile,
+        offsetBytes: Long,
+        lengthBytes: Long,
+        onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)? = null,
+    ): DataResult<AttachmentUploadPartPutOutcome> =
+        DataResult.Error(ScreenError("attachment_upload_session_put_unavailable", retryable = false))
+
+    suspend fun computeHeadSha256(
+        file: PlatformFile,
+        headBytes: Long,
+    ): String? = computePlatformFileHeadSha256(file, resolver = null, headBytes = headBytes)
 }
 
 /**
@@ -143,8 +170,16 @@ import kotlin.random.Random
         clientRequestId: String,
         onPhase: (ThreadComposerDirectUploadPhase) -> Unit = {},
         onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)? = null,
+        capabilities: AttachmentUploadCapabilities? = null,
     ): DataResult<Attachment> =
-        coordinator.uploadOneThreadFile(channelId, file, clientRequestId, onPhase, onUploadProgress)
+        coordinator.uploadOneThreadFile(
+            channelId = channelId,
+            file = file,
+            clientRequestId = clientRequestId,
+            onPhase = onPhase,
+            onUploadProgress = onUploadProgress,
+            capabilities = capabilities,
+        )
 }
 
 private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
@@ -199,6 +234,32 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
 
     override suspend fun status(uploadId: String): DataResult<AttachmentUploadSessionView> =
         repository.statusAttachmentUploadSession(uploadId)
+
+    override suspend fun listActive(channelId: ChannelId): DataResult<List<AttachmentUploadRecoveryView>> =
+        repository.listActiveAttachmentUploadSessions(channelId)
+
+    override suspend fun parts(uploadId: String): DataResult<AttachmentUploadPartsView> =
+        repository.getAttachmentUploadSessionParts(uploadId)
+
+    override suspend fun partUrls(
+        uploadId: String,
+        partNumbers: List<Int>,
+    ): DataResult<AttachmentUploadPartUrlsResponse> =
+        repository.getAttachmentUploadPartUrls(uploadId, partNumbers)
+
+    override suspend fun putPart(
+        part: AttachmentUploadPartUrl,
+        file: PlatformFile,
+        offsetBytes: Long,
+        lengthBytes: Long,
+        onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)?,
+    ): DataResult<AttachmentUploadPartPutOutcome> =
+        repository.putAttachmentUploadPart(part, file, offsetBytes, lengthBytes, onUploadProgress)
+
+    override suspend fun computeHeadSha256(
+        file: PlatformFile,
+        headBytes: Long,
+    ): String? = repository.computeAttachmentUploadFileHeadSha256(file, headBytes)
 }
 
 /**
@@ -214,6 +275,10 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
 @RaftCoreInternalApi class DirectAttachmentUploadCoordinator(
     private val gateway: DirectAttachmentUploadSessionGateway,
     private val diagnosticsLogger: (String) -> Unit = {},
+    private val authority: RaftExpectedAuthBinding? = null,
+    private val resumeKeyStore: ChunkedUploadResumeKeyStore? = null,
+    private val delayMillis: suspend (Long) -> Unit = ::delay,
+    private val nowMillis: () -> Long = ::defaultNowMillis,
 ) {
     private companion object {
         /**
@@ -230,9 +295,13 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
     constructor(
         repository: ConversationRepository,
         diagnosticsLogger: (String) -> Unit = {},
+        authority: RaftExpectedAuthBinding? = null,
+        resumeKeyStore: ChunkedUploadResumeKeyStore? = null,
     ) : this(
         gateway = ConversationRepositoryDirectAttachmentUploadSessionGateway(repository),
         diagnosticsLogger = diagnosticsLogger,
+        authority = authority,
+        resumeKeyStore = resumeKeyStore,
     )
 
     suspend fun upload(
@@ -291,7 +360,75 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
         val sessionLedger = AttachmentUploadSessionLedger()
         val completed = mutableListOf<DirectAttachmentUpload>()
         return try {
+            val chunkedCap = capabilities.chunkedUpload
             for (file in normalizedFiles) {
+                val fileSizeBytes = file.sizeBytes
+                    ?: error("prepared direct upload file has no verified size")
+                if (chunkedCap != null && fileSizeBytes >= chunkedCap.minBytes) {
+                    val chunkedResult =
+                        gateway.runChunkedUploadLifecycle(
+                            channelId = channelId,
+                            file = file,
+                            sizeBytes = fileSizeBytes,
+                            clientRequestId = newAttachmentUploadClientRequestId(),
+                            chunkedCapability = chunkedCap,
+                            authority = authority,
+                            resumeKeyStore = resumeKeyStore,
+                            onSessionKnown = { uploadId ->
+                                if (isLegalAttachmentUploadSessionId(uploadId)) {
+                                    sessionLedger.recordCreateResponseId(uploadId)
+                                }
+                            },
+                            runSingleUploadFallback = { singleCreated ->
+                                val putContract = singleCreated.upload
+                                    ?: return@runChunkedUploadLifecycle DataResult.Error(
+                                        ScreenError("attachment_upload_session_contract_invalid", retryable = false)
+                                    )
+                                val putResult = safeCall("put") { gateway.put(putContract, file) }
+                                if (putResult !is DataResult.Content) {
+                                    return@runChunkedUploadLifecycle putResult.asBatchFailure("attachment_upload_batch_put_failed")
+                                }
+                                when (val completeResult = completeWithWhitelistedRetry(singleCreated.uploadId)) {
+                                    is DataResult.Content -> {
+                                        val value = completeResult.data
+                                        if (
+                                            value.uploadId != singleCreated.uploadId ||
+                                            !isLegalAttachmentUploadSessionId(value.uploadId) ||
+                                            value.state != "completed" ||
+                                            value.attachment.id != singleCreated.attachmentId ||
+                                            !isLegalAttachmentUploadSessionId(value.attachment.id.value)
+                                        ) {
+                                            DataResult.Error(
+                                                ScreenError("attachment_upload_session_contract_invalid", retryable = false)
+                                            )
+                                        } else {
+                                            DataResult.Content(value.attachment)
+                                        }
+                                    }
+                                    else -> completeResult.asBatchFailure("attachment_upload_batch_complete_failed")
+                                }
+                            },
+                            delayMillis = delayMillis,
+                            nowMillis = nowMillis,
+                        )
+                    when (chunkedResult) {
+                        is DataResult.Content -> {
+                            completed +=
+                                DirectAttachmentUpload(
+                                    localId = file.id.trim(),
+                                    uploadId = chunkedResult.data.uploadId,
+                                    attachment = chunkedResult.data.attachment,
+                                )
+                            continue
+                        }
+                        else ->
+                            return failAfterCreated(
+                                sessionLedger,
+                                chunkedResult.asBatchFailure("attachment_upload_batch_failed"),
+                            )
+                    }
+                }
+
                 val createRequest =
                     AttachmentUploadSessionCreateRequest(
                         channelId = channelId,
@@ -299,8 +436,7 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
                         mimeType = file.mimeType.orEmpty().ifBlank { "application/octet-stream" },
                         // [prepareFiles] guarantees this is a positive, resolver-verified
                         // value for refs or the exact byte-array length for in-memory files.
-                        sizeBytes = file.sizeBytes
-                            ?: error("prepared direct upload file has no verified size"),
+                        sizeBytes = fileSizeBytes,
                         clientRequestId = newAttachmentUploadClientRequestId(),
                     )
                 val createAttempt =
@@ -336,18 +472,21 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
                             // safely addressed by this client.
                             val acceptedUploadId = sessionLedger.recordCreateResponseId(uploadId)
                             val duplicateUploadId = legalUploadId && !acceptedUploadId
+                            val singleUpload = value.upload
                             val validPutContract =
-                                runCatching {
-                                    requireValidAttachmentUploadPresignedUrl(value.upload.url)
-                                    requireValidAttachmentUploadPutHeaders(value.upload.headers)
-                                }.isSuccess
+                                singleUpload != null &&
+                                    runCatching {
+                                        requireValidAttachmentUploadPresignedUrl(singleUpload.url)
+                                        requireValidAttachmentUploadPutHeaders(singleUpload.headers)
+                                    }.isSuccess
                             if (
                                 value.state != "pending" ||
                                 !legalUploadId ||
                                 duplicateUploadId ||
                                 value.uploadId != uploadId ||
                                 !isLegalAttachmentUploadSessionId(value.attachmentId.value) ||
-                                value.upload.method != "PUT" ||
+                                singleUpload == null ||
+                                singleUpload.method != "PUT" ||
                                 !validPutContract
                             ) {
                                 createAttempt.cancellation?.let { throw it }
@@ -385,7 +524,8 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
                 createAttempt.cancellation?.let { throw it }
 
                 currentCoroutineContext().ensureActive()
-                val putResult = safeCall("put") { gateway.put(session.result.upload, file) }
+                val singlePut = requireNotNull(session.result.upload)
+                val putResult = safeCall("put") { gateway.put(singlePut, file) }
                 if (putResult !is DataResult.Content) {
                     return failAfterCreated(
                         sessionLedger,
@@ -479,8 +619,20 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
         clientRequestId: String,
         onPhase: (ThreadComposerDirectUploadPhase) -> Unit = {},
         onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)? = null,
+        capabilities: AttachmentUploadCapabilities? = null,
     ): DataResult<Attachment> =
-        gateway.uploadOneThreadFile(channelId, file, clientRequestId, onPhase, onUploadProgress)
+        gateway.uploadOneThreadFile(
+            channelId = channelId,
+            file = file,
+            clientRequestId = clientRequestId,
+            onPhase = onPhase,
+            onUploadProgress = onUploadProgress,
+            capabilities = capabilities,
+            authority = authority,
+            resumeKeyStore = resumeKeyStore,
+            delayMillis = delayMillis,
+            nowMillis = nowMillis,
+        )
 
     private suspend fun completeWithWhitelistedRetry(
         uploadId: String,
@@ -622,6 +774,7 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
         var allSafe = !sessionLedger.hasUnknownReservation
         val orderedIds = sessionLedger.ids.toList()
         orderedIds.asReversed().forEachIndexed { reverseIndex, uploadId ->
+            resumeKeyStore?.delete(uploadId)
             val cancelResult = safeCompensationCall("cancel") { gateway.cancel(uploadId) }
             val cancelView = (cancelResult as? DataResult.Content)?.data
             if (cancelView != null && isCompensated(cancelView, uploadId)) {

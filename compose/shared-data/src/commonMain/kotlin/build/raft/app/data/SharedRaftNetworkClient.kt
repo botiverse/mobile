@@ -1016,7 +1016,13 @@ import kotlin.time.TimeSource
     ): HomeNetworkResponse {
         // A composer upload's first request: its preparation ends here, and the call joins its trace.
         val uploadTiming = currentCoroutineContext()[RaftAttachmentUploadTimingRecorder]
-        uploadTiming?.uploadRequestStarting(RaftAttachmentUploadRouteDirect)
+        val route =
+            if (request.transfer == ATTACHMENT_UPLOAD_TRANSFER_CHUNKED) {
+                RaftAttachmentUploadRouteChunked
+            } else {
+                RaftAttachmentUploadRouteDirect
+            }
+        uploadTiming?.uploadRequestStarting(route)
         return requestInternal(
             priority = priority,
             path = "attachments/upload-sessions",
@@ -1101,6 +1107,158 @@ import kotlin.time.TimeSource
         ).also { answer ->
             uploadTiming?.controlCallFinished(RaftAttachmentUploadPhaseStatus, answer.raftRequestTimedOut())
         }
+    }
+
+    override suspend fun listActiveAttachmentUploadSessionsBound(
+        priority: DataRequestPriority,
+        channelId: ChannelId,
+        expectedAuthority: RaftExpectedAuthBinding,
+    ): HomeNetworkResponse {
+        val normalizedChannelId = channelId.value.trim()
+        if (normalizedChannelId.isEmpty() || normalizedChannelId.any { it == '/' || it == '?' || it == '#' || it.isWhitespace() }) {
+            return HomeNetworkResponse(
+                code = 400,
+                bodyText = null,
+                errorBodyText = """{"code":"UPLOAD_INVALID_REQUEST","message":"Invalid channel ID.","retryable":false}""",
+            )
+        }
+        val uploadTiming = currentCoroutineContext()[RaftAttachmentUploadTimingRecorder]
+        return requestInternal(
+            priority = priority,
+            path = "attachments/upload-sessions/$normalizedChannelId/active",
+            method = "GET",
+            query = emptyList(),
+            serverIdOverride = ServerId(expectedAuthority.serverId),
+            bodyText = null,
+            expectedAuthority = expectedAuthority,
+            extraHeaders = uploadTiming?.traceHeaders().orEmpty(),
+        )
+    }
+
+    override suspend fun getAttachmentUploadSessionPartsBound(
+        priority: DataRequestPriority,
+        uploadId: String,
+        expectedAuthority: RaftExpectedAuthBinding,
+    ): HomeNetworkResponse {
+        val normalizedUploadId = uploadId.trim()
+        if (!isLegalAttachmentUploadSessionId(normalizedUploadId)) {
+            return invalidAttachmentUploadSessionIdResponse()
+        }
+        val uploadTiming = currentCoroutineContext()[RaftAttachmentUploadTimingRecorder]
+        return requestInternal(
+            priority = priority,
+            path = "attachments/upload-sessions/$normalizedUploadId/parts",
+            method = "GET",
+            query = emptyList(),
+            serverIdOverride = ServerId(expectedAuthority.serverId),
+            bodyText = null,
+            expectedAuthority = expectedAuthority,
+            extraHeaders = uploadTiming?.traceHeaders().orEmpty(),
+        ).also { answer ->
+            uploadTiming?.controlCallFinished(RaftAttachmentUploadPhaseStatus, answer.raftRequestTimedOut())
+        }
+    }
+
+    override suspend fun getAttachmentUploadPartUrlsBound(
+        priority: DataRequestPriority,
+        uploadId: String,
+        partNumbers: List<Int>,
+        expectedAuthority: RaftExpectedAuthBinding,
+    ): HomeNetworkResponse {
+        val normalizedUploadId = uploadId.trim()
+        if (!isLegalAttachmentUploadSessionId(normalizedUploadId)) {
+            return invalidAttachmentUploadSessionIdResponse()
+        }
+        val body =
+            runCatching { encodeSharedAttachmentUploadPartUrlsRequest(partNumbers) }
+                .getOrElse {
+                    return HomeNetworkResponse(
+                        code = 400,
+                        bodyText = null,
+                        errorBodyText = """{"code":"UPLOAD_INVALID_REQUEST","message":"Invalid part numbers.","retryable":false}""",
+                    )
+                }
+        val uploadTiming = currentCoroutineContext()[RaftAttachmentUploadTimingRecorder]
+        return requestInternal(
+            priority = priority,
+            path = "attachments/upload-sessions/$normalizedUploadId/part-urls",
+            method = "POST",
+            query = emptyList(),
+            serverIdOverride = ServerId(expectedAuthority.serverId),
+            bodyText = body,
+            expectedAuthority = expectedAuthority,
+            extraHeaders = uploadTiming?.traceHeaders().orEmpty(),
+        ).also { answer ->
+            uploadTiming?.controlCallFinished(RaftAttachmentUploadPhaseStatus, answer.raftRequestTimedOut())
+        }
+    }
+
+    override suspend fun putAttachmentUploadPartBytesBound(
+        priority: DataRequestPriority,
+        part: AttachmentUploadPartUrl,
+        bytes: ByteArray,
+        expectedAuthority: RaftExpectedAuthBinding,
+        onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)?,
+    ): HomeNetworkResponse =
+        executePresignedPartPut(
+            priority = priority,
+            part = part,
+            bodyBytes = bytes,
+            bodyFile = null,
+            expectedAuthority = expectedAuthority,
+            onUploadProgress = onUploadProgress,
+        )
+
+    override suspend fun putAttachmentUploadPartFileRangeBound(
+        priority: DataRequestPriority,
+        part: AttachmentUploadPartUrl,
+        file: PlatformFile,
+        offsetBytes: Long,
+        lengthBytes: Long,
+        expectedAuthority: RaftExpectedAuthBinding,
+        onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)?,
+    ): HomeNetworkResponse {
+        if (!expectedAuthority.isCurrentForPresignedPut()) {
+            return routeEnvironmentChangedResponse()
+        }
+        val ref = file.fileRef?.trim()?.takeIf { it.isNotBlank() }
+        val expectedFileSize = file.sizeBytes?.takeIf { it > 0L }
+        if (ref == null || expectedFileSize == null || offsetBytes < 0L || lengthBytes <= 0L || offsetBytes + lengthBytes > expectedFileSize) {
+            return invalidPlatformFileLengthResponse()
+        }
+        val resolver = platformFileResolver
+            ?: return HomeNetworkResponse(
+                code = 400,
+                bodyText = null,
+                errorBodyText = """{"error":"file_ref_upload_requires_app_scope_file_resolver"}""",
+            )
+        return executePresignedPartPut(
+            priority = priority,
+            part = part,
+            bodyBytes = null,
+            bodyFile = RaftHttpFileBody(
+                path = ref,
+                // UploadPart MUST NOT carry Content-Type (not signed by R2).
+                contentType = "",
+                contentLength = lengthBytes,
+                openStream = {
+                    val source = resolver.openFileRangeStream(ref, expectedFileSize, offsetBytes, lengthBytes)
+                    boundedPlatformFileRangeNetworkStream(lengthBytes, source)
+                },
+            ),
+            expectedAuthority = expectedAuthority,
+            onUploadProgress = onUploadProgress,
+        )
+    }
+
+    override suspend fun computeAttachmentUploadFileHeadSha256Bound(
+        file: PlatformFile,
+        headBytes: Long,
+        expectedAuthority: RaftExpectedAuthBinding,
+    ): String? {
+        if (!expectedAuthority.isCurrentForPresignedPut()) return null
+        val digest = computePlatformFileHeadSha256(file, platformFileResolver, headBytes)
+        return if (expectedAuthority.isCurrentForPresignedPut()) digest else null
     }
 
     override suspend fun discardDraftAttachmentBound(
@@ -1239,7 +1397,10 @@ import kotlin.time.TimeSource
                     retryable = false,
                 )
             }
-            return RaftPlatformFilePreparationResult.Ready(file.bytes.size.toLong())
+            return RaftPlatformFilePreparationResult.Ready(
+                sizeBytes = file.bytes.size.toLong(),
+                lastModifiedMillis = file.lastModifiedMillis?.takeIf { it >= 0L },
+            )
         }
         if (file.bytes.isNotEmpty()) {
             return RaftPlatformFilePreparationResult.Rejected(
@@ -1278,7 +1439,10 @@ import kotlin.time.TimeSource
                 code = "attachment_size_unavailable",
                 retryable = stat.code == 0 || stat.code in 500..599,
             )
-        return RaftPlatformFilePreparationResult.Ready(size)
+        return RaftPlatformFilePreparationResult.Ready(
+            sizeBytes = size,
+            lastModifiedMillis = stat.lastModifiedMillis?.takeIf { it >= 0L } ?: file.lastModifiedMillis?.takeIf { it >= 0L },
+        )
     }
 
     private suspend fun uploadAttachmentsInternal(
@@ -1446,6 +1610,119 @@ import kotlin.time.TimeSource
                 path = "attachments/upload-sessions/{uploadId}/put",
                 method = "PUT",
                 requestBytes = bodyFile?.contentLength ?: bodyBytes?.size?.toLong() ?: 0L,
+                durationMs = 0L,
+                safeMessage = "attachment_presigned_upload_timeout",
+                warningLogger = warningLogger,
+            )
+        }
+    }
+
+    /**
+     * Execute one presigned UploadPart PUT for a chunked upload (#raft-architecture:#85).
+     * Sends ONLY the server-signed headers (never `Content-Type`, never `Authorization`, never
+     * `traceparent`) and never logs the presigned URL.
+     */
+    private suspend fun executePresignedPartPut(
+        priority: DataRequestPriority,
+        part: AttachmentUploadPartUrl,
+        bodyBytes: ByteArray?,
+        bodyFile: RaftHttpFileBody?,
+        expectedAuthority: RaftExpectedAuthBinding,
+        onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)?,
+    ): HomeNetworkResponse {
+        if (!expectedAuthority.isCurrentForPresignedPut()) {
+            return routeEnvironmentChangedResponse()
+        }
+        val expectedLength = bodyFile?.contentLength ?: bodyBytes?.size?.toLong() ?: 0L
+        if (expectedLength <= 0L) {
+            return invalidPlatformFileLengthResponse()
+        }
+        val contractError = runCatching {
+            requireValidAttachmentUploadPresignedUrl(part.url)
+            requireValidAttachmentUploadPartPutHeaders(part.headers)
+            require(part.headers["Content-Length"]?.toLongOrNull() == expectedLength) {
+                "chunked part body length does not match signed Content-Length"
+            }
+        }.exceptionOrNull()
+        if (contractError != null) {
+            return HomeNetworkResponse(
+                code = 400,
+                bodyText = null,
+                errorBodyText = "{\"error\":\"attachment_upload_contract_invalid\"}",
+            )
+        }
+        val key = "attachments/upload-sessions/presigned-part-put"
+        return try {
+            val schedulerTimeoutMillis =
+                if (bodyFile != null) {
+                    RAFT_DIRECT_UPLOAD_TOTAL_TIMEOUT_MILLIS + RAFT_UPLOAD_SCHEDULER_DISPATCH_MARGIN_MILLIS
+                } else {
+                    RAFT_UPLOAD_TOTAL_TIMEOUT_MILLIS + RAFT_UPLOAD_SCHEDULER_DISPATCH_MARGIN_MILLIS
+                }
+            requestScheduler.run(
+                priority = priority.toNetworkPriority(),
+                key = key,
+                reason = "PUT",
+                timeoutMillis = schedulerTimeoutMillis,
+                burstCapped = false,
+            ) {
+                if (!expectedAuthority.isCurrentForPresignedPut()) {
+                    return@run routeEnvironmentChangedResponse()
+                }
+                var openedFileStream: RaftByteStream? = null
+                val transportBody =
+                    bodyFile?.copy(
+                        contentType = "",
+                        openStream = {
+                            bodyFile.openStream().also { openedFileStream = it }
+                        },
+                    )
+                val response =
+                    try {
+                        if (transportBody != null) {
+                            executor.executeFile(
+                                priority = priority.toNetworkPriority(),
+                                url = part.url,
+                                method = "PUT",
+                                headers = part.headers,
+                                body = transportBody,
+                                onUploadProgress = onUploadProgress,
+                            )
+                        } else {
+                            executor.executeBytes(
+                                priority = priority.toNetworkPriority(),
+                                url = part.url,
+                                method = "PUT",
+                                headers = part.headers,
+                                bodyBytes = bodyBytes!!,
+                                onUploadProgress = onUploadProgress,
+                            )
+                        }
+                    } catch (failure: Throwable) {
+                        openedFileStream?.cancel()
+                        throw failure
+                    }
+                val homeResponse = response.toHomeNetworkResponse(redactSensitive = true)
+                warningLogger(
+                    "endpoint category=attachment_presigned_part_put method=PUT " +
+                        "partNumber=${part.partNumber} " +
+                        "bodyKind=${if (bodyFile == null) "bytes" else "file"} " +
+                        "requestBytes=$expectedLength " +
+                        "code=${response.code} result=${homeResponse.networkDiagnosticsResult()}" +
+                        homeResponse.requestIdLogSuffix() + homeResponse.transportDiagnosticsLogSuffix()
+                )
+                if (expectedAuthority.isCurrentForPresignedPut()) {
+                    homeResponse
+                } else {
+                    routeEnvironmentChangedResponse()
+                }
+            }
+        } catch (timeout: RaftRequestTimeoutException) {
+            timeout.toTimeoutNetworkResponse(
+                category = "attachment_presigned_part_put",
+                path = "attachments/upload-sessions/{uploadId}/parts/${part.partNumber}",
+                method = "PUT",
+                requestBytes = expectedLength,
                 durationMs = 0L,
                 safeMessage = "attachment_presigned_upload_timeout",
                 warningLogger = warningLogger,

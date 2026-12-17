@@ -8,12 +8,17 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.usePinned
+import platform.Foundation.NSDate
 import platform.Foundation.NSFileManager
+import platform.Foundation.NSFileModificationDate
 import platform.Foundation.NSFileSize
 import platform.Foundation.NSNumber
 import platform.Foundation.NSURL
+import platform.Foundation.timeIntervalSince1970
 import platform.posix.O_RDONLY
+import platform.posix.SEEK_SET
 import platform.posix.close as posixClose
+import platform.posix.lseek as posixLseek
 import platform.posix.open as posixOpen
 import platform.posix.read as posixRead
 
@@ -54,7 +59,11 @@ private class RaftIosPlatformFileResolver : RaftPlatformFileResolver {
             posixClose(descriptor)
             val sizeBytes = fileSize(path)
                 ?: return failed("attachment_size_unavailable", "Attachment size unavailable")
-            RaftPlatformFileStatResult(code = 200, sizeBytes = sizeBytes)
+            RaftPlatformFileStatResult(
+                code = 200,
+                sizeBytes = sizeBytes,
+                lastModifiedMillis = fileLastModifiedMillis(path),
+            )
         } finally {
             scoped.close()
         }
@@ -92,6 +101,58 @@ private class RaftIosPlatformFileResolver : RaftPlatformFileResolver {
         }
     }
 
+    override suspend fun openFileRangeStream(
+        fileRef: String,
+        expectedSizeBytes: Long,
+        offsetBytes: Long,
+        lengthBytes: Long,
+    ): RaftPlatformFileChunkSource {
+        require(offsetBytes >= 0L && lengthBytes > 0L && offsetBytes + lengthBytes <= expectedSizeBytes) {
+            "Invalid file range [$offsetBytes, ${offsetBytes + lengthBytes}) for size $expectedSizeBytes"
+        }
+        val scoped = fileRef.openScopedFileUrl()
+            ?: error("Missing file ref")
+        val path = scoped.url.path
+        if (path == null) {
+            scoped.close()
+            error("Unable to resolve file path")
+        }
+        val descriptor = posixOpen(path, O_RDONLY)
+        if (descriptor < 0) {
+            scoped.close()
+            error("Unable to open file")
+        }
+        val actualSizeBytes = fileSize(path)
+        if (actualSizeBytes == null || actualSizeBytes != expectedSizeBytes) {
+            posixClose(descriptor)
+            scoped.close()
+            error("Attachment size changed: expected=$expectedSizeBytes actual=${actualSizeBytes ?: "unknown"}")
+        }
+        if (offsetBytes > 0L) {
+            val sought = posixLseek(descriptor, offsetBytes.convert(), SEEK_SET)
+            if (sought.toLong() != offsetBytes) {
+                posixClose(descriptor)
+                scoped.close()
+                error("Unable to seek file to range offset")
+            }
+        }
+        var remaining = lengthBytes
+        return object : RaftPlatformFileChunkSource {
+            override suspend fun read(maxBytes: Int): ByteArray {
+                if (remaining <= 0L) return ByteArray(0)
+                val requested = minOf(maxBytes.toLong(), remaining).toInt()
+                val chunk = readChunk(descriptor, requested)
+                remaining -= chunk.size.toLong()
+                return chunk
+            }
+
+            override fun close() {
+                runCatching { posixClose(descriptor) }
+                scoped.close()
+            }
+        }
+    }
+
     private fun failed(errorCode: String, message: String): RaftPlatformFileStatResult =
         RaftPlatformFileStatResult(
             code = 400,
@@ -111,6 +172,15 @@ private class RaftIosPlatformFileResolver : RaftPlatformFileResolver {
         (NSFileManager.defaultManager.attributesOfItemAtPath(path, error = null)?.get(NSFileSize) as? NSNumber)
             ?.longLongValue
             ?.takeIf { it > 0L }
+
+    private fun fileLastModifiedMillis(path: String): Long? {
+        val date =
+            NSFileManager.defaultManager.attributesOfItemAtPath(path, error = null)
+                ?.get(NSFileModificationDate) as? NSDate
+                ?: return null
+        val millis = (date.timeIntervalSince1970 * 1000.0).toLong()
+        return millis.takeIf { it >= 0L }
+    }
 }
 
 private data class ScopedFileUrl(

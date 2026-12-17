@@ -8,13 +8,23 @@ import build.raft.app.model.ChannelId
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 
 private val attachmentUploadCapabilitiesJson = Json { ignoreUnknownKeys = true }
 
 private const val ATTACHMENT_UPLOAD_MAX_BYTES = 200L * 1024L * 1024L
+@RaftCoreInternalApi const val ATTACHMENT_CHUNKED_UPLOAD_MAX_PARTS = 10_000
+@RaftCoreInternalApi const val ATTACHMENT_CHUNKED_UPLOAD_MAX_PART_URLS_PER_REQUEST = 100
+@RaftCoreInternalApi const val ATTACHMENT_UPLOAD_TRANSFER_CHUNKED = "chunked"
+private const val ATTACHMENT_UPLOAD_MAX_SAFE_EPOCH_MS = 9_007_199_254_740_991L
+private val POSITIVE_DECIMAL_PATTERN = Regex("^[1-9][0-9]*$")
 private const val ATTACHMENT_UPLOAD_URL_MAX_CHARS = 8_192
 private const val ATTACHMENT_UPLOAD_HEADER_NAME_MAX_CHARS = 64
 private const val ATTACHMENT_UPLOAD_HEADER_VALUE_MAX_CHARS = 1_024
@@ -76,12 +86,22 @@ private val ISO_INSTANT_PATTERN = Regex(
 }
 
 @Serializable
+private data class AttachmentChunkedUploadCapabilityDto(
+    val minBytes: Long = 0L,
+    val partSizeBytes: Long = 0L,
+    val maxConcurrency: Int = 0,
+    val sessionExpiresInSeconds: Int = 0,
+    val acceptsFileLastModifiedMs: Boolean? = null,
+)
+
+@Serializable
 private data class AttachmentUploadCapabilitiesDto(
     val stickers: StickerLimits? = null,
     val directUploadEnabled: Boolean = false,
     val directUploadThresholdBytes: Long? = null,
     val maxBytes: Long = 0L,
     val sessionExpiresInSeconds: Int? = null,
+    val chunkedUpload: AttachmentChunkedUploadCapabilityDto? = null,
 )
 
 @Serializable
@@ -92,12 +112,73 @@ private data class AttachmentUploadSessionPutDto(
 )
 
 @Serializable
+private data class AttachmentUploadPartUrlDto(
+    val partNumber: Int = 0,
+    val url: String = "",
+    val headers: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+private data class AttachmentUploadChunkedPlanDto(
+    val partSizeBytes: Long = 0L,
+    val partCount: Int = 0,
+    val maxConcurrency: Int = 0,
+    val parts: List<AttachmentUploadPartUrlDto> = emptyList(),
+    val partUrlsExpireAt: String = "",
+)
+
+@Serializable
 private data class AttachmentUploadSessionCreateDto(
     val uploadId: String = "",
     val attachmentId: String = "",
     val state: String = "",
     val expiresAt: String = "",
-    val upload: AttachmentUploadSessionPutDto = AttachmentUploadSessionPutDto(),
+    val upload: AttachmentUploadSessionPutDto? = null,
+    val chunked: AttachmentUploadChunkedPlanDto? = null,
+)
+
+@Serializable
+private data class AttachmentUploadPartUrlsRequestDto(
+    val partNumbers: List<Int>,
+)
+
+@Serializable
+private data class AttachmentUploadPartUrlsResponseDto(
+    val parts: List<AttachmentUploadPartUrlDto> = emptyList(),
+    val partUrlsExpireAt: String = "",
+)
+
+@Serializable
+private data class AttachmentUploadUploadedPartDto(
+    val partNumber: Int = 0,
+    val sizeBytes: Long = -1L,
+)
+
+@Serializable
+private data class AttachmentUploadPartsViewDto(
+    val uploadId: String = "",
+    val state: String = "",
+    val expiresAt: String = "",
+    val partSizeBytes: Long = 0L,
+    val partCount: Int = 0,
+    val maxConcurrency: Int = 0,
+    val uploadedParts: List<AttachmentUploadUploadedPartDto> = emptyList(),
+)
+
+@Serializable
+private data class AttachmentUploadRecoveryViewDto(
+    val uploadId: String = "",
+    val filename: String = "",
+    val mimeType: String = "",
+    val sizeBytes: Long = 0L,
+    val state: String = "",
+    val expiresAt: String = "",
+    val fileLastModifiedMs: Long? = null,
+)
+
+@Serializable
+private data class AttachmentUploadRecoveryListDto(
+    val uploads: List<AttachmentUploadRecoveryViewDto> = emptyList(),
 )
 
 @Serializable
@@ -143,41 +224,86 @@ private data class AttachmentUploadSessionCompleteDto(
         "attachment upload sessionExpiresInSeconds is invalid"
     }
     if (!dto.directUploadEnabled) {
-        require(dto.directUploadThresholdBytes == null && dto.sessionExpiresInSeconds == null) {
+        require(dto.directUploadThresholdBytes == null && dto.sessionExpiresInSeconds == null && dto.chunkedUpload == null) {
             "disabled direct upload cannot advertise session parameters"
         }
     }
+    val chunkedUpload =
+        dto.chunkedUpload?.let { raw ->
+            require(raw.minBytes in 1L..ATTACHMENT_UPLOAD_MAX_BYTES) {
+                "attachment chunkedUpload.minBytes is invalid"
+            }
+            require(raw.partSizeBytes > 0L) {
+                "attachment chunkedUpload.partSizeBytes is invalid"
+            }
+            require(raw.maxConcurrency > 0) {
+                "attachment chunkedUpload.maxConcurrency is invalid"
+            }
+            require(raw.sessionExpiresInSeconds in 1..86_400) {
+                "attachment chunkedUpload.sessionExpiresInSeconds is invalid"
+            }
+            require(raw.acceptsFileLastModifiedMs == null || raw.acceptsFileLastModifiedMs == true) {
+                "attachment chunkedUpload.acceptsFileLastModifiedMs is invalid"
+            }
+            AttachmentChunkedUploadCapability(
+                minBytes = raw.minBytes,
+                partSizeBytes = raw.partSizeBytes,
+                maxConcurrency = raw.maxConcurrency,
+                sessionExpiresInSeconds = raw.sessionExpiresInSeconds,
+                acceptsFileLastModifiedMs = raw.acceptsFileLastModifiedMs == true,
+            )
+        }
     return AttachmentUploadCapabilities(
         maxBytes = dto.maxBytes,
         directUploadEnabled = dto.directUploadEnabled,
         directUploadThresholdBytes = dto.directUploadThresholdBytes,
         sessionExpiresInSeconds = dto.sessionExpiresInSeconds,
         stickers = dto.stickers,
+        chunkedUpload = chunkedUpload,
     )
 }
 
 @RaftCoreInternalApi fun encodeSharedAttachmentUploadSessionCreateRequest(
     request: AttachmentUploadSessionCreateRequest,
-): String =
-    attachmentUploadCapabilitiesJson.encodeToString(
-        AttachmentUploadSessionCreateRequestDto.serializer(),
-        AttachmentUploadSessionCreateRequestDto(
-            channelId = request.channelId.value,
-            filename = request.filename,
-            mimeType = request.mimeType,
-            sizeBytes = request.sizeBytes,
-            clientRequestId = request.clientRequestId,
-        )
-    )
+): String {
+    val transfer = request.transfer?.trim()?.takeIf { it.isNotEmpty() }
+    val lastModifiedMs =
+        request.fileLastModifiedMs
+            ?.takeIf { transfer == ATTACHMENT_UPLOAD_TRANSFER_CHUNKED && it in 0L..ATTACHMENT_UPLOAD_MAX_SAFE_EPOCH_MS }
+    return buildJsonObject {
+        put("channelId", request.channelId.value)
+        put("filename", request.filename)
+        put("mimeType", request.mimeType)
+        put("sizeBytes", request.sizeBytes)
+        put("clientRequestId", request.clientRequestId)
+        // Strict older servers reject unknown/null fields with 400 UPLOAD_INVALID_REQUEST:
+        // emit `transfer` and `fileLastModifiedMs` only when explicitly set.
+        if (transfer != null) {
+            put("transfer", transfer)
+        }
+        if (lastModifiedMs != null) {
+            put("fileLastModifiedMs", lastModifiedMs)
+        }
+    }.toString()
+}
 
-@Serializable
-private data class AttachmentUploadSessionCreateRequestDto(
-    val channelId: String,
-    val filename: String,
-    val mimeType: String,
-    val sizeBytes: Long,
-    val clientRequestId: String,
-)
+@RaftCoreInternalApi fun encodeSharedAttachmentUploadPartUrlsRequest(
+    partNumbers: List<Int>,
+): String {
+    require(partNumbers.size in 1..ATTACHMENT_CHUNKED_UPLOAD_MAX_PART_URLS_PER_REQUEST) {
+        "partNumbers must contain 1..$ATTACHMENT_CHUNKED_UPLOAD_MAX_PART_URLS_PER_REQUEST items"
+    }
+    require(partNumbers.all { it in 1..ATTACHMENT_CHUNKED_UPLOAD_MAX_PARTS }) {
+        "partNumbers must be within 1..$ATTACHMENT_CHUNKED_UPLOAD_MAX_PARTS"
+    }
+    require(partNumbers.toSet().size == partNumbers.size) {
+        "partNumbers must be unique"
+    }
+    return attachmentUploadCapabilitiesJson.encodeToString(
+        AttachmentUploadPartUrlsRequestDto.serializer(),
+        AttachmentUploadPartUrlsRequestDto(partNumbers = partNumbers),
+    )
+}
 
 @RaftCoreInternalApi fun parseSharedAttachmentUploadSessionCreate(bodyText: String): AttachmentUploadSessionCreateResult {
     val recoveryUploadId = extractLegalUploadId(bodyText)
@@ -187,24 +313,144 @@ private data class AttachmentUploadSessionCreateRequestDto(
         requireValidUuid(dto.attachmentId, "attachmentId")
         require(dto.state == "pending") { "direct upload create state must be pending" }
         requireValidIsoInstant(dto.expiresAt, "expiresAt")
-        require(dto.upload.method == "PUT") { "direct upload method must be PUT" }
-        requireValidAttachmentUploadPresignedUrl(dto.upload.url)
-        requireValidAttachmentUploadPutHeaders(dto.upload.headers)
+        val hasSingle = dto.upload != null
+        val hasChunked = dto.chunked != null
+        require(hasSingle xor hasChunked) {
+            "direct upload create response must contain either upload or chunked"
+        }
+        val singleUpload =
+            dto.upload?.let { put ->
+                require(put.method == "PUT") { "direct upload method must be PUT" }
+                requireValidAttachmentUploadPresignedUrl(put.url)
+                requireValidAttachmentUploadPutHeaders(put.headers)
+                AttachmentUploadSessionPut(
+                    method = put.method,
+                    // Keep this value in memory only; callers must not include it in diagnostics or
+                    // durable state.
+                    url = put.url,
+                    headers = put.headers,
+                )
+            }
+        val chunkedPlan =
+            dto.chunked?.let { plan ->
+                require(plan.partSizeBytes > 0L) { "chunked partSizeBytes must be positive" }
+                require(plan.partCount in 1..ATTACHMENT_CHUNKED_UPLOAD_MAX_PARTS) {
+                    "chunked partCount is out of range"
+                }
+                require(plan.maxConcurrency > 0) { "chunked maxConcurrency must be positive" }
+                requireValidIsoInstant(plan.partUrlsExpireAt, "partUrlsExpireAt")
+                val parts = parseAndValidatePartUrls(plan.parts, maxPartNumber = plan.partCount)
+                AttachmentUploadChunkedPlan(
+                    partSizeBytes = plan.partSizeBytes,
+                    partCount = plan.partCount,
+                    maxConcurrency = plan.maxConcurrency,
+                    parts = parts,
+                    partUrlsExpireAt = plan.partUrlsExpireAt,
+                )
+            }
         AttachmentUploadSessionCreateResult(
             uploadId = dto.uploadId,
             attachmentId = AttachmentId(dto.attachmentId),
             state = dto.state,
             expiresAt = dto.expiresAt,
-            upload = AttachmentUploadSessionPut(
-                method = dto.upload.method,
-                // Keep this value in memory only; callers must not include it in diagnostics or
-                // durable state.
-                url = dto.upload.url,
-                headers = dto.upload.headers,
-            ),
+            upload = singleUpload,
+            chunked = chunkedPlan,
         )
     } catch (error: Exception) {
         throw AttachmentUploadSessionCreateParseException(recoveryUploadId, error)
+    }
+}
+
+@RaftCoreInternalApi fun parseSharedAttachmentUploadPartUrlsResponse(
+    bodyText: String,
+): AttachmentUploadPartUrlsResponse {
+    val dto = attachmentUploadCapabilitiesJson.decodeFromString<AttachmentUploadPartUrlsResponseDto>(bodyText)
+    require(dto.parts.size in 1..ATTACHMENT_CHUNKED_UPLOAD_MAX_PART_URLS_PER_REQUEST) {
+        "part-urls response parts size is out of range"
+    }
+    requireValidIsoInstant(dto.partUrlsExpireAt, "partUrlsExpireAt")
+    return AttachmentUploadPartUrlsResponse(
+        parts = parseAndValidatePartUrls(dto.parts, maxPartNumber = ATTACHMENT_CHUNKED_UPLOAD_MAX_PARTS),
+        partUrlsExpireAt = dto.partUrlsExpireAt,
+    )
+}
+
+@RaftCoreInternalApi fun parseSharedAttachmentUploadPartsView(
+    bodyText: String,
+): AttachmentUploadPartsView {
+    val dto = attachmentUploadCapabilitiesJson.decodeFromString<AttachmentUploadPartsViewDto>(bodyText)
+    requireValidUuid(dto.uploadId, "uploadId")
+    require(dto.state in setOf("pending", "verifying", "completed", "canceled", "expired", "failed")) {
+        "chunked upload parts state is invalid"
+    }
+    requireValidIsoInstant(dto.expiresAt, "expiresAt")
+    require(dto.partSizeBytes > 0L) { "chunked parts partSizeBytes must be positive" }
+    require(dto.partCount in 1..ATTACHMENT_CHUNKED_UPLOAD_MAX_PARTS) { "chunked parts partCount is invalid" }
+    require(dto.maxConcurrency > 0) { "chunked parts maxConcurrency must be positive" }
+    require(dto.uploadedParts.size <= ATTACHMENT_CHUNKED_UPLOAD_MAX_PARTS) { "uploadedParts exceeds limit" }
+    val uploadedParts =
+        dto.uploadedParts.map { part ->
+            require(part.partNumber in 1..ATTACHMENT_CHUNKED_UPLOAD_MAX_PARTS) { "uploaded partNumber is invalid" }
+            require(part.sizeBytes >= 0L) { "uploaded part sizeBytes is invalid" }
+            AttachmentUploadUploadedPart(partNumber = part.partNumber, sizeBytes = part.sizeBytes)
+        }
+    return AttachmentUploadPartsView(
+        uploadId = dto.uploadId,
+        state = dto.state,
+        expiresAt = dto.expiresAt,
+        partSizeBytes = dto.partSizeBytes,
+        partCount = dto.partCount,
+        maxConcurrency = dto.maxConcurrency,
+        uploadedParts = uploadedParts,
+    )
+}
+
+@RaftCoreInternalApi fun parseSharedAttachmentUploadRecoveryList(
+    bodyText: String,
+): List<AttachmentUploadRecoveryView> {
+    val dto = attachmentUploadCapabilitiesJson.decodeFromString<AttachmentUploadRecoveryListDto>(bodyText)
+    require(dto.uploads.size <= 100) { "active uploads exceeds contract limit" }
+    return dto.uploads.map { item ->
+        requireValidUuid(item.uploadId, "uploadId")
+        require(item.filename.isNotBlank() && item.filename.length <= 255) { "active upload filename is invalid" }
+        require(item.mimeType.isNotBlank() && item.mimeType.length <= 255) { "active upload mimeType is invalid" }
+        require(item.sizeBytes in 1L..ATTACHMENT_UPLOAD_MAX_BYTES) { "active upload sizeBytes is invalid" }
+        require(item.state == "pending" || item.state == "verifying") { "active upload state is invalid" }
+        requireValidIsoInstant(item.expiresAt, "expiresAt")
+        require(item.fileLastModifiedMs == null || item.fileLastModifiedMs in 0L..ATTACHMENT_UPLOAD_MAX_SAFE_EPOCH_MS) {
+            "active upload fileLastModifiedMs is invalid"
+        }
+        AttachmentUploadRecoveryView(
+            uploadId = item.uploadId,
+            filename = item.filename,
+            mimeType = item.mimeType,
+            sizeBytes = item.sizeBytes,
+            state = item.state,
+            expiresAt = item.expiresAt,
+            fileLastModifiedMs = item.fileLastModifiedMs,
+        )
+    }
+}
+
+private fun parseAndValidatePartUrls(
+    rawParts: List<AttachmentUploadPartUrlDto>,
+    maxPartNumber: Int,
+): List<AttachmentUploadPartUrl> {
+    require(rawParts.isNotEmpty() && rawParts.size <= ATTACHMENT_CHUNKED_UPLOAD_MAX_PARTS) {
+        "chunked upload parts list is invalid"
+    }
+    val seen = HashSet<Int>(rawParts.size)
+    return rawParts.map { raw ->
+        require(raw.partNumber in 1..maxPartNumber) { "chunked upload partNumber is out of range" }
+        require(seen.add(raw.partNumber)) { "chunked upload partNumber is duplicated" }
+        requireValidAttachmentUploadPresignedUrl(raw.url)
+        requireValidAttachmentUploadPartPutHeaders(raw.headers)
+        AttachmentUploadPartUrl(
+            partNumber = raw.partNumber,
+            // Never log or persist presigned part URLs.
+            url = raw.url,
+            headers = raw.headers,
+        )
     }
 }
 
@@ -269,6 +515,27 @@ private fun extractLegalUploadId(bodyText: String): String? {
     val obj = element as? JsonObject ?: return null
     return obj["code"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
         ?: obj["errorCode"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+}
+
+/** Extracts `retryAfterMs` (positive ms, bounded to 5 min) from an upload-session error envelope. */
+@RaftCoreInternalApi fun parseSharedAttachmentUploadRetryAfterMillis(bodyText: String?): Long? {
+    val raw = bodyText?.takeIf { it.isNotBlank() } ?: return null
+    val obj = runCatching { attachmentUploadCapabilitiesJson.parseToJsonElement(raw) }.getOrNull() as? JsonObject
+        ?: return null
+    return obj["retryAfterMs"]?.jsonPrimitive?.longOrNull?.takeIf { it in 1L..300_000L }
+}
+
+/** Extracts `missingPartNumbers` from a 409 `UPLOAD_PARTS_INCOMPLETE` complete error envelope. */
+@RaftCoreInternalApi fun parseSharedAttachmentUploadMissingPartNumbers(bodyText: String?): List<Int> {
+    val raw = bodyText?.takeIf { it.isNotBlank() } ?: return emptyList()
+    val obj = runCatching { attachmentUploadCapabilitiesJson.parseToJsonElement(raw) }.getOrNull() as? JsonObject
+        ?: return emptyList()
+    val array = obj["missingPartNumbers"] as? JsonArray ?: return emptyList()
+    return array
+        .mapNotNull { item -> item.jsonPrimitive.intOrNull }
+        .filter { it in 1..ATTACHMENT_CHUNKED_UPLOAD_MAX_PARTS }
+        .distinct()
+        .take(ATTACHMENT_CHUNKED_UPLOAD_MAX_PART_URLS_PER_REQUEST)
 }
 
 private fun AttachmentUploadSessionAttachmentDto.toAttachment(): Attachment {
@@ -386,6 +653,22 @@ private fun requireValidUuid(value: String, label: String) {
     }
     require(headers["If-None-Match"] == "*") {
         "direct upload If-None-Match header must be *"
+    }
+}
+
+/**
+ * Validates UploadPart headers for a chunked upload part PUT:
+ * ONLY `Content-Length` (positive decimal integer) is permitted; `Content-Type` is explicitly
+ * forbidden because R2/S3 UploadPart does not sign it and sending it breaks the signature.
+ */
+@RaftCoreInternalApi fun requireValidAttachmentUploadPartPutHeaders(headers: Map<String, String>) {
+    require(headers.size == 1) { "chunked upload part must carry only Content-Length header" }
+    val contentLength = headers["Content-Length"]
+    require(contentLength != null && POSITIVE_DECIMAL_PATTERN.matches(contentLength)) {
+        "chunked upload part Content-Length header is missing or invalid"
+    }
+    require(headers.keys.none { key -> key.equals("Content-Type", ignoreCase = true) }) {
+        "chunked upload part must not carry Content-Type"
     }
 }
 

@@ -1087,7 +1087,14 @@ internal class ThreadRouteAttachmentActions(
                 RaftAttachmentLocalPlaybackUriCache.evict(leaseOwner, cleanId)
             }
             if (startOwner != null) {
-                urlCache.invalidate(RaftFilePreviewAttachmentUrlCacheKey(startOwner, cleanId, "inline"))
+                urlCache.invalidate(
+                    RaftFilePreviewAttachmentUrlCacheKey(
+                        owner = startOwner,
+                        attachmentId = cleanId,
+                        disposition = "inline",
+                        variant = build.raft.app.data.ATTACHMENT_URL_VARIANT_PLAYBACK,
+                    )
+                )
             }
         }
         val running = inlineVideoPreviewJobs[attachmentId]?.isActive == true
@@ -1131,12 +1138,21 @@ internal class ThreadRouteAttachmentActions(
                     }
                 }
                 if (!force && startOwner != null) {
-                    urlCache.get(RaftFilePreviewAttachmentUrlCacheKey(startOwner, cleanId, "inline"))?.let { cachedUrl ->
+                    urlCache.getTarget(
+                        RaftFilePreviewAttachmentUrlCacheKey(
+                            owner = startOwner,
+                            attachmentId = cleanId,
+                            disposition = "inline",
+                            variant = build.raft.app.data.ATTACHMENT_URL_VARIANT_PLAYBACK,
+                        )
+                    )?.let { cachedTarget ->
                         inlineVideoPreviewStates =
                             inlineVideoPreviewStates +
                                 (attachmentId to ThreadInlineVideoPreviewUiState(
                                     status = ThreadInlineVideoPreviewStatus.Ready,
-                                    url = cachedUrl,
+                                    url = cachedTarget.url,
+                                    expiresAt = cachedTarget.expiresAt,
+                                    variant = cachedTarget.variant,
                                 ))
                         return@launch
                     }
@@ -1146,7 +1162,12 @@ internal class ThreadRouteAttachmentActions(
                         policy = ThreadInlineVideoRetryPolicy.Default,
                         fetch = {
                             runCatchingPreservingCancellation {
-                                dataSource.attachmentUrl(DataRequestPriority.Visible, attachmentId, disposition = "inline")
+                                dataSource.attachmentUrl(
+                                    priority = DataRequestPriority.Visible,
+                                    attachmentId = attachmentId,
+                                    disposition = "inline",
+                                    variant = build.raft.app.data.ATTACHMENT_URL_VARIANT_PLAYBACK,
+                                )
                             }.fold(
                                 onSuccess = { it.toInlineVideoFetchOutcome() },
                                 onFailure = {
@@ -1168,9 +1189,18 @@ internal class ThreadRouteAttachmentActions(
                     startOwner != null &&
                     routeOwnerProvider()?.normalizedOrNull() == startOwner
                 ) {
-                    urlCache.put(
-                        key = RaftFilePreviewAttachmentUrlCacheKey(startOwner, cleanId, "inline"),
-                        url = outcome.url,
+                    urlCache.putTarget(
+                        key = RaftFilePreviewAttachmentUrlCacheKey(
+                            owner = startOwner,
+                            attachmentId = cleanId,
+                            disposition = "inline",
+                            variant = build.raft.app.data.ATTACHMENT_URL_VARIANT_PLAYBACK,
+                        ),
+                        target = build.raft.app.data.ThreadAttachmentOpenTarget(
+                            url = outcome.url,
+                            expiresAt = outcome.expiresAt,
+                            variant = outcome.variant,
+                        ),
                         expiresAtEpochMillis = parseRaftTimestampEpochMillisOrNull(outcome.expiresAt),
                     )
                 }
