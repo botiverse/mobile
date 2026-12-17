@@ -647,4 +647,36 @@ class MachineStatusAgentRefresherTest {
         runCurrent()
         assertEquals(4, repository.agentCalls)
     }
+
+    @Test
+    fun reconnectBurstSpreadAddsJitterOnTopOfWindow() = runTest {
+        val onlineJson =
+            """[{"id":"agent-1","name":"a1","status":"active","activity":"online","serverId":"server-1"}]"""
+        val repository = ScriptedAgentsRepository(membersJson = onlineJson, agentsJson = onlineJson)
+        val registry = ProcessMemberPresenceRegistry()
+        val store = createStore(repository, registry)
+        store.refreshMembers(serverId, force = true, reason = "initial")
+        val refresher =
+            MachineStatusAgentRefresher(
+                scope = backgroundScope,
+                storesForActiveServer = { id -> if (id == serverId.value) listOf(store) else emptyList() },
+                windowMillis = 1_500L,
+                minRefreshIntervalMillis = 15_000L,
+                jitterMillis = { 2_200L },
+                timeSource = testScheduler.timeSource,
+            )
+
+        refresher.onMachineStatus(serverId.value)
+        advanceTimeBy(1_500L)
+        runCurrent()
+        assertEquals(0, repository.agentCalls, "jitter spreads clients past the bare 1.5s window")
+
+        advanceTimeBy(2_199L)
+        runCurrent()
+        assertEquals(0, repository.agentCalls)
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(1, repository.agentCalls)
+    }
 }

@@ -48,6 +48,7 @@ import kotlin.time.TimeSource
     private val storesForActiveServer: (serverId: String) -> List<SharedServerMembersStore>,
     private val windowMillis: Long = AgentProfileRefreshCoalescer.DEFAULT_WINDOW_MILLIS,
     private val minRefreshIntervalMillis: Long = DEFAULT_MIN_REFRESH_INTERVAL_MILLIS,
+    private val jitterMillis: () -> Long = { 0L },
     private val coalesceFreshWithin: Duration = RECENT_LIVE_STATUS_REFRESH_COALESCE_WINDOW,
     private val timeSource: TimeSource.WithComparableMarks = TimeSource.Monotonic,
     private val logger: (String) -> Unit = {},
@@ -80,7 +81,8 @@ import kotlin.time.TimeSource
                         } else {
                             0L
                         }
-                    val delayMillis = maxOf(windowMillis, remainingCooldownMillis)
+                    val baseWindowMillis = windowMillis.coerceAtLeast(0L) + jitterMillis().coerceAtLeast(0L)
+                    val delayMillis = maxOf(baseWindowMillis, remainingCooldownMillis)
                     lateinit var scheduled: Job
                     scheduled =
                         scope.launch(start = CoroutineStart.LAZY) {
@@ -209,5 +211,7 @@ import kotlin.time.TimeSource
     companion object {
         const val REASON = "realtime_${RealtimeSocketEvents.MachineStatus}"
         const val DEFAULT_MIN_REFRESH_INTERVAL_MILLIS = 15_000L
+        /** Web `slock#19298` (`createMachinePresenceReconciler`): random 0–3 s spread on top of 1.5 s burst window. */
+        const val DEFAULT_MAX_JITTER_MILLIS = 3_000L
     }
 }
