@@ -50,6 +50,7 @@ import build.raft.app.data.isTaskAmendNoticeMetadataKey
 import build.raft.app.data.isTaskAssignmentNoticeMetadataKey
 import build.raft.app.data.isTaskCreatedFromMessageNoticeMetadataKey
 import build.raft.app.data.isTaskStatusNoticeMetadataKey
+import build.raft.app.data.isWorkerEndedNoticeMetadataKey
 import build.raft.app.data.isDeliveryHoldNoticeMetadataKey
 import build.raft.app.data.isDelegatedReceiptMetadataKey
 import build.raft.app.data.isMessageUiMetadataKey
@@ -58,6 +59,7 @@ import build.raft.app.data.isVoiceCallRecordMetadataKey
 import build.raft.app.data.SYSTEM_NOTICE_KIND
 import build.raft.app.data.TASK_CREATED_FROM_MESSAGE_NOTICE_KIND
 import build.raft.app.data.TASK_STATUS_NOTICE_KIND
+import build.raft.app.data.WORKER_ENDED_NOTICE_KIND
 import build.raft.app.model.TaskStatus
 import build.raft.app.network.sync.ThreadRepliesReadModel
 import build.raft.app.origin
@@ -1653,11 +1655,12 @@ internal fun RaftThreadMessageItem.expandedSystemDetails(): String =
             metadata[SystemNoticeMetadataKind] == SYSTEM_NOTICE_KIND ||
                 metadata[SystemNoticeMetadataKind] == TASK_STATUS_NOTICE_KIND ||
                 metadata[SystemNoticeMetadataKind] == TASK_CREATED_FROM_MESSAGE_NOTICE_KIND ||
+                metadata[SystemNoticeMetadataKind] == WORKER_ENDED_NOTICE_KIND ||
                 metadata[SystemNoticeMetadataKind] == CHANNEL_MEMBERSHIP_NOTICE_KIND ||
                 metadata[SystemNoticeMetadataKind] == CHANNEL_RENAME_NOTICE_KIND
         metadata.entries.sortedBy { it.key }.forEach { (key, value) ->
             if (typedSystemNotice && key in SystemNoticeShapeKeys) return@forEach
-            if (key.isNotBlank() && value.isNotBlank() && !isChannelAnnouncementNoticeMetadataKey(key) && !isChannelMembershipNoticeMetadataKey(key) && !isChannelRenameNoticeMetadataKey(key) && !isTaskAssignmentNoticeMetadataKey(key) && !isTaskAmendNoticeMetadataKey(key) && !isTaskCreatedFromMessageNoticeMetadataKey(key) && !isTaskStatusNoticeMetadataKey(key) && !isDeliveryHoldNoticeMetadataKey(key) && !isDelegatedReceiptMetadataKey(key) && !isSystemNoticeMetadataKey(key) && !isMessageUiMetadataKey(key) && !isVoiceCallRecordMetadataKey(key)) {
+            if (key.isNotBlank() && value.isNotBlank() && !isChannelAnnouncementNoticeMetadataKey(key) && !isChannelMembershipNoticeMetadataKey(key) && !isChannelRenameNoticeMetadataKey(key) && !isTaskAssignmentNoticeMetadataKey(key) && !isTaskAmendNoticeMetadataKey(key) && !isTaskCreatedFromMessageNoticeMetadataKey(key) && !isTaskStatusNoticeMetadataKey(key) && !isWorkerEndedNoticeMetadataKey(key) && !isDeliveryHoldNoticeMetadataKey(key) && !isDelegatedReceiptMetadataKey(key) && !isSystemNoticeMetadataKey(key) && !isMessageUiMetadataKey(key) && !isVoiceCallRecordMetadataKey(key)) {
                 add("${key.sanitizeThreadSystemText()}: ${value.sanitizeThreadSystemText()}")
             }
         }

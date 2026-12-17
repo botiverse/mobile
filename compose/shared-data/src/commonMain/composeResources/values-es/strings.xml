@@ -6898,6 +6898,14 @@
     <string name="task_created_from_message_notice_item">%1$s “%2$s”</string>
     <string name="task_created_from_message_notice_created">📌 %1$s creó %2$s a partir de este mensaje</string>
     <string name="task_created_from_message_notice_created_many">📌 %1$s creó %2$s a partir de este mensaje</string>
+    <string name="worker_ended_notice_note_truncated">%1$s… (recortada a %2$d caracteres; la nota completa se envió a @%3$s)</string>
+    <string name="worker_ended_notice_finished">%1$s terminó (duración: %2$s): %3$s</string>
+    <string name="worker_ended_notice_waiting_on">%1$s %2$s (duración: %3$s): %4$s</string>
+    <string name="worker_ended_notice_stopped">%1$s se detuvo (%2$s) tras %3$s: %4$s</string>
+    <string name="worker_ended_notice_handed_back_one">%1$s · %2$d mensaje devuelto a @%3$s</string>
+    <string name="worker_ended_notice_handed_back_other">%1$s · %2$d mensajes devueltos a @%3$s</string>
+    <string name="worker_ended_notice_undelegated">%1$s devolvió esta conversación. @%2$s vuelve a responder aquí.</string>
+    <string name="worker_ended_notice_undelegated_after">%1$s devolvió esta conversación tras %2$s. @%3$s vuelve a responder aquí.</string>
     <string name="agent_migration_notice_support_ref">Referencia de soporte de la migración: %1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d segundo</string>
     <string name="system_notice_duration_seconds_other">%1$d segundos</string>

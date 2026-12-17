@@ -39,6 +39,14 @@ internal fun interface ThreadActionCardNameLookup {
     fun name(kind: ThreadActionCardEntityKind, id: String): String?
 
     /**
+     * Local-server bare handle (without leading `@`) for [kind]/[id], used by `worker-ended`
+     * notices whose templates embed `@{agent}` / `@{parent}` and must never substitute spaced
+     * display names or cross-server joint actors. Null when nothing in the viewer's own server
+     * roster knows it.
+     */
+    fun handle(kind: ThreadActionCardEntityKind, id: String): String? = null
+
+    /**
      * Asks for this server's computers, so a card's computer references can be named (web reads
      * its machine store). The lookup answers null for a computer until they arrive.
      */
@@ -106,6 +114,22 @@ internal fun threadActionCardNameLookup(
     val ensure = ensureComputers
     return object : ThreadActionCardNameLookup {
         override fun name(kind: ThreadActionCardEntityKind, id: String): String? = names.name(kind, id)
+
+        override fun handle(kind: ThreadActionCardEntityKind, id: String): String? {
+            val cleanId = id.trim().takeIf { it.isNotEmpty() } ?: return null
+            val memberKind =
+                when (kind) {
+                    ThreadActionCardEntityKind.Human -> MemberKind.Human
+                    ThreadActionCardEntityKind.Agent -> MemberKind.Agent
+                    else -> return null
+                }
+            return members?.membersById?.get(cleanId)
+                ?.takeIf { it.kind == memberKind }
+                ?.handle
+                ?.trim()
+                ?.removePrefix("@")
+                ?.takeIf { it.isNotEmpty() }
+        }
 
         override fun ensureComputers() = ensure()
     }

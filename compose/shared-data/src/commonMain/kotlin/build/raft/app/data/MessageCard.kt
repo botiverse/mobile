@@ -117,6 +117,7 @@ data class RaftMessageCard(
             .ifEmpty { meta.taskAmendNotice()?.toMessageMetadata().orEmpty() }
             .ifEmpty { meta.taskCreatedFromMessageNotice()?.toMessageMetadata().orEmpty() }
             .ifEmpty { meta.taskStatusNotice()?.toMessageMetadata().orEmpty() }
+            .ifEmpty { meta.workerEndedNotice()?.toMessageMetadata().orEmpty() }
             .ifEmpty { meta.deliveryHoldNotice()?.toMessageMetadata().orEmpty() }
             .ifEmpty { meta.delegatedReceiptMetadata() }
             .ifEmpty { meta.systemNotice()?.toMessageMetadata().orEmpty() }

@@ -77,4 +77,27 @@ class ThreadActionCardNamesTest {
                 .name(ThreadActionCardEntityKind.Channel, channelId)
         )
     }
+
+    @Test
+    fun handleResolvesLocalServerBareHandleWithoutSubstitutingDisplayName() {
+        val prefixedAgentId = "55555555-5555-4555-8555-555555555555"
+        val roster =
+            SharedServerMembersEntry(
+                serverId = "server-1",
+                members =
+                    listOf(
+                        MemberProfile(id = MemberId(adaId), displayName = "Ada Lovelace", handle = "ada", kind = MemberKind.Human, presence = Presence.Active),
+                        MemberProfile(id = MemberId(lumenId), displayName = "Lumen Display Name", handle = "lumen-live", kind = MemberKind.Agent, presence = Presence.Active),
+                        MemberProfile(id = MemberId(prefixedAgentId), displayName = "Prefixed Agent", handle = "@reef_live", kind = MemberKind.Agent, presence = Presence.Active),
+                    ),
+            )
+        val lookup = threadActionCardNameLookup(members = roster, serverId = "server-1")
+
+        assertEquals("lumen-live", lookup.handle(ThreadActionCardEntityKind.Agent, lumenId))
+        assertEquals("reef_live", lookup.handle(ThreadActionCardEntityKind.Agent, prefixedAgentId))
+        assertEquals("ada", lookup.handle(ThreadActionCardEntityKind.Human, adaId))
+        assertNull(lookup.handle(ThreadActionCardEntityKind.Agent, adaId), "kind mismatch must not resolve")
+        assertNull(lookup.handle(ThreadActionCardEntityKind.Agent, strangerId))
+        assertNull(ThreadActionCardNameLookup.None.handle(ThreadActionCardEntityKind.Agent, lumenId))
+    }
 }

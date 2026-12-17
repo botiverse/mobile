@@ -1,0 +1,794 @@
+{
+  "contract": "worker-ended.v1",
+  "doc": "docs/contracts/system-notice.md",
+  "cases": [
+    {
+      "name": "ended-done-with-note-and-handed-back-one",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "serverId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "fallback": "Sage"
+        },
+        "reason": "done",
+        "durationMs": 2820000,
+        "note": "PR opened. @alice please review.",
+        "handedBack": 1
+      },
+      "verdict": "accept",
+      "parsed": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "serverId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "fallback": "Sage"
+        },
+        "reason": "done",
+        "durationMs": 2820000,
+        "note": "PR opened. @alice please review.",
+        "handedBack": 1
+      },
+      "english": "Worker w3 of @Sage finished (ran 47m): PR opened. @alice please review. · 1 message handed back to @Sage"
+    },
+    {
+      "name": "ended-done-note-truncated-and-multiline",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w1",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "done",
+        "durationMs": 5400000,
+        "note": "Line 1\nLine 2",
+        "noteTruncated": true,
+        "handedBack": 3,
+        "extraKey": "ignored"
+      },
+      "verdict": "accept",
+      "parsed": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w1",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "done",
+        "durationMs": 5400000,
+        "note": "Line 1\nLine 2",
+        "noteTruncated": true,
+        "handedBack": 3
+      },
+      "english": "Worker w1 of @Sage finished (ran 1h30m): Line 1\nLine 2… (cut at 500 characters; the full note went to @Sage) · 3 messages handed back to @Sage"
+    },
+    {
+      "name": "ended-waiting-on-person",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w2",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "waiting_on",
+        "waitingOn": "alice",
+        "durationMs": 2820000,
+        "note": "Asked about the window.",
+        "handedBack": 0
+      },
+      "verdict": "accept",
+      "parsed": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w2",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "waiting_on",
+        "waitingOn": "alice",
+        "durationMs": 2820000,
+        "note": "Asked about the window.",
+        "handedBack": 0
+      },
+      "english": "Worker w2 of @Sage paused, waiting on @alice (ran 47m): Asked about the window."
+    },
+    {
+      "name": "ended-waiting-on-someone-no-note",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w2",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "waiting_on",
+        "durationMs": 0,
+        "handedBack": 0
+      },
+      "verdict": "accept",
+      "parsed": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w2",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "waiting_on",
+        "durationMs": 0,
+        "handedBack": 0
+      },
+      "english": "Worker w2 of @Sage paused, waiting on someone else (ran 1m): no note"
+    },
+    {
+      "name": "ended-stopped-by-person-named",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "stopped_by_person",
+        "stoppedBy": "alice",
+        "durationMs": 2820000,
+        "handedBack": 0
+      },
+      "verdict": "accept",
+      "parsed": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "stopped_by_person",
+        "stoppedBy": "alice",
+        "durationMs": 2820000,
+        "handedBack": 0
+      },
+      "english": "Worker w3 of @Sage stopped (stopped by @alice) after 47m: no note"
+    },
+    {
+      "name": "ended-stopped-by-anonymous",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "stopped_by",
+        "durationMs": 7200000,
+        "handedBack": 0
+      },
+      "verdict": "accept",
+      "parsed": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "stopped_by",
+        "durationMs": 7200000,
+        "handedBack": 0
+      },
+      "english": "Worker w3 of @Sage stopped (stopped by a person) after 2h: no note"
+    },
+    {
+      "name": "ended-stopped-by-parent",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w4",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "stopped",
+        "durationMs": 600000,
+        "handedBack": 0
+      },
+      "verdict": "accept",
+      "parsed": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w4",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "stopped",
+        "durationMs": 600000,
+        "handedBack": 0
+      },
+      "english": "Worker w4 of @Sage stopped (stopped by @Sage) after 10m: no note"
+    },
+    {
+      "name": "ended-expired",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w5",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "expired",
+        "durationMs": 3600000,
+        "handedBack": 0
+      },
+      "verdict": "accept",
+      "parsed": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w5",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "expired",
+        "durationMs": 3600000,
+        "handedBack": 0
+      },
+      "english": "Worker w5 of @Sage stopped (expired) after 1h: no note"
+    },
+    {
+      "name": "ended-parent-restarted",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w6",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "parent_restarted",
+        "durationMs": 300000,
+        "handedBack": 0
+      },
+      "verdict": "accept",
+      "parsed": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w6",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "parent_restarted",
+        "durationMs": 300000,
+        "handedBack": 0
+      },
+      "english": "Worker w6 of @Sage stopped (@Sage restarted) after 5m: no note"
+    },
+    {
+      "name": "ended-daemon-shutdown",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w7",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "daemon_shutdown",
+        "durationMs": 120000,
+        "handedBack": 0
+      },
+      "verdict": "accept",
+      "parsed": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w7",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "daemon_shutdown",
+        "durationMs": 120000,
+        "handedBack": 0
+      },
+      "english": "Worker w7 of @Sage stopped (the Computer shut down) after 2m: no note"
+    },
+    {
+      "name": "ended-start-failed",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w8",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "start_failed",
+        "durationMs": 60000,
+        "handedBack": 0
+      },
+      "verdict": "accept",
+      "parsed": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w8",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "start_failed",
+        "durationMs": 60000,
+        "handedBack": 0
+      },
+      "english": "Worker w8 of @Sage stopped (it couldn't start) after 1m: no note"
+    },
+    {
+      "name": "ended-exited",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w9",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "exited",
+        "durationMs": 180000,
+        "handedBack": 0
+      },
+      "verdict": "accept",
+      "parsed": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w9",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "exited",
+        "durationMs": 180000,
+        "handedBack": 0
+      },
+      "english": "Worker w9 of @Sage stopped (it hit an error) after 3m: no note"
+    },
+    {
+      "name": "ended-turn-failed",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w10",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "turn_failed",
+        "durationMs": 240000,
+        "handedBack": 0
+      },
+      "verdict": "accept",
+      "parsed": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w10",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "turn_failed",
+        "durationMs": 240000,
+        "handedBack": 0
+      },
+      "english": "Worker w10 of @Sage stopped (it hit an error) after 4m: no note"
+    },
+    {
+      "name": "undelegated-with-held-ms",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "undelegated",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "serverId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "fallback": "Sage"
+        },
+        "heldMs": 900000
+      },
+      "verdict": "accept",
+      "parsed": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "undelegated",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "serverId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "fallback": "Sage"
+        },
+        "heldMs": 900000
+      },
+      "english": "Worker w3 of @Sage handed this conversation back after 15m. @Sage answers here again."
+    },
+    {
+      "name": "undelegated-without-held-ms",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "undelegated",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        }
+      },
+      "verdict": "accept",
+      "parsed": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "undelegated",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        }
+      },
+      "english": "Worker w3 of @Sage handed this conversation back. @Sage answers here again."
+    },
+    {
+      "name": "refuse-wrong-kind",
+      "metadata": {
+        "kind": "task-status",
+        "version": 1,
+        "event": "ended",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "done",
+        "durationMs": 60000,
+        "handedBack": 0
+      },
+      "verdict": "refuse"
+    },
+    {
+      "name": "refuse-future-version",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 2,
+        "event": "ended",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "done",
+        "durationMs": 60000,
+        "handedBack": 0
+      },
+      "verdict": "refuse"
+    },
+    {
+      "name": "refuse-unknown-event",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "paused",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        }
+      },
+      "verdict": "refuse"
+    },
+    {
+      "name": "refuse-unknown-reason",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "timed_out",
+        "durationMs": 60000,
+        "handedBack": 0
+      },
+      "verdict": "refuse"
+    },
+    {
+      "name": "refuse-user-parent",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w3",
+        "parent": {
+          "kind": "user",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "alice"
+        },
+        "reason": "done",
+        "durationMs": 60000,
+        "handedBack": 0
+      },
+      "verdict": "refuse"
+    },
+    {
+      "name": "refuse-parent-leading-at",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "@Sage"
+        },
+        "reason": "done",
+        "durationMs": 60000,
+        "handedBack": 0
+      },
+      "verdict": "refuse"
+    },
+    {
+      "name": "refuse-worker-with-space",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w 3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "done",
+        "durationMs": 60000,
+        "handedBack": 0
+      },
+      "verdict": "refuse"
+    },
+    {
+      "name": "refuse-stopped-by-on-done",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "done",
+        "stoppedBy": "alice",
+        "durationMs": 60000,
+        "handedBack": 0
+      },
+      "verdict": "refuse"
+    },
+    {
+      "name": "refuse-waiting-on-on-stopped",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "stopped",
+        "waitingOn": "alice",
+        "durationMs": 60000,
+        "handedBack": 0
+      },
+      "verdict": "refuse"
+    },
+    {
+      "name": "refuse-note-truncated-without-note",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "done",
+        "noteTruncated": true,
+        "durationMs": 60000,
+        "handedBack": 0
+      },
+      "verdict": "refuse"
+    },
+    {
+      "name": "refuse-note-truncated-false",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "done",
+        "note": "Done.",
+        "noteTruncated": false,
+        "durationMs": 60000,
+        "handedBack": 0
+      },
+      "verdict": "refuse"
+    },
+    {
+      "name": "refuse-negative-duration",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "done",
+        "durationMs": -1,
+        "handedBack": 0
+      },
+      "verdict": "refuse"
+    },
+    {
+      "name": "refuse-negative-handed-back",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "done",
+        "durationMs": 60000,
+        "handedBack": -1
+      },
+      "verdict": "refuse"
+    },
+    {
+      "name": "refuse-null-held-ms",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "undelegated",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "heldMs": null
+      },
+      "verdict": "refuse"
+    },
+    {
+      "name": "refuse-blank-note",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "done",
+        "note": "   \n\t ",
+        "durationMs": 60000,
+        "handedBack": 0
+      },
+      "verdict": "refuse"
+    },
+    {
+      "name": "refuse-uppercase-parent-uuid",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "undelegated",
+        "worker": "w3",
+        "parent": {
+          "kind": "agent",
+          "id": "3F2A1C4E-5B6D-4E7F-8A9B-0C1D2E3F4A5B",
+          "fallback": "Sage"
+        }
+      },
+      "verdict": "refuse"
+    }
+  ]
+}

@@ -732,6 +732,27 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     val channelNamePresent: Boolean = channelName != null,
     val tasks: JsonElement? = null,
     /*
+     * A Worker ended / undelegated record (`kind: "worker-ended"`, WorkerEndedNotice.kt,
+     * botiverse/slock #19399): reuses [version] and [reason]; optional fields (`stoppedBy`,
+     * `waitingOn`, `note`, `noteTruncated`, `heldMs`) track key presence so explicit JSON `null`
+     * is refused even under `coerceInputValues = true` and round-trips cleanly.
+     */
+    val event: JsonElement? = null,
+    val worker: JsonElement? = null,
+    val parent: JsonElement? = null,
+    val stoppedBy: JsonElement? = null,
+    val stoppedByPresent: Boolean = stoppedBy != null,
+    val waitingOn: JsonElement? = null,
+    val waitingOnPresent: Boolean = waitingOn != null,
+    val durationMs: JsonElement? = null,
+    val note: JsonElement? = null,
+    val notePresent: Boolean = note != null,
+    val noteTruncated: JsonElement? = null,
+    val noteTruncatedPresent: Boolean = noteTruncated != null,
+    val handedBack: JsonElement? = null,
+    val heldMs: JsonElement? = null,
+    val heldMsPresent: Boolean = heldMs != null,
+    /*
      * A delegated-send receipt's lines (`kind: "delegated-receipt"`, AssistantDmCards.kt): kept as
      * JSON for the same reason.
      */
@@ -915,6 +936,30 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     )
 }
 
+/** The Worker ended / undelegated notice this `actionMetadata` carries, read as the shared reader reads it; null for anything else. */
+@RaftCoreInternalApi fun WireActionCardMetadata.workerEndedNotice(): WorkerEndedNotice? {
+    if (kind != WORKER_ENDED_NOTICE_KIND) return null
+    return readWorkerEndedNotice(
+        JsonObject(
+            buildMap {
+                put("kind", JsonPrimitive(WORKER_ENDED_NOTICE_KIND))
+                version?.let { put("version", JsonPrimitive(it)) }
+                event?.let { put("event", it) }
+                worker?.let { put("worker", it) }
+                parent?.let { put("parent", it) }
+                reason?.let { put("reason", it) }
+                if (stoppedByPresent) put("stoppedBy", stoppedBy ?: JsonNull)
+                if (waitingOnPresent) put("waitingOn", waitingOn ?: JsonNull)
+                durationMs?.let { put("durationMs", it) }
+                if (notePresent) put("note", note ?: JsonNull)
+                if (noteTruncatedPresent) put("noteTruncated", noteTruncated ?: JsonNull)
+                handedBack?.let { put("handedBack", it) }
+                if (heldMsPresent) put("heldMs", heldMs ?: JsonNull)
+            }
+        )
+    )
+}
+
 /** The task status notice this `actionMetadata` carries, read as the shared reader reads it; null for anything else. */
 @RaftCoreInternalApi fun WireActionCardMetadata.taskStatusNotice(): TaskStatusNotice? {
     if (kind != TASK_STATUS_NOTICE_KIND) return null
@@ -989,6 +1034,8 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
                         "change", "actor", "artifactId", "title", "taskNumber", "assignee", "previousAssignee",
                         "reason", "answers", "changed", "foldKey", "status", "backlogReason",
                         "subject", "oldName", "newName", "channelName", "tasks",
+                        "event", "worker", "parent", "stoppedBy", "waitingOn",
+                        "durationMs", "note", "noteTruncated", "handedBack", "heldMs",
                         "delegatedReceipt", "delegatedReceipts", "joinedChannels", "joinedNotForwarded",
                         "notice", "computerName", "agents", "detail", "window", "model", "untilMs", "noticeAtMs", "lines",
                         "source", "sourceHash", "registryVersion", "snapshot",
@@ -998,9 +1045,9 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
                         // Unknown future keys are dropped here so strict Json decoders never drop the message row.
                     }
                 }
-                put("previousAssigneePresent", JsonPrimitive("previousAssignee" in element))
-                put("backlogReasonPresent", JsonPrimitive("backlogReason" in element))
-                put("channelNamePresent", JsonPrimitive("channelName" in element))
+                for ((field, flag) in PresenceTrackedFields) {
+                    put(flag, JsonPrimitive(field in element))
+                }
             }
         return JsonObject(sanitized)
     }
@@ -1045,6 +1092,11 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
             "previousAssignee" to "previousAssigneePresent",
             "backlogReason" to "backlogReasonPresent",
             "channelName" to "channelNamePresent",
+            "stoppedBy" to "stoppedByPresent",
+            "waitingOn" to "waitingOnPresent",
+            "note" to "notePresent",
+            "noteTruncated" to "noteTruncatedPresent",
+            "heldMs" to "heldMsPresent",
         )
     private val PresenceTrackedFlagKeys = PresenceTrackedFields.mapTo(HashSet()) { it.second }
 }

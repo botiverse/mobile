@@ -7059,6 +7059,14 @@
     <string name="task_created_from_message_notice_item">%1$s「%2$s」</string>
     <string name="task_created_from_message_notice_created">📌 %1$s がこのメッセージから %2$sを作成しました</string>
     <string name="task_created_from_message_notice_created_many">📌 %1$s がこのメッセージから %2$sを作成しました</string>
+    <string name="worker_ended_notice_note_truncated">%1$s…（%2$d 文字で省略；全文は @%3$s に送信されました）</string>
+    <string name="worker_ended_notice_finished">%1$s が完了しました（実行時間 %2$s）：%3$s</string>
+    <string name="worker_ended_notice_waiting_on">%1$s：%2$s（実行時間 %3$s）：%4$s</string>
+    <string name="worker_ended_notice_stopped">%1$s は %3$s後に停止しました（%2$s）：%4$s</string>
+    <string name="worker_ended_notice_handed_back_one">%1$s · %2$d 件のメッセージを @%3$s に返却しました</string>
+    <string name="worker_ended_notice_handed_back_other">%1$s · %2$d 件のメッセージを @%3$s に返却しました</string>
+    <string name="worker_ended_notice_undelegated">%1$s がこの会話を返却しました。これからは @%2$s がここで返信します。</string>
+    <string name="worker_ended_notice_undelegated_after">%1$s が %2$s後にこの会話を返却しました。これからは @%3$s がここで返信します。</string>
     <string name="agent_migration_notice_support_ref">移行サポート番号：%1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d 秒</string>
     <string name="system_notice_duration_seconds_other">%1$d 秒</string>

@@ -7,7 +7,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import build.raft.app.compat.json.JSONObject
@@ -17,6 +20,7 @@ import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.AppLocale
+import build.raft.app.data.WORKER_ENDED_RECORD_SUBTYPE
 import build.raft.app.data.WireActionCardMetadata
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.data.toMessageItemMetadata
@@ -30,6 +34,7 @@ import build.raft.app.thread.ThreadActionCardNameLookup
 import build.raft.app.thread.ThreadActionCardSpecHost
 import build.raft.app.thread.ThreadSystemMessageFold
 import build.raft.app.thread.ThreadSystemMessageRow
+import build.raft.app.thread.ThreadWorkerEndedRecordRow
 import build.raft.app.thread.threadSystemMessageFolds
 import build.raft.app.thread.threadSystemMessageGroupSummary
 import build.raft.designsystem.text.RaftText
@@ -85,6 +90,30 @@ class ThreadSystemNoticeUiTest {
                     ThreadTaskHandoffFixtures.WithTime {
                         Column(Modifier.fillMaxSize()) {
                             lines.forEach { ThreadSystemMessageRow(message = it, timestampValue = it.timestampLabel, timeline = lines.toList()) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun ComposeUiTest.workerEndedRows(
+        vararg lines: RaftThreadMessageItem,
+        names: ThreadActionCardNameLookup = ThreadActionCardNameLookup.None,
+        viewerServerId: String? = null,
+    ) {
+        setContent {
+            val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
+            CompositionLocalProvider(
+                LocalActivity provides RaftPageActivity(pager),
+                LocalThreadActionCardSpecHost provides ThreadActionCardSpecHost(viewerUserId = null),
+                LocalThreadActionCardNames provides names,
+                LocalThreadViewerServerId provides viewerServerId,
+            ) {
+                RaftDesignSystemTheme {
+                    ThreadTaskHandoffFixtures.WithTime {
+                        Column(Modifier.fillMaxSize()) {
+                            lines.forEach { ThreadWorkerEndedRecordRow(message = it, timestampValue = it.timestampLabel) }
                         }
                     }
                 }
@@ -524,6 +553,140 @@ class ThreadSystemNoticeUiTest {
             }
             onNodeWithText("有 2 条任务更新", useUnmergedTree = true).assertExists()
         }
+
+    @Test
+    fun workerEndedRecordRowAndSystemRowRenderLocalizedTextInChineseAndExpandCleanly() =
+        runRobolectricComposeUiTest {
+            val f = WorkerEndedNoticeFixtures
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            workerEndedRows(f.doneWithNoteTruncatedAndHandedBack)
+            val expected =
+                "@Reef 的 Worker w3 已完成（用时 12 分钟）：Done part 1\nDone part 2…（已在 500 字符处截断；完整说明已发给 @Reef） · 已将 2 条消息交还给 @Reef"
+            onNodeWithText(expected, useUnmergedTree = true).assertExists()
+            onNodeWithTag("worker-ended-record-toggle", useUnmergedTree = true).performClick()
+            waitForIdle()
+            onNode(hasText(expected) and hasAnyAncestor(hasTestTag("worker-ended-record-text")), useUnmergedTree = true).assertExists()
+        }
+
+    @Test
+    fun workerEndedVariantsRenderInSimplifiedChineseWhenWorkerV1IsOff() =
+        runRobolectricComposeUiTest {
+            val f = WorkerEndedNoticeFixtures
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            rows(f.waitingOnAlice, f.stoppedByBob, f.undelegatedAfter, f.undelegatedNoDuration)
+            onNodeWithText("@Reef 的 Worker w4 暂停，等 @alice（用时 5 分钟）：Need approval", useUnmergedTree = true).assertExists()
+            onNodeWithText("@Reef 的 Worker w5 在运行 1 小时 15 分后停止（被 @bob 停止）：没有说明", useUnmergedTree = true).assertExists()
+            onNodeWithText("@Reef 的 Worker w6 在 3 分钟后交还了此对话。现在改由 @Reef 在这里回复。", useUnmergedTree = true).assertExists()
+            onNodeWithText("@Reef 的 Worker w7 已交还此对话。现在改由 @Reef 在这里回复。", useUnmergedTree = true).assertExists()
+            // Clicking to expand must keep localized text and leak zero structured metadata keys.
+            onNodeWithText("@Reef 的 Worker w7 已交还此对话。现在改由 @Reef 在这里回复。", useUnmergedTree = true).performClick()
+            waitForIdle()
+            onNode(hasText("workerEndedNotice", substring = true), useUnmergedTree = true).assertDoesNotExist()
+            onNode(hasText("worker-ended", substring = true), useUnmergedTree = true).assertDoesNotExist()
+            onNode(hasText("version:", substring = true), useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun workerEndedRendersInJapanese() =
+        runRobolectricComposeUiTest {
+            val f = WorkerEndedNoticeFixtures
+            StringDesc.localeType = AppLocale.Japanese.stringDescLocaleType
+            rows(f.stoppedByBob, f.undelegatedAfter)
+            onNodeWithText("@Reef の Worker w5 は 1時間15分後に停止しました（@bob が停止）：メモなし", useUnmergedTree = true).assertExists()
+            onNodeWithText("@Reef の Worker w6 が 3分後にこの会話を返却しました。これからは @Reef がここで返信します。", useUnmergedTree = true).assertExists()
+        }
+
+    @Test
+    fun workerEndedRussianHandedBackSelectsOneFewManyAndTwentyOnePluralForms() =
+        runRobolectricComposeUiTest {
+            val f = WorkerEndedNoticeFixtures
+            StringDesc.localeType = AppLocale.Russian.stringDescLocaleType
+            rows(f.handedBack1, f.handedBack2, f.handedBack5, f.handedBack21)
+            onNodeWithText(
+                "Worker w1 агента @Reef завершил работу (длительность 3 мин): без заметки · 1 сообщение возвращено @Reef",
+                useUnmergedTree = true,
+            ).assertExists()
+            onNodeWithText(
+                "Worker w2 агента @Reef завершил работу (длительность 3 мин): без заметки · 2 сообщения возвращены @Reef",
+                useUnmergedTree = true,
+            ).assertExists()
+            onNodeWithText(
+                "Worker w3 агента @Reef завершил работу (длительность 3 мин): без заметки · 5 сообщений возвращено @Reef",
+                useUnmergedTree = true,
+            ).assertExists()
+            onNodeWithText(
+                "Worker w4 агента @Reef завершил работу (длительность 3 мин): без заметки · 21 сообщение возвращено @Reef",
+                useUnmergedTree = true,
+            ).assertExists()
+        }
+
+    @Test
+    fun workerEndedResolvesLiveLocalHandleWithoutUsingDisplayNameAndIsolatesCrossServerOrMissingViewerServer() =
+        runRobolectricComposeUiTest {
+            val f = WorkerEndedNoticeFixtures
+            val lookupWithHandle =
+                object : ThreadActionCardNameLookup {
+                    override fun name(kind: ThreadActionCardEntityKind, id: String): String? =
+                        if (kind == ThreadActionCardEntityKind.Agent && id == f.AGENT_ID) "Reef Spaced Display Name" else null
+
+                    override fun handle(kind: ThreadActionCardEntityKind, id: String): String? =
+                        if (kind == ThreadActionCardEntityKind.Agent && id == f.AGENT_ID) "reef-renamed" else null
+                }
+            workerEndedRows(
+                f.sameServerUndelegated,
+                f.crossServerUndelegated,
+                names = lookupWithHandle,
+                viewerServerId = f.VIEWER_SERVER_ID,
+            )
+            onNodeWithText(
+                "Worker w8 of @reef-renamed handed this conversation back. @reef-renamed answers here again.",
+                useUnmergedTree = true,
+            ).assertExists()
+            onNodeWithText(
+                "Worker w9 of @Reef handed this conversation back. @Reef answers here again.",
+                useUnmergedTree = true,
+            ).assertExists()
+            onNode(hasText("Reef Spaced Display Name", substring = true), useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun workerEndedFallsBackToStoredHandleWhenViewerServerIdMissingOrOnlyDisplayNameExists() =
+        runRobolectricComposeUiTest {
+            val f = WorkerEndedNoticeFixtures
+            val displayNameOnly =
+                ThreadActionCardNameLookup { kind, id ->
+                    if (kind == ThreadActionCardEntityKind.Agent && id == f.AGENT_ID) "Reef Display" else null
+                }
+            workerEndedRows(f.sameServerUndelegated, names = displayNameOnly, viewerServerId = f.VIEWER_SERVER_ID)
+            onNodeWithText(
+                "Worker w8 of @Reef handed this conversation back. @Reef answers here again.",
+                useUnmergedTree = true,
+            ).assertExists()
+            onNode(hasText("Reef Display", substring = true), useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun workerEndedFallsBackWhenViewerServerIdIsNullAndForUnreadablePayloads() =
+        runRobolectricComposeUiTest {
+            val f = WorkerEndedNoticeFixtures
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            val lookupWithHandle =
+                object : ThreadActionCardNameLookup {
+                    override fun name(kind: ThreadActionCardEntityKind, id: String): String? = "Reef Display"
+                    override fun handle(kind: ThreadActionCardEntityKind, id: String): String? = "reef-renamed"
+                }
+            workerEndedRows(
+                f.sameServerUndelegated,
+                f.unknownVersion,
+                f.explicitNullHeldMs,
+                names = lookupWithHandle,
+                viewerServerId = null,
+            )
+            onNodeWithText("@Reef 的 Worker w8 已交还此对话。现在改由 @Reef 在这里回复。", useUnmergedTree = true).assertExists()
+            onNode(hasText("reef-renamed", substring = true), useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithText(f.UNKNOWN_VERSION_CONTENT, useUnmergedTree = true).assertExists()
+            onNodeWithText(f.EXPLICIT_NULL_HELD_MS_CONTENT, useUnmergedTree = true).assertExists()
+        }
 }
 
 /** The rows [ThreadSystemNoticeUiTest] and its screenshots draw, in the copy of botiverse/slock `systemNoticeMessages.ts`. */
@@ -903,5 +1066,135 @@ internal object TaskCreatedFromMessageFixtures {
             "2026-11-10T14:06:00.000Z",
             EXPLICIT_NULL_CHANNEL_CONTENT,
             """{"kind":"task-created-from-message","version":1,"actor":$ALICE,"channelName":null,"tasks":[{"taskNumber":100,"title":"Bad null channel"}]}""",
+        )
+}
+
+/** Worker ended / undelegated rows (`actionMetadata.kind: "worker-ended"`, botiverse/slock #19399). */
+internal object WorkerEndedNoticeFixtures {
+    const val AGENT_ID = "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b"
+    const val VIEWER_SERVER_ID = "11111111-2222-4333-8444-555555555555"
+    const val OTHER_SERVER_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+    const val UNKNOWN_VERSION_CONTENT = "Worker w99 of @Reef finished (ran 1m): Future version"
+    const val EXPLICIT_NULL_HELD_MS_CONTENT = "Worker w98 of @Reef handed this conversation back. @Reef answers here again."
+
+    private const val REEF = """{"kind":"agent","id":"$AGENT_ID","fallback":"Reef"}"""
+    private const val LOCAL_REEF = """{"kind":"agent","id":"$AGENT_ID","serverId":"$VIEWER_SERVER_ID","fallback":"Reef"}"""
+    private const val REMOTE_REEF = """{"kind":"agent","id":"$AGENT_ID","serverId":"$OTHER_SERVER_ID","fallback":"Reef"}"""
+    private val wireJson = Json { ignoreUnknownKeys = true; coerceInputValues = true }
+
+    private fun row(id: String, at: String, content: String, metadataJson: String): RaftThreadMessageItem =
+        RaftThreadMessageItem(
+            id = id,
+            authorId = "system",
+            authorName = "system",
+            timestampLabel = at,
+            messageType = "system",
+            systemSubtype = WORKER_ENDED_RECORD_SUBTYPE,
+            metadata = wireJson.decodeFromString(WireActionCardMetadata.serializer(), metadataJson).toMessageItemMetadata(),
+            body = content,
+        )
+
+    val doneWithNoteTruncatedAndHandedBack =
+        row(
+            "we1",
+            "2026-11-10T15:00:00.000Z",
+            "Worker w3 of @Reef finished (ran 12m): Done part 1\nDone part 2… (cut at 500 characters; the full note went to @Reef) · 2 messages handed back to @Reef",
+            """{"kind":"worker-ended","version":1,"event":"ended","worker":"w3","parent":$REEF,"reason":"done","durationMs":720000,"note":"Done part 1\nDone part 2","noteTruncated":true,"handedBack":2}""",
+        )
+
+    val waitingOnAlice =
+        row(
+            "we2",
+            "2026-11-10T15:01:00.000Z",
+            "Worker w4 of @Reef paused, waiting on @alice (ran 5m): Need approval",
+            """{"kind":"worker-ended","version":1,"event":"ended","worker":"w4","parent":$REEF,"reason":"waiting_on","waitingOn":"alice","durationMs":300000,"note":"Need approval","handedBack":0}""",
+        )
+
+    val stoppedByBob =
+        row(
+            "we3",
+            "2026-11-10T15:02:00.000Z",
+            "Worker w5 of @Reef stopped (stopped by @bob) after 1h15m: no note",
+            """{"kind":"worker-ended","version":1,"event":"ended","worker":"w5","parent":$REEF,"reason":"stopped_by","stoppedBy":"bob","durationMs":4500000,"handedBack":0}""",
+        )
+
+    val undelegatedAfter =
+        row(
+            "we4",
+            "2026-11-10T15:03:00.000Z",
+            "Worker w6 of @Reef handed this conversation back after 3m. @Reef answers here again.",
+            """{"kind":"worker-ended","version":1,"event":"undelegated","worker":"w6","parent":$REEF,"heldMs":180000}""",
+        )
+
+    val undelegatedNoDuration =
+        row(
+            "we5",
+            "2026-11-10T15:04:00.000Z",
+            "Worker w7 of @Reef handed this conversation back. @Reef answers here again.",
+            """{"kind":"worker-ended","version":1,"event":"undelegated","worker":"w7","parent":$REEF}""",
+        )
+
+    val sameServerUndelegated =
+        row(
+            "we6",
+            "2026-11-10T15:05:00.000Z",
+            "Worker w8 of @Reef handed this conversation back. @Reef answers here again.",
+            """{"kind":"worker-ended","version":1,"event":"undelegated","worker":"w8","parent":$LOCAL_REEF}""",
+        )
+
+    val crossServerUndelegated =
+        row(
+            "we7",
+            "2026-11-10T15:06:00.000Z",
+            "Worker w9 of @Reef handed this conversation back. @Reef answers here again.",
+            """{"kind":"worker-ended","version":1,"event":"undelegated","worker":"w9","parent":$REMOTE_REEF}""",
+        )
+
+    val handedBack1 =
+        row(
+            "we-ru-1",
+            "2026-11-10T15:07:00.000Z",
+            "Worker w1 of @Reef finished (ran 3m): no note · 1 message handed back to @Reef",
+            """{"kind":"worker-ended","version":1,"event":"ended","worker":"w1","parent":$REEF,"reason":"done","durationMs":180000,"handedBack":1}""",
+        )
+
+    val handedBack2 =
+        row(
+            "we-ru-2",
+            "2026-11-10T15:08:00.000Z",
+            "Worker w2 of @Reef finished (ran 3m): no note · 2 messages handed back to @Reef",
+            """{"kind":"worker-ended","version":1,"event":"ended","worker":"w2","parent":$REEF,"reason":"done","durationMs":180000,"handedBack":2}""",
+        )
+
+    val handedBack5 =
+        row(
+            "we-ru-5",
+            "2026-11-10T15:09:00.000Z",
+            "Worker w3 of @Reef finished (ran 3m): no note · 5 messages handed back to @Reef",
+            """{"kind":"worker-ended","version":1,"event":"ended","worker":"w3","parent":$REEF,"reason":"done","durationMs":180000,"handedBack":5}""",
+        )
+
+    val handedBack21 =
+        row(
+            "we-ru-21",
+            "2026-11-10T15:10:00.000Z",
+            "Worker w4 of @Reef finished (ran 3m): no note · 21 messages handed back to @Reef",
+            """{"kind":"worker-ended","version":1,"event":"ended","worker":"w4","parent":$REEF,"reason":"done","durationMs":180000,"handedBack":21}""",
+        )
+
+    val unknownVersion =
+        row(
+            "we-bad-v2",
+            "2026-11-10T15:11:00.000Z",
+            UNKNOWN_VERSION_CONTENT,
+            """{"kind":"worker-ended","version":2,"event":"ended","worker":"w99","parent":$REEF,"reason":"done","durationMs":60000,"note":"Future version","handedBack":0}""",
+        )
+
+    val explicitNullHeldMs =
+        row(
+            "we-bad-null",
+            "2026-11-10T15:12:00.000Z",
+            EXPLICIT_NULL_HELD_MS_CONTENT,
+            """{"kind":"worker-ended","version":1,"event":"undelegated","worker":"w98","parent":$REEF,"heldMs":null}""",
         )
 }

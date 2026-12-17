@@ -28,6 +28,7 @@ import build.raft.app.RaftMonoFamily
 import build.raft.app.RaftRelativeTimestampText
 import build.raft.app.RaftTimestampDisplayGroup
 import build.raft.app.RaftType
+import build.raft.app.data.workerEndedNoticeOf
 import build.raft.app.fill
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
@@ -55,6 +56,11 @@ internal fun ThreadWorkerEndedRecordRow(
     onExpand: (() -> Unit)? = null,
 ) {
     var expanded by remember(message.id) { mutableStateOf(false) }
+    val workerEndedNotice =
+        remember(message.metadata, message.messageType) {
+            if (message.isSystemMessage()) workerEndedNoticeOf(message.metadata) else null
+        }
+    val displayText = workerEndedNotice?.let { workerEndedNoticeLine(it) } ?: message.body
     val textColor = RaftColor.TextBlack.copy(alpha = 0.5f)
     val timeColor = RaftColor.TextBlack.copy(alpha = 0.4f)
     val chevronColor = RaftColor.TextBlack.copy(alpha = 0.35f)
@@ -102,7 +108,7 @@ internal fun ThreadWorkerEndedRecordRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = message.body,
+                    text = displayText,
                     style = RaftType.Caption.copy(color = textColor),
                     color = textColor,
                     maxLines = 1,
@@ -129,7 +135,7 @@ internal fun ThreadWorkerEndedRecordRow(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
                 Text(
-                    text = message.body,
+                    text = displayText,
                     style = typography.monoMeta,
                     color = colors.foregroundMuted,
                 )
