@@ -2,6 +2,7 @@
 type: added
 area: chat
 platforms: [android, ios, desktop]
+pull_request: 6978
 rollout: flag
 ---
 
