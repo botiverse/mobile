@@ -1,8 +1,14 @@
 package build.raft.app.settings
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -168,39 +174,136 @@ internal fun SettingsOrphanedJointChannelsSection(
                 }
             }
         }
-        val confirming = state.confirmingChannel
-        if (confirming != null) {
-            val disconnecting = state.disconnectingChannelId == confirming.channelId
-            RaftDialog(
-                onDismissRequest = {
-                    if (!disconnecting) ui.dispatch(SharedOrphanedJointChannelsIntent.DismissConfirm)
-                },
-                title = stringResource(Res.string.joint_disconnect_title),
-                modifier = Modifier.testTag(SettingsOrphanedJointChannelsConfirmDialogTag),
-                description = stringResource(Res.string.joint_disconnect_confirm, confirming.name),
-                dismissOnClickOutside = !disconnecting,
-                closeLabel = stringResource(Res.string.common_close),
-                footer = {
-                    RaftButton(
-                        text = stringResource(Res.string.common_cancel),
-                        onClick = { ui.dispatch(SharedOrphanedJointChannelsIntent.DismissConfirm) },
-                        variant = RaftButtonVariant.Ghost,
-                        size = RaftButtonSize.Lg,
-                        enabled = !disconnecting,
-                    )
-                    RaftButton(
-                        text = stringResource(Res.string.joint_disconnect_action),
-                        onClick = { ui.dispatch(SharedOrphanedJointChannelsIntent.ConfirmDisconnect) },
-                        variant = RaftButtonVariant.Danger,
-                        size = RaftButtonSize.Lg,
-                        enabled = !disconnecting,
-                        loading = disconnecting,
-                        loadingLabel = stringResource(Res.string.joint_disconnecting),
-                        modifier = Modifier.testTag(SettingsOrphanedJointChannelsConfirmButtonTag),
-                    )
-                },
-            )
+    }
+    SettingsOrphanedJointChannelsConfirmDialog(ui)
+}
+
+internal fun LazyListScope.settingsOrphanedJointChannelsItems(
+    ui: SettingsOrphanedJointChannelsUi,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+) {
+    if (!ui.visible) return
+    val state = ui.state
+    item(
+        key = "$SettingsOrphanedJointChannelsSectionTag-header",
+        contentType = SettingsLazySectionHeaderContentType,
+    ) {
+        RaftDesignSystemTheme {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .testTag(SettingsOrphanedJointChannelsSectionTag)
+                        .settingsSearchAnchor("orphaned-joint-channels"),
+            ) {
+                SettingsServerSectionHeader(
+                    iconName = RaftLucideIconName.GitBranch,
+                    title = stringResource(Res.string.settings_orphaned_joint_channels_title),
+                    count = state.orphaned.size,
+                    expanded = expanded,
+                    onToggleExpanded = onToggleExpanded,
+                    headerTestTag = SettingsOrphanedJointChannelsToggleTag,
+                )
+            }
         }
+    }
+    if (!expanded) return
+    item(
+        key = "$SettingsOrphanedJointChannelsSectionTag-preamble",
+        contentType = SettingsLazySectionPreambleContentType,
+    ) {
+        RaftDesignSystemTheme {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                RaftText(
+                    text = stringResource(Res.string.settings_orphaned_joint_channels_description, ui.serverName),
+                    style = RaftTheme.typography.footnote,
+                    color = RaftTheme.colors.foregroundMuted,
+                )
+                val error =
+                    state.disconnectError
+                        ?: if (state.disconnectFailedGeneric) {
+                            stringResource(Res.string.settings_orphaned_joint_channels_failed_disconnect)
+                        } else {
+                            null
+                        }
+                error?.let { message ->
+                    RaftBanner(
+                        description = message,
+                        status = RaftBannerStatus.Warning,
+                        size = RaftBannerSize.Sm,
+                        modifier = Modifier.testTag(SettingsOrphanedJointChannelsErrorTag),
+                    )
+                }
+            }
+        }
+    }
+    item(
+        key = "$SettingsOrphanedJointChannelsSectionTag-list-gap",
+        contentType = SettingsLazySectionSpacerContentType,
+    ) {
+        Spacer(Modifier.height(12.dp))
+    }
+    itemsIndexed(
+        items = state.orphaned,
+        key = { _, connection -> "orphaned-joint-channel-${connection.channelId}" },
+        contentType = { _, _ -> "settings-orphaned-joint-channel-row" },
+    ) { index, connection ->
+        RaftDesignSystemTheme {
+            SettingsLazyListRowGroupItem(index = index, count = state.orphaned.size) {
+                SettingsOrphanedJointChannelRow(
+                    connection = connection,
+                    currentServerId = state.serverId,
+                    divider = index > 0,
+                    enabled = state.confirmingChannelId == null && state.disconnectingChannelId == null,
+                    onDisconnectClick = {
+                        ui.dispatch(SharedOrphanedJointChannelsIntent.OpenConfirm(connection.channelId))
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SettingsOrphanedJointChannelsConfirmDialog(ui: SettingsOrphanedJointChannelsUi) {
+    if (!ui.visible) return
+    val state = ui.state
+    val confirming = state.confirmingChannel ?: return
+    val disconnecting = state.disconnectingChannelId == confirming.channelId
+    RaftDesignSystemTheme {
+        RaftDialog(
+            onDismissRequest = {
+                if (!disconnecting) ui.dispatch(SharedOrphanedJointChannelsIntent.DismissConfirm)
+            },
+            title = stringResource(Res.string.joint_disconnect_title),
+            modifier = Modifier.testTag(SettingsOrphanedJointChannelsConfirmDialogTag),
+            description = stringResource(Res.string.joint_disconnect_confirm, confirming.name),
+            dismissOnClickOutside = !disconnecting,
+            closeLabel = stringResource(Res.string.common_close),
+            footer = {
+                RaftButton(
+                    text = stringResource(Res.string.common_cancel),
+                    onClick = { ui.dispatch(SharedOrphanedJointChannelsIntent.DismissConfirm) },
+                    variant = RaftButtonVariant.Ghost,
+                    size = RaftButtonSize.Lg,
+                    enabled = !disconnecting,
+                )
+                RaftButton(
+                    text = stringResource(Res.string.joint_disconnect_action),
+                    onClick = { ui.dispatch(SharedOrphanedJointChannelsIntent.ConfirmDisconnect) },
+                    variant = RaftButtonVariant.Danger,
+                    size = RaftButtonSize.Lg,
+                    enabled = !disconnecting,
+                    loading = disconnecting,
+                    loadingLabel = stringResource(Res.string.joint_disconnecting),
+                    modifier = Modifier.testTag(SettingsOrphanedJointChannelsConfirmButtonTag),
+                )
+            },
+        )
     }
 }
 
