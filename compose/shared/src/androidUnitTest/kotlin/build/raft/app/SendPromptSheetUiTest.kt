@@ -630,4 +630,52 @@ class SendPromptSheetUiTest {
                 useUnmergedTree = true,
             ).assertExists()
         }
+
+    @Test
+    fun dmPreviewLocalizesWorkerEndedNoticeWithLiveAgentHandleNotDisplayName() =
+        runRobolectricComposeUiTest {
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            val ada =
+                agent(WorkerEndedNoticeFixtures.AGENT_ID, "Ada Lovelace", role = "member")
+                    .copy(handle = "@ada-live")
+            val dmId = ChannelId("dm-ada")
+            val previewMessages =
+                listOf(
+                    SendPromptPreviewMessage(
+                        id = "sys-worker-ended",
+                        senderName = "System",
+                        content = WorkerEndedNoticeFixtures.undelegatedNoDuration.body,
+                        isSystem = true,
+                        systemSubtype = "worker.ended",
+                        metadata = WorkerEndedNoticeFixtures.undelegatedNoDuration.metadata,
+                    ),
+                )
+
+            setContent {
+                DialogTestShell {
+                    ThreadTaskHandoffFixtures.WithTime {
+                        SendPromptDialog(
+                            prompt = "Check worker status",
+                            serverId = WorkerEndedNoticeFixtures.VIEWER_SERVER_ID,
+                            recipients = listOf(ada),
+                            officialOnboardingAgentId = null,
+                            recentAgentIds = emptyList(),
+                            dmChannelByAgent = mapOf(ada.id.value to dmId),
+                            loadPreview = { SendPromptDmPreviewResult.Loaded(previewMessages) },
+                            onSend = { _, _ -> true },
+                            onClose = {},
+                            requestKey = "req-worker-ended",
+                        )
+                    }
+                }
+            }
+
+            waitForIdle()
+            onNode(
+                hasText("@ada-live 的 Worker w7 已交还此对话。现在改由 @ada-live 在这里回复。"),
+                useUnmergedTree = true,
+            ).assertExists()
+            onNode(hasText("@Ada Lovelace", substring = true), useUnmergedTree = true).assertDoesNotExist()
+            onNode(hasText("@Reef", substring = true), useUnmergedTree = true).assertDoesNotExist()
+        }
 }

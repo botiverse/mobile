@@ -241,12 +241,18 @@ internal fun AppShellSendPromptHost(
                 homeSnapshot?.channels.orEmpty().associate { channel ->
                     channel.channelId.value.trim() to channel.name.removePrefix("#")
                 }
-            ThreadActionCardNameLookup { kind, rawId ->
-                if (kind == ThreadActionCardEntityKind.Channel) {
-                    channelNamesById[rawId.trim()]?.takeIf { it.isNotBlank() } ?: base.name(kind, rawId)
-                } else {
-                    base.name(kind, rawId)
-                }
+            object : ThreadActionCardNameLookup {
+                override fun name(kind: ThreadActionCardEntityKind, id: String): String? =
+                    if (kind == ThreadActionCardEntityKind.Channel) {
+                        channelNamesById[id.trim()]?.takeIf { it.isNotBlank() } ?: base.name(kind, id)
+                    } else {
+                        base.name(kind, id)
+                    }
+
+                override fun handle(kind: ThreadActionCardEntityKind, id: String): String? =
+                    base.handle(kind, id)
+
+                override fun ensureComputers() = base.ensureComputers()
             }
         }
 
@@ -492,14 +498,22 @@ internal fun SendPromptDialog(
                 ambientActionCardNames
             } else {
                 val agentsById = recipients.associateBy { it.id.value.trim() }
-                ThreadActionCardNameLookup { kind, rawId ->
-                    if (kind == ThreadActionCardEntityKind.Agent) {
-                        agentsById[rawId.trim()]?.let { profile ->
-                            profile.displayName.takeIf { it.isNotBlank() } ?: profile.handle.takeIf { it.isNotBlank() }
+                object : ThreadActionCardNameLookup {
+                    override fun name(kind: ThreadActionCardEntityKind, id: String): String? =
+                        if (kind == ThreadActionCardEntityKind.Agent) {
+                            agentsById[id.trim()]?.let { profile ->
+                                profile.displayName.takeIf { it.isNotBlank() } ?: profile.handle.takeIf { it.isNotBlank() }
+                            }
+                        } else {
+                            null
                         }
-                    } else {
-                        null
-                    }
+
+                    override fun handle(kind: ThreadActionCardEntityKind, id: String): String? =
+                        if (kind == ThreadActionCardEntityKind.Agent) {
+                            agentsById[id.trim()]?.handle?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }
+                        } else {
+                            null
+                        }
                 }
             }
         }

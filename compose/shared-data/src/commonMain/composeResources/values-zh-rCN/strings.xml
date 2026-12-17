@@ -7059,6 +7059,14 @@
     <string name="task_created_from_message_notice_item">%1$s「%2$s」</string>
     <string name="task_created_from_message_notice_created">📌 %1$s 从这条消息创建了 %2$s</string>
     <string name="task_created_from_message_notice_created_many">📌 %1$s 从这条消息创建了 %2$s</string>
+    <string name="worker_ended_notice_note_truncated">%1$s…（已在 %2$d 字符处截断；完整说明已发给 @%3$s）</string>
+    <string name="worker_ended_notice_finished">%1$s 已完成（用时 %2$s）：%3$s</string>
+    <string name="worker_ended_notice_waiting_on">%1$s %2$s（用时 %3$s）：%4$s</string>
+    <string name="worker_ended_notice_stopped">%1$s 在运行 %3$s后停止（%2$s）：%4$s</string>
+    <string name="worker_ended_notice_handed_back_one">%1$s · 已将 %2$d 条消息交还给 @%3$s</string>
+    <string name="worker_ended_notice_handed_back_other">%1$s · 已将 %2$d 条消息交还给 @%3$s</string>
+    <string name="worker_ended_notice_undelegated">%1$s 已交还此对话。现在改由 @%2$s 在这里回复。</string>
+    <string name="worker_ended_notice_undelegated_after">%1$s 在 %2$s后交还了此对话。现在改由 @%3$s 在这里回复。</string>
     <string name="agent_migration_notice_support_ref">迁移支持编号：%1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d 秒</string>
     <string name="system_notice_duration_seconds_other">%1$d 秒</string>

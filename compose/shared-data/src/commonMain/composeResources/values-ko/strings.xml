@@ -6898,6 +6898,14 @@
     <string name="task_created_from_message_notice_item">%1$s "%2$s"</string>
     <string name="task_created_from_message_notice_created">📌 %1$s님이 이 메시지에서 %2$s을(를) 만들었어요</string>
     <string name="task_created_from_message_notice_created_many">📌 %1$s님이 이 메시지에서 %2$s을(를) 만들었어요</string>
+    <string name="worker_ended_notice_note_truncated">%1$s… (%2$d자에서 잘림; 전체 메모는 @%3$s에게 전달됨)</string>
+    <string name="worker_ended_notice_finished">%1$s 완료됨(실행 %2$s): %3$s</string>
+    <string name="worker_ended_notice_waiting_on">%1$s %2$s(실행 %3$s): %4$s</string>
+    <string name="worker_ended_notice_stopped">%1$s %3$s 후 중지됨(%2$s): %4$s</string>
+    <string name="worker_ended_notice_handed_back_one">%1$s · 메시지 %2$d개를 @%3$s에게 돌려줌</string>
+    <string name="worker_ended_notice_handed_back_other">%1$s · 메시지 %2$d개를 @%3$s에게 돌려줌</string>
+    <string name="worker_ended_notice_undelegated">%1$s이(가) 이 대화를 돌려줬어요. 이제 @%2$s이(가) 여기서 다시 답해요.</string>
+    <string name="worker_ended_notice_undelegated_after">%1$s이(가) %2$s 후 이 대화를 돌려줬어요. 이제 @%3$s이(가) 여기서 다시 답해요.</string>
     <string name="agent_migration_notice_support_ref">이전 지원 참조 번호: %1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d초</string>
     <string name="system_notice_duration_seconds_other">%1$d초</string>

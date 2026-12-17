@@ -2,9 +2,11 @@ package build.raft.app.thread
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import build.raft.app.RaftCoreInternalApi
 import build.raft.app.channelAnnouncementNoticeLine
 import build.raft.app.data.ActionCardSpecEntityRef
 import build.raft.app.data.AgentMigrationStarterNotice
+import build.raft.app.data.AgentWorkerEndReason
 import build.raft.app.data.ChannelAnnouncementNotice
 import build.raft.app.data.ChannelMembershipNotice
 import build.raft.app.data.ChannelMembershipNoticeAction
@@ -18,6 +20,10 @@ import build.raft.app.data.TaskAssignmentLine
 import build.raft.app.data.TaskCreatedFromMessageNotice
 import build.raft.app.data.TaskStatusNotice
 import build.raft.app.data.TaskStatusNoticeStatus
+import build.raft.app.data.WorkerEndedNotice
+import build.raft.app.data.WorkerEndedNoticeEndReason
+import build.raft.app.data.WorkerEndedNoticeLimits
+import build.raft.app.data.WorkerEndedNoticeParent
 import build.raft.app.data.actionCardDisplayLocale
 import build.raft.app.data.channelAnnouncementNoticeOf
 import build.raft.app.data.channelMembershipNoticeOf
@@ -34,7 +40,10 @@ import build.raft.app.data.taskAssignmentNoticeOf
 import build.raft.app.data.taskCreatedFromMessageNoticeOf
 import build.raft.app.data.taskStatusNoticeGlyph
 import build.raft.app.data.taskStatusNoticeOf
+import build.raft.app.data.workerEndedNoticeOf
 import build.raft.app.deliveryHoldNoticeLine
+import build.raft.app.members.membersWorkerEndReasonText
+import build.raft.app.members.membersWorkerSpanText
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.raftLocalizedShortDateTime
 import build.raft.app.resources.*
@@ -225,6 +234,132 @@ internal fun taskCreatedFromMessageNoticeLine(notice: TaskCreatedFromMessageNoti
     return stringResource(resource, actorName, joinedTasks)
 }
 
+private val WorkerEndedWhoPlaceholder = Regex("""\{(worker|agent)\}""")
+
+/**
+ * Resolves a `worker-ended` parent agent's live bare handle (`agent.name`, without `@`) strictly
+ * within the viewer's own server (matching web `useWorkerEndedParentHandle`: returns fallback when
+ * `viewerServerId` is absent/blank, when `parent.serverId` names a different server, or when the
+ * local roster has no non-blank handle — never substitutes a spaced display name into `@{parent}`).
+ */
+private fun resolveWorkerEndedParentHandle(
+    parent: WorkerEndedNoticeParent,
+    names: ThreadActionCardNameLookup,
+    viewerServerId: String?,
+): String {
+    val cleanViewerServerId = viewerServerId?.trim()?.takeIf { it.isNotEmpty() } ?: return parent.fallback
+    val cleanRefServerId = parent.serverId?.trim()?.takeIf { it.isNotEmpty() }
+    if (cleanRefServerId != null && cleanRefServerId != cleanViewerServerId) return parent.fallback
+    return names.handle(ThreadActionCardEntityKind.Agent, parent.id)
+        ?.trim()
+        ?.removePrefix("@")
+        ?.takeIf { it.isNotEmpty() }
+        ?: parent.fallback
+}
+
+@OptIn(RaftCoreInternalApi::class)
+private fun WorkerEndedNoticeEndReason.toAgentWorkerEndReason(): AgentWorkerEndReason =
+    when (this) {
+        WorkerEndedNoticeEndReason.Exited -> AgentWorkerEndReason.Exited
+        WorkerEndedNoticeEndReason.Stopped -> AgentWorkerEndReason.Stopped
+        WorkerEndedNoticeEndReason.ParentRestarted -> AgentWorkerEndReason.ParentRestarted
+        WorkerEndedNoticeEndReason.DaemonShutdown -> AgentWorkerEndReason.DaemonShutdown
+        WorkerEndedNoticeEndReason.StartFailed -> AgentWorkerEndReason.StartFailed
+        WorkerEndedNoticeEndReason.Done -> AgentWorkerEndReason.Done
+        WorkerEndedNoticeEndReason.WaitingOn -> AgentWorkerEndReason.WaitingOn
+        WorkerEndedNoticeEndReason.StoppedBy -> AgentWorkerEndReason.StoppedBy
+        WorkerEndedNoticeEndReason.StoppedByPerson -> AgentWorkerEndReason.StoppedByPerson
+        WorkerEndedNoticeEndReason.Expired -> AgentWorkerEndReason.Expired
+        WorkerEndedNoticeEndReason.TurnFailed -> AgentWorkerEndReason.TurnFailed
+    }
+
+/**
+ * A Worker ended / undelegated record line in the reader's language from its `worker-ended` v1
+ * structure (botiverse/slock #19399, web `workerEndedNoticeLine`). Reuses existing
+ * `conversation_worker_who`, `membersWorkerSpanText`, `membersWorkerEndReasonText`, and
+ * `member_activity_workers_event_ended_no_note` so all 8 locales match Web verbatim.
+ */
+@OptIn(RaftCoreInternalApi::class)
+@Composable
+internal fun workerEndedNoticeLine(notice: WorkerEndedNotice): String {
+    val names = LocalThreadActionCardNames.current
+    val viewerServerId = LocalThreadViewerServerId.current
+    val parent = resolveWorkerEndedParentHandle(notice.parent, names, viewerServerId)
+    val whoTemplate = stringResource(Res.string.conversation_worker_who)
+    val who =
+        WorkerEndedWhoPlaceholder.replace(whoTemplate) { match ->
+            when (match.groupValues[1]) {
+                "worker" -> notice.worker
+                "agent" -> parent
+                else -> match.value
+            }
+        }
+    return when (notice) {
+        is WorkerEndedNotice.Undelegated -> {
+            val heldMs = notice.heldMs
+            if (heldMs == null) {
+                stringResource(Res.string.worker_ended_notice_undelegated, who, parent)
+            } else {
+                val span = membersWorkerSpanText(heldMs)
+                stringResource(Res.string.worker_ended_notice_undelegated_after, who, span, parent)
+            }
+        }
+        is WorkerEndedNotice.Ended -> {
+            val span = membersWorkerSpanText(notice.durationMs)
+            val rawNote = notice.note
+            val note: String =
+                when {
+                    rawNote == null -> stringResource(Res.string.member_activity_workers_event_ended_no_note)
+                    notice.noteTruncated ->
+                        stringResource(
+                            Res.string.worker_ended_notice_note_truncated,
+                            rawNote,
+                            WorkerEndedNoticeLimits.MAX_NOTE_LENGTH,
+                            parent,
+                        )
+                    else -> rawNote
+                }
+            val head =
+                when (notice.reason) {
+                    WorkerEndedNoticeEndReason.Done ->
+                        stringResource(Res.string.worker_ended_notice_finished, who, span, note)
+                    WorkerEndedNoticeEndReason.WaitingOn -> {
+                        val reasonText =
+                            membersWorkerEndReasonText(
+                                reason = notice.reason.toAgentWorkerEndReason(),
+                                parentHandle = parent,
+                                waitingOn = notice.waitingOn,
+                            )
+                        stringResource(Res.string.worker_ended_notice_waiting_on, who, reasonText, span, note)
+                    }
+                    else -> {
+                        val reasonText =
+                            membersWorkerEndReasonText(
+                                reason = notice.reason.toAgentWorkerEndReason(),
+                                parentHandle = parent,
+                                stoppedBy = notice.stoppedBy,
+                            )
+                        stringResource(Res.string.worker_ended_notice_stopped, who, reasonText, span, note)
+                    }
+                }
+            if (notice.handedBack > 0L) {
+                stringResource(
+                    if (notice.handedBack == 1L) {
+                        Res.string.worker_ended_notice_handed_back_one
+                    } else {
+                        Res.string.worker_ended_notice_handed_back_other
+                    },
+                    head,
+                    notice.handedBack,
+                    parent,
+                )
+            } else {
+                head
+            }
+        }
+    }
+}
+
 internal data class ResolvedLocalizedSystemNotice(
     val text: String,
     val appendExpandedDetails: Boolean,
@@ -238,6 +373,7 @@ private data class ParsedLocalizedSystemNotice(
     val taskCreatedFromMessage: TaskCreatedFromMessageNotice?,
     val taskAssignmentLine: TaskAssignmentLine?,
     val taskStatus: TaskStatusNotice?,
+    val workerEnded: WorkerEndedNotice?,
     val deliveryHold: DeliveryHoldNotice?,
     val systemNotice: SystemNotice?,
     val starterNotice: AgentMigrationStarterNotice?,
@@ -248,7 +384,7 @@ private data class ParsedLocalizedSystemNotice(
  * three-line migration shape when metadata is empty), matching web `MessageItem.tsx` precedence:
  * `channel-announcement` -> `channel-membership` -> `channel-rename` -> `task-amend` ->
  * `task-created-from-message` -> `task-assignment` (claim/release/unassign) -> `task-status` ->
- * `delivery-hold-notice` -> `system-notice` -> legacy 3-line migration split.
+ * `worker-ended` -> `delivery-hold-notice` -> `system-notice` -> legacy 3-line migration split.
  * Returns null when the stored English text should be shown verbatim.
  */
 @Composable
@@ -271,6 +407,7 @@ internal fun resolveLocalizedSystemNotice(
                 taskCreatedFromMessage = if (isSystem) taskCreatedFromMessageNoticeOf(metadata) else null,
                 taskAssignmentLine = if (isSystem) taskAssignmentNoticeOf(metadata)?.claimOrUnassignLine() else null,
                 taskStatus = if (isSystem) taskStatusNoticeOf(metadata) else null,
+                workerEnded = if (isSystem) workerEndedNoticeOf(metadata) else null,
                 deliveryHold = deliveryHoldNoticeOf(metadata),
                 systemNotice = systemNotice,
                 starterNotice =
@@ -322,6 +459,12 @@ internal fun resolveLocalizedSystemNotice(
     parsed.taskStatus?.let {
         return ResolvedLocalizedSystemNotice(
             text = taskStatusNoticeLine(it),
+            appendExpandedDetails = true,
+        )
+    }
+    parsed.workerEnded?.let {
+        return ResolvedLocalizedSystemNotice(
+            text = workerEndedNoticeLine(it),
             appendExpandedDetails = true,
         )
     }

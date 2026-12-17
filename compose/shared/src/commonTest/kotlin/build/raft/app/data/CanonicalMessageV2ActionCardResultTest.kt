@@ -295,6 +295,7 @@ class CanonicalMessageV2ActionCardResultTest {
                 node("m7", 7, """{"kind":"channel-membership","version":1,"action":"added","subject":{"kind":"agent","id":"$AGENT_ID","fallback":"Reef"}}"""),
                 node("m8", 8, """{"kind":"channel-rename","version":1,"actor":{"kind":"agent","id":"$AGENT_ID","fallback":"Reef"},"oldName":"old-room","newName":"new-room"}"""),
                 node("m9", 9, """{"kind":"task-created-from-message","version":1,"actor":{"kind":"agent","id":"$AGENT_ID","fallback":"Reef"},"channelName":"proj-mobile","tasks":[{"taskNumber":7,"title":"Ship"}]}"""),
+                node("m10", 10, """{"kind":"worker-ended","version":1,"event":"ended","worker":"w3","parent":{"kind":"agent","id":"$AGENT_ID","fallback":"Reef"},"reason":"done","durationMs":180000,"note":"All checks pass","handedBack":1}"""),
             ).joinToString(",") + "]",
         ) as JsonArray
         val rows = CanonicalMessageV2RestSnapshotFetcher(RecordingNetworkClient(canonicalV2TestPage())).convertPageRows(
@@ -308,9 +309,9 @@ class CanonicalMessageV2ActionCardResultTest {
         assertTrue(rows.rejectedSeqs.isEmpty(), "expected zero rejected seqs, got ${rows.rejectedSeqs}")
         assertEquals(0, rows.rejectedWithoutSeq)
         assertNull(rows.firstRefusal)
-        assertEquals(listOf("m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9"), rows.envelopes.map { it.fact.id })
+        assertEquals(listOf("m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10"), rows.envelopes.map { it.fact.id })
         assertEquals(
-            listOf(null, "message-card", "task-assignment", "task-status", "system-notice", "future-unknown-kind", "channel-membership", "channel-rename", "task-created-from-message"),
+            listOf(null, "message-card", "task-assignment", "task-status", "system-notice", "future-unknown-kind", "channel-membership", "channel-rename", "task-created-from-message", "worker-ended"),
             rows.envelopes.map { it.fact.actionMetadata?.canonicalActionMetadataKindOrNull() },
         )
 
@@ -334,6 +335,12 @@ class CanonicalMessageV2ActionCardResultTest {
                     val created = assertNotNull(taskCreatedFromMessageNoticeOf(projected.metadata))
                     assertEquals("proj-mobile", created.channelName)
                     assertEquals(listOf(TaskCreatedFromMessageNoticeItem(7L, "Ship")), created.tasks)
+                }
+                "m10" -> {
+                    val ended = assertIs<WorkerEndedNotice.Ended>(assertNotNull(workerEndedNoticeOf(projected.metadata)))
+                    assertEquals("w3", ended.worker)
+                    assertEquals("All checks pass", ended.note)
+                    assertEquals(1L, ended.handedBack)
                 }
             }
         }
@@ -430,7 +437,7 @@ class CanonicalMessageV2ActionCardResultTest {
     private fun node(id: String, seq: Long, actionMetadata: String?, context: Boolean = false): String =
         """{"id":"$id","seq":$seq,"channelId":"channel-1","senderType":"agent","senderId":"$AGENT_ID",""" +
             """"content":"card $id","messageType":"chat","randomId":null,"threadId":null,""" +
-            """"createdAt":"2026-10-26T08:00:0$seq.000Z","senderName":"Friday","senderDescription":null,""" +
+            """"createdAt":"2026-10-26T08:00:${seq.toString().padStart(2, '0')}.000Z","senderName":"Friday","senderDescription":null,""" +
             """"senderMembershipStatus":null,"mentions":[],"attachments":[],"reactions":[],"commentRef":null,""" +
             """"actionMetadata":${actionMetadata ?: "null"}""" +
             (if (context) ""","conversationContext":{"channelType":"channel"}""" else "") + "}"

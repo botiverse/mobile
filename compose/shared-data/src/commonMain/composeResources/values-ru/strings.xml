@@ -6898,6 +6898,14 @@
     <string name="task_created_from_message_notice_item">%1$s «%2$s»</string>
     <string name="task_created_from_message_notice_created">📌 %1$s: из этого сообщения создана задача %2$s</string>
     <string name="task_created_from_message_notice_created_many">📌 %1$s: из этого сообщения созданы задачи %2$s</string>
+    <string name="worker_ended_notice_note_truncated">%1$s… (обрезано до %2$d символов; полная заметка отправлена @%3$s)</string>
+    <string name="worker_ended_notice_finished">%1$s завершил работу (длительность %2$s): %3$s</string>
+    <string name="worker_ended_notice_waiting_on">%1$s — %2$s (длительность %3$s): %4$s</string>
+    <string name="worker_ended_notice_stopped">%1$s остановлен (%2$s) через %3$s: %4$s</string>
+    <string name="worker_ended_notice_handed_back_one">%1$s · %2$d сообщение возвращено @%3$s</string>
+    <string name="worker_ended_notice_handed_back_other">%1$s · %2$d сообщения возвращено @%3$s</string>
+    <string name="worker_ended_notice_undelegated">%1$s вернул этот диалог. Теперь здесь снова отвечает @%2$s.</string>
+    <string name="worker_ended_notice_undelegated_after">%1$s вернул этот диалог через %2$s. Теперь здесь снова отвечает @%3$s.</string>
     <string name="agent_migration_notice_support_ref">Идентификатор переноса для поддержки: %1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d секунда</string>
     <string name="system_notice_duration_seconds_other">%1$d секунды</string>

@@ -33,6 +33,8 @@ class ThreadSystemDetailsTest {
         assertEquals("ref: abc", system(mapOf("kind" to "channel-rename", "version" to "1", "ref" to "abc")).expandedSystemDetails())
         assertEquals("", system(mapOf("kind" to "task-created-from-message", "version" to "1")).expandedSystemDetails())
         assertEquals("ref: abc", system(mapOf("kind" to "task-created-from-message", "version" to "1", "ref" to "abc")).expandedSystemDetails())
+        assertEquals("", system(mapOf("kind" to "worker-ended", "version" to "1")).expandedSystemDetails())
+        assertEquals("ref: abc", system(mapOf("kind" to "worker-ended", "version" to "1", "ref" to "abc")).expandedSystemDetails())
         assertEquals(
             "Type: agent.notice\nref: abc",
             system(mapOf("kind" to "system-notice", "version" to "1", "ref" to "abc"), eventType = "agent.notice").expandedSystemDetails(),
