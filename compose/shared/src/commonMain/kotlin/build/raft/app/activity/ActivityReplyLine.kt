@@ -40,6 +40,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.ACTIVITY_REPLY_LINE_COUNT_CAP
 import build.raft.app.data.ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY
+import build.raft.app.data.ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY
+import build.raft.app.data.ActivityReplyLayout
 import build.raft.app.data.LatestMessageReplies
 import build.raft.app.data.LatestMessageReplierRef
 import build.raft.app.data.LatestMessageReplierType
@@ -47,7 +49,9 @@ import build.raft.app.data.SharedActivitySenderProfile
 import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.InboxItem
 import build.raft.app.data.latestRepliesUnread
+import build.raft.app.data.resolveEffectiveActivityReplyLayout
 import build.raft.app.data.resolveEffectiveActivityReplyLineFlag
+import build.raft.app.data.resolveEffectiveActivityReplyTiersFlag
 import build.raft.app.data.shownLatestReplies
 import build.raft.app.markdown.RaftMarkdownPreview
 import build.raft.app.markdown.markdownToPreview
@@ -161,6 +165,89 @@ internal fun rememberActivityReplyLineFlag(
     }
 }
 
+/**
+ * Read-only evaluation of [ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY] for [serverId] + diagnostics
+ * override [registry]. Safe to call in composition (never writes registry state).
+ */
+internal fun resolveActivityReplyTiersFlag(
+    serverFeatureFlags: SharedServerFeatureFlags?,
+    registry: DiagnosticFeatureFlagOverrideRegistry,
+    serverId: String?,
+): Boolean =
+    resolveEffectiveActivityReplyTiersFlag(
+        serverFeatureFlags = serverFeatureFlags,
+        registry = registry,
+        serverId = serverId,
+    )
+
+/** Records the diagnostics override decision for `activity_reply_tiers_v0` off composition when entitled. */
+internal fun recordActivityReplyTiersFlagDecision(
+    serverFeatureFlags: SharedServerFeatureFlags?,
+    registry: DiagnosticFeatureFlagOverrideRegistry,
+    environmentId: String,
+    accountId: String,
+    serverId: String,
+) {
+    val scope =
+        DiagnosticFeatureFlagScope(
+            environmentId = environmentId.trim().trimEnd('/'),
+            accountId = accountId.trim(),
+            serverId = serverId.trim(),
+        )
+    if (!scope.isValidFor(DiagnosticFeatureFlagScopeKind.ServerExact)) return
+    if (!registry.snapshot(ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY).entitled) return
+    val serverEffective =
+        serverFeatureFlags?.isActivityReplyTiersEnabled(ServerId(scope.serverId)) == true
+    registry.decide(key = ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY, serverEffective = serverEffective, scope = scope)
+}
+
+/**
+ * Observes both [ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY] and [ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY]
+ * for [serverId] plus local diagnostics overrides, returning the effective [ActivityReplyLayout]
+ * without triggering any extra network fetch (web `useRowLatestReplies` / `activityReplyLayoutOf`).
+ */
+@Composable
+internal fun rememberActivityReplyLayout(
+    serverFeatureFlags: SharedServerFeatureFlags?,
+    environmentId: String,
+    accountId: String,
+    serverId: String?,
+): ActivityReplyLayout? {
+    val flagRevision = serverFeatureFlags?.snapshotRevision?.collectAsState()?.value ?: 0L
+    val lineOverrideRevisions =
+        remember { ProcessDiagnosticFeatureFlagOverrides.registry.revisionFor(ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY) }
+    val tiersOverrideRevisions =
+        remember { ProcessDiagnosticFeatureFlagOverrides.registry.revisionFor(ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY) }
+    val lineOverrideRevision by lineOverrideRevisions.collectAsState()
+    val tiersOverrideRevision by tiersOverrideRevisions.collectAsState()
+    val normalizedServerId = serverId?.trim().orEmpty()
+    LaunchedEffect(serverFeatureFlags, environmentId, accountId, normalizedServerId, flagRevision) {
+        if (normalizedServerId.isNotEmpty()) {
+            recordActivityReplyLineFlagDecision(
+                serverFeatureFlags = serverFeatureFlags,
+                registry = ProcessDiagnosticFeatureFlagOverrides.registry,
+                environmentId = environmentId,
+                accountId = accountId,
+                serverId = normalizedServerId,
+            )
+            recordActivityReplyTiersFlagDecision(
+                serverFeatureFlags = serverFeatureFlags,
+                registry = ProcessDiagnosticFeatureFlagOverrides.registry,
+                environmentId = environmentId,
+                accountId = accountId,
+                serverId = normalizedServerId,
+            )
+        }
+    }
+    return remember(serverFeatureFlags, normalizedServerId, flagRevision, lineOverrideRevision, tiersOverrideRevision) {
+        resolveEffectiveActivityReplyLayout(
+            serverFeatureFlags = serverFeatureFlags,
+            registry = ProcessDiagnosticFeatureFlagOverrides.registry,
+            serverId = normalizedServerId,
+        )
+    }
+}
+
 /** One replier face rendered in the Activity reply line's avatar stack. */
 @Immutable
 internal data class ActivityConversationReplierFace(
@@ -254,7 +341,7 @@ internal fun InboxItem.activityConversationReplyLine(
     latestHiddenForMe: Boolean,
     dmPeersByPeerId: Map<String, ActivityConversationDmPeer> = context.dmPeersByPeerId,
 ): ActivityConversationReplyLine? {
-    if (!context.activityReplyLineEnabled) return null
+    if (context.activityReplyLayout != ActivityReplyLayout.Line) return null
     if (kind != InboxItemKind.Channel && kind != InboxItemKind.DirectMessage) return null
     if (latestHiddenForMe) return null
     val lastId = lastMessageId ?: return null
@@ -301,7 +388,7 @@ internal fun InboxItem.activityConversationReplyLine(
     )
 }
 
-private fun LatestMessageReplierRef.toReplierAvatarIdentity(
+internal fun LatestMessageReplierRef.toReplierAvatarIdentity(
     context: ActivityConversationListContext,
     dmPeersByPeerId: Map<String, ActivityConversationDmPeer>,
     joint: Boolean,
@@ -334,7 +421,7 @@ private fun LatestMessageReplierRef.toReplierAvatarIdentity(
     )
 }
 
-private fun resolveReplierDirectoryName(
+internal fun resolveReplierDirectoryName(
     senderId: String,
     senderType: LatestMessageReplierType,
     context: ActivityConversationListContext,

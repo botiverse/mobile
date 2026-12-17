@@ -436,6 +436,13 @@ enum class RaftActivityItemKind(val wire: String) {
     @SerialName("artifact") Artifact("artifact"),
 }
 
+/** `activity_item_open.reply_layout` (botiverse/slock `#19414`, `#proj-workspace:#528`). */
+@Serializable
+enum class RaftActivityReplyLayout(val wire: String) {
+    @SerialName("line") Line("line"),
+    @SerialName("tiers") Tiers("tiers"),
+}
+
 /** `activity_mark.action`. */
 @Serializable
 enum class RaftActivityMarkAction(val wire: String) {
@@ -663,6 +670,8 @@ data class RaftMessageActionSelectedProperties(
 @Serializable
 data class RaftActivityItemOpenProperties(
     @SerialName("item_kind") val itemKind: RaftActivityItemKind,
+    /** How channel/DM rows currently show replies (`line` / `tiers`); omitted while `activity_reply_line_v0` is off. */
+    @SerialName("reply_layout") val replyLayout: RaftActivityReplyLayout? = null,
 )
 
 @Serializable

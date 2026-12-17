@@ -248,10 +248,33 @@ private fun JsonObject.stringFieldOrNull(name: String): String? =
     )
 }
 
+private fun parseLatestMessageReplySummary(obj: JsonObject): LatestMessageReplySummary? {
+    val messageId = obj.stringFieldOrNull("messageId")?.trim()?.takeIf { it.isNotEmpty() }?.let(::MessageId) ?: return null
+    val senderType = LatestMessageReplierType.fromWireOrNull(obj.stringFieldOrNull("senderType")) ?: return null
+    val senderId = obj.stringFieldOrNull("senderId")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val senderName = obj.stringFieldOrNull("senderName")?.trim()?.takeIf { it.isNotEmpty() }
+    val retracted = (obj["retracted"] as? JsonPrimitive)?.let { !it.isString && it.content == "true" } == true
+    val preview = if (retracted) "" else obj.stringFieldOrNull("preview").orEmpty()
+    val bodyRevision = parseCanonicalBodyRevisionString(obj["bodyRevision"])
+    val createdAt = obj.stringFieldOrNull("createdAt")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (parseRaftTimestampEpochMillisOrNull(createdAt, localOffsetMinutes = 0) == null) return null
+    return LatestMessageReplySummary(
+        messageId = messageId,
+        senderType = senderType,
+        senderId = senderId,
+        senderName = senderName,
+        preview = preview,
+        bodyRevision = bodyRevision,
+        createdAt = createdAt,
+        retracted = retracted,
+    )
+}
+
 /**
  * Strict per-row parser for `latestMessageReplies` on channel/DM Activity rows
- * (`botiverse/slock#19378` `LatestMessageReplies`). Fails closed to null on missing or malformed
- * fields without dropping the enclosing row.
+ * (`botiverse/slock#19378`, `#19414` `LatestMessageReplies`). Fails closed to null on missing or
+ * malformed required fields without dropping the enclosing row; optional `previous` fails closed
+ * to null independently without dropping `latest`.
  */
 @RaftCoreInternalApi fun parseLatestMessageReplies(raw: JsonElement?): LatestMessageReplies? {
     val obj = raw as? JsonObject ?: return null
@@ -265,15 +288,7 @@ private fun JsonObject.stringFieldOrNull(name: String): String? =
             ?.takeIf { it > 0 }
             ?: return null
     val latestObj = obj["latest"] as? JsonObject ?: return null
-    val latestMessageId = latestObj.stringFieldOrNull("messageId")?.trim()?.takeIf { it.isNotEmpty() }?.let(::MessageId) ?: return null
-    val latestSenderType = LatestMessageReplierType.fromWireOrNull(latestObj.stringFieldOrNull("senderType")) ?: return null
-    val latestSenderId = latestObj.stringFieldOrNull("senderId")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val latestSenderName = latestObj.stringFieldOrNull("senderName")?.trim()?.takeIf { it.isNotEmpty() }
-    val latestRetracted = (latestObj["retracted"] as? JsonPrimitive)?.let { !it.isString && it.content == "true" } == true
-    val latestPreview = if (latestRetracted) "" else latestObj.stringFieldOrNull("preview").orEmpty()
-    val latestBodyRevision = parseCanonicalBodyRevisionString(latestObj["bodyRevision"])
-    val latestCreatedAt = latestObj.stringFieldOrNull("createdAt")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    if (parseRaftTimestampEpochMillisOrNull(latestCreatedAt, localOffsetMinutes = 0) == null) return null
+    val latest = parseLatestMessageReplySummary(latestObj) ?: return null
     val repliers =
         (obj["repliers"] as? JsonArray)
             ?.mapNotNull { element ->
@@ -285,22 +300,22 @@ private fun JsonObject.stringFieldOrNull(name: String): String? =
             ?.take(ACTIVITY_REPLY_LINE_REPLIERS_SHOWN)
             .orEmpty()
     val unread = (obj["unread"] as? JsonPrimitive)?.let { !it.isString && it.content == "true" } == true
+    val previous =
+        (obj["previous"] as? JsonObject)?.let { previousObj ->
+            parseLatestMessageReplySummary(previousObj)?.let { summary ->
+                val previousUnread =
+                    (previousObj["unread"] as? JsonPrimitive)?.let { !it.isString && it.content == "true" } == true
+                LatestMessagePreviousReply(reply = summary, unread = previousUnread)
+            }
+        }
     return LatestMessageReplies(
         parentMessageId = parentMessageId,
         threadChannelId = threadChannelId,
         count = count,
         repliers = repliers,
-        latest = LatestMessageReplySummary(
-            messageId = latestMessageId,
-            senderType = latestSenderType,
-            senderId = latestSenderId,
-            senderName = latestSenderName,
-            preview = latestPreview,
-            bodyRevision = latestBodyRevision,
-            createdAt = latestCreatedAt,
-            retracted = latestRetracted,
-        ),
+        latest = latest,
         unread = unread,
+        previous = previous,
     )
 }
 
