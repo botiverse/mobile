@@ -47,6 +47,9 @@ import kotlinx.serialization.json.JsonPrimitive
     /** `server_member` + `agent` rows into [SharedServerMembersStore.applySyncedRosterRows]. */
     suspend fun applyRosterRows(serverId: String, upserts: List<MemberProfile>, deletes: List<Pair<MemberId, MemberKind>>)
 
+    /** Deleted `agent` rows (`deletedAt != null` on `GET /api/sync/changes`) for deleted-agent identity/avatar. */
+    suspend fun recordSyncedDeletedAgents(serverId: String, deletedAgents: List<MemberProfile>) {}
+
     /** `machine` rows into [SharedComputersStore.applySyncedMachineRows]. */
     suspend fun applyMachineRows(serverId: String, upserts: List<ComputerSummary>, deletes: Set<String>)
 
@@ -434,12 +437,16 @@ import kotlinx.serialization.json.JsonPrimitive
             targets.supersedeRosterLoad(serverId, reason)
         }
         val agentRows = plan.upsertsOf(RaftSyncRowEntity.Agent)
+        val syncedDeletedAgents = mutableListOf<MemberProfile>()
         if (agentRows.isNotEmpty()) {
             val agents = mutableListOf<MemberProfile>()
             agentRows.forEach { (id, row) ->
                 when (val parsed = parseSharedAgentRow(row)) {
                     is SharedSyncedAgentRow.Member -> agents += parsed.profile
-                    SharedSyncedAgentRow.Deleted -> rosterDeletes += MemberId(id) to MemberKind.Agent
+                    is SharedSyncedAgentRow.Deleted -> {
+                        rosterDeletes += MemberId(id) to MemberKind.Agent
+                        syncedDeletedAgents += parsed.profile
+                    }
                     SharedSyncedAgentRow.Malformed -> resnapshot += RaftSyncSnapshot.Agents
                 }
             }
@@ -447,6 +454,9 @@ import kotlinx.serialization.json.JsonPrimitive
         }
         if (rosterUpserts.isNotEmpty() || rosterDeletes.isNotEmpty()) {
             targets.applyRosterRows(serverId, rosterUpserts, rosterDeletes)
+        }
+        if (syncedDeletedAgents.isNotEmpty()) {
+            targets.recordSyncedDeletedAgents(serverId, syncedDeletedAgents)
         }
 
         // Computers: machine rows. A renamed machine also renames the roster's agent labels.

@@ -2520,6 +2520,15 @@ internal class RaftSharedStoreProvider private constructor(
                 }
             }
 
+            override suspend fun recordSyncedDeletedAgents(
+                serverId: String,
+                deletedAgents: List<MemberProfile>
+            ) {
+                syncServerMembersStores(serverId).forEach { store ->
+                    store.recordDeletedAgents(ServerId(serverId), deletedAgents)
+                }
+            }
+
             override suspend fun applyMachineRows(serverId: String, upserts: List<ComputerSummary>, deletes: Set<String>) {
                 syncComputersStores(serverId).forEach { store -> store.applySyncedMachineRows(serverId, upserts, deletes) }
                 // Home's machine notifications are built from the machine list: read it again (and

@@ -65,6 +65,7 @@ internal class RaftMemberAvatarSnapshotSource(
     fun readAgentPending(cleanMemberId: String, joint: Boolean): Boolean {
         membersSnapshotState.value
         val jointSnapshot = jointSnapshotState?.value
+        if (serverMembersStore.isDeletedAgent(serverId, cleanMemberId)) return false
         val resolution = serverMembersStore.currentAvatarMemberProfileResolution(serverId, cleanMemberId)
         val cachedJoint = jointSnapshot?.rows?.get(cleanMemberId)
         val knownAvatar =
@@ -79,9 +80,15 @@ internal class RaftMemberAvatarSnapshotSource(
         return !(rosterSettled && jointSettled)
     }
 
+    fun readIsDeletedAgent(memberId: String?): Boolean {
+        membersSnapshotState.value
+        return serverMembersStore.isDeletedAgent(serverId, memberId)
+    }
+
     fun isKnownLocally(memberId: String?): Boolean {
         membersSnapshotState.value
-        return serverMembersStore.currentAvatarMemberProfileResolution(serverId, memberId).authoritative
+        return serverMembersStore.currentAvatarMemberProfileResolution(serverId, memberId).authoritative ||
+            serverMembersStore.isDeletedAgent(serverId, memberId)
     }
 
     fun currentJointScopeKey(): Any? = jointSnapshotState?.value?.scopeKey
@@ -89,7 +96,9 @@ internal class RaftMemberAvatarSnapshotSource(
     fun readJointActor(kind: MemberKind, cleanMemberId: String): ResolvedActor? {
         membersSnapshotState.value
         val jointSnapshot = jointSnapshotState?.value ?: return null
-        if (serverMembersStore.currentAvatarMemberProfileResolution(serverId, cleanMemberId).authoritative) {
+        if (serverMembersStore.currentAvatarMemberProfileResolution(serverId, cleanMemberId).authoritative ||
+            serverMembersStore.isDeletedAgent(serverId, cleanMemberId)
+        ) {
             return null
         }
         return jointSnapshot.rows[cleanMemberId]?.takeIf { it.kind == kind }
@@ -97,7 +106,9 @@ internal class RaftMemberAvatarSnapshotSource(
 
     fun requestJointActor(kind: MemberKind, cleanMemberId: String) {
         val jointActors = serverMembersStore.jointActors ?: return
-        if (serverMembersStore.currentAvatarMemberProfileResolution(serverId, cleanMemberId).authoritative) {
+        if (serverMembersStore.currentAvatarMemberProfileResolution(serverId, cleanMemberId).authoritative ||
+            serverMembersStore.isDeletedAgent(serverId, cleanMemberId)
+        ) {
             return
         }
         jointActors.request(serverId, listOf(ActorResolveRef(kind = kind, id = cleanMemberId)))
@@ -117,6 +128,8 @@ internal class RaftMemberAvatarResolver(
     val jointSurface: Boolean = false,
     private val currentAgentPending: (String?, Boolean) -> Boolean = { _, _ -> false },
     private val agentPendingFlow: (String?, Boolean) -> Flow<Boolean> = { _, _ -> flowOf(false) },
+    private val currentIsDeletedAgent: (String?) -> Boolean = { false },
+    private val isDeletedAgentFlowRead: (String?) -> Flow<Boolean> = { flowOf(false) },
     internal val snapshotSource: RaftMemberAvatarSnapshotSource? = null,
 ) {
     fun current(memberId: String?): String? = currentAvatar(memberId)
@@ -129,6 +142,11 @@ internal class RaftMemberAvatarResolver(
 
     fun agentAvatarPendingFlow(memberId: String?, joint: Boolean = jointSurface): Flow<Boolean> =
         agentPendingFlow(memberId, joint)
+
+    /** True when this server's member/agent directory knows [memberId] as a deleted agent. */
+    fun isDeletedAgent(memberId: String?): Boolean = currentIsDeletedAgent(memberId)
+
+    fun isDeletedAgentFlow(memberId: String?): Flow<Boolean> = isDeletedAgentFlowRead(memberId)
 
     /** This resolver for rows whose surface is ([joint]) or is not a joint channel. */
     fun forJointSurface(joint: Boolean): RaftMemberAvatarResolver =
@@ -143,6 +161,8 @@ internal class RaftMemberAvatarResolver(
                 jointSurface = joint,
                 currentAgentPending = currentAgentPending,
                 agentPendingFlow = agentPendingFlow,
+                currentIsDeletedAgent = currentIsDeletedAgent,
+                isDeletedAgentFlowRead = isDeletedAgentFlowRead,
                 snapshotSource = snapshotSource,
             )
         }
@@ -207,7 +227,10 @@ internal fun raftMemberAvatarResolver(
         snapshotSource = snapshotSource,
         currentJointActorRead = { kind, memberId ->
             jointActors
-                ?.takeIf { !serverMembersStore.currentAvatarMemberProfileResolution(cleanServerId, memberId).authoritative }
+                ?.takeIf {
+                    !serverMembersStore.currentAvatarMemberProfileResolution(cleanServerId, memberId).authoritative &&
+                        !serverMembersStore.isDeletedAgent(cleanServerId, memberId)
+                }
                 ?.current(cleanServerId, memberId, kind)
         },
         jointActorRead = { kind, memberId ->
@@ -216,9 +239,12 @@ internal fun raftMemberAvatarResolver(
             } else {
                 // A sender this server authoritatively knows keeps its own face (or its absence);
                 // non-authoritative message-author candidates do not block actor resolution.
-                serverMembersStore
-                    .memberAvatarProfileResolutionFlow(cleanServerId, memberId)
-                    .map { resolution -> resolution.authoritative }
+                combine(
+                    serverMembersStore.memberAvatarProfileResolutionFlow(cleanServerId, memberId),
+                    serverMembersStore.isDeletedAgentFlow(cleanServerId, memberId),
+                ) { resolution, deletedLocally ->
+                    resolution.authoritative || deletedLocally
+                }
                     .distinctUntilChanged()
                     .flatMapLatest { knownLocally ->
                         if (knownLocally) flowOf(null) else jointActors.actorFlow(cleanServerId, ActorResolveRef(kind, memberId))
@@ -303,6 +329,8 @@ internal fun raftMemberAvatarResolver(
             val cleanId = memberId?.trim()?.takeIf { it.isNotEmpty() }
             if (serverMembersStore == null || cleanId == null) {
                 false
+            } else if (serverMembersStore.isDeletedAgent(cleanServerId, cleanId)) {
+                false
             } else {
                 val resolution = serverMembersStore.currentAvatarMemberProfileResolution(cleanServerId, cleanId)
                 val knownAvatar =
@@ -325,6 +353,7 @@ internal fun raftMemberAvatarResolver(
                 flowOf(false)
             } else {
                 val resolutionFlow = serverMembersStore.memberAvatarProfileResolutionFlow(cleanServerId, cleanId)
+                val deletedFlow = serverMembersStore.isDeletedAgentFlow(cleanServerId, cleanId)
                 val rosterSettledFlow = serverMembersStore.serverRosterSettledFlow(cleanServerId)
                 val cachedJointFlow =
                     jointActors?.cachedActorFlow(cleanServerId, cleanId, kind = null) ?: flowOf(null)
@@ -334,19 +363,30 @@ internal fun raftMemberAvatarResolver(
                     } else {
                         flowOf(true)
                     }
-                combine(resolutionFlow, rosterSettledFlow, cachedJointFlow, jointSettledFlow) {
+                combine(resolutionFlow, deletedFlow, rosterSettledFlow, cachedJointFlow, jointSettledFlow) {
                     resolution,
+                    deletedLocally,
                     rosterSettled,
                     cachedJoint,
                     jointSettled ->
-                    val knownAvatar =
-                        resolution.authoritative ||
-                            resolution.resolvedAvatarWireValue() != null ||
-                            serverMembersStore.durableMemberAvatarWireValue(cleanServerId, cleanId) != null ||
-                            cachedJoint != null
-                    !knownAvatar && !(rosterSettled && jointSettled)
+                    if (deletedLocally) {
+                        false
+                    } else {
+                        val knownAvatar =
+                            resolution.authoritative ||
+                                resolution.resolvedAvatarWireValue() != null ||
+                                serverMembersStore.durableMemberAvatarWireValue(cleanServerId, cleanId) != null ||
+                                cachedJoint != null
+                        !knownAvatar && !(rosterSettled && jointSettled)
+                    }
                 }.distinctUntilChanged()
             }
+        },
+        currentIsDeletedAgent = { memberId ->
+            serverMembersStore?.isDeletedAgent(cleanServerId, memberId) == true
+        },
+        isDeletedAgentFlowRead = { memberId ->
+            serverMembersStore?.isDeletedAgentFlow(cleanServerId, memberId) ?: flowOf(false)
         },
     )
 }
@@ -455,5 +495,32 @@ internal fun rememberRaftMemberAvatarPending(
         val pendingFlow = remember { memberAvatarResolver.agentAvatarPendingFlow(cleanId, jointSurface) }
         val initialPending = remember { memberAvatarResolver.isAgentAvatarPending(cleanId, jointSurface) }
         pendingFlow.collectAsState(initialPending).value
+    }
+}
+
+/**
+ * True when [memberId] is an agent known to be deleted in this server's member/agent directory
+ * (web `useTaskAssigneeIsDeletedAgent` directory check, `slock#19382`). Always false for humans
+ * and empty resolvers.
+ */
+@Composable
+internal fun rememberRaftMemberIsDeletedAgent(
+    memberAvatarResolver: RaftMemberAvatarResolver,
+    kind: MemberKind?,
+    memberId: String?,
+): Boolean {
+    if (kind != MemberKind.Agent) return false
+    if (memberAvatarResolver === EmptyRaftMemberAvatarResolver) return false
+    val cleanId = memberId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val snapshotSource = memberAvatarResolver.snapshotSource
+    if (snapshotSource != null) {
+        return remember(snapshotSource, cleanId) {
+            derivedStateOf { snapshotSource.readIsDeletedAgent(cleanId) }
+        }.value
+    }
+    return key(memberAvatarResolver, cleanId) {
+        val deletedFlow = remember { memberAvatarResolver.isDeletedAgentFlow(cleanId) }
+        val initialDeleted = remember { memberAvatarResolver.isDeletedAgent(cleanId) }
+        deletedFlow.collectAsState(initialDeleted).value
     }
 }

@@ -1346,7 +1346,13 @@ data class TaskSnapshot(
 
 data class MemberSnapshot(
     val server: ServerSummary,
-    val members: List<MemberProfile>
+    val members: List<MemberProfile>,
+    /**
+     * Deleted agents returned by `GET /api/agents` (`deletedAt != null`). Kept out of [members]
+     * so active rosters, pickers, search, and mention lists never list them, while task rows and
+     * avatar resolvers know they are deleted and keep their greyed face (web `slock#19382`).
+     */
+    val deletedAgents: List<MemberProfile> = emptyList(),
 )
 
 data class AgentDetailSnapshot(

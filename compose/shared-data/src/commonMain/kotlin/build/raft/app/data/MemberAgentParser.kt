@@ -321,13 +321,43 @@ fun parseSharedServerMemberSnapshot(
     )
 }.getOrNull()
 
+@RaftCoreInternalApi data class ParsedServerAgents(
+    val active: List<MemberProfile>,
+    val deleted: List<MemberProfile>,
+)
+
+@RaftCoreInternalApi fun parseSharedSettingsAgentsPartitioned(
+    bodyText: String,
+    diagnostics: (String) -> Unit = strictProjectionDiagnosticsLogger,
+): ParsedServerAgents? = runCatching {
+    val rows =
+        decodeRosterRows(
+            bodyText = bodyText,
+            listKeys = AgentListKeys,
+            serializer = WireAgent.serializer(),
+            source = "settings_agents",
+            diagnostics = diagnostics,
+        ) ?: return@runCatching null
+    val active = mutableListOf<MemberProfile>()
+    val deleted = mutableListOf<MemberProfile>()
+    val seenActiveIds = hashSetOf<String>()
+    val seenDeletedIds = hashSetOf<String>()
+    rows.forEach { wire ->
+        val profile = wire.toMemberProfile()
+        if (wire.isDeletedAgent) {
+            if (seenDeletedIds.add(profile.id.value)) deleted += profile
+        } else {
+            if (seenActiveIds.add(profile.id.value)) active += profile
+        }
+    }
+    ParsedServerAgents(active = active, deleted = deleted)
+}.getOrNull()
+
 fun parseSharedSettingsAgentsAsMembers(
     bodyText: String,
     diagnostics: (String) -> Unit = strictProjectionDiagnosticsLogger,
-): List<MemberProfile>? = runCatching {
-    (decodeAgents(bodyText, diagnostics) ?: return@runCatching null)
-        .distinctBy { it.id.value }
-}.getOrNull()
+): List<MemberProfile>? =
+    parseSharedSettingsAgentsPartitioned(bodyText, diagnostics)?.active
 
 /**
  * One `GET /api/servers/:id/members` item, as an incremental-sync `server_member` row carries it
@@ -344,8 +374,8 @@ fun parseSharedServerMemberRow(row: JsonObject, server: ServerSummary): MemberPr
 sealed interface SharedSyncedAgentRow {
     data class Member(val profile: MemberProfile) : SharedSyncedAgentRow
 
-    /** The list filters deleted agents out; a row of one is a delete. */
-    data object Deleted : SharedSyncedAgentRow
+    /** The list filters deleted agents out; a row of one is a delete (keeps profile for deleted-agent identity/avatar). */
+    data class Deleted(val profile: MemberProfile) : SharedSyncedAgentRow
 
     data object Malformed : SharedSyncedAgentRow
 }
@@ -354,8 +384,8 @@ fun parseSharedAgentRow(row: JsonObject): SharedSyncedAgentRow {
     val wire =
         runCatching { memberAgentJson.decodeFromJsonElement(WireAgent.serializer(), row) }.getOrNull()
             ?: return SharedSyncedAgentRow.Malformed
-    if (wire.isDeletedAgent) return SharedSyncedAgentRow.Deleted
-    return runCatching { SharedSyncedAgentRow.Member(wire.toMemberProfile()) }.getOrDefault(SharedSyncedAgentRow.Malformed)
+    val profile = runCatching { wire.toMemberProfile() }.getOrNull() ?: return SharedSyncedAgentRow.Malformed
+    return if (wire.isDeletedAgent) SharedSyncedAgentRow.Deleted(profile) else SharedSyncedAgentRow.Member(profile)
 }
 
 fun parseSharedSettingsAgentMachineNames(bodyText: String): Map<String, String>? =
@@ -998,18 +1028,6 @@ private fun decodeServerMembers(bodyText: String, diagnostics: (String) -> Unit)
         source = "server_members",
         diagnostics = diagnostics,
     )?.map { it.toMemberProfile() }
-
-/** Agent rows, decoded one by one; null when rows came and none could be read. */
-private fun decodeAgents(bodyText: String, diagnostics: (String) -> Unit): List<MemberProfile>? =
-    decodeRosterRows(
-        bodyText = bodyText,
-        listKeys = AgentListKeys,
-        serializer = WireAgent.serializer(),
-        source = "settings_agents",
-        diagnostics = diagnostics,
-    )
-        ?.filterNot { it.isDeletedAgent }
-        ?.map { it.toMemberProfile() }
 
 private val ServerMemberListKeys = listOf("members", "items", "results")
 private val AgentListKeys = listOf("agents", "items", "results")

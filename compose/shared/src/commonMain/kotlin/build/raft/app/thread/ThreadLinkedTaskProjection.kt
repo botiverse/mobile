@@ -117,6 +117,8 @@ internal data class ThreadMessageSourceTaskItem(
     val assigneeIsViewer: Boolean,
     /** Task lives in a joint channel (`task.channelType == "joint"`): remote assignees fall back to actors/resolve. */
     val isJointChannel: Boolean = false,
+    /** Carried deletion timestamp when the task's assignee is already known to be a deleted agent. */
+    val assigneeDeletedAt: String? = null,
     /** Pre-v2 host message id (used only when [conversationChannelId] is null for To-answer waiting lookup). */
     val messageId: String? = null,
     /** Task v2 conversation channel id (authoritative key for To-answer waiting lookup). */
@@ -139,6 +141,7 @@ internal fun TaskSummary.toThreadMessageSourceTaskItem(viewerUserId: String?): T
         assigneeIsViewer =
             person?.kind == MemberKind.Human && assigneeId != null && assigneeId == viewerUserId?.trim(),
         isJointChannel = parseConversationKindOrNull(channelType) == ConversationKind.Joint,
+        assigneeDeletedAt = person?.agentDeletedAt?.takeIf { it.isNotBlank() },
         messageId = (hostMessageId ?: messageId)?.value,
         conversationChannelId = conversationChannelId?.value,
     )

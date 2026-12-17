@@ -245,7 +245,16 @@ data class SharedServerMembersState(
      */
     val authoritativeProfileCacheIdsByServerId: Map<String, Set<String>> = emptyMap(),
     val memberSuggestionSlices: Map<SharedMembersMentionScope, SharedMembersMemberSuggestionSlice> = emptyMap(),
-    val channelMemberSlices: Map<SharedServerChannelMembersScope, SharedServerChannelMembersSlice> = emptyMap()
+    val channelMemberSlices: Map<SharedServerChannelMembersScope, SharedServerChannelMembersSlice> = emptyMap(),
+    /**
+     * Deleted agents of each server (from `GET /api/agents`, incremental sync `agent` rows with
+     * `deletedAt`, or in-process [SharedServerMembersStore.markAgentDeleted]), keyed by normalized
+     * server id -> agent id. Kept out of [entriesByServerId] so active rosters, pickers, search,
+     * and mentions never list them, while task rows (`slock#19382`) and avatar resolvers know they
+     * are deleted and keep their greyed face.
+     */
+    val deletedAgentProfilesByServerId: Map<String, Map<String, MemberProfile>> = emptyMap(),
+    val deletedAgentIdsByServerId: Map<String, Set<String>> = emptyMap(),
 ) {
     @RaftCoreInternalApi data class ResolvedMemberProfile(
         val profile: MemberProfile?,
@@ -1013,7 +1022,8 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         val key = serverId.value.normalizedServerMembersId() ?: return false
         val id = memberId.normalizedServerMembersId() ?: return false
         return currentAvatarMemberProfileResolution(ServerId(key), id).authoritative ||
-            id in deletedAgentIdsByServerId.value[key].orEmpty()
+            id in deletedAgentIdsByServerId.value[key].orEmpty() ||
+            id in _state.value.deletedAgentIdsByServerId[key].orEmpty()
     }
 
     /**
@@ -1409,6 +1419,41 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
 
     fun deletedAgentIds(serverId: ServerId): Set<String> =
         deletedAgentIdsByServerId.value[serverId.value.trim()].orEmpty()
+
+    /**
+     * Whether [memberId] is a known deleted agent on [serverId] (from `GET /api/agents`
+     * `deletedAt`, incremental sync `agent` rows, or in-process [markAgentDeleted]).
+     */
+    @RaftCoreInternalApi fun isDeletedAgent(serverId: ServerId?, memberId: String?): Boolean {
+        val cleanServerId = serverId?.value.normalizedServerMembersId() ?: return false
+        val cleanMemberId = memberId.normalizedServerMembersId() ?: return false
+        if (cleanMemberId in deletedAgentIdsByServerId.value[cleanServerId].orEmpty()) return true
+        val current = _state.value
+        if (cleanMemberId in current.deletedAgentIdsByServerId[cleanServerId].orEmpty()) return true
+        if (cleanMemberId in current.deletedAgentProfilesByServerId[cleanServerId].orEmpty()) return true
+        val profile = currentScopedMemberProfileResolution(ServerId(cleanServerId), cleanMemberId).profile
+        return profile?.kind == MemberKind.Agent &&
+            (!profile.agentDeletedAt.isNullOrBlank() || profile.membershipStatus.equals("deleted", ignoreCase = true))
+    }
+
+    @RaftCoreInternalApi fun isDeletedAgentFlow(serverId: ServerId?, memberId: String?): Flow<Boolean> {
+        val cleanServerId = serverId?.value.normalizedServerMembersId()?.let(::ServerId) ?: return flowOf(false)
+        val cleanMemberId = memberId.normalizedServerMembersId() ?: return flowOf(false)
+        return combine(state, deletedAgentIdsFlow(cleanServerId), channelMembersOwnerFlow(cleanServerId)) { _, _, _ ->
+            isDeletedAgent(cleanServerId, cleanMemberId)
+        }.distinctUntilChanged()
+    }
+
+    /** Records deleted agent rows (e.g. from incremental sync `GET /api/sync/changes`). */
+    @RaftCoreInternalApi suspend fun recordDeletedAgents(
+        serverId: ServerId,
+        deletedAgents: List<MemberProfile>,
+    ) {
+        val serverKey = serverId.value.normalizedServerMembersId() ?: return
+        mutex.withLock {
+            mergeDeletedAgentsIntoState(serverKey, deletedAgents)
+        }
+    }
 
     /**
      * Presence-free member directory entry for [serverId]. Use this for callers that only read
@@ -2242,6 +2287,10 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         if (liveChannelMember != null) {
             return SharedServerMembersState.ResolvedMemberProfile(liveChannelMember, authoritative = true)
         }
+        val deletedAgent = current.deletedAgentProfilesByServerId[cleanServerId]?.get(cleanMemberId)
+        if (deletedAgent != null) {
+            return SharedServerMembersState.ResolvedMemberProfile(deletedAgent, authoritative = true)
+        }
         val standInChannelMember =
             slices
                 .asSequence()
@@ -2691,10 +2740,35 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         val serverKey = serverId.value.trim()
         val agentKey = agentId.value.trim()
         if (serverKey.isBlank() || agentKey.isBlank()) return false
+        val priorProfile =
+            _state.value.resolveMemberProfile(ServerId(serverKey), agentKey).profile
+                ?.takeIf { it.kind == MemberKind.Agent }
         deletedAgentIdsByServerId.update { current ->
             current + (serverKey to (current[serverKey].orEmpty() + agentKey))
         }
-        return removeMember(serverId = ServerId(serverKey), memberId = MemberId(agentKey), memberKind = MemberKind.Agent)
+        val removed = removeMember(serverId = ServerId(serverKey), memberId = MemberId(agentKey), memberKind = MemberKind.Agent)
+        _state.update { current ->
+            val nextIds = current.deletedAgentIdsByServerId[serverKey].orEmpty() + agentKey
+            val nextProfiles =
+                if (priorProfile != null) {
+                    val deletedProfile =
+                        priorProfile.copy(
+                            agentDeletedAt = priorProfile.agentDeletedAt?.takeIf { it.isNotBlank() } ?: "deleted",
+                            membershipStatus = "deleted",
+                            presence = Presence.Offline,
+                            agentStatus = null,
+                        )
+                    current.deletedAgentProfilesByServerId +
+                        (serverKey to (current.deletedAgentProfilesByServerId[serverKey].orEmpty() + (agentKey to deletedProfile)))
+                } else {
+                    current.deletedAgentProfilesByServerId
+                }
+            current.copy(
+                deletedAgentIdsByServerId = current.deletedAgentIdsByServerId + (serverKey to nextIds),
+                deletedAgentProfilesByServerId = nextProfiles,
+            )
+        }
+        return removed
     }
 
     /**
@@ -3195,13 +3269,16 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                             outcome = "not_loaded"
                             return@withLock null
                         }
+                val (deletedAgents, rawActiveAgents) =
+                    agents
+                        .filter { it.kind == MemberKind.Agent }
+                        .filterServerRosterMembers(key)
+                        .partition { !it.agentDeletedAt.isNullOrBlank() || it.membershipStatus.equals("deleted", ignoreCase = true) }
                 val fetched =
                     authoritativeProfilesForPublication(
                         key = key,
                         profiles =
-                            agents
-                                .filter { it.kind == MemberKind.Agent }
-                                .filterServerRosterMembers(key)
+                            rawActiveAgents
                                 .filterDeletedAgents(key)
                                 .resolveComputerLabels(entry.members.knownComputerNames())
                     )
@@ -3211,13 +3288,14 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                     profiles = fetched,
                     completesRosterRefill = true,
                     freshRoster = loadResult.startedByCaller,
-                    filteredOut = agents.rosterPresenceFilteredOut(fetched)
+                    filteredOut = rawActiveAgents.rosterPresenceFilteredOut(fetched)
                 )
                 var current = false
                 val snapshot =
                     processCore.commitAgentsIfCurrent(loadResult) {
                         current = true
                         val byId = fetched.associateBy { it.id.value.trim() }
+                        mergeDeletedAgentsIntoState(key, deletedAgents, activeAgentIds = byId.keys)
                         // Agents keep their roster position; gone ones leave, new ones join at the end.
                         val kept =
                             entry.members.mapNotNull { member ->
@@ -3991,6 +4069,10 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                     // caller must still project the roster's current status, or every agent stays
                     // "offline" until its next realtime event (Hands f75b5d1c, server switch).
                     val unchanged = processResult.result
+                    if (unchanged is DataResult.Content && unchanged.data.deletedAgents.isNotEmpty()) {
+                        val normalizedKey = unchanged.data.server.id.value.trim().ifBlank { key }
+                        mergeDeletedAgentsIntoState(normalizedKey, unchanged.data.deletedAgents)
+                    }
                     if (rosterPresenceRequestForResult != null && unchanged is DataResult.Content) {
                         val normalizedKey = unchanged.data.server.id.value.trim().ifBlank { key }
                         applyAuthoritativeRosterPresence(
@@ -4071,6 +4153,13 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                                     errorCode = null
                                 )
                             )
+                            val activeAgentIds =
+                                snapshot.members
+                                    .asSequence()
+                                    .filter { it.kind == MemberKind.Agent }
+                                    .mapNotNull { it.id.value.normalizedServerMembersId() }
+                                    .toSet()
+                            mergeDeletedAgentsIntoState(normalizedKey, result.data.deletedAgents, activeAgentIds = activeAgentIds)
                             if (normalizedKey != key) removeEntry(key)
                             if (normalizedKey == key) durableSnapshot = snapshot
                             logger(
@@ -5524,7 +5613,9 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                     profileCacheByServerId = current.profileCacheByServerId - victimSet,
                     authoritativeProfileCacheIdsByServerId = current.authoritativeProfileCacheIdsByServerId - victimSet,
                     channelMemberSlices = current.channelMemberSlices.filterKeys { it.serverId !in victimSet },
-                    memberSuggestionSlices = current.memberSuggestionSlices.filterKeys { it.serverId !in victimSet }
+                    memberSuggestionSlices = current.memberSuggestionSlices.filterKeys { it.serverId !in victimSet },
+                    deletedAgentProfilesByServerId = current.deletedAgentProfilesByServerId - victimSet,
+                    deletedAgentIdsByServerId = current.deletedAgentIdsByServerId - victimSet,
                 )
             }
         pruneChannelPeerPresenceTransports()
@@ -5628,7 +5719,9 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                         profileCacheByServerId = current.profileCacheByServerId - key,
                         authoritativeProfileCacheIdsByServerId = current.authoritativeProfileCacheIdsByServerId - key,
                         channelMemberSlices = current.channelMemberSlices.filterKeys { it.serverId != key },
-                        memberSuggestionSlices = current.memberSuggestionSlices.filterKeys { it.serverId != key }
+                        memberSuggestionSlices = current.memberSuggestionSlices.filterKeys { it.serverId != key },
+                        deletedAgentProfilesByServerId = current.deletedAgentProfilesByServerId - key,
+                        deletedAgentIdsByServerId = current.deletedAgentIdsByServerId - key,
                     )
                 }
             pruneChannelPeerPresenceTransports()
@@ -5667,13 +5760,16 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
             current.entriesByServerId.filterValues { entry ->
                 ownedBySuccessor(entry.ownerEnvironmentId, entry.ownerAccountId, entry.ownerWriteGeneration)
             }
+        deletedAgentIdsByServerId.update { existing -> existing.filterKeys { it in keptEntries.keys } }
         _state.value =
             SharedServerMembersState(
                 entriesByServerId = keptEntries,
                 channelMemberSlices =
                     current.channelMemberSlices.filter { (scope, slice) ->
                         ownedBySuccessor(scope.environmentId, scope.accountId, slice.ownerWriteGeneration)
-                    }
+                    },
+                deletedAgentProfilesByServerId = current.deletedAgentProfilesByServerId.filterKeys { it in keptEntries.keys },
+                deletedAgentIdsByServerId = current.deletedAgentIdsByServerId.filterKeys { it in keptEntries.keys },
             )
         synchronized(channelMemberObserversLock) { channelMembersFreshnessCoordinator }?.cancelWhere { scope ->
             environment == null ||
@@ -5730,6 +5826,7 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
      * 404). The cached roster must not paint again. Caller holds [mutex].
      */
     private fun removeLostAccessRoster(key: String, binding: SharedServerChannelMembersOwnerBinding) {
+        deletedAgentIdsByServerId.update { it - key }
         removeEntry(key)
         jointActors?.clearServer(ServerId(key))
         publishedProcessVersionsByOwner.remove(binding)
@@ -5746,7 +5843,105 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                 entriesByServerId = _state.value.entriesByServerId - key,
                 profileCacheByServerId = _state.value.profileCacheByServerId - key,
                 authoritativeProfileCacheIdsByServerId = _state.value.authoritativeProfileCacheIdsByServerId - key,
+                deletedAgentProfilesByServerId = _state.value.deletedAgentProfilesByServerId - key,
+                deletedAgentIdsByServerId = _state.value.deletedAgentIdsByServerId - key,
             )
+    }
+
+    private fun mergeDeletedAgentsIntoState(
+        serverKey: String,
+        deletedAgents: List<MemberProfile>,
+        activeAgentIds: Set<String> = emptySet(),
+    ) {
+        val localDeletedIds = deletedAgentIdsByServerId.value[serverKey].orEmpty()
+        val liveIdsToClear = activeAgentIds.filterTo(hashSetOf()) { it !in localDeletedIds }
+        val normalizedDeleted =
+            deletedAgents
+                .asSequence()
+                .filter { it.kind == MemberKind.Agent }
+                .toList()
+                .filterServerRosterMembers(serverKey)
+                .mapNotNull { profile ->
+                    val agentKey = profile.id.value.normalizedServerMembersId() ?: return@mapNotNull null
+                    agentKey to
+                        profile.copy(
+                            agentDeletedAt = profile.agentDeletedAt?.takeIf { it.isNotBlank() } ?: "deleted",
+                            membershipStatus = "deleted",
+                            presence = Presence.Offline,
+                            agentStatus = null,
+                        )
+                }
+                .toMap()
+        if (normalizedDeleted.isEmpty() && liveIdsToClear.isEmpty()) return
+        if (normalizedDeleted.isNotEmpty()) {
+            presenceWrite(ServerId(serverKey))?.let { write ->
+                normalizedDeleted.keys.forEach { deletedId ->
+                    presenceRegistry.evict(
+                        owner = write.owner,
+                        memberId = deletedId,
+                        writeGeneration = write.writeGeneration,
+                    )
+                }
+            }
+        }
+        _state.update { current ->
+            val priorProfiles = current.deletedAgentProfilesByServerId[serverKey].orEmpty()
+            val priorIds = current.deletedAgentIdsByServerId[serverKey].orEmpty()
+            val nextServerProfiles = (priorProfiles - liveIdsToClear) + normalizedDeleted
+            val nextServerIds = (priorIds - liveIdsToClear) + normalizedDeleted.keys
+            val deletedKeys = normalizedDeleted.keys
+            val existingProfileCache = current.profileCacheByServerId[serverKey]
+            val nextProfileCache =
+                if (deletedKeys.isNotEmpty() && existingProfileCache != null && deletedKeys.any { it in existingProfileCache }) {
+                    val remaining = existingProfileCache - deletedKeys
+                    if (remaining.isEmpty()) {
+                        current.profileCacheByServerId - serverKey
+                    } else {
+                        current.profileCacheByServerId + (serverKey to remaining)
+                    }
+                } else {
+                    current.profileCacheByServerId
+                }
+            val existingAuthIds = current.authoritativeProfileCacheIdsByServerId[serverKey]
+            val nextAuthIds =
+                if (deletedKeys.isNotEmpty() && existingAuthIds != null && deletedKeys.any { it in existingAuthIds }) {
+                    val remaining = existingAuthIds - deletedKeys
+                    if (remaining.isEmpty()) {
+                        current.authoritativeProfileCacheIdsByServerId - serverKey
+                    } else {
+                        current.authoritativeProfileCacheIdsByServerId + (serverKey to remaining)
+                    }
+                } else {
+                    current.authoritativeProfileCacheIdsByServerId
+                }
+            if (
+                nextServerProfiles == priorProfiles &&
+                nextServerIds == priorIds &&
+                nextProfileCache === current.profileCacheByServerId &&
+                nextAuthIds === current.authoritativeProfileCacheIdsByServerId
+            ) {
+                current
+            } else {
+                val nextProfilesByServer =
+                    if (nextServerProfiles.isEmpty()) {
+                        current.deletedAgentProfilesByServerId - serverKey
+                    } else {
+                        current.deletedAgentProfilesByServerId + (serverKey to nextServerProfiles)
+                    }
+                val nextIdsByServer =
+                    if (nextServerIds.isEmpty()) {
+                        current.deletedAgentIdsByServerId - serverKey
+                    } else {
+                        current.deletedAgentIdsByServerId + (serverKey to nextServerIds)
+                    }
+                current.copy(
+                    profileCacheByServerId = nextProfileCache,
+                    authoritativeProfileCacheIdsByServerId = nextAuthIds,
+                    deletedAgentProfilesByServerId = nextProfilesByServer,
+                    deletedAgentIdsByServerId = nextIdsByServer,
+                )
+            }
+        }
     }
 
     private fun currentPresenceTransport(serverId: ServerId): ProcessPresenceTransportEpoch? =
@@ -5839,8 +6034,12 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         }
     }
 
-    private fun MemberProfile.isDeletedAgentProfile(serverKey: String): Boolean =
-        kind == MemberKind.Agent && id.value.trim() in deletedAgentIdsByServerId.value[serverKey].orEmpty()
+    private fun MemberProfile.isDeletedAgentProfile(serverKey: String): Boolean {
+        if (kind != MemberKind.Agent) return false
+        val agentKey = id.value.trim()
+        return agentKey in deletedAgentIdsByServerId.value[serverKey].orEmpty() ||
+            agentKey in _state.value.deletedAgentIdsByServerId[serverKey].orEmpty()
+    }
 }
 
 // task #136: presence replacement rules moved to ProcessMemberPresenceRegistry

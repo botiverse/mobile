@@ -906,7 +906,7 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
                 block = { networkClient.settingsAgents(priority, serverId) },
                 source = "server_agents",
                 mapper = { bodyText ->
-                    parseSharedSettingsAgentsAsMembers(bodyText)
+                    parseSharedSettingsAgentsPartitioned(bodyText)
                         ?: throw IllegalStateException("Agents response missing agent array")
                 }
             )
@@ -925,7 +925,9 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
                 is DataResult.Content -> {
                     val mergeStartedAt = TimeSource.Monotonic.markNow()
                     val machineNames = (machineNameResult as? DataResult.Content)?.data.orEmpty()
-                    val agents = (agentResult as? DataResult.Content)?.data.orEmpty().resolveComputerLabels(machineNames)
+                    val parsedAgents = (agentResult as? DataResult.Content)?.data
+                    val agents = parsedAgents?.active.orEmpty().resolveComputerLabels(machineNames)
+                    val deletedAgents = parsedAgents?.deleted.orEmpty().resolveComputerLabels(machineNames)
                     logAgentsWithoutComputer(logger, serverId, agents)
                     val mergedMembers = (result.data.members + agents).distinctBy { it.memberKey }
                     val mergeMs = mergeStartedAt.elapsedNow().inWholeMilliseconds
@@ -938,7 +940,12 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
                     if (mergedMembers.isEmpty()) {
                         DataResult.Empty(EmptyReason.NoMembers)
                     } else {
-                        DataResult.Content(result.data.copy(members = mergedMembers))
+                        DataResult.Content(
+                            result.data.copy(
+                                members = mergedMembers,
+                                deletedAgents = deletedAgents,
+                            )
+                        )
                     }
                 }
                 else -> result
@@ -946,7 +953,7 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
         mergedResult.logMemberCounts(source = "server_members", serverId = serverId.value, logger = logger)
         logger(
             "repository_agents_merge source=server_agents serverId=${serverId.value} result=${agentResult.memberResultName()} " +
-                "agentsCount=${(agentResult as? DataResult.Content)?.data?.count { it.kind == MemberKind.Agent } ?: 0} " +
+                "agentsCount=${(agentResult as? DataResult.Content)?.data?.active?.count { it.kind == MemberKind.Agent } ?: 0} " +
                 "durationMs=${startedAt.elapsedNow().inWholeMilliseconds}"
         )
         return mergedResult
@@ -961,8 +968,10 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
             block = { networkClient.settingsAgents(priority, serverId) },
             source = "server_agents_only",
             mapper = { bodyText ->
-                parseSharedSettingsAgentsAsMembers(bodyText)
-                    ?: throw IllegalStateException("Agents response missing agent array")
+                val parsed =
+                    parseSharedSettingsAgentsPartitioned(bodyText)
+                        ?: throw IllegalStateException("Agents response missing agent array")
+                parsed.active + parsed.deleted
             }
         )
     }

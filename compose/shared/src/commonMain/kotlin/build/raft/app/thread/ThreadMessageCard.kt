@@ -2586,7 +2586,8 @@ private fun ThreadMessageCardContent(
                                                 onToggleReaction = if (writeActionsEnabled) onToggleReaction else null,
                                                 showReactionReactors = showReactionReactors,
                                                 onShowQuickReactions =
-                                                    if (quickReactionsEnabled && writeActionsEnabled) onShowQuickReactions else null
+                                                    if (quickReactionsEnabled && writeActionsEnabled) onShowQuickReactions else null,
+                                                memberAvatarResolver = memberAvatarResolver,
                                             )
                                         }
                                     }

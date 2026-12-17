@@ -5,6 +5,7 @@ import androidx.compose.runtime.Stable
 
 import build.raft.app.LocalTaskConversationHeadRow
 import build.raft.app.resources.*
+import build.raft.app.rememberTaskAssigneeChipOrLegacyLabel
 import build.raft.app.settings.iconName
 import build.raft.app.sharedTaskStatusChipMeta
 import build.raft.app.statusMenuChoices
@@ -984,6 +985,8 @@ internal fun ThreadTaskDetailDialog(
     task: TaskSummary,
     assigneeOptions: List<MemberProfile>,
     agentStatusResolver: RaftAgentStatusResolver = EmptyRaftAgentStatusResolver,
+    serverId: String? = null,
+    memberAvatarResolver: RaftMemberAvatarResolver? = null,
     onDismiss: () -> Unit,
     onStatusSelect: (String) -> Unit,
     onAssigneeSelect: (MemberProfile?) -> Unit
@@ -1078,9 +1081,15 @@ internal fun ThreadTaskDetailDialog(
                             style = RaftType.Caption.copy(fontSize = 12.sp, lineHeight = 16.sp),
                             color = RaftColor.TextMutedGray
                         )
+                        val assigneeChipLabel =
+                            rememberTaskAssigneeChipOrLegacyLabel(
+                                task = task,
+                                fallbackName = task.assignee?.displayName,
+                                serverId = serverId,
+                                memberAvatarResolver = memberAvatarResolver,
+                            ) ?: unassignedLabel
                         RaftAnchoredMetaChip(
-                            label = task.assignee?.displayName?.let { "@$it" }
-                                ?: unassignedLabel,
+                            label = assigneeChipLabel,
                             iconName = null,
                             color = RaftColor.SurfaceWhite,
                             onClick = { _ -> assigneeMenuOpen = true },

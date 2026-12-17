@@ -58,9 +58,12 @@ import build.raft.app.model.ConversationKind
 import build.raft.designsystem.tokens.RaftUiPalette
 import build.raft.app.data.tasksAssigneeDisplayName
 import build.raft.app.localizedLabel
+import build.raft.app.members.LocalRaftJointActorSurface
 import build.raft.app.members.RaftMemberAvatar
 import build.raft.app.members.RaftMemberAvatarIdentity
+import build.raft.app.members.RaftMemberAvatarResolver
 import build.raft.app.members.localizedLabel
+import build.raft.app.members.rememberRaftJointActor
 import build.raft.app.members.rememberRaftMemberAvatarResolver
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MillisPerDay
@@ -207,6 +210,8 @@ internal fun SharedTasksCompactRow(
     selected: Boolean = false,
     /** Resolved DM peer name for `channelType == "dm"` tasks (`dm:@peer:#N` / `@peer`, slock #17709). */
     dmPeerName: String? = null,
+    memberAvatarResolver: RaftMemberAvatarResolver? = null,
+    agentStatusResolver: RaftAgentStatusResolver? = null,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -249,8 +254,71 @@ internal fun SharedTasksCompactRow(
     val repliesUnread = LocalSharedFollowedTaskUnread.current.rememberShowsConversationUnread(task, fallbackServerId = serverId)
     val waitingCount = LocalToAnswerWaitingIndex.current.waitingInTask(task)
     val statusLabel = task.status.localizedLabel()
+    val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+    val rawAssignee = task.assignee?.takeIf { showAssignee }
+    val membersStore =
+        if (rawAssignee != null && (memberAvatarResolver == null || agentStatusResolver == null)) {
+            remember { RaftSharedStoreRegistry.currentOrNull()?.serverMembersStore }
+        } else {
+            null
+        }
+    val baseAvatarResolver =
+        if (rawAssignee != null) {
+            memberAvatarResolver ?: rememberRaftMemberAvatarResolver(cleanServerId, membersStore)
+        } else {
+            null
+        }
+    val onJointChannel =
+        parseConversationKindOrNull(task.channelType) == ConversationKind.Joint ||
+            (baseAvatarResolver?.jointSurface == true) ||
+            LocalRaftJointActorSurface.current
+    val assigneeAvatarResolver =
+        baseAvatarResolver?.let { resolver ->
+            remember(resolver, onJointChannel) { resolver.forJointSurface(onJointChannel) }
+        }
+    val isViewerAssignee =
+        rawAssignee != null &&
+            viewerId != null &&
+            rawAssignee.kind == MemberKind.Human &&
+            rawAssignee.id.value == viewerId
+    val assigneeJointActor =
+        if (rawAssignee != null && assigneeAvatarResolver != null) {
+            rememberRaftJointActor(
+                memberAvatarResolver = assigneeAvatarResolver,
+                kind = rawAssignee.kind,
+                memberId = rawAssignee.id.value,
+                enabled = onJointChannel && !isViewerAssignee,
+            )
+        } else {
+            null
+        }
+    val assigneeDeletedAgent =
+        if (rawAssignee != null && assigneeAvatarResolver != null) {
+            rememberTaskAssigneeIsDeletedAgent(
+                assigneeKind = rawAssignee.kind,
+                assigneeId = rawAssignee.id.value,
+                memberAvatarResolver = assigneeAvatarResolver,
+                carriedDeletedAt = rawAssignee.agentDeletedAt,
+                jointActor = assigneeJointActor,
+            )
+        } else {
+            false
+        }
     val assigneeName = task.tasksAssigneeDisplayName()
-    val assignee = task.assignee?.takeIf { showAssignee && assigneeName != null }
+    val resolvedAssigneeLabel =
+        if (rawAssignee != null) {
+            resolveTaskAssigneeDisplayName(
+                assigneeIsViewer = isViewerAssignee,
+                viewerLabel = stringResource(Res.string.thread_author_you),
+                isDeletedAgent = assigneeDeletedAgent,
+                deletedAgentLabel = stringResource(Res.string.tasks_assignee_deleted_agent),
+                assigneeName = assigneeName,
+                jointActor = assigneeJointActor,
+            ).takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+    val assignee = rawAssignee?.takeIf { resolvedAssigneeLabel != null }
     val showUnassignedText = showAssignee && showUnassigned && assignee == null
     val iconOnlyStatus = showStatus && showChannel && narrow
     val showChevron = variant == SharedTasksCompactRowVariant.Plain
@@ -395,14 +463,21 @@ internal fun SharedTasksCompactRow(
                             },
                         assignee =
                             when {
-                                assignee != null -> {
+                                assignee != null && assigneeAvatarResolver != null -> {
                                     {
                                         SharedTasksCompactAssignee(
                                             task = task,
-                                            displayName = assigneeName.orEmpty(),
-                                            viewerId = viewerId,
-                                            serverId = serverId,
+                                            label = resolvedAssigneeLabel.orEmpty(),
+                                            isViewer = isViewerAssignee,
+                                            isDeletedAgent = assigneeDeletedAgent,
+                                            serverId = cleanServerId,
                                             cutoutColor = avatarCutout,
+                                            memberAvatarResolver = assigneeAvatarResolver,
+                                            agentStatusResolver =
+                                                agentStatusResolver
+                                                    ?: remember(membersStore, cleanServerId) {
+                                                        raftScopedAgentStatusResolver(membersStore, cleanServerId)
+                                                    },
                                         )
                                     }
                                 }
@@ -512,23 +587,17 @@ private fun SharedTasksCompactStatusDotChip(
 @Composable
 private fun SharedTasksCompactAssignee(
     task: TaskSummary,
-    displayName: String,
-    viewerId: String?,
+    label: String,
+    isViewer: Boolean,
+    isDeletedAgent: Boolean,
     serverId: String?,
     cutoutColor: Color,
+    memberAvatarResolver: RaftMemberAvatarResolver,
+    agentStatusResolver: RaftAgentStatusResolver,
 ) {
     val assignee = task.assignee ?: return
-    val isViewer = viewerId != null && assignee.kind == MemberKind.Human && assignee.id.value == viewerId
-    val label = if (isViewer) stringResource(Res.string.thread_author_you) else displayName
-    val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
-    val membersStore = remember { RaftSharedStoreRegistry.currentOrNull()?.serverMembersStore }
-    val memberAvatarResolver = rememberRaftMemberAvatarResolver(cleanServerId, membersStore)
-    val agentStatusResolver =
-        remember(membersStore, cleanServerId) {
-            raftScopedAgentStatusResolver(membersStore, cleanServerId)
-        }
     val agentStatus =
-        if (assignee.kind == MemberKind.Agent) {
+        if (!isDeletedAgent && assignee.kind == MemberKind.Agent) {
             rememberRaftAgentStatusIndicatorState(agentStatusResolver, assignee.id.value)
         } else {
             null
@@ -540,13 +609,14 @@ private fun SharedTasksCompactAssignee(
         modifier = Modifier.testTag(SharedTasksCompactRowTags.Assignee),
         avatar = {
             RaftAvatarWithStatus(
-                statusColor = agentStatus?.color,
+                statusColor = if (isDeletedAgent) null else agentStatus?.color,
                 avatarSize = avatarSize,
                 cutoutColor = cutoutColor,
             ) {
                 RaftMemberAvatar(
-                    identity = RaftMemberAvatarIdentity(assignee.kind, assignee.id.value, serverId = cleanServerId),
+                    identity = RaftMemberAvatarIdentity(assignee.kind, assignee.id.value, serverId = serverId),
                     label = label,
+                    modifier = if (isDeletedAgent) Modifier.raftDeletedAgentAvatar() else Modifier,
                     avatarSize = avatarSize,
                     carriedAvatarWireValue = assignee.avatarWireValueForRenderedAvatar(),
                     resolver = memberAvatarResolver,
