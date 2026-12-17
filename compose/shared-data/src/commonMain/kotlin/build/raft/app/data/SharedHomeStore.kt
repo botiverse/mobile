@@ -106,6 +106,17 @@ private data class HomeNotificationAuthority(
     val canManageMachines: Boolean
 )
 
+/**
+ * Default burst window plus random 0–5 s spread (`1.5s..6.5s`, web `slock#19428` / `#triage:#909`)
+ * for Home realtime `RealtimeRefreshScope.Machines` notification refreshes.
+ */
+@RaftCoreInternalApi fun defaultRealtimeMachineNotificationDelayMillis(): Long =
+    AgentProfileRefreshCoalescer.DEFAULT_WINDOW_MILLIS +
+        kotlin.random.Random.nextLong(
+            0L,
+            ComputersLiveRefreshCoordinator.DEFAULT_REALTIME_MAX_JITTER_MILLIS + 1L,
+        )
+
 @RaftCoreInternalApi class SharedHomeStore(
     private val authStore: RaftAuthSessionStore,
     private var dataSource: SharedHomeDataSource,
@@ -280,6 +291,14 @@ private data class HomeNotificationAuthority(
      * `/servers/unread-summary` refreshes never fire while the process is backgrounded.
      */
     private val appForeground: StateFlow<Boolean> = RaftProcessForegroundGate.foreground,
+    /**
+     * Delay before firing a realtime `RealtimeRefreshScope.Machines` broadcast notification refresh
+     * (`machine:updated`, `machine:status`, `machine:capabilities`, `daemon:status`; web
+     * `slock#19428` / `#triage:#909`). Default `{ 0L }` keeps standalone unit tests deterministic;
+     * production wires [defaultRealtimeMachineNotificationDelayMillis] (`1.5s + 0–5s`) so Home
+     * owners/admins do not hit `GET /servers/:id/machines` in lockstep.
+     */
+    private val realtimeMachineNotificationDelayMillis: () -> Long = { 0L },
 ) : SharedConversationIdentityProvider {
     private val _state = raftStoreState(SharedHomeState(), "SharedHomeStore")
     val state: StateFlow<SharedHomeState> = _state.asStateFlow()
@@ -350,6 +369,9 @@ private data class HomeNotificationAuthority(
     private var serverOrderLoadJob: Job? = null
     private var notificationRequestGeneration: Long = 0L
     private val notificationOwnerLock = SynchronizedObject()
+    private var pendingRealtimeMachineNotificationsJob: Job? = null
+    private var activeRealtimeMachineNotificationsJob: Job? = null
+    private var pendingMachineNotificationsOnVisible: Boolean = false
     private val contentByServer = linkedMapOf<ServerId, SharedHomeContentState.Content>()
     private val serverDrawerLoadJobs = linkedMapOf<ServerId, Job>()
     private val serverDrawerRequestGenerations = linkedMapOf<ServerId, Long>()
@@ -2430,7 +2452,21 @@ private data class HomeNotificationAuthority(
         val current = _state.value
         if (homeSurfaceVisible == visible) return
         homeSurfaceVisible = visible
-        if (!visible) return
+        if (!visible) {
+            val cancelledPending =
+                synchronized(notificationOwnerLock) {
+                    val pendingJob = pendingRealtimeMachineNotificationsJob
+                    pendingRealtimeMachineNotificationsJob = null
+                    if (pendingJob?.isPendingOrActive() == true) {
+                        pendingMachineNotificationsOnVisible = true
+                        pendingJob
+                    } else {
+                        null
+                    }
+                }
+            cancelledPending?.cancel()
+            return
+        }
         // Task #164: a recovery read skipped while Home was hidden runs now.
         if (_state.value.unreadStale) {
             if (unreadStaleRecovery.armed) {
@@ -2462,6 +2498,7 @@ private data class HomeNotificationAuthority(
                             homeRealtimeDirty = false
                         )
                     )
+                    flushPendingMachineNotificationsIfVisible()
                     return
                 }
                 val nextSwitch = current.serverSwitchState.refresh()
@@ -2489,9 +2526,11 @@ private data class HomeNotificationAuthority(
                 )
             )
             followedThreadUnreadRefresh.flushIfPending()
+            flushPendingMachineNotificationsIfVisible()
             return
         }
         followedThreadUnreadRefresh.flushIfPending()
+        flushPendingMachineNotificationsIfVisible()
     }
 
     private fun markHomeRealtimeDirty(serverId: ServerId, reason: String) {
@@ -3257,8 +3296,8 @@ private data class HomeNotificationAuthority(
             RealtimeRefreshScope.Machines -> {
                 diagnosticsLogger("home_realtime_refresh_lightweight scope=${event.scope} reason=${event.reason}")
                 // Off the live realtime apply path (see DirectMessageCreated in applyRealtimeEvent);
-                // loadNotifications guards its own publication by request generation and authority.
-                scope.launch { loadNotifications() }
+                // coalesced + jittered for broadcast storms (#triage:#909 / slock#19428).
+                scheduleRealtimeMachineNotificationsRefresh(event.reason)
             }
             RealtimeRefreshScope.Home,
             RealtimeRefreshScope.ChannelMembers,
@@ -4905,8 +4944,119 @@ private data class HomeNotificationAuthority(
         )
     }
 
+    private fun isThrottledRealtimeMachineNotificationReason(reason: String?): Boolean {
+        val normalized = reason?.trim().orEmpty()
+        return normalized != "sync_changes" &&
+            normalized != build.raft.app.data.realtime.RealtimeSocketEvents.ComputerUpgradeProgress &&
+            normalized != build.raft.app.data.realtime.RealtimeSocketEvents.ComputerUpgradeDone &&
+            normalized != build.raft.app.data.realtime.RealtimeSocketEvents.MachineUpgradeRequest
+    }
+
+    private fun Job.isPendingOrActive(): Boolean = !isCompleted && !isCancelled
+
+    private fun scheduleRealtimeMachineNotificationsRefresh(reason: String?) {
+        launchRealtimeMachineNotificationsRefresh(throttled = isThrottledRealtimeMachineNotificationReason(reason))
+    }
+
+    private fun launchRealtimeMachineNotificationsRefresh(throttled: Boolean) {
+        var toCancel: Job? = null
+        val toStart =
+            synchronized(notificationOwnerLock) {
+                val existingPending = pendingRealtimeMachineNotificationsJob
+                val existingPendingActive = existingPending?.isPendingOrActive() == true
+                if (throttled && existingPendingActive) {
+                    null
+                } else {
+                    if (existingPendingActive) {
+                        toCancel = existingPending
+                        pendingRealtimeMachineNotificationsJob = null
+                    }
+                    val delayMillis =
+                        if (throttled) realtimeMachineNotificationDelayMillis().coerceAtLeast(0L) else 0L
+                    lateinit var scheduled: Job
+                    scheduled =
+                        scope.launch(start = CoroutineStart.LAZY) {
+                            var promotedToActive = false
+                            try {
+                                if (delayMillis > 0L) {
+                                    delay(delayMillis)
+                                }
+                                val shouldRun =
+                                    synchronized(notificationOwnerLock) {
+                                        if (scheduled.isActive && pendingRealtimeMachineNotificationsJob === scheduled) {
+                                            pendingRealtimeMachineNotificationsJob = null
+                                            if (homeSurfaceVisible) {
+                                                activeRealtimeMachineNotificationsJob = scheduled
+                                                promotedToActive = true
+                                                true
+                                            } else {
+                                                pendingMachineNotificationsOnVisible = true
+                                                false
+                                            }
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                if (!shouldRun) return@launch
+                                loadNotifications()
+                            } finally {
+                                synchronized(notificationOwnerLock) {
+                                    if (pendingRealtimeMachineNotificationsJob === scheduled) {
+                                        pendingRealtimeMachineNotificationsJob = null
+                                    }
+                                    if (promotedToActive && activeRealtimeMachineNotificationsJob === scheduled) {
+                                        activeRealtimeMachineNotificationsJob = null
+                                    }
+                                }
+                            }
+                        }
+                    if (scheduled.isPendingOrActive()) {
+                        pendingRealtimeMachineNotificationsJob = scheduled
+                        scheduled
+                    } else {
+                        null
+                    }
+                }
+            }
+        toCancel?.cancel()
+        toStart?.start()
+    }
+
+    private fun flushPendingMachineNotificationsIfVisible() {
+        val shouldRefresh =
+            synchronized(notificationOwnerLock) {
+                if (homeSurfaceVisible && pendingMachineNotificationsOnVisible && pendingRealtimeMachineNotificationsJob?.isPendingOrActive() != true) {
+                    pendingMachineNotificationsOnVisible = false
+                    true
+                } else {
+                    false
+                }
+            }
+        if (shouldRefresh) {
+            launchRealtimeMachineNotificationsRefresh(throttled = false)
+        }
+    }
+
+    private fun cancelRealtimeMachineNotificationsLocked(includeActive: Boolean): List<Job> {
+        pendingMachineNotificationsOnVisible = false
+        val jobs = mutableListOf<Job>()
+        pendingRealtimeMachineNotificationsJob?.let(jobs::add)
+        pendingRealtimeMachineNotificationsJob = null
+        if (includeActive) {
+            activeRealtimeMachineNotificationsJob?.let(jobs::add)
+            activeRealtimeMachineNotificationsJob = null
+        }
+        return jobs
+    }
+
     private suspend fun loadNotifications(afterHomeLoad: Boolean = false) {
-        val requestGeneration = beginNotificationRequest()
+        val (requestGeneration, cancelledPending) =
+            synchronized(notificationOwnerLock) {
+                val cancelled = cancelRealtimeMachineNotificationsLocked(includeActive = false)
+                notificationRequestGeneration += 1L
+                notificationRequestGeneration to cancelled
+            }
+        cancelledPending.forEach { it.cancel() }
         val requestAuthority = authStore.readSession().notificationAuthority()
         val result =
             if (afterHomeLoad) dataSource.loadNotificationsAfterHomeLoad() else dataSource.loadNotifications()
@@ -4946,33 +5096,35 @@ private data class HomeNotificationAuthority(
         }
     }
 
-    private fun beginNotificationRequest(): Long =
-        synchronized(notificationOwnerLock) {
-            notificationRequestGeneration += 1L
-            notificationRequestGeneration
-        }
-
     private fun supersedeNotificationRequests() {
-        synchronized(notificationOwnerLock) {
-            notificationRequestGeneration += 1L
-        }
+        val jobsToCancel =
+            synchronized(notificationOwnerLock) {
+                notificationRequestGeneration += 1L
+                cancelRealtimeMachineNotificationsLocked(includeActive = true)
+            }
+        jobsToCancel.forEach { it.cancel() }
     }
 
     private fun reconcileNotificationAuthority(
         session: StoredAuthSession?,
         targetServerId: String?
     ) {
-        synchronized(notificationOwnerLock) {
-            notificationRequestGeneration += 1L
-            val currentServerId =
-                (_state.value.content as? SharedHomeContentState.Content)?.snapshot?.server?.id?.value
-            val authority = session.notificationAuthority(targetServerId)
-            if (currentServerId == authority.serverId && authority.canManageMachines) return@synchronized
-            val retained = _state.value.notifications.filterNot { it.id.isMachineHomeNotificationId() }
-            if (retained != _state.value.notifications) {
-                reduceState(_state.value.copy(notifications = retained))
+        val jobsToCancel =
+            synchronized(notificationOwnerLock) {
+                notificationRequestGeneration += 1L
+                val cancelled = cancelRealtimeMachineNotificationsLocked(includeActive = true)
+                val currentServerId =
+                    (_state.value.content as? SharedHomeContentState.Content)?.snapshot?.server?.id?.value
+                val authority = session.notificationAuthority(targetServerId)
+                if (currentServerId != authority.serverId || !authority.canManageMachines) {
+                    val retained = _state.value.notifications.filterNot { it.id.isMachineHomeNotificationId() }
+                    if (retained != _state.value.notifications) {
+                        reduceState(_state.value.copy(notifications = retained))
+                    }
+                }
+                cancelled
             }
-        }
+        jobsToCancel.forEach { it.cancel() }
     }
 
     private fun StoredAuthSession?.notificationAuthority(
@@ -7957,7 +8109,8 @@ class SharedHomeViewModel(
                 archiveChannel = archiveChannel,
                 pinUpdateFailureCallback = pinUpdateFailureCallback,
                 pinUpdateFailureWithTraceCallback = pinUpdateFailureWithTraceCallback,
-                persistSlices = persistSlices
+                persistSlices = persistSlices,
+                realtimeMachineNotificationDelayMillis = ::defaultRealtimeMachineNotificationDelayMillis,
             )
         }
     private val store: SharedHomeStore by storeDelegate

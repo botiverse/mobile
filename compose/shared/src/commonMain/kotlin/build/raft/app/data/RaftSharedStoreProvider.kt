@@ -2915,6 +2915,12 @@ internal class RaftSharedStoreProvider private constructor(
             },
             syncChangesPullAllowed = ::syncChangesPullAllowed,
             pullSyncChanges = ::pullSyncChangesSucceeded,
+            realtimeJitterMillis = {
+                kotlin.random.Random.nextLong(
+                    0L,
+                    ComputersLiveRefreshCoordinator.DEFAULT_REALTIME_MAX_JITTER_MILLIS + 1L,
+                )
+            },
             logger = sharedInfoLogger("SlockComputers", "computers_live_refresh"),
         )
     }
@@ -5562,6 +5568,7 @@ internal class RaftSharedStoreProvider private constructor(
                 },
                 // Identity first: the hint slice attaches to the durable content it restores.
                 persistSlices = listOf(homeIdentityPersistSlice, homeRowHintPersistSlice),
+                realtimeMachineNotificationDelayMillis = ::defaultRealtimeMachineNotificationDelayMillis,
                 shouldSuppressCachedPersistRestore = { accountId, serverId ->
                     val environmentId = apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
                     environmentId.isNotBlank() &&
@@ -6920,6 +6927,7 @@ internal class RaftSharedStoreProvider private constructor(
                                             serverId = serverId,
                                             reason = "foreground_reconcile",
                                             coalesceFreshWithin = RECENT_LIVE_STATUS_REFRESH_COALESCE_WINDOW,
+                                            notStartedBefore = returnBoundary,
                                         )
                                     }
                                     launch {

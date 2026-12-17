@@ -1170,6 +1170,205 @@ class ComputersLiveRefreshCoordinatorTest {
             assertEquals(listOf("realtime_machine:status", "freshness_foreground"), refreshReasons)
         }
 
+    @Test
+    fun realtimeBroadcastJitterSpreadsMachineUpdatesAndCoalescesBurst() =
+        runTest {
+            val api = ScriptedMachinesApi()
+            val computersStore =
+                SharedComputersStore(
+                    computersApiClient = RaftComputersApiClient(api),
+                    scope = backgroundScope,
+                )
+            computersStore.ensureComputerPickerForServer("server-1")
+
+            val refreshLog = mutableListOf<Pair<Long, String>>()
+            var jitterDraws = 0
+            val coordinator =
+                ComputersLiveRefreshCoordinator(
+                    scope = backgroundScope,
+                    loadedOrObservedServerIds = { computersStore.loadedOrObservedServerIds() },
+                    hasLoadedOrObservedServer = computersStore::hasLoadedOrObservedServer,
+                    hasActiveObservers = computersStore::hasActiveObservers,
+                    refreshMachines = { _, reason, _, _ ->
+                        refreshLog += testScheduler.currentTime to reason
+                        true
+                    },
+                    windowMillis = 1_500L,
+                    minRefreshIntervalMillis = 15_000L,
+                    realtimeJitterMillis = {
+                        jitterDraws += 1
+                        3_400L
+                    },
+                    timeSource = testScheduler.timeSource,
+                )
+
+            // First machine:updated waits window (1.5s) + jitter (3.4s) = 4.9s.
+            coordinator.onMachinesRealtimeEvent("server-1", "machine:updated")
+            assertEquals(1, jitterDraws)
+            advanceTimeBy(1_500L)
+            runCurrent()
+            assertEquals(emptyList(), refreshLog, "jitter spreads machine:updated past the bare 1.5s window")
+
+            // Follow-up broadcast events join the waiting read without re-drawing jitter or pushing it back.
+            coordinator.onMachinesRealtimeEvent("server-1", "machine:status")
+            advanceTimeBy(3_399L)
+            runCurrent()
+            assertEquals(1, jitterDraws)
+            assertEquals(emptyList(), refreshLog)
+
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(listOf(4_900L to "realtime_machine:status"), refreshLog)
+        }
+
+    @Test
+    fun interactiveUpgradeEventsBypassAndPromoteJitteredMachineUpdateWait() =
+        runTest {
+            val api = ScriptedMachinesApi()
+            val computersStore =
+                SharedComputersStore(
+                    computersApiClient = RaftComputersApiClient(api),
+                    scope = backgroundScope,
+                )
+            computersStore.ensureComputerPickerForServer("server-1")
+
+            val refreshLog = mutableListOf<Pair<Long, String>>()
+            var jitterDraws = 0
+            val coordinator =
+                ComputersLiveRefreshCoordinator(
+                    scope = backgroundScope,
+                    loadedOrObservedServerIds = { computersStore.loadedOrObservedServerIds() },
+                    hasLoadedOrObservedServer = computersStore::hasLoadedOrObservedServer,
+                    hasActiveObservers = computersStore::hasActiveObservers,
+                    refreshMachines = { _, reason, _, _ ->
+                        refreshLog += testScheduler.currentTime to reason
+                        true
+                    },
+                    windowMillis = 1_500L,
+                    minRefreshIntervalMillis = 15_000L,
+                    realtimeJitterMillis = {
+                        jitterDraws += 1
+                        4_000L
+                    },
+                    timeSource = testScheduler.timeSource,
+                )
+
+            // Idle machine:updated waits 1.5s + 4.0s = 5.5s.
+            coordinator.onMachinesRealtimeEvent("server-1", "machine:updated")
+            assertEquals(1, jitterDraws)
+
+            // Interactive upgrade push at t=500ms promotes the jittered wait to prompt 1.5s (t=2000ms) with zero jitter.
+            advanceTimeBy(500L)
+            coordinator.onMachinesRealtimeEvent("server-1", "computer:upgrade:done")
+            assertEquals(1, jitterDraws, "interactive upgrade events must not draw broadcast jitter")
+
+            advanceTimeBy(1_499L)
+            runCurrent()
+            assertEquals(emptyList(), refreshLog)
+
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(listOf(2_000L to "realtime_computer:upgrade:done"), refreshLog)
+
+            // Advancing past the original 5.5s jitter deadline confirms the cancelled job never double-fires.
+            advanceTimeBy(4_000L)
+            runCurrent()
+            assertEquals(1, refreshLog.size)
+        }
+
+    @Test
+    fun interactiveUpgradeWithRemainingUnderWindowJoinsInsteadOfPushingBack() =
+        runTest {
+            val api = ScriptedMachinesApi()
+            val computersStore =
+                SharedComputersStore(
+                    computersApiClient = RaftComputersApiClient(api),
+                    scope = backgroundScope,
+                )
+            computersStore.ensureComputerPickerForServer("server-1")
+
+            val refreshLog = mutableListOf<Pair<Long, String>>()
+            val coordinator =
+                ComputersLiveRefreshCoordinator(
+                    scope = backgroundScope,
+                    loadedOrObservedServerIds = { computersStore.loadedOrObservedServerIds() },
+                    hasLoadedOrObservedServer = computersStore::hasLoadedOrObservedServer,
+                    hasActiveObservers = computersStore::hasActiveObservers,
+                    refreshMachines = { _, reason, _, _ ->
+                        refreshLog += testScheduler.currentTime to reason
+                        true
+                    },
+                    windowMillis = 1_500L,
+                    minRefreshIntervalMillis = 15_000L,
+                    realtimeJitterMillis = { 4_000L },
+                    timeSource = testScheduler.timeSource,
+                )
+
+            // Idle machine:updated scheduled for t = 5,500 ms (1.5s + 4s).
+            coordinator.onMachinesRealtimeEvent("server-1", "machine:updated")
+
+            // At t = 5,000 ms (only 500 ms remaining <= 1,500 ms window), interactive upgrade arrives:
+            // it must join the sooner-firing job at t = 5,500 ms instead of pushing it back to 6,500 ms.
+            advanceTimeBy(5_000L)
+            coordinator.onMachinesRealtimeEvent("server-1", "computer:upgrade:done")
+
+            advanceTimeBy(499L)
+            runCurrent()
+            assertEquals(emptyList(), refreshLog)
+
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(listOf(5_500L to "realtime_computer:upgrade:done"), refreshLog)
+        }
+
+    @Test
+    fun realtimeBroadcastJitterClampsNegativeAndRespectsCooldownFloor() =
+        runTest {
+            val api = ScriptedMachinesApi()
+            val computersStore =
+                SharedComputersStore(
+                    computersApiClient = RaftComputersApiClient(api),
+                    scope = backgroundScope,
+                )
+            computersStore.ensureComputerPickerForServer("server-1")
+
+            val refreshLog = mutableListOf<Pair<Long, String>>()
+            val jitters = ArrayDeque(listOf(-800L, 2_000L))
+            val coordinator =
+                ComputersLiveRefreshCoordinator(
+                    scope = backgroundScope,
+                    loadedOrObservedServerIds = { computersStore.loadedOrObservedServerIds() },
+                    hasLoadedOrObservedServer = computersStore::hasLoadedOrObservedServer,
+                    hasActiveObservers = computersStore::hasActiveObservers,
+                    refreshMachines = { _, reason, _, _ ->
+                        refreshLog += testScheduler.currentTime to reason
+                        true
+                    },
+                    windowMillis = 1_500L,
+                    minRefreshIntervalMillis = 15_000L,
+                    realtimeJitterMillis = { jitters.removeFirst() },
+                    timeSource = testScheduler.timeSource,
+                )
+
+            // Negative jitter clamps to 0 ms -> fires at bare windowMillis (t = 1,500 ms).
+            coordinator.onMachinesRealtimeEvent("server-1", "machine:updated")
+            advanceTimeBy(1_500L)
+            runCurrent()
+            assertEquals(listOf(1_500L to "realtime_machine:updated"), refreshLog)
+
+            // Event 2 s into the 15 s cooldown has 13 s remaining, which beats 1.5s + 2s jitter (3.5s) via maxOf.
+            advanceTimeBy(2_000L)
+            coordinator.onMachinesRealtimeEvent("server-1", "machine:updated")
+            advanceTimeBy(12_999L)
+            runCurrent()
+            assertEquals(1, refreshLog.size)
+
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(2, refreshLog.size)
+            assertEquals(16_500L to "realtime_machine:updated", refreshLog.last())
+        }
+
     private class SwitchingAuthSessionStore(
         initial: StoredAuthSession,
         private val inner: InMemoryRaftAuthSessionStore = InMemoryRaftAuthSessionStore(initial),

@@ -62,6 +62,14 @@ import kotlin.time.TimeSource
     private val pullSyncChanges: suspend (serverId: String, trigger: String) -> Boolean = { _, _ -> false },
     private val windowMillis: Long = AgentProfileRefreshCoalescer.DEFAULT_WINDOW_MILLIS,
     private val minRefreshIntervalMillis: Long = DEFAULT_MIN_REFRESH_INTERVAL_MILLIS,
+    /**
+     * Random wait added on top of [windowMillis] for throttled realtime `Machines` broadcasts
+     * (`machine:updated`, `machine:status`, `machine:capabilities`, `daemon:status`; web
+     * `slock#19428` / `#triage:#909`), spreading fleet `/machines` re-reads over 0–5 s per burst
+     * while leaving interactive upgrade pushes (`computer:upgrade:*`, `machine:upgrade-request`)
+     * prompt at [windowMillis].
+     */
+    private val realtimeJitterMillis: () -> Long = { 0L },
     private val coalesceFreshWithin: Duration = RECENT_LIVE_STATUS_REFRESH_COALESCE_WINDOW,
     private val freshnessCoalesceWithin: Duration = RAFT_FRESHNESS_COALESCE_MILLIS.milliseconds,
     private val nowMillis: () -> Long = ::raftForegroundGateNowMillis,
@@ -80,6 +88,7 @@ import kotlin.time.TimeSource
     // Realtime burst debounce + active flights + high-frequency status cooldown per server.
     private val pendingRealtime = mutableMapOf<String, Job>()
     private val pendingRealtimeThrottled = mutableMapOf<String, Boolean>()
+    private val pendingRealtimeFireAt = mutableMapOf<String, ComparableTimeMark>()
     private val activeRealtime = mutableMapOf<String, MutableSet<Job>>()
     private val latestRealtimeByServerId = mutableMapOf<String, PendingRealtime>()
     private val lastRealtimeRefreshStartedAtByServerId = mutableMapOf<String, ComparableTimeMark>()
@@ -119,18 +128,37 @@ import kotlin.time.TimeSource
         val toStart =
             synchronized(lock) {
                 val eventAt = timeSource.markNow()
+                val promptWindowMillis = windowMillis.coerceAtLeast(0L)
                 val existing = pendingRealtime[normalizedServerId]
                 val existingActive = existing?.isPendingOrActive() == true
-                if (existingActive && (throttled || pendingRealtimeThrottled[normalizedServerId] != true)) {
+                val existingRemainingMillis =
+                    if (existingActive) {
+                        pendingRealtimeFireAt[normalizedServerId]?.let { (it - eventAt).inWholeMilliseconds }
+                    } else {
+                        null
+                    }
+                val canJoinExisting =
+                    existingActive &&
+                        (
+                            throttled ||
+                                pendingRealtimeThrottled[normalizedServerId] != true ||
+                                (existingRemainingMillis != null && existingRemainingMillis <= promptWindowMillis)
+                        )
+                if (canJoinExisting) {
                     latestRealtimeByServerId[normalizedServerId] = PendingRealtime(normalizedReason, eventAt)
+                    if (!throttled) {
+                        pendingRealtimeThrottled[normalizedServerId] = false
+                    }
                     null
                 } else {
                     if (existingActive) {
-                        // An interactive upgrade push arrived while a high-frequency status event
-                        // was waiting out its cooldown: promote immediately to the prompt debounce.
+                        // An interactive upgrade push arrived while a broadcast refresh was waiting
+                        // out cooldown or jitter longer than [promptWindowMillis]: promote to the
+                        // prompt debounce window.
                         toCancel = existing
                         pendingRealtime.remove(normalizedServerId)
                         pendingRealtimeThrottled.remove(normalizedServerId)
+                        pendingRealtimeFireAt.remove(normalizedServerId)
                     }
                     val remainingCooldownMillis =
                         if (throttled && minRefreshIntervalMillis > 0L) {
@@ -144,8 +172,10 @@ import kotlin.time.TimeSource
                         } else {
                             0L
                         }
-                    val delayMillis = maxOf(windowMillis, remainingCooldownMillis)
-                    val jobThrottled = throttled && remainingCooldownMillis > windowMillis
+                    val baseWindowMillis =
+                        promptWindowMillis + if (throttled) realtimeJitterMillis().coerceAtLeast(0L) else 0L
+                    val delayMillis = maxOf(baseWindowMillis, remainingCooldownMillis)
+                    val jobThrottled = throttled && delayMillis > promptWindowMillis
                     lateinit var scheduled: Job
                     scheduled =
                         scope.launch(start = CoroutineStart.LAZY) {
@@ -157,6 +187,7 @@ import kotlin.time.TimeSource
                                     if (scheduled.isActive && pendingRealtime[normalizedServerId] === scheduled) {
                                         pendingRealtime.remove(normalizedServerId)
                                         pendingRealtimeThrottled.remove(normalizedServerId)
+                                        pendingRealtimeFireAt.remove(normalizedServerId)
                                         val recorded = latestRealtimeByServerId.remove(normalizedServerId)
                                         if (recorded != null) {
                                             pendingEvent = recorded
@@ -204,6 +235,7 @@ import kotlin.time.TimeSource
                                     if (pendingRealtime[normalizedServerId] === scheduled) {
                                         pendingRealtime.remove(normalizedServerId)
                                         pendingRealtimeThrottled.remove(normalizedServerId)
+                                        pendingRealtimeFireAt.remove(normalizedServerId)
                                         latestRealtimeByServerId.remove(normalizedServerId)
                                     }
                                     if (promotedToActive) {
@@ -222,6 +254,7 @@ import kotlin.time.TimeSource
                         latestRealtimeByServerId[normalizedServerId] = PendingRealtime(normalizedReason, eventAt)
                         pendingRealtime[normalizedServerId] = scheduled
                         pendingRealtimeThrottled[normalizedServerId] = jobThrottled
+                        pendingRealtimeFireAt[normalizedServerId] = eventAt + delayMillis.milliseconds
                         scheduled
                     } else {
                         null
@@ -578,6 +611,7 @@ import kotlin.time.TimeSource
             synchronized(lock) {
                 latestRealtimeByServerId.remove(normalizedServerId)
                 pendingRealtimeThrottled.remove(normalizedServerId)
+                pendingRealtimeFireAt.remove(normalizedServerId)
                 lastRealtimeRefreshStartedAtByServerId.remove(normalizedServerId)
                 lastForegroundBoundaryByServerId.remove(normalizedServerId)
                 pendingBoundaryByServerId.remove(normalizedServerId)
@@ -598,6 +632,7 @@ import kotlin.time.TimeSource
             synchronized(lock) {
                 latestRealtimeByServerId.clear()
                 pendingRealtimeThrottled.clear()
+                pendingRealtimeFireAt.clear()
                 lastRealtimeRefreshStartedAtByServerId.clear()
                 lastForegroundBoundaryByServerId.clear()
                 pendingBoundaryByServerId.clear()
@@ -635,5 +670,7 @@ import kotlin.time.TimeSource
 
     companion object {
         const val DEFAULT_MIN_REFRESH_INTERVAL_MILLIS = 15_000L
+        /** Web `slock#19428` (`#triage:#909`): random 0–5 s spread per broadcast burst. */
+        const val DEFAULT_REALTIME_MAX_JITTER_MILLIS = 5_000L
     }
 }

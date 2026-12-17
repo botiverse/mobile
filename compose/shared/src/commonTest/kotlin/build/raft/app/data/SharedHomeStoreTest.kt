@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
@@ -1151,6 +1152,101 @@ class SharedHomeStoreTest {
         assertEquals(listOf("GET machines:server-1", "GET machines:server-1"), computersApi.calls, "the return reload read it again")
         scope.cancel()
     }
+
+    @Test
+    fun realtimeMachineBroadcastNotificationsCoalesceWithJitterDeferWhileHiddenAndBypassForInteractiveUpgrade() =
+        runTest {
+            val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+            val api = RecordingHomeApi()
+            val computersApi = RecordingComputersApi()
+            var delayDraws = 0
+            val store =
+                SharedHomeStore(
+                    authStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                    dataSource =
+                        source(
+                            api = api,
+                            computersApi = computersApi,
+                            serverMembersStore = SharedServerMembersStore(EmptyMemberRepository, incrementalSyncCoversRoster = { true }),
+                        ),
+                    scope = scope,
+                    realtimeMachineNotificationDelayMillis = {
+                        delayDraws += 1
+                        4_200L
+                    },
+                )
+            store.accept(SharedHomeIntent.Start)
+            runCurrent()
+            assertEquals(1, computersApi.calls.size, "Start reads machines once")
+            val homeCallsAfterStart = api.calls.count { it == "channels:server-1" }
+
+            // 1. Burst of machine:updated / machine:status while visible draws jitter once and fires one read at 4.2s.
+            store.accept(
+                SharedHomeIntent.ApplyRealtimeEvent(
+                    serverId = "server-1",
+                    event = RealtimeRefreshRequired(RealtimeRefreshScope.Machines, reason = "machine:updated", serverId = ServerId("server-1")),
+                )
+            )
+            store.accept(
+                SharedHomeIntent.ApplyRealtimeEvent(
+                    serverId = "server-1",
+                    event = RealtimeRefreshRequired(RealtimeRefreshScope.Machines, reason = "machine:status", serverId = ServerId("server-1")),
+                )
+            )
+            runCurrent()
+            assertEquals(1, delayDraws, "burst draws jitter once")
+            assertEquals(1, computersApi.calls.size, "must not fire synchronously on broadcast")
+
+            advanceTimeBy(4_199L)
+            runCurrent()
+            assertEquals(1, computersApi.calls.size)
+
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(2, computersApi.calls.size, "coalesced burst fires exactly one /machines read")
+
+            // 2. Interactive upgrade push cancels a waiting delayed broadcast and runs immediately without drawing jitter.
+            store.accept(
+                SharedHomeIntent.ApplyRealtimeEvent(
+                    serverId = "server-1",
+                    event = RealtimeRefreshRequired(RealtimeRefreshScope.Machines, reason = "machine:updated", serverId = ServerId("server-1")),
+                )
+            )
+            runCurrent()
+            assertEquals(2, delayDraws)
+            store.accept(
+                SharedHomeIntent.ApplyRealtimeEvent(
+                    serverId = "server-1",
+                    event = RealtimeRefreshRequired(RealtimeRefreshScope.Machines, reason = "computer:upgrade:done", serverId = ServerId("server-1")),
+                )
+            )
+            runCurrent()
+            assertEquals(2, delayDraws, "interactive upgrade must not draw broadcast jitter")
+            assertEquals(3, computersApi.calls.size, "interactive upgrade bypasses waiting jitter")
+            advanceTimeBy(5_000L)
+            runCurrent()
+            assertEquals(3, computersApi.calls.size, "cancelled jittered job must not double-fire")
+
+            // 3. Hiding Home mid-jitter cancels the timer (no hidden /machines fetch) and returning flushes lightweight notification read.
+            store.accept(
+                SharedHomeIntent.ApplyRealtimeEvent(
+                    serverId = "server-1",
+                    event = RealtimeRefreshRequired(RealtimeRefreshScope.Machines, reason = "machine:updated", serverId = ServerId("server-1")),
+                )
+            )
+            runCurrent()
+            assertEquals(3, delayDraws)
+            store.accept(SharedHomeIntent.SetSurfaceVisible(false))
+            advanceTimeBy(5_000L)
+            runCurrent()
+            assertEquals(3, computersApi.calls.size, "hidden Home must not fire delayed /machines refresh")
+
+            store.accept(SharedHomeIntent.SetSurfaceVisible(true))
+            runCurrent()
+            assertEquals(4, computersApi.calls.size, "returning to Home flushes deferred machine notifications")
+            assertEquals(homeCallsAfterStart, api.calls.count { it == "channels:server-1" }, "deferred machine notifications must not force a full Home reload")
+            scope.cancel()
+        }
 
     @Test
     fun realtimePresenceUpdateOnlyReplacesMatchingDirectMessageRow() = runBlocking {

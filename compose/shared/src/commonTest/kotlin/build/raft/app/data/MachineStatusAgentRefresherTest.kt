@@ -679,4 +679,119 @@ class MachineStatusAgentRefresherTest {
         runCurrent()
         assertEquals(1, repository.agentCalls)
     }
+
+    @Test
+    fun agentProfileRefreshCoalescerSupersedesPreEventInFlightAgentsFetch() = runTest {
+        val oldJson =
+            """[{"id":"agent-1","name":"a1","displayName":"Old Name","status":"active","activity":"online","serverId":"server-1"}]"""
+        val newJson =
+            """[{"id":"agent-1","name":"a1","displayName":"New Name","status":"active","activity":"online","serverId":"server-1"}]"""
+        val registry = ProcessMemberPresenceRegistry()
+        val repository = ScriptedAgentsRepository(membersJson = oldJson, agentsJson = oldJson)
+        val sharedCore =
+            ProcessServerMembersCore(
+                fetchMembers = repository::getMembers,
+                fetchAgents = repository::getServerAgents,
+                scope = backgroundScope,
+                timeSource = testScheduler.timeSource,
+            )
+        val store = createStore(repository, registry, sharedCore)
+        val transport = ProcessPresenceTransportEpoch("family-1", 1L)
+        registry.rebaselineTransport(owner, registry.writeGeneration, transport)
+        store.refreshMembers(serverId, force = true, reason = "initial")
+
+        val coalescer =
+            AgentProfileRefreshCoalescer(
+                scope = backgroundScope,
+                windowMillis = 1_500L,
+                jitterMillis = { 2_000L },
+                timeSource = testScheduler.timeSource,
+            ) { id, notStartedBefore ->
+                store.refreshAgents(
+                    serverId = ServerId(id),
+                    reason = "realtime_${RealtimeSocketEvents.AgentUpdated}",
+                    notStartedBefore = notStartedBefore,
+                )
+            }
+
+        // Pre-event /agents fetch starts and hangs before agent:updated arrives.
+        val preEventStarted = CompletableDeferred<Unit>()
+        val preEventRelease = CompletableDeferred<Unit>()
+        repository.nextAgentsStarted = preEventStarted
+        repository.nextAgentsGate = preEventRelease
+        val staleRefresh = async { store.refreshAgents(serverId, reason = "pre_event_refetch") }
+        preEventStarted.await()
+        assertEquals(1, repository.agentCalls)
+
+        advanceTimeBy(100L)
+        repository.agentsJson = newJson
+        coalescer.request(serverId.value)
+        advanceTimeBy(3_500L)
+        runCurrent()
+
+        // Forwarded notStartedBefore forces a fresh post-event /agents read instead of joining the stale flight.
+        assertEquals(2, repository.agentCalls)
+        assertEquals(
+            "New Name",
+            store.state.value.entryFor(serverId)?.members?.single { it.id == MemberId("agent-1") }?.displayName,
+        )
+
+        preEventRelease.complete(Unit)
+        staleRefresh.await()
+        assertEquals(
+            "New Name",
+            store.state.value.entryFor(serverId)?.members?.single { it.id == MemberId("agent-1") }?.displayName,
+        )
+    }
+
+    @Test
+    fun foregroundReconcileNotStartedBeforePreventsPreBackgroundAgentsReadSuppression() = runTest {
+        val oldJson =
+            """[{"id":"agent-1","name":"a1","displayName":"Before BG","status":"active","activity":"offline","serverId":"server-1"}]"""
+        val newJson =
+            """[{"id":"agent-1","name":"a1","displayName":"After Return","status":"active","activity":"online","serverId":"server-1"}]"""
+        val registry = ProcessMemberPresenceRegistry()
+        val repository = ScriptedAgentsRepository(membersJson = oldJson, agentsJson = oldJson)
+        val sharedCore =
+            ProcessServerMembersCore(
+                fetchMembers = repository::getMembers,
+                fetchAgents = repository::getServerAgents,
+                scope = backgroundScope,
+                timeSource = testScheduler.timeSource,
+            )
+        val store = createStore(repository, registry, sharedCore)
+        val transport = ProcessPresenceTransportEpoch("family-1", 1L)
+        registry.rebaselineTransport(owner, registry.writeGeneration, transport)
+        store.refreshMembers(serverId, force = true, reason = "initial")
+
+        // Pre-background /agents read completes cleanly.
+        store.refreshAgents(serverId, reason = "pre_background")
+        assertEquals(1, repository.agentCalls)
+
+        // 5 s later (< 25 s RECENT_LIVE_STATUS_REFRESH_COALESCE_WINDOW), app returns to foreground.
+        advanceTimeBy(5_000L)
+        repository.agentsJson = newJson
+        val returnBoundary = testScheduler.timeSource.markNow()
+        store.refreshAgents(
+            serverId = serverId,
+            reason = "foreground_reconcile",
+            coalesceFreshWithin = RECENT_LIVE_STATUS_REFRESH_COALESCE_WINDOW,
+            notStartedBefore = returnBoundary,
+        )
+        assertEquals(2, repository.agentCalls, "pre-background /agents read must not suppress post-return foreground_reconcile")
+        assertEquals(
+            "After Return",
+            store.state.value.entryFor(serverId)?.members?.single { it.id == MemberId("agent-1") }?.displayName,
+        )
+
+        // A companion post-return refresh within 25 s still coalesces onto the fresh post-return read.
+        advanceTimeBy(1_000L)
+        store.refreshAgents(
+            serverId = serverId,
+            reason = "companion_reconnect",
+            coalesceFreshWithin = RECENT_LIVE_STATUS_REFRESH_COALESCE_WINDOW,
+            notStartedBefore = returnBoundary,
+        )
+        assertEquals(2, repository.agentCalls, "companion post-return read should still coalesce")
+    }
 }
