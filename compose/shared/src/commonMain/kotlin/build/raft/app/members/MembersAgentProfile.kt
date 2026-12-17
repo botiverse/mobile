@@ -78,6 +78,8 @@ import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.RaftTimeContext
+import build.raft.app.model.avatarWireValueForAvatarSlot
+import build.raft.app.raftAvatarKind
 import build.raft.designsystem.components.RaftField
 import build.raft.designsystem.components.RaftTextarea
 import build.raft.designsystem.components.RaftTextField
@@ -566,6 +568,22 @@ internal fun MembersAgentProfileHeader(
         val colors = RaftTheme.colors
         val typography = RaftTheme.typography
         val runtimeId = summary?.runtime?.takeIf { it.isNotBlank() }
+        val resolvedAvatarWireValue = rememberRaftMemberAvatarWireValue(memberAvatarResolver, member.id.value)
+        val effectiveAvatarWireValue =
+            resolvedAvatarWireValue ?: remember(member.avatar, member.gravatarHash, member.kind, member.id) {
+                member.avatarWireValueForAvatarSlot()
+            }
+        val apiBaseUrl = rememberProfileAvatarApiBaseUrl()
+        val viewableAvatarUrls =
+            remember(member.kind, effectiveAvatarWireValue, apiBaseUrl) {
+                resolveProfileAvatarImageCandidates(
+                    kind = raftAvatarKind(member.kind),
+                    avatarWireValue = effectiveAvatarWireValue,
+                    apiBaseUrl = apiBaseUrl,
+                )
+            }
+        var avatarLightboxOpen by remember(member.id.value, viewableAvatarUrls) { mutableStateOf(false) }
+        val canEditAvatar = canEdit && member.managedByAppInstallId.isNullOrBlank()
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = RaftAppSpacing.Xs),
             horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Md),
@@ -573,14 +591,51 @@ internal fun MembersAgentProfileHeader(
         ) {
             // Web `agent-change-avatar`: the hero sticker is the change-avatar button. An App's
             // bot wears the App's logo, changed only in the App's config, so it has none.
-            MembersAgentAvatarEditTrigger(
-                enabled = canEdit && member.managedByAppInstallId.isNullOrBlank(),
-                onClick = onChangeAvatar
-            ) {
-                MembersRaftAvatar(
-                    member = member,
-                    size = RaftAvatarSize.Xl,
-                    memberAvatarResolver = memberAvatarResolver
+            // When the agent has a custom image avatar: read-only viewers (and App bots) open the
+            // full-screen lightbox directly, while editors get a menu with both View and Change.
+            when {
+                canEditAvatar && viewableAvatarUrls.isNotEmpty() ->
+                    ProfileAvatarEditOrViewMenu(
+                        anchorIdentity = "agent-avatar-${member.id.value}",
+                        onViewAvatar = { avatarLightboxOpen = true },
+                        onChangeAvatar = onChangeAvatar,
+                    ) {
+                        MembersRaftAvatar(
+                            member = member,
+                            size = RaftAvatarSize.Xl,
+                            memberAvatarResolver = memberAvatarResolver,
+                        )
+                    }
+                canEditAvatar ->
+                    MembersAgentAvatarEditTrigger(
+                        enabled = true,
+                        onClick = onChangeAvatar,
+                    ) {
+                        MembersRaftAvatar(
+                            member = member,
+                            size = RaftAvatarSize.Xl,
+                            memberAvatarResolver = memberAvatarResolver,
+                        )
+                    }
+                else ->
+                    ProfileAvatarViewTrigger(
+                        memberId = member.id.value,
+                        displayName = member.displayName.ifBlank { member.handle },
+                        imageUrls = viewableAvatarUrls,
+                    ) {
+                        MembersRaftAvatar(
+                            member = member,
+                            size = RaftAvatarSize.Xl,
+                            memberAvatarResolver = memberAvatarResolver,
+                        )
+                    }
+            }
+            if (avatarLightboxOpen && viewableAvatarUrls.isNotEmpty()) {
+                RaftProfileAvatarLightbox(
+                    memberId = member.id.value,
+                    displayName = member.displayName.ifBlank { member.handle },
+                    imageUrls = viewableAvatarUrls,
+                    onDismiss = { avatarLightboxOpen = false },
                 )
             }
             Column(

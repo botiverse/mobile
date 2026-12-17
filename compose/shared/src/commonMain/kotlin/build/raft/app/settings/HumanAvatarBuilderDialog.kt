@@ -154,6 +154,7 @@ internal fun HumanAvatarEditMenu(
     builderUi: SettingsHumanAvatarBuilderUi?,
     modifier: Modifier = Modifier,
     anchorIdentity: String = "human-avatar-edit",
+    onViewAvatar: (() -> Unit)? = null,
     avatar: @Composable () -> Unit,
 ) {
     val anchorRef = remember(anchorIdentity) { RaftLiveRootAnchorRef(identity = anchorIdentity) }
@@ -168,9 +169,10 @@ internal fun HumanAvatarEditMenu(
         } else {
             stringResource(Res.string.avatar_edit_trigger)
         }
+    val viewLabel = stringResource(Res.string.member_action_view_avatar)
     val uploadLabel = stringResource(Res.string.avatar_edit_upload)
     val buildLabel = stringResource(Res.string.avatar_edit_build)
-    val canOpenMenu = enabled && !busy && (onUpload != null || builderUi != null)
+    val canOpenMenu = enabled && !busy && (onViewAvatar != null || onUpload != null || builderUi != null)
     val triggerSource = rememberRaftInteractionSource()
 
     Box(
@@ -182,6 +184,7 @@ internal fun HumanAvatarEditMenu(
                 .raftClickable(
                     enabled = canOpenMenu,
                     role = Role.Button,
+                    onClickLabel = triggerLabel,
                     shape = RoundedCornerShape(RaftRadius.Sticker),
                     // The avatar's own look: no clip (it cut the Xl hard shadow and the dark
                     // die-cut ring), and the press darkens the face ([RaftAvatarTrigger]).
@@ -201,6 +204,15 @@ internal fun HumanAvatarEditMenu(
     if (anchor != null && canOpenMenu) {
         val items =
             buildList {
+                if (onViewAvatar != null) {
+                    add(
+                        RaftUiMenuItem(
+                            id = "view",
+                            label = viewLabel,
+                            icon = RaftLucideIconName.Maximize2,
+                        )
+                    )
+                }
                 if (onUpload != null) {
                     add(
                         RaftUiMenuItem(
@@ -227,6 +239,7 @@ internal fun HumanAvatarEditMenu(
             onSelect = { id ->
                 menuAnchor = null
                 when (id) {
+                    "view" -> onViewAvatar?.invoke()
                     "upload" -> onUpload?.invoke()
                     "build" -> if (builderUi != null) builderOpen = true
                 }

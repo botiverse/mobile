@@ -1160,6 +1160,7 @@ internal fun MemberDetailPageContent(
             installedAppServerId = profileDescriptionServerId?.trim()?.takeIf { it.isNotEmpty() },
         )
     val profileDescriptionArtifacts = rememberMemberDetailProfileDescriptionArtifactHost(bridge, profileDescriptionServerId)
+    val profileAvatarSaver = rememberBridgeProfileAvatarSaver(bridge, provider.storeScope)
     CompositionLocalProvider(
         LocalMembersRuntimeAccountUsageAccess provides runtimeAccountUsageAccess,
         LocalAssistantOwnerScope provides assistantOwnerScope,
@@ -1167,6 +1168,7 @@ internal fun MemberDetailPageContent(
         LocalRaftProfileDescriptionArtifacts provides profileDescriptionArtifacts,
         LocalRaftArtifactOpenStoreScope provides provider.storeScope,
         LocalRaftLinkNavigator provides linkNavigator,
+        LocalRaftProfileAvatarSaver provides profileAvatarSaver,
     ) {
         Box(Modifier.fillMaxSize()) {
         when (val current = routeState) {

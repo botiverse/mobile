@@ -2267,6 +2267,7 @@
     <string name="member_label_state">Estado</string>
     <string name="member_label_revision">rev. %1$s</string>
     <string name="member_action_choose_avatar">Alterar avatar</string>
+    <string name="member_action_view_avatar">Ver avatar</string>
     <string name="member_avatar_upload_image">Enviar imagem</string>
     <string name="member_avatar_too_large">A imagem do avatar deve ter no máximo 5 MB</string>
     <string name="member_avatar_discard_title">Descartar alterações?</string>
