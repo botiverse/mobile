@@ -588,7 +588,10 @@ class DictationStreamResumeTest {
         runCurrent()
 
         assertFalse(engine.state.value.reconnecting)
-        // Terminal `max` gives up immediately and hands off to HTTP fallback with all 3 resume headers.
+        // Terminal `max` gives up WS resume and keeps recording locally for HTTP fallback until stop.
+        assertEquals(0, audio.stopCalls)
+        engine.stop(DictationStopReason.Button)
+        runCurrent()
         assertEquals(1, audio.stopCalls)
 
         assertEquals(1, httpTransport.posts.size)
