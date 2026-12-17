@@ -4,9 +4,7 @@ import build.raft.app.resources.*
 import build.raft.app.thread.key
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -28,17 +26,9 @@ import build.raft.app.localized
 import build.raft.app.members.localized
 import build.raft.designsystem.components.RaftChoiceListItem
 import build.raft.designsystem.components.RaftMultiChoiceList
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.components.RaftSlotIcon
@@ -71,9 +61,7 @@ import build.raft.designsystem.components.RaftTextarea
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
-import build.raft.designsystem.tokens.RaftStroke
-import build.raft.designsystem.components.RaftHoverTier
-import build.raft.designsystem.components.raftClickable
+import build.raft.designsystem.components.RaftAddSlotRow
 
 internal const val ExternalInviteEntryTag = "add-member-external-entry"
 internal const val ExternalInviteMembersPageButtonTag = "member-page-invite-outside"
@@ -150,9 +138,9 @@ private fun externalInviteSlotsText(line: ExternalInviteSlotsLine, joint: Boolea
 private fun ExternalInviteIcon(name: RaftLucideIconName, size: androidx.compose.ui.unit.Dp = 16.dp) = RaftComputersIcon(name, size)
 
 /**
- * Web `addExternalMemberRow` (design v5.0 A1): under Create agent in Add Member, the same row
- * style with a dashed Mail tile, "Invite people outside {server}" and its line. Host owners and
- * admins only ([externalInviteAccess]).
+ * Web `addExternalMemberRow` (design v5.0 A1): under Create agent in Add Member, the list's add
+ * slot as Add agent is (raft-design Shape › The add slot, slock #19218): a dashed `user-plus` tile,
+ * "Invite people outside {server}" and its line. Host owners and admins only ([externalInviteAccess]).
  */
 @Composable
 internal fun ExternalInviteEntryRow(
@@ -161,56 +149,15 @@ internal fun ExternalInviteEntryRow(
     onClick: () -> Unit,
     loading: Boolean = false,
 ) {
-    val colors = RaftTheme.colors
-    val typography = RaftTheme.typography
-    val chipShape = RoundedCornerShape(RaftRadius.Chip)
-    val interactive = enabled && !loading
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .testTag(ExternalInviteEntryTag)
-            .raftClickable(onClick = onClick, enabled = interactive, shape = chipShape, tier = RaftHoverTier.Subtle)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val tileInk = colors.foregroundHint
-        Box(
-            Modifier.size(24.dp).drawBehind {
-                val stroke = RaftStroke.Control.toPx()
-                val inset = stroke / 2f
-                drawRoundRect(
-                    color = tileInk,
-                    topLeft = Offset(inset, inset),
-                    size = Size(size.width - stroke, size.height - stroke),
-                    cornerRadius = CornerRadius((RaftRadius.Sticker.toPx() - inset).coerceAtLeast(0f)),
-                    style = Stroke(width = stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))),
-                )
-            },
-            contentAlignment = Alignment.Center,
-        ) {
-            RaftLucideIcon(RaftLucideIconName.Mail, modifier = Modifier.size(14.dp), color = raftArgbHex(tileInk))
-        }
-        Column(Modifier.weight(1f)) {
-            RaftText(
-                stringResource(Res.string.channel_external_invite_title, serverName),
-                style = typography.callout.copy(fontWeight = FontWeight.SemiBold),
-                color = if (interactive) colors.foreground else colors.foregroundDisabled,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            RaftText(
-                stringResource(Res.string.channel_external_invite_entry_description, serverName),
-                style = typography.caption,
-                color = colors.foregroundHint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (loading) {
-            RaftSpinner(size = RaftSpinnerSize.Sm)
-        }
-    }
+    RaftAddSlotRow(
+        title = stringResource(Res.string.channel_external_invite_title, serverName),
+        onClick = onClick,
+        modifier = Modifier.testTag(ExternalInviteEntryTag),
+        description = stringResource(Res.string.channel_external_invite_entry_description, serverName),
+        enabled = enabled && !loading,
+        tileSize = ThreadAddMemberAvatarSize,
+        trailing = if (loading) ({ RaftSpinner(size = RaftSpinnerSize.Sm) }) else null,
+    ) { RaftSlotIcon(RaftLucideIconName.UserPlus) }
 }
 
 /**

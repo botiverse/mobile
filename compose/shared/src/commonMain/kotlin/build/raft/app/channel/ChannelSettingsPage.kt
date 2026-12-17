@@ -74,7 +74,6 @@ import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftDialog
 import build.raft.app.data.isSubmittableChannelName
 import build.raft.app.model.MemberKind
-import build.raft.designsystem.components.RaftAvatarEmpty
 import build.raft.designsystem.components.RaftBanner
 import build.raft.designsystem.components.RaftBannerSize
 import build.raft.designsystem.components.RaftBannerStatus
@@ -162,16 +161,8 @@ import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftPointerInput
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import build.raft.app.base.BridgeModule
 import build.raft.app.data.AuthenticatedRouteOwner
@@ -179,9 +170,8 @@ import build.raft.app.data.JointChannelConnections
 import build.raft.app.data.JointChannelRole
 import build.raft.app.data.JointChannelServer
 import build.raft.app.data.RaftSharedStoreProvider
-import build.raft.designsystem.tokens.RaftRadius
-import build.raft.designsystem.tokens.RaftStroke
 import org.jetbrains.compose.resources.StringResource
+import build.raft.designsystem.components.RaftAddSlot
 
 internal const val CHANNEL_SETTINGS_PAGE = "compose_channel_settings"
 internal const val ChannelSettingsOtherServersTag = "channel-settings-other-servers"
@@ -1974,19 +1964,24 @@ internal fun ChannelMembersSection(
                             val overflow = members.size + slice.externalMembers.size - visible
                             if (overflow > 0) RaftAvatarGroupCount(text = "+$overflow", size = RaftAvatarSize.Md)
                         }
+                        // raft-design Shape › The add slot (slock #19218): the avatar's dashed square
+                        // with the kind's add icon, the place a new member would take.
                         if (canAdd) {
-                            RaftAvatarEmpty(
-                                size = RaftAvatarSize.Md,
+                            RaftAddSlot(
                                 contentDescription = stringResource(Res.string.thread_action_add_member),
-                                enabled = !loading,
                                 onClick = onAdd,
-                            )
-                        } else if (guestConnect) {
-                            ChannelMembersGuestConnectTile(
-                                contentDescription = stringResource(Res.string.joint_member_connect_menu_item),
+                                size = ChannelSettingsStripTile,
                                 enabled = !loading,
+                            ) { ChannelMembersAddSlotIcon(RaftLucideIconName.UserPlus) }
+                        } else if (guestConnect) {
+                            // A Guest's Connect your servers (slock #16375/#16389): the same slot with a Plug.
+                            RaftAddSlot(
+                                contentDescription = stringResource(Res.string.joint_member_connect_menu_item),
                                 onClick = onGuestConnect,
-                            )
+                                size = ChannelSettingsStripTile,
+                                modifier = Modifier.testTag(ChannelSettingsMembersGuestConnectTag),
+                                enabled = !loading,
+                            ) { ChannelMembersAddSlotIcon(RaftLucideIconName.Plug) }
                         }
                     }
                 }
@@ -1995,53 +1990,10 @@ internal fun ChannelMembersSection(
     }
 }
 
-/**
- * Web `MembersStrip` dashed add tile when `addConnects` is true (slock #16375/#16389): same
- * 35dp dashed sticker square as [RaftAvatarEmpty], carrying a Plug icon for a Guest's Connect
- * your servers entry.
- */
+/** An add slot's icon in the slot's ink (`foreground-muted`, `foreground-disabled` while it loads). */
 @Composable
-private fun ChannelMembersGuestConnectTile(
-    contentDescription: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = RaftTheme.colors
-    val edge = if (enabled) colors.foregroundHint else colors.lineHairline
-    val ink = if (enabled) colors.foregroundHint else colors.foregroundDisabled
-    val radius = RaftRadius.Sticker
-    val stroke = RaftStroke.Control
-    Box(
-        modifier =
-            Modifier
-                .size(ChannelSettingsStripTile)
-                .testTag(ChannelSettingsMembersGuestConnectTag)
-                .raftClickable(
-                    onClick = onClick,
-                    enabled = enabled,
-                    shape = RoundedCornerShape(radius),
-                    tier = RaftHoverTier.Medium,
-                )
-                .semantics { this.contentDescription = contentDescription }
-                .drawBehind {
-                    val inset = stroke.toPx() / 2f
-                    val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))
-                    drawRoundRect(
-                        color = edge,
-                        topLeft = Offset(inset, inset),
-                        size = Size(size.width - inset * 2f, size.height - inset * 2f),
-                        cornerRadius = CornerRadius((radius.toPx() - inset).coerceAtLeast(0f)),
-                        style = Stroke(width = stroke.toPx(), pathEffect = dash),
-                    )
-                },
-        contentAlignment = Alignment.Center,
-    ) {
-        RaftLucideIcon(
-            RaftLucideIconName.Plug,
-            modifier = Modifier.size(RaftAvatarSize.Md.iconSize),
-            color = raftArgbHex(ink),
-        )
-    }
+private fun ChannelMembersAddSlotIcon(name: RaftLucideIconName) {
+    RaftLucideIcon(name, modifier = Modifier.fillMaxSize(), color = raftArgbHex(LocalRaftContentColor.current))
 }
 
 /**

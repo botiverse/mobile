@@ -1461,6 +1461,8 @@ internal fun RaftComboboxChipRemove(
     glyphSize: Dp = 14.dp,
     focusable: Boolean = true,
     modifier: Modifier = Modifier,
+    /** The ×'s ink: `foreground-hint`, or the tag's own (a removable tag's `foreground`). */
+    ink: Color? = null,
 ) {
     val colors = RaftTheme.colors
     val source = remember { RaftDirectInteractionSource() }
@@ -1482,7 +1484,7 @@ internal fun RaftComboboxChipRemove(
                 .semantics { contentDescription = label },
             contentAlignment = Alignment.Center,
         ) {
-            RaftGlyphIcon(RaftGlyph.X, size = glyphSize, color = colors.foregroundHint)
+            RaftGlyphIcon(RaftGlyph.X, size = glyphSize, color = ink ?: colors.foregroundHint)
         }
     }
     if (touchReach != null) RaftExactTouchBounds(content = content) else content()

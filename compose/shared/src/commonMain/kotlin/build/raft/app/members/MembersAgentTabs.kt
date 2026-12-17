@@ -153,6 +153,7 @@ import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftEmptyState
 import build.raft.designsystem.components.RaftEmptyStateDefaults
+import build.raft.designsystem.components.RaftReferenceBadge
 
 /**
  * Web AgentSkills (embedded): `Separator`, then `px-5 py-4` holding the SectionHeader (eyebrow +
@@ -817,7 +818,7 @@ internal fun MembersAgentRemindersTab(
 }
 
 @Composable
-private fun MembersAgentReminderCard(
+internal fun MembersAgentReminderCard(
     reminder: AgentReminderSummary,
     timeContext: RaftTimeContext,
     onOpenMessageRef: (String) -> Unit
@@ -888,26 +889,18 @@ private fun MembersAgentReminderCard(
                     }
                     if (messageRef != null) {
                         val permalink = reminder.messagePermalink?.takeIf { it.isNotBlank() }
-                        // The 22dp badge sits in a 44dp-tall target when it opens the message; a
-                        // reference with nothing to open is dimmed (alpha 0.7).
+                        // The badge sits in a 44dp-tall target when it opens the message.
                         Box(
                             modifier = Modifier
                                 .weight(1f, fill = false)
-                                .then(
-                                    if (permalink != null) {
-                                        Modifier.heightIn(min = 44.dp)
-                                    } else {
-                                        Modifier.alpha(0.7f)
-                                    }
-                                ),
+                                .then(if (permalink != null) Modifier.heightIn(min = 44.dp) else Modifier),
                             contentAlignment = Alignment.CenterStart
                         ) {
-                            // A badge button (raft-ui Badge `render={<button />}`): hover and press on the
-                            // badge itself, its own 44dp touch target round it.
-                            RaftBadge(
+                            // web AgentRemindersSection (slock #19212): a soft Badge in machine type, the
+                            // `information` button that opens the message, or `muted` when there is none.
+                            RaftReferenceBadge(
                                 text = messageRef,
-                                appearance = RaftBadgeAppearance.Outline,
-                                icon = { RaftContentLucideIcon(RaftLucideIconName.Link, size = 13.dp) },
+                                icon = { RaftContentLucideIcon(RaftLucideIconName.Link, size = 14.dp) },
                                 onClick = permalink?.let { link -> { onOpenMessageRef(link) } }
                             )
                         }

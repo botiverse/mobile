@@ -55,7 +55,6 @@ import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftDialog
 import build.raft.designsystem.components.RaftDialogSize
-import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftListRow
 import build.raft.designsystem.components.RaftListRowGroup
 import build.raft.designsystem.components.RaftListRowVariant
@@ -65,6 +64,13 @@ import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import build.raft.designsystem.tokens.RaftRadius
+import build.raft.designsystem.tokens.RaftStroke
+import build.raft.designsystem.components.RaftRemovableTag
 
 // Settings › Voice dictation (语音输入) › Personal dictionary (个人词典), #wg-live:#47. The web puts
 // the dictionary in its Settings › Voice dictation tab as the second card (botiverse/slock #17796,
@@ -75,6 +81,44 @@ internal const val SettingsVoiceDictionaryAddFieldTag = "settings-voice-dictiona
 internal const val SettingsVoiceDictionaryAddButtonTag = "settings-voice-dictionary-add"
 internal const val SettingsVoiceDictionaryClearButtonTag = "settings-voice-dictionary-clear"
 internal const val SettingsVoiceDictionaryCountTag = "settings-voice-dictionary-count"
+internal const val SettingsVoiceDictionaryTagsTag = "settings-voice-dictionary-tags"
+
+/**
+ * The personal dictionary's words (web PersonalDictionaryVoiceDictationCard, slock #19210): each a
+ * removable tag (a soft Badge with its ×, [RaftRemovableTag]) in a wrapping row, 6dp apart, in a
+ * `line-hairline` box on `layer-canvas` at container radius with 10dp inside. [removing] fades a
+ * word's × while it (or the whole dictionary) is being removed.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SettingsVoiceDictionaryTags(
+    entries: List<Pair<String, String>>,
+    removing: (id: String) -> Boolean,
+    onRemove: (id: String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = RaftTheme.colors
+    val shape = RoundedCornerShape(RaftRadius.Container)
+    FlowRow(
+        modifier
+            .fillMaxWidth()
+            .testTag(SettingsVoiceDictionaryTagsTag)
+            .border(RaftStroke.Hairline, colors.lineHairline, shape)
+            .background(colors.layerCanvas, shape)
+            .padding(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        entries.forEach { (id, term) ->
+            RaftRemovableTag(
+                text = term,
+                removeLabel = stringResource(Res.string.settings_voice_dictionary_remove, term),
+                onRemove = { onRemove(id) },
+                removeEnabled = !removing(id),
+            )
+        }
+    }
+}
 
 /** The process store, or null before the shared stores exist (tests, previews). */
 private fun voiceDictationDictionaryStoreOrNull(): SharedVoiceDictationDictionaryStore? =
@@ -361,26 +405,11 @@ private fun SettingsVoiceDictionaryCard(
         if (entries.isEmpty()) {
             SettingsFormEmptyText(stringResource(Res.string.settings_voice_dictionary_empty))
         } else {
-            RaftListRowGroup(Modifier.fillMaxWidth()) {
-                entries.forEachIndexed { index, (id, term) ->
-                    val deleting = id in deletingIds
-                    RaftListRow(
-                        title = term,
-                        variant = RaftListRowVariant.Plain,
-                        divider = index > 0,
-                        titleMaxLines = 2,
-                        trailing = {
-                            RaftIconButton(
-                                onClick = { scope.launch { handle(VoiceDictionaryAction.Delete, store.delete(id)) } },
-                                tooltip = stringResource(Res.string.settings_voice_dictionary_remove, term),
-                                variant = RaftButtonVariant.Ghost,
-                                enabled = !deleting && !clearing,
-                                loading = deleting,
-                            ) { RaftSlotIcon(RaftLucideIconName.Trash2) }
-                        },
-                    )
-                }
-            }
+            SettingsVoiceDictionaryTags(
+                entries = entries,
+                removing = { id -> id in deletingIds || clearing },
+                onRemove = { id -> scope.launch { handle(VoiceDictionaryAction.Delete, store.delete(id)) } },
+            )
             RaftButton(
                 text = stringResource(Res.string.settings_voice_dictionary_clear_action),
                 onClick = { confirmClear = true },
