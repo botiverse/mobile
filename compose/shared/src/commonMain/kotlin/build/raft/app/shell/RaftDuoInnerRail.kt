@@ -130,7 +130,7 @@ internal fun RaftDuoWideVerticalBarControls(
     raftSideColumnLeadingActions(listOfNotNull(toggleAction))
     val bellAction =
         if (showHomeBell) {
-            build.raft.app.home.homeSideColumnBellAction(
+            build.raft.app.homeSideColumnBellAction(
                 notifications = notifications,
                 priority = 0,
                 onToggle = onToggleBell,
