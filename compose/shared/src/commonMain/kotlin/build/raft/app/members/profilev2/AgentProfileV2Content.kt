@@ -58,9 +58,10 @@ import build.raft.app.data.agentOffersLounge
 import build.raft.app.data.agentUsageRequestWindow
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.raftProGateDecision
-import build.raft.app.format.RaftFormatLocale
 import build.raft.app.isBillingExhausted
 import build.raft.app.localizedErrorPresentationStrings
+import build.raft.app.membersAgentStatusSpawnFailure
+import build.raft.app.membersAgentToolStuck
 import build.raft.app.members.MembersAgentActivityLoadState
 import build.raft.app.members.MembersAgentActivityOverviewBinding
 import build.raft.app.members.MembersAgentActivityTab
@@ -111,8 +112,6 @@ import build.raft.app.members.membersAgentHeldByOfflineComputer
 import build.raft.app.members.membersAgentProfileIsRemote
 import build.raft.app.members.membersAgentRecentActivityOtter
 import build.raft.app.members.membersAgentRuntimeErrorBannerState
-import build.raft.app.members.membersAgentStatusSpawnFailure
-import build.raft.app.members.membersAgentToolStuck
 import build.raft.app.members.membersAgentWorkspacePath
 import build.raft.app.members.membersComputerId
 import build.raft.app.members.membersDirectMessageEligibility
@@ -1134,13 +1133,11 @@ private fun rememberAgentProfileV2TokenUsage7dValue(
         }
     }
 
-    val locale = RaftFormatLocale.current()
-    return remember(response, agentId.value, template, locale) {
+    return remember(response, agentId.value, template) {
         agentProfileV2TokenUsage7dValue(
             response = response,
             agentId = agentId.value,
             template = template,
-            locale = locale,
         )
     }
 }

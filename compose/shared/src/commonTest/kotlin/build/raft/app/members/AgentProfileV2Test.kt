@@ -32,7 +32,6 @@ import build.raft.app.data.RuntimeAccountUsageWindowStatus
 import build.raft.app.data.SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS
 import build.raft.app.data.SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS
 import build.raft.app.data.SharedServerFeatureFlags
-import build.raft.app.format.RaftFormatLocale
 import build.raft.app.members.profilev2.AgentProfileV2Access
 import build.raft.app.members.profilev2.AgentProfileV2AccountUsage
 import build.raft.app.members.profilev2.AgentProfileV2ExpandingRow
@@ -307,13 +306,13 @@ class AgentProfileV2Test {
             )
         assertEquals(
             "1.2M tokens · 7d",
-            agentProfileV2TokenUsage7dValue(ready, "a1", "%1\$s tokens · 7d", RaftFormatLocale.English),
+            agentProfileV2TokenUsage7dValue(ready, "a1", "%1\$s tokens · 7d"),
         )
 
         val empty = ready.copy(rows = emptyList())
         assertEquals(
             "0 tokens · 7d",
-            agentProfileV2TokenUsage7dValue(empty, "a1", "%1\$s tokens · 7d", RaftFormatLocale.English),
+            agentProfileV2TokenUsage7dValue(empty, "a1", "%1\$s tokens · 7d"),
         )
 
         val unreported =
@@ -321,7 +320,7 @@ class AgentProfileV2Test {
                 agents = listOf(AgentUsageAgentEntry(agentId = "a1", since = null, usageReported = false)),
                 rows = emptyList(),
             )
-        assertNull(agentProfileV2TokenUsage7dValue(unreported, "a1", "%1\$s tokens · 7d", RaftFormatLocale.English))
+        assertNull(agentProfileV2TokenUsage7dValue(unreported, "a1", "%1\$s tokens · 7d"))
     }
 
     @Test

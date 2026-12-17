@@ -343,7 +343,7 @@ internal fun AgentProfileV2Footer(
                 RaftButton(
                     text = stringResource(Res.string.agent_voice_call_action),
                     onClick = onCall,
-                    variant = RaftButtonVariant.Outline,
+                    variant = RaftButtonVariant.Default,
                     size = RaftButtonSize.Md,
                     leadingIcon = { RaftSlotIcon(RaftLucideIconName.Phone) },
                     modifier = Modifier.weight(1f).testTag("agent-profile-footer-call"),

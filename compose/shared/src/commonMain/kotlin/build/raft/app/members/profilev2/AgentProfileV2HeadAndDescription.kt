@@ -405,7 +405,7 @@ internal fun AgentProfileV2EditDialog(
             RaftButton(
                 text = stringResource(Res.string.common_cancel),
                 onClick = { if (!saving) onDismiss() },
-                variant = RaftButtonVariant.Outline,
+                variant = RaftButtonVariant.Default,
                 size = RaftButtonSize.Md,
                 enabled = !saving,
             )

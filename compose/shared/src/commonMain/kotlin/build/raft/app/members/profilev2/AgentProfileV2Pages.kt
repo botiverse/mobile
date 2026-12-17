@@ -19,8 +19,8 @@ import build.raft.app.data.isActiveGrant
 import build.raft.app.data.raftSharedPreferenceStore
 import build.raft.app.data.runtimeUsageAccountsForAgent
 import build.raft.app.data.summarizeAgentUsage
-import build.raft.app.format.RaftFormatLocale
 import build.raft.app.members.MembersAgentDetailTab
+import build.raft.app.members.serverOrderKey
 import build.raft.app.model.ServerId
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
@@ -173,7 +173,7 @@ internal fun writeRememberedAgentProfileV2OpenRow(row: AgentProfileV2ExpandingRo
         if (row != null) {
             store.putString(AGENT_PROFILE_V2_OPEN_ROW_PREF_KEY, row.wireValue)
         } else {
-            store.remove(AGENT_PROFILE_V2_OPEN_ROW_PREF_KEY)
+            store.putString(AGENT_PROFILE_V2_OPEN_ROW_PREF_KEY, null)
         }
     }
 }
@@ -251,7 +251,6 @@ internal fun agentProfileV2TokenUsage7dValue(
     response: AgentUsageResponse?,
     agentId: String,
     template: String,
-    locale: RaftFormatLocale,
 ): String? {
     if (response == null) return null
     val summary =
@@ -268,9 +267,9 @@ internal fun agentProfileV2TokenUsage7dValue(
                 if (summary.figures.noData) return null
                 chartAgentUsageTokens(summary.figures.sums, withCacheReads = false) ?: return null
             }
-            is AgentUsageSummary.NotReported -> return null
+            is AgentUsageSummary.Unsupported -> return null
         }
-    val formattedTokens = formatAgentUsageTokens(total, locale)
+    val formattedTokens = formatAgentUsageTokens(total)
     return template.replace("%1\$s", formattedTokens)
 }
 

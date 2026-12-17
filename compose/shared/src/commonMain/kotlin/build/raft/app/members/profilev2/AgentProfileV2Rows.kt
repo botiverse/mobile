@@ -29,8 +29,8 @@ import build.raft.app.data.AgentProfileUpdateRequest
 import build.raft.app.data.DataResult
 import build.raft.app.data.ScreenError
 import build.raft.app.data.SharedAgentDetailActions
-import build.raft.app.iconName
 import build.raft.app.localizedErrorPresentationStrings
+import build.raft.app.members.iconName
 import build.raft.app.members.EmptyRaftMemberAvatarResolver
 import build.raft.app.members.MembersAgentActionRow
 import build.raft.app.members.MembersAgentDiagnosticActionState
@@ -327,7 +327,7 @@ private fun AgentProfileV2AboutGroup(
     val roleLabel =
         when (roleDisplay) {
             is MembersAgentServerRoleDisplay.Known -> roleDisplay.role.localizedLabel()
-            is MembersAgentServerRoleDisplay.Unrecognized -> roleDisplay.raw.membersRoleDisplayName()
+            is MembersAgentServerRoleDisplay.Unrecognized -> roleDisplay.rawName.membersRoleDisplayName()
             MembersAgentServerRoleDisplay.Hidden -> null
         }
     val appBotIdentity =

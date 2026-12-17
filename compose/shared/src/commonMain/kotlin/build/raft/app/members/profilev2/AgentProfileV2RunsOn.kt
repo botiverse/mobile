@@ -111,7 +111,9 @@ internal fun rememberAgentProfileV2AccountUsage(
     val resolvedMachine =
         computer
             ?: cleanMachineId?.let { id ->
-                computersState?.machines?.firstOrNull { it.id == id }
+                cleanServerId?.let { sid ->
+                    computersState?.serverSlices?.get(sid)?.machines?.firstOrNull { it.id == id }
+                }
             }
     val canView =
         if (access == null || cleanServerId == null || cleanMachineId == null) {
@@ -123,7 +125,7 @@ internal fun rememberAgentProfileV2AccountUsage(
                     val machine = resolvedMachine ?: return@run false
                     canViewMachineRuntimeAccountUsage(
                         attachedByCurrentUser = machine.attachedByCurrentUser,
-                        creatorId = machine.creatorId,
+                        creatorId = machine.creatorUserId,
                         currentUserId = viewer.currentUserId,
                         canEditMachines = viewer.canEditMachines,
                     )
@@ -583,8 +585,8 @@ private fun AgentProfileV2RuntimeAccordionItem(
                 RaftButton(
                     text = stringResource(Res.string.agent_profile_v2_runtime_change),
                     onClick = onEditRuntime,
-                    variant = RaftButtonVariant.Outline,
-                    size = RaftButtonSize.Sm,
+                    variant = RaftButtonVariant.Default,
+                    size = RaftButtonSize.Md,
                     modifier =
                         Modifier
                             .padding(top = 12.dp)

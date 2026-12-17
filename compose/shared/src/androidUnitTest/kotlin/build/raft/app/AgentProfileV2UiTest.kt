@@ -127,8 +127,7 @@ class AgentProfileV2UiTest {
             serverId = ServerId("srv-1"),
             serverRole = serverRole,
             description = description,
-            membersComputerId = "mac-1",
-            membersComputerName = "Mac Studio",
+            permissionBadges = listOf("computer-id:mac-1", "computer:Mac Studio"),
         )
 
     private fun sampleComputer(): ComputerSummary =
@@ -236,7 +235,7 @@ class AgentProfileV2UiTest {
                 handle = "beacon",
                 kind = MemberKind.Agent,
                 serverId = ServerId("srv-1"),
-                membersComputerId = "mac-1",
+                permissionBadges = listOf("computer-id:mac-1"),
             )
         val serverMembers =
             SharedServerMembersState(

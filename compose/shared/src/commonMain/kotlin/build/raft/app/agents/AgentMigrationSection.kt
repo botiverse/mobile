@@ -411,8 +411,8 @@ internal fun AgentMigrationSection(
                                     RaftButton(
                                         text = stringResource(Res.string.agent_migration_detail_try_migration_again),
                                         onClick = { openStart(notice?.targetMachineId) },
-                                        variant = RaftButtonVariant.Outline,
-                                        size = RaftButtonSize.Sm,
+                                        variant = RaftButtonVariant.Default,
+                                        size = RaftButtonSize.Md,
                                         enabled = !inputs.proGateChecking
                                     )
                                 }
@@ -428,8 +428,8 @@ internal fun AgentMigrationSection(
                                             }
                                         ),
                                     onClick = { openStart(null) },
-                                    variant = RaftButtonVariant.Outline,
-                                    size = RaftButtonSize.Sm,
+                                    variant = RaftButtonVariant.Default,
+                                    size = RaftButtonSize.Md,
                                     enabled = inputs.placesWithoutSource || !inputs.proGateChecking,
                                     modifier = Modifier.testTag("agent-profile-computer-move"),
                                 )
