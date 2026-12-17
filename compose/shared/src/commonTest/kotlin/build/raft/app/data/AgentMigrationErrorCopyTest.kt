@@ -363,4 +363,95 @@ class AgentMigrationErrorCopyTest {
         assertEquals(listOf(MigrationText(MigrationCopy.ErrorTargetRuntimeDetectionIncomplete, listOf("Codex CLI"))), incomplete.messageParts)
         assertEquals(AgentMigrationErrorCodes.TargetRuntimeDetectionPending, incomplete.technicalCode)
     }
+
+    /** Web `slock#19413` / cs141: target filesystem placement failure names the errno, never the paths, and is not a dropped connection. */
+    @Test
+    fun targetPlaceFailedNamesErrnoWithoutPathsAndDistinguishesExdev() {
+        val exdev = "EXDEV: cross-device link not permitted, rename 'D:\\raft\\migrations\\m\\workspace' -> 'C:\\raft\\agents\\a'"
+        // Stored row: transportErrorCode keeps NODE_EXDEV (no copy), so failureReason picks the copy.
+        val copyCode = migrationFailureCopyCode("NODE_EXDEV", AgentMigrationErrorCodes.TargetWorkspacePlaceFailed)
+        assertEquals(AgentMigrationErrorCodes.TargetWorkspacePlaceFailed, copyCode)
+        // Direct transportErrorCode also resolves to itself via builtMessage.
+        assertEquals(
+            AgentMigrationErrorCodes.TargetWorkspacePlaceFailed,
+            migrationFailureCopyCode(AgentMigrationErrorCodes.TargetWorkspacePlaceFailed, "MIGRATION_TRANSPORT_LOST"),
+        )
+
+        val crossDrive =
+            migrationFailurePresentation(
+                failed(
+                    failureReason = AgentMigrationErrorCodes.TargetWorkspacePlaceFailed,
+                    transportErrorCode = "NODE_EXDEV",
+                    transportErrorMessage = exdev,
+                ),
+                computers,
+            )
+        assertEquals(MigrationText(MigrationCopy.StillOnSource, listOf("armbian-gx")), crossDrive.placement)
+        assertEquals(
+            listOf(MigrationText(MigrationCopy.ErrorTargetPlaceFailedCrossDrive, listOf("EXDEV: cross-device link not permitted"))),
+            crossDrive.messageParts,
+        )
+        assertEquals(AgentMigrationErrorCodes.TargetWorkspacePlaceFailed, crossDrive.technicalCode)
+        assertFalse(crossDrive.toString().contains("raft\\"))
+        assertFalse(crossDrive.toString().contains("workspace"))
+
+        val eacces =
+            migrationErrorPresentation(
+                MigrationErrorInput(
+                    code = AgentMigrationErrorCodes.TargetWorkspacePlaceFailed,
+                    rawMessage = "EACCES: permission denied, rename '/home/alice/a' -> '/home/alice/b'",
+                    context = MigrationErrorContext.Failed,
+                )
+            )
+        assertEquals(
+            listOf(MigrationText(MigrationCopy.ErrorTargetPlaceFailedWithDetail, listOf("EACCES: permission denied"))),
+            eacces.messageParts,
+        )
+        assertEquals(AgentMigrationErrorCodes.TargetWorkspacePlaceFailed, eacces.technicalCode)
+        assertFalse(eacces.toString().contains("/home/alice"))
+
+        // CRLF stops before \r so trailing path lines never leak.
+        val crlf =
+            migrationErrorPresentation(
+                MigrationErrorInput(
+                    code = AgentMigrationErrorCodes.TargetWorkspacePlaceFailed,
+                    rawMessage = "ENOSPC: no space left on device  \r\n/var/raft/agents/secret",
+                    context = MigrationErrorContext.Failed,
+                )
+            )
+        assertEquals(
+            listOf(MigrationText(MigrationCopy.ErrorTargetPlaceFailedWithDetail, listOf("ENOSPC: no space left on device"))),
+            crlf.messageParts,
+        )
+        assertFalse(crlf.toString().contains("/var/raft"))
+
+        // Null, unrecognized, blank description, or control characters fall back cleanly to plain copy.
+        for (raw in listOf(null, "", "rename failed '/secret'", "EACCES:   , rename 'a'", "EACCES: perm\u0000denied, rename 'a'")) {
+            val fallback =
+                migrationErrorPresentation(
+                    MigrationErrorInput(
+                        code = AgentMigrationErrorCodes.TargetWorkspacePlaceFailed,
+                        rawMessage = raw,
+                        context = MigrationErrorContext.Failed,
+                    )
+                )
+            assertEquals(listOf(MigrationText(MigrationCopy.ErrorTargetPlaceFailed)), fallback.messageParts)
+            assertEquals(AgentMigrationErrorCodes.TargetWorkspacePlaceFailed, fallback.technicalCode)
+        }
+
+        // Post-flip failure still reports FailedAfterMove while keeping the technical code.
+        val afterFlip =
+            migrationFailurePresentation(
+                failed(
+                    failureReason = AgentMigrationErrorCodes.TargetWorkspacePlaceFailed,
+                    transportErrorCode = "NODE_EXDEV",
+                    transportErrorMessage = exdev,
+                    flippedAt = "2026-12-17T16:34:42Z",
+                ),
+                computers,
+            )
+        assertNull(afterFlip.placement)
+        assertEquals(listOf(MigrationText(MigrationCopy.FailedAfterMove, listOf("armbian-gx", "studio-mac"))), afterFlip.messageParts)
+        assertEquals(AgentMigrationErrorCodes.TargetWorkspacePlaceFailed, afterFlip.technicalCode)
+    }
 }

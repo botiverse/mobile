@@ -106,6 +106,9 @@ internal fun migrationCopyResource(copy: MigrationCopy): StringResource =
         MigrationCopy.ErrorTargetDiskFullWithSizes -> Res.string.agent_migration_error_target_disk_full_with_sizes
         MigrationCopy.ErrorTargetDiskFullNamed -> Res.string.agent_migration_error_target_disk_full_named
         MigrationCopy.ErrorKeyPathUnreadable -> Res.string.agent_migration_error_key_path_unreadable
+        MigrationCopy.ErrorTargetPlaceFailed -> Res.string.agent_migration_error_target_place_failed
+        MigrationCopy.ErrorTargetPlaceFailedWithDetail -> Res.string.agent_migration_error_target_place_failed_with_detail
+        MigrationCopy.ErrorTargetPlaceFailedCrossDrive -> Res.string.agent_migration_error_target_place_failed_cross_drive
         MigrationCopy.AbortPrepDeadline -> Res.string.agent_migration_abort_prep_deadline
         MigrationCopy.AbortTransferDeadline -> Res.string.agent_migration_abort_transfer_deadline
         MigrationCopy.AbortArrivalDeadline -> Res.string.agent_migration_abort_arrival_deadline

@@ -429,5 +429,6 @@ private val AGENT_MIGRATION_STATE_INFO: Map<String, AgentMigrationStateInfo> =
     const val TargetRuntimeDetectionPending = "TARGET_RUNTIME_DETECTION_PENDING"
     const val TargetRuntimeNotReady = "TARGET_RUNTIME_NOT_READY"
     const val TargetDiskFull = "MIGRATION_TARGET_DISK_FULL"
+    const val TargetWorkspacePlaceFailed = "MIGRATION_TARGET_WORKSPACE_PLACE_FAILED"
     const val UiDisabled = "agent_migration_ui_disabled"
 }
