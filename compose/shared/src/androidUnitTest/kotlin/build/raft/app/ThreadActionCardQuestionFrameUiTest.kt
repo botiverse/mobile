@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
@@ -15,6 +17,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.RAFT_APP_ACTION_CARD_CAPABILITIES
@@ -38,6 +42,7 @@ import build.raft.app.thread.actionCardSpecToRender
 import build.raft.designsystem.theme.RaftAppearance
 import build.raft.designsystem.theme.RaftTheme
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import org.junit.Rule
@@ -470,5 +475,251 @@ class ThreadActionCardQuestionFrameUiTest {
 
         onNodeWithTag(ACTION_CARD_QUESTION_RECORD_LINE_TAG)
             .assertTextContains("09:44", substring = true)
+    }
+
+    private fun AnnotatedString.semiboldRuns(): List<String> =
+        spanStyles.filter { it.item.fontWeight == FontWeight.SemiBold }.map { text.substring(it.start, it.end) }
+
+    private fun singleAnsweredFromServerJson(
+        remiId: String = "44444444-4444-4444-8444-444444444444",
+        summaryMsgJson: String,
+    ): String =
+        """
+        {"catalog":"action-card.v1","icon":"message",
+         "title":${raw("Which window?")},
+         "spec":{"root":"root","elements":{
+           "root":{"type":"Stack","props":{},"children":["properties"]},
+           "properties":{"type":"Stack","props":{},"children":["for"]},
+           "for":{"type":"Field","props":{"label":{"key":"actionCard.question.for","text":{"en":"For"}},"value":[{"kind":"user","id":"$remiId","fallback":"remi"}]}}}},
+         "result":{"root":"root","elements":{
+           "root":{"type":"Stack","props":{},"children":["summary"]},
+           "summary":{"type":"Text","props":{"text":$summaryMsgJson}}}}}
+        """.trimIndent()
+
+    /** slock #19400 / #triage:#906: single-question card answered from another server shows "<name> · from <server>" with only the option bold. */
+    @Test
+    fun singleQuestionAnsweredFromAnotherServerShowsServerNamePlainAndOnlyOptionBold() = runRobolectricComposeUiTest {
+        val remiId = "44444444-4444-4444-8444-444444444444"
+        val summaryMsg =
+            """{"key":"actionCard.question.answeredLineFrom","text":{"en":"{user} · from {server} answered {answer}"},"params":{"user":{"kind":"user","id":"$remiId","fallback":"remi"},"server":"Lumen Labs","answer":"Tue 10:00"}}"""
+        val card =
+            ThreadActionCard(
+                type = "question:ask",
+                state = "executed",
+                presentationCardJson = singleAnsweredFromServerJson(remiId = remiId, summaryMsgJson = summaryMsg),
+                expiresAt = expiresAt,
+                questionAddresseeUserId = remiId,
+                questionAddresseeHandle = "remi",
+                questions = listOf(ThreadActionCardQuestion("multiple", 2)),
+                executedByUserId = remiId,
+                executedByUserName = "Rémi",
+            )
+        renderQuestionCard(card, viewerId = adaId, executedTimeLabel = "09:44")
+
+        val recordText =
+            assertNotNull(
+                onNodeWithTag(ACTION_CARD_QUESTION_RECORD_LINE_TAG)
+                    .fetchSemanticsNode()
+                    .config
+                    .getOrNull(SemanticsProperties.Text)
+                    ?.singleOrNull(),
+            )
+        assertTrue(recordText.text.startsWith("remi · from Lumen Labs answered Tue 10:00"), recordText.text)
+        assertTrue("09:44" in recordText.text, recordText.text)
+        assertEquals(listOf("Tue 10:00"), recordText.semiboldRuns(), "only the option is semibold; user and server stay plain")
+
+        // Open card shows the record line once, followed by Answered · 09:44.
+        onNodeWithContentDescription("Show or hide details").performClick()
+        waitForIdle()
+        onNodeWithTag(ACTION_CARD_QUESTION_RECORD_LINE_TAG).assertDoesNotExist()
+        onAllNodesWithText("remi · from Lumen Labs answered Tue 10:00").assertCountEquals(1)
+        val openAnswer =
+            assertNotNull(
+                onNodeWithText("remi · from Lumen Labs answered Tue 10:00")
+                    .fetchSemanticsNode()
+                    .config
+                    .getOrNull(SemanticsProperties.Text)
+                    ?.singleOrNull(),
+            )
+        assertEquals(listOf("Tue 10:00"), openAnswer.semiboldRuns())
+        onNodeWithTag(ACTION_CARD_QUESTION_ANSWERED_AT_TAG).assertTextContains("Answered · 09:44")
+    }
+
+    /** slock #19400 / #triage:#906: multi-question card shows answeredMoreFrom on folded record line and plain lines when open. */
+    @Test
+    fun multiQuestionAnsweredFromAnotherServerShowsFromServerOnlyOnRecordLine() = runRobolectricComposeUiTest {
+        val remiId = "44444444-4444-4444-8444-444444444444"
+        val json =
+            """
+            {"catalog":"action-card.v1","icon":"message",
+             "title":{"key":"actionCard.question.titleMany.other","text":{"en":"{agent} has {count} questions"},"params":{"agent":{"kind":"agent","id":"$scoutId","fallback":"scout"},"count":2}},
+             "spec":{"root":"root","elements":{"root":{"type":"Stack","props":{},"children":[]}}},
+             "result":{"root":"root","elements":{
+               "root":{"type":"Stack","props":{},"children":["summary","a_window","a_notes"]},
+               "summary":{"type":"Text","props":{"text":{"key":"actionCard.question.answeredMoreFrom","text":{"en":"{user} · from {server} answered {answer} +{count}"},"params":{"user":{"kind":"user","id":"$remiId","fallback":"remi"},"server":"Lumen Labs","answer":"Tue 10:00","count":1}}}},
+               "a_window":{"type":"Stack","props":{},"children":["q_window","a_window-0"]},
+               "q_window":{"type":"Text","props":{"text":"Which window?"}},
+               "a_window-0":{"type":"Text","props":{"text":{"key":"actionCard.question.answeredLine","text":{"en":"{user} answered {answer}"},"params":{"user":{"kind":"user","id":"$remiId","fallback":"remi"},"answer":"Tue 10:00"}}}},
+               "a_notes":{"type":"Stack","props":{},"children":["q_notes","a_notes-0"]},
+               "q_notes":{"type":"Text","props":{"text":"Anything else?"}},
+               "a_notes-0":{"type":"Text","props":{"text":{"key":"actionCard.question.wroteLine","text":{"en":"{user} wrote: {text}"},"params":{"user":{"kind":"user","id":"$remiId","fallback":"remi"},"text":"Use the company card."}}}}}}}
+            """.trimIndent()
+        val card =
+            ThreadActionCard(
+                type = "question:ask",
+                state = "executed",
+                presentationCardJson = json,
+                expiresAt = expiresAt,
+                questionAddresseeUserId = remiId,
+                questionAddresseeHandle = "remi",
+                questions = listOf(ThreadActionCardQuestion("single", 2), ThreadActionCardQuestion("text", 0)),
+                executedByUserId = remiId,
+                executedByUserName = "Rémi",
+            )
+        renderQuestionCard(card, viewerId = adaId, executedTimeLabel = "09:44")
+
+        val recordText =
+            assertNotNull(
+                onNodeWithTag(ACTION_CARD_QUESTION_RECORD_LINE_TAG)
+                    .fetchSemanticsNode()
+                    .config
+                    .getOrNull(SemanticsProperties.Text)
+                    ?.singleOrNull(),
+            )
+        assertTrue(recordText.text.startsWith("remi · from Lumen Labs answered Tue 10:00 +1"), recordText.text)
+        assertEquals(listOf("Tue 10:00"), recordText.semiboldRuns())
+
+        onNodeWithContentDescription("Show or hide details").performClick()
+        waitForIdle()
+        onNodeWithText("remi · from Lumen Labs", substring = true).assertDoesNotExist()
+        onNodeWithText("remi answered Tue 10:00").assertExists()
+        onNodeWithText("remi wrote: Use the company card.").assertExists()
+    }
+
+    /** slock #19400: wroteLineFrom and skippedLineFrom render all-plain with no bold spans. */
+    @Test
+    fun wroteLineFromAndSkippedLineFromRenderAllPlainOnRecordLine() = runRobolectricComposeUiTest {
+        val remiId = "44444444-4444-4444-8444-444444444444"
+        val wroteMsg =
+            """{"key":"actionCard.question.wroteLineFrom","text":{"en":"{user} · from {server} wrote: {text}"},"params":{"user":{"kind":"user","id":"$remiId","fallback":"remi"},"server":"Lumen Labs","text":"Fri"}}"""
+        val wroteCard =
+            ThreadActionCard(
+                type = "question:ask",
+                state = "executed",
+                presentationCardJson = singleAnsweredFromServerJson(remiId = remiId, summaryMsgJson = wroteMsg),
+                expiresAt = expiresAt,
+                questionAddresseeUserId = remiId,
+                questionAddresseeHandle = "remi",
+                questions = listOf(ThreadActionCardQuestion("multiple", 2)),
+                executedByUserId = remiId,
+                executedByUserName = "Rémi",
+            )
+        renderQuestionCard(wroteCard, viewerId = adaId, executedTimeLabel = "09:44")
+        val wroteText =
+            assertNotNull(
+                onNodeWithTag(ACTION_CARD_QUESTION_RECORD_LINE_TAG)
+                    .fetchSemanticsNode()
+                    .config
+                    .getOrNull(SemanticsProperties.Text)
+                    ?.singleOrNull(),
+            )
+        assertTrue(wroteText.text.startsWith("remi · from Lumen Labs wrote: Fri"), wroteText.text)
+        assertTrue(wroteText.semiboldRuns().isEmpty(), "wroteLineFrom has no semibold spans")
+    }
+
+    @Test
+    fun skippedLineFromRendersAllPlainOnRecordLine() = runRobolectricComposeUiTest {
+        val remiId = "44444444-4444-4444-8444-444444444444"
+        val skippedMsg =
+            """{"key":"actionCard.question.skippedLineFrom","text":{"en":"{user} · from {server} didn't answer"},"params":{"user":{"kind":"user","id":"$remiId","fallback":"remi"},"server":"Lumen Labs"}}"""
+        val skippedCard =
+            ThreadActionCard(
+                type = "question:ask",
+                state = "executed",
+                presentationCardJson = singleAnsweredFromServerJson(remiId = remiId, summaryMsgJson = skippedMsg),
+                expiresAt = expiresAt,
+                questionAddresseeUserId = remiId,
+                questionAddresseeHandle = "remi",
+                questions = listOf(ThreadActionCardQuestion("multiple", 2)),
+                executedByUserId = remiId,
+                executedByUserName = "Rémi",
+            )
+        renderQuestionCard(skippedCard, viewerId = adaId, executedTimeLabel = "09:44")
+        val skippedText =
+            assertNotNull(
+                onNodeWithTag(ACTION_CARD_QUESTION_RECORD_LINE_TAG)
+                    .fetchSemanticsNode()
+                    .config
+                    .getOrNull(SemanticsProperties.Text)
+                    ?.singleOrNull(),
+            )
+        assertTrue(skippedText.text.startsWith("remi · from Lumen Labs didn't answer"), skippedText.text)
+        assertTrue(skippedText.semiboldRuns().isEmpty(), "skippedLineFrom has no semibold spans")
+    }
+
+    /** slock #19400: Shape C (ButtonRow) answered from another server renders the server record line with only the option bold. */
+    @Test
+    fun buttonRowAnsweredFromAnotherServerShowsServerNamePlainAndOnlyOptionBold() = runRobolectricComposeUiTest {
+        val remiId = "44444444-4444-4444-8444-444444444444"
+        val summaryMsg =
+            """{"key":"actionCard.question.answeredLineFrom","text":{"en":"{user} · from {server} answered {answer}"},"params":{"user":{"kind":"user","id":"$remiId","fallback":"remi"},"server":"Lumen Labs","answer":"Tue 10:00"}}"""
+        val card =
+            ThreadActionCard(
+                type = "question:ask",
+                state = "executed",
+                presentationCardJson = singleAnsweredFromServerJson(remiId = remiId, summaryMsgJson = summaryMsg),
+                expiresAt = expiresAt,
+                questionAddresseeUserId = remiId,
+                questionAddresseeHandle = "remi",
+                questions = listOf(ThreadActionCardQuestion("single", 2, widestOptionColumns = 10)),
+                executedByUserId = remiId,
+                executedByUserName = "Rémi",
+            )
+        renderQuestionCard(card, viewerId = adaId, executedTimeLabel = "09:44")
+
+        val statusText =
+            assertNotNull(
+                onNodeWithText("remi · from Lumen Labs answered Tue 10:00")
+                    .fetchSemanticsNode()
+                    .config
+                    .getOrNull(SemanticsProperties.Text)
+                    ?.singleOrNull(),
+            )
+        assertEquals("remi · from Lumen Labs answered Tue 10:00", statusText.text)
+        assertEquals(listOf("Tue 10:00"), statusText.semiboldRuns())
+    }
+
+    /** slock #19400: a >80-code-point {server} param clips to 79 code points + "…" in rendered UI. */
+    @Test
+    fun longServerNameClipsTo80CodePointsOnAnsweredQuestionLine() = runRobolectricComposeUiTest {
+        val remiId = "44444444-4444-4444-8444-444444444444"
+        val longServer = "s".repeat(120)
+        val summaryMsg =
+            """{"key":"actionCard.question.answeredLineFrom","text":{"en":"{user} · from {server} answered {answer}"},"params":{"user":{"kind":"user","id":"$remiId","fallback":"remi"},"server":"$longServer","answer":"Tue 10:00"}}"""
+        val card =
+            ThreadActionCard(
+                type = "question:ask",
+                state = "executed",
+                presentationCardJson = singleAnsweredFromServerJson(remiId = remiId, summaryMsgJson = summaryMsg),
+                expiresAt = expiresAt,
+                questionAddresseeUserId = remiId,
+                questionAddresseeHandle = "remi",
+                questions = listOf(ThreadActionCardQuestion("single", 2, widestOptionColumns = 10)),
+                executedByUserId = remiId,
+                executedByUserName = "Rémi",
+            )
+        renderQuestionCard(card, viewerId = adaId, executedTimeLabel = null)
+
+        val expected = "remi · from ${"s".repeat(79)}… answered Tue 10:00"
+        val statusText =
+            assertNotNull(
+                onNodeWithText(expected)
+                    .fetchSemanticsNode()
+                    .config
+                    .getOrNull(SemanticsProperties.Text)
+                    ?.singleOrNull(),
+            )
+        assertEquals(expected, statusText.text)
+        assertEquals(listOf("Tue 10:00"), statusText.semiboldRuns())
     }
 }

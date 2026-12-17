@@ -7,11 +7,13 @@ import build.raft.app.data.ActionCardSpecEntityKind
 import build.raft.app.data.ActionCardSpecEntityRef
 import build.raft.app.data.ActionCardSpecMsg
 import build.raft.app.data.ActionCardSpecMsgParam
+import build.raft.app.data.ACTION_CARD_SPEC_LOCALES
 import build.raft.app.data.QUESTION_ANSWER_SUMMARY_ID
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.ThreadActionCardQuestion
 import build.raft.app.data.WireActionCardMetadata
 import build.raft.app.data.actionCardFromMessageMetadata
+import build.raft.app.data.cardCodePoints
 import build.raft.app.data.renderActionCardMsgParts
 import build.raft.app.data.toMessageMetadata
 import build.raft.app.data.toThreadActionCard
@@ -240,6 +242,188 @@ class ActionCardQuestionCardTest {
         val skippedStyled = actionCardMsgText(skipped, ctx)
         assertEquals("Mei Lin didn't answer", skippedStyled.text)
         assertTrue(skippedStyled.spanStyles.isEmpty(), "skipped line stays plain")
+    }
+
+    @Test
+    fun answerLineFromAnotherServerRendersAllFourKeysAllEightLocalesAndClipsServerTo80CodePoints() {
+        val remi = ActionCardSpecEntityRef(ActionCardSpecEntityKind.User, "44444444-4444-4444-8444-444444444444", fallback = "remi")
+        val unknownUserCtx = { locale: String -> RaftCardTreeContext(displayLocale = locale, entityName = { null }) }
+
+        val answeredLineFromText =
+            mapOf(
+                "en" to "{user} · from {server} answered {answer}",
+                "es" to "{user} · de {server} respondió {answer}",
+                "pt-br" to "{user} · de {server} respondeu {answer}",
+                "ru" to "{user} · из {server} ответил(а) {answer}",
+                "ko" to "{user}({server} 소속) 님이 {answer}(이)라고 답함",
+                "ja" to "{user}（{server} から）が {answer} と回答",
+                "zh-cn" to "来自 {server} 的 {user} 回答了 {answer}",
+                "zh-tw" to "來自 {server} 的 {user} 回答了 {answer}",
+            )
+        val answeredMoreFromText =
+            mapOf(
+                "en" to "{user} · from {server} answered {answer} +{count}",
+                "es" to "{user} · de {server} respondió {answer} +{count}",
+                "pt-br" to "{user} · de {server} respondeu {answer} +{count}",
+                "ru" to "{user} · из {server} ответил(а) {answer} +{count}",
+                "ko" to "{user}({server} 소속) 님이 {answer}(이)라고 답함 +{count}",
+                "ja" to "{user}（{server} から）が {answer} と回答 +{count}",
+                "zh-cn" to "来自 {server} 的 {user} 回答了 {answer}，另有 {count} 项",
+                "zh-tw" to "來自 {server} 的 {user} 回答了 {answer}，另有 {count} 項",
+            )
+        val wroteLineFromText =
+            mapOf(
+                "en" to "{user} · from {server} wrote: {text}",
+                "es" to "{user} · de {server} escribió: {text}",
+                "pt-br" to "{user} · de {server} escreveu: {text}",
+                "ru" to "{user} · из {server} написал(а): {text}",
+                "ko" to "{user}({server} 소속) 님이 작성: {text}",
+                "ja" to "{user}（{server} から）の記入: {text}",
+                "zh-cn" to "来自 {server} 的 {user} 写道：{text}",
+                "zh-tw" to "來自 {server} 的 {user} 寫道：{text}",
+            )
+        val skippedLineFromText =
+            mapOf(
+                "en" to "{user} · from {server} didn't answer",
+                "es" to "{user} · de {server} no respondió",
+                "pt-br" to "{user} · de {server} não respondeu",
+                "ru" to "{user} · из {server} не ответил(а)",
+                "ko" to "{user}({server} 소속) 님이 답하지 않음",
+                "ja" to "{user}（{server} から）は未回答",
+                "zh-cn" to "来自 {server} 的 {user} 未作答",
+                "zh-tw" to "來自 {server} 的 {user} 未作答",
+            )
+
+        val answeredFrom =
+            ActionCardSpecMsg(
+                key = "actionCard.question.answeredLineFrom",
+                text = answeredLineFromText,
+                params =
+                    mapOf(
+                        "user" to ActionCardSpecMsgParam.Entity(remi),
+                        "server" to ActionCardSpecMsgParam.Text("Lumen Labs"),
+                        "answer" to ActionCardSpecMsgParam.Text("Tue 10:00"),
+                    ),
+            )
+        val answeredMoreFrom =
+            ActionCardSpecMsg(
+                key = "actionCard.question.answeredMoreFrom",
+                text = answeredMoreFromText,
+                params =
+                    mapOf(
+                        "user" to ActionCardSpecMsgParam.Entity(remi),
+                        "server" to ActionCardSpecMsgParam.Text("Lumen Labs"),
+                        "answer" to ActionCardSpecMsgParam.Text("Tue 10:00"),
+                        "count" to ActionCardSpecMsgParam.Integer(2),
+                    ),
+            )
+        val wroteFrom =
+            ActionCardSpecMsg(
+                key = "actionCard.question.wroteLineFrom",
+                text = wroteLineFromText,
+                params =
+                    mapOf(
+                        "user" to ActionCardSpecMsgParam.Entity(remi),
+                        "server" to ActionCardSpecMsgParam.Text("Lumen Labs"),
+                        "text" to ActionCardSpecMsgParam.Text("Fri"),
+                    ),
+            )
+        val skippedFrom =
+            ActionCardSpecMsg(
+                key = "actionCard.question.skippedLineFrom",
+                text = skippedLineFromText,
+                params =
+                    mapOf(
+                        "user" to ActionCardSpecMsgParam.Entity(remi),
+                        "server" to ActionCardSpecMsgParam.Text("Lumen Labs"),
+                    ),
+            )
+
+        assertEquals(ACTION_CARD_SPEC_LOCALES.toSet(), answeredLineFromText.keys)
+        for (locale in ACTION_CARD_SPEC_LOCALES) {
+            val ctx = unknownUserCtx(locale)
+            for (render in listOf(::actionCardMsgText, ::actionCardMsgRichText)) {
+                val answeredStyled = render(answeredFrom, ctx)
+                assertTrue("remi" in answeredStyled.text && "Lumen Labs" in answeredStyled.text && "Tue 10:00" in answeredStyled.text, "$locale: ${answeredStyled.text}")
+                assertEquals(
+                    listOf("Tue 10:00"),
+                    answeredStyled.spanStyles.filter { it.item.fontWeight == FontWeight.SemiBold }.map { answeredStyled.text.substring(it.start, it.end) },
+                    "$locale: only answer bold in answeredLineFrom",
+                )
+                assertEquals(1, answeredStyled.spanStyles.size, "$locale: user and server stay plain in answeredLineFrom")
+
+                val moreStyled = render(answeredMoreFrom, ctx)
+                assertTrue("remi" in moreStyled.text && "Lumen Labs" in moreStyled.text && "Tue 10:00" in moreStyled.text && "2" in moreStyled.text, "$locale: ${moreStyled.text}")
+                assertEquals(
+                    listOf("Tue 10:00"),
+                    moreStyled.spanStyles.filter { it.item.fontWeight == FontWeight.SemiBold }.map { moreStyled.text.substring(it.start, it.end) },
+                    "$locale: only answer bold in answeredMoreFrom",
+                )
+                assertEquals(1, moreStyled.spanStyles.size, "$locale: user, server, and count stay plain in answeredMoreFrom")
+
+                val wroteStyled = render(wroteFrom, ctx)
+                assertTrue("remi" in wroteStyled.text && "Lumen Labs" in wroteStyled.text && "Fri" in wroteStyled.text, "$locale: ${wroteStyled.text}")
+                assertTrue(wroteStyled.spanStyles.isEmpty(), "$locale: wroteLineFrom stays plain")
+
+                val skippedStyled = render(skippedFrom, ctx)
+                assertTrue("remi" in skippedStyled.text && "Lumen Labs" in skippedStyled.text, "$locale: ${skippedStyled.text}")
+                assertTrue(skippedStyled.spanStyles.isEmpty(), "$locale: skippedLineFrom stays plain")
+            }
+        }
+
+        // Exact English lines match slock#19400 verbatim.
+        val enCtx = unknownUserCtx("en")
+        assertEquals("remi · from Lumen Labs answered Tue 10:00", actionCardMsgText(answeredFrom, enCtx).text)
+        assertEquals("remi · from Lumen Labs answered Tue 10:00 +2", actionCardMsgText(answeredMoreFrom, enCtx).text)
+        assertEquals("remi · from Lumen Labs wrote: Fri", actionCardMsgText(wroteFrom, enCtx).text)
+        assertEquals("remi · from Lumen Labs didn't answer", actionCardMsgText(skippedFrom, enCtx).text)
+
+        // Even when the server name equals the chosen option, only the {answer} param is semibold.
+        val sameWordMsg =
+            ActionCardSpecMsg(
+                key = "actionCard.question.answeredLineFrom",
+                text = mapOf("en" to "{user} · from {server} answered {answer}"),
+                params =
+                    mapOf(
+                        "user" to ActionCardSpecMsgParam.Entity(remi),
+                        "server" to ActionCardSpecMsgParam.Text("Lumen"),
+                        "answer" to ActionCardSpecMsgParam.Text("Lumen"),
+                    ),
+            )
+        val sameWordStyled = actionCardMsgText(sameWordMsg, enCtx)
+        assertEquals("remi · from Lumen answered Lumen", sameWordStyled.text)
+        assertEquals(1, sameWordStyled.spanStyles.size)
+        val boldSpan = sameWordStyled.spanStyles.single()
+        assertEquals(sameWordStyled.text.lastIndexOf("Lumen"), boldSpan.start)
+        assertEquals(sameWordStyled.text.length, boldSpan.end)
+
+        // {server} clipping matches slock's clip(server, 80): <=80 unchanged, >80 cut to 79 code points + "…".
+        val exact80 = "s".repeat(80)
+        assertEquals(exact80, clipActionCardCodePoints(exact80, ACTION_CARD_QUESTION_ANSWER_SERVER_MAX_CODE_POINTS))
+        val clipped200 = clipActionCardCodePoints("x".repeat(200), ACTION_CARD_QUESTION_ANSWER_SERVER_MAX_CODE_POINTS)
+        assertEquals(80, cardCodePoints(clipped200))
+        assertEquals("x".repeat(79) + "…", clipped200)
+        val clippedEmoji = clipActionCardCodePoints("🏢".repeat(90), ACTION_CARD_QUESTION_ANSWER_SERVER_MAX_CODE_POINTS)
+        assertEquals(80, cardCodePoints(clippedEmoji))
+        assertEquals("🏢".repeat(79) + "…", clippedEmoji)
+
+        val longServerMsg =
+            ActionCardSpecMsg(
+                key = "actionCard.question.answeredLineFrom",
+                text = mapOf("en" to "{user} · from {server} answered {answer}"),
+                params =
+                    mapOf(
+                        "user" to ActionCardSpecMsgParam.Entity(remi),
+                        "server" to ActionCardSpecMsgParam.Text("x".repeat(200)),
+                        "answer" to ActionCardSpecMsgParam.Text("Tue 10:00"),
+                    ),
+            )
+        val longStyled = actionCardMsgText(longServerMsg, enCtx)
+        assertEquals("remi · from ${"x".repeat(79)}… answered Tue 10:00", longStyled.text)
+        assertEquals(
+            listOf("Tue 10:00"),
+            longStyled.spanStyles.filter { it.item.fontWeight == FontWeight.SemiBold }.map { longStyled.text.substring(it.start, it.end) },
+        )
     }
 
     @Test

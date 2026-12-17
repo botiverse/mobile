@@ -406,4 +406,87 @@ class ThreadActionCardsTest {
         val projected = assertNotNull(actionCardFromMessageMetadata(card.toMessageMetadata()))
         assertEquals("https://linear.app/raft/setup", projected.resultSetupUrl)
     }
+
+    @Test
+    fun questionAnswersResultToleratesOptionalAnsweredByServerIdAndServerName() {
+        val remiId = "44444444-4444-4444-8444-444444444444"
+        val lumenServerId = "55555555-5555-4555-8555-555555555555"
+        val wire =
+            json.decodeFromString<WireActionCardMetadata>(
+                """
+                {
+                  "kind":"action-card",
+                  "state":"executed",
+                  "executedAt":"2026-11-23T09:44:00.000Z",
+                  "executedByUserId":"$remiId",
+                  "executedByUserName":"Rémi",
+                  "action":{
+                    "type":"question:ask",
+                    "addressee":{"kind":"user","userId":"$remiId","handle":"remi"},
+                    "questions":[{"id":"window","kind":"single","text":"Which window?","options":[{"value":"tue","label":"Tue 10:00"}]}]
+                  },
+                  "result":{
+                    "kind":"question-answers",
+                    "ref":null,
+                    "answeredBy":{"userId":"$remiId","handle":"remi","serverId":"$lumenServerId","serverName":"Lumen Labs"},
+                    "answeredAt":"2026-11-23T09:44:00.000Z",
+                    "answers":{"window":{"kind":"choice","selected":["tue"]}}
+                  },
+                  "presentation":{
+                    "card":{
+                      "catalog":"action-card.v1",
+                      "icon":"message",
+                      "title":{"key":"actionCard.text.raw","text":{"en":"{t}"},"params":{"t":"Which window?"}},
+                      "spec":{"root":"root","elements":{"root":{"type":"Stack","props":{},"children":[]}}},
+                      "result":{
+                        "root":"root",
+                        "elements":{
+                          "root":{"type":"Stack","props":{},"children":["summary"]},
+                          "summary":{
+                            "type":"Text",
+                            "props":{
+                              "text":{
+                                "key":"actionCard.question.answeredLineFrom",
+                                "text":{
+                                  "en":"{user} · from {server} answered {answer}",
+                                  "es":"{user} · de {server} respondió {answer}",
+                                  "pt-br":"{user} · de {server} respondeu {answer}",
+                                  "ru":"{user} · из {server} ответил(а) {answer}",
+                                  "ko":"{user}({server} 소속) 님이 {answer}(이)라고 답함",
+                                  "ja":"{user}（{server} から）が {answer} と回答",
+                                  "zh-cn":"来自 {server} 的 {user} 回答了 {answer}",
+                                  "zh-tw":"來自 {server} 的 {user} 回答了 {answer}"
+                                },
+                                "params":{
+                                  "user":{"kind":"user","id":"$remiId","fallback":"remi"},
+                                  "server":"Lumen Labs",
+                                  "answer":"Tue 10:00"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                """.trimIndent()
+            )
+        val card = assertNotNull(wire.toThreadActionCard())
+        assertEquals("question:ask", card.type)
+        assertEquals("executed", card.state)
+        assertEquals("question-answers", card.resultKind)
+        assertEquals(remiId, card.executedByUserId)
+        assertEquals("Rémi", card.executedByUserName)
+        val spec = assertNotNull(card.presentationCard)
+        val summary = assertNotNull(spec.result?.element(QUESTION_ANSWER_SUMMARY_ID) as? ActionCardSpecDisplayElement.Text)
+        val msg = assertNotNull((summary.text as? ActionCardSpecContent.Message)?.msg)
+        assertEquals("actionCard.question.answeredLineFrom", msg.key)
+        assertEquals(ActionCardSpecMsgParam.Text("Lumen Labs"), msg.params?.get("server"))
+        assertEquals(ACTION_CARD_SPEC_LOCALES.toSet(), msg.text.keys)
+
+        val projected = assertNotNull(actionCardFromMessageMetadata(card.toMessageMetadata()))
+        assertEquals("question-answers", projected.resultKind)
+        assertNotNull(projected.presentationCard?.result?.element(QUESTION_ANSWER_SUMMARY_ID))
+    }
 }
