@@ -81,6 +81,10 @@ internal data class RaftSideColumnPosture(
     val nativeTabBarHeight: Dp = 0.dp,
     val keepOut: List<RaftSideColumnKeepOut> = emptyList(),
     /**
+     * The window is on iPhone Duo's outer display (host `display == duoOuter`).
+     */
+    val duoOuter: Boolean = false,
+    /**
      * The window is on iPhone Duo's inner display (host `display == duoInner`), held either way.
      * Upright there is no [sideColumn], but the screen is still the apps' desktop mode without the
      * top bar (raft-design #859 "The inner screen"; Kirby 2026-10-28).
@@ -98,10 +102,13 @@ internal data class RaftSideColumnPosture(
     val divisionRegions: List<RaftAdaptiveReservedRegion> = emptyList(),
     /**
      * Extra top frame inset needed to keep interactive chrome (headers, popovers, tooltips) clear
-     * of a top-edge `.occlusion` camera region inside the content canvas (e.g. Duo inner portrait).
+     * of a top-edge `.occlusion` camera region inside the content canvas on Duo inner display.
      */
     val contentTopOcclusionInset: Dp = 0.dp,
 ) {
+    /** True when the window is currently on either iPhone Duo display (outer or inner). */
+    val isDuoDisplay: Boolean get() = duoOuter || duoInner
+
     companion object {
         val None = RaftSideColumnPosture()
     }
@@ -160,6 +167,7 @@ internal fun computeContentReservedRegions(
  * x-range on its edge of a `widthPx / density` wide window.
  */
 internal fun RaftAdaptivePaneEvent.toRaftSideColumnPosture(): RaftSideColumnPosture {
+    val duoOuter = display == RaftAdaptiveDisplay.DuoOuter
     val duoInner = display == RaftAdaptiveDisplay.DuoInner
     val windowWidthPt = if (density > 0f) widthPx / density else 0f
     val side =
@@ -176,10 +184,13 @@ internal fun RaftAdaptivePaneEvent.toRaftSideColumnPosture(): RaftSideColumnPost
         val (contentOcclusions, divisions, topOcclusionInset) =
             computeContentReservedRegions(reservedRegions, contentLeftPt = 0f, contentRightPt = windowWidthPt)
         return RaftSideColumnPosture(
+            duoOuter = duoOuter,
             duoInner = duoInner,
             contentOcclusionRegions = contentOcclusions,
             divisionRegions = divisions,
-            contentTopOcclusionInset = topOcclusionInset,
+            // Restrict top occlusion frame inset to Duo inner display so Dynamic Island `.occlusion`
+            // reports on standard iPhones do not add an unintended top band.
+            contentTopOcclusionInset = if (duoInner) topOcclusionInset else 0.dp,
         )
     }
     val widthPt = if (stripWidthPt.isFinite() && stripWidthPt > 0f) stripWidthPt else RaftSideActionColumnDefaults.Width.value
@@ -200,10 +211,11 @@ internal fun RaftAdaptivePaneEvent.toRaftSideColumnPosture(): RaftSideColumnPost
         stripWidth = widthPt.dp,
         nativeTabBarHeight = (if (nativeTabBarHeightPt.isFinite()) nativeTabBarHeightPt.coerceAtLeast(0f) else 0f).dp,
         keepOut = keepOut,
+        duoOuter = duoOuter,
         duoInner = duoInner,
         contentOcclusionRegions = contentOcclusions,
         divisionRegions = divisions,
-        contentTopOcclusionInset = topOcclusionInset,
+        contentTopOcclusionInset = if (duoInner) topOcclusionInset else 0.dp,
     )
 }
 

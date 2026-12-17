@@ -98,6 +98,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import build.raft.app.data.closeDetailCompletely
 import build.raft.app.data.withOpenedDetail
+import build.raft.app.shell.LocalRaftSideColumnPosture
 import build.raft.app.shell.dropRaftAdaptiveDetailOpen
 import build.raft.app.shell.evaluateRaftAdaptiveDetailOpen
 import build.raft.app.externalChannelCreateAccess
@@ -2163,6 +2164,7 @@ private fun RaftAppShellReadyContent(
             extra = extra,
         )
     }
+    val latestIsDuoDisplay by rememberUpdatedState(LocalRaftSideColumnPosture.current.isDuoDisplay)
     DisposableEffect(sharedStores, storeScope.shellInstanceId) {
         val openSubscription =
             sharedStores.eventBus.observe(
@@ -2184,9 +2186,9 @@ private fun RaftAppShellReadyContent(
                         request = request,
                         workspaceEnabled = desktopModeOnLargeScreen,
                         session = session,
-                        // iOS RaftPageViewController + RaftAdaptiveNavigationSession implement
-                        // route-token-verified synchronous pop with CMP draft + IME fencing.
-                        nativeGuardedCommitAvailable = pager.pageData.isIOS,
+                        // Scoped to iPhone Duo (outer/inner) so iPad rotation/Stage Manager keep
+                        // existing standalone stack behavior until explicitly enabled there.
+                        nativeGuardedCommitAvailable = pager.pageData.isIOS && latestIsDuoDisplay,
                     )
                 if (nextSession != session) {
                     adaptiveWorkspaceStore.update { nextSession }

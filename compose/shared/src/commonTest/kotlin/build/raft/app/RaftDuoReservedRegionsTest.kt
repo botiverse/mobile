@@ -122,5 +122,45 @@ class RaftDuoReservedRegionsTest {
         assertEquals(1, posture.contentOcclusionRegions.size)
         assertEquals(1, posture.divisionRegions.size)
         assertEquals(470f, posture.divisionRegions.single().topPt)
+        assertTrue(posture.duoInner)
+        assertTrue(posture.isDuoDisplay)
+    }
+
+    @Test
+    fun standardDisplayOcclusionDoesNotAddTopFrameInset() {
+        val dynamicIsland =
+            RaftAdaptiveReservedRegion(
+                leftPt = 134f,
+                topPt = 11f,
+                widthPt = 126f,
+                heightPt = 37f,
+                kind = RaftAdaptiveReservedRegionKind.Occlusion,
+            )
+
+        val standardPosture =
+            duoEvent(
+                widthPt = 393,
+                heightPt = 852,
+                sideColumn = false,
+                display = RaftAdaptiveDisplay.Other,
+                reservedRegions = listOf(dynamicIsland),
+            ).toRaftSideColumnPosture()
+
+        assertEquals(0.dp, standardPosture.contentTopOcclusionInset)
+        assertEquals(false, standardPosture.isDuoDisplay)
+
+        val duoOuterPosture =
+            duoEvent(
+                widthPt = 466,
+                heightPt = 678,
+                sideColumn = true,
+                stripEdge = RaftAdaptiveSideColumn.Right,
+                display = RaftAdaptiveDisplay.DuoOuter,
+                reservedRegions = listOf(dynamicIsland),
+            ).toRaftSideColumnPosture()
+
+        assertEquals(0.dp, duoOuterPosture.contentTopOcclusionInset)
+        assertTrue(duoOuterPosture.duoOuter)
+        assertTrue(duoOuterPosture.isDuoDisplay)
     }
 }
