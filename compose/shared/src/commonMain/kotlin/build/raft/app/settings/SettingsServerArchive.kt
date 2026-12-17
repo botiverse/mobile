@@ -1,9 +1,15 @@
 package build.raft.app.settings
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -245,6 +251,80 @@ internal fun SettingsArchivedChannelsSection(
     }
 }
 
+internal fun LazyListScope.settingsArchivedChannelsItems(
+    ui: SettingsServerArchiveUi,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+) {
+    if (!ui.channelsVisible) return
+    val state = ui.state
+    item(
+        key = "$SettingsArchivedChannelsSectionTag-header",
+        contentType = SettingsLazySectionHeaderContentType,
+    ) {
+        RaftDesignSystemTheme {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .testTag(SettingsArchivedChannelsSectionTag)
+                        .settingsSearchAnchor("archived-channels"),
+            ) {
+                SettingsServerSectionHeader(
+                    iconName = RaftLucideIconName.Archive,
+                    title = stringResource(Res.string.settings_archived_channels_title),
+                    count = state.channels.size,
+                    expanded = expanded,
+                    onToggleExpanded = onToggleExpanded,
+                    headerTestTag = SettingsArchivedChannelsToggleTag,
+                )
+            }
+        }
+    }
+    if (!expanded) return
+    if (state.unarchiveError != null || state.unarchiveFailedGeneric) {
+        item(
+            key = "$SettingsArchivedChannelsSectionTag-error",
+            contentType = SettingsLazySectionPreambleContentType,
+        ) {
+            RaftDesignSystemTheme {
+                val error = state.unarchiveError ?: stringResource(Res.string.channel_settings_unarchive_failed)
+                Box(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                    RaftBanner(
+                        description = error,
+                        status = RaftBannerStatus.Warning,
+                        size = RaftBannerSize.Sm,
+                    )
+                }
+            }
+        }
+    }
+    item(
+        key = "$SettingsArchivedChannelsSectionTag-list-gap",
+        contentType = SettingsLazySectionSpacerContentType,
+    ) {
+        Spacer(Modifier.height(12.dp))
+    }
+    itemsIndexed(
+        items = state.channels,
+        key = { _, channel -> "archived-channel-${channel.id}" },
+        contentType = { _, _ -> "settings-archived-channel-row" },
+    ) { index, channel ->
+        RaftDesignSystemTheme {
+            SettingsLazyListRowGroupItem(index = index, count = state.channels.size) {
+                SettingsArchivedChannelRow(
+                    channel = channel,
+                    divider = index > 0,
+                    busy = state.unarchivingChannelId == channel.id,
+                    enabled = state.unarchivingChannelId == null,
+                    timeContext = ui.timeContext,
+                    onOpen = { ui.onOpenChannel(channel) },
+                ) { ui.dispatch(SharedServerArchiveIntent.Unarchive(channel.id)) }
+            }
+        }
+    }
+}
+
 /** External first (a guest, a guest server or an open invite), as the channel's header tags it. */
 @Composable
 private fun settingsArchivedChannelTypeLabel(channel: ArchivedChannel): String =
@@ -334,6 +414,62 @@ internal fun SettingsArchivedAgentsSection(
                         onOpenWorkspace = { ui.onOpenAgentWorkspace(agent.agentId) },
                     )
                 }
+            }
+        }
+    }
+}
+
+internal fun LazyListScope.settingsArchivedAgentsItems(
+    ui: SettingsServerArchiveUi,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+) {
+    if (!ui.agentsVisible) return
+    val agents = ui.state.agents
+    item(
+        key = "$SettingsArchivedAgentsSectionTag-header",
+        contentType = SettingsLazySectionHeaderContentType,
+    ) {
+        RaftDesignSystemTheme {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .testTag(SettingsArchivedAgentsSectionTag)
+                        .settingsSearchAnchor("archived-agents"),
+            ) {
+                SettingsServerSectionHeader(
+                    iconName = RaftLucideIconName.Archive,
+                    title = stringResource(Res.string.settings_archived_agents_title),
+                    count = agents.size,
+                    expanded = expanded,
+                    onToggleExpanded = onToggleExpanded,
+                    headerTestTag = SettingsArchivedAgentsToggleTag,
+                )
+            }
+        }
+    }
+    if (!expanded) return
+    item(
+        key = "$SettingsArchivedAgentsSectionTag-list-gap",
+        contentType = SettingsLazySectionSpacerContentType,
+    ) {
+        Spacer(Modifier.height(12.dp))
+    }
+    itemsIndexed(
+        items = agents,
+        key = { _, agent -> "archived-agent-${agent.agentId}" },
+        contentType = { _, _ -> "settings-archived-agent-row" },
+    ) { index, agent ->
+        RaftDesignSystemTheme {
+            SettingsLazyListRowGroupItem(index = index, count = agents.size) {
+                SettingsArchivedAgentRow(
+                    agent = agent,
+                    divider = index > 0,
+                    timeContext = ui.timeContext,
+                    onOpen = { ui.onOpenAgent(agent.agentId) },
+                    onOpenWorkspace = { ui.onOpenAgentWorkspace(agent.agentId) },
+                )
             }
         }
     }

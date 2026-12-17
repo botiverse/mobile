@@ -164,10 +164,10 @@ internal fun SettingsLoadStateCard(
 }
 
 @Composable
-private fun SettingsServerSectionHeader(
+internal fun SettingsServerSectionHeader(
     iconName: RaftLucideIconName,
     title: String,
-    loading: Boolean,
+    loading: Boolean = false,
     count: Int? = null,
     expanded: Boolean? = null,
     onToggleExpanded: (() -> Unit)? = null,

@@ -219,7 +219,33 @@ internal fun SharedSettingsServerContent(
     onAction: (String, String?) -> Unit
 ) {
     val visualFullHeight = settingsVisualFullHeightEnabled()
-    // Web: each section is `mb-6`, 24dp apart.
+    val archivedChannelsExpanded =
+        rememberSettingsCollapsibleSectionExpanded(
+            visible = archive != null && archive.channelsVisible,
+            sectionKey = SettingsArchivedChannelsToggleTag,
+            scopeKey = archive?.state?.serverId,
+            itemCount = archive?.state?.channels?.size ?: 0,
+            forceExpanded = visualFullHeight,
+        )
+    val orphanedJointChannelsExpanded =
+        rememberSettingsCollapsibleSectionExpanded(
+            visible = orphanedJointChannels != null && orphanedJointChannels.visible,
+            sectionKey = SettingsOrphanedJointChannelsToggleTag,
+            scopeKey = orphanedJointChannels?.state?.serverId,
+            itemCount = orphanedJointChannels?.state?.orphaned?.size ?: 0,
+            forceExpanded = visualFullHeight,
+        )
+    val archivedAgentsExpanded =
+        rememberSettingsCollapsibleSectionExpanded(
+            visible = archive != null && archive.agentsVisible,
+            sectionKey = SettingsArchivedAgentsToggleTag,
+            scopeKey = archive?.state?.serverId,
+            itemCount = archive?.state?.agents?.size ?: 0,
+            forceExpanded = visualFullHeight,
+        )
+    // Web: each section is `mb-6`, 24dp apart. Section spacing is emitted explicitly between
+    // sections (instead of `Arrangement.spacedBy(24.dp)`) so virtualized list rows inside
+    // collapsible archive / orphaned sections stay flush inside their grouped card.
     LazyColumn(
         state = rememberSettingsSearchListState(),
         modifier =
@@ -228,12 +254,23 @@ internal fun SharedSettingsServerContent(
                 .background(RaftColor.Canvas)
                 .raftSafeAreaHorizontalPadding()
                 .raftDismissKeyboardOnScroll()
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 16.dp)
+                .testTag(SETTINGS_SERVER_PROFILE_LIST_TAG),
         contentPadding = rememberRaftImeAwareContentPadding(top = 16.dp, bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(24.dp)
+        verticalArrangement = Arrangement.Top
     ) {
+        var hasPreviousSection = false
+        fun sectionGap(key: String) {
+            if (hasPreviousSection) {
+                item(key = "server-section-gap-$key", contentType = SettingsLazySectionSpacerContentType) {
+                    Spacer(Modifier.height(24.dp))
+                }
+            }
+            hasPreviousSection = true
+        }
         if (showProfileCard) {
-            item {
+            sectionGap("profile")
+            item(key = "server-profile-form-card") {
                 SettingsServerProfileFormCard(
                     profile = serverSnapshot?.profile,
                     draftName = profileName,
@@ -249,7 +286,8 @@ internal fun SharedSettingsServerContent(
         }
         // Web ServerTabContent order: Profile, then Public access.
         if (publicAccess != null && publicAccess.state.sectionVisible) {
-            item {
+            sectionGap("public-access")
+            item(key = "server-public-access") {
                 Box(Modifier.fillMaxWidth().settingsSearchAnchor("public-access", SettingsSearchSectionShape)) {
                     SettingsServerPublicAccessCard(
                         state = publicAccess.state,
@@ -261,22 +299,43 @@ internal fun SharedSettingsServerContent(
             }
         }
         // Web ServerTabContent: Archived channels, Orphaned joint channels, then Archived agents, before the Danger zone.
-        if (archive != null && archive.channelsVisible) {
-            item(key = SettingsArchivedChannelsSectionTag) { SettingsArchivedChannelsSection(archive, forceExpanded = visualFullHeight) }
+        if (archive != null && archive.channelsVisible && archivedChannelsExpanded != null) {
+            sectionGap(SettingsArchivedChannelsSectionTag)
+            settingsArchivedChannelsItems(
+                ui = archive,
+                expanded = archivedChannelsExpanded.value,
+                onToggleExpanded = { archivedChannelsExpanded.value = !archivedChannelsExpanded.value },
+            )
         }
-        if (orphanedJointChannels != null && orphanedJointChannels.visible) {
-            item(key = SettingsOrphanedJointChannelsSectionTag) { SettingsOrphanedJointChannelsSection(orphanedJointChannels, forceExpanded = visualFullHeight) }
+        if (orphanedJointChannels != null && orphanedJointChannels.visible && orphanedJointChannelsExpanded != null) {
+            sectionGap(SettingsOrphanedJointChannelsSectionTag)
+            settingsOrphanedJointChannelsItems(
+                ui = orphanedJointChannels,
+                expanded = orphanedJointChannelsExpanded.value,
+                onToggleExpanded = { orphanedJointChannelsExpanded.value = !orphanedJointChannelsExpanded.value },
+            )
         }
-        if (archive != null && archive.agentsVisible) {
-            item(key = SettingsArchivedAgentsSectionTag) { SettingsArchivedAgentsSection(archive, forceExpanded = visualFullHeight) }
+        if (archive != null && archive.agentsVisible && archivedAgentsExpanded != null) {
+            sectionGap(SettingsArchivedAgentsSectionTag)
+            settingsArchivedAgentsItems(
+                ui = archive,
+                expanded = archivedAgentsExpanded.value,
+                onToggleExpanded = { archivedAgentsExpanded.value = !archivedAgentsExpanded.value },
+            )
         }
         payload.sections.forEach { section ->
             when (section.title) {
                 "Profile", "Danger Zone" -> Unit
-                else -> item { SharedSettingsSectionCard(section, onAction = onAction) }
+                else -> {
+                    sectionGap("payload-${section.title}")
+                    item(key = "server-payload-section-${section.title}") {
+                        SharedSettingsSectionCard(section, onAction = onAction)
+                    }
+                }
             }
         }
-        item {
+        sectionGap("danger-zone")
+        item(key = "server-danger-zone") {
             SettingsServerDangerZoneCard(
                 serverName = serverSnapshot?.profile?.name ?: payload.heroLabel,
                 // The loaded profile's slug, else the session's: the confirmation needs one to match.
@@ -290,13 +349,19 @@ internal fun SharedSettingsServerContent(
                 deleteBilling = deleteBilling,
             )
         }
-        item { Spacer(Modifier.height(bottomContentPadding)) }
+        sectionGap("bottom-padding")
+        item(key = "server-bottom-padding") { Spacer(Modifier.height(bottomContentPadding)) }
         if (visualFullHeight) {
-            item { SettingsVisualFullHeightSentinel() }
+            sectionGap("visual-full-height")
+            item(key = "server-visual-full-height-sentinel") { SettingsVisualFullHeightSentinel() }
         }
+    }
+    if (orphanedJointChannels != null && orphanedJointChannels.visible) {
+        SettingsOrphanedJointChannelsConfirmDialog(orphanedJointChannels)
     }
 }
 
+internal const val SETTINGS_SERVER_PROFILE_LIST_TAG = "server-profile-list"
 internal const val SETTINGS_SERVER_PROFILE_AVATAR_UPLOAD_TAG = "server-profile-avatar-upload"
 internal const val SETTINGS_SERVER_PROFILE_AVATAR_ERROR_TAG = "server-profile-avatar-error"
 
