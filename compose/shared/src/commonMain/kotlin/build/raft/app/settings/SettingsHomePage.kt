@@ -201,6 +201,8 @@ import build.raft.app.rememberRaftChannelKindsState
 import build.raft.app.shell.rememberRaftLinkNavigator
 import build.raft.app.shell.rememberRaftListPaneWidths
 import build.raft.app.shell.rememberRaftServerMenuMobilePlacesConfig
+import build.raft.app.shell.RaftSidebarCollapseState
+import build.raft.app.shell.appShellSidebarCanCollapse
 import build.raft.app.shell.rememberRaftSidebarCollapseState
 import build.raft.app.rememberRaftUnifiedDialogHostState
 import build.raft.app.shell.rememberRaftWideSideColumns
@@ -6384,6 +6386,12 @@ private fun RaftAppShellReadyContent(
                             clearSelection = mobileAppTabState.unavailableApp != null,
                         ) == key,
                 )
+                if (duoWideVerticalTabs) {
+                    railInlineSecondaryDestination = null
+                    if (sidebarCollapse.expandRailClickedColumn(navRailActive, key, selectedHomeDestination)) {
+                        bridge.log("app_shell_sidebar_toggle tab=$key hidden=false from=vertical_tab")
+                    }
+                }
                 onAppShellTabSelected(key)
             },
             networkStatus = hostNetworkStatus,
@@ -6724,28 +6732,19 @@ private fun RaftAppShellReadyContent(
                     @Suppress("NAME_SHADOWING")
                     val shellScope = if (leftRailDrawn && !railWithoutTopBar) shellScope.copy(topSafeArea = 0.dp) else shellScope
                     if (duoWideVerticalTabs) {
-                        val activeColumn = collapsibleColumn
-                        RaftDuoWideVerticalBarControls(
+                        AppShellDuoWideVerticalBarHost(
                             canGoBack = wideNavHistory.canGoBack,
-                            onBack = {
-                                appShellTopBar.bellOpen.value = false
-                                navigateWideHistory(RaftWideNavDirection.Back, source = "side_column")
-                            },
-                            sidebarCollapsible = activeColumn != null,
-                            sidebarHidden = activeColumn != null && sidebarCollapse.isHidden(activeColumn),
-                            onToggleSidebar = {
-                                if (activeColumn != null) {
-                                    val nextHidden = !sidebarCollapse.isHidden(activeColumn)
-                                    sidebarCollapse.setHidden(activeColumn, nextHidden)
-                                    bridge.log("app_shell_sidebar_toggle column=$activeColumn hidden=$nextHidden from=side_column")
-                                }
-                            },
-                            showHomeBell = retainedAppShellSelectedTab(selectedTab) == "home" && !mobileAppTabOverlayVisible,
-                            notifications = appShellTopBar.notifications,
-                            onToggleBell = {
-                                serverMenuState.dismiss()
-                                appShellTopBar.bellOpen.value = !appShellTopBar.bellOpen.value
-                            },
+                            appShellTopBar = appShellTopBar,
+                            collapsibleColumn = collapsibleColumn,
+                            sidebarCollapse = sidebarCollapse,
+                            selectedTab = selectedTab,
+                            adaptiveWorkspaceState = adaptiveWorkspaceState,
+                            readyServerId = readyServerId,
+                            activityArtifactOpen = activityArtifactState.isOpen,
+                            mobileAppTabOverlayVisible = mobileAppTabOverlayVisible,
+                            onDismissServerMenu = serverMenuState::dismiss,
+                            onBack = { navigateWideHistory(RaftWideNavDirection.Back, source = "side_column") },
+                            log = { bridge.log(it) },
                         )
                     }
                     if ((!navRailActive || duoWideVerticalTabs) && showAppShellBottomTabs) {
@@ -9936,3 +9935,57 @@ private fun resolveBaseAppShellRailItems(
     } else {
         emptyList()
     }
+
+@Composable
+private fun AppShellDuoWideVerticalBarHost(
+    canGoBack: Boolean,
+    appShellTopBar: RaftAppShellTopBarState,
+    collapsibleColumn: RaftCollapsibleColumn?,
+    sidebarCollapse: RaftSidebarCollapseState,
+    selectedTab: String,
+    adaptiveWorkspaceState: RaftAdaptiveWorkspaceState?,
+    readyServerId: String?,
+    activityArtifactOpen: Boolean,
+    mobileAppTabOverlayVisible: Boolean,
+    onDismissServerMenu: () -> Unit,
+    onBack: () -> Unit,
+    log: (String) -> Unit,
+) {
+    val hasAdaptiveSelection =
+        raftAdaptiveSelectionForReadyServer(
+            workspace = adaptiveWorkspaceState,
+            readyServerId = readyServerId,
+            detailAccepted = true,
+        ) != null
+    val sidebarCanCollapse =
+        appShellSidebarCanCollapse(
+            collapsibleColumn = collapsibleColumn,
+            selectedTab = selectedTab,
+            hasAdaptiveSelection = hasAdaptiveSelection,
+            activityArtifactOpen = activityArtifactOpen,
+            mobileAppTabOverlayVisible = mobileAppTabOverlayVisible,
+        )
+    RaftDuoWideVerticalBarControls(
+        canGoBack = canGoBack,
+        onBack = {
+            appShellTopBar.bellOpen.value = false
+            onBack()
+        },
+        sidebarCollapsible = collapsibleColumn != null && !mobileAppTabOverlayVisible,
+        sidebarCanCollapse = sidebarCanCollapse,
+        sidebarHidden = collapsibleColumn != null && sidebarCollapse.isHidden(collapsibleColumn),
+        onToggleSidebar = {
+            if (collapsibleColumn != null && sidebarCanCollapse) {
+                val nextHidden = !sidebarCollapse.isHidden(collapsibleColumn)
+                sidebarCollapse.setHidden(collapsibleColumn, nextHidden)
+                log("app_shell_sidebar_toggle column=$collapsibleColumn hidden=$nextHidden from=side_column")
+            }
+        },
+        showHomeBell = retainedAppShellSelectedTab(selectedTab) == "home" && !mobileAppTabOverlayVisible,
+        notifications = appShellTopBar.notifications,
+        onToggleBell = {
+            onDismissServerMenu()
+            appShellTopBar.bellOpen.value = !appShellTopBar.bellOpen.value
+        },
+    )
+}

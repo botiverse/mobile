@@ -41,10 +41,9 @@ import build.raft.app.shell.LocalRaftBottomTabLabelFit
 import build.raft.app.shell.LocalRaftNativeNavBar
 import build.raft.app.shell.LocalRaftNativeNavBarScript
 import build.raft.app.shell.LocalRaftNativeServerSwitcherBridge
-import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.ui.AbsoluteAlignment
 import build.raft.app.shell.LocalRaftSideColumnPosture
-import build.raft.designsystem.components.LocalRaftFrameInsets
+import build.raft.app.shell.raftDuoWideUsesVerticalTabBar
 import build.raft.designsystem.components.RaftSideActionColumnSide
 import build.raft.app.shell.RaftAppBottomTabBarHost
 import build.raft.app.shell.RaftAppRailOuterWidth
@@ -2995,9 +2994,9 @@ private fun RaftStructuralHomeShellContent(
         )
     // PROTOTYPE (native nav bar): the host bar is the head; the top safe area already includes it,
     // so the overlays placed under the head (bell popover, server list) sit a head higher.
-    val homeHeadHeight = RaftTheme.controls.headHeight
+    val controlsHeadHeight = RaftTheme.controls.headHeight
     val nativeHomeHead = LocalRaftNativeNavBar.current != null && !serverSwitcherInTopBar
-    val overlayTopSafeArea = if (nativeHomeHead) (topSafeArea - homeHeadHeight).coerceAtLeast(0.dp) else topSafeArea
+    val overlayTopSafeArea = if (nativeHomeHead) (topSafeArea - controlsHeadHeight).coerceAtLeast(0.dp) else topSafeArea
     val bottomSafeArea = if (showBottomBar) raftBottomSafeAreaPadding() else 0.dp
     val bottomBarOverlaysContent = showBottomBar && raftAppBottomTabBarOverlaysContent()
     // Only a bar that floats over the list (the native host bar) needs its band reserved at the
@@ -3026,6 +3025,7 @@ private fun RaftStructuralHomeShellContent(
                     ),
             )
     // #595: beside the side column on a phone, its 12pt top inset is the head's air above.
+    val homeHeadHeight = homeTitlebarHeadHeight(controlsHeadHeight, bellInColumn)
     val homeHeadTopOverlap = if (bellInColumn) raftHeadTopInsetOverlap(overlayTopSafeArea) else 0.dp
     val dismissNotificationCenterForFocusLoss = {
         if (notificationCenterExpanded) {
@@ -5922,6 +5922,33 @@ internal fun homeServerSwitcherPanelTopOffset(
  * on the yellow frame, or beside the Duo side column on paper, where [topInsetOverlap] of the
  * column's 12pt top inset is the row's air above ([raftHeadTopInsetOverlap]).
  */
+/**
+ * Effective height of [HomeTitlebar]: standard phone headers follow `RaftTheme.controls.headHeight`
+ * (48dp on short phones under 700dp tall, 56dp otherwise). Beside iPhone Duo's side column
+ * ([bellInColumn] == true), the status bar sits in the side column instead of above the header and
+ * [raftHeadTopInsetOverlap] folds the 12pt corner inset into the header itself, so shrinking to
+ * 48dp leaves the switcher tile cramped against the bottom seam; keep at least
+ * [RaftAppSize.PageHeaderHeight] (56dp) for clean top and bottom breathing room.
+ */
+internal fun homeTitlebarHeadHeight(
+    controlsHeadHeight: Dp,
+    bellInColumn: Boolean,
+): Dp =
+    if (bellInColumn) {
+        maxOf(controlsHeadHeight, RaftAppSize.PageHeaderHeight)
+    } else {
+        controlsHeadHeight
+    }
+
+/**
+ * Whether Home's wide sidebar draws its standalone `"Home"` [RaftTopPageHeader] when there is no
+ * wide app top bar: true on iPhone Duo inner upright (where the left Compose rail is drawn and the
+ * header seam aligns with the rail header), false on iPhone Duo inner landscape
+ * ([duoWideVerticalTabs] == true, where the left rail is replaced by the system vertical tab bar).
+ */
+internal fun homeSidebarShowsStandaloneHeader(duoWideVerticalTabs: Boolean): Boolean =
+    !duoWideVerticalTabs
+
 internal fun homeShellHeaderHeight(
     topSafeArea: Dp,
     topInsetOverlap: Dp = 0.dp,
@@ -6861,25 +6888,35 @@ private fun HomeScreenHeaderSlot(
         )
     }
     if (serverSwitcherInTopBar && !raftUnderAppShellTopBar()) {
-        // iPhone Duo's inner screen (raft-design #859): no top bar, so the sidebar has
-        // its 56dp head with the destination's name, its seam on the rail header's.
-        // The server switcher is the rail's tile, not this head.
-        RaftTopPageHeader(
-            title = stringResource(Res.string.tab_home),
-            backgroundColor = RaftColor.Canvas,
-            topSafeAreaOverride = topSafeArea,
-            contentStartPadding = RaftMainTabHeaderStartPadding,
-            titleStyle = RaftMainTabHeaderTitleStyle,
-            headerStatus = homeHeaderStatus.text,
-            headerStatusShowDelayMillis = homeHeaderStatus.showDelayMillis,
-            onTitleClick = onTitleBlankClick,
-            // Web Sidebar: with no top bar, who is working sits on the Chat sidebar's head
-            // (raft-design people-and-agents/working-agents.md, "Where working shows").
-            trailingContent = {
-                RaftWorkingNowSummary(onFrame = false, modifier = Modifier.offset(x = HomeWorkingNowContentInset))
-            },
-            showBodyTopBanner = false,
-        )
+        if (homeSidebarShowsStandaloneHeader(duoWideVerticalTabs = raftDuoWideUsesVerticalTabBar(navRailActive = true))) {
+            // iPhone Duo's inner upright screen (raft-design #859): no top bar, so the sidebar has
+            // its 56dp head with the destination's name, its seam on the rail header's.
+            // The server switcher is the rail's tile, not this head.
+            RaftTopPageHeader(
+                title = stringResource(Res.string.tab_home),
+                backgroundColor = RaftColor.Canvas,
+                topSafeAreaOverride = topSafeArea,
+                contentStartPadding = RaftMainTabHeaderStartPadding,
+                titleStyle = RaftMainTabHeaderTitleStyle,
+                headerStatus = homeHeaderStatus.text,
+                headerStatusShowDelayMillis = homeHeaderStatus.showDelayMillis,
+                onTitleClick = onTitleBlankClick,
+                // Web Sidebar: with no top bar, who is working sits on the Chat sidebar's head
+                // (raft-design people-and-agents/working-agents.md, "Where working shows").
+                trailingContent = {
+                    RaftWorkingNowSummary(onFrame = false, modifier = Modifier.offset(x = HomeWorkingNowContentInset))
+                },
+                showBodyTopBanner = false,
+            )
+        } else {
+            // iPhone Duo inner landscape: the left Compose rail is replaced by the system vertical
+            // tab bar, so there is no rail header seam to align with; keep only the top frame/safe
+            // inset above Saved / Drafts / Channels so nothing clips into the top rounded corner.
+            RaftStatusBarBackdropClaim(RaftColor.Canvas, enabled = topSafeArea > 0.dp)
+            if (topSafeArea > 0.dp) {
+                Spacer(Modifier.height(topSafeArea))
+            }
+        }
     }
 }
 
@@ -6973,13 +7010,13 @@ private fun HomeTitlebar(
     onNotificationToggle: () -> Unit
 ) {
     val background = if (bellInColumn) RaftColor.Canvas else RaftColor.Frame
-    val headHeight = RaftTheme.controls.headHeight
+    val headHeight = homeTitlebarHeadHeight(RaftTheme.controls.headHeight, bellInColumn)
     val topInsetOverlap = if (bellInColumn) raftHeadTopInsetOverlap(topSafeArea) else 0.dp
     val totalHeight = homeShellHeaderHeight(topSafeArea, topInsetOverlap, headHeight)
     val availableContentHeight = (totalHeight - RaftAppStroke.Thin).coerceAtLeast(0.dp)
     val contentHeight =
         if (bellInColumn && topInsetOverlap > 0.dp) {
-            // Keep RaftWorkspaceButton at its full 36dp inside the 48dp Duo outer head (11dp top + 36dp + 1dp seam).
+            // Keep RaftWorkspaceButton at its full 36dp inside the Duo outer head (12dp top + 43dp + 1dp seam = 56dp).
             maxOf((headHeight - RaftAppStroke.Thin - topInsetOverlap).coerceAtLeast(0.dp), RaftTopBarDefaults.itemSize)
                 .coerceAtMost(availableContentHeight)
         } else {
@@ -7193,13 +7230,12 @@ internal fun RaftAppTopBarNotificationOverlay(
     bottomInset: Dp = 0.dp,
 ) {
     if (!state.bellOpen.value) return
-    val frame = LocalRaftFrameInsets.current
     val sideColumnPosture = LocalRaftSideColumnPosture.current
     RaftFloatingOverlayHost(
         onDismiss = { state.bellOpen.value = false },
         dismissActivationDelayMillis = RaftFloatingOverlayClickTriggeredDismissDelayMillis
     ) { _ ->
-        Box(Modifier.fillMaxSize().absolutePadding(left = frame.left, right = frame.right)) {
+        Box(Modifier.fillMaxSize()) {
             HomeNotificationPopover(
                 state.notifications,
                 state.onView,
@@ -7231,11 +7267,13 @@ internal fun RaftAppTopBarNotificationOverlay(
                         Modifier
                             .align(Alignment.TopEnd)
                         .padding(top = topInset, end = RaftTopBarDefaults.TrailingEndPadding)
-                }.raftFloatingContentClickTarget()
+                }.raftFloatingContentClickTarget().testTag(RAFT_APP_TOP_BAR_NOTIFICATION_POPOVER_TAG)
             )
         }
     }
 }
+
+internal const val RAFT_APP_TOP_BAR_NOTIFICATION_POPOVER_TAG = "raft-app-topbar-notification-popover"
 
 @Composable
 internal fun HomeNotificationBellButton(

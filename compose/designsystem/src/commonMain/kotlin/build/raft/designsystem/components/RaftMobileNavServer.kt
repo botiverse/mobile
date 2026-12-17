@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
@@ -599,8 +598,7 @@ fun RaftMobileNavServerPopover(
 ) {
     if (!state.open) return
     val gap = RaftMobileNavDefaults.ServerPopoverGap
-    val frame = LocalRaftFrameInsets.current
-    BoxWithConstraints(modifier.fillMaxSize().absolutePadding(left = frame.left, right = frame.right)) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
         // raft-ui: max-h-[min(60dvh, available height - safe-area-inset-top)] (or ~78dvh when
         // expanded for `tab_bar_places_v0`).
         val available = maxHeight - topInset - bottomInset - gap * 2
