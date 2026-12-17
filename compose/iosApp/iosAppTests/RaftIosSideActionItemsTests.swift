@@ -75,4 +75,83 @@ final class RaftIosSideActionItemsTests: XCTestCase {
         """
         XCTAssertNil(RaftIosSideActionItems.make(json: json, onTap: { _ in }))
     }
+
+    /// With 5 tabs in the vertical bar and Back + 2 visible + 3 overflow (would be 9 slots),
+    /// the second visible action moves to the top of ⋯ so buttons + tabs stay at 8 slots and its
+    /// attention indicator propagates to ⋯ (#4581 pt5 / dm:@artin:#127).
+    @available(iOS 27.1, *)
+    func testFiveTabsCapButtonsAtEightSlotsAndPropagateAttentionToOverflow() throws {
+        let items = try XCTUnwrap(RaftIosSideActionItems.make(json: column, tabCount: 5, onTap: { _ in }))
+
+        XCTAssertEqual(items.leading.map(\.primaryAction?.identifier.rawValue), ["back"])
+        XCTAssertEqual(items.trailing.count, 2, "1 visible action + ⋯ = 2 trailing; 1 + 2 + 5 tabs = 8 slots")
+        XCTAssertEqual(items.trailing[0].primaryAction?.identifier.rawValue, "thread-search")
+
+        let more = items.trailing[1]
+        XCTAssertNil(more.primaryAction)
+        XCTAssertEqual(more.accessibilityLabel, "More Actions")
+        XCTAssertNotNil(more.badge, "demoted Settings wants attention so ⋯ wears the indicator")
+        XCTAssertEqual(more.accessibilityValue, "2 new, New replies")
+
+        let rows = try XCTUnwrap(more.menu?.children as? [UIAction])
+        XCTAssertEqual(
+            rows.map(\.identifier.rawValue),
+            ["thread-settings", "thread-timeline", "thread-follow", "thread-delete"],
+            "demoted visible action leads the ⋯ menu in listed order"
+        )
+        XCTAssertEqual(rows[0].subtitle, "2 new")
+    }
+
+    /// With 5 tabs and Back + 2 visible + 0 overflow, total is exactly 8 slots so no ⋯ is added.
+    @available(iOS 27.1, *)
+    func testFiveTabsAndExactlyEightSlotsStaysFlatWithoutOverflow() throws {
+        let json = """
+        {"primary":[{"id":"back","label":"Back","systemSymbol":"chevron.backward","enabled":true,"attention":false}],
+         "actions":[{"id":"thread-search","label":"Search","systemSymbol":"magnifyingglass","enabled":true,"attention":false},
+                    {"id":"thread-settings","label":"Settings","systemSymbol":"gearshape","enabled":true,"attention":false}],
+         "visibleActionIds":["thread-search","thread-settings"],
+         "overflowActionIds":[],
+         "overflowLabel":"More Actions",
+         "overflowAttention":false}
+        """
+        let items = try XCTUnwrap(RaftIosSideActionItems.make(json: json, tabCount: 5, onTap: { _ in }))
+
+        XCTAssertEqual(items.leading.count, 1)
+        XCTAssertEqual(items.trailing.map(\.primaryAction?.identifier.rawValue), ["thread-search", "thread-settings"])
+    }
+
+    /// With 4 tabs and Back + 2 visible + 3 overflow, total is 1 + 3 + 4 = 8 slots so both visible
+    /// actions stay beside ⋯.
+    @available(iOS 27.1, *)
+    func testFourTabsKeepTwoVisibleActionsBesideOverflow() throws {
+        let items = try XCTUnwrap(RaftIosSideActionItems.make(json: column, tabCount: 4, onTap: { _ in }))
+
+        XCTAssertEqual(items.leading.count, 1)
+        XCTAssertEqual(items.trailing.count, 3)
+        XCTAssertEqual(items.trailing.prefix(2).map(\.primaryAction?.identifier.rawValue), ["thread-search", "thread-settings"])
+        let rows = try XCTUnwrap(items.trailing[2].menu?.children as? [UIAction])
+        XCTAssertEqual(rows.map(\.identifier.rawValue), ["thread-timeline", "thread-follow", "thread-delete"])
+    }
+
+    /// Shell root (0 primary) with 5 tabs + 2 visible + 1 overflow = 0 + 3 + 5 = 8 slots.
+    @available(iOS 27.1, *)
+    func testShellRootWithFiveTabsKeepsTwoVisibleActionsAndOverflow() throws {
+        let json = """
+        {"primary":[],
+         "actions":[{"id":"home-search","label":"Search","systemSymbol":"magnifyingglass","enabled":true,"attention":false},
+                    {"id":"home-bell","label":"Notifications","systemSymbol":"bell","enabled":true,"attention":false},
+                    {"id":"home-more","label":"Settings","systemSymbol":"gearshape","enabled":true,"attention":false}],
+         "visibleActionIds":["home-search","home-bell"],
+         "overflowActionIds":["home-more"],
+         "overflowLabel":"More Actions",
+         "overflowAttention":false}
+        """
+        let items = try XCTUnwrap(RaftIosSideActionItems.make(json: json, tabCount: 5, onTap: { _ in }))
+
+        XCTAssertTrue(items.leading.isEmpty)
+        XCTAssertEqual(items.trailing.count, 3)
+        XCTAssertEqual(items.trailing.prefix(2).map(\.primaryAction?.identifier.rawValue), ["home-search", "home-bell"])
+        let rows = try XCTUnwrap(items.trailing[2].menu?.children as? [UIAction])
+        XCTAssertEqual(rows.map(\.identifier.rawValue), ["home-more"])
+    }
 }

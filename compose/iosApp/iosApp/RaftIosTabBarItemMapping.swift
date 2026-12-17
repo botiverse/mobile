@@ -162,6 +162,60 @@ struct RaftIosTabBarBand: Equatable {
     let points: CGFloat
 }
 
+/// What tapping a tab in the vertical bar should do when a page is pushed above the app shell.
+enum RaftIosPushedTabTapAction: Equatable {
+    /// Pop back to the shell root without re-triggering the selected tab's scroll-to-top handler.
+    case popOnly
+    /// Pop back to the shell root and run the shell's tab handler for the tapped key.
+    case popAndSelect
+}
+
+/// Pure UIKit-independent rules for keeping the system tab bar visible across pushed pages while
+/// iPhone Duo's vertical bar is active (#4581 pt2 / dm:@artin:#126 & #127).
+enum RaftIosVerticalBarTabPolicy {
+    /// Full-screen chrome-less routes that hide the vertical tab bar even on iPhone Duo.
+    static let hiddenOnPushedPageNames: Set<String> = [
+        "compose_login",
+        "compose_auth_choose_server",
+        "compose_auth_profile_setup",
+        "compose_file_preview",
+        "compose_in_app_browser",
+        "compose_external_invite",
+        "compose_server_join",
+    ]
+
+    /// Whether the shell's native tab bar should be visible for the current navigation stack state.
+    static func shouldShowTabBar(
+        sideColumnActive: Bool,
+        hasTabs: Bool,
+        topPageName: String?,
+        isAtShellRoot: Bool,
+        shellRequestsVisible: Bool
+    ) -> Bool {
+        guard hasTabs else { return false }
+        if isAtShellRoot {
+            return shellRequestsVisible
+        }
+        guard sideColumnActive else { return false }
+        if let topPageName, hiddenOnPushedPageNames.contains(topPageName) {
+            return false
+        }
+        return true
+    }
+
+    /// Action to take when a tab is tapped while a pushed page sits above the shell.
+    static func pushedTabTapAction(
+        tappedKey: String,
+        selectedKey: String?,
+        panelTabKey: String?
+    ) -> RaftIosPushedTabTapAction {
+        if tappedKey == panelTabKey {
+            return .popAndSelect
+        }
+        return tappedKey == selectedKey ? .popOnly : .popAndSelect
+    }
+}
+
 /// One action per tap on a tab bar item.
 ///
 /// UIKit can ask the delegate `tabBarController(_:shouldSelect:)` more than once for a single tap

@@ -26,12 +26,16 @@ import UIKit
 /// page, and the provider must not keep it (or itself) alive past that.
 private final class WeakTabBarProvider {
     private weak var _bar: UIView?
+    private weak var _owner: RaftIosTabBarController?
     private let provider: () -> UIView?
 
-    init(_ provider: @escaping () -> UIView?) {
+    init(owner: RaftIosTabBarController, _ provider: @escaping () -> UIView?) {
+        _owner = owner
         self.provider = provider
         _bar = provider()
     }
+
+    var owner: RaftIosTabBarController? { _owner }
 
     var bar: UIView? {
         if let _bar = _bar {
@@ -84,14 +88,42 @@ final class RaftIosTabBarController: UIViewController {
     /// much of the side column the bar takes.
     @objc static var didLayoutNotificationName: String { "RaftIosTabBarController.didLayout" }
 
+    /// Posted whenever the number of visible tabs sharing iPhone Duo's vertical bar changes so
+    /// `RaftIosSideActionHost` can re-apply the 8-slot cap immediately.
+    @objc static var verticalBarTabsDidChangeNotificationName: String {
+        "RaftIosTabBarController.verticalBarTabsDidChange"
+    }
+
+    /// Number of currently visible tabs in the vertical bar for [navigationController] (0 when no
+    /// vertical bar is active, the tab bar is hidden, or [navigationController] is a separate modal
+    /// sheet stack that does not host this shell).
+    @objc(liveVerticalBarTabCountForNavigationController:)
+    static func liveVerticalBarTabCount(for navigationController: UINavigationController?) -> Int {
+        guard let nav = navigationController else { return 0 }
+        _liveTabBarProviders.removeAll { $0.owner == nil && $0.bar == nil }
+        for provider in _liveTabBarProviders {
+            guard let owner = provider.owner,
+                  owner.navigationController === nav else {
+                continue
+            }
+            return owner.currentVerticalBarTabCount()
+        }
+        return 0
+    }
+
     /// Registers a live bar. Each page owns one tab bar controller, so there is one per window.
-    @objc static func setLiveTabBarProvider(_ provider: @escaping () -> UIView?) {
-        _liveTabBarProviders.append(WeakTabBarProvider(provider))
+    private static func registerLiveTabBar(owner: RaftIosTabBarController, _ provider: @escaping () -> UIView?) {
+        _liveTabBarProviders.append(WeakTabBarProvider(owner: owner, provider))
     }
     private let overlayView = RaftIosTabBarOverlayView()
     private lazy var stateListener = RaftIosTabBarStateListener(owner: self)
     private var slotsByKey: [String: RaftIosTabSlotViewController] = [:]
     private var tabKeys: [String] = []
+    private var displayedTabCount = 0
+    private var sharedRequestsVisible = false
+    private var sharedSelectedKey: String?
+    private var sharedPanelTabKey: String?
+    private var lastPublishedVerticalBarTabCount = 0
     private var tabBarVisible: Bool?
     private var reportedBand: RaftIosTabBarBand?
     private var tapGate = RaftIosTabTapGate()
@@ -132,8 +164,23 @@ final class RaftIosTabBarController: UIViewController {
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
+        let viewToRemove = overlayView
+        if Thread.isMainThread {
+            viewToRemove.removeFromSuperview()
+        } else {
+            DispatchQueue.main.async { viewToRemove.removeFromSuperview() }
+        }
         bridge.detachListener()
         RaftNativeTabBarRegistry.shared.unregister(hostId: hostId, bridge: bridge)
+    }
+
+    override func willMove(toParent parent: UIViewController?) {
+        super.willMove(toParent: parent)
+        if parent == nil {
+            overlayView.removeFromSuperview()
+            notifyVerticalBarTabCountIfNeeded()
+        }
     }
 
     override func viewDidLoad() {
@@ -176,13 +223,19 @@ final class RaftIosTabBarController: UIViewController {
         tabs.didMove(toParent: self)
         overlayView.tabBar = tabs.tabBar
         overlayView.barHost = tabs.view
-        RaftIosTabBarController.setLiveTabBarProvider { [weak tabs] in tabs?.tabBar }
+        RaftIosTabBarController.registerLiveTabBar(owner: self) { [weak tabs] in tabs?.tabBar }
         tabs.tabBar.tintColor = .label
         applyAppearance()
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(appearanceDidChange),
             name: RaftIosAppearanceHost.didChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(navigationStackDidChange(_:)),
+            name: NSNotification.Name(RaftPageViewControllerNavigationStackDidChangeNotification),
             object: nil
         )
         applyVisibility(false, animated: false)
@@ -206,8 +259,84 @@ final class RaftIosTabBarController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        syncVerticalBarHosting(animated: false)
         reportBand()
         keepRailTouches()
+    }
+
+    @objc private func navigationStackDidChange(_ notification: Notification) {
+        if let changedNav = notification.object as? UINavigationController,
+           let ownNav = navigationController,
+           changedNav !== ownNav {
+            return
+        }
+        syncVerticalBarHosting(animated: false)
+    }
+
+    private func currentVerticalBarTabCount() -> Int {
+        guard tabBarVisible == true,
+              displayedTabCount > 0,
+              let window = overlayView.window ?? viewIfLoaded?.window,
+              RaftIosSideColumnIsActive(window) else {
+            return 0
+        }
+        return displayedTabCount
+    }
+
+    private func notifyVerticalBarTabCountIfNeeded() {
+        let count = currentVerticalBarTabCount()
+        guard count != lastPublishedVerticalBarTabCount else { return }
+        lastPublishedVerticalBarTabCount = count
+        NotificationCenter.default.post(
+            name: Notification.Name(RaftIosTabBarController.verticalBarTabsDidChangeNotificationName),
+            object: navigationController
+        )
+    }
+
+    /// Keeps the single live `UITabBarController` visible in iPhone Duo's vertical bar while pages
+    /// are pushed above the shell (`#4581 pt2` / `dm:@artin:#126`), by hoisting `overlayView` onto
+    /// `navigationController.view` below `navigationBar`. Off Duo (or on Duo inner portrait where
+    /// no vertical bar is active), `overlayView` stays inside `self.view` so normal iPhone push/pop
+    /// transitions remain unchanged.
+    private func syncVerticalBarHosting(animated: Bool) {
+        guard isViewLoaded else { return }
+        let nav = navigationController
+        let window = nav?.view.window ?? view.window
+        let sideColumnActive = RaftIosSideColumnIsActive(window)
+        let shellPage = parent
+        let isRootOfNav = nav != nil && shellPage != nil && nav?.viewControllers.first === shellPage
+        let isAtShellRoot = nav == nil || (shellPage != nil && nav?.topViewController === shellPage)
+        let topPageName = (nav?.topViewController as? RaftPageViewController)?.raftPageName
+
+        if sideColumnActive, let nav, isRootOfNav {
+            if overlayView.superview !== nav.view {
+                overlayView.removeFromSuperview()
+                overlayView.frame = nav.view.bounds
+                overlayView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                if nav.navigationBar.superview === nav.view {
+                    nav.view.insertSubview(overlayView, belowSubview: nav.navigationBar)
+                } else {
+                    nav.view.addSubview(overlayView)
+                }
+            } else if nav.navigationBar.superview === nav.view {
+                nav.view.insertSubview(overlayView, belowSubview: nav.navigationBar)
+            }
+        } else if overlayView.superview !== view {
+            overlayView.removeFromSuperview()
+            overlayView.frame = view.bounds
+            overlayView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.addSubview(overlayView)
+        }
+
+        let shouldShow = RaftIosVerticalBarTabPolicy.shouldShowTabBar(
+            sideColumnActive: sideColumnActive,
+            hasTabs: displayedTabCount > 0,
+            topPageName: topPageName,
+            isAtShellRoot: isAtShellRoot,
+            shellRequestsVisible: sharedRequestsVisible
+        )
+        applyVisibility(shouldShow, animated: animated && isAtShellRoot)
+        notifyVerticalBarTabCountIfNeeded()
     }
 
     /// Compose's own edge back gesture (CMP `UIKitBackGestureRecognizer`, added to the window's
@@ -239,16 +368,20 @@ final class RaftIosTabBarController: UIViewController {
             )
         }
         let keys = specs.map(\.key)
+        displayedTabCount = keys.count
+        sharedRequestsVisible = state.visible && !keys.isEmpty
+        sharedSelectedKey = state.selectedKey
+        sharedPanelTabKey = specs.first(where: \.opensPanel)?.key
         let appImages = appAvatars(for: state.items)
         if #available(iOS 26.0, *) {
             // The system tabs; the server tab is a UISearchTab, UIKit's own round glass button.
             let tabs = (systemTabs as? RaftIosSystemTabs) ?? RaftIosSystemTabs()
             systemTabs = tabs
-            let panelKey = specs.first(where: \.opensPanel)?.key
+            let panelKey = sharedPanelTabKey
             let avatar = panelKey.flatMap { key in state.items.first { $0.key == key }?.avatar }
             tabs.apply(specs, panelImage: serverAvatar(avatar), appImages: appImages, to: systemTabBarController)
             tabs.select(state.selectedKey, in: systemTabBarController)
-            applyVisibility(state.visible && !keys.isEmpty, animated: view.window != nil)
+            syncVerticalBarHosting(animated: view.window != nil)
             return
         }
         if RaftIosTabBarItemMapping.needsRebuild(currentKeys: tabKeys, nextKeys: keys) {
@@ -269,7 +402,7 @@ final class RaftIosTabBarController: UIViewController {
            systemTabBarController.selectedIndex != index {
             systemTabBarController.selectedIndex = index
         }
-        applyVisibility(state.visible && !keys.isEmpty, animated: view.window != nil)
+        syncVerticalBarHosting(animated: view.window != nil)
     }
 
     /// Decodes a shared ARGB avatar payload into a UIImage.
@@ -394,6 +527,26 @@ extension RaftIosTabBarController: UITabBarControllerDelegate {
         }
         if searchAction {
             RaftIosDiagnosticsRecord("info", "RaftIosTabBar", "search_action_tap")
+        }
+        if let nav = navigationController,
+           let shellPage = parent,
+           nav.viewControllers.count > 1,
+           nav.topViewController !== shellPage {
+            let action = RaftIosVerticalBarTabPolicy.pushedTabTapAction(
+                tappedKey: key,
+                selectedKey: sharedSelectedKey,
+                panelTabKey: sharedPanelTabKey
+            )
+            if nav.viewControllers.contains(shellPage) {
+                nav.popToViewController(shellPage, animated: true)
+            } else {
+                nav.popToRootViewController(animated: true)
+            }
+            if action == .popAndSelect, !bridge.selectTab(key: key) {
+                RaftIosDiagnosticsRecord("warn", "RaftIosTabBar", "tab_tap_unhandled key=\(key)")
+            }
+            RaftIosDisplayLinkJankTracker.noteOperation("bottom_tab_\(key)")
+            return
         }
         if !bridge.selectTab(key: key) {
             RaftIosDiagnosticsRecord("warn", "RaftIosTabBar", "tab_tap_unhandled key=\(key)")

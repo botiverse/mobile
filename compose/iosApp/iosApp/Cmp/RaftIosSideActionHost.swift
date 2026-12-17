@@ -22,6 +22,8 @@ final class RaftIosSideActionHost: NSObject, RaftSideActionHostListener {
     private weak var controller: RaftPageViewController?
     private let bridge: RaftSideActionHostBridge
     private let hostId: String
+    private var lastJson: String?
+    private var lastTabCount: Int?
 
     /// Registers [bridge] under a new host id in [pageData] (before the page is created).
     static func register(pageData: inout [AnyHashable: Any]) -> (hostId: String, bridge: RaftSideActionHostBridge) {
@@ -37,6 +39,18 @@ final class RaftIosSideActionHost: NSObject, RaftSideActionHostListener {
         self.bridge = bridge
         self.hostId = hostId
         super.init()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleVerticalBarTabsChanged),
+            name: Notification.Name(RaftIosTabBarController.verticalBarTabsDidChangeNotificationName),
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleVerticalBarTabsChanged),
+            name: Notification.Name(RaftIosTabBarController.didLayoutNotificationName),
+            object: nil
+        )
         bridge.attachListener(listener: RaftIosWeakSideActionListener(self))
         // Only where the build's SDK and the system have vertical bar items; else the page keeps
         // drawing its own column.
@@ -44,13 +58,35 @@ final class RaftIosSideActionHost: NSObject, RaftSideActionHostListener {
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         bridge.detachListener()
         RaftSideActionHostRegistry.shared.unregister(hostId: hostId, bridge: bridge)
     }
 
+    @objc func refreshForCurrentVerticalBar() {
+        guard let lastJson else { return }
+        applyColumn(json: lastJson)
+    }
+
+    @objc private func handleVerticalBarTabsChanged() {
+        refreshForCurrentVerticalBar()
+    }
+
     func onSideActionColumnChanged(json: String) {
+        applyColumn(json: json)
+    }
+
+    private func applyColumn(json: String) {
         guard let controller else { return }
-        guard let items = RaftIosSideActionItems.make(json: json, onTap: { [weak self] id in _ = self?.bridge.sideActionTapped(id: id) }) else {
+        let tabCount = RaftIosTabBarController.liveVerticalBarTabCount(for: controller.navigationController)
+        if json == lastJson, tabCount == lastTabCount, controller.raftSideActionsShown {
+            return
+        }
+        guard let items = RaftIosSideActionItems.make(
+            json: json,
+            tabCount: tabCount,
+            onTap: { [weak self] id in _ = self?.bridge.sideActionTapped(id: id) }
+        ) else {
             handBackToPage(reason: "unreadable_column_or_symbol")
             return
         }
@@ -59,14 +95,19 @@ final class RaftIosSideActionHost: NSObject, RaftSideActionHostListener {
             return
         }
         let navigationItem = controller.navigationItem
+        RaftIosConfigureNavigationItemForVerticalBar(navigationItem)
         navigationItem.hidesBackButton = true
         navigationItem.leftBarButtonItems = items.leading
         // rightBarButtonItems run from the trailing edge in: reversed, they read in listed order.
         navigationItem.rightBarButtonItems = items.trailing.reversed()
+        lastJson = json
+        lastTabCount = tabCount
         controller.raftSideActionsShown = true
     }
 
     func onSideActionColumnCleared() {
+        lastJson = nil
+        lastTabCount = nil
         // Only take down what this host put up (the replay on attach clears too).
         guard let controller, controller.raftSideActionsShown else { return }
         controller.navigationItem.leftBarButtonItems = nil
