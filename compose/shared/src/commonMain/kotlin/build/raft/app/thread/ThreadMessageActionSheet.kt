@@ -364,9 +364,10 @@ internal fun ThreadMessageActionSheet(
     val quoteIntoComposer = selectionHost?.quoteIntoComposer
     val insertQuoteIntoComposer = selectionHost?.insertQuoteIntoComposer
     val authorDisplayName = message.localizedAuthorName()
+    val hydratedBody = rememberHydratedMessageBody(message)
     val menuPendingQuote =
         if (insertQuoteIntoComposer != null || quoteIntoComposer != null) {
-            threadMessageMenuPendingQuote(message, authorDisplayName)
+            threadMessageMenuPendingQuote(message, authorDisplayName, resolvedBody = hydratedBody)
         } else {
             null
         }
@@ -436,6 +437,7 @@ internal fun ThreadMessageActionSheet(
     val actions =
         remember(
             message,
+            hydratedBody,
             replyMetadata,
             showReplyAction,
             showSaveAction,
@@ -531,7 +533,7 @@ internal fun ThreadMessageActionSheet(
                         if (insertQuoteIntoComposer != null) {
                             insertQuoteIntoComposer(insert)
                         } else {
-                            threadMessageMenuQuote(message)?.let { quoteIntoComposer?.invoke(it) }
+                            threadMessageMenuQuote(message, resolvedBody = hydratedBody)?.let { quoteIntoComposer?.invoke(it) }
                         }
                     }
                 },
@@ -798,10 +800,10 @@ internal fun ThreadMessageActionSheet(
                 }
 
                 ThreadMessageSheetMode.SelectText -> {
-                    var selectTextMode by remember(message.id, message.body) { mutableStateOf(ThreadSelectTextMode.PlainText) }
-                    val selection = remember(message.id, selectTextMode) { RaftNativeTextSelection() }
-                    val press = remember(message.id, selectTextMode) { ThreadSelectTextPressSelection() }
-                    val shownText = remember(message.body, selectTextMode) { threadSelectTextSheetText(message.body, selectTextMode) }
+                    var selectTextMode by remember(message.id, hydratedBody) { mutableStateOf(ThreadSelectTextMode.PlainText) }
+                    val selection = remember(message.id, hydratedBody, selectTextMode) { RaftNativeTextSelection() }
+                    val press = remember(message.id, hydratedBody, selectTextMode) { ThreadSelectTextPressSelection() }
+                    val shownText = remember(hydratedBody, selectTextMode) { threadSelectTextSheetText(hydratedBody, selectTextMode) }
                     val liveSelectedText = selection.selectedTextState
                     val hasSelection = liveSelectedText.isNotBlank()
                     SideEffect { selectTextHasSelection = liveSelectedText.isNotEmpty() }
@@ -881,7 +883,7 @@ internal fun ThreadMessageActionSheet(
                                     ),
                                 onClick = {
                                     val picked = press.take(selection::selectedText)
-                                    onCopyCustomText(threadSelectTextSheetSource(picked, message.body, selectTextMode))
+                                    onCopyCustomText(threadSelectTextSheetSource(picked, hydratedBody, selectTextMode))
                                     haptics.result(true)
                                 },
                                 modifier = Modifier.weight(1f).sheetSelectTextPressSnapshot(press, selection),
@@ -907,7 +909,7 @@ internal fun ThreadMessageActionSheet(
                                             insertQuoteIntoComposer(
                                                 threadSelectionQuoteInsert(
                                                     selectedText = picked,
-                                                    markdown = message.body,
+                                                    markdown = hydratedBody,
                                                     message = message,
                                                     authorName = authorDisplayName,
                                                 )
@@ -916,7 +918,7 @@ internal fun ThreadMessageActionSheet(
                                             val quoteMd =
                                                 threadSelectTextSheetQuote(
                                                     selectedText = picked,
-                                                    markdown = message.body,
+                                                    markdown = hydratedBody,
                                                     quoteMessageId = message.id.takeIf { !message.hasLocalSendState() },
                                                 )
                                             quoteIntoComposer?.invoke(quoteMd)

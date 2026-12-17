@@ -53,6 +53,7 @@ import build.raft.app.RaftPopoverAnchor
 import build.raft.app.ThreadComposerQuoteInsert
 import build.raft.app.compat.ui.LocalRaftPageActive
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.data.SharedResolvedQuotesStore
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.ChatLayoutPreferenceStore
 import build.raft.app.data.RaftChatLayoutPreferenceEvents
@@ -431,12 +432,16 @@ internal val LocalThreadInPlaceTextSelectionHost =
     staticCompositionLocalOf<ThreadInPlaceTextSelectionHost?> { null }
 
 /**
- * The message's Markdown as written: what the menu's Copy action copies (web `handleCopyMarkdown`)
- * and what the Select Text sheet is given (`ThreadMessageSelectTextSheet` binds `message.body`, and
- * shows and copies it without a quote reply's `msg=` lines, as the web's drawer does). A
- * whole-message in-place copy must match the menu's Copy.
+ * The message's Markdown as this reader sees it: what the menu's Copy action copies (web
+ * `handleCopyMarkdown`, botiverse/slock #19396) and what the Select Text sheet is given
+ * (`ThreadMessageSelectTextSheet` shows and copies it without a quote reply's `msg=` lines, as the
+ * web's drawer does). A whole-message in-place copy must match the menu's Copy.
  */
-internal fun threadMessageSelectionSourceText(message: RaftThreadMessageItem): String = message.body
+internal fun threadMessageSelectionSourceText(
+    message: RaftThreadMessageItem,
+    resolvedQuotesStore: SharedResolvedQuotesStore? = null,
+    serverId: String? = null,
+): String = resolveHydratedMessageBody(message, resolvedQuotesStore, serverId)
 
 internal fun threadInPlaceSelectionCoversAll(
     selectedTexts: List<String>,
@@ -876,8 +881,20 @@ internal fun ThreadInPlaceSelectableBody(
         val quoteIntoComposer = host.quoteIntoComposer
         val insertQuoteIntoComposer = host.insertQuoteIntoComposer
         val quoteReplyHost = LocalThreadQuoteReplyHost.current
+        val resolvedQuotesStore = LocalThreadResolvedQuotesStore.current
+        val viewerServerId = LocalThreadViewerServerId.current
         val request =
-            remember(controller, fullMessageText, wholeMessageText, host, quoteIntoComposer, insertQuoteIntoComposer, quoteReplyHost) {
+            remember(
+                controller,
+                fullMessageText,
+                wholeMessageText,
+                host,
+                quoteIntoComposer,
+                insertQuoteIntoComposer,
+                quoteReplyHost,
+                resolvedQuotesStore,
+                viewerServerId,
+            ) {
                 // The text Copy copies, and Quote quotes: the selection, or the whole message.
                 val selectionText = {
                     threadInPlaceSelectionCopyText(
@@ -924,10 +941,14 @@ internal fun ThreadInPlaceSelectableBody(
                                     )
                                 if (insertQuoteIntoComposer != null) {
                                     val sourceMessage = quoteReplyHost.lookupMessage(controller.messageId)
+                                    val hydratedMarkdown =
+                                        sourceMessage?.let {
+                                            resolveHydratedMessageBody(it, resolvedQuotesStore, viewerServerId)
+                                        } ?: fullMessageText.orEmpty()
                                     val insert =
                                         threadSelectionQuoteInsert(
                                             selectedText = selected,
-                                            markdown = sourceMessage?.body ?: fullMessageText.orEmpty(),
+                                            markdown = hydratedMarkdown,
                                             message = sourceMessage,
                                             isPartialOverride = !coversAll,
                                         )

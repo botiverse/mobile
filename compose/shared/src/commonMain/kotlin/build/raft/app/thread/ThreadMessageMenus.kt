@@ -662,15 +662,17 @@ internal fun ThreadMessageActionMenu(
     val quoteIntoComposer = selectionHost?.quoteIntoComposer
     val insertQuoteIntoComposer = selectionHost?.insertQuoteIntoComposer
     val authorDisplayName = message.localizedAuthorName()
+    val hydratedBody = rememberHydratedMessageBody(message)
     val menuPendingQuote =
         if (insertQuoteIntoComposer != null || quoteIntoComposer != null) {
-            threadMessageMenuPendingQuote(message, authorDisplayName)
+            threadMessageMenuPendingQuote(message, authorDisplayName, resolvedBody = hydratedBody)
         } else {
             null
         }
     val actions =
         remember(
             message,
+            hydratedBody,
             replyMetadata,
             showReplyAction,
             showSaveAction,
@@ -764,7 +766,7 @@ internal fun ThreadMessageActionMenu(
                         if (insertQuoteIntoComposer != null) {
                             insertQuoteIntoComposer(insert)
                         } else {
-                            threadMessageMenuQuote(message)?.let { quoteIntoComposer?.invoke(it) }
+                            threadMessageMenuQuote(message, resolvedBody = hydratedBody)?.let { quoteIntoComposer?.invoke(it) }
                         }
                     }
                 },

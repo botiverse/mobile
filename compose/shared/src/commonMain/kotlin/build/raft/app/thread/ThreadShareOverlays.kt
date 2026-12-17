@@ -176,20 +176,22 @@ internal fun ThreadSharePreviewOverlay(
     shareState: ThreadShareForwardState,
     activeModalState: MutableState<String?>,
     selectedShareMessages: List<RaftThreadMessageItem>,
-    selectedShareMarkdown: String,
     sharePngWriter: RaftPngFileWriter,
     shareExportScope: CoroutineScope,
     onSaveShareImage: suspend (String) -> JSONObject?,
     onThreadEvent: ThreadEventHandler,
 ) {
     var activeModal by activeModalState
+    val resolvedQuotesStore = LocalThreadResolvedQuotesStore.current
+    val viewerServerId = LocalThreadViewerServerId.current
     ThreadSharePreviewModal(
         messages = selectedShareMessages,
         image = shareState.sharePreviewImage,
         onDismiss = { activeModal = null },
         onCopyMarkdown = {
-            if (selectedShareMarkdown.isNotBlank()) {
-                onThreadEvent("copyShareSelectionMarkdown", selectedShareMarkdown, null, null)
+            val markdown = selectedShareMessages.threadShareMarkdown(resolvedQuotesStore, viewerServerId)
+            if (markdown.isNotBlank()) {
+                onThreadEvent("copyShareSelectionMarkdown", markdown, null, null)
             }
         },
         offscreen =
