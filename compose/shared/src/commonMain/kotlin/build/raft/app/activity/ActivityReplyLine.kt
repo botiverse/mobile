@@ -274,7 +274,7 @@ internal fun InboxItem.activityConversationReplyLine(
         shown.repliers.map { ref ->
             ActivityConversationReplierFace(
                 key = "${ref.type.wireValue}:${ref.id}",
-                avatarIdentity = ref.toReplierAvatarIdentity(context, senderProfiles, joint),
+                avatarIdentity = ref.toReplierAvatarIdentity(context, joint),
             )
         }
     val directorySenderName =
@@ -308,7 +308,6 @@ internal fun InboxItem.activityConversationReplyLine(
 
 private fun LatestMessageReplierRef.toReplierAvatarIdentity(
     context: ActivityConversationListContext,
-    senderProfiles: Map<String, SharedActivitySenderProfile>,
     joint: Boolean,
 ): ActivitySenderAvatarIdentity {
     if (type == LatestMessageReplierType.ExternalProjection) {
@@ -325,11 +324,9 @@ private fun LatestMessageReplierRef.toReplierAvatarIdentity(
         when (type) {
             LatestMessageReplierType.Agent ->
                 context.liveAgentAvatarsById[id]
-                    ?: senderProfiles[id]?.avatarWireValue
                     ?: context.dmPeersByChannelId.values.firstOrNull { it.peerId == id }?.avatarWireValue
             LatestMessageReplierType.User ->
-                senderProfiles[id]?.avatarWireValue
-                    ?: context.dmPeersByChannelId.values.firstOrNull { it.peerId == id }?.avatarWireValue
+                context.dmPeersByChannelId.values.firstOrNull { it.peerId == id }?.avatarWireValue
             LatestMessageReplierType.ExternalProjection -> null
         }
     return ActivitySenderAvatarIdentity(
