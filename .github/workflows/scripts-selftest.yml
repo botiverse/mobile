@@ -49,6 +49,7 @@ jobs:
         run: |
           scripts/ci/test_version_code.sh
           scripts/ci/test_source_app_version.sh
+          scripts/ci/test_source_app_version_code.sh
           python3 -I scripts/ci/select_changed_tests.py --self-test
           python3 -I scripts/slock_source.py
           python3 -I scripts/ci/check_compose_foundation_ios_patch_pin.py --self-test
