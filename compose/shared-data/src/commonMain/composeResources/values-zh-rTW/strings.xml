@@ -3262,8 +3262,8 @@
     <string name="settings_option_on">已開啟</string>
     <string name="settings_option_off">關閉</string>
     <string name="settings_appearance_loading">正在載入外觀設定。</string>
-    <string name="settings_appearance_message_font_size_title">訊息字型大小</string>
-    <string name="settings_appearance_message_font_size_description">調整此裝置上訊息內容的顯示大小，包括標題、程式碼區塊、行內程式碼和參照標籤。按鈕、文字標籤和側邊欄則維持固定的介面大小。</string>
+    <string name="settings_appearance_message_font_size_title">字型大小</string>
+    <string name="settings_appearance_message_font_size_description">調整此裝置上整個應用程式的文字大小，僅儲存在本機，不會同步至帳號。</string>
     <string name="settings_appearance_message_font_size_small">小</string>
     <string name="settings_appearance_message_font_size_medium">中</string>
     <string name="settings_appearance_message_font_size_large">大</string>

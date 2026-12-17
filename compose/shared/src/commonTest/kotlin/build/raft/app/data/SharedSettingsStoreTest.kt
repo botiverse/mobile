@@ -320,18 +320,22 @@ class SharedSettingsStoreTest {
     }
 
     @Test
-    fun appearanceLoadsAndUpdatesMessageBodyFontSizeThroughRepository() = runBlocking {
+    fun appearanceFontSizeStaysLocalAndNeverOverwrittenOrSyncedThroughRepository() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val disk = InMemoryRaftKeyValueStore()
+        val fontSizeStore = AppFontSizeLocalStore(disk)
         val repository =
             FakeSettingsRepository(
-                appearanceResult = DataResult.Content("md".toSettingsAppearanceSnapshot())
+                // Server reports "lg", but device-local default is "md" — server must not overwrite local.
+                appearanceResult = DataResult.Content("lg".toSettingsAppearanceSnapshot())
             )
         val store =
             SharedSettingsStore(
                 dataSource =
                     SharedSettingsDataSource(
                         sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
-                        settingsRepository = repository
+                        settingsRepository = repository,
+                        appFontSizeStore = fontSizeStore,
                     ),
                 scope = scope
             )
@@ -339,13 +343,16 @@ class SharedSettingsStoreTest {
         store.accept(SharedSettingsIntent.LoadPageContent(SharedSettingsDestination.Appearance))
         val loaded = assertIs<ScreenLoadState.Content<SettingsAppearanceSnapshot>>(store.state.value.appearance).data
         assertEquals("md", loaded.messageBodyFontSize.selectedKey)
+        assertEquals("md", fontSizeStore.read())
 
+        // Changing font size updates state and local store with ZERO repository update calls.
         store.accept(SharedSettingsIntent.UpdateAppearance(SettingsAppearanceUpdateRequest("lg")))
 
         val updated = assertIs<ScreenLoadState.Content<SettingsAppearanceSnapshot>>(store.state.value.appearance).data
         assertEquals("lg", updated.messageBodyFontSize.selectedKey)
+        assertEquals("lg", fontSizeStore.read())
         assertEquals(
-            listOf("appearance", "updateAppearance:lg"),
+            listOf("appearance"),
             repository.calls
         )
         scope.cancel()

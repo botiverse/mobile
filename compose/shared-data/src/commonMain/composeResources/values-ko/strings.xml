@@ -3262,8 +3262,8 @@
     <string name="settings_option_on">켜짐</string>
     <string name="settings_option_off">끄기</string>
     <string name="settings_appearance_loading">모양 설정을 불러오는 중이에요.</string>
-    <string name="settings_appearance_message_font_size_title">메시지 글자 크기</string>
-    <string name="settings_appearance_message_font_size_description">이 기기에서 메시지 텍스트 크기를 조정해요. 제목, 코드 블록, 인라인 코드, 참조 칩도 함께 바뀌어요. 버튼, 레이블, 사이드바는 고정된 UI 크기를 유지해요.</string>
+    <string name="settings_appearance_message_font_size_title">글자 크기</string>
+    <string name="settings_appearance_message_font_size_description">이 기기에서 앱 전체의 텍스트 크기를 조정해요. 이 기기에만 저장되며 계정에 동기화되지 않아요.</string>
     <string name="settings_appearance_message_font_size_small">작게</string>
     <string name="settings_appearance_message_font_size_medium">보통</string>
     <string name="settings_appearance_message_font_size_large">크게</string>

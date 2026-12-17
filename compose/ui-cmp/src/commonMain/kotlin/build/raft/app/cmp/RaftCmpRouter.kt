@@ -51,6 +51,16 @@ fun interface RaftOverlayProvider {
 }
 
 /**
+ * Root wrapper that applies the device-local whole-app font scale to [LocalDensity] inside
+ * [RaftCmpToastLayer] and [RaftCmpRoot]. `:ui-cmp` cannot depend on `:shared-data`, so `:shared`
+ * installs [build.raft.app.data.RaftProvideAppFontScale] here during startup.
+ */
+interface RaftFontScaleWrapper {
+    @Composable
+    fun Wrap(content: @Composable () -> Unit)
+}
+
+/**
  * Decides what a CMP host renders for a page name. Since the CMP switch every page renders on CMP:
  * the registered set is the :ui-cmp pages admitted in this build plus everything the installed
  * [RaftPageProvider] knows. There is no per-page rollback any more (there is no Kuikly host left
@@ -66,6 +76,9 @@ object RaftCmpRouter {
     @Volatile
     private var overlayProvider: RaftOverlayProvider? = null
 
+    @Volatile
+    private var fontScaleWrapper: RaftFontScaleWrapper? = null
+
     /** Installs the :shared page registry (`RaftPageRegistry.install()`, called by each host at startup). */
     fun installPageProvider(provider: RaftPageProvider) {
         pageProvider = provider
@@ -74,6 +87,22 @@ object RaftCmpRouter {
     /** Installs the :shared global root overlay (`RaftPageRegistry.install()`). */
     fun installOverlayProvider(provider: RaftOverlayProvider?) {
         overlayProvider = provider
+    }
+
+    /** Installs the :shared whole-app font scale wrapper (`RaftPageRegistry.install()`). */
+    fun installFontScaleWrapper(wrapper: RaftFontScaleWrapper?) {
+        fontScaleWrapper = wrapper
+    }
+
+    /** Wraps [content] with the installed [RaftFontScaleWrapper], if any. */
+    @Composable
+    internal fun WrapFontScale(content: @Composable () -> Unit) {
+        val wrapper = fontScaleWrapper
+        if (wrapper != null) {
+            wrapper.Wrap(content)
+        } else {
+            content()
+        }
     }
 
     /** Global root overlay from the installed [RaftOverlayProvider], if any. */

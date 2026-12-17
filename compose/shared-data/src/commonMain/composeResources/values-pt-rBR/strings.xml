@@ -3262,8 +3262,8 @@
     <string name="settings_option_on">Ativada</string>
     <string name="settings_option_off">Desativado</string>
     <string name="settings_appearance_loading">Carregando as configurações de aparência.</string>
-    <string name="settings_appearance_message_font_size_title">Tamanho da fonte das mensagens</string>
-    <string name="settings_appearance_message_font_size_description">Ajusta o texto das mensagens neste dispositivo, incluindo títulos, blocos de código, código em linha e etiquetas de referência. Botões, rótulos e a barra lateral mantêm seus tamanhos fixos.</string>
+    <string name="settings_appearance_message_font_size_title">Tamanho da fonte</string>
+    <string name="settings_appearance_message_font_size_description">Ajusta o tamanho do texto em todo o aplicativo apenas neste dispositivo. Não é sincronizado com sua conta.</string>
     <string name="settings_appearance_message_font_size_small">Pequeno</string>
     <string name="settings_appearance_message_font_size_medium">Médio</string>
     <string name="settings_appearance_message_font_size_large">Grande</string>

@@ -641,30 +641,36 @@ class SettingsRepositoryDataSourceTest {
     }
 
     @Test
-    fun appearanceUsesAuthMePreferredMessageBodyFontSize() = runBlocking {
+    fun appearanceFontSizeIsStrictlyLocalAndNeverSyncsWithAuthMe() = runBlocking {
+        val disk = InMemoryRaftKeyValueStore()
+        val fontSizeStore = AppFontSizeLocalStore(disk)
+        fontSizeStore.write("sm")
         val network =
             FakeSettingsNetworkClient(
-                accountJson = """{"id":"user-1","email":"user@slock.ai","name":"slock-user","preferredMessageBodyFontSize":"sm"}"""
+                accountJson =
+                    """{"id":"user-1","email":"user@slock.ai","name":"slock-user","preferredMessageBodyFontSize":"lg","composerSendKey":"mod_enter"}"""
             )
-        val published = mutableListOf<Pair<String, String>>()
         val repository =
             RealSettingsRepository(
                 sessionStore = sampleStore(),
                 networkClient = network,
-                onAppearanceSnapshot = { ownerId, snapshot ->
-                    published += ownerId to snapshot.messageBodyFontSize.selectedKey
-                },
+                appFontSizeStore = fontSizeStore,
             )
 
+        // Loading /auth/me with preferredMessageBodyFontSize="lg" must NOT overwrite local "sm",
+        // while still deserializing WireAccountUser cleanly and reading composerSendKey.
         val loaded = repository.getAppearanceSettings()
-        val updated = repository.updateAppearanceSettings(SettingsAppearanceUpdateRequest("lg"))
-
         assertTrue(loaded is DataResult.Content)
         assertEquals("sm", loaded.data.messageBodyFontSize.selectedKey)
+        assertEquals(RaftComposerSendKey.ModEnter, loaded.data.composerSendKey)
+        assertEquals("sm", fontSizeStore.read())
+
+        // Changing font size persists locally with ZERO network calls.
+        val updated = repository.updateAppearanceSettings(SettingsAppearanceUpdateRequest("lg"))
         assertTrue(updated is DataResult.Content)
-        assertEquals("sm", updated.data.messageBodyFontSize.selectedKey)
-        assertEquals("""{"preferredMessageBodyFontSize":"lg"}""", network.accountUpdateBodies.single())
-        assertEquals(listOf("user-1" to "sm", "user-1" to "sm"), published)
+        assertEquals("lg", updated.data.messageBodyFontSize.selectedKey)
+        assertEquals("lg", fontSizeStore.read())
+        assertEquals(emptyList(), network.accountUpdateBodies)
     }
 
     @Test

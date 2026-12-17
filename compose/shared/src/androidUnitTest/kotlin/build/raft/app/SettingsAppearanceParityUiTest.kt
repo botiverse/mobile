@@ -106,13 +106,13 @@ class SettingsAppearanceParityUiTest {
             onNodeWithText("Saved on this device.").assertDoesNotExist()
 
             // No per-item descriptions on Appearance rows.
-            onNodeWithText("Message font size").assertExists()
+            onNodeWithText("Font size").assertExists()
             onNodeWithText("Live agent activity").assertExists()
             onNodeWithText("Show agent model").assertExists()
             onNodeWithText("Show member descriptions").assertExists()
             onNodeWithText("Hide empty sidebar sections").assertExists()
             onNodeWithText(
-                "Adjust rendered message text on this device, including headings, code blocks, inline code, and reference chips. Buttons, labels, and sidebar keep their fixed UI sizes.",
+                "Scale text across the entire app on this device only. Not synced to your account.",
             ).assertDoesNotExist()
             onNodeWithText(
                 "Show which agents are working, and what they are doing, at the top of the window and on the Home bar.",

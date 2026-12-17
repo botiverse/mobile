@@ -223,9 +223,13 @@ fun parseSharedLanguageRegionAccountPreferences(
     )
 }.getOrNull()
 
-fun parseSharedAppearanceSettingsSnapshot(bodyText: String): SettingsAppearanceSnapshot? = runCatching {
+fun parseSharedAppearanceSettingsSnapshot(
+    bodyText: String,
+    localFontSizeKey: String = RaftAppFontSizeDefault,
+): SettingsAppearanceSnapshot? = runCatching {
     val user = settingsJson.decodeFromString(WireAccountUser.serializer(), bodyText)
-    user.preferredMessageBodyFontSize.toSettingsAppearanceSnapshot(
+    // Font size is strictly device-local; ignore WireAccountUser.preferredMessageBodyFontSize.
+    localFontSizeKey.toSettingsAppearanceSnapshot(
         composerSendKey = RaftComposerSendKey.fromWire(user.composerSendKey)
     )
 }.getOrNull()
@@ -243,7 +247,7 @@ private fun String.titleLabel(): String =
                 selectedKey = selectedKey,
                 selectedLabel = settingsMessageBodyFontSizeLabel(selectedKey),
                 statusLabel = settingsMessageBodyFontSizeLabel(selectedKey),
-                detail = "Adjusts message body text only. Buttons, labels, sidebars, and code blocks keep fixed UI sizes.",
+                detail = "Scales text across the entire app on this device only. Not synced to your account.",
                 options =
                     listOf(
                         SettingsMobileSelectionOptionSnapshot("sm", "Small"),

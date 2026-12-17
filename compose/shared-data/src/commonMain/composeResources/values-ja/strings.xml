@@ -3265,8 +3265,8 @@
     <string name="settings_option_on">オン</string>
     <string name="settings_option_off">オフ</string>
     <string name="settings_appearance_loading">外観設定を読み込んでいます。</string>
-    <string name="settings_appearance_message_font_size_title">メッセージの文字サイズ</string>
-    <string name="settings_appearance_message_font_size_description">このデバイスで表示されるメッセージ本文（見出し、コードブロック、インラインコード、参照チップを含む）の文字サイズを調整します。ボタン、ラベル、サイドバーは固定サイズのままです。</string>
+    <string name="settings_appearance_message_font_size_title">文字サイズ</string>
+    <string name="settings_appearance_message_font_size_description">このデバイス上のアプリ全体の文字サイズを調整します。この端末のみに保存され、アカウントには同期されません。</string>
     <string name="settings_appearance_message_font_size_small">小</string>
     <string name="settings_appearance_message_font_size_medium">中</string>
     <string name="settings_appearance_message_font_size_large">大</string>

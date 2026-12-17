@@ -1,24 +1,47 @@
 package build.raft.app.data
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import build.raft.app.RaftCoreInternalApi
-
+import kotlin.concurrent.Volatile
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.async
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+
+/** Single device-wide storage key for whole-app UI font size (`sm` / `md` / `lg`). Never synced to account. */
+@RaftCoreInternalApi const val RaftAppFontSizeStorageKey = "settings:persist:app_font_size:v1"
+
+/** Default whole-app UI font size tier (`md`, 1.0x multiplier — zero drift from system default). */
+const val RaftAppFontSizeDefault: String = "md"
+
+/** Whole-app `LocalDensity.fontScale` multipliers for Small / Medium / Large tiers. */
+const val RaftAppFontScaleSmall: Float = 0.875f
+const val RaftAppFontScaleMedium: Float = 1.0f
+const val RaftAppFontScaleLarge: Float = 1.15f
+
+/** Returns the whole-app `fontScale` multiplier for [tierKey] (`sm` / `md` / `lg`, defaulting to `1.0f`). */
+fun raftAppFontScaleMultiplier(tierKey: String?): Float =
+    when (normalizeSettingsMessageBodyFontSize(tierKey)) {
+        "sm" -> RaftAppFontScaleSmall
+        "lg" -> RaftAppFontScaleLarge
+        else -> RaftAppFontScaleMedium
+    }
 
 data class SharedMessageBodyFontSizeState(
+    val selectedKey: String = RaftAppFontSizeDefault,
     val selectedKeysByOwner: Map<String, String> = emptyMap(),
     val loadingOwners: Set<String> = emptySet(),
     val loadedOwners: Set<String> = emptySet(),
 ) {
-    fun selectedKey(ownerKey: String?): String =
-        ownerKey?.let(selectedKeysByOwner::get) ?: "md"
+    fun selectedKey(@Suppress("UNUSED_PARAMETER") ownerKey: String? = null): String = selectedKey
 }
 
 @RaftCoreInternalApi fun messageBodyFontSizeOwnerKey(environmentId: String, accountId: String): String? {
@@ -29,9 +52,8 @@ data class SharedMessageBodyFontSizeState(
 
 /**
  * The owner key of the last committed auth session in [environmentId], read lock-free from the
- * session store ([KeyValueAuthSessionStore.readCommittedSessionSnapshot]): a conversation page's
- * owner before it has captured its session, so its first frame already finds the account's
- * last-known size. Null when signed out or the store is not installed.
+ * session store ([KeyValueAuthSessionStore.readCommittedSessionSnapshot]). Null when signed out
+ * or the store is not installed.
  */
 @RaftCoreInternalApi fun messageBodyFontSizeCommittedOwnerKey(environmentId: String): String? {
     val accountId =
@@ -45,21 +67,22 @@ data class SharedMessageBodyFontSizeState(
 }
 
 /**
- * A conversation page's message body owner: its captured session's account ([accountId]), or
- * before it has one (the cached first frame) the committed session's
- * ([messageBodyFontSizeCommittedOwnerKey]), so messages start at the last-known size, not at md.
+ * A conversation page's owner key: its captured session's account ([accountId]), or before it has
+ * one (the cached first frame) the committed session's ([messageBodyFontSizeCommittedOwnerKey]).
  */
 @RaftCoreInternalApi fun threadMessageBodyOwnerKey(environmentId: String, accountId: String?): String? =
     accountId?.let { messageBodyFontSizeOwnerKey(environmentId, it) }
         ?: messageBodyFontSizeCommittedOwnerKey(environmentId)
 
 /**
- * Durable last-known copy of each owner's message body size (sm / md / lg), so a cold start draws
- * messages at the account's size from the first frame instead of at md until the appearance
- * settings load returns (then switching, seconds after opening). Keyed by owner (environment +
- * account), like the other last-known copies: kept on sign-out, never read for another account.
+ * Legacy per-owner last-known copy of the message body font size (`sm` / `md` / `lg`), retained
+ * solely for one-time upgrade migration into [AppFontSizeLocalStore]'s device-wide key
+ * ([RaftAppFontSizeStorageKey]). New writes never sync with or read from the server.
  */
 class MessageBodyFontSizeLastKnownStore(private val store: SharedPreferenceStore) {
+    internal val preferenceStore: SharedPreferenceStore
+        get() = store
+
     /** The owner whose size was written last (the account this device last used). */
     fun lastOwnerKey(): String? = store.getString(LAST_OWNER_KEY)?.takeIf { it.isNotBlank() }
 
@@ -80,162 +103,215 @@ class MessageBodyFontSizeLastKnownStore(private val store: SharedPreferenceStore
 }
 
 /**
- * Process-scoped, owner-partitioned projection of the server-owned message body font preference.
- * Multiple windows/accounts never share one unkeyed preference value.
+ * Strictly device-local storage for the whole-app UI font size tier (`sm` / `md` / `lg`).
  *
- * With [lastKnown], the last owner's stored size is in the state from construction and any other
- * owner's is put in when its load starts, so pages draw it before the server answers; every
- * server answer is written back. A seeded owner is not "loaded": the server is still asked.
+ * Uses one device-wide key ([RaftAppFontSizeStorageKey]) in [SharedPreferenceStore] and NEVER
+ * syncs to or from the user's server account. On first read after an upgrade when the new key is
+ * unset, seeds from the legacy [MessageBodyFontSizeLastKnownStore] last-owner value if present,
+ * otherwise defaults to `"md"`.
  */
-class SharedMessageBodyFontSizeStore(
-    private val scope: CoroutineScope,
-    private val diagnosticsLogger: (String) -> Unit = {},
-    private val lastKnown: MessageBodyFontSizeLastKnownStore? = null,
+class AppFontSizeLocalStore(private val store: SharedPreferenceStore) {
+    fun read(): String {
+        val current = store.getString(RaftAppFontSizeStorageKey)?.takeIf { it.isNotBlank() }
+        if (current != null) {
+            return normalizeSettingsMessageBodyFontSize(current)
+        }
+        val legacyStore = MessageBodyFontSizeLastKnownStore(store)
+        val migrated = legacyStore.lastOwnerKey()?.let(legacyStore::read)
+        if (migrated != null) {
+            store.putString(RaftAppFontSizeStorageKey, migrated)
+            return migrated
+        }
+        return RaftAppFontSizeDefault
+    }
+
+    fun write(selectedKey: String): String {
+        val normalized = normalizeSettingsMessageBodyFontSize(selectedKey)
+        store.putString(RaftAppFontSizeStorageKey, normalized)
+        return normalized
+    }
+}
+
+/**
+ * Snapshot-free, thread-safe backing store for [RaftAppFontSizeRuntime].
+ *
+ * Uses [MutableStateFlow] rather than Compose `mutableStateOf` so reads from background threads
+ * never allocate Compose snapshot state records off the main thread (`check_source_constraints.py`),
+ * while `@Composable observe*()` updates the root `LocalDensity.fontScale` immediately on change.
+ */
+@RaftCoreInternalApi class RaftAppFontSizeStore(
+    private val defaultStoreProvider: () -> SharedPreferenceStore = ::raftSharedPreferenceStore,
 ) {
-    private val mutex = Mutex()
-    private val _state = raftStoreState(initialState(), "SharedMessageBodyFontSizeStore")
+    private val lock = SynchronizedObject()
 
-    private fun initialState(): SharedMessageBodyFontSizeState {
-        val store = lastKnown ?: return SharedMessageBodyFontSizeState()
-        val seeded =
-            runCatching {
-                store.lastOwnerKey()?.let { owner -> store.read(owner)?.let { selected -> owner to selected } }
-            }.getOrNull()
-        return SharedMessageBodyFontSizeState(selectedKeysByOwner = listOfNotNull(seeded).toMap())
-    }
+    @Volatile
+    private var loaded = false
 
-    private fun lastKnownFor(ownerKey: String): String? = runCatching { lastKnown?.read(ownerKey) }.getOrNull()
+    @Volatile
+    private var storeOverride: SharedPreferenceStore? = null
 
-    private fun rememberLastKnown(ownerKey: String, selectedKey: String) {
-        runCatching { lastKnown?.write(ownerKey, selectedKey) }
-    }
-    val state: StateFlow<SharedMessageBodyFontSizeState> = _state.asStateFlow()
+    private val selectedKeyFlow = MutableStateFlow(RaftAppFontSizeDefault)
 
-    private val loads = mutableMapOf<String, Deferred<DataResult<SettingsAppearanceSnapshot>>>()
-    private val generations = mutableMapOf<String, Long>()
+    private fun store(): SharedPreferenceStore = storeOverride ?: defaultStoreProvider()
 
-    suspend fun ensureLoaded(
-        ownerKey: String,
-        force: Boolean = false,
-        loadAppearance: suspend () -> DataResult<SettingsAppearanceSnapshot>,
-    ) {
-        val normalizedOwnerKey = ownerKey.trim().takeIf { it.isNotBlank() } ?: return
-        // Conversation pages call this from a LaunchedEffect (main thread); the loading-owner write
-        // belongs on the store dispatcher like every other write of this store.
-        scope.raftWithStoreScope { ensureLoadedOnStoreScope(normalizedOwnerKey, force, loadAppearance) }
-    }
-
-    private suspend fun ensureLoadedOnStoreScope(
-        normalizedOwnerKey: String,
-        force: Boolean,
-        loadAppearance: suspend () -> DataResult<SettingsAppearanceSnapshot>,
-    ) {
-        val deferred =
-            mutex.withLock {
-                val current = _state.value
-                if (!force && normalizedOwnerKey in current.loadedOwners) return@withLock null
-                loads[normalizedOwnerKey]?.let { active ->
-                    if (!force) return@withLock active
-                }
-                val requestGeneration = (generations[normalizedOwnerKey] ?: 0L) + 1L
-                generations[normalizedOwnerKey] = requestGeneration
-                val seeded =
-                    if (normalizedOwnerKey in current.selectedKeysByOwner) {
-                        current.selectedKeysByOwner
-                    } else {
-                        lastKnownFor(normalizedOwnerKey)
-                            ?.let { selected -> current.selectedKeysByOwner + (normalizedOwnerKey to selected) }
-                            ?: current.selectedKeysByOwner
-                    }
-                _state.value =
-                    current.copy(
-                        selectedKeysByOwner = seeded,
-                        loadingOwners = current.loadingOwners + normalizedOwnerKey,
-                        loadedOwners = current.loadedOwners - normalizedOwnerKey,
-                    )
-                scope.async(start = CoroutineStart.LAZY) {
-                    val result =
-                        runCatchingPreservingCancellation { loadAppearance() }
-                            .getOrElse { throwable ->
-                                DataResult.Error(
-                                    ScreenError(
-                                        code = "message_body_font_size_load_failed",
-                                        retryable = true,
-                                        serverMessage = throwable.message?.takeIf(String::isNotBlank),
-                                    )
-                                )
-                            }
-                    result.also {
-                        publishLoadResult(normalizedOwnerKey, requestGeneration, result)
-                    }
-                }.also { loads[normalizedOwnerKey] = it }
-            }
-        deferred?.start()
-        deferred?.await()
-    }
-
-    private suspend fun publishLoadResult(
-        ownerKey: String,
-        requestGeneration: Long,
-        result: DataResult<SettingsAppearanceSnapshot>,
-    ) {
-        mutex.withLock {
-            if (generations[ownerKey] != requestGeneration) {
-                diagnosticsLogger("message_body_font_size source=load result=stale owner=$ownerKey")
-                return@withLock
-            }
-            loads.remove(ownerKey)
-            val current = _state.value
-            when (result) {
-                is DataResult.Content -> {
-                    val selectedKey = normalizeSettingsMessageBodyFontSize(result.data.messageBodyFontSize.selectedKey)
-                    _state.value =
-                        current.copy(
-                            selectedKeysByOwner = current.selectedKeysByOwner + (ownerKey to selectedKey),
-                            loadingOwners = current.loadingOwners - ownerKey,
-                            loadedOwners = current.loadedOwners + ownerKey,
-                        )
-                    rememberLastKnown(ownerKey, selectedKey)
-                    diagnosticsLogger("message_body_font_size source=load owner=$ownerKey selected=$selectedKey")
-                }
-                else -> {
-                    _state.value = current.copy(loadingOwners = current.loadingOwners - ownerKey)
-                    diagnosticsLogger(
-                        "message_body_font_size source=load result=failure owner=$ownerKey " +
-                            "detail=${result.messageBodyFontSizeDiagnostics()}"
-                    )
-                }
-            }
+    fun ensureLoaded() {
+        if (loaded) return
+        synchronized(lock) {
+            if (loaded) return
+            val prefStore = runCatching { store() }.getOrNull() ?: return
+            selectedKeyFlow.value = runCatching { AppFontSizeLocalStore(prefStore).read() }.getOrDefault(RaftAppFontSizeDefault)
+            loaded = true
         }
     }
 
-    suspend fun acceptAuthoritative(ownerKey: String, snapshot: SettingsAppearanceSnapshot) {
-        val normalizedOwnerKey = ownerKey.trim().takeIf { it.isNotBlank() } ?: return
-        scope.raftWithStoreScope { acceptAuthoritativeOnStoreScope(normalizedOwnerKey, snapshot) }
+    val selectedKey: String
+        get() {
+            ensureLoaded()
+            return selectedKeyFlow.value
+        }
+
+    val fontScaleMultiplier: Float
+        get() = raftAppFontScaleMultiplier(selectedKey)
+
+    @Composable
+    fun observeSelectedKey(): String {
+        ensureLoaded()
+        return selectedKeyFlow.collectAsState().value
     }
 
-    private suspend fun acceptAuthoritativeOnStoreScope(normalizedOwnerKey: String, snapshot: SettingsAppearanceSnapshot) {
-        mutex.withLock {
-            generations[normalizedOwnerKey] = (generations[normalizedOwnerKey] ?: 0L) + 1L
-            loads.remove(normalizedOwnerKey)
-            val selectedKey = normalizeSettingsMessageBodyFontSize(snapshot.messageBodyFontSize.selectedKey)
-            val current = _state.value
-            _state.value =
-                current.copy(
-                    selectedKeysByOwner = current.selectedKeysByOwner + (normalizedOwnerKey to selectedKey),
-                    loadingOwners = current.loadingOwners - normalizedOwnerKey,
-                    loadedOwners = current.loadedOwners + normalizedOwnerKey,
-                )
-            rememberLastKnown(normalizedOwnerKey, selectedKey)
-            diagnosticsLogger("message_body_font_size source=authoritative owner=$normalizedOwnerKey selected=$selectedKey")
+    @Composable
+    fun observeFontScaleMultiplier(): Float = raftAppFontScaleMultiplier(observeSelectedKey())
+
+    fun select(tierKey: String): String =
+        synchronized(lock) {
+            val normalized = normalizeSettingsMessageBodyFontSize(tierKey)
+            loaded = true
+            selectedKeyFlow.value = normalized
+            runCatching { AppFontSizeLocalStore(store()).write(normalized) }
+            normalized
+        }
+
+    /** Tests: a fresh store, read again on next access. */
+    @RaftCoreInternalApi fun resetForTest(store: SharedPreferenceStore?) {
+        synchronized(lock) {
+            loaded = false
+            storeOverride = store
+            selectedKeyFlow.value = RaftAppFontSizeDefault
         }
     }
 }
 
-private fun DataResult<*>.messageBodyFontSizeDiagnostics(): String =
-    when (this) {
-        is DataResult.Content -> "content"
-        is DataResult.Empty -> "empty:${reason.name}"
-        is DataResult.Error -> "error:${error.code}"
-        is DataResult.NoPermission -> "no_permission:${blocker.code}"
+/**
+ * Process-scoped device-local whole-app UI font size choice (`sm` / `md` / `lg`, defaulting to
+ * `md`). Backed by [AppFontSizeLocalStore] with zero account/server sync.
+ */
+object RaftAppFontSizeRuntime {
+    private val backing = RaftAppFontSizeStore()
+
+    fun ensureLoaded() = backing.ensureLoaded()
+
+    val selectedKey: String
+        get() = backing.selectedKey
+
+    val fontScaleMultiplier: Float
+        get() = backing.fontScaleMultiplier
+
+    @Composable
+    fun observeSelectedKey(): String = backing.observeSelectedKey()
+
+    @Composable
+    fun observeFontScaleMultiplier(): Float = backing.observeFontScaleMultiplier()
+
+    fun select(tierKey: String): String = backing.select(tierKey)
+
+    /** Tests: a fresh store, read again on next access. */
+    @RaftCoreInternalApi fun resetForTest(store: SharedPreferenceStore?) = backing.resetForTest(store)
+}
+
+/**
+ * Tracks whether an enclosing [RaftProvideAppFontScale] has already multiplied [LocalDensity]'s
+ * `fontScale`, so nested hosts (`RaftCmpRoot` inside `RaftCmpToastLayer`, `RaftPagerHost` inside
+ * `RaftCmpRoot`, or `RaftChildPage` inside a shell) never apply the multiplier twice.
+ */
+@RaftCoreInternalApi val LocalRaftAppFontScaleApplied = staticCompositionLocalOf { false }
+
+/**
+ * Applies the device-local app font scale multiplier to [LocalDensity.fontScale] (leaving
+ * [Density.density] unchanged so dp spacing, icons, and touch targets stay crisp) at the app root.
+ *
+ * Idempotent under nesting via [LocalRaftAppFontScaleApplied]. When the resolved multiplier is
+ * [RaftAppFontScaleMedium] (`1.0f`), preserves the exact host [Density] instance for zero drift.
+ */
+@Composable
+fun RaftProvideAppFontScale(
+    multiplier: Float? = null,
+    content: @Composable () -> Unit,
+) {
+    if (LocalRaftAppFontScaleApplied.current) {
+        content()
+        return
     }
+    val resolvedMultiplier = multiplier ?: RaftAppFontSizeRuntime.observeFontScaleMultiplier()
+    val baseDensity = LocalDensity.current
+    val effectiveDensity =
+        if (resolvedMultiplier == RaftAppFontScaleMedium) {
+            baseDensity
+        } else {
+            remember(baseDensity, resolvedMultiplier) {
+                Density(
+                    density = baseDensity.density,
+                    fontScale = baseDensity.fontScale * resolvedMultiplier,
+                )
+            }
+        }
+    CompositionLocalProvider(
+        LocalDensity provides effectiveDensity,
+        LocalRaftAppFontScaleApplied provides true,
+        content = content,
+    )
+}
+
+/**
+ * Process-scoped, strictly device-local store for the app's UI font size tier (`sm` / `md` / `lg`).
+ *
+ * Never loads from or writes to the server account: [ensureLoaded] and [acceptAuthoritative] are
+ * strict no-ops so server responses (`GET /api/auth/me`) can never overwrite the local device
+ * setting. Local changes go through [select] (or [RaftAppFontSizeRuntime.select]).
+ */
+class SharedMessageBodyFontSizeStore(
+    @Suppress("UNUSED_PARAMETER") private val scope: CoroutineScope,
+    private val diagnosticsLogger: (String) -> Unit = {},
+    lastKnown: MessageBodyFontSizeLastKnownStore? = null,
+    private val localStore: AppFontSizeLocalStore? = lastKnown?.let { AppFontSizeLocalStore(it.preferenceStore) },
+) {
+    private val lock = SynchronizedObject()
+    private val _state = MutableStateFlow(initialState())
+
+    private fun initialState(): SharedMessageBodyFontSizeState {
+        val selected = runCatching { localStore?.read() }.getOrNull() ?: RaftAppFontSizeDefault
+        return SharedMessageBodyFontSizeState(selectedKey = selected)
+    }
+
+    val state: StateFlow<SharedMessageBodyFontSizeState> = _state.asStateFlow()
+
+    fun select(selectedKey: String): String =
+        synchronized(lock) {
+            val normalized = normalizeSettingsMessageBodyFontSize(selectedKey)
+            runCatching { localStore?.write(normalized) }
+            _state.value = SharedMessageBodyFontSizeState(selectedKey = normalized)
+            diagnosticsLogger("app_font_size source=local selected=$normalized")
+            normalized
+        }
+
+    /** No-op: font size is strictly device-local and never loaded from the server. */
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun ensureLoaded(
+        ownerKey: String,
+        force: Boolean = false,
+        loadAppearance: suspend () -> DataResult<SettingsAppearanceSnapshot>,
+    ) = Unit
+
+    /** No-op: font size is strictly device-local and never overwritten by server snapshots. */
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun acceptAuthoritative(ownerKey: String, snapshot: SettingsAppearanceSnapshot) = Unit
+}

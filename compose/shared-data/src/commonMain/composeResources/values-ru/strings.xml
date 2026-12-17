@@ -3262,8 +3262,8 @@
     <string name="settings_option_on">Включено</string>
     <string name="settings_option_off">Выключено</string>
     <string name="settings_appearance_loading">Загрузка настроек оформления…</string>
-    <string name="settings_appearance_message_font_size_title">Размер шрифта сообщений</string>
-    <string name="settings_appearance_message_font_size_description">Меняет размер текста сообщений на этом устройстве, включая заголовки, блоки кода, встроенный код и плашки ссылок. Кнопки, подписи и боковая панель сохраняют свой фиксированный размер.</string>
+    <string name="settings_appearance_message_font_size_title">Размер шрифта</string>
+    <string name="settings_appearance_message_font_size_description">Меняет размер текста во всём приложении только на этом устройстве. Не синхронизируется с аккаунтом.</string>
     <string name="settings_appearance_message_font_size_small">Мелкий</string>
     <string name="settings_appearance_message_font_size_medium">Средний</string>
     <string name="settings_appearance_message_font_size_large">Крупный</string>

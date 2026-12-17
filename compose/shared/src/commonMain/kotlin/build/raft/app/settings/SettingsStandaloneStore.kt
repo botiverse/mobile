@@ -38,7 +38,6 @@ import build.raft.app.data.RaftChatLayoutPreferenceEvents
 import build.raft.app.data.RaftNotificationPreferenceEvents
 import build.raft.app.data.raftChatLayoutPreferenceRepository
 import build.raft.app.data.raftNotificationPreferenceRepository
-import build.raft.app.data.messageBodyFontSizeOwnerKey
 import build.raft.app.data.raftSharedPreferenceStore
 import build.raft.app.data.KeyValuePushPreviewModePreferenceStore
 import build.raft.app.data.runCatchingPreservingCancellation
@@ -158,14 +157,6 @@ internal fun rememberStandaloneSettingsEnvironment(
                         networkClient = networkClient,
                         logger = { message -> bridge.log("settings_standalone_repository $message") },
                         warningLogger = { message -> bridge.log("settings_standalone_repository_warning $message") },
-                        onAppearanceSnapshot = { ownerId, snapshot ->
-                            messageBodyFontSizeOwnerKey(
-                                sharedStores.apiEnvironmentStore.current().apiBaseUrl,
-                                ownerId,
-                            )?.let { ownerKey ->
-                                sharedStores.messageBodyFontSizeStore.acceptAuthoritative(ownerKey, snapshot)
-                            }
-                        },
                         serverNotificationLastKnownStore = sharedStores.settingsServerNotificationLastKnownStore,
                         onTimeFormatUpdated = RaftTimeFormatRuntime::update,
                         onTimeZoneUpdated = RaftTimeZoneRuntime::update,

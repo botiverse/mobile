@@ -87,7 +87,6 @@ import build.raft.app.data.RaftThreadApiClient
 import build.raft.app.data.quotedPermalinkViewer
 import build.raft.app.data.RealChannelRepository
 import build.raft.app.data.RealConversationRepository
-import build.raft.app.data.RealSettingsRepository
 import build.raft.app.data.RealForwardMessageTargetRepository
 import build.raft.app.data.RealMemberRepository
 import build.raft.app.data.RealSavedRepository
@@ -2377,17 +2376,6 @@ private fun SharedThreadRouteContentContent(
     val threadExpand = raftPaneGridCellExpand(RaftChannelSideSection.Thread.wire)?.takeIf { it.shown }
     val threadFocusModeActive = threadExpand?.pressed == true
     val threadFocusModeToggle: (() -> Unit)? = threadExpand?.let { expand -> { expand.toggle() } }
-    val messageBodyFontSizeState by sharedStores.messageBodyFontSizeStore.state.collectAsState()
-    val messageBodySettingsNetworkClient = remember(sharedStores, storeScope) { sharedStores.networkClient(storeScope) }
-    val messageBodySettingsRepository =
-        remember(authStore, messageBodySettingsNetworkClient) {
-            RealSettingsRepository(
-                sessionStore = authStore,
-                networkClient = messageBodySettingsNetworkClient,
-                logger = { message -> bridge.log("thread_message_body_font_repository $message") },
-                warningLogger = { message -> bridge.logWarn("thread_message_body_font_repository $message") },
-            )
-        }
     val createAgentFormStore = remember(sharedStores, storeScope) { sharedStores.createAgentFormStore(storeScope) }
     val attachmentOwnerVersion by ProcessAttachmentAuthScopes.version.collectAsState()
     val attachmentOwner = remember(attachmentOwnerVersion, storeScope.shellInstanceId) {
@@ -2610,14 +2598,9 @@ private fun SharedThreadRouteContentContent(
         remember(currentSession?.user?.id, sharedStores.apiEnvironmentStore.current().apiBaseUrl) {
             threadMessageBodyOwnerKey(sharedStores.apiEnvironmentStore.current().apiBaseUrl, currentSession?.user?.id)
         }
-    ThreadAfterMotionEffect(messageBodyOwnerKey, messageBodySettingsRepository) {
-        val ownerKey = messageBodyOwnerKey ?: return@ThreadAfterMotionEffect
-        sharedStores.messageBodyFontSizeStore.ensureLoaded(ownerKey) {
-            messageBodySettingsRepository.getAppearanceSettings()
-        }
-    }
-    val selectedMessageBodyFontSize = messageBodyFontSizeState.selectedKey(messageBodyOwnerKey)
-    val resolvedMessageBodyTextStyle = rememberRaftMessageBodyTextStyle(selectedMessageBodyFontSize)
+    // Whole-app LocalDensity.fontScale scales message body text uniformly; keep base body style
+    // (no separate +/-2sp message-body override) to avoid double-scaling.
+    val resolvedMessageBodyTextStyle = rememberRaftMessageBodyTextStyle(null)
     val publishedReplyCacheProvenance by dataSource.replyCacheProvenanceState.collectAsState()
     val replyCacheProvenance =
         publishedReplyCacheProvenance.currentRevisionForReplyCacheOwner(replyCacheProvenanceOwner)

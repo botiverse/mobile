@@ -3266,8 +3266,8 @@
     <string name="settings_option_on">On</string>
     <string name="settings_option_off">Off</string>
     <string name="settings_appearance_loading">Loading appearance settings.</string>
-    <string name="settings_appearance_message_font_size_title">Message font size</string>
-    <string name="settings_appearance_message_font_size_description">Adjust rendered message text on this device, including headings, code blocks, inline code, and reference chips. Buttons, labels, and sidebar keep their fixed UI sizes.</string>
+    <string name="settings_appearance_message_font_size_title">Font size</string>
+    <string name="settings_appearance_message_font_size_description">Scale text across the entire app on this device only. Not synced to your account.</string>
     <string name="settings_appearance_message_font_size_small">Small</string>
     <string name="settings_appearance_message_font_size_medium">Medium</string>
     <string name="settings_appearance_message_font_size_large">Large</string>

@@ -3265,8 +3265,8 @@
     <string name="settings_option_on">开启</string>
     <string name="settings_option_off">关闭</string>
     <string name="settings_appearance_loading">正在加载外观设置。</string>
-    <string name="settings_appearance_message_font_size_title">消息字号</string>
-    <string name="settings_appearance_message_font_size_description">调整此设备上渲染的消息文本，包括标题、代码块、内联代码和引用标签。按钮、标签和侧栏保持其固定的界面尺寸。</string>
+    <string name="settings_appearance_message_font_size_title">字体大小</string>
+    <string name="settings_appearance_message_font_size_description">调整此设备上整个应用的文字大小，仅保存在本机，不会同步到账号。</string>
     <string name="settings_appearance_message_font_size_small">小</string>
     <string name="settings_appearance_message_font_size_medium">中</string>
     <string name="settings_appearance_message_font_size_large">大</string>

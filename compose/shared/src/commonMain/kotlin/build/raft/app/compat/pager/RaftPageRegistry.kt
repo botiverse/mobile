@@ -1,6 +1,8 @@
 package build.raft.app.compat.pager
 
 import build.raft.app.data.RaftAppAppearanceRuntime
+import build.raft.app.data.RaftAppFontSizeRuntime
+import build.raft.app.data.RaftProvideAppFontScale
 import build.raft.app.cmp.host.RaftPageRouteIdentities
 import build.raft.app.cmp.host.RaftPageRouteIdentity
 import build.raft.app.nav.raftPageRouteIdentity
@@ -44,6 +46,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import build.raft.app.cmp.RaftFontScaleWrapper
 import build.raft.app.cmp.RaftOverlayProvider
 import build.raft.app.cmp.RaftPageProvider
 import build.raft.app.cmp.RaftCmpRouter
@@ -104,6 +107,7 @@ object RaftPageRegistry {
         val factory = factories[pageName] ?: return null
         // Hosts load the stored theme at startup; this covers a host that did not (idempotent).
         RaftAppAppearanceRuntime.ensureLoaded()
+        RaftAppFontSizeRuntime.ensureLoaded()
         return { ProvideRaftPlatformImeInsets { RaftPagerHost(factory) } }
     }
 
@@ -114,6 +118,14 @@ object RaftPageRegistry {
         RaftCmpRouter.installOverlayProvider(
             RaftOverlayProvider {
                 build.raft.app.shell.RaftServiceNoticeRootOverlay()
+            }
+        )
+        RaftCmpRouter.installFontScaleWrapper(
+            object : RaftFontScaleWrapper {
+                @Composable
+                override fun Wrap(content: @Composable () -> Unit) {
+                    RaftProvideAppFontScale(content = content)
+                }
             }
         )
         RaftPageRouteIdentities.install(RaftPageRouteIdentity(::raftPageRouteIdentity)) { line -> raftLogInfo("RaftPageOpenGuard", line) }
@@ -297,6 +309,8 @@ fun RaftPagerHost(
         LocalRaftNativeNavBar provides (ownNativeNavBar?.takeIf { it.hostDrawsBar } ?: inheritedNativeNavBar.takeIf { ownNativeNavBar == null }),
         LocalRaftNativeNavBarScript provides (ownNativeNavBar ?: inheritedNativeNavBarScript),
     ) {
+        // Whole-app device-local font scaling (no-op when already applied at RaftCmpRoot / RaftCmpToastLayer).
+        RaftProvideAppFontScale {
         // The app's RaftType sizes follow this window's scale from the page's first frame, not
         // from whenever a design-system theme first composes (RaftProvideAppTypeScale).
         RaftProvideAppTypeScale {
@@ -327,6 +341,7 @@ fun RaftPagerHost(
                     }
                 }
             }
+        }
         }
         }
     }
