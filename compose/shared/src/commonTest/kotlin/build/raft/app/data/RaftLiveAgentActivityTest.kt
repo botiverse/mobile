@@ -18,11 +18,7 @@ class RaftLiveAgentActivityTest {
         id: String,
         status: AgentStatus = AgentStatus.Working,
         name: String = id.uppercase(),
-        signal: RaftLiveAgentSignal? = null,
-    ) = RaftWorkingAgent(agentId = id, name = name, avatarWireValue = "pixel:random:$id", status = status, signal = signal)
-
-    /** A detailed `agent:activity` frame (heartbeats included). */
-    private fun frame(seq: Long) = RaftLiveAgentSignal(serverSeq = seq, coarse = false)
+    ) = RaftWorkingAgent(agentId = id, name = name, avatarWireValue = "pixel:random:$id", status = status)
 
     private fun List<RaftLiveAgentActivityItem>.ids() = map { it.agentId }
 
@@ -86,71 +82,37 @@ class RaftLiveAgentActivityTest {
     }
 
     /**
-     * Web `LIVE_AGENT_ACTIVITY_VISIBLE_MS`: a row from a detailed frame leaves 90 s after the last
-     * frame; a heartbeat (a new seq) restarts the window; the registry still holding the old fact
-     * does not bring it back, a new frame does (at the end).
+     * Web `botiverse/slock#19329`: a working/thinking row stays until its presence fact settles
+     * (idle/online/offline, or dropped from `/agents`) — never dropped after 90 s during a long
+     * tool call when unchanged 60 s daemon heartbeats are not rebroadcast.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun aDetailedRowLeavesNinetySecondsAfterItsLastFrame() = runTest {
-        val working = MutableStateFlow(listOf(agent("niko", signal = frame(1)), agent("kirby")))
+    fun aWorkingRowStaysUntilItsStateSettlesAndLeavesAfterIdleGrace() = runTest {
+        val working = MutableStateFlow(listOf(agent("niko"), agent("kirby", AgentStatus.Thinking)))
         val seen = mutableListOf<List<String>>()
         val job = launch { liveAgentActivityFlow(working, now = { currentTime }).collect { seen += it.ids() } }
         runCurrent()
         assertEquals(listOf("niko", "kirby"), seen.last())
 
-        // The daemon's 60 s heartbeat.
-        advanceTimeBy(60_000)
-        working.value = listOf(agent("niko", signal = frame(2)), agent("kirby"))
+        // Long tool call with no fresh event: stays well past the old 90 s timer.
+        advanceTimeBy(10 * 60_000L)
         runCurrent()
-        advanceTimeBy(RaftLiveAgentActivityVisibleMillis - 1)
-        runCurrent()
-        assertEquals(listOf("niko", "kirby"), seen.last(), "still within 90 s of the heartbeat")
+        assertEquals(listOf("niko", "kirby"), seen.last())
 
-        // No frame since: the safety net drops it, though its fact still says working.
-        advanceTimeBy(100)
+        // Settling niko (idle/online/offline or removed on /agents reload) starts the 5 s idle grace.
+        working.value = listOf(agent("kirby", AgentStatus.Thinking))
         runCurrent()
-        assertEquals(listOf("kirby"), seen.last(), "90 s without a frame")
-        working.value = listOf(agent("niko", signal = frame(2)), agent("kirby", AgentStatus.Thinking))
-        runCurrent()
-        assertEquals(listOf("kirby"), seen.last(), "the old fact is no new signal")
+        assertEquals(listOf("niko", "kirby"), seen.last(), "still visible during idle grace")
 
-        // A new frame is a new start, at the end.
-        working.value = listOf(agent("niko", signal = frame(3)), agent("kirby", AgentStatus.Thinking))
+        advanceTimeBy(RaftLiveAgentIdleGraceMillis + 100L)
+        runCurrent()
+        assertEquals(listOf("kirby"), seen.last(), "left after idle grace")
+
+        // Resuming after leaving is a new start at the end.
+        working.value = listOf(agent("niko"), agent("kirby", AgentStatus.Thinking))
         runCurrent()
         assertEquals(listOf("kirby", "niko"), seen.last())
-        job.cancel()
-    }
-
-    /**
-     * No timeout without a heartbeat to expect: a coarse `agent:activity_state` (Web
-     * `heldUntilChange`) and a fact that is no frame (a REST projection) stay until they change. A
-     * reconnect's carried-over fact (seq dropped) is no signal: the detailed row's window runs on.
-     */
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @Test
-    fun onlyDetailedFramesExpireAndAReconnectDoesNotRestartTheWindow() = runTest {
-        val working =
-            MutableStateFlow(
-                listOf(
-                    agent("coarse", signal = RaftLiveAgentSignal(serverSeq = 7, coarse = true)),
-                    agent("projected"),
-                    agent("detailed", signal = frame(1)),
-                )
-            )
-        var latest = emptyList<RaftLiveAgentActivityItem>()
-        val job = launch { liveAgentActivityFlow(working, now = { currentTime }).collect { latest = it } }
-        runCurrent()
-        advanceTimeBy(50_000)
-        // Reconnect: the registry carries the facts over without their seq.
-        working.value = working.value.map { it.copy(signal = it.signal?.takeIf { s -> s.coarse }) }
-        runCurrent()
-        advanceTimeBy(RaftLiveAgentActivityVisibleMillis - 50_000 + 100)
-        runCurrent()
-        assertEquals(listOf("coarse", "projected"), latest.ids(), "the detailed row left 90 s after its frame")
-        advanceTimeBy(10 * 60_000)
-        runCurrent()
-        assertEquals(listOf("coarse", "projected"), latest.ids())
         job.cancel()
     }
 }
