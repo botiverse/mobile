@@ -9855,11 +9855,11 @@ private fun resolveShowAppShellBottomTabs(
 
 private fun resolveBaseAppShellRailItems(
     navRailActive: Boolean,
-    appShellRailTabItems: List<RaftBottomTabItemPayload>,
+    appShellRailTabItems: List<build.raft.app.shell.RaftBottomTabItemPayload>,
     railWithoutTopBar: Boolean,
     searchTabLabel: String,
     railInlineSecondaryDestination: String?,
-): List<RaftBottomTabItemPayload> =
+): List<build.raft.app.shell.RaftBottomTabItemPayload> =
     if (navRailActive) {
         appShellRailTabItems.orderedLikePhoneBar { it.key }.let { items ->
             if (railWithoutTopBar) {
