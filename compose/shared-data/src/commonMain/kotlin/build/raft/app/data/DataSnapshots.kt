@@ -195,6 +195,14 @@ data class InboxItem(
      * cached records.
      */
     val savedAt: String? = null,
+    /**
+     * Replies under [lastMessageId] on channel and DM Activity rows (`#wg-mobile-sync:#556`,
+     * botiverse/slock `#19378` `latestMessageReplies`): served by `GET /api/channels/inbox`,
+     * `?ids=`, Done, Unfollowed, and `sync:changes` `inbox_row` upserts. Shown only when
+     * `activity_reply_line_v0` is enabled for the server and [LatestMessageReplies.parentMessageId]
+     * matches [lastMessageId]. Null when absent, malformed, or on older servers.
+     */
+    val latestMessageReplies: LatestMessageReplies? = null,
 )
 
 /** How a task ended up waiting on the viewer (wire `waiting.via`). */

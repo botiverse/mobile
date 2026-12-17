@@ -545,6 +545,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * [buildInsertedThreadRow] / [hiddenListMessageCounts].
      */
     private val peopleActivityRowsEnabled: (serverId: String) -> Boolean = { false },
+    /**
+     * `activity_reply_line_v0` (`#wg-mobile-sync:#556`, botiverse/slock `#19378`/`#19397`): per
+     * server, default OFF. When OFF, live `thread:updated`, retraction, hidden-for-me, and read
+     * updates perform zero extra reply-line state work.
+     */
+    private val activityReplyLineEnabled: (serverId: String) -> Boolean = { false },
     /** See [ActivityRowRereadDelayMillis]; injectable for virtual time. */
     private val rowRereadDelayMillis: Long = ActivityRowRereadDelayMillis,
     /** See [ActivitySelectedReadFollowupDelayMillis]; injectable for virtual time. */
@@ -1310,6 +1316,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         }
         synchronized(realtimeOwnerLock) {
             retainReadRowLocked(intent, intent.item)
+            markLatestRepliesSeenForRowLocked(intent.item, intent)
         }
     }
 
@@ -2241,6 +2248,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             refreshing = true,
                             errorCode = null,
                             loadMoreErrorCode = null,
+                            latestRepliesState = ActivityLatestRepliesState(),
                         )
                     } else {
                         SharedActivityState(
@@ -2415,7 +2423,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 if (!isMessageEcho) acceptMessageNewFreshness(event.message)
                 if (intent.allowLocalPatch && inPlace == null) raiseRealtimeCatchUpTargetLocked(event.message)
             }
-            is ThreadUpdated -> releaseDoneFrontierHoldForLiveEvent(event, _state.value)
+            is ThreadUpdated -> {
+                releaseDoneFrontierHoldForLiveEvent(event, _state.value)
+                applyThreadUpdatedToLatestRepliesLocked(event, intent.activeConversationId, intent)
+            }
             is MessageUpdated -> {
                 acceptMessageUpdatedFreshness(event.message)
                 applyChannelMessageUpdatedPatch(event.message, intent)
@@ -2900,8 +2911,22 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val current = _state.value
         val snapshot = current.snapshot ?: return
         val items = snapshot.items.map { item -> item.withRetractedPreview(messageId, placeholder) }
-        if (items.indices.none { index -> items[index] !== snapshot.items[index] }) return
-        reduceState(intent, current.copy(snapshot = snapshot.copy(items = items)))
+        val itemsChanged = items.indices.any { index -> items[index] !== snapshot.items[index] }
+        val nextReplies =
+            if (activityReplyLineOnLocked()) {
+                current.latestRepliesState.applyMessageRetracted(snapshot.items, messageId)
+            } else {
+                current.latestRepliesState
+            }
+        val repliesChanged = nextReplies !== current.latestRepliesState
+        if (!itemsChanged && !repliesChanged) return
+        reduceState(
+            intent,
+            current.copy(
+                snapshot = if (itemsChanged) snapshot.copy(items = items) else snapshot,
+                latestRepliesState = nextReplies,
+            )
+        )
     }
 
     /**
@@ -2916,8 +2941,22 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val current = _state.value
         val snapshot = current.snapshot ?: return
         val items = snapshot.items.map { item -> item.withHiddenForMePreview(messageId) }
-        if (items.indices.none { index -> items[index] !== snapshot.items[index] }) return
-        reduceState(intent, current.copy(snapshot = snapshot.copy(items = items)))
+        val itemsChanged = items.indices.any { index -> items[index] !== snapshot.items[index] }
+        val nextReplies =
+            if (activityReplyLineOnLocked()) {
+                current.latestRepliesState.applyMessageHiddenForMe(messageId)
+            } else {
+                current.latestRepliesState
+            }
+        val repliesChanged = nextReplies !== current.latestRepliesState
+        if (!itemsChanged && !repliesChanged) return
+        reduceState(
+            intent,
+            current.copy(
+                snapshot = if (itemsChanged) snapshot.copy(items = items) else snapshot,
+                latestRepliesState = nextReplies,
+            )
+        )
     }
 
     /**
@@ -3774,6 +3813,59 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     /** `people_activity_rows_v0` (slock #17123) for [serverId]; off when unbound or unresolved. */
     private fun peopleActivityRowsOn(serverId: String?): Boolean =
         serverId?.let(peopleActivityRowsEnabled) == true
+
+    /** `activity_reply_line_v0` (#wg-mobile-sync:#556, slock #19397) for the bound server. */
+    private fun activityReplyLineOnLocked(): Boolean =
+        _state.value.ownerServerId?.let(activityReplyLineEnabled) == true
+
+    /** Moves a channel/DM row's reply line on from a live `thread:updated` frame (zero work when flag OFF). */
+    private fun applyThreadUpdatedToLatestRepliesLocked(
+        event: ThreadUpdated,
+        activeConversationId: String?,
+        intent: SharedActivityIntent,
+    ) {
+        if (!activityReplyLineOnLocked()) return
+        val current = _state.value
+        val items = current.snapshot?.items.orEmpty()
+        if (items.isEmpty()) return
+        val reply = event.latestReply
+        val ownerUserId = current.ownerUserId?.trim().orEmpty()
+        val isOwnReply =
+            reply != null &&
+                reply.senderType.equals("user", ignoreCase = true) &&
+                ownerUserId.isNotEmpty() &&
+                reply.senderId == ownerUserId
+        val readingThread =
+            event.threadChannelId.value == activeConversationId ||
+                conversationsReadOnSight()?.contains(event.threadChannelId.value) == true
+        val unread = reply != null && !isOwnReply && !readingThread
+        val nextReplies = current.latestRepliesState.applyThreadUpdated(items, event, unread)
+        if (nextReplies !== current.latestRepliesState) {
+            reduceState(intent, current.copy(latestRepliesState = nextReplies))
+        }
+    }
+
+    /** Settles the bold/unread state of [row]'s reply line up to the latest reply currently shown. */
+    private fun markLatestRepliesSeenForRowLocked(row: InboxItem, intent: SharedActivityIntent) {
+        if (!activityReplyLineOnLocked()) return
+        val current = _state.value
+        val nextReplies = current.latestRepliesState.markSeenForRow(row)
+        if (nextReplies !== current.latestRepliesState) {
+            reduceState(intent, current.copy(latestRepliesState = nextReplies))
+        }
+    }
+
+    /** Settles the bold/unread state of any channel/DM row whose channel or thread [channelId] was read. */
+    private fun markLatestRepliesSeenForChannelLocked(channelId: ChannelId, intent: SharedActivityIntent) {
+        if (!activityReplyLineOnLocked()) return
+        val current = _state.value
+        val items = current.snapshot?.items.orEmpty()
+        if (items.isEmpty()) return
+        val nextReplies = current.latestRepliesState.markSeenForChannel(items, channelId)
+        if (nextReplies !== current.latestRepliesState) {
+            reduceState(intent, current.copy(latestRepliesState = nextReplies))
+        }
+    }
 
     /**
      * `sync_inbox_rows_v0` covers absent rows, new DMs, and foreground returns for this list:
@@ -5607,6 +5699,18 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         if (event is MessageNew || event is ThreadUpdated) {
             releaseDoneFrontierHoldForLiveEvent(event, _state.value)
         }
+        if (event is ThreadUpdated) {
+            val summaryIntent =
+                SharedActivityIntent.ApplyRealtimeSummaryEvent(
+                    event = event,
+                    activeConversationId = activeConversationId,
+                    activityMuted = activityMuted,
+                    primarySurfaceVisible = primarySurfaceVisible,
+                )
+            synchronized(realtimeOwnerLock) {
+                applyThreadUpdatedToLatestRepliesLocked(event, activeConversationId, summaryIntent)
+            }
+        }
         val ownsBadge = synchronized(realtimeOwnerLock) { listOwnsBadgeLocked() }
         // Off the primary surface the shell used to send nothing; it still does nothing here unless
         // this list owns the badge (`inbox_row_position_v1`): then every live event reaches it.
@@ -5824,6 +5928,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     // is idempotent when the row is already cleared). A marked-unread fact is a mark,
                     // not a read, so it must not project a read over the row.
                     if (!readScope.markedUnread) {
+                        markLatestRepliesSeenForChannelLocked(
+                            channelId = readScope.scopeId,
+                            intent = SharedActivityIntent.ApplyRealtimeEvent(event),
+                        )
                         projectRemoteReadLocked(
                             channelId = readScope.scopeId.value,
                             maxReadSeq = maxReadSeq,
@@ -8810,7 +8918,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
         // Reading a row (opened or marked read) in Unread keeps it listed, read, until the user
         // moves on; rows read earlier in this visit stay too.
-        synchronized(realtimeOwnerLock) { retainReadRowLocked(SharedActivityIntent.MarkRead(item, fromOpen = fromOpen), item) }
+        synchronized(realtimeOwnerLock) {
+            val markReadIntent = SharedActivityIntent.MarkRead(item, fromOpen = fromOpen)
+            retainReadRowLocked(markReadIntent, item)
+            markLatestRepliesSeenForRowLocked(item, markReadIntent)
+        }
         val coordinator = readReceiptCoordinator
         if (owner != null && coordinator != null) {
             val knownSeq = item.readStateLatestActivitySeq?.toLongOrNull()
@@ -8994,11 +9106,24 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             coversRowMentionLocked(prediction, item)
                     }.mapTo(mutableSetOf(), InboxItem::key)
             readPredictionRevisions = readPredictionRevisions + (prediction.channelId to prediction.revision)
+            val nextReplies =
+                if (activityReplyLineOnLocked()) {
+                    current.latestRepliesState.markSeenForChannel(snapshot.items, prediction.channelId)
+                } else {
+                    current.latestRepliesState
+                }
             if (matchingUnread.isEmpty() && uncountedMentionKeys.isEmpty()) {
                 val unlisted = snapshot.items.none { item -> item.readReceiptChannelId() == prediction.channelId }
                 if (unlisted && current.mayHaveUnlistedUnread(snapshot)) {
                     offPageReadPredictionRevisions =
                         offPageReadPredictionRevisions + (prediction.channelId to prediction.revision)
+                }
+                if (nextReplies !== current.latestRepliesState) {
+                    reduceState(
+                        SharedActivityIntent.ApplyReadReceiptPrediction(prediction),
+                        current.copy(latestRepliesState = nextReplies),
+                        unreadFlipSource = effectiveFlipSource,
+                    )
                 }
                 return@synchronized
             }
@@ -9040,7 +9165,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 },
                             totalUnreadCount = maxOf(0, snapshot.totalUnreadCount - removedUnreadCount)
                         ),
-                    errorCode = null
+                    errorCode = null,
+                    latestRepliesState = nextReplies,
                 ),
                 unreadFlipSource = effectiveFlipSource,
             )
@@ -10746,7 +10872,13 @@ data class SharedActivityState(
      * Unfollow) before the mutation is dispatched. Counts (header, filter bar, process unread
      * summary) project it out at once and restore it if Undo cancels the action.
      */
-    val pendingDeferredHide: SharedActivityPendingDeferredHide? = null
+    val pendingDeferredHide: SharedActivityPendingDeferredHide? = null,
+    /**
+     * `activity_reply_line_v0` (`#wg-mobile-sync:#556`, slock `#19378`/`#19397`): session-scoped
+     * live replies under channel/DM rows' latest messages and seen timestamps, keyed by
+     * `parentMessageId` (plus deleted-for-me reply ids). Reset on server switch and sign-out.
+     */
+    val latestRepliesState: ActivityLatestRepliesState = ActivityLatestRepliesState(),
 ) {
     val items: List<InboxItem>
         get() = snapshot?.items.orEmpty()

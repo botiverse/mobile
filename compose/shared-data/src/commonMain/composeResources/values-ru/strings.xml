@@ -787,6 +787,7 @@
     <string name="thread_state_no_replies">Пока нет ответов</string>
     <string name="thread_inline_reply_count_one">1 ответ</string>
     <string name="thread_inline_reply_count_many">Ответов: %1$d</string>
+    <string name="thread_inline_reply_count_capped">%1$d+ ответов</string>
     <string name="thread_inline_new_replies">Новых: %1$d</string>
     <string name="thread_inline_draft">Черновик</string>
     <string name="thread_inline_reply_attachments_one">1 вложение</string>

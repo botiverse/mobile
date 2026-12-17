@@ -787,6 +787,7 @@
     <string name="thread_state_no_replies">아직 답글이 없어요</string>
     <string name="thread_inline_reply_count_one">답글 1개</string>
     <string name="thread_inline_reply_count_many">답글 %1$d개</string>
+    <string name="thread_inline_reply_count_capped">답글 %1$d+개</string>
     <string name="thread_inline_new_replies">새 답글 %1$d개</string>
     <string name="thread_inline_draft">초안</string>
     <string name="thread_inline_reply_attachments_one">첨부 파일 1개</string>

@@ -787,6 +787,7 @@
     <string name="thread_state_no_replies">Nenhuma resposta ainda</string>
     <string name="thread_inline_reply_count_one">1 resposta</string>
     <string name="thread_inline_reply_count_many">%1$d respostas</string>
+    <string name="thread_inline_reply_count_capped">%1$d+ respostas</string>
     <string name="thread_inline_new_replies">%1$d novas</string>
     <string name="thread_inline_draft">Rascunho</string>
     <string name="thread_inline_reply_attachments_one">1 anexo</string>

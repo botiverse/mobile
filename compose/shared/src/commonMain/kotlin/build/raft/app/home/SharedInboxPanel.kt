@@ -602,6 +602,13 @@ internal fun SharedHomeActivityScreen(
         remember(sharedStores, activitySummaryServerId, serverFlagRevision) {
             sharedStores.serverFeatureFlags.isToAnswerListEnabled(activitySummaryServerId)
         }
+    val activityReplyLineEnabled =
+        rememberActivityReplyLineFlag(
+            serverFeatureFlags = sharedStores.serverFeatureFlags,
+            environmentId = sharedStores.apiEnvironmentStore.current().apiBaseUrl,
+            accountId = state.ownerUserId.orEmpty(),
+            serverId = activitySummaryServerId.value,
+        )
     val filterPreferences = remember { ActivityFilterPreferenceRepository(raftSharedPreferenceStore()) }
     var toAnswerChosen by remember(activitySummaryServerId) {
         mutableStateOf(filterPreferences.readIsToAnswerChosen(activitySummaryServerId.value))
@@ -729,6 +736,8 @@ internal fun SharedHomeActivityScreen(
                 }
             }
         }
+    val effectiveLatestRepliesState =
+        if (activityReplyLineEnabled) state.latestRepliesState else build.raft.app.data.ActivityLatestRepliesState()
     val conversationList =
         remember(
             conversationListContext,
@@ -740,6 +749,8 @@ internal fun SharedHomeActivityScreen(
             liveTasksById,
             taskWaitingOnYouEnabled,
             toAnswerWaitingIndex,
+            activityReplyLineEnabled,
+            effectiveLatestRepliesState,
             state.ownerUserId,
         ) {
             val baseContext =
@@ -755,6 +766,8 @@ internal fun SharedHomeActivityScreen(
                         liveTasksById = liveTasksById,
                         taskWaitingEnabled = taskWaitingOnYouEnabled,
                         toAnswerWaitingIndex = toAnswerWaitingIndex,
+                        activityReplyLineEnabled = activityReplyLineEnabled,
+                        latestRepliesState = effectiveLatestRepliesState,
                     ),
                 agentStatusResolver = conversationListAgentStatusResolver
             )

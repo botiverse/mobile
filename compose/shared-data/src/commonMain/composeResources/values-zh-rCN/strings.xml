@@ -787,6 +787,7 @@
     <string name="thread_state_no_replies">暂无回复</string>
     <string name="thread_inline_reply_count_one">1 条回复</string>
     <string name="thread_inline_reply_count_many">%1$d 条回复</string>
+    <string name="thread_inline_reply_count_capped">%1$d+ 条回复</string>
     <string name="thread_inline_new_replies">%1$d 条新回复</string>
     <string name="thread_inline_draft">草稿</string>
     <string name="thread_inline_reply_attachments_one">1 个附件</string>

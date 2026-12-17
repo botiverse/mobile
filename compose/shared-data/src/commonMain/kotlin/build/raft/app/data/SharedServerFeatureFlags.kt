@@ -648,6 +648,15 @@ object RaftEarlyAccessPolicyHost {
  */
 const val LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY: String = "long_message_auto_fold_v0"
 
+/**
+ * Activity reply line under a channel or DM row's latest message (`#wg-mobile-sync:#556`,
+ * `#proj-workspace:#525`, botiverse/slock `#19378`/`#19381`/`#19390`/`#19397`,
+ * `ACTIVITY_REPLY_LINE_FLAG_KEY`): per server, default OFF (unresolved or missing evaluates false;
+ * non-last-known). When OFF or loading, channel/DM rows keep their exact two-line layout with zero
+ * extra live reply tracking or UI subscriptions.
+ */
+const val ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY: String = "activity_reply_line_v0"
+
 val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY,
     MOBILE_THREAD_PAGE_SIZE_FEATURE_FLAG_KEY,
@@ -756,6 +765,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY,
     // Automatic long-message fold (600dp/80%) + chat code-block fold (360dp/60%) (#wg-mobile-sync:#551, slock #19321, default OFF).
     LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY,
+    // Activity 1-line latest reply preview under channel/DM rows (#wg-mobile-sync:#556, slock #19378/#19397, default OFF).
+    ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY,
 )
 
 /**
@@ -1550,6 +1561,14 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isToAnswerListEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, TO_ANSWER_LIST_FEATURE_FLAG_KEY)
+
+    /**
+     * Activity 1-line latest reply preview under channel/DM rows (`#wg-mobile-sync:#556`,
+     * botiverse/slock `ACTIVITY_REPLY_LINE_FLAG_KEY`, `#19378`/`#19397`): per server, default OFF
+     * (unresolved or missing evaluates false).
+     */
+    fun isActivityReplyLineEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY)
 
     /**
      * Composer streaming voice dictation gate (`#wg-mobile-sync:#334`, botiverse/slock
