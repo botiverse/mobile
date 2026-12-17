@@ -154,4 +154,21 @@ final class RaftIosSideActionItemsTests: XCTestCase {
         let rows = try XCTUnwrap(items.trailing[2].menu?.children as? [UIAction])
         XCTAssertEqual(rows.map(\.identifier.rawValue), ["home-more"])
     }
+
+    /// Even when tabs + Back fill the full 8-slot budget (actionSlots == 0), keep ⋯ with all
+    /// page actions so no action disappears silently.
+    @available(iOS 27.1, *)
+    func testZeroActionSlotsStillKeepsOverflowMenuWithAllActions() throws {
+        let items = try XCTUnwrap(RaftIosSideActionItems.make(json: column, tabCount: 7, onTap: { _ in }))
+
+        XCTAssertEqual(items.leading.map(\.primaryAction?.identifier.rawValue), ["back"])
+        XCTAssertEqual(items.trailing.count, 1)
+        let more = items.trailing[0]
+        XCTAssertNil(more.primaryAction)
+        let rows = try XCTUnwrap(more.menu?.children as? [UIAction])
+        XCTAssertEqual(
+            rows.map(\.identifier.rawValue),
+            ["thread-search", "thread-settings", "thread-timeline", "thread-follow", "thread-delete"]
+        )
+    }
 }

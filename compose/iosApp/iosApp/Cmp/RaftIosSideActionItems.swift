@@ -64,8 +64,10 @@ enum RaftIosSideActionItems {
             finalVisible = visible
             finalOverflow = []
         } else if actionSlots == 0 {
+            // Never drop page actions silently: keep ⋯ with every action even when tabs + primary
+            // alone already filled maxTotalSlots.
             finalVisible = []
-            finalOverflow = []
+            finalOverflow = visible + overflow
         } else {
             let keepVisible = min(visible.count, max(0, actionSlots - 1))
             finalVisible = Array(visible.prefix(keepVisible))
@@ -100,7 +102,7 @@ enum RaftIosSideActionItems {
         var trailing = finalVisible.map(button)
         if !finalOverflow.isEmpty {
             let more = UIBarButtonItem(title: nil, image: RaftNativeNavIcon.image(asset: "lucide-ellipsis", symbol: "ellipsis"), primaryAction: nil, menu: UIMenu(children: finalOverflow.map { action($0, titled: true) }))
-            more.accessibilityLabel = (column["overflowLabel"] as? String)?.nilIfEmpty ?? "More Actions"
+            more.accessibilityLabel = (column["overflowLabel"] as? String)?.nilIfEmpty
             let overflowAttention = (column["overflowAttention"] as? Bool == true) || finalOverflow.contains(where: wantsAttention)
             if overflowAttention {
                 more.badge = MainActor.assumeIsolated { .indicator() }
