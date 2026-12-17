@@ -254,6 +254,12 @@ class VoiceDictationSessionMetricsTest {
                 "wire_audio_bytes",
                 "pcm_audio_bytes",
                 "transport",
+                "resumes",
+                "resume_attempts",
+                "resume_replayed_ms",
+                "resume_gap_ms_total",
+                "resume_gap_ms_max",
+                "resume_buffer_peak_ms",
             ),
             attrs.keys,
         )
@@ -274,6 +280,13 @@ class VoiceDictationSessionMetricsTest {
         assertEquals(1_180L, attrs["finishing_ms"]?.jsonPrimitive?.long)
         assertEquals("direct", attrs["stream_url_source"]?.jsonPrimitive?.content)
         assertEquals("false", attrs["used_fallback"]?.jsonPrimitive?.content)
+        assertEquals(0, attrs["resumes"]?.jsonPrimitive?.int)
+        assertEquals(0, attrs["resume_attempts"]?.jsonPrimitive?.int)
+        assertEquals(0L, attrs["resume_replayed_ms"]?.jsonPrimitive?.long)
+        assertEquals(0L, attrs["resume_gap_ms_total"]?.jsonPrimitive?.long)
+        assertEquals(0L, attrs["resume_gap_ms_max"]?.jsonPrimitive?.long)
+        assertEquals(0L, attrs["resume_buffer_peak_ms"]?.jsonPrimitive?.long)
+        assertFalse("resume_outcome" in attrs)
         assertFalse("error_code" in attrs)
         assertFalse("client_scheme" in attrs)
 

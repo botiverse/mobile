@@ -188,6 +188,8 @@ internal const val ThreadVoiceDictationDurationWarningTestTag: String = "compose
 internal const val ThreadVoiceDictationDurationAnnouncementTestTag: String = "composer-voice-dictation-duration-announcement"
 internal const val ThreadVoiceDictationFallbackTestTag: String = "composer-voice-dictation-fallback"
 internal const val ThreadVoiceDictationFallbackRetryTestTag: String = "composer-voice-dictation-fallback-retry"
+internal const val ThreadVoiceDictationReconnectingTestTag: String = "composer-voice-dictation-reconnecting"
+internal const val ThreadVoiceDictationInfoNoticeTestTag: String = "composer-voice-dictation-info-notice"
 
 /**
  * Semantics property published on [ThreadVoiceDictationSpinnerRingTestTag] reporting whether the
@@ -1223,7 +1225,8 @@ internal fun ThreadVoiceDictationNoticeSlot(
     if (error == null && !canShowSurface) return
 
     val showLowQuota =
-        state.durationWarning == null &&
+        !state.reconnecting &&
+            state.durationWarning == null &&
             host.lowQuotaDismissState.shouldShowLowQuota(state, serverId = host.serverId)
     ThreadVoiceDictationNotice(
         error = error,
@@ -1235,6 +1238,7 @@ internal fun ThreadVoiceDictationNoticeSlot(
         durationWarning = state.durationWarning,
         fallbackUploading = state.fallbackUploading,
         fallbackRetry = state.fallbackRetry,
+        reconnecting = state.reconnecting,
         onRetryFallback = host.controller::retryFallbackTranscription,
         onDismissFallback = host.controller::dismissFallbackRetry,
     )
@@ -1326,7 +1330,43 @@ internal class VoiceDictationDurationAnnouncementTracker {
 }
 
 /**
+ * Closed composer voice dictation banner priority order (`slock#19356` / `#wg-live:#85`):
+ * `Error > FallbackNotice > Reconnecting > DurationWarning > InfoNotice > LowQuota > AutoLearn`.
+ */
+internal enum class ThreadVoiceDictationBannerKind {
+    Error,
+    FallbackNotice,
+    Reconnecting,
+    DurationWarning,
+    InfoNotice,
+    LowQuota,
+    AutoLearn,
+}
+
+/** Resolves the single highest-priority banner to display above the composer, or `null` when none apply. */
+internal fun resolveThreadVoiceDictationBannerKind(
+    hasError: Boolean,
+    hasFallbackNotice: Boolean,
+    reconnecting: Boolean,
+    hasDurationWarning: Boolean,
+    hasInfoNotice: Boolean = false,
+    showLowQuota: Boolean,
+    showAutoLearn: Boolean = false,
+): ThreadVoiceDictationBannerKind? =
+    when {
+        hasError -> ThreadVoiceDictationBannerKind.Error
+        hasFallbackNotice -> ThreadVoiceDictationBannerKind.FallbackNotice
+        reconnecting -> ThreadVoiceDictationBannerKind.Reconnecting
+        hasDurationWarning -> ThreadVoiceDictationBannerKind.DurationWarning
+        hasInfoNotice -> ThreadVoiceDictationBannerKind.InfoNotice
+        showLowQuota -> ThreadVoiceDictationBannerKind.LowQuota
+        showAutoLearn -> ThreadVoiceDictationBannerKind.AutoLearn
+        else -> null
+    }
+
+/**
  * Pure presentation composable for the composer voice dictation warning/info banner.
+ * Enforces exact priority: `error > fallbackNotice > reconnecting > durationWarning > infoNotice > lowQuota > autoLearn`.
  */
 @Composable
 internal fun ThreadVoiceDictationNotice(
@@ -1340,13 +1380,16 @@ internal fun ThreadVoiceDictationNotice(
     durationWarning: VoiceDictationDurationWarning? = null,
     fallbackUploading: Boolean = false,
     fallbackRetry: VoiceDictationFallbackRetryState? = null,
+    reconnecting: Boolean = false,
+    infoNotice: String? = null,
+    onDismissInfoNotice: (() -> Unit)? = null,
     onRetryFallback: () -> Unit = {},
     onDismissFallback: () -> Unit = {},
 ) {
     val effectiveTimeContext = currentRaftEffectiveDateTimeContext(timeContext)
     val dismissLabel = stringResource(Res.string.thread_voice_dictation_dismiss_notice)
     val visibleDurationWarning =
-        if (error == null && !fallbackUploading && fallbackRetry == null) durationWarning else null
+        if (error == null && !fallbackUploading && fallbackRetry == null && !reconnecting) durationWarning else null
     val durationMessage = visibleDurationWarning?.let { voiceDictationDurationWarningMessage(it) }
     val announcementTracker = remember { VoiceDictationDurationAnnouncementTracker() }
     val durationAnnouncement =
@@ -1401,6 +1444,19 @@ internal fun ThreadVoiceDictationNotice(
         return
     }
 
+    // Non-blocking WS disconnect-resume banner (#wg-live:#85): mic stays live while reconnecting.
+    if (reconnecting) {
+        RaftBanner(
+            description = stringResource(Res.string.thread_voice_dictation_reconnecting),
+            status = RaftBannerStatus.Info,
+            size = RaftBannerSize.Sm,
+            showIcon = true,
+            onDismiss = null,
+            modifier = modifier.testTag(ThreadVoiceDictationReconnectingTestTag),
+        )
+        return
+    }
+
     if (visibleDurationWarning != null && durationMessage != null) {
         Box(modifier = modifier) {
             if (durationAnnouncement.isNotEmpty()) {
@@ -1429,6 +1485,20 @@ internal fun ThreadVoiceDictationNotice(
                 modifier = Modifier.testTag(ThreadVoiceDictationDurationWarningTestTag),
             )
         }
+        return
+    }
+
+    if (!infoNotice.isNullOrBlank()) {
+        RaftBanner(
+            description = AnnotatedString(infoNotice),
+            status = RaftBannerStatus.Info,
+            size = RaftBannerSize.Sm,
+            showIcon = true,
+            live = false,
+            onDismiss = onDismissInfoNotice,
+            dismissLabel = dismissLabel,
+            modifier = modifier.testTag(ThreadVoiceDictationInfoNoticeTestTag),
+        )
         return
     }
 
@@ -2211,6 +2281,7 @@ private fun voiceDictationErrorMessage(
 
                 VoiceDictationV2ErrorCode.InvalidPermit,
                 VoiceDictationV2ErrorCode.ProtocolError,
+                VoiceDictationV2ErrorCode.ResumeRefused,
                 is VoiceDictationV2ErrorCode.Unknown ->
                     stringResource(Res.string.thread_voice_dictation_error_failed)
             }

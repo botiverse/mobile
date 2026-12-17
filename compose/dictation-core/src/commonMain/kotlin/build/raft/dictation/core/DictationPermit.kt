@@ -23,6 +23,7 @@ enum class DictationPermitPurpose {
     Initial,
     FreshAfterOpen,
     CodecFallback,
+    Resume,
     HttpFallback,
     ManualRetry,
 }
@@ -84,7 +85,16 @@ data class DictationPermitRequest(
     val sessionTag: Any? = null,
     /** True when requesting a dictation v3 reusable 1-hour WebSocket token (`{ v: 2, reusable: true }`). */
     val reusable: Boolean = false,
-)
+    /**
+     * Optional opaque `hrt1.` resume token for single-use `v: 2` WS resume permits (`#wg-live:#85`).
+     * MUST NEVER be logged, printed in errors, or emitted in traces.
+     */
+    val resumeToken: String? = null,
+) {
+    /** Never expose opaque resume tokens or caller session tags in string representations or logs. */
+    override fun toString(): String =
+        "DictationPermitRequest(mode=$mode, purpose=$purpose, scopeKey=$scopeKey, language=$language, supersedesSessionId=$supersedesSessionId, reusable=$reusable, hasResumeToken=${resumeToken != null})"
+}
 
 /** Result of [DictationPermitProvider.requestPermit]. */
 sealed interface DictationPermitResult {

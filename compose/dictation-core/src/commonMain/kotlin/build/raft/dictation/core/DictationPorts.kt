@@ -1,5 +1,6 @@
 package build.raft.dictation.core
 
+import kotlin.random.Random
 import kotlin.time.Clock
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -232,6 +233,7 @@ data class DictationState(
     val keptRecordings: Int = 0,
     val fallbackUploading: Boolean = false,
     val fallbackRetry: DictationFallbackRetryOffer? = null,
+    val reconnecting: Boolean = false,
     val error: DictationError? = null,
 ) {
     val isActive: Boolean
@@ -277,6 +279,15 @@ sealed interface DictationEvent {
         val uploading: Boolean,
         val retry: DictationFallbackRetryOffer?,
         val clearedError: Boolean = false,
+    ) : DictationEvent
+
+    /** Emitted on mid-stream WS disconnect-resume transitions (`#wg-live:#85`). */
+    data class ResumeStateChanged(
+        override val key: DictationSessionKey,
+        val state: DictationResumeState,
+        val attempt: Int,
+        val gapMs: Long,
+        val replayedMs: Long = 0L,
     ) : DictationEvent
 
     data class Failed(
@@ -367,6 +378,12 @@ data class DictationConfig(
     val enableHttpFallback: Boolean = true,
     /** Whether `GET /health` Opus capability probing is enabled (requires [DictationDeps.httpTransport]). */
     val enableCodecProbe: Boolean = true,
+    /** Whether WS mid-stream disconnect-resume is enabled on the client (still strictly gated by server `clientPolicy.streamResume == true`, `#wg-live:#85`). */
+    val enableStreamResume: Boolean = true,
+    /** Bounded resume audio ring duration in ms (clamped to `[10_000, 180_000]`). */
+    val resumeMaxBufferMs: Long = DICTATION_RESUME_DEFAULT_MAX_BUFFER_MS,
+    /** Per-drop reconnect time budget in ms (clamped to `[1_000, 60_000]`). */
+    val resumeBudgetMs: Long = DICTATION_RESUME_DEFAULT_BUDGET_MS,
     /** Whether `ws://localhost` / `http://localhost` permit URLs are allowed (apps always pass `false`). */
     val allowInsecureLocalhost: Boolean = false,
 )
@@ -395,4 +412,6 @@ class DictationDeps(
     val isEnginePreloaded: () -> Boolean = { false },
     /** Reports whether microphone capture reused a prewarmed pipeline (`mic_warmed`, null if not applicable). */
     val isMicWarmed: () -> Boolean? = { null },
+    /** Random unit `[0.0, 1.0)` source for resume backoff ±20% jitter (override in tests for determinism). */
+    val resumeRandom: () -> Double = { Random.nextDouble() },
 )

@@ -10,6 +10,8 @@ import build.raft.dictation.core.DICTATION_HTTP_CONTENT_TYPE_OPUS_FRAMES
 import build.raft.dictation.core.DICTATION_HTTP_CONTENT_TYPE_PCM
 import build.raft.dictation.core.DICTATION_HTTP_FALLBACK_GATE_MAX_AGE_MS
 import build.raft.dictation.core.DICTATION_HTTP_HEADER_FALLBACK_REASON
+import build.raft.dictation.core.DICTATION_HTTP_HEADER_RESUME_ATTEMPTS
+import build.raft.dictation.core.DICTATION_HTTP_HEADER_RESUME_TOKEN
 import build.raft.dictation.core.DICTATION_HTTP_HEADER_SAMPLE_RATE
 import build.raft.dictation.core.DICTATION_HTTP_HEADER_SUPERSEDES_SESSION
 import build.raft.dictation.core.DICTATION_HTTP_HEADER_TRACEPARENT
@@ -83,6 +85,12 @@ const val VOICE_DICTATION_HTTP_HEADER_FALLBACK_REASON: String = DICTATION_HTTP_H
 const val VOICE_DICTATION_HTTP_HEADER_SUPERSEDES_SESSION: String = DICTATION_HTTP_HEADER_SUPERSEDES_SESSION
 
 @RaftCoreInternalApi
+const val VOICE_DICTATION_HTTP_HEADER_RESUME_TOKEN: String = DICTATION_HTTP_HEADER_RESUME_TOKEN
+
+@RaftCoreInternalApi
+const val VOICE_DICTATION_HTTP_HEADER_RESUME_ATTEMPTS: String = DICTATION_HTTP_HEADER_RESUME_ATTEMPTS
+
+@RaftCoreInternalApi
 const val VOICE_DICTATION_HTTP_HEADER_SAMPLE_RATE: String = DICTATION_HTTP_HEADER_SAMPLE_RATE
 
 @RaftCoreInternalApi
@@ -151,6 +159,8 @@ fun buildVoiceDictationHttpFallbackHeaders(
     supersedesSessionId: String?,
     pcmSampleRateHz: Int?,
     traceId: String? = null,
+    resumeToken: String? = null,
+    resumeAttempts: Int? = null,
 ): List<Pair<String, String>> =
     buildDictationHttpFallbackHeaders(
         contentType = contentType,
@@ -158,6 +168,8 @@ fun buildVoiceDictationHttpFallbackHeaders(
         supersedesSessionId = supersedesSessionId,
         pcmSampleRateHz = pcmSampleRateHz,
         traceId = traceId,
+        resumeToken = resumeToken,
+        resumeAttempts = resumeAttempts,
     )
 
 /** Raw `POST /v1/dictate` answer handed back by a [VoiceDictationHttpUploader]. */

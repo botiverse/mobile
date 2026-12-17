@@ -222,14 +222,26 @@ internal class RaftDictationPermitProvider(
                 request.mode == DictationPermitMode.Ws && request.reusable ->
                     permitApi.requestReusablePermit(serverId = request.scopeKey)
                 request.mode == DictationPermitMode.Ws ->
-                    permitApi.requestPermit(
-                        serverId = request.scopeKey,
-                        language = allowedLanguage,
-                        channelId = tag?.owner?.channelId,
-                        draftBefore = tag?.draftBefore,
-                        draftAfter = tag?.draftAfter,
-                        contactHints = tag?.contactHints,
-                    )
+                    if (request.resumeToken != null) {
+                        permitApi.requestPermit(
+                            serverId = request.scopeKey,
+                            language = allowedLanguage,
+                            channelId = tag?.owner?.channelId,
+                            draftBefore = tag?.draftBefore,
+                            draftAfter = tag?.draftAfter,
+                            contactHints = tag?.contactHints,
+                            resumeToken = request.resumeToken,
+                        )
+                    } else {
+                        permitApi.requestPermit(
+                            serverId = request.scopeKey,
+                            language = allowedLanguage,
+                            channelId = tag?.owner?.channelId,
+                            draftBefore = tag?.draftBefore,
+                            draftAfter = tag?.draftAfter,
+                            contactHints = tag?.contactHints,
+                        )
+                    }
                 else ->
                     permitApi.requestHttpFallbackPermit(
                         serverId = request.scopeKey,
@@ -295,7 +307,7 @@ private class RaftDictationStreamSocket(
         val deck = (root["deck"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull ?: return false
         return when (deck) {
             "start" -> {
-                if ("language" in root || "context" in root) {
+                if ("language" in root || "context" in root || "resume" in root) {
                     if (connection.sendRawStart(text)) return true
                 }
                 val sampleRate = (root["sample_rate"] as? JsonPrimitive)?.intOrNull ?: return false

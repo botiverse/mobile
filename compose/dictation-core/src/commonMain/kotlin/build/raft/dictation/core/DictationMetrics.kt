@@ -87,6 +87,7 @@ data class DictationError(
                     DictationV2ErrorCode.Unavailable -> DictationErrorCode.Unavailable
                     DictationV2ErrorCode.InvalidPermit,
                     DictationV2ErrorCode.ProtocolError,
+                    DictationV2ErrorCode.ResumeRefused,
                     -> DictationErrorCode.Failed
                     is DictationV2ErrorCode.Unknown -> {
                         val lower = code.raw.lowercase()
@@ -212,6 +213,20 @@ data class DictationSessionSummary(
     val releaseToTextMs: Long? = null,
     /** Length of the locally retained utterance audio, in whole ms. */
     val bufferedMs: Long? = null,
+    /** Successful mid-stream WS disconnect-resumes in this session (`resumes`, `#wg-live:#85`). */
+    val resumes: Int = 0,
+    /** Total WS disconnect-resume reconnect attempts in this session (`resume_attempts`, `#wg-live:#85`). */
+    val resumeAttempts: Int = 0,
+    /** Total buffered audio replayed across resume segments, whole non-neg ms (`resume_replayed_ms`, `#wg-live:#85`). */
+    val resumeReplayedMs: Long = 0L,
+    /** Cumulative disconnect-to-resumed gap duration across drops, whole non-neg ms (`resume_gap_ms_total`, `#wg-live:#85`). */
+    val resumeGapMsTotal: Long = 0L,
+    /** Longest single disconnect-to-resumed gap duration, whole non-neg ms (`resume_gap_ms_max`, `#wg-live:#85`). */
+    val resumeGapMsMax: Long = 0L,
+    /** Peak local audio ring buffer depth retained for resume, whole non-neg ms (`resume_buffer_peak_ms`, `#wg-live:#85`). */
+    val resumeBufferPeakMs: Long = 0L,
+    /** Closed resume outcome enum (`resume_outcome`, `#wg-live:#85`); `null` when stream resume was inactive. */
+    val resumeOutcome: DictationResumeOutcome? = null,
 )
 
 /**
@@ -238,6 +253,13 @@ class DictationSessionMetrics(
     var fallbackResult: DictationFallbackResult? = null
     var releaseToTextMs: Long? = null
     var bufferedMs: Long? = null
+    var resumes: Int = 0
+    var resumeAttempts: Int = 0
+    var resumeReplayedMs: Long = 0L
+    var resumeGapMsTotal: Long = 0L
+    var resumeGapMsMax: Long = 0L
+    var resumeBufferPeakMs: Long = 0L
+    var resumeOutcome: DictationResumeOutcome? = null
     var stopRequestedAtMs: Long? = null
         private set
     var stoppedBy: DictationStopReason? = null
@@ -411,6 +433,13 @@ class DictationSessionMetrics(
             fallbackResult = fallbackResult,
             releaseToTextMs = releaseToTextMs?.coerceAtLeast(0L),
             bufferedMs = bufferedMs?.coerceAtLeast(0L),
+            resumes = resumes.coerceAtLeast(0),
+            resumeAttempts = resumeAttempts.coerceAtLeast(0),
+            resumeReplayedMs = resumeReplayedMs.coerceAtLeast(0L),
+            resumeGapMsTotal = resumeGapMsTotal.coerceAtLeast(0L),
+            resumeGapMsMax = resumeGapMsMax.coerceAtLeast(0L),
+            resumeBufferPeakMs = resumeBufferPeakMs.coerceAtLeast(0L),
+            resumeOutcome = resumeOutcome,
         )
     }
 

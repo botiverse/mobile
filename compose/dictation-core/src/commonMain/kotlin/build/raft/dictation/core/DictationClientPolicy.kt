@@ -98,6 +98,12 @@ data class DictationClientPolicy(
      * switch `dictation_reusable_permit_v0`, `#wg-live:#62`). `false` when missing or not a boolean.
      */
     val reusablePermit: Boolean = false,
+    /**
+     * WebSocket mid-stream disconnect-resume allowed (`clientPolicy.streamResume`, server switch
+     * `dictation_stream_resume_v0`, `#wg-live:#85`). Explicit `false` acts as a remote kill switch;
+     * fail-closed `false` when missing or not a boolean.
+     */
+    val streamResume: Boolean = false,
 ) {
     /** True when the server permits `codec: "opus"` for this permit. */
     val opusAllowed: Boolean get() = DictationAudioCodec.Opus in audioCodecs
@@ -117,6 +123,7 @@ data class DictationClientPolicyInput(
     val audioCodecs: List<String>? = null,
     val httpFallback: Boolean? = null,
     val reusablePermit: Boolean? = null,
+    val streamResume: Boolean? = null,
 )
 
 /**
@@ -147,6 +154,7 @@ fun parseDictationClientPolicyInput(element: JsonElement?): DictationClientPolic
                 ?.map { (it as JsonPrimitive).content },
         httpFallback = strictBool("httpFallback"),
         reusablePermit = strictBool("reusablePermit"),
+        streamResume = strictBool("streamResume"),
     )
 }
 
@@ -200,6 +208,7 @@ fun resolveDictationClientPolicy(
         audioCodecs = resolveDictationAudioCodecs(input?.audioCodecs),
         httpFallback = input?.httpFallback == true,
         reusablePermit = input?.reusablePermit == true,
+        streamResume = input?.streamResume == true,
     )
 }
 

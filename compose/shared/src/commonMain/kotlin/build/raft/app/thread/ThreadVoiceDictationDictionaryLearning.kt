@@ -162,9 +162,9 @@ internal fun ThreadVoiceDictationDictionarySnapshot.onSent(host: ThreadVoiceDict
 }
 
 /**
- * Whether the one-time learning notice shows above this composer. Below error / fallback (upload or
- * retry) and low quota, above the post-dictation feedback (web priority, Kate/Kirby 12-02); shown
- * while dictating too, since it never blocks it.
+ * Whether the one-time learning notice shows above this composer. Lowest banner priority
+ * (`error > fallbackNotice > reconnecting > durationWarning > infoNotice > lowQuota > autoLearn`,
+ * `#wg-live:#85`), above the post-dictation feedback; shown while dictating too, since it never blocks it.
  */
 internal fun voiceDictationDictionaryNoticeVisible(
     hasNotice: Boolean,
@@ -173,7 +173,19 @@ internal fun voiceDictationDictionaryNoticeVisible(
     hasError: Boolean,
     fallbackActive: Boolean,
     showLowQuota: Boolean,
-): Boolean = hasNotice && learningOn && canShowSurface && !hasError && !fallbackActive && !showLowQuota
+    reconnecting: Boolean = false,
+    hasDurationWarning: Boolean = false,
+    hasInfoNotice: Boolean = false,
+): Boolean =
+    hasNotice &&
+        learningOn &&
+        canShowSurface &&
+        !hasError &&
+        !fallbackActive &&
+        !reconnecting &&
+        !hasDurationWarning &&
+        !hasInfoNotice &&
+        !showLowQuota
 
 @Composable
 private fun rememberVoiceDictationDictionaryVisibleNotice(
@@ -194,6 +206,8 @@ private fun rememberVoiceDictationDictionaryVisibleNotice(
             hasError = state.error != null,
             fallbackActive = state.fallbackUploading || state.fallbackRetry != null,
             showLowQuota = host.lowQuotaDismissState.shouldShowLowQuota(state, serverId = host.serverId),
+            reconnecting = state.reconnecting,
+            hasDurationWarning = state.durationWarning != null,
         )
     return if (visible) notice else null
 }

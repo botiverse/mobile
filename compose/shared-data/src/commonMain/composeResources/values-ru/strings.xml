@@ -7642,6 +7642,7 @@
     <string name="thread_voice_dictation_error_connection_lost">Соединение голосового ввода прервалось. Уже распознанный текст сохранён — попробуйте снова.</string>
     <string name="thread_voice_dictation_error_network">Ошибка сети. Повторите попытку позже.</string>
     <string name="thread_voice_dictation_error_failed">Не удалось запустить голосовой ввод. Повторите попытку.</string>
+    <string name="thread_voice_dictation_reconnecting">Переподключение… Продолжайте говорить.</string>
     <string name="thread_voice_dictation_fallback_uploading">Расшифровываем запись…</string>
     <string name="thread_voice_dictation_fallback_failed">Не удалось расшифровать запись. Уже распознанный текст сохранён.</string>
     <string name="thread_voice_dictation_fallback_retry">Повторить расшифровку</string>

@@ -7643,6 +7643,7 @@
     <string name="thread_voice_dictation_error_connection_lost">音声入力の接続が切断されました。変換済みのテキストは保持されています。もう一度お試しください。</string>
     <string name="thread_voice_dictation_error_network">ネットワークエラーが発生しました。しばらくしてからもう一度お試しください。</string>
     <string name="thread_voice_dictation_error_failed">音声入力を開始できませんでした。もう一度お試しください。</string>
+    <string name="thread_voice_dictation_reconnecting">再接続中… そのまま話し続けてください。</string>
     <string name="thread_voice_dictation_fallback_uploading">録音を文字に変換しています…</string>
     <string name="thread_voice_dictation_fallback_failed">録音を文字に変換できませんでした。変換済みのテキストは保持されています。</string>
     <string name="thread_voice_dictation_fallback_retry">変換を再試行</string>

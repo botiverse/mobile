@@ -64,10 +64,11 @@ fun resolveVoiceDictationClientPolicy(
     dto: VoiceDictationClientPolicyDto?,
     hasFallbackUrl: Boolean = false,
     reusablePermit: Boolean? = null,
+    streamResume: Boolean? = null,
 ): ResolvedVoiceDictationClientPolicy =
     resolveDictationClientPolicy(
         input =
-            if (dto != null || reusablePermit != null) {
+            if (dto != null || reusablePermit != null || streamResume != null) {
                 DictationClientPolicyInput(
                     connectTimeoutMs = dto?.connectTimeoutMs,
                     fallbackAfterMs = dto?.fallbackAfterMs,
@@ -77,7 +78,8 @@ fun resolveVoiceDictationClientPolicy(
                     quotaWarning = dto?.quotaWarning,
                     audioCodecs = dto?.audioCodecs,
                     httpFallback = dto?.httpFallback,
-                    reusablePermit = reusablePermit,
+                    reusablePermit = reusablePermit ?: dto?.reusablePermit,
+                    streamResume = streamResume ?: dto?.streamResume,
                 )
             } else {
                 null

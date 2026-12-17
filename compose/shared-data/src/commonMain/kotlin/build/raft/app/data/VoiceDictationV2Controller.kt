@@ -19,6 +19,8 @@ import build.raft.dictation.core.DICTATION_DEFAULT_MIN_RECORDING_MS
 import build.raft.dictation.core.DICTATION_DEFAULT_STOP_DRAIN_TIMEOUT_MS
 import build.raft.dictation.core.DICTATION_DEFAULT_STOP_POST_ROLL_MS
 import build.raft.dictation.core.DICTATION_MAX_PRE_READY_CHUNKS
+import build.raft.dictation.core.DICTATION_RESUME_DEFAULT_BUDGET_MS
+import build.raft.dictation.core.DICTATION_RESUME_DEFAULT_MAX_BUFFER_MS
 import build.raft.dictation.core.DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS
 import build.raft.dictation.core.DictationApplyResult
 import build.raft.dictation.core.DictationAudioSource
@@ -31,6 +33,7 @@ import build.raft.dictation.core.DictationEngine
 import build.raft.dictation.core.DictationEvent
 import build.raft.dictation.core.DictationOpusEncoderFactory
 import build.raft.dictation.core.DictationPhase
+import build.raft.dictation.core.DictationResumeState
 import build.raft.dictation.core.DictationReusablePool
 import build.raft.dictation.core.DictationSessionKey
 import build.raft.dictation.core.DictationStartContext
@@ -545,6 +548,8 @@ data class VoiceDictationV2State(
      * once it succeeded, was dismissed, or its 3-minute retention expired.
      */
     val fallbackRetry: VoiceDictationFallbackRetryState? = null,
+    /** True while mid-stream WS disconnect-resume is reconnecting (mic stays alive; `#wg-live:#85`). */
+    val reconnecting: Boolean = false,
 ) {
     val isActive: Boolean
         get() = phase == VoiceDictationV2Phase.Connecting || phase == VoiceDictationV2Phase.Listening
@@ -653,6 +658,12 @@ class VoiceDictationV2Controller(
     private val onStreamUrlObserved: ((String) -> Unit)? = null,
     /** Memory-only pool for v3 1-hour reusable permits and warm streams (`#wg-live:#63`). */
     private val reusablePool: DictationReusablePool? = VoiceDictationReusablePoolRegistry.pool,
+    /** Whether WS mid-stream disconnect-resume is enabled on the client (gated by server `clientPolicy.streamResume`, `#wg-live:#85`). */
+    private val enableStreamResume: Boolean = true,
+    /** Bounded resume audio ring duration in ms (`10_000..180_000`). */
+    private val resumeMaxBufferMs: Long = DICTATION_RESUME_DEFAULT_MAX_BUFFER_MS,
+    /** Per-drop reconnect time budget in ms (`1_000..60_000`). */
+    private val resumeBudgetMs: Long = DICTATION_RESUME_DEFAULT_BUDGET_MS,
 ) {
     private val resolvedAudioSourceProvider: () -> DictationAudioSource? =
         audioSourceProvider ?: { audioRecorderProvider()?.let(::RaftDictationAudioSource) }
@@ -774,6 +785,9 @@ class VoiceDictationV2Controller(
                         durationWarningThresholdSeconds = durationWarningThresholdSeconds,
                         enableHttpFallback = httpUploader != null,
                         enableCodecProbe = codecCapabilityProbe != null,
+                        enableStreamResume = enableStreamResume,
+                        resumeMaxBufferMs = resumeMaxBufferMs,
+                        resumeBudgetMs = resumeBudgetMs,
                         allowInsecureLocalhost = false,
                     ),
                 scope = scope,
@@ -1064,6 +1078,7 @@ class VoiceDictationV2Controller(
                     audioLevel = 0f,
                     error = null,
                     durationWarning = null,
+                    reconnecting = false,
                     hasBackgroundDrain = false,
                     awaitingSubmitFinal = false,
                     provisionalRange = null,
@@ -1162,6 +1177,7 @@ class VoiceDictationV2Controller(
                     audioLevel = 0f,
                     error = null,
                     durationWarning = null,
+                    reconnecting = false,
                     lastUpdate = discardUpdate ?: stateFlow.value.lastUpdate,
                     hasBackgroundDrain = false,
                     awaitingSubmitFinal = false,
@@ -1550,6 +1566,7 @@ class VoiceDictationV2Controller(
                                 audioLevel = 0f,
                                 error = null,
                                 durationWarning = null,
+                                reconnecting = false,
                                 provisionalRange = if (backgroundAppKey != null) stateFlow.value.provisionalRange else null,
                             )
                     } else {
@@ -1565,6 +1582,7 @@ class VoiceDictationV2Controller(
                                 audioLevel = 0f,
                                 error = null,
                                 durationWarning = null,
+                                reconnecting = false,
                                 hasBackgroundDrain = event.hasBackgroundDrain,
                                 awaitingSubmitFinal = event.forSubmitFlush,
                                 keptRecordings =
@@ -1603,6 +1621,15 @@ class VoiceDictationV2Controller(
                             fallbackRetry = retry,
                             error = if (event.clearedError && activeAppKey == null) null else current.error,
                         )
+                }
+            }
+
+            is DictationEvent.ResumeStateChanged -> {
+                val nextReconnecting = event.state == DictationResumeState.Reconnecting
+                synchronized(appLock) {
+                    if (activeAppKey == event.key && stateFlow.value.reconnecting != nextReconnecting) {
+                        stateFlow.value = stateFlow.value.copy(reconnecting = nextReconnecting)
+                    }
                 }
             }
 
@@ -1670,6 +1697,7 @@ class VoiceDictationV2Controller(
                                             phase = VoiceDictationV2Phase.Idle,
                                             audioLevel = 0f,
                                             durationWarning = null,
+                                            reconnecting = false,
                                             provisionalRange = null,
                                         ),
                                     error = v2Error,
@@ -1699,6 +1727,7 @@ class VoiceDictationV2Controller(
                                     audioLevel = 0f,
                                     error = null,
                                     durationWarning = null,
+                                    reconnecting = false,
                                     provisionalRange = null,
                                     keptRecordings = stateFlow.value.keptRecordings + 1,
                                 )
@@ -1746,6 +1775,7 @@ class VoiceDictationV2Controller(
                                 audioLevel = 0f,
                                 error = null,
                                 durationWarning = null,
+                                reconnecting = false,
                                 hasBackgroundDrain = false,
                                 awaitingSubmitFinal = false,
                                 provisionalRange = null,
@@ -1753,10 +1783,12 @@ class VoiceDictationV2Controller(
                     } else if (
                         stateFlow.value.awaitingSubmitFinal ||
                         stateFlow.value.hasBackgroundDrain ||
-                        stateFlow.value.provisionalRange != null
+                        stateFlow.value.provisionalRange != null ||
+                        stateFlow.value.reconnecting
                     ) {
                         stateFlow.value =
                             stateFlow.value.copy(
+                                reconnecting = false,
                                 hasBackgroundDrain = false,
                                 awaitingSubmitFinal = false,
                                 provisionalRange = null,

@@ -7642,6 +7642,7 @@
     <string name="thread_voice_dictation_error_connection_lost">Se perdió la conexión de dictado. El texto ya transcrito se conservó; inténtalo de nuevo.</string>
     <string name="thread_voice_dictation_error_network">Error de red. Inténtalo de nuevo en un momento.</string>
     <string name="thread_voice_dictation_error_failed">No se pudo iniciar el dictado por voz. Inténtalo de nuevo.</string>
+    <string name="thread_voice_dictation_reconnecting">Reconectando… Sigue hablando.</string>
     <string name="thread_voice_dictation_fallback_uploading">Transcribiendo tu grabación…</string>
     <string name="thread_voice_dictation_fallback_failed">No se pudo transcribir tu grabación. El texto ya transcrito se conservó.</string>
     <string name="thread_voice_dictation_fallback_retry">Reintentar transcripción</string>

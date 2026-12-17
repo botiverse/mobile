@@ -132,7 +132,7 @@ import kotlinx.serialization.json.JsonPrimitive
 @RaftCoreInternalApi const val RaftWebTraceScope = "web-trace-batch:create"
 @RaftCoreInternalApi const val RaftStateTransitionTraceName = "slock.state.transition"
 
-/** Voice dictation caller-context trace keys dropped before export (`slock` `#wg-call:#9`, `#wg-call:#19`). */
+/** Voice dictation caller-context & resume-token trace keys dropped before export (`slock` `#wg-call:#9`, `#wg-call:#19`, `#wg-live:#85`). */
 @RaftCoreInternalApi
 val RaftClientTraceVoiceDictationDropKeys: Set<String> =
     setOf(
@@ -144,6 +144,8 @@ val RaftClientTraceVoiceDictationDropKeys: Set<String> =
         "contactHints",
         "conversation_text",
         "conversationText",
+        "resume_token",
+        "resumeToken",
     )
 
 /** Content-safety trace attribute keys dropped before export (`slock` `TRACE_CONTENT_SAFETY_DROP_FIELD_KEYS`). */

@@ -84,6 +84,10 @@ sealed interface VoiceDictationV2ErrorCode {
         override val wireCode: String = "protocol_error"
     }
 
+    data object ResumeRefused : VoiceDictationV2ErrorCode {
+        override val wireCode: String = "resume_refused"
+    }
+
     data class Unknown(val raw: String) : VoiceDictationV2ErrorCode {
         override val wireCode: String get() = raw
     }
@@ -103,6 +107,7 @@ fun DictationV2ErrorCode.toVoiceDictationV2ErrorCode(): VoiceDictationV2ErrorCod
         DictationV2ErrorCode.Busy -> VoiceDictationV2ErrorCode.Busy
         DictationV2ErrorCode.Unavailable -> VoiceDictationV2ErrorCode.Unavailable
         DictationV2ErrorCode.ProtocolError -> VoiceDictationV2ErrorCode.ProtocolError
+        DictationV2ErrorCode.ResumeRefused -> VoiceDictationV2ErrorCode.ResumeRefused
         is DictationV2ErrorCode.Unknown -> VoiceDictationV2ErrorCode.Unknown(raw)
     }
 

@@ -93,7 +93,7 @@ fun dictationHttpFallbackSupersedesSession(
     originalReason: DictationFallbackReason,
     wsSessionId: String?,
 ): String? {
-    val id = normalizeDictationSessionId(wsSessionId) ?: return null
+    val id = normalizeDictationSegmentLease(wsSessionId) ?: return null
     val effective = if (reason == DictationFallbackReason.ManualRetry) originalReason else reason
     return when (effective) {
         DictationFallbackReason.MidStreamDrop,
@@ -116,11 +116,17 @@ class DictationHttpFallbackRequest(
     fun wipe() {
         body.fill(0)
     }
+
+    /** Never expose opaque `X-Holt-Resume-Token` headers or raw audio bytes in string representations. */
+    override fun toString(): String =
+        "DictationHttpFallbackRequest(contentType=$contentType, headerCount=${headers.size}, bodyBytes=${body.size})"
 }
 
 /**
  * Builds the request headers for one upload: `X-Holt-Fallback-Reason` always; `X-Holt-Supersedes-Session`
- * when [supersedesSessionId] is a well-formed session id ([normalizeDictationSessionId]);
+ * when [supersedesSessionId] is a well-formed session id or segment lease ([normalizeDictationSegmentLease]);
+ * `X-Holt-Resume-Token` when [resumeToken] is a valid `hrt1.` resume token (never logged);
+ * `X-Holt-Resume-Attempts` (`0..99`) when [resumeAttempts] is non-negative;
  * `X-Audio-Sample-Rate` only for `audio/pcm` (Opus frames carry their own rate and must not send it);
  * and W3C `traceparent` when [traceId] is a valid 32-hex trace ID (D12).
  */
@@ -131,10 +137,16 @@ fun buildDictationHttpFallbackHeaders(
     pcmSampleRateHz: Int?,
     traceId: String? = null,
     spanId: String? = null,
+    resumeToken: String? = null,
+    resumeAttempts: Int? = null,
 ): List<Pair<String, String>> =
     buildList {
         add(DICTATION_HTTP_HEADER_FALLBACK_REASON to reason.wire)
-        normalizeDictationSessionId(supersedesSessionId)?.let { add(DICTATION_HTTP_HEADER_SUPERSEDES_SESSION to it) }
+        normalizeDictationSegmentLease(supersedesSessionId)?.let { add(DICTATION_HTTP_HEADER_SUPERSEDES_SESSION to it) }
+        resumeToken?.takeIf(::isValidDictationResumeToken)?.let { add(DICTATION_HTTP_HEADER_RESUME_TOKEN to it) }
+        if (resumeAttempts != null && resumeAttempts >= 0) {
+            add(DICTATION_HTTP_HEADER_RESUME_ATTEMPTS to resumeAttempts.coerceAtMost(99).toString())
+        }
         if (contentType == DICTATION_HTTP_CONTENT_TYPE_PCM && pcmSampleRateHz != null) {
             add(DICTATION_HTTP_HEADER_SAMPLE_RATE to pcmSampleRateHz.toString())
         }
@@ -655,6 +667,8 @@ class DictationRetainedAudio(
         reason: DictationFallbackReason,
         supersedesSessionId: String?,
         traceId: String? = null,
+        resumeToken: String? = null,
+        resumeAttempts: Int? = null,
     ): DictationHttpFallbackRequest? =
         synchronized(lock) {
             if (releasedFlag || expiredFlag || failedFlag) return null
@@ -676,6 +690,8 @@ class DictationRetainedAudio(
                                 supersedesSessionId = supersedesSessionId,
                                 pcmSampleRateHz = inputSampleRateHz,
                                 traceId = traceId,
+                                resumeToken = resumeToken,
+                                resumeAttempts = resumeAttempts,
                             ),
                         body = body,
                     )
@@ -693,6 +709,8 @@ class DictationRetainedAudio(
                                 supersedesSessionId = supersedesSessionId,
                                 pcmSampleRateHz = null,
                                 traceId = traceId,
+                                resumeToken = resumeToken,
+                                resumeAttempts = resumeAttempts,
                             ),
                         body = body,
                     )
