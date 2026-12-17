@@ -12,10 +12,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
@@ -56,6 +60,12 @@ import kotlinx.coroutines.withContext
     other != null &&
         environmentId.trim().trimEnd('/') == other.environmentId.trim().trimEnd('/') &&
         accountId.trim() == other.accountId.trim()
+
+/** One cache entry written in [SharedRuntimeAccountUsageStore] (mirrors web `RuntimeAccountUsageClient.subscribe`). */
+@RaftCoreInternalApi data class RuntimeAccountUsageCacheChange(
+    val key: RuntimeAccountUsageKey,
+    val value: RuntimeAccountUsageLoad,
+)
 
 /** What [SharedRuntimeAccountUsageStore.refresh] got back. */
 @RaftCoreInternalApi sealed interface RuntimeAccountUsageRefreshLoad {
@@ -108,6 +118,14 @@ import kotlinx.coroutines.withContext
     private val cacheLock = SynchronizedObject()
     private var cacheGeneration = 0L
     private val cache = mutableMapOf<RuntimeAccountUsageKey, Cached>()
+    private val mutableCacheChanges =
+        MutableSharedFlow<RuntimeAccountUsageCacheChange>(
+            extraBufferCapacity = 64,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+
+    /** Emits whenever a read, manual refresh, or limit reset writes a cache entry for a key. */
+    val cacheChanges: SharedFlow<RuntimeAccountUsageCacheChange> = mutableCacheChanges.asSharedFlow()
     private val inFlight = mutableMapOf<RuntimeAccountUsageKey, CompletableDeferred<RuntimeAccountUsageLoad>>()
     private val refreshStartedAt = mutableMapOf<RuntimeAccountUsageKey, Long>()
     private val refreshesInFlight = mutableMapOf<RuntimeAccountUsageKey, CompletableDeferred<RuntimeAccountUsageRefreshLoad>>()
@@ -474,22 +492,22 @@ import kotlinx.coroutines.withContext
         val writeGeneration = synchronized(cacheLock) { cacheGeneration }
         val result = client.redeemRuntimeLimitReset(ServerId(key.serverId), key.machineId, key.provider, idempotencyKey, kind)
         if (!key.owner.sameIdentityAs(currentIdentity())) return RuntimeLimitResetLoad.Superseded
+        var published: RuntimeAccountUsageLoad? = null
         withContext(NonCancellable) {
             mutex.withLock {
                 val snapshot = (result as? RuntimeLimitResetLoad.Done)?.reply?.snapshot
                 synchronized(cacheLock) {
                     if (snapshot != null && cacheGeneration == writeGeneration) {
-                        cache[key] =
-                            Cached(
-                                RuntimeAccountUsageLoad.Loaded(RuntimeAccountUsageRead.Available(stale = false, snapshot = snapshot)),
-                                clock.nowEpochMillis() + cacheMillis
-                            )
+                        val loaded = RuntimeAccountUsageLoad.Loaded(RuntimeAccountUsageRead.Available(stale = false, snapshot = snapshot))
+                        cache[key] = Cached(loaded, clock.nowEpochMillis() + cacheMillis)
+                        published = loaded
                     } else {
                         cache.remove(key)
                     }
                 }
             }
         }
+        published?.let { mutableCacheChanges.tryEmit(RuntimeAccountUsageCacheChange(key, it)) }
         return result
     }
 
@@ -544,6 +562,7 @@ import kotlinx.coroutines.withContext
             } catch (_: Throwable) {
                 RuntimeAccountUsageRefreshLoad.Failed("runtime_account_usage_refresh_network")
             }
+        var published: RuntimeAccountUsageLoad? = null
         withContext(NonCancellable) {
             mutex.withLock {
                 val refreshed = (result as? RuntimeAccountUsageRefreshLoad.Done)?.refresh
@@ -551,11 +570,9 @@ import kotlinx.coroutines.withContext
                 if (snapshot != null && refreshed.state == RuntimeAccountUsageRefreshState.Fresh) {
                     synchronized(cacheLock) {
                         if (cacheGeneration == writeGeneration) {
-                            cache[key] =
-                                Cached(
-                                    RuntimeAccountUsageLoad.Loaded(RuntimeAccountUsageRead.Available(stale = false, snapshot = snapshot)),
-                                    clock.nowEpochMillis() + cacheMillis
-                                )
+                            val loaded = RuntimeAccountUsageLoad.Loaded(RuntimeAccountUsageRead.Available(stale = false, snapshot = snapshot))
+                            cache[key] = Cached(loaded, clock.nowEpochMillis() + cacheMillis)
+                            published = loaded
                         }
                     }
                 }
@@ -573,6 +590,7 @@ import kotlinx.coroutines.withContext
                 if (refreshesInFlight[key] === deferred) refreshesInFlight.remove(key)
             }
         }
+        published?.let { mutableCacheChanges.tryEmit(RuntimeAccountUsageCacheChange(key, it)) }
         deferred.complete(result)
         return result
     }
@@ -700,6 +718,7 @@ import kotlinx.coroutines.withContext
                     deferred.completeExceptionally(error)
                     throw error
                 }
+            var published = false
             withContext(NonCancellable) {
                 mutex.withLock {
                     // The result is stored under its own key only; it can never be published
@@ -708,12 +727,14 @@ import kotlinx.coroutines.withContext
                         synchronized(cacheLock) {
                             if (cacheGeneration == writeGeneration) {
                                 cache[key] = Cached(result, clock.nowEpochMillis() + cacheMillis)
+                                published = true
                             }
                         }
                     }
                     if (inFlight[key] === deferred) inFlight.remove(key)
                 }
             }
+            if (published) mutableCacheChanges.tryEmit(RuntimeAccountUsageCacheChange(key, result))
             deferred.complete(result)
             return result
         }

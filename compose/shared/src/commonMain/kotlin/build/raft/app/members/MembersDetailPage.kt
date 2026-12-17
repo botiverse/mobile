@@ -132,6 +132,7 @@ import build.raft.app.model.RaftTimeFormat24Hour
 import build.raft.app.model.ThreadId
 import build.raft.app.openAgentMigrationLogPage
 import build.raft.app.openSettingsComputerPage
+import build.raft.app.settingsComputerRouteIdentity
 import build.raft.app.opt
 import build.raft.app.optBoolean
 import build.raft.app.optString
@@ -1527,7 +1528,15 @@ internal fun MemberDetailPageContent(
                                             } else {
                                                 null
                                             },
-                                        onInfoToast = bridge::toast
+                                        onInfoToast = bridge::toast,
+                                        onOpenComputer = { machineId ->
+                                            settingsComputerRouteIdentity(current.server.id.value, machineId)?.let { target ->
+                                                pager.openSettingsComputerPage(
+                                                    storeScope = provider.storeScope,
+                                                    target = target,
+                                                )
+                                            }
+                                        },
                                     )
                                 },
                             appAccess =

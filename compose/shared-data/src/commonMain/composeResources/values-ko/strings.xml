@@ -5003,6 +5003,7 @@
     <string name="agent_migration_target_agents_show_all">에이전트 %1$d개 모두 보기</string>
     <string name="agent_migration_target_offline">오프라인</string>
     <string name="agent_migration_target_details">%1$s 세부 정보</string>
+    <string name="agent_migration_target_refresh_usage">사용량 새로고침</string>
     <string name="agent_migration_target_memory">메모리</string>
     <string name="agent_migration_target_used_detail">%1$s 사용 · %3$s 중 %2$s 남음</string>
     <string name="agent_migration_target_memory_unknown">아직 보고되지 않음</string>

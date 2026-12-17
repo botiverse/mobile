@@ -1,11 +1,13 @@
 package build.raft.app
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.AgentMigrationState
@@ -82,6 +84,52 @@ class AgentMigrationTargetListScreenshotTest {
     @Test
     fun usageLineLight() = dialog("agent.migration.targets.usage-line", RaftAppAppearance.Light, usageLineComputers, usage = usageLineUsage)
 
+    /**
+     * slock#19332 / raft-design#1696: the Move dialog's Computer info card sheet on a phone
+     * (zh-CN), showing the clickable Computer title (olive-studio), the Claude Code usage section
+     * with its explicit Refresh usage ghost icon button, meters, Updated line, Agents, Memory,
+     * and Disk over the Move dialog sheet.
+     */
+    @Test
+    @Config(sdk = [34], qualifiers = "zh-rCN-w390dp-h760dp-xxhdpi")
+    fun detailsCardChinese() =
+        RaftRobolectricScreenshot.capture("agent.migration.targets.card.zh", RaftAppAppearance.Light, reportDir = "build/reports/home-screenshots", activities = activities) {
+            TargetsFixtureHost {
+                val inputs = targetInputs(cardShotComputers)
+                val state = AgentMigrationState(agentId = MemberId("agent-kirby"), loaded = true)
+                val targets = agentMigrationTargets(inputs)
+                val selected = "m-mbp"
+                val usageAccess = rememberPickerAccess(cardShotUsage)
+                Box(Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxSize().background(RaftTheme.colors.foreground.copy(alpha = 0.6f)).padding(top = 76.dp)) {
+                        RaftDialogSheetSurface(
+                            title = agentMigrationStartDialogTitle(inputs),
+                            commitLabel = agentMigrationStartCommitLabel(state, inputs, selected),
+                            onCommit = {},
+                            onClose = {},
+                            modifier = Modifier.fillMaxSize(),
+                            commitVariant = RaftButtonVariant.Warning,
+                        ) {
+                            AgentMigrationStartForm(state, inputs, targets, selected, onSelect = {}, usage = usageAccess)
+                        }
+                    }
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(RaftTheme.scrim),
+                        contentAlignment = Alignment.BottomCenter,
+                    ) {
+                        AgentMigrationTargetDetailsSurface(
+                            computer = cardShotComputers[2],
+                            agentRuntime = "claude",
+                            usage = ComputerRuntimeUsageSheetState(oliveStudioUsage, loading = false),
+                            timeContext = pickerTimeContext,
+                            onOpenComputer = {},
+                            onRefreshUsage = {},
+                        )
+                    }
+                }
+            }
+        }
+
     private fun dialog(
         name: String,
         appearance: RaftAppAppearance,
@@ -142,8 +190,10 @@ private fun TargetsFixtureHost(content: @Composable () -> Unit) {
 }
 
 private const val GB = 1024.0 * 1024.0 * 1024.0
+private const val DECIMAL_GB = 1_000_000_000.0
 
 private fun size(freeGb: Double, totalGb: Double) = ComputerSizeStatus(freeGb * GB, totalGb * GB)
+private fun decimalSize(freeGb: Double, totalGb: Double) = ComputerSizeStatus(freeGb * DECIMAL_GB, totalGb * DECIMAL_GB)
 
 /** The agent's own computer, then the targets; the viewer attached each target (usage visible). */
 private fun target(
@@ -309,6 +359,54 @@ private val studioUsage =
                         )
                 )
         )
+    )
+
+private val cardShotComputers =
+    listOf(
+        target(SOURCE, "olive-source", agents = 1),
+        target("m-mbp", "olive-mbp", memory = size(19.8, 64.0), disk = decimalSize(600.0, 1000.0), agents = 2, mine = true, runtimes = listOf("claude", "codex")),
+        target("m-studio", "olive-studio", memory = size(20.0, 64.0), disk = decimalSize(694.2, 1006.1), agents = 5, mine = true, runtimes = listOf("claude", "codex")),
+    )
+
+private val cardShotUsage =
+    mapOf(
+        "m-mbp" to
+            claudeUsage(
+                """{"id":"w0_a","label":"Current session","status":"ok","usedRatio":0.38,"resetsAt":"2026-10-22T05:10:00.000Z"}""",
+                """{"id":"w1_b","label":"Current week (all models)","status":"ok","usedRatio":0.20,"resetsAt":"2026-10-28T02:10:00.000Z"}""",
+                plan = "Claude Max",
+            ),
+        "m-studio" to
+            claudeUsage(
+                """{"id":"w0_a","label":"Current session","status":"ok","usedRatio":0.15,"resetsAt":"2026-10-22T05:10:00.000Z"}""",
+                """{"id":"w1_b","label":"Current week (all models)","status":"ok","usedRatio":0.10,"resetsAt":"2026-10-28T02:10:00.000Z"}""",
+                plan = "Claude Max",
+            ),
+    )
+
+private val oliveStudioUsage =
+    RuntimeAccountUsageLoad.Loaded(
+        RuntimeAccountUsageRead.Available(
+            stale = false,
+            snapshot =
+                RuntimeAccountUsageSnapshot(
+                    provider = "claude",
+                    collectedAt = "2026-10-22T02:09:00.000Z",
+                    accounts =
+                        listOf(
+                            RuntimeAccountUsageAccount(
+                                "acct",
+                                "Claude Max",
+                                null,
+                                RuntimeAccountUsageHealth.Ok,
+                                listOf(
+                                    RuntimeAccountUsageWindow("w0_a", "Current session", RuntimeAccountUsageWindowStatus.Ok, 0.15, "2026-10-22T05:10:00.000Z"),
+                                    RuntimeAccountUsageWindow("w1_b", "Current week (all models)", RuntimeAccountUsageWindowStatus.Ok, 0.10, "2026-10-28T02:10:00.000Z"),
+                                ),
+                            ),
+                        ),
+                ),
+        ),
     )
 
 private fun targetInputs(computers: List<AgentMigrationComputer>) =

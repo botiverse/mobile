@@ -82,6 +82,9 @@ internal object AgentMigrationTargetTestTags {
     const val ThisDeviceBadge = "agent-migration-target-this-device"
 
     fun row(machineId: String): String = "agent-migration-target-row-$machineId"
+    fun detailsButton(machineId: String): String = "agent-migration-target-details-$machineId"
+    fun openComputer(machineId: String): String = "agent-migration-target-open-computer-$machineId"
+    fun refreshUsage(machineId: String): String = "agent-migration-target-refresh-usage-$machineId"
     fun sortOption(sort: AgentMigrationTargetSort): String = "agent-migration-target-sort-${sort.storageKey}"
     fun runtimeOption(runtime: String): String = "agent-migration-target-runtime-$runtime"
     fun owner(machineId: String): String = "agent-migration-target-owner-$machineId"

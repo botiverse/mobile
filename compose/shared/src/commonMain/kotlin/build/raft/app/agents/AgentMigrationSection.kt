@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import build.raft.app.compat.ui.LocalRaftPageActive
 import build.raft.app.components.RaftProBadge
 import build.raft.app.components.RaftProUpgradeDialog
 import build.raft.app.components.raftProMigrationGateCopy
@@ -148,6 +149,10 @@ internal class AgentMigrationSectionInputs(
     val onOpenMigrationLog: (() -> Unit)? = null,
     /** Info toast for non-blocking notices such as an unverified target preflight (slock #16567). */
     val onInfoToast: ((String) -> Unit)? = null,
+    /** Opens a target computer's detail page from the Move dialog's info card title link; null renders plain text. */
+    val onOpenComputer: ((String) -> Unit)? = null,
+    /** Host page visibility resume tick so returning from a Computer detail page reopens the Move dialog. */
+    val pageVisibleTick: Int = 0,
 ) {
     /** Web `hostedAvailable && !placesWithoutSource`: a move to the cloud uploads from a source. */
     val offersHosted: Boolean
@@ -173,6 +178,40 @@ internal object AgentMigrationSectionTestTags {
 
 /** The target option for the cloud; never a machine id (web `HOSTED_TARGET_CHOICE`). */
 internal const val HOSTED_TARGET_CHOICE = "__cloud__"
+
+/**
+ * Tracks a Move Agent dialog that stepped aside while the user opened a target Computer's detail
+ * page from the info card's title link (slock#19332): returning to the active profile reopens the
+ * dialog with [pendingTarget] still selected and clears the pending return so a subsequent revisit
+ * never reopens it.
+ */
+internal data class AgentMigrationComputerReturnState(
+    val pendingTarget: String? = null,
+    val pending: Boolean = false,
+    val sawInactiveSinceOpen: Boolean = false,
+    val openPageVisibleTick: Int = 0,
+) {
+    fun onOpenComputer(selectedTarget: String?, pageVisibleTick: Int): AgentMigrationComputerReturnState =
+        AgentMigrationComputerReturnState(
+            pendingTarget = selectedTarget,
+            pending = true,
+            sawInactiveSinceOpen = false,
+            openPageVisibleTick = pageVisibleTick,
+        )
+
+    fun onHostState(
+        pageActive: Boolean,
+        pageVisibleTick: Int,
+    ): Pair<AgentMigrationComputerReturnState, Boolean> {
+        if (!pending) return this to false
+        if (!pageActive) {
+            val updated = if (sawInactiveSinceOpen) this else copy(sawInactiveSinceOpen = true)
+            return updated to false
+        }
+        val returned = sawInactiveSinceOpen || pageVisibleTick > openPageVisibleTick
+        return if (returned) AgentMigrationComputerReturnState() to true else this to false
+    }
+}
 
 /** Web profile section: `Separator`, then `px-5 py-4`. */
 private val AgentMigrationSectionPaddingX = 20.dp
@@ -203,10 +242,12 @@ internal fun AgentMigrationSection(
     val ended = notice?.endedComputerMigration()
     val active = notice?.isActive == true
     val retryOnTarget = ended == AgentMigrationEnding.Failed && notice.flippedAt == null
-    var startDialogTarget by remember { mutableStateOf<String?>(null) }
-    var showStartDialog by remember { mutableStateOf(false) }
+    var startDialogTarget by remember(state.agentId) { mutableStateOf<String?>(null) }
+    var showStartDialog by remember(state.agentId) { mutableStateOf(false) }
+    var computerReturn by remember(state.agentId) { mutableStateOf(AgentMigrationComputerReturnState()) }
     var showUpgrade by remember { mutableStateOf(false) }
     var showCancel by remember { mutableStateOf(false) }
+    val pageActive = LocalRaftPageActive.current
 
     // Where the app offers upgrades the upgrade dialog says it all (web AgentMigrationSection opens
     // UpgradeDialog `agent_migration`); iOS keeps the plain prompt with "View your plan".
@@ -223,6 +264,21 @@ internal fun AgentMigrationSection(
         inputs.onIntent(AgentMigrationIntent.ClearStartError)
         startDialogTarget = target
         showStartDialog = true
+    }
+
+    LaunchedEffect(computerReturn.pending, pageActive, inputs.pageVisibleTick, active) {
+        val (next, shouldReopen) =
+            computerReturn.onHostState(
+                pageActive = pageActive,
+                pageVisibleTick = inputs.pageVisibleTick,
+            )
+        if (next != computerReturn) {
+            val target = computerReturn.pendingTarget
+            computerReturn = next
+            if (shouldReopen && !active && !showStartDialog) {
+                openStart(target)
+            }
+        }
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -386,7 +442,17 @@ internal fun AgentMigrationSection(
                     ),
                 )
             },
-            onDismiss = { if (!state.starting) showStartDialog = false }
+            onDismiss = { if (!state.starting) showStartDialog = false },
+            onOpenComputer =
+                inputs.onOpenComputer?.let { openComputer ->
+                    { machineId, chosenTarget ->
+                        if (!state.starting) {
+                            computerReturn = computerReturn.onOpenComputer(chosenTarget, inputs.pageVisibleTick)
+                            showStartDialog = false
+                            openComputer(machineId)
+                        }
+                    }
+                },
         )
     }
     if (showUpgrade) {
@@ -1131,15 +1197,13 @@ internal fun AgentMigrationStartDialog(
     onDismiss: () -> Unit,
     leaveOutCandidates: List<AgentMigrationLeaveOutCandidate>? = null,
     sortPreferences: KeyValueAgentMigrationTargetPreferenceRepository? = null,
+    onOpenComputer: ((machineId: String, selectedTarget: String?) -> Unit)? = null,
 ) {
     val targets = remember(inputs.computers, inputs.sourceMachineId) { agentMigrationTargets(inputs) }
     val statusRefreshKey =
         remember(targets) {
             targets.joinToString(",") { "${it.id}:${if (it.online) "online" else "offline"}" }
         }
-    LaunchedEffect(state.agentId, statusRefreshKey) {
-        if (state.agentId != null) inputs.onIntent(AgentMigrationIntent.LoadTargetEligibility)
-    }
     LaunchedEffect(state.agentId, inputs.placesWithoutSource) {
         if (state.agentId != null && !inputs.placesWithoutSource) {
             inputs.onIntent(AgentMigrationIntent.LoadRunningWorkers)
@@ -1172,6 +1236,12 @@ internal fun AgentMigrationStartDialog(
             runtimeFilter = runtimeFilter,
             nowMillis = nowMillis,
         )
+    // Read again when a target comes or goes online, and when a newer usage reading lands (a
+    // card's open-time GET or manual Refresh usage): the row's usage line and a used-up verdict
+    // come from this answer (web AgentMigrationDialog, botiverse/slock #19332).
+    LaunchedEffect(state.agentId, statusRefreshKey, picker.quota.newerReadings) {
+        if (state.agentId != null) inputs.onIntent(AgentMigrationIntent.LoadTargetEligibility)
+    }
     val chosenRuntimes = picker.chosenRuntimes
 
     var targetComputer by remember(initialTarget) { mutableStateOf(initialTarget) }
@@ -1264,6 +1334,10 @@ internal fun AgentMigrationStartDialog(
             },
             pickerModelOverride = picker,
             listSettled = listSettled,
+            onOpenComputer =
+                onOpenComputer?.takeIf { !state.starting }?.let { open ->
+                    { machineId -> open(machineId, selected) }
+                },
         )
     }
 }
@@ -1318,6 +1392,7 @@ internal fun ColumnScope.AgentMigrationStartForm(
     onResetRuntimes: () -> Unit = {},
     pickerModelOverride: AgentMigrationTargetPickerModel? = null,
     listSettled: Boolean = true,
+    onOpenComputer: ((String) -> Unit)? = null,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -1362,6 +1437,7 @@ internal fun ColumnScope.AgentMigrationStartForm(
             onResetRuntimes = onResetRuntimes,
             pickerModelOverride = pickerModelOverride,
             listSettled = listSettled,
+            onOpenComputer = onOpenComputer,
         )
         if (offersLeaveOut) {
             AgentMigrationLeaveOutPicker(

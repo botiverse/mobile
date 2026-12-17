@@ -1,9 +1,11 @@
 package build.raft.app
 
+import build.raft.app.components.RaftSlotIcon
 import build.raft.app.resources.*
 import build.raft.app.format.RaftFormat
 import build.raft.app.members.MembersRuntimeAccountUsageAccess
 import build.raft.app.members.RaftProfilePreviewCardContent
+import build.raft.app.members.diagnosticsLabel
 import build.raft.app.members.raftProfilePreviewCardModel
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,11 +30,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -91,6 +95,7 @@ import build.raft.designsystem.components.RaftChoiceListMetaLine
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftIconButton
+import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftListRow
 import build.raft.designsystem.components.RaftListRowText
 import build.raft.designsystem.components.RaftPreviewCard
@@ -774,6 +779,8 @@ internal fun AgentMigrationTargetList(
     onResetRuntimes: () -> Unit = {},
     pickerModelOverride: AgentMigrationTargetPickerModel? = null,
     listSettled: Boolean = true,
+    /** Opens a target computer's detail page from the info card's title link; null renders plain text. */
+    onOpenComputer: ((String) -> Unit)? = null,
 ) {
     val timeContext = currentRaftTimeContextProvider?.current
     val nowMillis = timeContext?.nowEpochMillis ?: defaultNowMillis()
@@ -811,12 +818,89 @@ internal fun AgentMigrationTargetList(
     )
 
     targets.firstOrNull { it.id == details }?.let { computer ->
-        val state = agentMigrationTargetUsageState(computer.id, picker.quota)
-        RaftSheet(
-            onDismissRequest = { details = null },
-            title = computer.name,
-            content = { AgentMigrationTargetDetailsContent(computer, agentRuntime, state, timeContext, computerAgents) },
-        )
+        key(computer.id) {
+            val baseUsage = agentMigrationTargetUsageState(computer.id, picker.quota)
+            val usageKey = if (baseUsage != null) picker.quota.keys[computer.id] else null
+            // Fresh GET on every card open, bypassing the 60 s client cache (sharing any in-flight
+            // read; never POST .../refresh, which stays on the manual refresh icon button).
+            LaunchedEffect(usageKey, usage?.store) {
+                val key = usageKey ?: return@LaunchedEffect
+                val store = usage?.store ?: return@LaunchedEffect
+                val result = store.read(key, force = true)
+                usage.log("agent_migration_target_usage_open_read provider=${key.provider.wire} result=${result.diagnosticsLabel()}")
+                if (result is RuntimeAccountUsageLoad.Superseded) {
+                    usage.onIdentityChanged()
+                }
+            }
+            val scope = rememberCoroutineScope()
+            var refreshForbidden by remember(usageKey) { mutableStateOf(false) }
+            val refreshController =
+                remember(usageKey, usage?.store, scope) {
+                    if (usageKey == null || usage == null) {
+                        null
+                    } else {
+                        AgentMigrationTargetUsageRefreshController(
+                            key = usageKey,
+                            store = usage.store,
+                            scope = scope,
+                            log = usage.log,
+                            onIdentityChanged = usage.onIdentityChanged,
+                            onForbidden = { refreshForbidden = true },
+                            nowMillis = { timeContext?.nowEpochMillis ?: defaultNowMillis() },
+                        )
+                    }
+                }
+            DisposableEffect(refreshController) {
+                onDispose { refreshController?.cancel() }
+            }
+            val displayedCollectedAt = baseUsage?.load.availableCollectedAtOrNull()
+            SideEffect {
+                refreshController?.syncDisplayedCollectedAt(displayedCollectedAt)
+            }
+            val effectiveUsage =
+                if (refreshForbidden) {
+                    null
+                } else {
+                    baseUsage?.let { state ->
+                        if (refreshController == null) {
+                            state
+                        } else {
+                            state.copy(
+                                checkState = refreshController.effectiveCheckState(displayedCollectedAt),
+                                answerFlash = refreshController.answerFlash,
+                            )
+                        }
+                    }
+                }
+            val openComputerAction: (() -> Unit)? =
+                onOpenComputer?.let { openComputer ->
+                    {
+                        details = null
+                        openComputer(computer.id)
+                    }
+                }
+            RaftSheet(
+                onDismissRequest = { details = null },
+                title = computer.name,
+                onTitleClick = openComputerAction,
+                titleModifier =
+                    if (openComputerAction != null) {
+                        Modifier.testTag(AgentMigrationTargetTestTags.openComputer(computer.id))
+                    } else {
+                        Modifier
+                    },
+                content = {
+                    AgentMigrationTargetDetailsContent(
+                        computer = computer,
+                        agentRuntime = agentRuntime,
+                        usage = effectiveUsage,
+                        timeContext = timeContext,
+                        computerAgents = computerAgents,
+                        onRefreshUsage = refreshController?.let { controller -> { controller.refresh() } },
+                    )
+                },
+            )
+        }
     }
 }
 
@@ -1418,6 +1502,7 @@ private fun AgentMigrationGroupedTargetRow(
                 RaftIconButton(
                     onClick = onOpenDetails,
                     tooltip = stringResource(Res.string.agent_migration_target_details, row.label),
+                    modifier = Modifier.testTag(AgentMigrationTargetTestTags.detailsButton(row.value)),
                     variant = RaftButtonVariant.Ghost,
                 ) {
                     RaftGlyphIcon(RaftGlyph.Info, size = 18.dp)
@@ -1443,20 +1528,39 @@ internal fun AgentMigrationTargetDetailsSurface(
     usage: ComputerRuntimeUsageSheetState?,
     timeContext: RaftTimeContext?,
     modifier: Modifier = Modifier,
-    computerAgents: AgentMigrationComputerAgents? = null
+    computerAgents: AgentMigrationComputerAgents? = null,
+    onOpenComputer: (() -> Unit)? = null,
+    onRefreshUsage: (() -> Unit)? = null,
 ) {
     RaftSheetSurface(
         title = computer.name,
         modifier = modifier,
-        content = { AgentMigrationTargetDetailsContent(computer, agentRuntime, usage, timeContext, computerAgents) }
+        onTitleClick = onOpenComputer,
+        titleModifier =
+            if (onOpenComputer != null) {
+                Modifier.testTag(AgentMigrationTargetTestTags.openComputer(computer.id))
+            } else {
+                Modifier
+            },
+        content = {
+            AgentMigrationTargetDetailsContent(
+                computer = computer,
+                agentRuntime = agentRuntime,
+                usage = usage,
+                timeContext = timeContext,
+                computerAgents = computerAgents,
+                onRefreshUsage = onRefreshUsage,
+            )
+        },
     )
 }
 
 /**
  * Web TargetComputerDetails: the computer page's usage card for the agent's runtime (when the
- * viewer may read it), then Agents (left out while the count is unknown), Memory and Disk, each "free of total", "Not reported yet", or for
- * an offline computer how long it has been offline. An offline computer's usage says when it
- * last reported.
+ * viewer may read it), with an explicit Refresh usage icon button at the end of its title for
+ * online computers (slock#19332, raft-design#1696), then Agents (left out while the count is
+ * unknown), Memory and Disk, each "free of total", "Not reported yet", or for an offline computer
+ * how long it has been offline. An offline computer's usage says when it last reported.
  */
 @Composable
 private fun AgentMigrationTargetDetailsContent(
@@ -1464,32 +1568,57 @@ private fun AgentMigrationTargetDetailsContent(
     agentRuntime: String?,
     usage: ComputerRuntimeUsageSheetState?,
     timeContext: RaftTimeContext?,
-    computerAgents: AgentMigrationComputerAgents?
+    computerAgents: AgentMigrationComputerAgents?,
+    onRefreshUsage: (() -> Unit)? = null,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (usage != null && agentRuntime != null) {
-            RaftText(
-                stringResource(Res.string.settings_computers_runtime_usage_title, build.raft.app.data.observeRuntimeCatalogDisplayName(agentRuntime)),
-                style = typography.footnote.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.foregroundMuted
-            )
-            val available = (usage.load as? RuntimeAccountUsageLoad.Loaded)?.read as? RuntimeAccountUsageRead.Available
-            // Web `RuntimeUsageContents metadata`: an offline computer's usage says when it last reported,
-            // in place of "Updated …".
-            val lastReported =
-                if (computer.offline && available != null) {
-                    val reported =
-                        available.snapshot.collectedAt
-                            ?.let { raftRelativeTimestampLabel(it, timeContext, clampFuture = true) }
-                            ?.takeIf { it.isNotEmpty() }
-                            ?: stringResource(Res.string.settings_computers_runtime_usage_recently)
-                    stringResource(Res.string.agent_migration_target_last_reported, reported)
-                } else {
-                    null
+            Column(Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RaftText(
+                        stringResource(Res.string.settings_computers_runtime_usage_title, build.raft.app.data.observeRuntimeCatalogDisplayName(agentRuntime)),
+                        modifier = Modifier.weight(1f),
+                        style = typography.footnote.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.foregroundMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!computer.offline && onRefreshUsage != null) {
+                        RaftIconButton(
+                            onClick = onRefreshUsage,
+                            tooltip = stringResource(Res.string.agent_migration_target_refresh_usage),
+                            modifier = Modifier.testTag(AgentMigrationTargetTestTags.refreshUsage(computer.id)),
+                            variant = RaftButtonVariant.Ghost,
+                            size = RaftIconButtonSize.Md,
+                            loading = usage.checkState == ComputerRuntimeUsageCheckState.Checking,
+                            loadingLabel = stringResource(Res.string.common_refreshing),
+                        ) {
+                            RaftSlotIcon(RaftLucideIconName.RefreshCw)
+                        }
+                    }
                 }
-            Column(Modifier.fillMaxWidth()) { ComputerRuntimeUsageContents(usage, timeContext, metadata = lastReported) }
+                val available = (usage.load as? RuntimeAccountUsageLoad.Loaded)?.read as? RuntimeAccountUsageRead.Available
+                // Web `RuntimeUsageContents metadata`: an offline computer's usage says when it last reported,
+                // in place of "Updated …".
+                val lastReported =
+                    if (computer.offline && available != null) {
+                        val reported =
+                            available.snapshot.collectedAt
+                                ?.let { raftRelativeTimestampLabel(it, timeContext, clampFuture = true) }
+                                ?.takeIf { it.isNotEmpty() }
+                                ?: stringResource(Res.string.settings_computers_runtime_usage_recently)
+                        stringResource(Res.string.agent_migration_target_last_reported, reported)
+                    } else {
+                        null
+                    }
+                ComputerRuntimeUsageContents(usage, timeContext, metadata = lastReported)
+            }
             RaftSeparator()
         }
         val offlineFor =

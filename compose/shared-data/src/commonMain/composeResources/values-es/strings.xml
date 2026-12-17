@@ -5003,6 +5003,7 @@
     <string name="agent_migration_target_agents_show_all">Ver los %1$d agentes</string>
     <string name="agent_migration_target_offline">Sin conexión</string>
     <string name="agent_migration_target_details">Detalles de %1$s</string>
+    <string name="agent_migration_target_refresh_usage">Actualizar uso</string>
     <string name="agent_migration_target_memory">Memoria</string>
     <string name="agent_migration_target_used_detail">%1$s usado · %2$s libres de %3$s</string>
     <string name="agent_migration_target_memory_unknown">Aún no informado</string>
