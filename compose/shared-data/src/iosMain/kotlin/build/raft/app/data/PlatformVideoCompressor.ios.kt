@@ -242,16 +242,16 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                 layerInstruction.setTransform(scaleToOutput, atTime = kCMTimeZero.readValue())
 
                 val instruction = AVMutableVideoCompositionInstruction()
-                instruction.timeRange = CMTimeRangeMake(start = kCMTimeZero.readValue(), duration = asset.duration)
-                instruction.layerInstructions = listOf(layerInstruction)
+                instruction.setTimeRange(CMTimeRangeMake(start = kCMTimeZero.readValue(), duration = asset.duration))
+                instruction.setLayerInstructions(listOf(layerInstruction))
 
                 val sourceFps = videoTrack.nominalFrameRate.roundToInt().takeIf { it in 1..240 } ?: 30
                 val targetFps = plan.frameRate?.coerceIn(1, sourceFps) ?: sourceFps.coerceAtMost(VIDEO_MAX_FRAME_RATE)
 
                 val videoComposition = AVMutableVideoComposition()
-                videoComposition.renderSize = CGSizeMake(plan.width.toDouble(), plan.height.toDouble())
-                videoComposition.frameDuration = CMTimeMake(value = 1L, timescale = targetFps)
-                videoComposition.instructions = listOf(instruction)
+                videoComposition.setRenderSize(CGSizeMake(plan.width.toDouble(), plan.height.toDouble()))
+                videoComposition.setFrameDuration(CMTimeMake(value = 1L, timescale = targetFps))
+                videoComposition.setInstructions(listOf(instruction))
 
                 val videoReaderSettings: Map<Any?, Any?> =
                     mapOf(CV_PIXEL_BUFFER_PIXEL_FORMAT_TYPE_KEY to CV_PIXEL_FORMAT_420V)
