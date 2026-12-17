@@ -5050,12 +5050,11 @@ private data class HomeNotificationAuthority(
     }
 
     private suspend fun loadNotifications(afterHomeLoad: Boolean = false) {
-        val cancelledPending: List<Job>
-        val requestGeneration =
+        val (requestGeneration, cancelledPending) =
             synchronized(notificationOwnerLock) {
-                cancelledPending = cancelRealtimeMachineNotificationsLocked(includeActive = false)
+                val cancelled = cancelRealtimeMachineNotificationsLocked(includeActive = false)
                 notificationRequestGeneration += 1L
-                notificationRequestGeneration
+                notificationRequestGeneration to cancelled
             }
         cancelledPending.forEach { it.cancel() }
         val requestAuthority = authStore.readSession().notificationAuthority()
