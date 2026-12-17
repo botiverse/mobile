@@ -1651,7 +1651,7 @@ import kotlin.time.TimeSource
                 errorBodyText = "{\"error\":\"attachment_upload_contract_invalid\"}",
             )
         }
-        val key = "attachments/upload-sessions/presigned-part-put"
+        val key = "attachments/upload-sessions/presigned-part-put/${part.partNumber}"
         return try {
             val schedulerTimeoutMillis =
                 if (bodyFile != null) {

@@ -144,6 +144,8 @@ private val COMPLETE_RETRY_CODES =
     capabilities: AttachmentUploadCapabilities? = null,
     authority: RaftExpectedAuthBinding? = null,
     resumeKeyStore: ChunkedUploadResumeKeyStore? = null,
+    inFlightRegistry: ChunkedAttachmentUploadInFlightRegistry = RaftProcessInFlightChunkedUploads.registry,
+    diagnosticsLogger: (String) -> Unit = {},
     delayMillis: suspend (Long) -> Unit = ::delay,
     nowMillis: () -> Long = ::defaultNowMillis,
 ): DataResult<Attachment> {
@@ -184,6 +186,8 @@ private val COMPLETE_RETRY_CODES =
                             onUploadProgress = onUploadProgress,
                         )
                     },
+                    inFlightRegistry = inFlightRegistry,
+                    diagnosticsLogger = diagnosticsLogger,
                     delayMillis = delayMillis,
                     nowMillis = nowMillis,
                 )

@@ -11,10 +11,11 @@ import kotlinx.serialization.json.Json
  * docs/contracts/attachment-chunked-upload.md, slock #19276 / #19303 / #19304 / #19331).
  *
  * Strictly scoped per `(environmentId, accountId, serverId)` and **never** persists presigned URLs
- * or request headers. Stores the picked file's identity (`sizeBytes`, `fileLastModifiedMs`,
- * `fileRef`) and a SHA-256 of its first `headBytes` (at most 8 MiB) so re-picking the same file
- * resumes only when the bytes match, and mismatched sessions created by this device can be
- * cancelled to release quota immediately.
+ * or request headers. Stores the picked file's identity (`sizeBytes`, `fileRef`; optional
+ * `fileLastModifiedMs` is omitted on mobile because picker temp copies get fresh mtimes) and a
+ * SHA-256 of its first `headBytes` (at most 8 MiB) so re-picking the same file resumes only when
+ * the bytes match, and mismatched non-in-flight sessions created by this device can be cancelled
+ * to release quota immediately.
  */
 @Serializable
 @RaftCoreInternalApi data class ChunkedUploadResumeEntry(

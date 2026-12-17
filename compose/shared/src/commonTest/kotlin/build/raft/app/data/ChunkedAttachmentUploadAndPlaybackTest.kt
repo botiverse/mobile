@@ -8,9 +8,14 @@ import build.raft.app.network.RaftWireTransferProgress
 import build.raft.app.raftSha256Hex
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
@@ -18,6 +23,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -433,6 +439,549 @@ class ChunkedAttachmentUploadAndPlaybackTest {
     }
 
     @Test
+    fun concurrentQuotaRefusalDoesNotCancelInFlightUploadAndFirstFinishes() = runBlocking<Unit> {
+        val registry = ChunkedAttachmentUploadInFlightRegistry()
+        val store = KeyValueChunkedUploadResumeKeyStore(InMemoryRaftKeyValueStore(), nowMillis = { 10_000L })
+        val gateway = ChunkedTestGateway()
+        val upload1InPartPut = CompletableDeferred<Unit>()
+        val releaseUpload1 = CompletableDeferred<Unit>()
+        var createCount = 0
+        gateway.onCreate = { req ->
+            val call = synchronized(gateway.lock) { ++createCount }
+            if (call == 1) {
+                gateway.defaultChunkedCreate(req)
+            } else {
+                DataResult.Error(
+                    ScreenError(
+                        code = "FILE_UPLOAD_QUOTA_EXCEEDED",
+                        retryable = false,
+                        serverCode = "FILE_UPLOAD_QUOTA_EXCEEDED",
+                    )
+                )
+            }
+        }
+        gateway.onPutPart = { _, _, _, _, _ ->
+            upload1InPartPut.complete(Unit)
+            withTimeout(5_000L) { releaseUpload1.await() }
+            DataResult.Content(AttachmentUploadPartPutOutcome(AttachmentUploadPartPutOutcomeKind.Uploaded, 200))
+        }
+
+        val firstJob =
+            async {
+                gateway.uploadOneThreadFile(
+                    channelId = ChannelId("channel-1"),
+                    file = videoFile(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8), name = "first.mp4"),
+                    clientRequestId = "00000000-0000-4000-8000-000000000711",
+                    capabilities = chunkedCapabilities(minBytes = 4L, partSizeBytes = 4L, maxConcurrency = 1),
+                    authority = testAuthority(),
+                    resumeKeyStore = store,
+                    inFlightRegistry = registry,
+                    delayMillis = {},
+                    nowMillis = { 10_000L },
+                )
+            }
+
+        withTimeout(5_000L) { upload1InPartPut.await() }
+        val upload1Id = gateway.createdUploadIds.single()
+        assertTrue(registry.isInFlight(upload1Id), "1st upload must be registered in-flight while putting parts")
+
+        // 2nd upload in the same channel hits FILE_UPLOAD_QUOTA_EXCEEDED while 1st is in flight.
+        val secondResult =
+            gateway.uploadOneThreadFile(
+                channelId = ChannelId("channel-1"),
+                file = videoFile(byteArrayOf(9, 10, 11, 12, 13, 14, 15, 16), name = "second.mp4"),
+                clientRequestId = "00000000-0000-4000-8000-000000000712",
+                capabilities = chunkedCapabilities(minBytes = 4L, partSizeBytes = 4L, maxConcurrency = 1),
+                authority = testAuthority(),
+                resumeKeyStore = store,
+                inFlightRegistry = registry,
+                delayMillis = {},
+                nowMillis = { 10_000L },
+            )
+
+        val secondError = assertIs<DataResult.Error>(secondResult).error
+        assertEquals("FILE_UPLOAD_QUOTA_EXCEEDED", secondError.serverCode)
+        assertTrue(gateway.cancelledIds.isEmpty(), "in-flight 1st upload must NEVER be cancelled by 2nd upload's quota refusal")
+        assertNotNull(store.get(upload1Id, ApiBaseUrl, "acct-1", "srv-1"), "1st upload's resume key must stay intact while in flight")
+
+        // Release 1st upload and verify it completes cleanly and releases the in-flight claim.
+        releaseUpload1.complete(Unit)
+        assertIs<DataResult.Content<Attachment>>(firstJob.await())
+        assertFalse(registry.isInFlight(upload1Id), "in-flight claim must be released in finally")
+        assertNull(store.get(upload1Id, ApiBaseUrl, "acct-1", "srv-1"))
+    }
+
+    @Test
+    fun pickingSameFileTwiceConcurrentlyDoesNotStealInFlightUploadId() = runBlocking<Unit> {
+        val registry = ChunkedAttachmentUploadInFlightRegistry()
+        val store = KeyValueChunkedUploadResumeKeyStore(InMemoryRaftKeyValueStore(), nowMillis = { 10_000L })
+        val gateway = ChunkedTestGateway()
+        val sameBytes = byteArrayOf(11, 22, 33, 44, 55, 66, 77, 88)
+        val upload1InPartPut = CompletableDeferred<Unit>()
+        val releaseUpload1 = CompletableDeferred<Unit>()
+
+        gateway.onCreate = { req ->
+            val created = gateway.defaultChunkedCreate(req)
+            val data = (created as DataResult.Content).data
+            synchronized(gateway.lock) {
+                gateway.activeUploads =
+                    gateway.activeUploads +
+                        AttachmentUploadRecoveryView(
+                            uploadId = data.uploadId,
+                            filename = req.filename,
+                            mimeType = req.mimeType,
+                            sizeBytes = req.sizeBytes,
+                            state = "pending",
+                            expiresAt = data.expiresAt,
+                            fileLastModifiedMs = null,
+                        )
+            }
+            created
+        }
+        gateway.onPutPart = { part, _, _, _, _ ->
+            val firstId = synchronized(gateway.lock) { gateway.createdUploadIds.firstOrNull() }
+            if (firstId != null && part.url.contains(firstId)) {
+                upload1InPartPut.complete(Unit)
+                withTimeout(5_000L) { releaseUpload1.await() }
+            }
+            DataResult.Content(AttachmentUploadPartPutOutcome(AttachmentUploadPartPutOutcomeKind.Uploaded, 200))
+        }
+
+        val firstJob =
+            async {
+                gateway.uploadOneThreadFile(
+                    channelId = ChannelId("channel-1"),
+                    file = videoFile(sameBytes, name = "clip.mp4"),
+                    clientRequestId = "00000000-0000-4000-8000-000000000713",
+                    capabilities = chunkedCapabilities(minBytes = 4L, partSizeBytes = 4L, maxConcurrency = 1),
+                    authority = testAuthority(),
+                    resumeKeyStore = store,
+                    inFlightRegistry = registry,
+                    delayMillis = {},
+                    nowMillis = { 10_000L },
+                )
+            }
+
+        withTimeout(5_000L) { upload1InPartPut.await() }
+        val upload1Id = gateway.createdUploadIds.first()
+        assertTrue(registry.isInFlight(upload1Id))
+
+        // Picking the exact same file concurrently in the same channel must NOT steal upload1Id.
+        val secondResult =
+            gateway.uploadOneThreadFile(
+                channelId = ChannelId("channel-1"),
+                file = videoFile(sameBytes, name = "clip.mp4"),
+                clientRequestId = "00000000-0000-4000-8000-000000000714",
+                capabilities = chunkedCapabilities(minBytes = 4L, partSizeBytes = 4L, maxConcurrency = 1),
+                authority = testAuthority(),
+                resumeKeyStore = store,
+                inFlightRegistry = registry,
+                delayMillis = {},
+                nowMillis = { 10_000L },
+            )
+
+        assertIs<DataResult.Content<Attachment>>(secondResult)
+        assertTrue(gateway.partsCalls.isEmpty(), "2nd upload must not call GET .../parts on 1st upload's in-flight uploadId")
+        assertEquals(2, gateway.createdUploadIds.size, "2nd upload must create a fresh session")
+        assertNotEquals(upload1Id, gateway.createdUploadIds[1])
+        assertTrue(gateway.cancelledIds.isEmpty())
+
+        releaseUpload1.complete(Unit)
+        assertIs<DataResult.Content<Attachment>>(firstJob.await())
+        assertFalse(registry.isInFlight(upload1Id))
+        assertFalse(registry.isInFlight(gateway.createdUploadIds[1]))
+    }
+
+    @Test
+    fun bareHttp409And429RateLimitDoNotCancelLocalSessions() = runBlocking<Unit> {
+        val nonQuotaErrors =
+            listOf(
+                ScreenError(code = "http_409", retryable = false),
+                ScreenError(code = "http_409", retryable = false, serverCode = "UPLOAD_IDEMPOTENCY_CONFLICT"),
+                ScreenError(code = "http_429", retryable = true),
+                ScreenError(code = "http_429", retryable = true, serverCode = "UPLOAD_RATE_LIMITED"),
+            )
+        for ((index, refusal) in nonQuotaErrors.withIndex()) {
+            val staleUploadId = "00000000-0000-4000-8000-000000000e0${index + 1}"
+            val store = KeyValueChunkedUploadResumeKeyStore(InMemoryRaftKeyValueStore(), nowMillis = { 10_000L })
+            store.put(resumeEntry(staleUploadId, accountId = "acct-1", serverId = "srv-1"))
+            val gateway = ChunkedTestGateway()
+            gateway.onCreate = { DataResult.Error(refusal) }
+
+            val result =
+                gateway.uploadOneThreadFile(
+                    channelId = ChannelId("channel-1"),
+                    file = videoFile(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8), name = "other.mp4"),
+                    clientRequestId = "00000000-0000-4000-8000-00000000072$index",
+                    capabilities = chunkedCapabilities(minBytes = 4L, partSizeBytes = 4L, maxConcurrency = 2),
+                    authority = testAuthority(),
+                    resumeKeyStore = store,
+                    inFlightRegistry = ChunkedAttachmentUploadInFlightRegistry(),
+                    delayMillis = {},
+                    nowMillis = { 10_000L },
+                )
+
+            assertIs<DataResult.Error>(result)
+            assertEquals(1, gateway.createRequests.size, "non-quota error $refusal must not retry create")
+            assertTrue(gateway.cancelledIds.isEmpty(), "non-quota error $refusal must not cancel local sessions")
+            assertNotNull(
+                store.get(staleUploadId, ApiBaseUrl, "acct-1", "srv-1"),
+                "local resume key must remain intact on $refusal",
+            )
+        }
+    }
+
+    @Test
+    fun mobileOmitsFileLastModifiedMsAndResumesDespiteDifferentTempCopyMtime() = runBlocking<Unit> {
+        val bytes = byteArrayOf(1, 3, 5, 7, 9, 11, 13, 15, 17, 19)
+        val existingUploadId = "00000000-0000-4000-8000-0000000000f1"
+        val store = KeyValueChunkedUploadResumeKeyStore(InMemoryRaftKeyValueStore(), nowMillis = { 10_000L })
+        store.put(
+            ChunkedUploadResumeEntry(
+                uploadId = existingUploadId,
+                clientRequestId = "00000000-0000-4000-8000-000000000010",
+                environmentId = ApiBaseUrl,
+                accountId = "acct-1",
+                serverId = "srv-1",
+                channelId = "channel-1",
+                filename = "clip.mp4",
+                sizeBytes = 10L,
+                fileLastModifiedMs = null,
+                headBytes = 4L,
+                headSha256 = raftSha256Hex(bytes.copyOfRange(0, 4)),
+                savedAtMs = 9_000L,
+                expiresAtMs = 100_000L,
+            )
+        )
+        val gateway = ChunkedTestGateway()
+        // Active session recorded an earlier mtime (or null), while re-picked temp copy gets a fresh mtime.
+        gateway.activeUploads =
+            listOf(
+                AttachmentUploadRecoveryView(
+                    uploadId = existingUploadId,
+                    filename = "clip.mp4",
+                    mimeType = "video/mp4",
+                    sizeBytes = 10L,
+                    state = "pending",
+                    expiresAt = "2026-12-31T00:00:00Z",
+                    fileLastModifiedMs = 1_700_000_000_000L,
+                )
+            )
+        gateway.partsViewByUploadId[existingUploadId] =
+            AttachmentUploadPartsView(
+                uploadId = existingUploadId,
+                state = "pending",
+                expiresAt = "2026-12-31T00:00:00Z",
+                partSizeBytes = 4L,
+                partCount = 3,
+                maxConcurrency = 2,
+                uploadedParts = listOf(AttachmentUploadUploadedPart(partNumber = 1, sizeBytes = 4L)),
+            )
+        val uploadedParts = mutableListOf<Int>()
+        gateway.onPutPart = { part, _, _, _, _ ->
+            uploadedParts += part.partNumber
+            DataResult.Content(AttachmentUploadPartPutOutcome(AttachmentUploadPartPutOutcomeKind.Uploaded, 200))
+        }
+
+        val resumed =
+            gateway.uploadOneThreadFile(
+                channelId = ChannelId("channel-1"),
+                file = videoFile(bytes, lastModifiedMs = 1_700_999_888_000L),
+                clientRequestId = "00000000-0000-4000-8000-000000000731",
+                capabilities = chunkedCapabilities(minBytes = 8L, partSizeBytes = 4L, maxConcurrency = 2, acceptsFileLastModifiedMs = true),
+                authority = testAuthority(),
+                resumeKeyStore = store,
+                inFlightRegistry = ChunkedAttachmentUploadInFlightRegistry(),
+                delayMillis = {},
+                nowMillis = { 10_000L },
+            )
+
+        assertIs<DataResult.Content<Attachment>>(resumed)
+        assertTrue(gateway.createRequests.isEmpty(), "re-picked temp copy with different mtime must resume via headSha256")
+        assertEquals(listOf(2, 3), uploadedParts.sorted())
+
+        // Fresh create must also omit fileLastModifiedMs even when acceptsFileLastModifiedMs is true.
+        val freshGateway = ChunkedTestGateway()
+        assertIs<DataResult.Content<Attachment>>(
+            freshGateway.uploadOneThreadFile(
+                channelId = ChannelId("channel-1"),
+                file = videoFile(bytes, lastModifiedMs = 1_700_999_888_000L),
+                clientRequestId = "00000000-0000-4000-8000-000000000732",
+                capabilities = chunkedCapabilities(minBytes = 8L, partSizeBytes = 4L, maxConcurrency = 2, acceptsFileLastModifiedMs = true),
+                authority = testAuthority(),
+                resumeKeyStore = store,
+                inFlightRegistry = ChunkedAttachmentUploadInFlightRegistry(),
+                delayMillis = {},
+                nowMillis = { 10_000L },
+            )
+        )
+        assertEquals(1, freshGateway.createRequests.size)
+        assertNull(freshGateway.createRequests.single().fileLastModifiedMs)
+    }
+
+    @Test
+    fun part404UploadGonePendingStatusCancelsSessionAndDeletesResumeKey() = runBlocking<Unit> {
+        val gateway = ChunkedTestGateway()
+        gateway.onPutPart = { _, _, _, _, _ ->
+            DataResult.Content(AttachmentUploadPartPutOutcome(AttachmentUploadPartPutOutcomeKind.UploadGone, 404))
+        }
+        gateway.statusResult = { uploadId ->
+            DataResult.Content(
+                AttachmentUploadSessionView(
+                    uploadId = uploadId,
+                    state = "pending",
+                    expiresAt = "2026-12-31T00:00:00Z",
+                )
+            )
+        }
+        val store = KeyValueChunkedUploadResumeKeyStore(InMemoryRaftKeyValueStore(), nowMillis = { 10_000L })
+        val result =
+            gateway.uploadOneThreadFile(
+                channelId = ChannelId("channel-1"),
+                file = videoFile(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)),
+                clientRequestId = "00000000-0000-4000-8000-000000000741",
+                capabilities = chunkedCapabilities(minBytes = 4L, partSizeBytes = 4L, maxConcurrency = 1),
+                authority = testAuthority(),
+                resumeKeyStore = store,
+                inFlightRegistry = ChunkedAttachmentUploadInFlightRegistry(),
+                delayMillis = {},
+                nowMillis = { 10_000L },
+            )
+
+        val error = assertIs<DataResult.Error>(result).error
+        assertEquals("UPLOAD_SESSION_NOT_FOUND", error.code)
+        assertFalse(error.retryable)
+        val createdId = gateway.createdUploadIds.single()
+        assertEquals(listOf(createdId), gateway.statusCalls)
+        assertEquals(listOf(createdId), gateway.cancelledIds, "pending status after 404 NoSuchUpload must explicitly cancel session")
+        assertNull(store.get(createdId, ApiBaseUrl, "acct-1", "srv-1"), "local resume key must be deleted")
+    }
+
+    @Test
+    fun part404UploadGoneTransientStatusFailureKeepsResumeKeyAndReturnsRetryableError() = runBlocking<Unit> {
+        val gateway = ChunkedTestGateway()
+        gateway.onPutPart = { _, _, _, _, _ ->
+            DataResult.Content(AttachmentUploadPartPutOutcome(AttachmentUploadPartPutOutcomeKind.UploadGone, 404))
+        }
+        gateway.statusResult = {
+            DataResult.Error(ScreenError(code = "server_unavailable", retryable = true))
+        }
+        val store = KeyValueChunkedUploadResumeKeyStore(InMemoryRaftKeyValueStore(), nowMillis = { 10_000L })
+        val result =
+            gateway.uploadOneThreadFile(
+                channelId = ChannelId("channel-1"),
+                file = videoFile(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)),
+                clientRequestId = "00000000-0000-4000-8000-000000000742",
+                capabilities = chunkedCapabilities(minBytes = 4L, partSizeBytes = 4L, maxConcurrency = 1),
+                authority = testAuthority(),
+                resumeKeyStore = store,
+                inFlightRegistry = ChunkedAttachmentUploadInFlightRegistry(),
+                delayMillis = {},
+                nowMillis = { 10_000L },
+            )
+
+        val error = assertIs<DataResult.Error>(result).error
+        assertTrue(error.retryable, "transient status-read failure must remain retryable")
+        assertNotEquals("UPLOAD_SESSION_NOT_FOUND", error.code)
+        val createdId = gateway.createdUploadIds.single()
+        assertEquals(listOf(createdId), gateway.statusCalls)
+        assertTrue(gateway.cancelledIds.isEmpty(), "transient status-read failure must not cancel session")
+        assertNotNull(
+            store.get(createdId, ApiBaseUrl, "acct-1", "srv-1"),
+            "transient status-read failure must preserve local resume key",
+        )
+    }
+
+    @Test
+    fun part404UploadGoneExpiredOr404StatusDeletesResumeKeyWithoutCancelling() = runBlocking<Unit> {
+        val cases =
+            listOf(
+                DataResult.Content(
+                    AttachmentUploadSessionView(
+                        uploadId = "00000000-0000-4000-8000-000000000001",
+                        state = "expired",
+                        expiresAt = "2026-12-31T00:00:00Z",
+                    )
+                ) to "UPLOAD_SESSION_EXPIRED",
+                DataResult.Error(
+                    ScreenError(code = "http_404", retryable = false, serverCode = "UPLOAD_SESSION_NOT_FOUND")
+                ) to "UPLOAD_SESSION_NOT_FOUND",
+            )
+        for ((index, pair) in cases.withIndex()) {
+            val (statusResponse, expectedCode) = pair
+            val gateway = ChunkedTestGateway()
+            gateway.onPutPart = { _, _, _, _, _ ->
+                DataResult.Content(AttachmentUploadPartPutOutcome(AttachmentUploadPartPutOutcomeKind.UploadGone, 404))
+            }
+            gateway.statusResult = { statusResponse }
+            val store = KeyValueChunkedUploadResumeKeyStore(InMemoryRaftKeyValueStore(), nowMillis = { 10_000L })
+            val result =
+                gateway.uploadOneThreadFile(
+                    channelId = ChannelId("channel-1"),
+                    file = videoFile(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)),
+                    clientRequestId = "00000000-0000-4000-8000-00000000074${index + 5}",
+                    capabilities = chunkedCapabilities(minBytes = 4L, partSizeBytes = 4L, maxConcurrency = 1),
+                    authority = testAuthority(),
+                    resumeKeyStore = store,
+                    inFlightRegistry = ChunkedAttachmentUploadInFlightRegistry(),
+                    delayMillis = {},
+                    nowMillis = { 10_000L },
+                )
+            val error = assertIs<DataResult.Error>(result).error
+            assertEquals(expectedCode, error.code)
+            assertFalse(error.retryable)
+            assertTrue(gateway.cancelledIds.isEmpty())
+            assertNull(store.get(gateway.createdUploadIds.single(), ApiBaseUrl, "acct-1", "srv-1"))
+        }
+    }
+
+    @Test
+    fun genericCancellationPreservesSessionAndDoesNotBlockSubsequentUploadOnQuotaRefusal() = runBlocking<Unit> {
+        val registry = ChunkedAttachmentUploadInFlightRegistry()
+        val store = KeyValueChunkedUploadResumeKeyStore(InMemoryRaftKeyValueStore(), nowMillis = { 10_000L })
+        val gateway = ChunkedTestGateway()
+        val upload1InPartPut = CompletableDeferred<Unit>()
+        val upload3InPartPut = CompletableDeferred<Unit>()
+        val releaseUpload3 = CompletableDeferred<Unit>()
+
+        gateway.onPutPart = { part, _, _, _, _ ->
+            when {
+                part.url.contains("000000000001") -> {
+                    upload1InPartPut.complete(Unit)
+                    CompletableDeferred<Unit>().await()
+                }
+                part.url.contains("000000000002") -> {
+                    upload3InPartPut.complete(Unit)
+                    withTimeout(5_000L) { releaseUpload3.await() }
+                }
+            }
+            DataResult.Content(AttachmentUploadPartPutOutcome(AttachmentUploadPartPutOutcomeKind.Uploaded, 200))
+        }
+
+        // 1. Start Upload 1 and cancel with a generic CancellationException (e.g. leaving a thread / scope cancel).
+        val upload1Job =
+            launch {
+                gateway.uploadOneThreadFile(
+                    channelId = ChannelId("channel-1"),
+                    file = videoFile(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8), name = "left-behind.mp4"),
+                    clientRequestId = "00000000-0000-4000-8000-000000000751",
+                    capabilities = chunkedCapabilities(minBytes = 4L, partSizeBytes = 4L, maxConcurrency = 1),
+                    authority = testAuthority(),
+                    resumeKeyStore = store,
+                    inFlightRegistry = registry,
+                    delayMillis = {},
+                    nowMillis = { 10_000L },
+                )
+            }
+        withTimeout(5_000L) { upload1InPartPut.await() }
+        val preservedUploadId = gateway.createdUploadIds.single()
+        upload1Job.cancel(CancellationException("scope left thread"))
+        upload1Job.join()
+
+        assertTrue(gateway.cancelledIds.isEmpty(), "generic CancellationException must NOT cancel server session")
+        assertNotNull(store.get(preservedUploadId, ApiBaseUrl, "acct-1", "srv-1"), "generic CancellationException must preserve resume key")
+        assertFalse(registry.isInFlight(preservedUploadId), "in-flight claim must be released on cancellation")
+
+        // 2. Start another live in-flight upload (#2) in the same channel.
+        val inFlightJob =
+            async {
+                gateway.uploadOneThreadFile(
+                    channelId = ChannelId("channel-1"),
+                    file = videoFile(byteArrayOf(21, 22, 23, 24, 25, 26, 27, 28), name = "active.mp4"),
+                    clientRequestId = "00000000-0000-4000-8000-000000000752",
+                    capabilities = chunkedCapabilities(minBytes = 4L, partSizeBytes = 4L, maxConcurrency = 1),
+                    authority = testAuthority(),
+                    resumeKeyStore = store,
+                    inFlightRegistry = registry,
+                    delayMillis = {},
+                    nowMillis = { 10_000L },
+                )
+            }
+        withTimeout(5_000L) { upload3InPartPut.await() }
+        val activeInFlightUploadId = gateway.createdUploadIds[1]
+        assertTrue(registry.isInFlight(activeInFlightUploadId))
+
+        // 3. Subsequent upload (#3) in the same channel hits FILE_UPLOAD_QUOTA_EXCEEDED:
+        //    must release the preserved non-in-flight session (#1), leave in-flight (#2) untouched, and retry once.
+        var failNextCreateWithQuota = true
+        gateway.onCreate = { req ->
+            if (failNextCreateWithQuota) {
+                failNextCreateWithQuota = false
+                DataResult.Error(
+                    ScreenError(
+                        code = "FILE_UPLOAD_QUOTA_EXCEEDED",
+                        retryable = false,
+                        serverCode = "FILE_UPLOAD_QUOTA_EXCEEDED",
+                    )
+                )
+            } else {
+                gateway.defaultChunkedCreate(req)
+            }
+        }
+        val nextResult =
+            gateway.uploadOneThreadFile(
+                channelId = ChannelId("channel-1"),
+                file = videoFile(byteArrayOf(31, 32, 33, 34, 35, 36, 37, 38), name = "new-upload.mp4"),
+                clientRequestId = "00000000-0000-4000-8000-000000000753",
+                capabilities = chunkedCapabilities(minBytes = 4L, partSizeBytes = 4L, maxConcurrency = 1),
+                authority = testAuthority(),
+                resumeKeyStore = store,
+                inFlightRegistry = registry,
+                delayMillis = {},
+                nowMillis = { 10_000L },
+            )
+
+        assertIs<DataResult.Content<Attachment>>(nextResult)
+        assertEquals(
+            listOf(preservedUploadId),
+            gateway.cancelledIds,
+            "quota-refusal recovery must cancel preserved non-in-flight session and leave active in-flight session untouched",
+        )
+        assertNull(store.get(preservedUploadId, ApiBaseUrl, "acct-1", "srv-1"))
+
+        // Release in-flight upload (#2) and verify it finishes cleanly.
+        releaseUpload3.complete(Unit)
+        assertIs<DataResult.Content<Attachment>>(inFlightJob.await())
+        assertFalse(registry.isInFlight(activeInFlightUploadId))
+    }
+
+    @Test
+    fun explicitUserRemovalCancelsChunkedSessionAndDeletesResumeKey() = runBlocking<Unit> {
+        val registry = ChunkedAttachmentUploadInFlightRegistry()
+        val store = KeyValueChunkedUploadResumeKeyStore(InMemoryRaftKeyValueStore(), nowMillis = { 10_000L })
+        val gateway = ChunkedTestGateway()
+        val inPartPut = CompletableDeferred<Unit>()
+        gateway.onPutPart = { _, _, _, _, _ ->
+            inPartPut.complete(Unit)
+            CompletableDeferred<Unit>().await()
+        }
+
+        val uploadJob =
+            launch {
+                gateway.uploadOneThreadFile(
+                    channelId = ChannelId("channel-1"),
+                    file = videoFile(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8), name = "removed.mp4"),
+                    clientRequestId = "00000000-0000-4000-8000-000000000761",
+                    capabilities = chunkedCapabilities(minBytes = 4L, partSizeBytes = 4L, maxConcurrency = 1),
+                    authority = testAuthority(),
+                    resumeKeyStore = store,
+                    inFlightRegistry = registry,
+                    delayMillis = {},
+                    nowMillis = { 10_000L },
+                )
+            }
+        withTimeout(5_000L) { inPartPut.await() }
+        val createdId = gateway.createdUploadIds.single()
+
+        uploadJob.cancel(RaftUploadCancelled(RaftAttachmentUploadCancelReason.UserRemoved))
+        uploadJob.join()
+
+        assertEquals(listOf(createdId), gateway.cancelledIds, "explicit user removal must cancel server session immediately")
+        assertNull(store.get(createdId, ApiBaseUrl, "acct-1", "srv-1"), "explicit user removal must delete local resume key")
+        assertFalse(registry.isInFlight(createdId), "in-flight claim must be released")
+    }
+
+    @Test
     fun signOutPurgesOnlySignedOutAccountResumeKeysAndNeverPersistsPresignedUrls() {
         val kv = InMemoryRaftKeyValueStore()
         val store = KeyValueChunkedUploadResumeKeyStore(kv, nowMillis = { 10_000L })
@@ -574,10 +1123,10 @@ class ChunkedAttachmentUploadAndPlaybackTest {
                 ),
         )
 
-    private fun videoFile(bytes: ByteArray, lastModifiedMs: Long? = null) =
+    private fun videoFile(bytes: ByteArray, lastModifiedMs: Long? = null, name: String = "clip.mp4") =
         PlatformFile(
             id = "local-vid",
-            fileName = "clip.mp4",
+            fileName = name,
             mimeType = "video/mp4",
             sizeBytes = bytes.size.toLong(),
             bytes = bytes,
@@ -601,10 +1150,12 @@ class ChunkedAttachmentUploadAndPlaybackTest {
         )
 
     private class ChunkedTestGateway : DirectAttachmentUploadSessionGateway {
+        val lock = SynchronizedObject()
         val createRequests = mutableListOf<AttachmentUploadSessionCreateRequest>()
         val createdUploadIds = mutableListOf<String>()
         val cancelledIds = mutableListOf<String>()
         val statusCalls = mutableListOf<String>()
+        val partsCalls = mutableListOf<String>()
         val partUrlsCalls = mutableListOf<Pair<String, List<Int>>>()
         var activeUploads: List<AttachmentUploadRecoveryView> = emptyList()
         val partsViewByUploadId = mutableMapOf<String, AttachmentUploadPartsView>()
@@ -631,16 +1182,20 @@ class ChunkedAttachmentUploadAndPlaybackTest {
         }
 
         fun attachmentIdFor(uploadId: String): String =
-            attachmentIdsByUpload[uploadId] ?: "00000000-0000-4000-8000-000000000101"
+            synchronized(lock) { attachmentIdsByUpload[uploadId] } ?: "00000000-0000-4000-8000-000000000101"
 
         fun defaultChunkedCreate(
             request: AttachmentUploadSessionCreateRequest,
         ): DataResult<AttachmentUploadSessionCreateResult> {
-            val idx = createdUploadIds.size + 1
-            val uploadId = "00000000-0000-4000-8000-${idx.toString().padStart(12, '0')}"
-            val attId = "00000000-0000-4000-8000-${(100 + idx).toString().padStart(12, '0')}"
-            createdUploadIds += uploadId
-            attachmentIdsByUpload[uploadId] = attId
+            val (uploadId, attId) =
+                synchronized(lock) {
+                    val idx = createdUploadIds.size + 1
+                    val uId = "00000000-0000-4000-8000-${idx.toString().padStart(12, '0')}"
+                    val aId = "00000000-0000-4000-8000-${(100 + idx).toString().padStart(12, '0')}"
+                    createdUploadIds += uId
+                    attachmentIdsByUpload[uId] = aId
+                    uId to aId
+                }
             val partSize = 4L
             val partCount = expectedChunkedPartCount(partSize, request.sizeBytes)
             val parts =
@@ -677,7 +1232,7 @@ class ChunkedAttachmentUploadAndPlaybackTest {
         override suspend fun create(
             request: AttachmentUploadSessionCreateRequest,
         ): DataResult<AttachmentUploadSessionCreateResult> {
-            createRequests += request
+            synchronized(lock) { createRequests += request }
             return onCreate?.invoke(request) ?: defaultChunkedCreate(request)
         }
 
@@ -704,7 +1259,7 @@ class ChunkedAttachmentUploadAndPlaybackTest {
             )
 
         override suspend fun cancel(uploadId: String): DataResult<AttachmentUploadSessionView> {
-            cancelledIds += uploadId
+            synchronized(lock) { cancelledIds += uploadId }
             return DataResult.Content(
                 AttachmentUploadSessionView(
                     uploadId = uploadId,
@@ -716,22 +1271,24 @@ class ChunkedAttachmentUploadAndPlaybackTest {
         }
 
         override suspend fun status(uploadId: String): DataResult<AttachmentUploadSessionView> {
-            statusCalls += uploadId
+            synchronized(lock) { statusCalls += uploadId }
             return statusResult(uploadId)
         }
 
         override suspend fun listActive(channelId: ChannelId): DataResult<List<AttachmentUploadRecoveryView>> =
-            DataResult.Content(activeUploads)
+            DataResult.Content(synchronized(lock) { activeUploads.toList() })
 
-        override suspend fun parts(uploadId: String): DataResult<AttachmentUploadPartsView> =
-            partsViewByUploadId[uploadId]?.let { DataResult.Content(it) }
+        override suspend fun parts(uploadId: String): DataResult<AttachmentUploadPartsView> {
+            synchronized(lock) { partsCalls += uploadId }
+            return partsViewByUploadId[uploadId]?.let { DataResult.Content(it) }
                 ?: DataResult.Error(ScreenError("UPLOAD_SESSION_NOT_FOUND", retryable = false, serverCode = "UPLOAD_SESSION_NOT_FOUND"))
+        }
 
         override suspend fun partUrls(
             uploadId: String,
             partNumbers: List<Int>,
         ): DataResult<AttachmentUploadPartUrlsResponse> {
-            partUrlsCalls += uploadId to partNumbers
+            synchronized(lock) { partUrlsCalls += uploadId to partNumbers }
             val parts =
                 partNumbers.map { num ->
                     AttachmentUploadPartUrl(

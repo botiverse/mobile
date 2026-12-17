@@ -15,6 +15,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -121,6 +122,38 @@ private val CHUNKED_START_OVER_CODES =
 )
 
 /**
+ * Process-level thread-safe registry of chunked `uploadId`s currently being transferred or
+ * cancelled in this process. Prevents a concurrent upload in the same channel from stealing
+ * (resuming) or cancelling an in-flight session during stale cleanup or quota-refusal recovery.
+ */
+@RaftCoreInternalApi class ChunkedAttachmentUploadInFlightRegistry {
+    private val lock = SynchronizedObject()
+    private val activeUploadIds = LinkedHashSet<String>()
+
+    fun tryAcquire(uploadId: String): Boolean {
+        val normalized = uploadId.trim().lowercase()
+        if (normalized.isEmpty()) return false
+        return synchronized(lock) { activeUploadIds.add(normalized) }
+    }
+
+    fun release(uploadId: String) {
+        val normalized = uploadId.trim().lowercase()
+        if (normalized.isEmpty()) return
+        synchronized(lock) { activeUploadIds.remove(normalized) }
+    }
+
+    fun isInFlight(uploadId: String): Boolean {
+        val normalized = uploadId.trim().lowercase()
+        if (normalized.isEmpty()) return false
+        return synchronized(lock) { normalized in activeUploadIds }
+    }
+}
+
+@RaftCoreInternalApi object RaftProcessInFlightChunkedUploads {
+    val registry: ChunkedAttachmentUploadInFlightRegistry = ChunkedAttachmentUploadInFlightRegistry()
+}
+
+/**
  * Transfers [partNumbers] of a chunked attachment upload with at most [maxConcurrency] parts in
  * flight, coalesced `part-urls` refresh on expiry / HTTP 403, exponential backoff (1, 2, 4, 8 s;
  * 5 tries) on transient/stalled failures, and monotonic aggregate progress across finished +
@@ -146,6 +179,8 @@ private val CHUNKED_START_OVER_CODES =
     alreadySentBytes: Long = 0L,
     onUploadProgress: ((RaftWireTransferProgress) -> Unit)? = null,
     stats: ChunkedUploadTransferStats = ChunkedUploadTransferStats(),
+    uploadId: String = "",
+    diagnosticsLogger: (String) -> Unit = {},
     delayMillis: suspend (Long) -> Unit = ::delay,
     nowMillis: () -> Long = ::defaultNowMillis,
 ): ChunkedTransferOutcome {
@@ -305,15 +340,33 @@ private val CHUNKED_START_OVER_CODES =
                 if (tries > 1 || refreshedOn403) {
                     synchronized(stateLock) { stats.partRetries += 1 }
                 }
-                synchronized(stateLock) { inFlightBytes[partNumber] = 0L }
-                val putResult =
-                    putPart(partUrl, file, range.offsetBytes, range.lengthBytes) { progress ->
-                        synchronized(stateLock) {
-                            inFlightBytes[partNumber] = progress.bytesTransferred.coerceIn(0L, range.lengthBytes)
-                            reportProgressLocked()
-                        }
+                val shortUploadId = uploadId.trim().take(8)
+                val inFlightNow =
+                    synchronized(stateLock) {
+                        inFlightBytes[partNumber] = 0L
+                        inFlightBytes.size
                     }
-                synchronized(stateLock) { inFlightBytes.remove(partNumber) }
+                safeChunkedDiagnostics(
+                    diagnosticsLogger,
+                    "chunked_part_put_start uploadId=$shortUploadId part=$partNumber/$partCount inFlight=$inFlightNow",
+                )
+                val putResult =
+                    try {
+                        putPart(partUrl, file, range.offsetBytes, range.lengthBytes) { progress ->
+                            synchronized(stateLock) {
+                                inFlightBytes[partNumber] = progress.bytesTransferred.coerceIn(0L, range.lengthBytes)
+                                reportProgressLocked()
+                            }
+                        }
+                    } catch (cancellation: CancellationException) {
+                        safeChunkedDiagnostics(
+                            diagnosticsLogger,
+                            "chunked_part_put_end uploadId=$shortUploadId part=$partNumber/$partCount code=cancelled",
+                        )
+                        throw cancellation
+                    } finally {
+                        synchronized(stateLock) { inFlightBytes.remove(partNumber) }
+                    }
                 val outcome =
                     when (putResult) {
                         is DataResult.Content -> putResult.data
@@ -330,6 +383,11 @@ private val CHUNKED_START_OVER_CODES =
                         is DataResult.Empty ->
                             AttachmentUploadPartPutOutcome(AttachmentUploadPartPutOutcomeKind.Transient, null)
                     }
+                safeChunkedDiagnostics(
+                    diagnosticsLogger,
+                    "chunked_part_put_end uploadId=$shortUploadId part=$partNumber/$partCount " +
+                        "code=${outcome.httpStatus ?: outcome.kind.name.lowercase()}",
+                )
                 when (outcome.kind) {
                     AttachmentUploadPartPutOutcomeKind.Uploaded -> {
                         synchronized(stateLock) {
@@ -419,15 +477,19 @@ private val CHUNKED_START_OVER_CODES =
 
 /**
  * Full chunked upload lifecycle matching web `directAttachmentUpload.ts` + `chunkedAttachmentUpload.ts`:
- * 1. Check `GET .../active` + local `ChunkedUploadResumeKeyStore` (same-bytes SHA-256 check).
- * 2. Resume a matching session via `GET .../parts` (skipping valid uploaded parts), or cancel
- *    mismatched local-device stale sessions to release quota.
- * 3. Create a new chunked session (`transfer: "chunked"`, plus `fileLastModifiedMs` when advertised),
- *    retrying once on quota refusal if a stale device session was cancelled.
+ * 1. Check `GET .../active` + local `ChunkedUploadResumeKeyStore` (same-bytes SHA-256 check),
+ *    skipping any `uploadId` currently in flight in this process ([ChunkedAttachmentUploadInFlightRegistry]).
+ * 2. Resume a matching non-in-flight session via `GET .../parts` (skipping valid uploaded parts), or
+ *    cancel mismatched non-in-flight local-device stale sessions to release quota.
+ * 3. Create a new chunked session (`transfer: "chunked"`, omitting `fileLastModifiedMs` on mobile
+ *    per contract because picker temp copies get fresh mtimes), retrying once on `FILE_UPLOAD_QUOTA_EXCEEDED`
+ *    if a non-in-flight stale local-device session was cancelled.
  * 4. If the server answers with single `upload` (e.g. flag turned off mid-flight), delegate to
  *    [runSingleUploadFallback].
  * 5. Transfer parts concurrently, complete (handling `UPLOAD_PARTS_INCOMPLETE` / `UPLOAD_STORAGE_UNAVAILABLE`
- *    / `UPLOAD_VERIFICATION_IN_PROGRESS`), and clean up the local resume key on completion or cancel.
+ *    / `UPLOAD_VERIFICATION_IN_PROGRESS`), and clean up the local resume key on completion or explicit cancel.
+ *    Generic `CancellationException` preserves the server session and local resume key for later resume
+ *    (released on explicit removal/discard, subsequent same-channel quota refusal / mismatch, or 6h TTL).
  */
 @RaftCoreInternalApi suspend fun DirectAttachmentUploadSessionGateway.runChunkedUploadLifecycle(
     channelId: ChannelId,
@@ -441,6 +503,8 @@ private val CHUNKED_START_OVER_CODES =
     onUploadProgress: ((RaftWireTransferProgress) -> Unit)? = null,
     onSessionKnown: (uploadId: String) -> Unit = {},
     runSingleUploadFallback: suspend (AttachmentUploadSessionCreateResult) -> DataResult<Attachment>,
+    inFlightRegistry: ChunkedAttachmentUploadInFlightRegistry = RaftProcessInFlightChunkedUploads.registry,
+    diagnosticsLogger: (String) -> Unit = {},
     delayMillis: suspend (Long) -> Unit = ::delay,
     nowMillis: () -> Long = ::defaultNowMillis,
 ): DataResult<ChunkedSessionCompleteOutcome> {
@@ -463,18 +527,29 @@ private val CHUNKED_START_OVER_CODES =
     val staleCancelIds = mutableListOf<String>()
 
     suspend fun cancelStaleSession(staleUploadId: String): Boolean {
-        val cancelled =
-            withContext(NonCancellable) {
-                val res = runCatching { cancel(staleUploadId) }.getOrNull()
-                val ok =
-                    res is DataResult.Content ||
-                        (res as? DataResult.Error)?.error?.code == "http_404" ||
-                        (res as? DataResult.Error)?.error?.serverCode.equals("UPLOAD_SESSION_NOT_FOUND", ignoreCase = true)
-                resumeKeyStore?.delete(staleUploadId)
-                ok
+        // Never cancel an upload that is currently in flight in this process.
+        if (!inFlightRegistry.tryAcquire(staleUploadId)) {
+            if (stats.staleRelease == null) {
+                stats.staleRelease = "held"
             }
-        stats.staleRelease = if (cancelled) "cancelled" else "no_answer"
-        return cancelled
+            return false
+        }
+        return try {
+            val cancelled =
+                withContext(NonCancellable) {
+                    val res = runCatching { cancel(staleUploadId) }.getOrNull()
+                    val ok =
+                        res is DataResult.Content ||
+                            (res as? DataResult.Error)?.error?.code == "http_404" ||
+                            (res as? DataResult.Error)?.error?.serverCode.equals("UPLOAD_SESSION_NOT_FOUND", ignoreCase = true)
+                    resumeKeyStore?.delete(staleUploadId)
+                    ok
+                }
+            stats.staleRelease = if (cancelled) "cancelled" else "no_answer"
+            cancelled
+        } finally {
+            inFlightRegistry.release(staleUploadId)
+        }
     }
 
     // 1. Inspect active sessions on this channel for same-bytes resume or stale local-device cancel.
@@ -489,100 +564,107 @@ private val CHUNKED_START_OVER_CODES =
         }
 
     var resumeCandidate: AttachmentUploadRecoveryView? = null
-    if (hasResumeScope && activeUploads.isNotEmpty()) {
-        for (entry in activeUploads) {
-            if (!matchesRecoveryEntryMetadata(entry, file, sizeBytes)) continue
-            val match =
-                matchChunkedUploadResumeKey(
-                    store = resumeKeyStore!!,
-                    uploadId = entry.uploadId,
-                    environmentId = envId,
-                    accountId = accountId,
-                    serverId = serverId,
-                    sizeBytes = sizeBytes,
-                    computeHeadSha256 = ::headSha256,
-                )
-            when (match) {
-                ChunkedUploadResumeKeyMatch.Match -> {
-                    if (resumeCandidate == null) {
-                        resumeCandidate = entry
-                    }
-                }
-                ChunkedUploadResumeKeyMatch.Mismatch -> {
-                    staleCancelIds += entry.uploadId
-                }
-                ChunkedUploadResumeKeyMatch.Missing -> Unit
-            }
-        }
-    }
-
-    // Cancel mismatched local-device sessions to release monthly quota immediately (#19304).
-    for (staleId in staleCancelIds) {
-        cancelStaleSession(staleId)
-    }
-
-    // 2. Attempt resume if a same-bytes active session was found (#19276/#19303).
     var activeClientRequestId = clientRequestId
-    if (resumeCandidate != null) {
-        val candidate = resumeCandidate
-        onSessionKnown(candidate.uploadId)
-        val resumed =
-            tryResumeChunkedSession(
-                uploadId = candidate.uploadId,
-                initialState = candidate.state,
-                file = file,
-                sizeBytes = sizeBytes,
-                resumeKeyStore = resumeKeyStore,
-                onPhase = onPhase,
-                onUploadProgress = onUploadProgress,
-                stats = stats,
-                delayMillis = delayMillis,
-                nowMillis = nowMillis,
-            )
-        when (resumed) {
-            is ResumeAttemptResult.Completed -> {
-                uploadTiming?.recordChunkedStats(
-                    parts = stats.parts,
-                    partRetries = stats.partRetries,
-                    resumed = true,
-                    concurrency = stats.concurrency,
-                    staleRelease = stats.staleRelease,
-                )
-                return DataResult.Content(
-                    ChunkedSessionCompleteOutcome(
-                        uploadId = candidate.uploadId,
-                        attachment = resumed.attachment,
-                        stats = stats,
+    try {
+        if (hasResumeScope && activeUploads.isNotEmpty()) {
+            for (entry in activeUploads) {
+                if (inFlightRegistry.isInFlight(entry.uploadId)) continue
+                if (!matchesRecoveryEntryMetadata(entry, file, sizeBytes)) continue
+                val match =
+                    matchChunkedUploadResumeKey(
+                        store = resumeKeyStore!!,
+                        uploadId = entry.uploadId,
+                        environmentId = envId,
+                        accountId = accountId,
+                        serverId = serverId,
+                        sizeBytes = sizeBytes,
+                        computeHeadSha256 = ::headSha256,
                     )
-                )
-            }
-            is ResumeAttemptResult.StartOver -> {
-                resumeKeyStore?.delete(candidate.uploadId)
-                withContext(NonCancellable) { runCatching { cancel(candidate.uploadId) } }
-                activeClientRequestId = newAttachmentUploadClientRequestId()
-            }
-            is ResumeAttemptResult.Failed -> {
-                uploadTiming?.recordChunkedStats(
-                    parts = stats.parts,
-                    partRetries = stats.partRetries,
-                    resumed = true,
-                    concurrency = stats.concurrency,
-                    staleRelease = stats.staleRelease,
-                )
-                return resumed.error
+                when (match) {
+                    ChunkedUploadResumeKeyMatch.Match -> {
+                        if (resumeCandidate == null && inFlightRegistry.tryAcquire(entry.uploadId)) {
+                            resumeCandidate = entry
+                        }
+                    }
+                    ChunkedUploadResumeKeyMatch.Mismatch -> {
+                        if (!inFlightRegistry.isInFlight(entry.uploadId)) {
+                            staleCancelIds += entry.uploadId
+                        }
+                    }
+                    ChunkedUploadResumeKeyMatch.Missing -> Unit
+                }
             }
         }
+
+        // Cancel mismatched non-in-flight local-device sessions to release monthly quota immediately (#19304).
+        for (staleId in staleCancelIds) {
+            cancelStaleSession(staleId)
+        }
+
+        // 2. Attempt resume if a same-bytes non-in-flight active session was acquired (#19276/#19303).
+        val candidate = resumeCandidate
+        if (candidate != null) {
+            onSessionKnown(candidate.uploadId)
+            val resumed =
+                tryResumeChunkedSession(
+                    uploadId = candidate.uploadId,
+                    initialState = candidate.state,
+                    file = file,
+                    sizeBytes = sizeBytes,
+                    resumeKeyStore = resumeKeyStore,
+                    onPhase = onPhase,
+                    onUploadProgress = onUploadProgress,
+                    stats = stats,
+                    diagnosticsLogger = diagnosticsLogger,
+                    delayMillis = delayMillis,
+                    nowMillis = nowMillis,
+                )
+            when (resumed) {
+                is ResumeAttemptResult.Completed -> {
+                    uploadTiming?.recordChunkedStats(
+                        parts = stats.parts,
+                        partRetries = stats.partRetries,
+                        resumed = true,
+                        concurrency = stats.concurrency,
+                        staleRelease = stats.staleRelease,
+                    )
+                    return DataResult.Content(
+                        ChunkedSessionCompleteOutcome(
+                            uploadId = candidate.uploadId,
+                            attachment = resumed.attachment,
+                            stats = stats,
+                        )
+                    )
+                }
+                is ResumeAttemptResult.StartOver -> {
+                    withContext(NonCancellable) {
+                        resumeKeyStore?.delete(candidate.uploadId)
+                        runCatching { cancel(candidate.uploadId) }
+                    }
+                    activeClientRequestId = newAttachmentUploadClientRequestId()
+                }
+                is ResumeAttemptResult.Failed -> {
+                    uploadTiming?.recordChunkedStats(
+                        parts = stats.parts,
+                        partRetries = stats.partRetries,
+                        resumed = true,
+                        concurrency = stats.concurrency,
+                        staleRelease = stats.staleRelease,
+                    )
+                    return resumed.error
+                }
+            }
+        }
+    } finally {
+        resumeCandidate?.let { inFlightRegistry.release(it.uploadId) }
     }
 
     // 3. Create a fresh chunked session.
+    // Mobile intentionally omits `fileLastModifiedMs` per docs/contracts/attachment-chunked-upload.md
+    // ("Mobile does not send it yet"): PHPicker on iOS and picker temp copies on Android assign a
+    // fresh mtime on re-pick, so resume identity relies on fileName + sizeBytes + headSha256.
     currentCoroutineContext().ensureActive()
     onPhase(ThreadComposerDirectUploadPhase.Creating)
-    val fileLastModifiedMs =
-        if (chunkedCapability.acceptsFileLastModifiedMs) {
-            file.lastModifiedMillis?.takeIf { it in 0L..9_007_199_254_740_991L }
-        } else {
-            null
-        }
     val createRequest =
         AttachmentUploadSessionCreateRequest(
             channelId = channelId,
@@ -591,19 +673,20 @@ private val CHUNKED_START_OVER_CODES =
             sizeBytes = sizeBytes,
             clientRequestId = activeClientRequestId,
             transfer = ATTACHMENT_UPLOAD_TRANSFER_CHUNKED,
-            fileLastModifiedMs = fileLastModifiedMs,
+            fileLastModifiedMs = null,
         )
 
     var createResult = raftUploadControlCall { create(createRequest) }
 
-    // 4. Quota / active-session refusal retry once after stale device session cancel (#19311).
+    // 4. Quota refusal (`FILE_UPLOAD_QUOTA_EXCEEDED`) retry once after cancelling non-in-flight stale
+    //    local-device sessions in this channel (#19311). Never touch sessions in flight in this process.
     if (createResult.isQuotaOrActiveSessionLimitRefusal() && hasResumeScope) {
         var releasedForRetry = false
         val localStaleIds =
             resumeKeyStore!!
                 .entriesFor(envId, accountId, serverId, channelId.value)
                 .map { it.uploadId }
-                .filter { it !in staleCancelIds }
+                .filter { it !in staleCancelIds && !inFlightRegistry.isInFlight(it) }
         for (localStaleId in localStaleIds) {
             if (cancelStaleSession(localStaleId)) {
                 releasedForRetry = true
@@ -648,39 +731,42 @@ private val CHUNKED_START_OVER_CODES =
         }
     }
 
-    // Persist local resume key (NEVER presigned URLs!) so retry/re-pick can resume same bytes.
-    if (hasResumeScope) {
-        val headBytes = minOf(sizeBytes, chunkedPlan.partSizeBytes, CHUNKED_UPLOAD_RESUME_HEAD_MAX_BYTES)
-        val digest = headSha256(headBytes)
-        if (digest != null) {
-            val now = nowMillis()
-            val expiresAtMs =
-                chunkedCapability.sessionExpiresInSeconds
-                    .takeIf { it > 0 }
-                    ?.let { now + it.toLong() * 1_000L }
-                    ?: parseIsoEpochMillisOrNull(created.expiresAt)
-            resumeKeyStore!!.put(
-                ChunkedUploadResumeEntry(
-                    uploadId = created.uploadId,
-                    clientRequestId = activeClientRequestId,
-                    environmentId = envId,
-                    accountId = accountId,
-                    serverId = serverId,
-                    channelId = channelId.value,
-                    filename = file.fileName,
-                    sizeBytes = sizeBytes,
-                    fileLastModifiedMs = fileLastModifiedMs,
-                    fileRef = file.fileRef,
-                    headBytes = headBytes,
-                    headSha256 = digest,
-                    savedAtMs = now,
-                    expiresAtMs = expiresAtMs,
-                )
-            )
-        }
-    }
-
+    // Claim in-flight ownership BEFORE persisting the local resume key so a concurrent upload in the
+    // same channel can never mistake this active session for a stale one or steal/cancel it.
+    val acquiredCreated = inFlightRegistry.tryAcquire(created.uploadId)
     return try {
+        // Persist local resume key (NEVER presigned URLs!) so retry/re-pick can resume same bytes.
+        if (hasResumeScope) {
+            val headBytes = minOf(sizeBytes, chunkedPlan.partSizeBytes, CHUNKED_UPLOAD_RESUME_HEAD_MAX_BYTES)
+            val digest = headSha256(headBytes)
+            if (digest != null) {
+                val now = nowMillis()
+                val expiresAtMs =
+                    chunkedCapability.sessionExpiresInSeconds
+                        .takeIf { it > 0 }
+                        ?.let { now + it.toLong() * 1_000L }
+                        ?: parseIsoEpochMillisOrNull(created.expiresAt)
+                resumeKeyStore!!.put(
+                    ChunkedUploadResumeEntry(
+                        uploadId = created.uploadId,
+                        clientRequestId = activeClientRequestId,
+                        environmentId = envId,
+                        accountId = accountId,
+                        serverId = serverId,
+                        channelId = channelId.value,
+                        filename = file.fileName,
+                        sizeBytes = sizeBytes,
+                        fileLastModifiedMs = null,
+                        fileRef = file.fileRef,
+                        headBytes = headBytes,
+                        headSha256 = digest,
+                        savedAtMs = now,
+                        expiresAtMs = expiresAtMs,
+                    )
+                )
+            }
+        }
+
         val attachmentResult =
             sendChunkedPartsAndComplete(
                 uploadId = created.uploadId,
@@ -697,6 +783,7 @@ private val CHUNKED_START_OVER_CODES =
                 onPhase = onPhase,
                 onUploadProgress = onUploadProgress,
                 stats = stats,
+                diagnosticsLogger = diagnosticsLogger,
                 delayMillis = delayMillis,
                 nowMillis = nowMillis,
             )
@@ -724,11 +811,20 @@ private val CHUNKED_START_OVER_CODES =
                 DataResult.Error(ScreenError("attachment_upload_session_complete_failed", retryable = true))
         }
     } catch (cancellation: CancellationException) {
-        withContext(NonCancellable) {
-            resumeKeyStore?.delete(created.uploadId)
-            runCatching { cancel(created.uploadId) }
+        // Only abort the server session and drop the local resume key on explicit user removal /
+        // draft retirement; generic coroutine cancellation (e.g. scope teardown / leaving a thread)
+        // preserves the resumable session.
+        if (isExplicitUserChunkedUploadCancellation(cancellation)) {
+            withContext(NonCancellable) {
+                resumeKeyStore?.delete(created.uploadId)
+                runCatching { cancel(created.uploadId) }
+            }
         }
         throw cancellation
+    } finally {
+        if (acquiredCreated) {
+            inFlightRegistry.release(created.uploadId)
+        }
     }
 }
 
@@ -747,6 +843,7 @@ private suspend fun DirectAttachmentUploadSessionGateway.tryResumeChunkedSession
     onPhase: (ThreadComposerDirectUploadPhase) -> Unit,
     onUploadProgress: ((RaftWireTransferProgress) -> Unit)?,
     stats: ChunkedUploadTransferStats,
+    diagnosticsLogger: (String) -> Unit,
     delayMillis: suspend (Long) -> Unit,
     nowMillis: () -> Long,
 ): ResumeAttemptResult {
@@ -857,6 +954,7 @@ private suspend fun DirectAttachmentUploadSessionGateway.tryResumeChunkedSession
                 onPhase = onPhase,
                 onUploadProgress = onUploadProgress,
                 stats = stats,
+                diagnosticsLogger = diagnosticsLogger,
                 delayMillis = delayMillis,
                 nowMillis = nowMillis,
             )
@@ -873,9 +971,11 @@ private suspend fun DirectAttachmentUploadSessionGateway.tryResumeChunkedSession
                 }
         }
     } catch (cancellation: CancellationException) {
-        withContext(NonCancellable) {
-            resumeKeyStore?.delete(uploadId)
-            runCatching { cancel(uploadId) }
+        if (isExplicitUserChunkedUploadCancellation(cancellation)) {
+            withContext(NonCancellable) {
+                resumeKeyStore?.delete(uploadId)
+                runCatching { cancel(uploadId) }
+            }
         }
         throw cancellation
     }
@@ -896,6 +996,7 @@ private suspend fun DirectAttachmentUploadSessionGateway.sendChunkedPartsAndComp
     onPhase: (ThreadComposerDirectUploadPhase) -> Unit,
     onUploadProgress: ((RaftWireTransferProgress) -> Unit)?,
     stats: ChunkedUploadTransferStats,
+    diagnosticsLogger: (String) -> Unit,
     delayMillis: suspend (Long) -> Unit,
     nowMillis: () -> Long,
 ): DataResult<Attachment> {
@@ -934,6 +1035,8 @@ private suspend fun DirectAttachmentUploadSessionGateway.sendChunkedPartsAndComp
                     alreadySentBytes = alreadySentBytes,
                     onUploadProgress = onUploadProgress,
                     stats = stats,
+                    uploadId = uploadId,
+                    diagnosticsLogger = diagnosticsLogger,
                     delayMillis = delayMillis,
                     nowMillis = nowMillis,
                 )
@@ -944,36 +1047,144 @@ private suspend fun DirectAttachmentUploadSessionGateway.sendChunkedPartsAndComp
                 is ChunkedTransferOutcome.UploadGone -> {
                     // 404 NoSuchUpload: contract says read GET .../{uploadId} to determine whether
                     // it was aborted or already assembled by a previous complete call.
-                    val statusResult = status(uploadId)
-                    val view = (statusResult as? DataResult.Content)?.data
-                    if (view != null && view.state == "completed" && view.attachment != null) {
-                        val validAttachment =
-                            validateCompletedAttachment(
-                                expectedUploadId = uploadId,
-                                expectedAttachmentId = expectedAttachmentId,
-                                actualUploadId = view.uploadId,
-                                state = view.state,
-                                attachment = view.attachment,
-                            )
-                        if (validAttachment is DataResult.Content) {
-                            return validAttachment
+                    return when (val statusResult = status(uploadId)) {
+                        is DataResult.Content -> {
+                            val view = statusResult.data
+                            when (view.state) {
+                                "completed" -> {
+                                    val validAttachment =
+                                        validateCompletedAttachment(
+                                            expectedUploadId = uploadId,
+                                            expectedAttachmentId = expectedAttachmentId,
+                                            actualUploadId = view.uploadId,
+                                            state = view.state,
+                                            attachment = view.attachment,
+                                        )
+                                    if (validAttachment is DataResult.Content) {
+                                        validAttachment
+                                    } else {
+                                        withContext(NonCancellable) {
+                                            resumeKeyStore?.delete(uploadId)
+                                            runCatching { cancel(uploadId) }
+                                        }
+                                        validAttachment
+                                    }
+                                }
+                                "verifying" -> {
+                                    onPhase(ThreadComposerDirectUploadPhase.Verifying)
+                                    completeChunkedWithRetries(
+                                        uploadId = uploadId,
+                                        expectedAttachmentId = expectedAttachmentId,
+                                        timeFirstAttempt = round == 0,
+                                        delayMillis = delayMillis,
+                                    )
+                                }
+                                "pending" -> {
+                                    // Storage lost/aborted the multipart upload while the server still
+                                    // thinks it is pending (holding quota): cancel and clear local key.
+                                    withContext(NonCancellable) {
+                                        resumeKeyStore?.delete(uploadId)
+                                        runCatching { cancel(uploadId) }
+                                    }
+                                    DataResult.Error(
+                                        ScreenError(
+                                            code = "UPLOAD_SESSION_NOT_FOUND",
+                                            retryable = false,
+                                            serverCode = "UPLOAD_SESSION_NOT_FOUND",
+                                        )
+                                    )
+                                }
+                                "canceled", "aborted" -> {
+                                    resumeKeyStore?.delete(uploadId)
+                                    DataResult.Error(
+                                        ScreenError(
+                                            code = "UPLOAD_SESSION_CANCELED",
+                                            retryable = false,
+                                            serverCode = "UPLOAD_SESSION_CANCELED",
+                                        )
+                                    )
+                                }
+                                "expired" -> {
+                                    resumeKeyStore?.delete(uploadId)
+                                    DataResult.Error(
+                                        ScreenError(
+                                            code = "UPLOAD_SESSION_EXPIRED",
+                                            retryable = false,
+                                            serverCode = "UPLOAD_SESSION_EXPIRED",
+                                        )
+                                    )
+                                }
+                                "failed" -> {
+                                    resumeKeyStore?.delete(uploadId)
+                                    DataResult.Error(
+                                        ScreenError(
+                                            code = "UPLOAD_OBJECT_MISMATCH",
+                                            retryable = false,
+                                            serverCode = "UPLOAD_OBJECT_MISMATCH",
+                                        )
+                                    )
+                                }
+                                else -> {
+                                    resumeKeyStore?.delete(uploadId)
+                                    DataResult.Error(
+                                        ScreenError(
+                                            code = "UPLOAD_SESSION_NOT_FOUND",
+                                            retryable = false,
+                                            serverCode = "UPLOAD_SESSION_NOT_FOUND",
+                                        )
+                                    )
+                                }
+                            }
                         }
-                    }
-                    if (view != null && view.state == "verifying") {
-                        onPhase(ThreadComposerDirectUploadPhase.Verifying)
-                        return completeChunkedWithRetries(
-                            uploadId = uploadId,
-                            expectedAttachmentId = expectedAttachmentId,
-                            timeFirstAttempt = round == 0,
-                            delayMillis = delayMillis,
-                        )
-                    }
-                    resumeKeyStore?.delete(uploadId)
-                    return when (view?.state) {
-                        "canceled" -> DataResult.Error(ScreenError("UPLOAD_SESSION_CANCELED", retryable = false, serverCode = "UPLOAD_SESSION_CANCELED"))
-                        "expired" -> DataResult.Error(ScreenError("UPLOAD_SESSION_EXPIRED", retryable = false, serverCode = "UPLOAD_SESSION_EXPIRED"))
-                        "failed" -> DataResult.Error(ScreenError("UPLOAD_OBJECT_MISMATCH", retryable = false, serverCode = "UPLOAD_OBJECT_MISMATCH"))
-                        else -> DataResult.Error(ScreenError("UPLOAD_SESSION_NOT_FOUND", retryable = false, serverCode = "UPLOAD_SESSION_NOT_FOUND"))
+                        is DataResult.Error -> {
+                            if (statusResult.isChunkedStartOverFailure()) {
+                                resumeKeyStore?.delete(uploadId)
+                                val errCode = statusResult.error.serverCode?.trim()?.lowercase()
+                                    ?: statusResult.error.code.trim().lowercase()
+                                when {
+                                    errCode == "upload_session_expired" || errCode == "http_410" ->
+                                        DataResult.Error(
+                                            ScreenError(
+                                                code = "UPLOAD_SESSION_EXPIRED",
+                                                retryable = false,
+                                                serverCode = "UPLOAD_SESSION_EXPIRED",
+                                            )
+                                        )
+                                    errCode == "upload_session_canceled" ->
+                                        DataResult.Error(
+                                            ScreenError(
+                                                code = "UPLOAD_SESSION_CANCELED",
+                                                retryable = false,
+                                                serverCode = "UPLOAD_SESSION_CANCELED",
+                                            )
+                                        )
+                                    errCode == "upload_object_mismatch" ->
+                                        DataResult.Error(
+                                            ScreenError(
+                                                code = "UPLOAD_OBJECT_MISMATCH",
+                                                retryable = false,
+                                                serverCode = "UPLOAD_OBJECT_MISMATCH",
+                                            )
+                                        )
+                                    else ->
+                                        DataResult.Error(
+                                            ScreenError(
+                                                code = "UPLOAD_SESSION_NOT_FOUND",
+                                                retryable = false,
+                                                serverCode = "UPLOAD_SESSION_NOT_FOUND",
+                                            )
+                                        )
+                                }
+                            } else {
+                                // Transient/network/5xx status read failure: KEEP the local resume key
+                                // and return a retryable error rather than falsely claiming not found.
+                                val statusErr = statusResult.error
+                                DataResult.Error(if (statusErr.retryable) statusErr else statusErr.copy(retryable = true))
+                            }
+                        }
+                        is DataResult.NoPermission -> statusResult
+                        is DataResult.Empty ->
+                            DataResult.Error(ScreenError("UPLOAD_SESSION_STATUS_FAILED", retryable = true))
                     }
                 }
                 is ChunkedTransferOutcome.Failed -> {
@@ -1129,12 +1340,10 @@ private fun matchesRecoveryEntryMetadata(
     entry: AttachmentUploadRecoveryView,
     file: PlatformFile,
     sizeBytes: Long,
-): Boolean {
-    if (entry.filename != file.fileName || entry.sizeBytes != sizeBytes) return false
-    val entryLastModified = entry.fileLastModifiedMs ?: return true
-    val fileLastModified = file.lastModifiedMillis ?: return false
-    return entryLastModified == fileLastModified
-}
+): Boolean =
+    // Mobile ignores `fileLastModifiedMs` because picker temp copies get fresh mtimes on re-pick;
+    // exact same-bytes identity is verified by `matchChunkedUploadResumeKey` (sizeBytes + headSha256).
+    entry.filename == file.fileName && entry.sizeBytes == sizeBytes
 
 private fun DataResult<*>.isChunkedStartOverFailure(): Boolean {
     val error = (this as? DataResult.Error)?.error ?: return false
@@ -1144,18 +1353,30 @@ private fun DataResult<*>.isChunkedStartOverFailure(): Boolean {
 }
 
 private fun DataResult<*>.isQuotaOrActiveSessionLimitRefusal(): Boolean {
+    // Strictly match the exact server quota refusal code from `attachmentUploadContract.ts`
+    // (`FILE_UPLOAD_QUOTA_EXCEEDED`, HTTP 403). Never match bare HTTP 409 (`UPLOAD_IDEMPOTENCY_CONFLICT`)
+    // or HTTP 429 (`UPLOAD_RATE_LIMITED`).
     val error = (this as? DataResult.Error)?.error ?: return false
     val serverCode = error.serverCode?.trim()?.lowercase()
     val code = error.code.trim().lowercase()
-    if (serverCode == "upload_idempotency_conflict" || serverCode == "upload_rate_limited") {
-        return false
+    return serverCode == "file_upload_quota_exceeded" || code == "file_upload_quota_exceeded"
+}
+
+private suspend fun isExplicitUserChunkedUploadCancellation(caught: CancellationException): Boolean {
+    val context = currentCoroutineContext()
+    val jobCancellation = if (!context.isActive) runCatching { context.ensureActive() }.exceptionOrNull() else null
+    val tagged = raftUploadCancelledIn(caught, jobCancellation) ?: return false
+    return when (tagged.reason) {
+        RaftAttachmentUploadCancelReason.UserRemoved,
+        RaftAttachmentUploadCancelReason.DraftCleared,
+        RaftAttachmentUploadCancelReason.DraftSent -> true
+        RaftAttachmentUploadCancelReason.SessionEnded,
+        RaftAttachmentUploadCancelReason.Other -> false
     }
-    return serverCode == "file_upload_quota_exceeded" ||
-        serverCode == "upload_quota_exceeded" ||
-        code == "file_upload_quota_exceeded" ||
-        code == "upload_quota_exceeded" ||
-        code == "http_409" ||
-        code == "http_429"
+}
+
+private fun safeChunkedDiagnostics(logger: (String) -> Unit, message: String) {
+    runCatching { logger(message) }
 }
 
 private fun DataResult<*>?.asNothingError(fallbackCode: String): DataResult<Nothing> =

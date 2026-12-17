@@ -277,6 +277,7 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
     private val diagnosticsLogger: (String) -> Unit = {},
     private val authority: RaftExpectedAuthBinding? = null,
     private val resumeKeyStore: ChunkedUploadResumeKeyStore? = null,
+    private val inFlightRegistry: ChunkedAttachmentUploadInFlightRegistry = RaftProcessInFlightChunkedUploads.registry,
     private val delayMillis: suspend (Long) -> Unit = ::delay,
     private val nowMillis: () -> Long = ::defaultNowMillis,
 ) {
@@ -408,6 +409,8 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
                                     else -> completeResult.asBatchFailure("attachment_upload_batch_complete_failed")
                                 }
                             },
+                            inFlightRegistry = inFlightRegistry,
+                            diagnosticsLogger = diagnosticsLogger,
                             delayMillis = delayMillis,
                             nowMillis = nowMillis,
                         )
@@ -630,6 +633,8 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
             capabilities = capabilities,
             authority = authority,
             resumeKeyStore = resumeKeyStore,
+            inFlightRegistry = inFlightRegistry,
+            diagnosticsLogger = diagnosticsLogger,
             delayMillis = delayMillis,
             nowMillis = nowMillis,
         )

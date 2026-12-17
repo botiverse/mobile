@@ -14,6 +14,8 @@ import build.raft.app.network.RaftRequestScheduler
 import build.raft.app.network.RaftByteStreamSink
 import build.raft.app.network.RaftTraceIds
 import build.raft.app.network.RaftUploadWireFacts
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -24,6 +26,7 @@ import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -260,7 +263,10 @@ class DirectAttachmentUploadNetworkContractTest {
         assertEquals(AttachmentId(AttachmentIdValue), uploaded.id)
         assertEquals(1, createdBodies.size)
         assertContains(createdBodies.single(), "\"transfer\":\"chunked\"")
-        assertContains(createdBodies.single(), "\"fileLastModifiedMs\":1700000000000")
+        assertFalse(
+            createdBodies.single().contains("fileLastModifiedMs"),
+            "mobile must omit fileLastModifiedMs on create even when acceptsFileLastModifiedMs is advertised",
+        )
         assertEquals(2, partUrlsCallCount)
         assertEquals(2, completeCallCount)
         // Verify exact byte slices for parts 1, 2, 3
@@ -281,6 +287,160 @@ class DirectAttachmentUploadNetworkContractTest {
             assertFalse(line.contains("secret-3"), "presigned URL leaked to diagnostics: $line")
         }
         assertNull(kv.getString("raft.chunkedUploadResumeKeys.v1"), "resume key must be cleared on completion")
+    }
+
+    @Test
+    fun chunkedPartPutsRunConcurrentlyThroughRealSharedRaftNetworkClientAndRequestScheduler() = runBlocking {
+        val concurrentUploadId = "00000000-0000-4000-8000-0000000000c2"
+        val partUrl1 = "https://r2.raft.test/concurrent/part-1?sig=conc-secret-1"
+        val partUrl2 = "https://r2.raft.test/concurrent/part-2?sig=conc-secret-2"
+        val partUrl3 = "https://r2.raft.test/concurrent/part-3?sig=conc-secret-3"
+        val payload = ByteArray(10) { idx -> (idx + 1).toByte() }
+        val lock = SynchronizedObject()
+        val diagnostics = mutableListOf<String>()
+        fun logLine(line: String) {
+            synchronized(lock) { diagnostics += line }
+        }
+
+        // 2-party barrier inside RaftHttpExecutor.executeBytes: if SharedRaftNetworkClient or
+        // RaftRequestScheduler serialized or coalesced part PUTs, the 1st party would time out
+        // waiting for the 2nd party to enter executeBytes simultaneously.
+        var inFlight = 0
+        var peakInFlight = 0
+        val firstPartEntered = CompletableDeferred<Unit>()
+        val bothPartsInFlight = CompletableDeferred<Unit>()
+        val kv = InMemoryRaftKeyValueStore()
+        val resumeStore = KeyValueChunkedUploadResumeKeyStore(kv, nowMillis = { 10_000L })
+
+        val executor =
+            object : RaftHttpExecutor {
+                override suspend fun execute(
+                    priority: RaftRequestPriority,
+                    url: String,
+                    method: String,
+                    headers: Map<String, String>,
+                    bodyText: String?,
+                    jsonBody: Boolean,
+                ): RaftHttpExecutorResponse =
+                    when {
+                        method == "GET" && url.endsWith("/attachments/upload-capabilities") ->
+                            response(
+                                body =
+                                    """{"directUploadEnabled":true,"directUploadThresholdBytes":8,"maxBytes":1048576,"sessionExpiresInSeconds":600,"chunkedUpload":{"minBytes":8,"partSizeBytes":4,"maxConcurrency":2,"sessionExpiresInSeconds":21600}}"""
+                            )
+                        method == "GET" && url.endsWith("/attachments/upload-sessions/channel-1/active") ->
+                            response(body = """{"uploads":[]}""")
+                        method == "POST" && url.endsWith("/attachments/upload-sessions") ->
+                            response(
+                                code = 201,
+                                body =
+                                    """{"uploadId":"$concurrentUploadId","attachmentId":"$AttachmentIdValue","state":"pending","expiresAt":"2027-09-02T06:00:00Z","chunked":{"partSizeBytes":4,"partCount":3,"maxConcurrency":2,"partUrlsExpireAt":"2027-09-02T01:00:00Z","parts":[{"partNumber":1,"url":"$partUrl1","headers":{"Content-Length":"4"}},{"partNumber":2,"url":"$partUrl2","headers":{"Content-Length":"4"}},{"partNumber":3,"url":"$partUrl3","headers":{"Content-Length":"2"}}]}}"""
+                            )
+                        method == "POST" && url.endsWith("/attachments/upload-sessions/$concurrentUploadId/complete") ->
+                            response(
+                                code = 200,
+                                body = """{"uploadId":"$concurrentUploadId","state":"completed","attachment":{"id":"$AttachmentIdValue","filename":"clip.mp4","mimeType":"video/mp4","sizeBytes":10}}"""
+                            )
+                        else -> error("unexpected request: $method $url")
+                    }
+
+                override suspend fun executeMultipart(
+                    priority: RaftRequestPriority,
+                    url: String,
+                    fields: Map<String, String>,
+                    files: List<MultipartFile>,
+                    headers: Map<String, String>,
+                    onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)?,
+                ): RaftHttpExecutorResponse = error("multipart unused")
+
+                override suspend fun executeBytes(
+                    priority: RaftRequestPriority,
+                    url: String,
+                    method: String,
+                    headers: Map<String, String>,
+                    bodyBytes: ByteArray,
+                    onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)?,
+                ): RaftHttpExecutorResponse {
+                    val currentInFlight =
+                        synchronized(lock) {
+                            inFlight += 1
+                            if (inFlight > peakInFlight) peakInFlight = inFlight
+                            inFlight
+                        }
+                    try {
+                        if (url == partUrl1 || url == partUrl2) {
+                            if (currentInFlight >= 2) {
+                                bothPartsInFlight.complete(Unit)
+                            } else {
+                                firstPartEntered.complete(Unit)
+                                withTimeout(5_000L) {
+                                    bothPartsInFlight.await()
+                                }
+                            }
+                        }
+                        onUploadProgress?.invoke(
+                            build.raft.app.network.RaftWireTransferProgress(
+                                bytesTransferred = bodyBytes.size.toLong(),
+                                bytesTotal = bodyBytes.size.toLong(),
+                            )
+                        )
+                        return response(code = 200, body = "")
+                    } finally {
+                        synchronized(lock) { inFlight -= 1 }
+                    }
+                }
+            }
+
+        val realScheduler = RaftRequestScheduler(logger = ::logLine)
+        val repository =
+            RealConversationRepository(
+                sessionStore = authenticatedSessionStore(),
+                networkClient = client(executor = executor, warningLogger = ::logLine, requestScheduler = realScheduler),
+                routeEnvironmentIdProvider = { ApiBaseUrl },
+            )
+        val operation =
+            requireNotNull(
+                repository.directAttachmentUploadOperation(
+                    expectedAuthority = expectedBinding(),
+                    diagnosticsLogger = ::logLine,
+                    resumeKeyStore = resumeStore,
+                )
+            )
+        val caps = assertIs<DataResult.Content<AttachmentUploadCapabilities>>(operation.capabilities()).data
+        val videoFile =
+            PlatformFile(
+                id = "local-concurrent-1",
+                fileName = "clip.mp4",
+                mimeType = "video/mp4",
+                sizeBytes = 10L,
+                bytes = payload,
+            )
+
+        val uploaded =
+            assertIs<DataResult.Content<Attachment>>(
+                operation.uploadOneThreadFile(
+                    channelId = ChannelId("channel-1"),
+                    file = videoFile,
+                    clientRequestId = "00000000-0000-4000-8000-000000000998",
+                    capabilities = caps,
+                )
+            ).data
+
+        assertEquals(AttachmentId(AttachmentIdValue), uploaded.id)
+        assertTrue(bothPartsInFlight.isCompleted, "two part PUTs must overlap inside RaftHttpExecutor")
+        assertEquals(2, peakInFlight, "maxConcurrency=2 must allow 2 concurrent part PUTs through real SharedRaftNetworkClient + RaftRequestScheduler")
+        val logSnapshot = synchronized(lock) { diagnostics.toList() }
+        assertTrue(
+            logSnapshot.any { it.contains("chunked_part_put_start") && it.contains("inFlight=2") },
+            "diagnostics must record overlapping part PUT start with inFlight=2: $logSnapshot",
+        )
+        assertTrue(
+            logSnapshot.count { it.contains("chunked_part_put_end") && it.contains("code=200") } == 3,
+            "diagnostics must record all 3 part PUT finishes: $logSnapshot",
+        )
+        logSnapshot.forEach { line ->
+            assertFalse(line.contains("conc-secret"), "presigned URL leaked to diagnostics: $line")
+        }
     }
 
     /**

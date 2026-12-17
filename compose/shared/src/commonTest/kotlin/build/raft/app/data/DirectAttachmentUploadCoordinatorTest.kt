@@ -140,14 +140,14 @@ class DirectAttachmentUploadCoordinatorTest {
         assertIs<DataResult.Content<DirectAttachmentUploadBatch>>(result)
         val req = gateway.createRequests.single()
         assertEquals("chunked", req.transfer)
-        assertEquals(1_700_000_000_000L, req.fileLastModifiedMs)
+        assertEquals(null, req.fileLastModifiedMs, "mobile omits fileLastModifiedMs even when server advertises it")
         // FakeGateway returned a single `upload` payload; coordinator fell back cleanly to single PUT.
         assertEquals(1, gateway.putCalls)
         assertEquals(1, gateway.completeCalls)
     }
 
     @Test
-    fun chunkedCreateOmitsFileLastModifiedMsWhenNotAcceptedOrNegative() = runBlocking {
+    fun chunkedCreateAlwaysOmitsFileLastModifiedMsOnMobile() = runBlocking {
         val gateway = FakeGateway()
         val noMtimeCaps =
             AttachmentUploadCapabilities(
@@ -169,14 +169,14 @@ class DirectAttachmentUploadCoordinatorTest {
         assertEquals("chunked", gateway.createRequests.last().transfer)
         assertEquals(null, gateway.createRequests.last().fileLastModifiedMs)
 
-        val negativeGateway = FakeGateway()
-        val negativeMtimeCaps = noMtimeCaps.copy(chunkedUpload = noMtimeCaps.chunkedUpload!!.copy(acceptsFileLastModifiedMs = true))
-        val pre1970 = file("local-2").copy(bytes = byteArrayOf(1, 2, 3, 4, 5), lastModifiedMillis = -100L)
+        val acceptsMtimeGateway = FakeGateway()
+        val acceptsMtimeCaps = noMtimeCaps.copy(chunkedUpload = noMtimeCaps.chunkedUpload!!.copy(acceptsFileLastModifiedMs = true))
+        val rePicked = file("local-2").copy(bytes = byteArrayOf(1, 2, 3, 4, 5), lastModifiedMillis = 1_700_000_999_000L)
         assertIs<DataResult.Content<DirectAttachmentUploadBatch>>(
-            coordinator(negativeGateway).uploadWithCapabilities(ChannelId("channel-1"), listOf(pre1970), negativeMtimeCaps)
+            coordinator(acceptsMtimeGateway).uploadWithCapabilities(ChannelId("channel-1"), listOf(rePicked), acceptsMtimeCaps)
         )
-        assertEquals("chunked", negativeGateway.createRequests.last().transfer)
-        assertEquals(null, negativeGateway.createRequests.last().fileLastModifiedMs)
+        assertEquals("chunked", acceptsMtimeGateway.createRequests.last().transfer)
+        assertEquals(null, acceptsMtimeGateway.createRequests.last().fileLastModifiedMs)
     }
 
     @Test
