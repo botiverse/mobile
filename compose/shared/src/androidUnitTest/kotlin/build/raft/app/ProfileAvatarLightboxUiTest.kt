@@ -24,6 +24,7 @@ import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.AppLocale
 import build.raft.app.data.DataResult
+import build.raft.app.data.EmptyReason
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.members.LocalRaftProfileAvatarSaver
 import build.raft.app.members.MembersAgentProfileHeader
@@ -433,7 +434,7 @@ class ProfileAvatarLightboxUiTest {
                         currentServerId = "server-1",
                         onUploadOwnAvatar = {
                             uploadCalls += 1
-                            DataResult.Empty()
+                            DataResult.Empty(EmptyReason.NoSettingsAvailable)
                         },
                     )
                 }
