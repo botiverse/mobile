@@ -133,9 +133,15 @@ import build.raft.app.AuthenticatedProductPager
 import build.raft.app.AuthenticatedProductRoute
 import build.raft.app.shell.LocalRaftLinkNavigator
 import build.raft.app.ProviderIconKey
+import androidx.compose.runtime.CompositionLocalProvider
 import build.raft.app.RaftAppAvatar
 import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftAvatarKind
+import build.raft.app.members.LocalRaftProfileAvatarSaver
+import build.raft.app.members.ProfileAvatarViewTrigger
+import build.raft.app.members.rememberBridgeProfileAvatarSaver
+import build.raft.app.members.rememberProfileAvatarApiBaseUrl
+import build.raft.app.members.resolveProfileAvatarImageCandidates
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
@@ -416,8 +422,10 @@ private fun SettingsAccountScreen() {
         }
     }
     val linkNavigator = LocalRaftLinkNavigator.current
+    val profileAvatarSaver = rememberBridgeProfileAvatarSaver(bridge, environment.storeScope)
     // A Settings search result opened this page at a setting: its row is brought into view and located.
     ProvideSettingsSearchLocator(pager.pageData.params) {
+    CompositionLocalProvider(LocalRaftProfileAvatarSaver provides profileAvatarSaver) {
     SettingsDetailShell(
         title = stringResource(Res.string.settings_account_title),
         subtitle = "",
@@ -556,6 +564,7 @@ private fun SettingsAccountScreen() {
                 )
             }
         )
+    }
     }
     }
 }
@@ -1160,6 +1169,27 @@ private fun SettingsProfileAvatar(
     humanAvatarBuilder: SettingsHumanAvatarBuilderUi?,
     onEvent: (String, String?) -> Unit
 ) {
+    val apiBaseUrl = rememberProfileAvatarApiBaseUrl()
+    val viewableAvatarUrls =
+        remember(profile.avatarUrl, apiBaseUrl) {
+            resolveProfileAvatarImageCandidates(
+                kind = RaftAvatarKind.Human,
+                avatarWireValue = profile.avatarUrl,
+                apiBaseUrl = apiBaseUrl,
+            )
+        }
+    val viewLightboxSpec =
+        remember(avatarCacheIdentity, profile.handle, profile.displayName, viewableAvatarUrls) {
+            if (viewableAvatarUrls.isNotEmpty()) {
+                HumanAvatarViewLightboxSpec(
+                    memberId = avatarCacheIdentity?.subject?.memberId ?: profile.handle.ifBlank { "self" },
+                    displayName = profile.displayName.ifBlank { profile.handle },
+                    imageUrls = viewableAvatarUrls,
+                )
+            } else {
+                null
+            }
+        }
     val avatarContent: @Composable () -> Unit = {
         Box(
             modifier = Modifier.size(51.dp),
@@ -1188,35 +1218,51 @@ private fun SettingsProfileAvatar(
             }
         }
     }
-    if (humanAvatarBuilder != null) {
-        HumanAvatarEditMenu(
-            avatarUrl = profile.avatarUrl,
-            busy = payload.avatarInProgress,
-            enabled = payload.canUploadAvatar,
-            onUpload = { onEvent("uploadAvatar", null) },
-            builderUi = humanAvatarBuilder,
-            anchorIdentity = "settings-account-avatar",
-            avatar = avatarContent,
-        )
-    } else {
-        val actionLabel = stringResource(Res.string.member_action_choose_avatar)
-        val uploadingLabel = stringResource(Res.string.settings_common_uploading_avatar)
-        Box(
-            modifier =
-                Modifier
-                    // raft-ui Avatar lg (web AvatarSlot "profile-tile"): 51dp.
-                    .size(51.dp)
-                    .semantics { contentDescription = if (payload.avatarInProgress) uploadingLabel else actionLabel }
-                    // raw-click: an avatar face; the app's press wash draws over it, where raftClickable's
-                    // overlay would sit behind the opaque avatar.
-                    .clickable(
-                        enabled = payload.canUploadAvatar && !payload.avatarInProgress,
-                        onClickLabel = actionLabel,
-                        role = Role.Button,
-                    ) { onEvent("uploadAvatar", null) },
-            contentAlignment = Alignment.Center
-        ) {
-            avatarContent()
+    when {
+        !payload.canUploadAvatar -> {
+            if (viewableAvatarUrls.isNotEmpty() && !payload.avatarInProgress) {
+                ProfileAvatarViewTrigger(
+                    memberId = avatarCacheIdentity?.subject?.memberId ?: profile.handle.ifBlank { "self" },
+                    displayName = profile.displayName.ifBlank { profile.handle },
+                    imageUrls = viewableAvatarUrls,
+                    avatar = avatarContent,
+                )
+            } else {
+                avatarContent()
+            }
+        }
+        humanAvatarBuilder != null || viewLightboxSpec != null -> {
+            HumanAvatarEditMenu(
+                avatarUrl = profile.avatarUrl,
+                busy = payload.avatarInProgress,
+                enabled = payload.canUploadAvatar,
+                onUpload = { onEvent("uploadAvatar", null) },
+                builderUi = humanAvatarBuilder,
+                anchorIdentity = "settings-account-avatar",
+                viewLightbox = viewLightboxSpec,
+                avatar = avatarContent,
+            )
+        }
+        else -> {
+            val actionLabel = stringResource(Res.string.member_action_choose_avatar)
+            val uploadingLabel = stringResource(Res.string.settings_common_uploading_avatar)
+            Box(
+                modifier =
+                    Modifier
+                        // raft-ui Avatar lg (web AvatarSlot "profile-tile"): 51dp.
+                        .size(51.dp)
+                        .semantics { contentDescription = if (payload.avatarInProgress) uploadingLabel else actionLabel }
+                        // raw-click: an avatar face; the app's press wash draws over it, where raftClickable's
+                        // overlay would sit behind the opaque avatar.
+                        .clickable(
+                            enabled = payload.canUploadAvatar && !payload.avatarInProgress,
+                            onClickLabel = actionLabel,
+                            role = Role.Button,
+                        ) { onEvent("uploadAvatar", null) },
+                contentAlignment = Alignment.Center
+            ) {
+                avatarContent()
+            }
         }
     }
 }

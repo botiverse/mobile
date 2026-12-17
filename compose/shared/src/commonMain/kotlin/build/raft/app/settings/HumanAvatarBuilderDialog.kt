@@ -59,6 +59,8 @@ import build.raft.app.raftCaptureLiveRootAnchor
 import build.raft.app.raftHumanPixelAvatarArgb
 import build.raft.app.randomRaftHumanPixelAvatarRecipe
 import build.raft.app.readRaftHumanPixelAvatarRecipe
+import build.raft.app.members.ProfileAvatarViewTriggerTag
+import build.raft.app.members.RaftProfileAvatarLightbox
 import build.raft.app.resources.*
 import build.raft.app.serializeRaftHumanPixelAvatarRecipe
 import build.raft.app.withOption
@@ -140,10 +142,20 @@ internal fun humanAvatarBuilderHasChanges(
     return serializeRaftHumanPixelAvatarRecipe(stored) != serializeRaftHumanPixelAvatarRecipe(draftRecipe)
 }
 
+internal data class HumanAvatarViewLightboxSpec(
+    val memberId: String,
+    val displayName: String,
+    val imageUrls: List<String>,
+)
+
 /**
  * Your own avatar edit menu (web `HumanAvatarEditMenu.tsx`, behind `human_avatar_builder_v0`):
- * tapping the avatar opens a menu with "Upload a photo" and (when [builderUi] is non-null)
- * "Build an avatar", which opens [HumanAvatarBuilderDialog].
+ * - Without a custom uploaded photo ([viewLightbox] null/empty): tapping the avatar opens the menu
+ *   with "Upload a photo" and (when [builderUi] is non-null) "Build an avatar".
+ * - With a custom uploaded photo ([viewLightbox] non-empty): tapping the avatar opens the
+ *   full-screen image viewer first (`view_then_edit`), and tapping "Change" inside the viewer
+ *   closes it and triggers the edit flow (the upload/build menu when both exist, direct upload
+ *   when only upload exists, or the builder dialog when only the builder exists).
  */
 @Composable
 internal fun HumanAvatarEditMenu(
@@ -154,34 +166,53 @@ internal fun HumanAvatarEditMenu(
     builderUi: SettingsHumanAvatarBuilderUi?,
     modifier: Modifier = Modifier,
     anchorIdentity: String = "human-avatar-edit",
+    viewLightbox: HumanAvatarViewLightboxSpec? = null,
     avatar: @Composable () -> Unit,
 ) {
     val anchorRef = remember(anchorIdentity) { RaftLiveRootAnchorRef(identity = anchorIdentity) }
     var menuAnchor by remember { mutableStateOf<RaftPopoverAnchor?>(null) }
     var builderOpen by remember { mutableStateOf(false) }
+    val activeViewLightbox = viewLightbox?.takeIf { it.imageUrls.isNotEmpty() }
+    var lightboxOpen by remember(activeViewLightbox) { mutableStateOf(false) }
     LaunchedEffect(builderUi == null) {
         if (builderUi == null) builderOpen = false
     }
-    val triggerLabel =
+    val editTriggerLabel =
         if (busy) {
             stringResource(Res.string.settings_common_uploading_avatar)
         } else {
             stringResource(Res.string.avatar_edit_trigger)
         }
+    val viewTriggerLabel = stringResource(Res.string.member_action_view_avatar)
     val uploadLabel = stringResource(Res.string.avatar_edit_upload)
     val buildLabel = stringResource(Res.string.avatar_edit_build)
-    val canOpenMenu = enabled && !busy && (onUpload != null || builderUi != null)
+    val canOpenEditFlow = enabled && !busy && (onUpload != null || builderUi != null)
+    val opensViewerFirst = activeViewLightbox != null && !busy
+    val triggerEnabled = opensViewerFirst || canOpenEditFlow
+    val triggerLabel = if (opensViewerFirst) viewTriggerLabel else editTriggerLabel
+    val triggerTag = if (opensViewerFirst) ProfileAvatarViewTriggerTag else HumanAvatarEditTriggerTag
     val triggerSource = rememberRaftInteractionSource()
+
+    fun launchEditFlow() {
+        if (!canOpenEditFlow) return
+        when {
+            onUpload != null && builderUi != null ->
+                menuAnchor = anchorRef.resolve(RaftPopoverLocalPoint.BottomStart)
+            onUpload != null -> onUpload()
+            builderUi != null -> builderOpen = true
+        }
+    }
 
     Box(
         modifier =
             modifier
                 .raftCaptureLiveRootAnchor(anchorRef)
-                .testTag(HumanAvatarEditTriggerTag)
+                .testTag(triggerTag)
                 .semantics { contentDescription = triggerLabel }
                 .raftClickable(
-                    enabled = canOpenMenu,
+                    enabled = triggerEnabled,
                     role = Role.Button,
+                    onClickLabel = triggerLabel,
                     shape = RoundedCornerShape(RaftRadius.Sticker),
                     // The avatar's own look: no clip (it cut the Xl hard shadow and the dark
                     // die-cut ring), and the press darkens the face ([RaftAvatarTrigger]).
@@ -189,7 +220,11 @@ internal fun HumanAvatarEditMenu(
                     interactionSource = triggerSource,
                     clipToShape = false,
                     onClick = {
-                        menuAnchor = anchorRef.resolve(RaftPopoverLocalPoint.BottomStart)
+                        if (opensViewerFirst) {
+                            lightboxOpen = true
+                        } else {
+                            menuAnchor = anchorRef.resolve(RaftPopoverLocalPoint.BottomStart)
+                        }
                     },
                 ),
         contentAlignment = Alignment.Center,
@@ -198,7 +233,7 @@ internal fun HumanAvatarEditMenu(
     }
 
     val anchor = menuAnchor
-    if (anchor != null && canOpenMenu) {
+    if (anchor != null && canOpenEditFlow) {
         val items =
             buildList {
                 if (onUpload != null) {
@@ -234,6 +269,16 @@ internal fun HumanAvatarEditMenu(
             onDismiss = { menuAnchor = null },
             verticalOffset = 6.dp,
             showDividers = false,
+        )
+    }
+
+    if (lightboxOpen && activeViewLightbox != null) {
+        RaftProfileAvatarLightbox(
+            memberId = activeViewLightbox.memberId,
+            displayName = activeViewLightbox.displayName,
+            imageUrls = activeViewLightbox.imageUrls,
+            onDismiss = { lightboxOpen = false },
+            onChangeAvatar = if (canOpenEditFlow) ({ launchEditFlow() }) else null,
         )
     }
 

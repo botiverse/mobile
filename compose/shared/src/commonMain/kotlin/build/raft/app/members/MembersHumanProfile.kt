@@ -348,6 +348,15 @@ private fun MembersHumanProfileSummary(
         resolvedAvatarWireValue ?: remember(member.avatar, member.gravatarHash, member.kind, member.id) {
             member.avatarWireValueForAvatarSlot()
         }
+    val apiBaseUrl = rememberProfileAvatarApiBaseUrl()
+    val viewableAvatarUrls =
+        remember(effectiveAvatarUrl, apiBaseUrl) {
+            resolveProfileAvatarImageCandidates(
+                kind = build.raft.app.RaftAvatarKind.Human,
+                avatarWireValue = effectiveAvatarUrl,
+                apiBaseUrl = apiBaseUrl,
+            )
+        }
     val canEditOwnAvatar = isSelf && departure == null && (onUploadOwnAvatar != null || onSaveOwnAvatarRecipe != null)
     val avatarUploadFailedFallback = stringResource(Res.string.avatar_builder_save_failed)
     Column(
@@ -414,6 +423,16 @@ private fun MembersHumanProfileSummary(
                             )
                         },
                     anchorIdentity = "member-self-avatar-${member.id.value}",
+                    viewLightbox =
+                        if (viewableAvatarUrls.isNotEmpty()) {
+                            build.raft.app.settings.HumanAvatarViewLightboxSpec(
+                                memberId = member.id.value,
+                                displayName = member.displayName.ifBlank { member.handle },
+                                imageUrls = viewableAvatarUrls,
+                            )
+                        } else {
+                            null
+                        },
                 ) {
                     androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
                         MembersStickerAvatar(member, RaftAvatarSize.Xl, memberAvatarResolver)
@@ -438,7 +457,13 @@ private fun MembersHumanProfileSummary(
                     }
                 }
             } else {
-                MembersStickerAvatar(member, RaftAvatarSize.Xl, memberAvatarResolver)
+                ProfileAvatarViewTrigger(
+                    memberId = member.id.value,
+                    displayName = member.displayName.ifBlank { member.handle },
+                    imageUrls = viewableAvatarUrls,
+                ) {
+                    MembersStickerAvatar(member, RaftAvatarSize.Xl, memberAvatarResolver)
+                }
             }
             Column(modifier = Modifier.weight(1f)) {
                 // raft-ui PanelTitle: the name reads the same in the head and the body.
