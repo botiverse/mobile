@@ -6019,9 +6019,9 @@
     <string name="settings_computers_owner_transfer">Transferir propietario</string>
     <string name="settings_computers_owner_make_mine">Hacerla mía</string>
     <string name="settings_computers_owner_make_mine_failed">No se pudo hacer tuya esta computadora. Inténtalo de nuevo.</string>
-    <string name="settings_computers_private_network_title">Acceso a red privada</string>
-    <string name="settings_computers_private_network_description">Los agentes en esta Computer pueden acceder a estas Apps en direcciones privadas porque su propietario es propietario o administrador de este servidor.</string>
-    <string name="settings_computers_private_network_not_applied">Los agentes en esta Computer no pueden acceder a estas Apps en direcciones privadas. Para ello se necesita un propietario, configurado en esta página, que sea propietario o administrador de este servidor.</string>
+    <string name="settings_computers_private_network_title">Acceso a la red privada</string>
+    <string name="settings_computers_private_network_description">Los agentes de esta computadora pueden acceder a estas apps en direcciones privadas, porque su Propietario es propietario o administrador de este servidor.</string>
+    <string name="settings_computers_private_network_not_applied">Los agentes de esta computadora no pueden acceder a estas apps en direcciones privadas. Para ello hace falta un Propietario, definido en esta página, que sea propietario o administrador de este servidor.</string>
     <string name="settings_computers_private_network_ranges">Rangos de direcciones: %1$s</string>
     <string name="settings_computers_private_network_allowed_by">Permitido por %1$s el %2$s.</string>
     <string name="settings_computers_private_network_allowed_on">Permitido el %1$s.</string>
@@ -7830,7 +7830,7 @@
     <string name="task_handoff_reason_failed">No se pudo asignar la tarea. Inténtalo de nuevo.</string>
     <string name="task_handoff_reason_answers_label">Respuestas que puede elegir (opcional)</string>
     <string name="task_handoff_reason_answer_label">Respuesta %1$d</string>
-    <string name="task_handoff_reason_add_answer">Añadir respuesta</string>
+    <string name="task_handoff_reason_add_answer">Agregar respuesta</string>
     <string name="task_handoff_reason_remove_answer">Quitar respuesta %1$d</string>
     <string name="task_handoff_reason_answers_need_reason">Di qué esperas de esa persona, para que las respuestas tengan una pregunta.</string>
     <string name="task_handback_answers_label">Responder y devolver a %1$s</string>
@@ -8492,7 +8492,7 @@
     <string name="message_ui_chart_truncated">Se muestran las primeras %1$d de %2$d filas.</string>
     <string name="thread_otter_title">Stickers</string>
     <string name="thread_otter_star">Guardar</string>
-    <string name="thread_otter_unstar">Quitar</string>
+    <string name="thread_otter_unstar">Quitar de favoritos</string>
     <string name="thread_otter_caption">Añade texto (opcional)</string>
     <string name="thread_otter_hint">Toca para enviar · Mantén pulsado para editar</string>
     <string name="thread_otter_edit">Añadir texto</string>

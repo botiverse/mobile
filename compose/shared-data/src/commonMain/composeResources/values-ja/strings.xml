@@ -3875,7 +3875,7 @@
     <string name="settings_computers_runtime_auth_error_rejected">%1$s がログインを受け付けませんでした。もう一度お試しください。</string>
     <string name="settings_computers_runtime_auth_error_not_logged_in">ログインは終わりましたが、%1$s はまだログインしていません。もう一度お試しください。</string>
     <string name="settings_computers_runtime_auth_devin_error_not_logged_in">%2$s 上で既存の %1$s ログインを検証できなかったか、ログインが完了しませんでした。先にログアウトして古いアカウントを消去してから、もう一度お試しください。</string>
-    <string name="settings_computers_runtime_auth_devin_signed_out_retry">%2$s の %1$s からログアウトしました。もう一度お試しください。</string>
+    <string name="settings_computers_runtime_auth_devin_signed_out_retry">%2$s の %1$s からログアウトしました。新しいアカウントでログインするには、もう一度お試しください。</string>
     <string name="settings_computers_runtime_auth_error_interaction_failed">%1$s がこのページでは表示できない操作を求めました。コンピューター上で直接ログインしてください。</string>
     <string name="settings_computers_runtime_auth_error_process_failed">ログインが終わる前に %1$s が停止しました。もう一度お試しください。</string>
     <string name="settings_computers_runtime_auth_sign_out_title">%1$s からログアウトしますか？</string>
@@ -6241,10 +6241,10 @@
     <string name="settings_computers_owner_make_mine">自分のものにする</string>
     <string name="settings_computers_owner_make_mine_failed">このコンピューターを自分のものにできませんでした。もう一度お試しください。</string>
     <string name="settings_computers_private_network_title">プライベートネットワークアクセス</string>
-    <string name="settings_computers_private_network_description">この Computer のオーナーはこのサーバーのオーナーまたは管理者であるため、この Computer 上の Agent はプライベートアドレス経由でこれらのアプリにアクセスできます。</string>
-    <string name="settings_computers_private_network_not_applied">この Computer 上の Agent はプライベートアドレス経由でこれらのアプリにアクセスできません。このページで設定するオーナーが、このサーバーのオーナーまたは管理者である必要があります。</string>
+    <string name="settings_computers_private_network_description">このコンピューターのオーナーがこのサーバーのオーナーまたは管理者であるため、このコンピューター上のエージェントはプライベートアドレスでこれらのアプリにアクセスできます。</string>
+    <string name="settings_computers_private_network_not_applied">このコンピューター上のエージェントは、プライベートアドレスでこれらのアプリにアクセスできません。アクセスするには、このページで設定するオーナーが、このサーバーのオーナーまたは管理者である必要があります。</string>
     <string name="settings_computers_private_network_ranges">アドレス範囲：%1$s</string>
-    <string name="settings_computers_private_network_allowed_by">%2$s に %1$s が許可しました。</string>
+    <string name="settings_computers_private_network_allowed_by">%1$s が %2$s に許可しました。</string>
     <string name="settings_computers_private_network_allowed_on">%1$s に許可されました。</string>
     <string name="settings_computers_owner_dialog_title">オーナーを移す</string>
     <string name="settings_computers_owner_dialog_description">Raft は %1$s のオーナーとして 1 人を記録します。誰にするかを選ぶか、オーナーなしの公開にしてください。</string>
@@ -8474,7 +8474,7 @@
     <string name="voice_call_record_copy_turn">発言をコピー</string>
     <string name="voice_call_record_copied_turn">発言をコピーしました</string>
     <string name="message_ui_frame_label">生成されたビュー</string>
-    <string name="message_ui_frame_by">作成: %1$s</string>
+    <string name="message_ui_frame_by">作成：%1$s</string>
     <string name="message_ui_frame_description">%1$s が生成したビューです。Raft の一部ではありません。</string>
     <string name="message_ui_view_source">ソースを表示</string>
     <string name="message_ui_source_title">%1$s のビューのソース</string>
@@ -8482,13 +8482,13 @@
     <string name="message_ui_unsupported">このビューは新しい形式を使用しています。表示するにはアプリをアップデートしてください。</string>
     <string name="message_ui_failed">このビューは表示できませんでした。</string>
     <string name="message_ui_interactive_hint">Web版またはデスクトップ版で操作できます。</string>
-    <string name="message_ui_chart_invalid">グラフを描画できません: %1$s</string>
+    <string name="message_ui_chart_invalid">グラフを描画できません：%1$s</string>
     <string name="message_ui_chart_kind_line">折れ線グラフ</string>
     <string name="message_ui_chart_kind_bar">棒グラフ</string>
     <string name="message_ui_chart_kind_area">面グラフ</string>
     <string name="message_ui_chart_summary_one">%2$s の%1$s、%3$d 行</string>
     <string name="message_ui_chart_summary_other">%2$s の%1$s、%3$d 行</string>
-    <string name="message_ui_chart_mark">%1$s、%2$s: %3$s</string>
+    <string name="message_ui_chart_mark">%1$s、%2$s：%3$s</string>
     <string name="message_ui_chart_category">カテゴリー</string>
     <string name="message_ui_chart_truncated">%2$d 行のうち最初の %1$d 行を表示しています。</string>
     <string name="thread_otter_title">スタンプ</string>
@@ -8497,7 +8497,7 @@
     <string name="thread_otter_caption">ひと言を追加（任意）</string>
     <string name="thread_otter_hint">タップで送信・長押しで編集</string>
     <string name="thread_otter_edit">文字を入れる</string>
-    <string name="thread_otter_pose">ラッコ %1$d</string>
+    <string name="thread_otter_pose">カワウソ %1$d</string>
     <string name="thread_otter_original">元の画像を表示</string>
     <string name="thread_otter_saved">お気に入りの表情</string>
 </resources>
