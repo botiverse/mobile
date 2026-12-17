@@ -1,6 +1,8 @@
 package build.raft.app.markdown
 
 import build.raft.designsystem.text.LocalRaftTextAutospace
+import build.raft.designsystem.text.RaftTextAutospace
+import build.raft.designsystem.text.prewarm
 import build.raft.designsystem.text.raftAutospaceBaseEm
 import build.raft.designsystem.text.raftAutospacedOrNull
 import build.raft.designsystem.text.withRaftAutospace
@@ -53,6 +55,7 @@ import kotlin.concurrent.Volatile
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import build.raft.app.base.Utils
 import build.raft.designsystem.tokens.RaftOpacity
 import build.raft.designsystem.tokens.RaftUiComponentTokens
@@ -1743,9 +1746,12 @@ private object RaftMarkdownTextProvider : TextProvider {
             if (linkDrag == null) {
                 onTextLayout
             } else {
-                { result ->
-                    linkDrag.second.layout = result
-                    onTextLayout?.invoke(result)
+                val entry = linkDrag.second
+                remember(entry, onTextLayout) {
+                    { result ->
+                        entry.layout = result
+                        onTextLayout?.invoke(result)
+                    }
                 }
             }
         val findQuery = LocalRaftMarkdownFindQuery.current
@@ -1772,8 +1778,12 @@ private object RaftMarkdownTextProvider : TextProvider {
                 style = resolvedStyle
             )
         } else {
+            val displayText =
+                remember(autospaced, text, findQuery, bodyClick) {
+                    (autospaced ?: AnnotatedString(text)).withRaftMarkdownFindMarks(findQuery).withRaftMarkdownBodyClick(bodyClick)
+                }
             KuiklyText(
-                text = (autospaced ?: AnnotatedString(text)).withRaftMarkdownFindMarks(findQuery).withRaftMarkdownBodyClick(bodyClick),
+                text = displayText,
                 modifier = textModifier,
                 color = color,
                 fontSize = fontSize,
@@ -1789,7 +1799,7 @@ private object RaftMarkdownTextProvider : TextProvider {
                 maxLines = maxLines,
                 minLines = minLines,
                 inlineContent = emptyMap(),
-                onTextLayout = textLayout ?: {},
+                onTextLayout = textLayout ?: EmptyRaftMarkdownTextLayout,
                 style = resolvedStyle
             )
         }
@@ -2031,6 +2041,37 @@ private object RaftMarkdownTextProvider : TextProvider {
             } else {
                 Modifier
             }
+        // Keep KuiklyText's onTextLayout identity-stable across recompositions when the caller's
+        // onTextLayout hasn't changed so unchanged autospaced paragraphs never invalidate
+        // TextAnnotatedStringNode measurement/draw. When hover/preview/drag helpers are recreated
+        // with layout=null while displayText stays unchanged, replay the last matching layout
+        // result in SideEffect so those helpers never stay stuck at layout=null.
+        val layoutCallbackHolder = remember { RaftMarkdownRichTextLayoutHolder() }
+        SideEffect {
+            layoutCallbackHolder.onLayout = { result ->
+                layoutCallbackHolder.lastResult = result
+                if (!inlineDecorations.isEmpty) decorationLayout = result
+                mentionCards?.layout = result
+                appLinkCards?.layout = result
+                linkHoverStatus?.layout = result
+                linkDrag?.second?.layout = result
+                linkLongPressText.layout = result
+                resolvedOnTextLayout(result)
+            }
+            val cachedLayout = layoutCallbackHolder.lastResult
+            if (cachedLayout != null && cachedLayout.layoutInput.text == displayText) {
+                if (!inlineDecorations.isEmpty && decorationLayout == null) decorationLayout = cachedLayout
+                if (mentionCards != null && mentionCards.layout == null) mentionCards.layout = cachedLayout
+                if (appLinkCards != null && appLinkCards.layout == null) appLinkCards.layout = cachedLayout
+                if (linkHoverStatus != null && linkHoverStatus.layout == null) linkHoverStatus.layout = cachedLayout
+                if (linkDrag != null && linkDrag.second.layout == null) linkDrag.second.layout = cachedLayout
+                if (linkLongPressText.layout == null) linkLongPressText.layout = cachedLayout
+            }
+        }
+        val stableOnTextLayout: (TextLayoutResult) -> Unit =
+            remember(layoutCallbackHolder, onTextLayout) {
+                { result -> layoutCallbackHolder.onLayout(result) }
+            }
         // Screen readers and node finders read the source's characters (including raw math source),
         // not the layout-only gap or collapsed placeholder characters.
         val semanticsModifier = remember(resolvedText) { Modifier.raftMarkdownReadableSemantics(resolvedText) }
@@ -2059,15 +2100,7 @@ private object RaftMarkdownTextProvider : TextProvider {
                 maxLines = maxLines,
                 minLines = minLines,
                 inlineContent = resolvedInlineContent,
-                onTextLayout = { result ->
-                    if (!inlineDecorations.isEmpty) decorationLayout = result
-                    mentionCards?.layout = result
-                    appLinkCards?.layout = result
-                    linkHoverStatus?.layout = result
-                    linkDrag?.second?.layout = result
-                    linkLongPressText.layout = result
-                    resolvedOnTextLayout(result)
-                },
+                onTextLayout = stableOnTextLayout,
                 style = layoutStyle
             )
         }
@@ -2625,7 +2658,8 @@ internal data class RaftMarkdownPreparseResult(
 
 internal suspend fun prepareRaftMarkdownFullRendererBodies(
     bodies: List<String>,
-    maxBodies: Int = RaftMarkdownDefaultPreparseLimit
+    maxBodies: Int = RaftMarkdownDefaultPreparseLimit,
+    autospace: RaftTextAutospace? = null,
 ): RaftMarkdownPreparseResult {
     if (bodies.isEmpty() || maxBodies <= 0) {
         return RaftMarkdownPreparseResult(
@@ -2635,21 +2669,30 @@ internal suspend fun prepareRaftMarkdownFullRendererBodies(
             scheduledCount = 0
         )
     }
-    // Offload pure markdown normalization and HTML-literal escaping (both backed by lock-guarded
-    // caches) onto Dispatchers.Default, while keeping MarkdownParseResultCache access inside
-    // prepareMarkdownContent on the caller/Compose dispatcher (prepareMarkdownContent already
-    // offloads parsing itself onto RaftMarkdownParseDispatcher).
+    // Offload pure markdown normalization, HTML-literal escaping and autospace span pre-warming
+    // (all backed by lock-guarded caches) onto Dispatchers.Default, while keeping
+    // MarkdownParseResultCache access inside prepareMarkdownContent on the caller/Compose
+    // dispatcher (prepareMarkdownContent already offloads parsing itself onto
+    // RaftMarkdownParseDispatcher).
     val contents =
         withContext(Dispatchers.Default) {
-            bodies
-                .asSequence()
-                .mapNotNull { body ->
+            val prepared =
+                bodies
+                    .asSequence()
+                    .mapNotNull { body ->
+                        ensureActive()
+                        body.preparedRaftMarkdownFullRendererContentOrNull()
+                    }
+                    .distinct()
+                    .take(maxBodies)
+                    .toList()
+            if (autospace != null) {
+                prepared.forEach { content ->
                     ensureActive()
-                    body.preparedRaftMarkdownFullRendererContentOrNull()
+                    prewarmRaftMarkdownAutospace(content.sourceContent, autospace)
                 }
-                .distinct()
-                .take(maxBodies)
-                .toList()
+            }
+            prepared
         }
     val claim = RaftMarkdownPreparseWarmCache.claim(contents)
     val pendingRelease = claim.contents.toMutableSet()
@@ -2699,6 +2742,80 @@ internal fun raftMarkdownPreparedBody(body: String): String =
     RaftMarkdownPreparedBodyCache.getOrPut(body) {
         body.normalizeThreadMarkdownBody()
     }.first
+
+/**
+ * Pre-warms the shared autospace span cache off the main thread for non-code paragraphs in
+ * [sourceContent]. Skips fenced code blocks (` ``` ` / `~~~`) so code never populates the prose
+ * cache, and splits paragraphs on blank lines so both single-paragraph and multi-paragraph bodies
+ * hit the cache when composed.
+ */
+internal fun prewarmRaftMarkdownAutospace(
+    sourceContent: String,
+    autospace: RaftTextAutospace,
+): Int {
+    if (sourceContent.length < 2) return 0
+    // Fast common case: single-line body with no code fence.
+    if (!sourceContent.contains('\n') && !sourceContent.contains("```") && !sourceContent.contains("~~~")) {
+        val trimmed = sourceContent.trim()
+        return if (trimmed.length >= 2 && autospace.prewarm(trimmed)) 1 else 0
+    }
+    var warmed = 0
+    var activeFenceChar = '\u0000'
+    var activeFenceLen = 0
+    val paragraph = StringBuilder()
+    fun flushParagraph() {
+        if (paragraph.isEmpty()) return
+        val text = paragraph.toString().trim()
+        paragraph.setLength(0)
+        if (text.length >= 2 && autospace.prewarm(text)) warmed++
+    }
+    val lines = sourceContent.split('\n')
+    for (i in lines.indices) {
+        val rawLine = lines[i]
+        val line = if (rawLine.endsWith('\r')) rawLine.dropLast(1) else rawLine
+        val trimmedStart = line.trimStart()
+        val fenceChar =
+            when {
+                trimmedStart.startsWith("```") -> '`'
+                trimmedStart.startsWith("~~~") -> '~'
+                else -> '\u0000'
+            }
+        if (fenceChar != '\u0000') {
+            var runLen = 0
+            while (runLen < trimmedStart.length && trimmedStart[runLen] == fenceChar) runLen++
+            val rest = trimmedStart.substring(runLen)
+            if (activeFenceChar == '\u0000') {
+                // CommonMark: backtick fence info strings cannot contain backticks (excludes inline ```foo```).
+                if (fenceChar != '`' || !rest.contains('`')) {
+                    flushParagraph()
+                    activeFenceChar = fenceChar
+                    activeFenceLen = runLen
+                    continue
+                }
+            } else if (fenceChar == activeFenceChar && runLen >= activeFenceLen && rest.isBlank()) {
+                activeFenceChar = '\u0000'
+                activeFenceLen = 0
+                continue
+            }
+        }
+        if (activeFenceChar != '\u0000') continue
+        if (line.isBlank()) {
+            flushParagraph()
+        } else {
+            if (paragraph.isNotEmpty()) paragraph.append('\n')
+            paragraph.append(line)
+        }
+    }
+    flushParagraph()
+    return warmed
+}
+
+private val EmptyRaftMarkdownTextLayout: (TextLayoutResult) -> Unit = {}
+
+private class RaftMarkdownRichTextLayoutHolder {
+    var onLayout: (TextLayoutResult) -> Unit = EmptyRaftMarkdownTextLayout
+    var lastResult: TextLayoutResult? = null
+}
 
 private const val RaftMarkdownDefaultPreparseLimit = 20
 
