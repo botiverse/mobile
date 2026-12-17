@@ -865,9 +865,18 @@ internal fun ThreadRouteEventHandler.handleOpenMarkdownRef(action: String, itemI
                                 }
                             } finally {
                                 finishMarkdownReferencePending(markdownPendingToken)
+                                val diagnosticSuffix =
+                                    if (resolveOutcome == "other_server") {
+                                        " surfaceKind=${renderedThread.surfaceKind}" +
+                                            " channelKind=${renderedThread.channelKind}" +
+                                            " parentKind=${renderedThread.parentChannelKind.orEmpty()}" +
+                                            " hasMembers=${renderedThread.members.isNotEmpty()}"
+                                    } else {
+                                        ""
+                                    }
                                 bridge.log(
                                     "thread_markdown_ref_resolve result=$resolveOutcome label=${itemId.take(32)} " +
-                                        "durationMs=${resolveStartedAt.elapsedNow().inWholeMilliseconds}"
+                                        "durationMs=${resolveStartedAt.elapsedNow().inWholeMilliseconds}$diagnosticSuffix"
                                 )
                             }
                         }

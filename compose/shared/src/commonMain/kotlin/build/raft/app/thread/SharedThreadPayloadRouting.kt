@@ -4,6 +4,7 @@ import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.settings.buildStandaloneConversationThreadLaunchPayload
 import build.raft.app.buildThreadLaunchConversationIdentity
 import build.raft.app.data.DataResult
+import build.raft.app.data.HomeChannelRow
 import build.raft.app.data.HomeSnapshot
 import build.raft.app.data.RaftAgentLounges
 import build.raft.app.data.agentLoungeConversationRow
@@ -606,6 +607,17 @@ internal fun resolveMarkdownChannelConversation(
         }
     }
 
+    val surfaceJoint =
+        if (requiredKind != ConversationKind.DirectMessage) {
+            home.findSurfaceJointChannel(
+                currentPayload = currentPayload,
+                channelLookupKey = key,
+                requiredKind = requiredKind,
+            )
+        } else {
+            null
+        }
+
     if (requiredKind != ConversationKind.DirectMessage) {
         when (
             val authority =
@@ -621,9 +633,10 @@ internal fun resolveMarkdownChannelConversation(
         ) {
             is MarkdownRefAuthority.CrossServer -> {
                 // slock #18644 (threadRefRouteForReader / findJointTaskRefChannel): a ref authored
-                // on another server names that server's channel. Match only an active joint copy
-                // where that server names the channel so; never match a same-named non-joint local
-                // channel.
+                // on another server names that server's channel. Match an active joint copy where
+                // that server names the channel so; else fall back to the joint surface this
+                // message is on if the ref names it by any active server's name (slock #19387).
+                // Never match a same-named non-joint local channel.
                 return home.channels
                     .map { it.toConversationSummary() }
                     .filter { conversation ->
@@ -632,12 +645,15 @@ internal fun resolveMarkdownChannelConversation(
                     }
                     .distinctBy { it.messageStreamChannelId().value }
                     .singleOrNull()
+                    ?: surfaceJoint
             }
             MarkdownRefAuthority.UnknownOnJointSurface -> {
-                // Web `threadRefAuthorityUnavailable` (MessageItem.tsx:2380-2384): on a joint
-                // surface whose author origin is not yet known, fail closed instead of falling
-                // back to a local channel or an unrelated server's joint channel.
-                return null
+                // #proj-mobile:#709 / #triage:#901: on a joint surface whose author origin is not
+                // yet known (e.g. cold open before roster/directory hydrates, or unmatched message),
+                // still resolve a ref naming the current joint channel itself (by its local name or
+                // any active `jointServers[].channelName`). Fail closed for every other channel so
+                // unrelated local or peer channels are never misrouted.
+                return surfaceJoint
             }
             MarkdownRefAuthority.SameServer -> Unit
         }
@@ -658,6 +674,11 @@ internal fun resolveMarkdownChannelConversation(
             }
             .distinctBy { it.messageStreamChannelId().value }
     matches.singleOrNull()?.let { return it }
+    // slock #19387: a same-server author on a joint surface writing another active server's name
+    // for that same joint channel opens the reader's copy when no local channel bears that name.
+    if (requiredKind != ConversationKind.DirectMessage && matches.isEmpty() && surfaceJoint != null) {
+        return surfaceJoint
+    }
     // Web `findDmByPeer` resolves a bare human/agent twin name to the first
     // matching DM in list order. Other alias collisions still fail closed.
     return if (directMessagePeerRef != null &&
@@ -679,6 +700,56 @@ private sealed interface MarkdownRefAuthority {
     ) : MarkdownRefAuthority
 
     data object UnknownOnJointSurface : MarkdownRefAuthority
+}
+
+internal fun HomeSnapshot.isJointMarkdownSurface(
+    currentPayload: RaftThreadScreenPayload?,
+): Boolean =
+    currentPayload != null && (
+        currentPayload.channelKind.equals("joint", ignoreCase = true) ||
+            currentPayload.parentChannelKind.equals("joint", ignoreCase = true) ||
+            surfaceJointChannelRow(currentPayload) != null
+        )
+
+private fun HomeSnapshot.surfaceJointChannelRow(
+    currentPayload: RaftThreadScreenPayload?,
+): HomeChannelRow? {
+    if (currentPayload == null) return null
+    val surfaceChannelId =
+        currentPayload.parentChannelId?.takeIf { it.isNotBlank() }
+            ?: currentPayload.streamChannelId?.takeIf { it.isNotBlank() }
+            ?: currentPayload.sourceThreadId?.takeIf { it.isNotBlank() }
+    val payloadJointChannelId = currentPayload.jointChannelId?.takeIf { it.isNotBlank() }
+    return when {
+        surfaceChannelId != null ->
+            channels.firstOrNull { candidate ->
+                candidate.kind == ConversationKind.Joint &&
+                    (candidate.channelId.value == surfaceChannelId || candidate.threadId.value == surfaceChannelId)
+            }
+        payloadJointChannelId != null ->
+            channels.firstOrNull { candidate ->
+                candidate.kind == ConversationKind.Joint &&
+                    candidate.jointChannelId == payloadJointChannelId
+            }
+        else -> null
+    }
+}
+
+private fun HomeSnapshot.findSurfaceJointChannel(
+    currentPayload: RaftThreadScreenPayload?,
+    channelLookupKey: String,
+    requiredKind: ConversationKind?,
+): ConversationSummary? {
+    val row = surfaceJointChannelRow(currentPayload) ?: return null
+    if (requiredKind != null && row.kind != requiredKind) return null
+    val summary = row.toConversationSummary()
+    val matchesSelf =
+        summary.name.markdownChannelLookupKey() == channelLookupKey ||
+            summary.jointServers.any { server ->
+                server.id in summary.activeJointServerIds &&
+                    server.channelName?.markdownChannelLookupKey() == channelLookupKey
+            }
+    return summary.takeIf { matchesSelf }
 }
 
 private fun ConversationSummary.matchesJointChannelPeerName(
@@ -716,10 +787,7 @@ private fun inferMarkdownRefAuthority(
         }
     }
     if (currentPayload == null) return MarkdownRefAuthority.SameServer
-    val isJointSurface =
-        currentPayload.channelKind.equals("joint", ignoreCase = true) ||
-            currentPayload.parentChannelKind.equals("joint", ignoreCase = true)
-    if (!isJointSurface) return MarkdownRefAuthority.SameServer
+    if (!home.isJointMarkdownSurface(currentPayload)) return MarkdownRefAuthority.SameServer
     val allMessages = currentPayload.messages + listOfNotNull(currentPayload.originMessage)
     // Prefer the exact tapped message identified by `actionId`. At runtime, `RaftMarkdownBody`
     // prefixes inline tag IDs with `scope.toRaftMarkdownInlineContentIdPrefix()` (`"slock-$scope:..."`),
@@ -942,26 +1010,10 @@ private fun ConversationSummary.markdownDirectMessagePeerAliases(
 internal fun HomeSnapshot.knownMarkdownChannelNames(
     currentPayload: RaftThreadScreenPayload? = null,
 ): List<String> {
-    val isJointSurface =
-        currentPayload != null && (
-            currentPayload.channelKind.equals("joint", ignoreCase = true) ||
-                currentPayload.parentChannelKind.equals("joint", ignoreCase = true)
-            )
-    val surfaceChannelId =
-        currentPayload?.let { payload ->
-            payload.parentChannelId?.takeIf { it.isNotBlank() }
-                ?: payload.streamChannelId?.takeIf { it.isNotBlank() }
-                ?: payload.sourceThreadId?.takeIf { it.isNotBlank() }
-        }
+    val surfaceJointRow = surfaceJointChannelRow(currentPayload)
+    val isJointSurface = isJointMarkdownSurface(currentPayload)
     val surfacePeerServerIds: Set<String>? =
-        if (isJointSurface && surfaceChannelId != null) {
-            channels.firstOrNull { row ->
-                row.kind == ConversationKind.Joint &&
-                    (row.channelId?.value == surfaceChannelId || row.threadId.value == surfaceChannelId)
-            }?.activeJointServerIds?.filterTo(mutableSetOf()) { it != server.id.value }
-        } else {
-            null
-        }
+        surfaceJointRow?.activeJointServerIds?.filterTo(mutableSetOf()) { it != server.id.value }
     return buildList {
         channels.forEach { conversation ->
             conversation.name.trim().takeIf { it.isNotBlank() }?.let(::add)
