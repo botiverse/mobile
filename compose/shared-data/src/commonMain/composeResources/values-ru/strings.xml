@@ -1094,6 +1094,7 @@
     <string name="channel_settings_collapse_detail">Сообщения выше области предпросмотра сворачиваются под кнопку «Показать полностью». Отключите, чтобы в этом канале длинные сообщения всегда были видны целиком.</string>
     <string name="channel_settings_collapse_detail_dm">Сообщения выше области предпросмотра сворачиваются под кнопку «Показать полностью». Отключите, чтобы в этом чате длинные сообщения всегда были видны целиком.</string>
     <string name="channel_settings_slack_title">Подключение к Slack</string>
+    <string name="channel_settings_slack_channel_label">Канал Slack</string>
     <string name="channel_settings_slack_detail">При желании свяжите этот канал Raft с одним свободным каналом Slack.</string>
     <string name="channel_settings_slack_not_connected">Не подключать к Slack</string>
     <string name="channel_settings_slack_channel">#%1$s</string>

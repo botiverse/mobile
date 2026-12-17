@@ -4,22 +4,28 @@ import build.raft.app.resources.*
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.ThreadActivityOpenSeedSource
+import build.raft.app.thread.ThreadAuthorTapAction
 import build.raft.app.thread.activitySeedAuthorName
+import build.raft.app.thread.isExternalThreadAuthor
 import build.raft.app.thread.isRetracted
 import build.raft.app.thread.isSystemMessage
 import build.raft.app.thread.key
 import build.raft.app.thread.resolveThreadRouteIdentity
 import build.raft.app.thread.threadActivityOpenSeedMessages
+import build.raft.app.thread.threadAuthorTapAction
 import build.raft.app.thread.threadOlderMessagesStatusSpec
 import build.raft.app.thread.withActivityOpenSeed
 import build.raft.app.thread.withDurableTimelineOverlay
 import build.raft.app.data.InboxItem
+import build.raft.app.data.parseSharedInboxRow
 import build.raft.app.model.ChannelId
 import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MessageId
 import build.raft.app.network.sync.ReplyPreview
 import build.raft.app.resolveThreadRouteIdentity
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -280,6 +286,114 @@ class ThreadActivityOpenSeedIdentityTest {
             )
         val jumped = newerLive.withDurableTimelineOverlay(olderJump)
         assertEquals(listOf("m-15"), jumped.messages.map { it.id })
+    }
+
+    @Test
+    fun slackBridgedThreadRepliesFromActivitySeedImmediatelyOnFrameOne() {
+        // #proj-mobile:#82: Slack-bridged replies arrive in Activity's `latestReplies` with
+        // `senderType = "external_projection"` (and external apps as `third_party_app`). Dropping
+        // them left the thread timeline blank until the canonical HTTP fetch returned.
+        val diagnostics = mutableListOf<String>()
+        val rawInboxRow =
+            Json.parseToJsonElement(
+                """
+                {
+                  "kind": "thread",
+                  "channelId": "thread-1",
+                  "channelName": "slack-ops",
+                  "threadChannelId": "thread-1",
+                  "parentChannelId": "channel-1",
+                  "parentMessageId": "p1",
+                  "parentMessagePreview": "Slack root post",
+                  "parentMessageSenderId": "ext-root-1",
+                  "parentMessageSenderType": "external_projection",
+                  "latestActivityMessageId": "r-slack-2",
+                  "latestActivityPreview": "Second reply from Slack",
+                  "lastActivityAt": "2026-12-17T06:02:00Z",
+                  "latestActivitySenderId": "",
+                  "latestActivitySenderName": "Bob (Slack)",
+                  "latestActivitySenderType": "external_projection",
+                  "replyCount": 2,
+                  "latestReplies": [
+                    {
+                      "messageId": "r-slack-1",
+                      "seq": 10,
+                      "preview": "First reply from Slack",
+                      "senderId": "ext-u1",
+                      "senderType": "external_projection",
+                      "senderName": "Alice",
+                      "senderDisplayName": "Alice (Slack)",
+                      "senderAvatarUrl": "https://cdn.example/alice.png",
+                      "createdAt": "2026-12-17T06:01:00Z"
+                    },
+                    {
+                      "messageId": "r-slack-2",
+                      "seq": 11,
+                      "preview": "Second reply from Slack",
+                      "senderId": "",
+                      "senderType": "external_projection",
+                      "senderName": "Bob (Slack)",
+                      "createdAt": "2026-12-17T06:02:00Z"
+                    },
+                    {
+                      "messageId": "r-app-3",
+                      "seq": 12,
+                      "preview": "Alert from PagerDuty",
+                      "senderId": "u-a",
+                      "senderType": "third_party_app",
+                      "senderName": "PagerDuty",
+                      "createdAt": "2026-12-17T06:03:00Z"
+                    }
+                  ]
+                }
+                """.trimIndent()
+            ).jsonObject
+
+        val parsed = requireNotNull(parseSharedInboxRow(rawInboxRow, diagnostics::add))
+        assertTrue(diagnostics.isEmpty(), "external_projection must not log unknown-type diagnostics: $diagnostics")
+        assertEquals(MemberKind.External, parsed.parentMessageSenderKind)
+        assertEquals(MemberKind.External, parsed.latestActivitySenderKind)
+        assertEquals(listOf("r-slack-1", "r-slack-2", "r-app-3"), parsed.latestReplies.map { it.messageId })
+
+        // Even when Raft member/activity name tables contain a colliding id (or blank key), external
+        // replies keep their carried external display name and never get marked `isOwn = true`.
+        val seeded =
+            seed(
+                source(parsed, senderNames = mapOf("ext-u1" to "Wrong Raft User", "u-a" to "Me", "" to "Blank Collision")),
+                replyRoute(),
+                memberNames = mapOf("ext-u1" to "Wrong Member", "u-a" to "Artin", "" to "Blank Member"),
+            )
+        assertEquals(listOf("r-slack-1", "r-slack-2", "r-app-3"), seeded.map { it.id })
+        assertEquals("external", seeded[0].authorKind)
+        assertEquals("Alice (Slack)", seeded[0].authorName)
+        assertEquals("https://cdn.example/alice.png", seeded[0].avatarWireValue)
+        assertFalse(seeded[0].isOwn)
+        assertTrue(seeded[0].isExternalThreadAuthor())
+        assertEquals(ThreadAuthorTapAction.ExternalHint, seeded[0].threadAuthorTapAction())
+
+        // Blank external senderId stays empty (never a synthetic id) so canonical merge hydrates cleanly.
+        assertEquals("external", seeded[1].authorKind)
+        assertEquals("", seeded[1].authorId)
+        assertEquals("Bob (Slack)", seeded[1].authorName)
+        assertFalse(seeded[1].isOwn)
+        assertTrue(seeded[1].isExternalThreadAuthor())
+        assertEquals(ThreadAuthorTapAction.ExternalHint, seeded[1].threadAuthorTapAction())
+
+        // Third-party app replies parsed through InboxParser also seed as external, keeping carried name.
+        assertEquals("external", seeded[2].authorKind)
+        assertEquals("PagerDuty", seeded[2].authorName)
+        assertFalse(seeded[2].isOwn)
+
+        // External latest-activity row whose senderId collides with principalId also stays external & not own.
+        val externalLatestRow =
+            threadRow(senderId = "u-a", senderKind = MemberKind.External).copy(
+                latestActivitySenderName = "Slack App",
+                latestReplies = emptyList(),
+            )
+        val latestSeed = seed(source(externalLatestRow), replyRoute(), memberNames = mapOf("u-a" to "Artin")).single()
+        assertEquals("external", latestSeed.authorKind)
+        assertEquals("Slack App", latestSeed.authorName)
+        assertFalse(latestSeed.isOwn)
     }
 
     private fun seed(

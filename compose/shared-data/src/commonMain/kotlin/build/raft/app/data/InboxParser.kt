@@ -633,7 +633,8 @@ private fun WireInboxItem.toThreadDomain(diagnostics: (String) -> Unit): InboxIt
  * (channelService.ts) and the `thread:updated` `latestReply` message payload. `external_projection` is a
  * Slack-bridge reply; dropping it hid every Slack thread reply from the inline replies.
  */
-@RaftCoreInternalApi val ReplyPreviewWireSenderTypes: Set<String> = setOf("user", "agent", "system", "external_projection")
+@RaftCoreInternalApi val ReplyPreviewWireSenderTypes: Set<String> =
+    setOf("user", "agent", "system", "external_projection", "third_party_app")
 
 private fun WireThreadReplyPreview.toDomain(): ReplyPreview? {
     val cleanMessageId = messageId.trim().takeIf { it.isNotBlank() } ?: return null

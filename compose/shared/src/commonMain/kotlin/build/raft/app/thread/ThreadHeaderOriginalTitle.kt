@@ -67,7 +67,6 @@ import build.raft.app.members.RaftMemberAvatarResolver
 import build.raft.app.model.MemberKind
 import build.raft.app.MemberKindWireContract
 import build.raft.app.parsedMemberKindOrNull
-import build.raft.app.projectedMemberKindOrNull
 import build.raft.app.origin
 import build.raft.app.post
 import build.raft.app.rememberExternalAuthorFallbackName
@@ -167,7 +166,7 @@ internal fun resolveThreadHeaderOriginal(
         messageId = origin.id,
         sender = sender,
         text = text,
-        senderKind = origin.authorKind.projectedMemberKindOrNull(),
+        senderKind = origin.authorKind.parsedMemberKindOrNull(MemberKindWireContract.ProjectedMessageAuthor),
         senderId = origin.authorId.takeIf { it.isNotBlank() },
         senderAvatarWireValue = origin.avatarWireValue,
     )

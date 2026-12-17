@@ -1094,6 +1094,7 @@
     <string name="channel_settings_collapse_detail">超過預覽高度的訊息會收合，需按「展開全文」才會完整顯示。關閉後，此頻道一律顯示完整訊息。</string>
     <string name="channel_settings_collapse_detail_dm">超過預覽高度的訊息會收合，需按「展開全文」才會完整顯示。關閉後，此對話一律顯示完整訊息。</string>
     <string name="channel_settings_slack_title">連結到 Slack</string>
+    <string name="channel_settings_slack_channel_label">Slack 頻道</string>
     <string name="channel_settings_slack_detail">可選擇將此 Raft 頻道與一個可用的 Slack 頻道配對。</string>
     <string name="channel_settings_slack_not_connected">不要連結 Slack</string>
     <string name="channel_settings_slack_channel">#%1$s</string>

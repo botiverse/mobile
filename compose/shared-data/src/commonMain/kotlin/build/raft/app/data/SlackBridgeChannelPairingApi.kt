@@ -32,10 +32,33 @@ import kotlinx.serialization.json.Json
 
 @RaftCoreInternalApi const val SLACK_BRIDGE_STAGE_HEALTH: String = "health"
 
+@RaftCoreInternalApi val SLACK_BRIDGE_REQUIRED_PREFLIGHT_CHECK_IDS: List<String> =
+    listOf("oauth", "endpoint", "scope", "audience")
+
+/**
+ * Matches server `requireManager` (`slackBridgeProvisioningControlPlane.ts`): only server owners
+ * and admins can list unpaired Slack channels or mutate Slack Bridge channel pairs.
+ */
+@RaftCoreInternalApi fun isSlackBridgeManageRole(role: String?): Boolean {
+    val normalized = role?.trim()?.lowercase()
+    return normalized == "owner" || normalized == "admin"
+}
+
 @Serializable
 @RaftCoreInternalApi data class SlackBridgeProvisioningWireResponse(
     val protocolVersion: Int,
     val snapshot: SlackBridgeSnapshotWire,
+)
+
+@Serializable
+@RaftCoreInternalApi data class SlackBridgeRawHealthBindingWire(
+    val id: String = "",
+    val state: String = "",
+)
+
+@Serializable
+@RaftCoreInternalApi data class SlackBridgeRawHealthWire(
+    val bindings: List<SlackBridgeRawHealthBindingWire> = emptyList(),
 )
 
 @Serializable
@@ -45,6 +68,7 @@ import kotlinx.serialization.json.Json
     val slackChannels: List<SlackBridgeSlackChannelWire> = emptyList(),
     val channelPairs: List<SlackBridgeChannelPairWire> = emptyList(),
     val preflight: SlackBridgePreflightWire? = null,
+    val rawHealth: SlackBridgeRawHealthWire? = null,
 )
 
 @Serializable
@@ -64,7 +88,34 @@ import kotlinx.serialization.json.Json
 )
 
 @Serializable
-@RaftCoreInternalApi data class SlackBridgePreflightWire(val state: String)
+@RaftCoreInternalApi data class SlackBridgePreflightCheckWire(
+    val id: String,
+    val state: String,
+)
+
+@Serializable
+@RaftCoreInternalApi data class SlackBridgePreflightWire(
+    val state: String,
+    val checks: List<SlackBridgePreflightCheckWire> = emptyList(),
+) {
+    /**
+     * Web `isSlackBridgePreflightPassed`: the aggregate state is not authority by itself; enable
+     * fails closed unless the closed required check set (`oauth`, `endpoint`, `scope`, `audience`)
+     * is present, unique, and entirely passed.
+     */
+    fun isPassed(): Boolean {
+        if (state != "passed") return false
+        if (checks.size != SLACK_BRIDGE_REQUIRED_PREFLIGHT_CHECK_IDS.size) return false
+        val byId = HashMap<String, String>(checks.size)
+        for (check in checks) {
+            if (check.id !in SLACK_BRIDGE_REQUIRED_PREFLIGHT_CHECK_IDS || byId.containsKey(check.id)) {
+                return false
+            }
+            byId[check.id] = check.state
+        }
+        return SLACK_BRIDGE_REQUIRED_PREFLIGHT_CHECK_IDS.all { byId[it] == "passed" }
+    }
+}
 
 @Serializable
 @RaftCoreInternalApi data class SlackBridgeChannelPairBody(val raftChannelId: String, val slackChannelId: String)
@@ -152,8 +203,14 @@ data class ChannelSlackBridgeState(
     visibility: String = "",
 ): ChannelSlackBridgeState? {
     if (stage != SLACK_BRIDGE_STAGE_HEALTH) return null
+    val normalizedRaftChannelId = raftChannelId.trim()
     val pairedBySlackId = channelPairs.associate { it.slackChannelId to it.raftChannelId }
-    val currentPair = channelPairs.firstOrNull { it.raftChannelId == raftChannelId }
+    val currentPair =
+        if (normalizedRaftChannelId.isEmpty()) {
+            null
+        } else {
+            channelPairs.firstOrNull { it.raftChannelId == normalizedRaftChannelId }
+        }
     return ChannelSlackBridgeState(
         options =
             slackChannels.map { channel ->
@@ -162,7 +219,7 @@ data class ChannelSlackBridgeState(
                     slackChannelId = channel.id,
                     name = channel.name,
                     membershipRequired = channel.isMember != true,
-                    pairedElsewhere = pairedRaft != null && pairedRaft != raftChannelId,
+                    pairedElsewhere = pairedRaft != null && (normalizedRaftChannelId.isEmpty() || pairedRaft != normalizedRaftChannelId),
                     privacyClass = channel.privacyClass?.trim()?.lowercase()?.takeIf { it == "public" || it == "private" },
                 )
             },
@@ -257,7 +314,12 @@ data class ChannelSlackBridgeState(
      * unchanged; else remove the channel's current pair (by its binding epoch), then, for a new
      * pick, save the whole set plus the new pair, run preflight (it must pass) and enable.
      */
-    suspend fun apply(channelId: ChannelId, visibility: String, selectedSlackChannelId: String?): DataResult<ChannelSlackBridgeState?> {
+    suspend fun apply(
+        channelId: ChannelId,
+        visibility: String,
+        selectedSlackChannelId: String?,
+        ensureEnabled: Boolean = false,
+    ): DataResult<ChannelSlackBridgeState?> {
         var snapshot =
             when (val loaded = load()) {
                 is DataResult.Content -> loaded.data
@@ -271,10 +333,18 @@ data class ChannelSlackBridgeState(
                 is DataResult.Empty -> return failure("slack_bridge_load_failed")
             }
         val currentPair = snapshot.channelPairs.firstOrNull { it.raftChannelId == channelId.value }
-        if (currentPair?.slackChannelId == selectedSlackChannelId || (currentPair == null && selectedSlackChannelId == null)) {
+        val samePair = currentPair?.slackChannelId == selectedSlackChannelId
+        // A newly added pair can leave `stage == "health"` when another channel is already active
+        // while `rawHealth.bindings` still holds a `paused` binding waiting on preflight/enable.
+        val hasPausedBinding =
+            snapshot.rawHealth?.bindings?.any { it.state.equals("paused", ignoreCase = true) } == true
+        if (
+            (samePair && snapshot.stage == SLACK_BRIDGE_STAGE_HEALTH && !hasPausedBinding && !ensureEnabled) ||
+            (currentPair == null && selectedSlackChannelId == null)
+        ) {
             return DataResult.Content(snapshot.toChannelSlackBridgeState(channelId.value, visibility))
         }
-        if (currentPair != null) {
+        if (currentPair != null && !samePair) {
             val epoch = currentPair.bindingEpoch ?: return failure(SLACK_BRIDGE_BINDING_UNAVAILABLE)
             snapshot =
                 mutate("DELETE", "slack-bridge/provisioning/channel-pairs") {
@@ -284,13 +354,15 @@ data class ChannelSlackBridgeState(
                 }.contentOrReturn { return it }
         }
         if (selectedSlackChannelId != null) {
-            val pairs =
-                snapshot.channelPairs.map { SlackBridgeChannelPairBody(it.raftChannelId, it.slackChannelId) } +
-                    SlackBridgeChannelPairBody(channelId.value, selectedSlackChannelId)
-            mutate("PUT", "slack-bridge/provisioning/channel-pairs") { encodeSlackBridgeChannelPairs(pairs) }
-                .contentOrReturn { return it }
+            if (!samePair) {
+                val pairs =
+                    snapshot.channelPairs.map { SlackBridgeChannelPairBody(it.raftChannelId, it.slackChannelId) } +
+                        SlackBridgeChannelPairBody(channelId.value, selectedSlackChannelId)
+                mutate("PUT", "slack-bridge/provisioning/channel-pairs") { encodeSlackBridgeChannelPairs(pairs) }
+                    .contentOrReturn { return it }
+            }
             val preflight = mutate("POST", "slack-bridge/provisioning/preflight") { null }.contentOrReturn { return it }
-            if (preflight.preflight?.state != "passed") return failure(SLACK_BRIDGE_PREFLIGHT_FAILED)
+            if (preflight.preflight?.isPassed() != true) return failure(SLACK_BRIDGE_PREFLIGHT_FAILED)
             snapshot = mutate("POST", "slack-bridge/provisioning/enable") { null }.contentOrReturn { return it }
         }
         return DataResult.Content(snapshot.toChannelSlackBridgeState(channelId.value, visibility))

@@ -23,6 +23,7 @@ class SlackBridgeChannelPairingApiTest {
         stage: String = "health",
         pairs: String = "",
         preflight: String = "null",
+        bindings: String = "",
     ): String =
         """{"protocolVersion":1,"snapshot":{"stage":"$stage","workspaceName":"Botiverse",""" +
             """"raftChannels":[{"id":"raft-1","name":"triage"},{"id":"raft-2","name":"general"}],""" +
@@ -31,7 +32,7 @@ class SlackBridgeChannelPairingApiTest {
             """{"id":"C3","name":"secret","privacyClass":"private","isMember":true},""" +
             """{"id":"C4","name":"random","privacyClass":"public","isMember":false}],""" +
             """"channelPairs":[$pairs],"preflight":$preflight,""" +
-            """"rawHealth":{"install":null,"credential":null,"bindings":[],"audiences":[],"lastVerifiedAt":null,""" +
+            """"rawHealth":{"install":null,"credential":null,"bindings":[$bindings],"audiences":[],"lastVerifiedAt":null,""" +
             """"agentMentionSync":null,"failingSurface":null}},"oauthAuthority":null}"""
 
     private val passedPreflight =
@@ -250,6 +251,103 @@ class SlackBridgeChannelPairingApiTest {
             assertEquals(case.expectedKey, err.errorPresentation().key, "status=${case.status} presentation key")
             assertNull(err.errorPresentation().rawServerMessage, "status=${case.status} rawServerMessage")
         }
+    }
+
+    @Test
+    fun createChannelSnapshotMarksAllExistingPairsAsPairedElsewhere() {
+        val snapshot =
+            parseSlackBridgeProvisioning(
+                provisioning(
+                    pairs =
+                        """{"raftChannelId":"raft-1","slackChannelId":"C1","bindingEpoch":3},""" +
+                            """{"raftChannelId":"","slackChannelId":"C2","bindingEpoch":4}"""
+                )
+            )!!
+        val state = snapshot.toChannelSlackBridgeState(raftChannelId = "", visibility = "public")!!
+        assertNull(state.pairedSlackChannelId)
+        assertEquals(true, state.options.single { it.slackChannelId == "C1" }.pairedElsewhere)
+        assertEquals(true, state.options.single { it.slackChannelId == "C2" }.pairedElsewhere)
+        assertEquals(false, state.options.single { it.slackChannelId == "C3" }.pairedElsewhere)
+        assertEquals(true, isSlackBridgeManageRole("owner"))
+        assertEquals(true, isSlackBridgeManageRole("Admin"))
+        assertEquals(false, isSlackBridgeManageRole("member"))
+        assertEquals(false, isSlackBridgeManageRole("guest"))
+        assertEquals(false, isSlackBridgeManageRole(null))
+    }
+
+    @Test
+    fun preflightMustContainAllFourRequiredPassedChecksToEnable() = runBlocking {
+        val incomplete = """{"state":"passed","checks":[{"id":"oauth","state":"passed"},{"id":"endpoint","state":"passed"},{"id":"scope","state":"passed"}]}"""
+        val network =
+            FakeNetwork(
+                mapOf(
+                    "GET slack-bridge/provisioning" to provisioning(),
+                    "PUT slack-bridge/provisioning/channel-pairs" to provisioning(stage = "preflight"),
+                    "POST slack-bridge/provisioning/preflight" to provisioning(stage = "preflight", preflight = incomplete),
+                )
+            )
+
+        val result = SlackBridgeChannelPairingRepository(network, ServerId("server-1")).apply(ChannelId("raft-1"), "public", "C1")
+
+        assertEquals(SLACK_BRIDGE_PREFLIGHT_FAILED, assertIs<DataResult.Error>(result).error.code)
+        assertEquals(false, network.calls.contains("POST slack-bridge/provisioning/enable"))
+    }
+
+    @Test
+    fun applyRetryAfterPartialPairSaveResumesAtPreflightAndEnable() = runBlocking {
+        val savedPair = """{"raftChannelId":"raft-new","slackChannelId":"C1","bindingEpoch":1}"""
+        val network =
+            FakeNetwork(
+                mapOf(
+                    "GET slack-bridge/provisioning" to provisioning(stage = "preflight", pairs = savedPair),
+                    "POST slack-bridge/provisioning/preflight" to provisioning(stage = "enable", pairs = savedPair, preflight = passedPreflight),
+                    "POST slack-bridge/provisioning/enable" to provisioning(stage = "health", pairs = savedPair, preflight = passedPreflight),
+                )
+            )
+
+        val result = SlackBridgeChannelPairingRepository(network, ServerId("server-1")).apply(ChannelId("raft-new"), "public", "C1")
+
+        assertEquals("C1", assertIs<DataResult.Content<ChannelSlackBridgeState?>>(result).data?.pairedSlackChannelId)
+        assertEquals(
+            listOf(
+                "GET slack-bridge/provisioning",
+                "POST slack-bridge/provisioning/preflight",
+                "POST slack-bridge/provisioning/enable",
+            ),
+            network.calls,
+        )
+    }
+
+    @Test
+    fun applyRetryWhenStageRemainsHealthWithPausedNewBindingStillRunsPreflightAndEnable() = runBlocking {
+        // When another channel is already active, adding a new pair leaves `stage == "health"`
+        // while `rawHealth.bindings` still holds the new pair in `state == "paused"` until
+        // `POST /enable` succeeds. Retry must NOT short-circuit and leave the pair paused.
+        val pairs =
+            """{"raftChannelId":"raft-1","slackChannelId":"C1","bindingEpoch":1},""" +
+                """{"raftChannelId":"raft-new","slackChannelId":"C2","bindingEpoch":1}"""
+        val mixedBindings = """{"id":"b1","state":"active"},{"id":"b2","state":"paused"}"""
+        val activeBindings = """{"id":"b1","state":"active"},{"id":"b2","state":"active"}"""
+        val network =
+            FakeNetwork(
+                mapOf(
+                    "GET slack-bridge/provisioning" to provisioning(stage = "health", pairs = pairs, preflight = passedPreflight, bindings = mixedBindings),
+                    "POST slack-bridge/provisioning/preflight" to provisioning(stage = "health", pairs = pairs, preflight = passedPreflight, bindings = mixedBindings),
+                    "POST slack-bridge/provisioning/enable" to provisioning(stage = "health", pairs = pairs, preflight = passedPreflight, bindings = activeBindings),
+                )
+            )
+
+        val result = SlackBridgeChannelPairingRepository(network, ServerId("server-1")).apply(ChannelId("raft-new"), "public", "C2")
+
+        assertEquals("C2", assertIs<DataResult.Content<ChannelSlackBridgeState?>>(result).data?.pairedSlackChannelId)
+        assertEquals(
+            listOf(
+                "GET slack-bridge/provisioning",
+                "POST slack-bridge/provisioning/preflight",
+                "POST slack-bridge/provisioning/enable",
+            ),
+            network.calls,
+        )
     }
 
     private class FakeNetwork(

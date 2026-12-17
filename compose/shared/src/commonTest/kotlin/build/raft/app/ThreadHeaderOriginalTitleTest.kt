@@ -116,6 +116,26 @@ class ThreadHeaderOriginalTitleTest {
     }
 
     @Test
+    fun anExternalSendersFaceKindIsPreservedOnSlackRootedOrigin() {
+        val slackOrigin =
+            origin(
+                body = "Slack parent message",
+                authorName = "Alice (Slack)",
+                authorHandle = "alice",
+                externalAuthor =
+                    ExternalMessageAuthor(
+                        provider = "slack",
+                        externalUserId = "U12345",
+                        displayName = "Alice from Slack",
+                    ),
+            ).copy(authorId = "ext-proj-1", authorKind = "external")
+        val shown = resolve(slackOrigin) as ThreadHeaderOriginal.Shown
+        assertEquals(MemberKind.External, shown.senderKind)
+        assertEquals("Alice from Slack", shown.sender)
+        assertEquals("Slack parent message", shown.text)
+    }
+
+    @Test
     fun onlyAPermissionRefusalMakesTheParentUnavailable() {
         assertEquals(ThreadHeaderOriginal.Unavailable, resolve(null, originStatus = "error", originErrorCode = "server_forbidden"))
         // A plain 404 (not found, or not readable: the context route answers both alike) or a network

@@ -1094,6 +1094,7 @@
     <string name="channel_settings_collapse_detail">Mensagens mais altas que a área de pré-visualização ficam recolhidas atrás de um botão “Mostrar mais”. Desative para sempre exibir as mensagens completas neste canal.</string>
     <string name="channel_settings_collapse_detail_dm">Mensagens mais altas que a área de pré-visualização ficam recolhidas atrás de um botão “Mostrar mais”. Desative para sempre exibir as mensagens completas nesta conversa.</string>
     <string name="channel_settings_slack_title">Conectar ao Slack</string>
+    <string name="channel_settings_slack_channel_label">Canal do Slack</string>
     <string name="channel_settings_slack_detail">Se quiser, vincule este canal do Raft a um canal disponível do Slack.</string>
     <string name="channel_settings_slack_not_connected">Não conectar ao Slack</string>
     <string name="channel_settings_slack_channel">#%1$s</string>

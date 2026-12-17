@@ -1026,7 +1026,7 @@ private fun ThreadMessageCardContent(
     val authorFacts =
         rememberRaftMemberAuthorFacts(
             memberModelLabelResolver,
-            message.authorId.takeIf { message.externalAuthor == null && !message.authorKind.equals("system", ignoreCase = true) },
+            message.authorId.takeIf { !message.isExternalThreadAuthor() && !message.authorKind.equals("system", ignoreCase = true) },
         )
     // Settings > Appearance "Show member descriptions" (web #14653): off, no description here.
     val showSenderDescription =
@@ -1053,7 +1053,7 @@ private fun ThreadMessageCardContent(
             memberAvatarResolver = memberAvatarResolver,
             kind = message.authorKind.projectedMemberKindOrNull(),
             memberId = message.authorId,
-            enabled = memberAvatarResolver.jointSurface && message.externalAuthor == null
+            enabled = memberAvatarResolver.jointSurface && !message.isExternalThreadAuthor()
         )
     val effectiveAuthorMessage = message.withJointAuthorDeletedAt(jointAuthor)
     val agentStatus =
@@ -1159,7 +1159,7 @@ private fun ThreadMessageCardContent(
             rememberRaftMemberAvatarWireValue(memberAvatarResolver, message.authorId)
         ) ?: jointAuthor?.renderedAvatarWireValue()
     val authorAvatarPending =
-        message.externalAuthor == null &&
+        !message.isExternalThreadAuthor() &&
             avatarWireValue.isNullOrBlank() &&
             rememberRaftMemberAvatarPending(
                 memberAvatarResolver = memberAvatarResolver,
@@ -1770,7 +1770,7 @@ private fun ThreadMessageCardContent(
                             avatarLabel = message.threadAvatarName(),
                             avatarKind = message.threadAvatarKind(),
                             avatarWireValue =
-                                if (message.externalAuthor != null) message.avatarWireValue else avatarWireValue,
+                                if (message.isExternalThreadAuthor()) message.avatarWireValue else avatarWireValue,
                             avatarPending = authorAvatarPending,
                             avatarDiagnostics = avatarDiagnostics,
                             cacheSubject =
@@ -2779,7 +2779,7 @@ private fun ThreadMessageAuthorBadge(label: String) {
  */
 private fun RaftThreadMessageItem.threadAvatarKind(): RaftAvatarKind =
     when {
-        externalAuthor != null -> RaftAvatarKind.Labeled
+        isExternalThreadAuthor() -> RaftAvatarKind.Labeled
         isThreadAgentAuthor() -> RaftAvatarKind.Agent
         else -> RaftAvatarKind.Human
     }

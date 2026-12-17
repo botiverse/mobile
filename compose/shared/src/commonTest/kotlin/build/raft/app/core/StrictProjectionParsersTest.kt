@@ -62,6 +62,14 @@ class StrictProjectionParsersTest {
             MemberKind.Agent,
             "agent".parsedMemberKindOrNull(MemberKindWireContract.InboxActor),
         )
+        assertEquals(
+            MemberKind.External,
+            "external_projection".parsedMemberKindOrNull(MemberKindWireContract.InboxActor),
+        )
+        assertEquals(
+            MemberKind.External,
+            "third_party_app".parsedMemberKindOrNull(MemberKindWireContract.InboxActor),
+        )
         listOf("human", "member").forEach { wire ->
             assertNull(wire.parsedMemberKindOrNull(MemberKindWireContract.InboxActor), wire)
         }

@@ -23,6 +23,8 @@ import build.raft.app.components.rememberRaftDesignSystemEditor
 import build.raft.app.components.rememberRaftTextareaEditorModifier
 import build.raft.app.components.SegmentedControl
 import build.raft.app.components.SegmentedControlOption
+import build.raft.app.ChannelSlackBridgeReadOutcome
+import build.raft.app.data.ChannelSlackBridgeState
 import build.raft.app.data.isSubmittableChannelName
 import build.raft.app.data.SettingsDiagnosticsFeedbackDraft
 import build.raft.app.data.SettingsServerSidebarCustomSection
@@ -61,7 +63,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.widthIn
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
-import androidx.compose.material3.Text
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -148,6 +149,15 @@ internal fun SharedCreateChannelDialog(
     sidebarSection: ChannelSectionValue? = null,
     customSections: List<SettingsServerSidebarCustomSection> = emptyList(),
     onSidebarSectionChange: (ChannelSectionValue) -> Unit = {},
+    /** Optional Slack Bridge pairing picker (`#proj-mobile:#82`, web `ChannelSlackBridgeField`). */
+    slackBridgeState: ChannelSlackBridgeState? = null,
+    selectedSlackChannelId: String? = null,
+    onSelectSlackChannel: (String?) -> Unit = {},
+    onRefreshSlackBridge: (suspend () -> ChannelSlackBridgeReadOutcome)? = null,
+    /** True once step 1 created the Raft channel and step 2 (Slack pairing) failed and awaits retry. */
+    lockedAfterChannelCreate: Boolean = false,
+    /** Shows `channel_settings_slack_partial_failure` directly without the "Failed to create channel" prefix. */
+    partialBridgeFailure: Boolean = false,
     onDismiss: () -> Unit,
     onSubmit: (String, String?, String, List<String>, List<String>) -> Unit
 ) {
@@ -180,6 +190,11 @@ internal fun SharedCreateChannelDialog(
         }
     }
     LaunchedEffect(externalStore, external) { if (external) externalStore?.dispatch(CreateExternalChannelIntent.LoadServers) }
+    LaunchedEffect(visibility, lockedAfterChannelCreate) {
+        if (visibility == SharedCreateChannelVisibility.External && !lockedAfterChannelCreate) {
+            onSelectSlackChannel(null)
+        }
+    }
     // Web handleCreateError: an archived-name collision goes back to step 1, where the name is.
     LaunchedEffect(archivedCollision) { if (archivedCollision != null) step = SharedCreateChannelStep.Details }
     // Caller-local TextFieldValue owns the member-search editor for this
@@ -423,7 +438,7 @@ internal fun SharedCreateChannelDialog(
                     // No format hint under the name: the web's Create channel shows none (a bad name
                     // still gets its error here).
                     error = nameError?.takeIf { it.isNotBlank() },
-                    enabled = !submitting,
+                    enabled = !submitting && !lockedAfterChannelCreate,
                     required = true
                 ) {
                     val editor =
@@ -452,7 +467,7 @@ internal fun SharedCreateChannelDialog(
                 RaftField(
                     label = stringResource(Res.string.channel_create_label_description),
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = !submitting,
+                    enabled = !submitting && !lockedAfterChannelCreate,
                     optional = true
                 ) {
                     // Web `<Textarea rows={2}>` draws at raft-ui Textarea's min height, 96dp (the
@@ -477,7 +492,7 @@ internal fun SharedCreateChannelDialog(
             item {
                 SharedCreateChannelVisibilityControl(
                     selected = visibility,
-                    enabled = !submitting,
+                    enabled = !submitting && !lockedAfterChannelCreate,
                     externalOffered = externalStore != null,
                     // Web: External while it is still being checked is ignored.
                     onSelected = { chosen ->
@@ -501,7 +516,18 @@ internal fun SharedCreateChannelDialog(
                         onValueChange = onSidebarSectionChange,
                         customSections = customSections,
                         external = external,
-                        enabled = !submitting && externalState?.created == null,
+                        enabled = !submitting && externalState?.created == null && !lockedAfterChannelCreate,
+                    )
+                }
+            }
+            if (slackBridgeState != null && visibility != SharedCreateChannelVisibility.External) {
+                item(key = "slack-bridge") {
+                    SharedCreateChannelSlackBridgeSection(
+                        state = slackBridgeState,
+                        selectedSlackChannelId = selectedSlackChannelId,
+                        enabled = !submitting && !lockedAfterChannelCreate,
+                        onSelect = onSelectSlackChannel,
+                        onRefresh = onRefreshSlackBridge,
                     )
                 }
             }
@@ -540,7 +566,7 @@ internal fun SharedCreateChannelDialog(
                     query = memberSearch,
                     onQueryChange = { memberSearch = it },
                     selectedKeys = selectedMemberKeys,
-                    enabled = !submitting,
+                    enabled = !submitting && !lockedAfterChannelCreate,
                     agentStatusResolver = agentStatusResolver,
                     fixtureStatusFallbackEnabled = fixtureStatusFallbackEnabled,
                     onToggle = { key ->
@@ -556,19 +582,25 @@ internal fun SharedCreateChannelDialog(
                     }
                 )
             }
-            if (!errorMessage.isNullOrBlank()) {
-                item {
-                    val localizedError =
-                        if (errorMessage == "channel_name_invalid") {
-                            stringResource(Res.string.channel_create_error_name_format)
+            if (partialBridgeFailure || !errorMessage.isNullOrBlank()) {
+                item(key = "create-channel-error") {
+                    val displayedError =
+                        if (partialBridgeFailure) {
+                            stringResource(Res.string.channel_settings_slack_partial_failure)
                         } else {
-                            errorMessage
+                            val localizedError =
+                                if (errorMessage == "channel_name_invalid") {
+                                    stringResource(Res.string.channel_create_error_name_format)
+                                } else {
+                                    errorMessage.orEmpty()
+                                }
+                            Res.string.channel_create_error.format(listOf(localizedError)).localized()
                         }
                     Column {
-                        Text(
-                            text = Res.string.channel_create_error.format(listOf(localizedError)).localized(),
-                            style = RaftType.Caption,
-                            color = RaftColor.DangerStrong
+                        RaftText(
+                            text = displayedError,
+                            style = RaftTheme.typography.footnote,
+                            color = RaftTheme.colors.statusDanger,
                         )
                         RaftTraceIdNote(errorTraceId)
                     }
@@ -586,10 +618,11 @@ internal fun SharedCreateChannelDialog(
                     size = RaftButtonSize.Lg
                 )
             } else {
-                // Back keeps everything filled in on both steps (web v4.9#1).
+                // Back keeps everything filled in on both steps (web v4.9#1); once a Slack bridge
+                // apply failed after create, the channel exists so Back stays disabled.
                 RaftButton(
                     text = stringResource(Res.string.channel_external_invite_back),
-                    enabled = !submitting && !externalBusy,
+                    enabled = !submitting && !externalBusy && !lockedAfterChannelCreate,
                     onClick = { step = SharedCreateChannelStep.Details },
                     variant = RaftButtonVariant.Ghost,
                     size = RaftButtonSize.Lg

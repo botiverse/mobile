@@ -470,18 +470,28 @@ private fun InboxItem.activitySeedMessage(
     // below it until the full message arrives.
     val truncated = activitySeedPreviewIsTruncated(preview)
     val at = createdAt?.takeIf { it.isNotBlank() } ?: return null
-    val author = senderId?.takeIf { it.isNotBlank() } ?: return null
+    val external = senderKind == MemberKind.External
+    // Leave blank external senderId empty (matching ThreadUnifiedLocalReadPath) so canonical merge
+    // does not see a mismatched synthetic authorId and discard canonical author/avatar metadata.
+    val author =
+        senderId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (external) "" else return null
     // Web `isSystemSender`: a membership note is stored as sender type `user` with sender id `system`,
     // so the sender kind alone does not tell (task #80, "@Jasper joined this channel." as a chat row).
     val system = senderKind == MemberKind.System || author == ActivitySeedSystemSenderId
-    val name = if (system) ActivitySeedSystemAuthorName else names.resolve(author, senderName)
+    val name =
+        when {
+            system -> ActivitySeedSystemAuthorName
+            external -> activitySeedExternalAuthorName(author, listOf(senderName))
+            else -> names.resolve(author, senderName)
+        }
     return RaftThreadMessageItem(
         id = messageId,
         authorId = author,
         authorName = name,
         authorHandle = name,
         authorKind = if (system) "system" else senderKind.activitySeedAuthorKind(),
-        isOwn = !system && author == principalId,
+        isOwn = !system && !external && author == principalId,
         avatarLabel = name.toRaftAvatarLabel(),
         avatarWireValue = senderAvatar?.takeIf { it.isNotBlank() && !system },
         delegatedBy = latestDelegatedBy.takeIf { messageId == (latestActivityMessageId ?: lastMessageId)?.value },
@@ -518,21 +528,23 @@ private fun ReplyPreview.toActivitySeedMessage(
             "user", "human" -> "human"
             "agent" -> "agent"
             "system" -> "system"
+            "external", "external_projection", "third_party_app" -> "external"
             else -> return null
         }.let { projected -> if (senderId.trim() == ActivitySeedSystemSenderId) "system" else projected }
+    val authorId = senderId.trim()
     val name =
-        if (kind == "system") {
-            ActivitySeedSystemAuthorName
-        } else {
-            names.resolve(senderId, senderDisplayName, senderName)
+        when (kind) {
+            "system" -> ActivitySeedSystemAuthorName
+            "external" -> activitySeedExternalAuthorName(authorId, listOf(senderDisplayName, senderName))
+            else -> names.resolve(authorId, senderDisplayName, senderName)
         }
     return RaftThreadMessageItem(
         id = messageId,
-        authorId = senderId,
+        authorId = authorId,
         authorName = name,
-        authorHandle = senderName,
+        authorHandle = if (kind == "external") senderName.ifBlank { name } else senderName,
         authorKind = kind,
-        isOwn = kind != "system" && senderId == principalId,
+        isOwn = kind != "system" && kind != "external" && authorId.isNotEmpty() && authorId == principalId,
         avatarLabel = name.toRaftAvatarLabel(),
         avatarWireValue = senderAvatarUrl?.takeIf { it.isNotBlank() && kind != "system" },
         timestampLabel = createdAt,
@@ -583,8 +595,22 @@ internal fun activitySeedAuthorName(
     carried: List<String?>,
 ): String {
     val id = senderId.trim()
-    return (sequenceOf(memberNames[id], activityNames[id]) + carried.asSequence())
-        .mapNotNull { candidate -> candidate?.trim()?.takeIf { it.isNotBlank() && it != id } }
+    val directoryNames =
+        if (id.isNotEmpty()) sequenceOf(memberNames[id], activityNames[id]) else emptySequence()
+    return (directoryNames + carried.asSequence())
+        .mapNotNull { candidate -> candidate?.trim()?.takeIf { it.isNotBlank() && (id.isEmpty() || it != id) } }
+        .firstOrNull()
+        .orEmpty()
+}
+
+private fun activitySeedExternalAuthorName(
+    senderId: String,
+    carried: List<String?>,
+): String {
+    val id = senderId.trim()
+    return carried
+        .asSequence()
+        .mapNotNull { candidate -> candidate?.trim()?.takeIf { it.isNotBlank() && (id.isEmpty() || it != id) } }
         .firstOrNull()
         .orEmpty()
 }

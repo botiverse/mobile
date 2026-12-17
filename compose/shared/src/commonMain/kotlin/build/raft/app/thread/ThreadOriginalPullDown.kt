@@ -62,7 +62,8 @@ import build.raft.app.members.RaftMemberAvatarIdentity
 import build.raft.app.members.RaftMemberAvatarResolver
 import build.raft.app.model.ServerId
 import build.raft.app.model.TaskStatus
-import build.raft.app.projectedMemberKindOrNull
+import build.raft.app.MemberKindWireContract
+import build.raft.app.parsedMemberKindOrNull
 import build.raft.app.rememberExternalAuthorFallbackName
 import build.raft.app.resources.*
 import build.raft.app.withRaftFontWeight
@@ -629,7 +630,7 @@ internal fun ThreadOriginalPullDown(
                         threadOriginalPullDownAttachmentFallback(origin.attachments, imageLabel, fileLabel)
                             ?.let(::AnnotatedString)
                     }
-                val authorKind = origin.authorKind.projectedMemberKindOrNull()
+                val authorKind = origin.authorKind.parsedMemberKindOrNull(MemberKindWireContract.ProjectedMessageAuthor)
                 Row(
                     modifier =
                         Modifier
