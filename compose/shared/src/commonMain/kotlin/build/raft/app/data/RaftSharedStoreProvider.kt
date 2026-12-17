@@ -5720,6 +5720,7 @@ internal class RaftSharedStoreProvider private constructor(
                 activityDoneTraceSink = RaftClientTraceEvents::emitActivityDoneTrace,
                 inboxRowPositionEnabled = ::inboxRowPositionEnabled,
                 peopleActivityRowsEnabled = { serverId -> serverFeatureFlags.isPeopleActivityRowsEnabled(ServerId(serverId)) },
+                activityReplyLineEnabled = { serverId -> serverFeatureFlags.isActivityReplyLineEnabled(ServerId(serverId)) },
                 onSyncPullHint = ::requestRealtimeSyncPull,
                 syncInboxRowsEnabled = ::syncInboxRowsEnabled,
                 knownThreadContext = { serverId, threadChannelId, parentMessageId, parentChannelId ->

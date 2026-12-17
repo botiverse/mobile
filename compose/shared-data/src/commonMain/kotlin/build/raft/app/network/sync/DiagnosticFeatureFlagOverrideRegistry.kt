@@ -2,6 +2,7 @@ package build.raft.app.network.sync
 
 import build.raft.app.RaftCoreInternalApi
 
+import build.raft.app.data.ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY
 import build.raft.app.data.LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY
 import build.raft.app.data.MOBILE_ACTIVITY_STABLE_ORDER_FEATURE_FLAG_KEY
 import build.raft.app.data.MOBILE_IOS_NATIVE_TEXT_INPUT_FEATURE_FLAG_KEY
@@ -455,6 +456,12 @@ class DiagnosticFeatureFlagOverrideRegistry(
                 nowMillis = nowMillis,
                 expiryScheduler = expiryScheduler,
                 onChanged = { bumpRevision(LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY) },
+            ),
+            ServerExactDiagnosticFeatureFlagConsumer(
+                key = ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY,
+                nowMillis = nowMillis,
+                expiryScheduler = expiryScheduler,
+                onChanged = { bumpRevision(ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY) },
             ),
             ServerExactDiagnosticFeatureFlagConsumer(
                 key = MOBILE_IOS_NATIVE_TEXT_INPUT_FEATURE_FLAG_KEY,

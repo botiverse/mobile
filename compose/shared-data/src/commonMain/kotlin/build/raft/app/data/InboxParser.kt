@@ -135,6 +135,9 @@ private data class WireInboxItem(
     // Agent Lounge ownership (botiverse/slock#18501): channelId on channel rows (never DM rows),
     // parentChannelId on thread and task rows (never DM threads/tasks).
     val loungeAgent: ChannelLoungeAgent? = null,
+    // Activity reply line (botiverse/slock#19378): optional replies summary under lastMessageId on
+    // channel and DM rows. Kept as raw JSON and validated per row so malformed payloads fail closed.
+    val latestMessageReplies: JsonElement? = null,
 )
 
 /**
@@ -242,6 +245,62 @@ private fun JsonObject.stringFieldOrNull(name: String): String? =
         assignedBy = assignedBy,
         reason = reason,
         reasonTruncated = reasonTruncated,
+    )
+}
+
+/**
+ * Strict per-row parser for `latestMessageReplies` on channel/DM Activity rows
+ * (`botiverse/slock#19378` `LatestMessageReplies`). Fails closed to null on missing or malformed
+ * fields without dropping the enclosing row.
+ */
+@RaftCoreInternalApi fun parseLatestMessageReplies(raw: JsonElement?): LatestMessageReplies? {
+    val obj = raw as? JsonObject ?: return null
+    val parentMessageId = obj.stringFieldOrNull("parentMessageId")?.trim()?.takeIf { it.isNotEmpty() }?.let(::MessageId) ?: return null
+    val threadChannelId = obj.stringFieldOrNull("threadChannelId")?.trim()?.takeIf { it.isNotEmpty() }?.let(::ChannelId)
+    val count =
+        (obj["count"] as? JsonPrimitive)
+            ?.takeIf { !it.isString }
+            ?.content
+            ?.toIntOrNull()
+            ?.takeIf { it > 0 }
+            ?: return null
+    val latestObj = obj["latest"] as? JsonObject ?: return null
+    val latestMessageId = latestObj.stringFieldOrNull("messageId")?.trim()?.takeIf { it.isNotEmpty() }?.let(::MessageId) ?: return null
+    val latestSenderType = LatestMessageReplierType.fromWireOrNull(latestObj.stringFieldOrNull("senderType")) ?: return null
+    val latestSenderId = latestObj.stringFieldOrNull("senderId")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val latestSenderName = latestObj.stringFieldOrNull("senderName")?.trim()?.takeIf { it.isNotEmpty() }
+    val latestRetracted = (latestObj["retracted"] as? JsonPrimitive)?.let { !it.isString && it.content == "true" } == true
+    val latestPreview = if (latestRetracted) "" else latestObj.stringFieldOrNull("preview").orEmpty()
+    val latestBodyRevision = parseCanonicalBodyRevisionString(latestObj["bodyRevision"])
+    val latestCreatedAt = latestObj.stringFieldOrNull("createdAt")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (parseRaftTimestampEpochMillisOrNull(latestCreatedAt, localOffsetMinutes = 0) == null) return null
+    val repliers =
+        (obj["repliers"] as? JsonArray)
+            ?.mapNotNull { element ->
+                val ref = element as? JsonObject ?: return@mapNotNull null
+                val id = ref.stringFieldOrNull("id")?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                val type = LatestMessageReplierType.fromWireOrNull(ref.stringFieldOrNull("type")) ?: return@mapNotNull null
+                LatestMessageReplierRef(id = id, type = type)
+            }
+            ?.take(ACTIVITY_REPLY_LINE_REPLIERS_SHOWN)
+            .orEmpty()
+    val unread = (obj["unread"] as? JsonPrimitive)?.let { !it.isString && it.content == "true" } == true
+    return LatestMessageReplies(
+        parentMessageId = parentMessageId,
+        threadChannelId = threadChannelId,
+        count = count,
+        repliers = repliers,
+        latest = LatestMessageReplySummary(
+            messageId = latestMessageId,
+            senderType = latestSenderType,
+            senderId = latestSenderId,
+            senderName = latestSenderName,
+            preview = latestPreview,
+            bodyRevision = latestBodyRevision,
+            createdAt = latestCreatedAt,
+            retracted = latestRetracted,
+        ),
+        unread = unread,
     )
 }
 
@@ -552,6 +611,7 @@ private fun WireInboxItem.toChannelOrDmDomain(diagnostics: (String) -> Unit): In
         latestRetracted = latestRetracted,
         latestHiddenForMe = latestHiddenForMe,
         loungeAgent = if (itemKind == InboxItemKind.DirectMessage) null else loungeAgent?.normalized(),
+        latestMessageReplies = parseLatestMessageReplies(latestMessageReplies),
     )
 }
 

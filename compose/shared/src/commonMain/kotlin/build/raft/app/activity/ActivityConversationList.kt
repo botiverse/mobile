@@ -1,6 +1,7 @@
 package build.raft.app
 
 import build.raft.designsystem.text.rememberRaftAutospaced
+import build.raft.app.data.ActivityLatestRepliesState
 import build.raft.app.data.ActivityObjectRow
 import build.raft.app.data.ActivityObjectEventVerb
 import build.raft.app.data.ArtifactKind
@@ -240,6 +241,13 @@ internal data class ActivityConversationListContext(
      * Activity rows; empty when the flag is off or the list is idle.
      */
     val toAnswerWaitingIndex: ToAnswerWaitingIndex = ToAnswerWaitingIndex.Empty,
+    /** Whether `activity_reply_line_v0` is enabled for this server (fail-closed default OFF). */
+    val activityReplyLineEnabled: Boolean = false,
+    /**
+     * `activity_reply_line_v0` (`#wg-mobile-sync:#556`, slock `#19378`/`#19397`): session-scoped
+     * live replies, seen watermarks, and locally deleted-for-me reply ids; empty when flag is OFF.
+     */
+    val latestRepliesState: ActivityLatestRepliesState = ActivityLatestRepliesState(),
 ) {
     companion object {
         val Empty = ActivityConversationListContext()
@@ -631,6 +639,11 @@ internal data class ActivityConversationRowModel(
     val parentHiddenForMe: Boolean = false,
     /** Delete for me (slock #18123): the row's latest message was hidden with no visible preceding preview. */
     val latestHiddenForMe: Boolean = false,
+    /**
+     * `activity_reply_line_v0` (`#wg-mobile-sync:#556`, slock `#19378`/`#19397`): 1-line reply
+     * preview under a channel or DM row's latest message; null when flag is OFF or row has none.
+     */
+    val replyLine: ActivityConversationReplyLine? = null,
 ) {
     /** The thread badge sits in the leading corner (on the channel tile or the DM peer's face). */
     val leadingThreadBadge: Boolean
@@ -951,6 +964,13 @@ internal fun InboxItem.activityConversationRowModel(
         lounge = resolvedLounge,
         parentHiddenForMe = parentHidden,
         latestHiddenForMe = latestHidden,
+        replyLine =
+            activityConversationReplyLine(
+                context = context,
+                senderProfiles = senderProfiles,
+                muted = muted,
+                latestHiddenForMe = latestHidden,
+            ),
     )
 }
 
@@ -1563,7 +1583,13 @@ internal fun ActivityConversationListRow(
                     model = model,
                     fallbackLabel = item.channelName,
                     agentStatusResolver = agentStatusResolver,
-                    modifier = if (layout.leadingTopPadding > 0.dp) Modifier.padding(top = layout.leadingTopPadding) else Modifier,
+                    modifier =
+                        when {
+                            // A 3-line row with its reply line centers the leading tile (web REPLY_LINE_ROW_CLASS).
+                            model.replyLine != null -> Modifier.align(Alignment.CenterVertically)
+                            layout.leadingTopPadding > 0.dp -> Modifier.padding(top = layout.leadingTopPadding)
+                            else -> Modifier
+                        },
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     // Line 1: title (+ task badge) and, at its end, the time (raft-ui InboxItem: the
@@ -1724,6 +1750,9 @@ internal fun ActivityConversationListRow(
                             )
                         },
                     )
+                    model.replyLine?.let { replyLine ->
+                        ActivityReplyLine(replyLine = replyLine)
+                    }
                 }
             }
             if (doneButton != null && onRowDone != null) {

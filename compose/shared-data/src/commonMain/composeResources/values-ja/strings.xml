@@ -787,6 +787,7 @@
     <string name="thread_state_no_replies">まだ返信はありません</string>
     <string name="thread_inline_reply_count_one">1 件の返信</string>
     <string name="thread_inline_reply_count_many">%1$d 件の返信</string>
+    <string name="thread_inline_reply_count_capped">%1$d+ 件の返信</string>
     <string name="thread_inline_new_replies">新着 %1$d 件</string>
     <string name="thread_inline_draft">下書き</string>
     <string name="thread_inline_reply_attachments_one">添付ファイル 1 件</string>
