@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -169,6 +170,20 @@ internal fun RaftAppServerTab(
 /** The server panel's width under the wide top bar (web AppTopBar's server menu, `w-64`). */
 internal val RaftServerMenuTopBarWidth = 256.dp
 
+/**
+ * The server panel's max width beside iPhone Duo's vertical bar (inner landscape): matches a
+ * standard phone popover width (`360dp`) so the 4-item bottom destination row (`Artifacts`,
+ * `Members`, `Computers`, `Apps`) fits cleanly without ellipsis truncation.
+ */
+internal val RaftServerMenuSideColumnWidth = 360.dp
+
+internal fun raftServerMenuAnchorMaxWidth(anchor: RaftServerMenuAnchor): Dp? =
+    when (anchor) {
+        RaftServerMenuAnchor.BottomBar -> null
+        RaftServerMenuAnchor.SideColumn -> RaftServerMenuSideColumnWidth
+        RaftServerMenuAnchor.TopBar, RaftServerMenuAnchor.RailHeader -> RaftServerMenuTopBarWidth
+    }
+
 /** Maximum server rows shown without internal scrolling in the phone server popover. */
 internal const val RaftServerMenuMaxVisibleServers: Int = 5
 
@@ -194,7 +209,9 @@ internal enum class RaftServerMenuAnchor {
     /**
      * Beside iPhone Duo's vertical bar (inner screen held landscape, where the system tab bar holds
      * the server tab at the bottom of the vertical strip): anchored at the strip's bottom-inner
-     * edge, 256dp wide, clear of the strip via `LocalRaftFrameInsets`.
+     * edge, up to [RaftServerMenuSideColumnWidth] (`360dp`) wide so the 4-item bottom shortcut bar
+     * stays unclipped; `RaftSideColumnScaffold` already insets the overlay host to the strip's
+     * inner edge.
      */
     SideColumn,
 
@@ -346,7 +363,13 @@ internal fun RaftAppServerMenuOverlay(
                 RaftMobileNavServerPopoverContent(
                     modifier =
                         Modifier
-                            .then(if (anchor != RaftServerMenuAnchor.BottomBar) Modifier.width(RaftServerMenuTopBarWidth) else Modifier)
+                            .then(
+                                when (anchor) {
+                                    RaftServerMenuAnchor.BottomBar -> Modifier
+                                    RaftServerMenuAnchor.SideColumn -> Modifier.widthIn(max = RaftServerMenuSideColumnWidth)
+                                    RaftServerMenuAnchor.TopBar, RaftServerMenuAnchor.RailHeader -> Modifier.width(RaftServerMenuTopBarWidth)
+                                }
+                            )
                             .raftFloatingContentClickTarget(),
                     paneTitle = if (editMode) editNavBarLabel else panelTitle,
                     preserveListNaturalHeight = isPhoneBottomBar,

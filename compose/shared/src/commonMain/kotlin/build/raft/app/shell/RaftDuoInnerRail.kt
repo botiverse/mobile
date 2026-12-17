@@ -90,12 +90,38 @@ internal fun raftDuoWideUsesVerticalTabBar(navRailActive: Boolean): Boolean =
         hasNativeTabBar = raftNativeTabBarBridge() != null,
     )
 
+internal data class RaftDuoSidebarToggleDisplay(
+    val enabled: Boolean,
+    val showExpandedIcon: Boolean,
+)
+
+/**
+ * Pure presentation rule for the iPhone Duo inner-landscape sidebar toggle button: when the active
+ * tab has a collapsible list column (`sidebarCollapsible`), the button stays fixed in slot 2 so
+ * controls never jump vertically; when no detail pane is open (`!sidebarCanCollapse`, `#4394`
+ * keeps the list shown), it is disabled and keeps the collapse icon instead of falsely flipping on
+ * tap without collapsing the list.
+ */
+internal fun raftDuoSidebarToggleDisplay(
+    sidebarCollapsible: Boolean,
+    sidebarCanCollapse: Boolean,
+    sidebarHidden: Boolean,
+): RaftDuoSidebarToggleDisplay? {
+    if (!sidebarCollapsible) return null
+    return RaftDuoSidebarToggleDisplay(
+        enabled = sidebarCanCollapse,
+        showExpandedIcon = sidebarCanCollapse && sidebarHidden,
+    )
+}
+
 /**
  * Registers iPhone Duo inner-landscape shell controls in the system vertical bar (Kirby
  * #proj-mobile:7ac7017e):
- * 1. Wide navigation history Back at the top (`fallbackBack`).
+ * 1. Wide navigation history Back fixed in slot 1 (`fallbackBack`, disabled when `!canGoBack`).
  * 2. Sidebar collapse toggle (`PanelLeftClose` / `PanelLeftOpen`, SF Symbol `sidebar.left`)
- *    directly under Back (`leadingActions`), before the active conversation's page actions.
+ *    directly under Back (`leadingActions`), before the active conversation's page actions;
+ *    disabled when no detail pane is open (`!sidebarCanCollapse`) so tapping it never flips its
+ *    icon without collapsing the list (`#4394`).
  * 3. Home's notification bell (`trailingActions`) only while Home is the active destination.
  */
 @Composable
@@ -103,6 +129,7 @@ internal fun RaftDuoWideVerticalBarControls(
     canGoBack: Boolean,
     onBack: () -> Unit,
     sidebarCollapsible: Boolean,
+    sidebarCanCollapse: Boolean = sidebarCollapsible,
     sidebarHidden: Boolean,
     onToggleSidebar: () -> Unit,
     showHomeBell: Boolean,
@@ -115,17 +142,17 @@ internal fun RaftDuoWideVerticalBarControls(
             enabled = canGoBack,
         )
     )
+    val toggleDisplay = raftDuoSidebarToggleDisplay(sidebarCollapsible, sidebarCanCollapse, sidebarHidden)
     val toggleAction =
-        if (sidebarCollapsible) {
+        toggleDisplay?.let { display ->
             raftSideColumnLucideAction(
                 id = "duo-sidebar-toggle",
-                label = stringResource(if (sidebarHidden) Res.string.rail_expand_sidebar else Res.string.rail_collapse_sidebar),
-                icon = if (sidebarHidden) RaftLucideIconName.PanelLeftOpen else RaftLucideIconName.PanelLeftClose,
+                label = stringResource(if (display.showExpandedIcon) Res.string.rail_expand_sidebar else Res.string.rail_collapse_sidebar),
+                icon = if (display.showExpandedIcon) RaftLucideIconName.PanelLeftOpen else RaftLucideIconName.PanelLeftClose,
                 onClick = onToggleSidebar,
+                enabled = display.enabled,
                 priority = 100,
             )
-        } else {
-            null
         }
     raftSideColumnLeadingActions(listOfNotNull(toggleAction))
     val bellAction =

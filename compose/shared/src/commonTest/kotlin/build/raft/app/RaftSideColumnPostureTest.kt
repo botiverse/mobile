@@ -3,10 +3,18 @@ package build.raft.app
 import androidx.compose.ui.unit.dp
 import build.raft.app.compat.json.JSONArray
 import build.raft.app.compat.json.JSONObject
+import build.raft.app.data.RaftCollapsibleColumn
+import build.raft.app.shell.RaftDuoSidebarToggleDisplay
+import build.raft.app.shell.RaftServerMenuAnchor
+import build.raft.app.shell.RaftServerMenuSideColumnWidth
+import build.raft.app.shell.RaftServerMenuTopBarWidth
 import build.raft.app.shell.RaftSideColumnControls
 import build.raft.app.shell.RaftSideColumnHostState
 import build.raft.app.shell.RaftSideColumnPosture
+import build.raft.app.shell.appShellSidebarCanCollapse
+import build.raft.app.shell.raftDuoSidebarToggleDisplay
 import build.raft.app.shell.raftDuoWideUsesVerticalTabBar
+import build.raft.app.shell.raftServerMenuAnchorMaxWidth
 import build.raft.app.shell.raftSideColumnSystemSymbol
 import build.raft.app.shell.toRaftAdaptivePaneEventOrNull
 import build.raft.app.shell.toRaftSideColumnPosture
@@ -17,6 +25,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -167,5 +176,98 @@ class RaftSideColumnPostureTest {
     fun `sidebar collapse and expand icons map to the sidebar SF Symbol for native iOS vertical bar rendering`() {
         assertEquals("sidebar.left", RaftLucideIconName.PanelLeftClose.raftSideColumnSystemSymbol())
         assertEquals("sidebar.left", RaftLucideIconName.PanelLeftOpen.raftSideColumnSystemSymbol())
+    }
+
+    @Test
+    fun `duo outer Home header keeps 56dp height while regular short phones keep 48dp`() {
+        val duoOuterHead = homeTitlebarHeadHeight(controlsHeadHeight = 48.dp, bellInColumn = true)
+        assertEquals(56.dp, duoOuterHead)
+        assertEquals(56.dp, homeShellHeaderHeight(topSafeArea = 12.dp, topInsetOverlap = 12.dp, headerHeight = duoOuterHead))
+        // Regular short phone (iPhone SE) and standard phone stay unchanged.
+        assertEquals(48.dp, homeTitlebarHeadHeight(controlsHeadHeight = 48.dp, bellInColumn = false))
+        assertEquals(56.dp, homeTitlebarHeadHeight(controlsHeadHeight = 56.dp, bellInColumn = false))
+    }
+
+    @Test
+    fun `duo inner landscape sidebar toggle stays fixed but disabled until a detail pane is open`() {
+        assertFalse(
+            appShellSidebarCanCollapse(
+                collapsibleColumn = RaftCollapsibleColumn.Sidebar,
+                selectedTab = "home",
+                hasAdaptiveSelection = false,
+                activityArtifactOpen = false,
+            )
+        )
+        assertTrue(
+            appShellSidebarCanCollapse(
+                collapsibleColumn = RaftCollapsibleColumn.Sidebar,
+                selectedTab = "home",
+                hasAdaptiveSelection = true,
+                activityArtifactOpen = false,
+            )
+        )
+        assertFalse(
+            appShellSidebarCanCollapse(
+                collapsibleColumn = RaftCollapsibleColumn.ActivityList,
+                selectedTab = "activity",
+                hasAdaptiveSelection = false,
+                activityArtifactOpen = false,
+            )
+        )
+        assertTrue(
+            appShellSidebarCanCollapse(
+                collapsibleColumn = RaftCollapsibleColumn.ActivityList,
+                selectedTab = "activity",
+                hasAdaptiveSelection = false,
+                activityArtifactOpen = true,
+            )
+        )
+        assertTrue(
+            appShellSidebarCanCollapse(
+                collapsibleColumn = RaftCollapsibleColumn.Sidebar,
+                selectedTab = "settings",
+                hasAdaptiveSelection = false,
+                activityArtifactOpen = false,
+            )
+        )
+        assertFalse(
+            appShellSidebarCanCollapse(
+                collapsibleColumn = RaftCollapsibleColumn.Sidebar,
+                selectedTab = "home",
+                hasAdaptiveSelection = true,
+                activityArtifactOpen = false,
+                mobileAppTabOverlayVisible = true,
+            )
+        )
+
+        // With nothing selected, button stays in slot 2 disabled and never flips to the expand glyph.
+        assertEquals(
+            RaftDuoSidebarToggleDisplay(enabled = false, showExpandedIcon = false),
+            raftDuoSidebarToggleDisplay(sidebarCollapsible = true, sidebarCanCollapse = false, sidebarHidden = true),
+        )
+        assertEquals(
+            RaftDuoSidebarToggleDisplay(enabled = true, showExpandedIcon = true),
+            raftDuoSidebarToggleDisplay(sidebarCollapsible = true, sidebarCanCollapse = true, sidebarHidden = true),
+        )
+        assertEquals(
+            RaftDuoSidebarToggleDisplay(enabled = true, showExpandedIcon = false),
+            raftDuoSidebarToggleDisplay(sidebarCollapsible = true, sidebarCanCollapse = true, sidebarHidden = false),
+        )
+        assertNull(raftDuoSidebarToggleDisplay(sidebarCollapsible = false, sidebarCanCollapse = false, sidebarHidden = false))
+    }
+
+    @Test
+    fun `side column server popover uses wider 360dp width while top bar and rail keep 256dp`() {
+        assertEquals(RaftServerMenuSideColumnWidth, raftServerMenuAnchorMaxWidth(RaftServerMenuAnchor.SideColumn))
+        assertEquals(360.dp, RaftServerMenuSideColumnWidth)
+        assertEquals(RaftServerMenuTopBarWidth, raftServerMenuAnchorMaxWidth(RaftServerMenuAnchor.TopBar))
+        assertEquals(RaftServerMenuTopBarWidth, raftServerMenuAnchorMaxWidth(RaftServerMenuAnchor.RailHeader))
+        assertNull(raftServerMenuAnchorMaxWidth(RaftServerMenuAnchor.BottomBar))
+    }
+
+    @Test
+    fun `duo inner landscape omits the redundant standalone Home sidebar header`() {
+        assertFalse(homeSidebarShowsStandaloneHeader(duoWideVerticalTabs = true))
+        assertTrue(homeSidebarShowsStandaloneHeader(duoWideVerticalTabs = false))
     }
 }

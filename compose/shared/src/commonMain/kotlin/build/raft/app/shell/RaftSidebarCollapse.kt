@@ -204,6 +204,27 @@ internal fun appShellCollapsibleColumn(
 }
 
 /**
+ * Whether [collapsibleColumn] can visually collapse right now: mirrors [RaftAdaptiveListDetailSplit]'s
+ * `#4394` guard (with no open detail on Home or Activity, the list stays visible so the window
+ * never collapses to a blank "Select a conversation" state; Settings always has a detail section).
+ */
+internal fun appShellSidebarCanCollapse(
+    collapsibleColumn: RaftCollapsibleColumn?,
+    selectedTab: String,
+    hasAdaptiveSelection: Boolean,
+    activityArtifactOpen: Boolean,
+    mobileAppTabOverlayVisible: Boolean = false,
+): Boolean {
+    if (collapsibleColumn == null || mobileAppTabOverlayVisible) return false
+    return when (retainedAppShellSelectedTab(selectedTab)) {
+        "home" -> hasAdaptiveSelection
+        "activity" -> hasAdaptiveSelection || activityArtifactOpen
+        "settings", "more" -> true
+        else -> false
+    }
+}
+
+/**
  * A click on rail [tab] on the wide layout brings back that tab's list column when it is collapsed (#proj-mobile:#630,
  * artin: someone tapping Activity beside the conversation they are reading wants Activity's list, not to lose the
  * conversation): the column shows again as the rail's Expand Sidebar would show it, and what is open beside it stays
