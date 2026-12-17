@@ -249,6 +249,8 @@ jobs:
             scripts/ci/stamp_ios_xcode_lane.py
             scripts/ci/check_ios_qa_bootstrap_exclusion.py
             scripts/ci/source_app_version.sh
+            scripts/ci/source_app_version_code.sh
+            scripts/ci/version_code.sh
             scripts/ci/ios_home_shot_host.mjs
             scripts/qa/visible_servers_probe.mjs
             scripts/qa/app_identity_receipt_lib.mjs
@@ -453,19 +455,25 @@ jobs:
       # #wg-mobile-sync:#216: the Xcode project's version is a "1.0 (1)" placeholder (release
       # builds pass their exact version, ios-release.yml), so this app's About read "1.0 (1)".
       # Stamp the version the built source is heading to (its newest change-logs/X.Y.Z: a release
-      # branch's or tag's own version, main's next release) and this run's number as the build,
-      # through the same RAFT_IOS_VERSION_NAME / _CODE settings the release lane uses (the app
-      # target's stamp_hands_build_metadata.sh phase writes them into its Info.plist only).
-      # The script comes from this workflow's commit: an older source_sha may predate it.
+      # branch's or tag's own version, main's next release) and an MMmmppNNN version_code
+      # (major*10_000_000 + minor*100_000 + patch*1_000 + (GITHUB_RUN_NUMBER % 1000), via
+      # scripts/ci/version_code.sh) through the same RAFT_IOS_VERSION_NAME / _CODE settings the
+      # release lane uses (the app target's stamp_hands_build_metadata.sh phase writes them into
+      # its Info.plist only).
+      # Why MMmmppNNN instead of bare GITHUB_RUN_NUMBER: staging/prod FFA clientGate rules (e.g.
+      # mobile_text_autospace_v0 gate 14000001) and min-build gates compare CFBundleVersion as an
+      # integer against release build codes; a bare run number (e.g. 540) fails every clientGate.
+      # The scripts come from this workflow's commit: an older source_sha may predate them.
       - name: App version from the source
         id: app_version
         shell: bash
         run: |
           set -euo pipefail
           version=$(bash .workflow-ci-tools/scripts/ci/source_app_version.sh .)
+          version_code=$(bash .workflow-ci-tools/scripts/ci/source_app_version_code.sh "$version" "${GITHUB_RUN_NUMBER:-0}")
           echo "version_name=${version}" >> "$GITHUB_OUTPUT"
-          echo "version_code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
-          echo "App version: ${version} (${GITHUB_RUN_NUMBER})"
+          echo "version_code=${version_code}" >> "$GITHUB_OUTPUT"
+          echo "App version: ${version} (${version_code}, run #${GITHUB_RUN_NUMBER:-0})"
 
       - name: Build app for Simulator
         working-directory: compose/iosApp
