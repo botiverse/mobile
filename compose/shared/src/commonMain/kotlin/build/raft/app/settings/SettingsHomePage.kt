@@ -140,8 +140,10 @@ import build.raft.app.postExternalInviteToasts
 import build.raft.app.raftAdaptiveDefaultLandingDropped
 import build.raft.app.shell.raftAdaptiveNavRailActive
 import build.raft.app.raftAdaptiveSelectionForReadyServer
+import build.raft.app.shell.RaftDuoWideVerticalBarControls
 import build.raft.app.shell.raftAppBottomTabBarOverlaysContent
 import build.raft.app.shell.raftAppRailWithoutTopBar
+import build.raft.app.shell.raftDuoWideUsesVerticalTabBar
 import build.raft.app.shell.raftAppShellTopBarMenuTopInset
 import build.raft.app.shell.raftBottomSafeAreaPadding
 import build.raft.app.raftLogInfo
@@ -4717,6 +4719,11 @@ private fun RaftAppShellReadyContent(
             desktopModeEnabled = desktopModeOnLargeScreen,
             paneState = shellScope.adaptivePane
         )
+    // iPhone Duo inner screen held landscape (#4581 pt1 / dm:@artin:#125 & #127 / Kirby
+    // #proj-mobile:7ac7017e): drop the left Compose rail and reuse the system Liquid Glass
+    // vertical tab bar so outer and inner landscape share one unified navigation strip.
+    val duoWideVerticalTabs = raftDuoWideUsesVerticalTabBar(navRailActive)
+    val leftRailDrawn = navRailActive && !duoWideVerticalTabs
     // The wide layout's profile and Artifact columns (RaftWideSideColumns.kt, #189 steps 3-4): they belong to the
     // conversation picked, and reopen as pages when the window leaves the wide layout.
     val sideColumns = rememberRaftWideSideColumns(adaptiveWorkspaceState?.selection?.identity, navRailActive, tab = selectedTab)
@@ -4731,8 +4738,8 @@ private fun RaftAppShellReadyContent(
     )
     // stdrc 2026-10-21: Settings is the More tab's root on the phone bar and the pinned rail entry
     // on the wide layout; a selection made for the other layout moves to this layout's root.
-    LaunchedEffect(selectedTab, navRailActive) {
-        if (appShellSearchTabMovesToRailSearch(selectedTab, navRailActive)) {
+    LaunchedEffect(selectedTab, navRailActive, leftRailDrawn) {
+        if (appShellSearchTabMovesToRailSearch(selectedTab, leftRailDrawn)) {
             // The rail has no Search tab: a phone Search tab left open when the window widens
             // becomes the rail's inline Search over Home.
             bridge.log("app_shell_search_tab_to_rail from=$selectedTab")
@@ -4740,7 +4747,7 @@ private fun RaftAppShellReadyContent(
             railInlineSecondaryDestination = AppShellRailSearchKey
             return@LaunchedEffect
         }
-        appShellPromotedPhoneTabMovesToRailInline(selectedTab, navRailActive)?.let { inlineKey ->
+        appShellPromotedPhoneTabMovesToRailInline(selectedTab, leftRailDrawn)?.let { inlineKey ->
             bridge.log("app_shell_promoted_tab_to_rail from=$selectedTab to=$inlineKey")
             selectAppShellTab("home", directChildSwitch = true)
             railInlineSecondaryDestination = inlineKey
@@ -4922,19 +4929,21 @@ private fun RaftAppShellReadyContent(
     val mobileAppTabState = mobileAppTabsController.state
     val mobileAppTabOverlayVisible = mobileAppTabState.isOverlayVisible
     val showAppShellBottomTabs =
-        !navRailActive && (
-            mobileAppTabOverlayVisible || (
-                appShellBottomTabsVisible(
-                    selectedTab = selectedTab,
-                    selectedHomeDestination = selectedHomeDestination,
-                    navRailActive = navRailActive,
-                    phoneTabKeys = mobilePlacesShell.activePhoneTabKeys,
-                ) &&
-                    !appShellAdaptiveDetailCoversTabRoot(
-                        desktopModeOnLargeScreen = desktopModeOnLargeScreen,
+        duoWideVerticalTabs || (
+            !navRailActive && (
+                mobileAppTabOverlayVisible || (
+                    appShellBottomTabsVisible(
                         selectedTab = selectedTab,
-                        presentation = adaptiveWorkspaceState?.presentation,
-                    )
+                        selectedHomeDestination = selectedHomeDestination,
+                        navRailActive = navRailActive,
+                        phoneTabKeys = mobilePlacesShell.activePhoneTabKeys,
+                    ) &&
+                        !appShellAdaptiveDetailCoversTabRoot(
+                            desktopModeOnLargeScreen = desktopModeOnLargeScreen,
+                            selectedTab = selectedTab,
+                            presentation = adaptiveWorkspaceState?.presentation,
+                        )
+                )
             )
         )
     // Every navigation surface's labels come from its destinations (RaftAppDestinations.kt).
@@ -5059,7 +5068,7 @@ private fun RaftAppShellReadyContent(
     // hides the bar, the window crosses the rail breakpoint).
     AppShellServerMenuDismissEffect(
         serverMenuState = serverMenuState,
-        navRailActive = navRailActive,
+        navRailActive = leftRailDrawn,
         showAppShellBottomTabs = showAppShellBottomTabs,
     )
     // web `useArtifactsRailShown`: the Artifacts entries (server panel row, wide rail tab) only where the current server's
@@ -5198,7 +5207,7 @@ private fun RaftAppShellReadyContent(
     )
     AppShellMobileAppTabEffects(
         env = mobileAppTabEnv,
-        navRailActive = navRailActive,
+        navRailActive = leftRailDrawn,
         showBottomTabs = showAppShellBottomTabs,
         serverMenuOpen = serverMenuState.open,
         onSelectFallbackAfterMovedOffPhoneBar = { nextPrimary ->
@@ -5813,7 +5822,7 @@ private fun RaftAppShellReadyContent(
     val serverMenuMobilePlacesConfig =
         rememberRaftServerMenuMobilePlacesConfig(
             mobilePlacesShell = mobilePlacesShell,
-            navRailActive = navRailActive,
+            navRailActive = leftRailDrawn,
             sharedStores = sharedStores,
             readyAccountId = readySession?.user?.id,
             readyServerId = readyServerId,
@@ -5823,8 +5832,9 @@ private fun RaftAppShellReadyContent(
             onInitialEditModeConsumed = { serverMenuInitialEditMode = false },
             log = { bridge.log(it) },
         )
-    // The server panel: over the content on the phone (above its bar), over the whole shell under
-    // the wide top bar's workspace button ([topBar]), or next to the rail header's tile.
+    // The server panel: over the content on the phone (above its bar), beside the vertical bar on
+    // iPhone Duo inner landscape, over the whole shell under the wide top bar's workspace button
+    // ([topBar]), or next to the rail header's tile.
     val serverMenuOverlay: @Composable (topBar: Boolean) -> Unit = { topBar ->
         if (serverMenuState.open && serverMenuModel != null && serverMenuContent != null) {
             RaftAppServerMenuOverlay(
@@ -5832,6 +5842,7 @@ private fun RaftAppShellReadyContent(
                 state = serverMenuState,
                 anchor =
                     when {
+                        duoWideVerticalTabs -> RaftServerMenuAnchor.SideColumn
                         !topBar -> RaftServerMenuAnchor.BottomBar
                         railWithoutTopBar -> RaftServerMenuAnchor.RailHeader
                         else -> RaftServerMenuAnchor.TopBar
@@ -5842,7 +5853,7 @@ private fun RaftAppShellReadyContent(
                         defaultEntries = serverMenuModel.entries,
                         mobilePlaces = mobilePlacesShell.activeSnapshot?.mobilePlaces,
                         phoneTabKeys = mobilePlacesShell.activePhoneTabKeys,
-                        wide = navRailActive,
+                        wide = leftRailDrawn,
                         guest = serverMenuContent.snapshot.server.role.equals("guest", ignoreCase = true),
                         artifacts = serverMenuArtifactsShown,
                     ),
@@ -5877,7 +5888,7 @@ private fun RaftAppShellReadyContent(
                         shellScope.bottomTabBarOverlaysContent -> shellScope.bottomTabBarContentInset - RaftAppSpacing.Lg
                         else -> 0.dp
                     },
-                mobilePlacesConfig = if (!topBar) serverMenuMobilePlacesConfig else null,
+                mobilePlacesConfig = if (!topBar || duoWideVerticalTabs) serverMenuMobilePlacesConfig else null,
             )
         }
     }
@@ -6374,7 +6385,7 @@ private fun RaftAppShellReadyContent(
             interactionLocked = false,
             modalHostState = appShellModalHostState,
             leadingNavigation =
-                if (navRailActive) {
+                if (leftRailDrawn) {
                     // task #31: Web LeftRail parity — icon-only tabs, settings pinned to the bottom.
                     // artin task #8: the top bar holds the server and Search, so the rail has
                     // neither (web LeftRail with the top bar).
@@ -6511,7 +6522,7 @@ private fun RaftAppShellReadyContent(
                     null
                 },
             topNavigation =
-                if (navRailActive && !railWithoutTopBar) {
+                if (leftRailDrawn && !railWithoutTopBar) {
                     {
                         // iPhone Duo's inner screen held sideways (raft-design #859): the system's
                         // side column holds Back (the wide history's), so the bar draws no arrows.
@@ -6599,11 +6610,14 @@ private fun RaftAppShellReadyContent(
             shellOverlay =
                 if (navRailActive) {
                     {
-                        serverMenuOverlay(true)
+                        if (leftRailDrawn) {
+                            serverMenuOverlay(true)
+                        }
                         RaftAppTopBarNotificationOverlay(
                             appShellTopBar,
-                            raftAppShellTopBarMenuTopInset(shellScope.topSafeArea),
-                            besideRail = railWithoutTopBar,
+                            if (duoWideVerticalTabs) shellScope.topSafeArea else raftAppShellTopBarMenuTopInset(shellScope.topSafeArea),
+                            besideRail = leftRailDrawn && railWithoutTopBar,
+                            besideSideColumn = duoWideVerticalTabs,
                             bottomInset = shellScope.bottomSafeArea,
                         )
                         RaftAppRailHelpOverlay(
@@ -6667,7 +6681,7 @@ private fun RaftAppShellReadyContent(
                             onDismiss = { unavailableRailApp = null },
                             onGoToApps = { railInlineSecondaryDestination = AppShellRailAppsKey },
                         )
-                        if (useNativeMobileRailPlaces) {
+                        if (leftRailDrawn && useNativeMobileRailPlaces) {
                             AppShellMobileAppTabActionMenuHost(
                                 env = mobileAppTabEnv,
                                 navRailActive = true,
@@ -6684,8 +6698,33 @@ private fun RaftAppShellReadyContent(
         ) {
                     // The wide top bar clears the status bar: the pages under it start at its seam.
                     @Suppress("NAME_SHADOWING")
-                    val shellScope = if (navRailActive && !railWithoutTopBar) shellScope.copy(topSafeArea = 0.dp) else shellScope
-                    if (!navRailActive && showAppShellBottomTabs) {
+                    val shellScope = if (leftRailDrawn && !railWithoutTopBar) shellScope.copy(topSafeArea = 0.dp) else shellScope
+                    if (duoWideVerticalTabs) {
+                        val activeColumn = collapsibleColumn
+                        RaftDuoWideVerticalBarControls(
+                            canGoBack = wideNavHistory.canGoBack,
+                            onBack = {
+                                appShellTopBar.bellOpen.value = false
+                                navigateWideHistory(RaftWideNavDirection.Back, source = "side_column")
+                            },
+                            sidebarCollapsible = activeColumn != null,
+                            sidebarHidden = activeColumn != null && sidebarCollapse.isHidden(activeColumn),
+                            onToggleSidebar = {
+                                if (activeColumn != null) {
+                                    val nextHidden = !sidebarCollapse.isHidden(activeColumn)
+                                    sidebarCollapse.setHidden(activeColumn, nextHidden)
+                                    bridge.log("app_shell_sidebar_toggle column=$activeColumn hidden=$nextHidden from=side_column")
+                                }
+                            },
+                            showHomeBell = retainedAppShellSelectedTab(selectedTab) == "home" && !mobileAppTabOverlayVisible,
+                            notifications = appShellTopBar.notifications,
+                            onToggleBell = {
+                                serverMenuState.dismiss()
+                                appShellTopBar.bellOpen.value = !appShellTopBar.bellOpen.value
+                            },
+                        )
+                    }
+                    if ((!navRailActive || duoWideVerticalTabs) && showAppShellBottomTabs) {
                         serverMenuOverlay(false)
                         AppShellMobileAppTabActionMenuHost(
                             env = mobileAppTabEnv,

@@ -41,7 +41,11 @@ import build.raft.app.shell.LocalRaftBottomTabLabelFit
 import build.raft.app.shell.LocalRaftNativeNavBar
 import build.raft.app.shell.LocalRaftNativeNavBarScript
 import build.raft.app.shell.LocalRaftNativeServerSwitcherBridge
+import androidx.compose.foundation.layout.absolutePadding
+import androidx.compose.ui.AbsoluteAlignment
 import build.raft.app.shell.LocalRaftSideColumnPosture
+import build.raft.designsystem.components.LocalRaftFrameInsets
+import build.raft.designsystem.components.RaftSideActionColumnSide
 import build.raft.app.shell.RaftAppBottomTabBarHost
 import build.raft.app.shell.RaftAppRailOuterWidth
 import build.raft.app.shell.RaftAppRailPopoverGap
@@ -5934,8 +5938,9 @@ internal fun homeSideColumnBellPopoverBottomOffset(posture: RaftSideColumnPostur
 
 /** Home's one page action in the Duo side column: the bell, its pixel for unseen notifications. */
 @Composable
-private fun homeSideColumnBellAction(
+internal fun homeSideColumnBellAction(
     notifications: List<RaftHomeNotificationItem>,
+    priority: Int = 0,
     onToggle: () -> Unit,
 ): RaftSideAction {
     val visible = remember(notifications) { notifications.visibleHomeNotifications() }
@@ -5954,6 +5959,7 @@ private fun homeSideColumnBellAction(
         onClick = onToggle,
         attention = visible.hasUnreadHomeNotifications(),
         attentionDescription = attentionDescription,
+        priority = priority,
     )
 }
 
@@ -7183,28 +7189,47 @@ internal fun RaftAppTopBarNotificationOverlay(
     state: RaftAppShellTopBarState,
     topInset: Dp,
     besideRail: Boolean = false,
+    besideSideColumn: Boolean = false,
     bottomInset: Dp = 0.dp,
 ) {
     if (!state.bellOpen.value) return
+    val frame = LocalRaftFrameInsets.current
+    val sideColumnPosture = LocalRaftSideColumnPosture.current
     RaftFloatingOverlayHost(
         onDismiss = { state.bellOpen.value = false },
         dismissActivationDelayMillis = RaftFloatingOverlayClickTriggeredDismissDelayMillis
     ) { _ ->
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().absolutePadding(left = frame.left, right = frame.right)) {
             HomeNotificationPopover(
                 state.notifications,
                 state.onView,
                 state.onDismiss,
-                if (besideRail) {
-                    Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(
-                            start = RaftAppRailOuterWidth + RaftAppRailPopoverGap,
-                            bottom = bottomInset + RaftAppRailPopoverGap,
-                        )
-                } else {
-                    Modifier
-                        .align(Alignment.TopEnd)
+                when {
+                    besideSideColumn ->
+                        Modifier
+                            .align(
+                                if (sideColumnPosture.stripEdge == RaftSideActionColumnSide.Left) {
+                                    AbsoluteAlignment.TopLeft
+                                } else {
+                                    AbsoluteAlignment.TopRight
+                                }
+                            )
+                            .padding(
+                                top = topInset + RaftAppRailPopoverGap,
+                                start = RaftAppRailPopoverGap,
+                                end = RaftAppRailPopoverGap,
+                                bottom = bottomInset + RaftAppRailPopoverGap,
+                            )
+                    besideRail ->
+                        Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(
+                                start = RaftAppRailOuterWidth + RaftAppRailPopoverGap,
+                                bottom = bottomInset + RaftAppRailPopoverGap,
+                            )
+                    else ->
+                        Modifier
+                            .align(Alignment.TopEnd)
                         .padding(top = topInset, end = RaftTopBarDefaults.TrailingEndPadding)
                 }.raftFloatingContentClickTarget()
             )

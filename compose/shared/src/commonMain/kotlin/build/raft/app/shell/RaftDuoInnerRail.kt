@@ -69,6 +69,79 @@ internal fun raftAppRailWithoutTopBar(navRailActive: Boolean): Boolean =
     navRailActive && LocalRaftSideColumnPosture.current.let { it.sideColumn || it.duoInner }
 
 /**
+ * Pure rule for iPhone Duo inner screen held landscape (#4581 pt1 / dm:@artin:#125 & #127 /
+ * Kirby #proj-mobile:7ac7017e): when the window is in wide dual-pane layout AND the iOS system
+ * keeps a vertical bar AND the host provides a native system tab bar, drop the left Compose
+ * `RaftAppRail` and reuse the system Liquid Glass tab bar inside the vertical bar so outer and
+ * inner landscape share one unified navigation strip and list + conversation get the full width.
+ */
+internal fun raftDuoWideUsesVerticalTabBar(
+    navRailActive: Boolean,
+    sideColumn: Boolean,
+    hasNativeTabBar: Boolean,
+): Boolean = navRailActive && sideColumn && hasNativeTabBar
+
+/** [raftDuoWideUsesVerticalTabBar] for the current composition. */
+@Composable
+internal fun raftDuoWideUsesVerticalTabBar(navRailActive: Boolean): Boolean =
+    raftDuoWideUsesVerticalTabBar(
+        navRailActive = navRailActive,
+        sideColumn = LocalRaftSideColumnPosture.current.sideColumn,
+        hasNativeTabBar = raftNativeTabBarBridge() != null,
+    )
+
+/**
+ * Registers iPhone Duo inner-landscape shell controls in the system vertical bar (Kirby
+ * #proj-mobile:7ac7017e):
+ * 1. Wide navigation history Back at the top (`fallbackBack`).
+ * 2. Sidebar collapse toggle (`PanelLeftClose` / `PanelLeftOpen`, SF Symbol `sidebar.left`)
+ *    directly under Back (`leadingActions`), before the active conversation's page actions.
+ * 3. Home's notification bell (`trailingActions`) only while Home is the active destination.
+ */
+@Composable
+internal fun RaftDuoWideVerticalBarControls(
+    canGoBack: Boolean,
+    onBack: () -> Unit,
+    sidebarCollapsible: Boolean,
+    sidebarHidden: Boolean,
+    onToggleSidebar: () -> Unit,
+    showHomeBell: Boolean,
+    notifications: List<build.raft.app.RaftHomeNotificationItem>,
+    onToggleBell: () -> Unit,
+) {
+    raftSideColumnFallbackBack(
+        raftSideColumnBackAction(
+            onBack = onBack,
+            enabled = canGoBack,
+        )
+    )
+    val toggleAction =
+        if (sidebarCollapsible) {
+            raftSideColumnLucideAction(
+                id = "duo-sidebar-toggle",
+                label = stringResource(if (sidebarHidden) Res.string.rail_expand_sidebar else Res.string.rail_collapse_sidebar),
+                icon = if (sidebarHidden) RaftLucideIconName.PanelLeftOpen else RaftLucideIconName.PanelLeftClose,
+                onClick = onToggleSidebar,
+                priority = 100,
+            )
+        } else {
+            null
+        }
+    raftSideColumnLeadingActions(listOfNotNull(toggleAction))
+    val bellAction =
+        if (showHomeBell) {
+            build.raft.app.home.homeSideColumnBellAction(
+                notifications = notifications,
+                priority = 0,
+                onToggle = onToggleBell,
+            )
+        } else {
+            null
+        }
+    raftSideColumnTrailingActions(listOfNotNull(bellAction))
+}
+
+/**
  * The rail header's workspace tile (raft-ui AppRail `AppRailHeader` with the docs' app-owned
  * server button): the current server's 40dp avatar tile, ink with its initial in yellow when it
  * has no image. It is the one server entry and opens the server panel ([onClick]). The attention
