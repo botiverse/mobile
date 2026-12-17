@@ -4929,33 +4929,26 @@ private fun RaftAppShellReadyContent(
     val mobileAppTabState = mobileAppTabsController.state
     val mobileAppTabOverlayVisible = mobileAppTabState.isOverlayVisible
     val showAppShellBottomTabs =
-        duoWideVerticalTabs || (
-            !navRailActive && (
-                mobileAppTabOverlayVisible || (
-                    appShellBottomTabsVisible(
-                        selectedTab = selectedTab,
-                        selectedHomeDestination = selectedHomeDestination,
-                        navRailActive = navRailActive,
-                        phoneTabKeys = mobilePlacesShell.activePhoneTabKeys,
-                    ) &&
-                        !appShellAdaptiveDetailCoversTabRoot(
-                            desktopModeOnLargeScreen = desktopModeOnLargeScreen,
-                            selectedTab = selectedTab,
-                            presentation = adaptiveWorkspaceState?.presentation,
-                        )
-                )
-            )
+        resolveShowAppShellBottomTabs(
+            duoWideVerticalTabs = duoWideVerticalTabs,
+            navRailActive = navRailActive,
+            mobileAppTabOverlayVisible = mobileAppTabOverlayVisible,
+            selectedTab = selectedTab,
+            selectedHomeDestination = selectedHomeDestination,
+            phoneTabKeys = mobilePlacesShell.activePhoneTabKeys,
+            desktopModeOnLargeScreen = desktopModeOnLargeScreen,
+            presentation = adaptiveWorkspaceState?.presentation,
         )
     // Every navigation surface's labels come from its destinations (RaftAppDestinations.kt).
-    val phoneNavLabels = raftNavLabels(RaftNavPresentation.PhoneBar)
-    val railNavLabels = raftNavLabels(RaftNavPresentation.Rail)
-    val homeTabLabel = phoneNavLabels.getValue(RaftAppDestination.Chat.id)
-    val tasksTabLabel = phoneNavLabels.getValue(RaftAppDestination.Tasks.id)
-    val settingsTabLabel = stringResource(RaftAppDestination.Settings.label)
-    val dmsTabLabel = stringResource(Res.string.tab_dms)
-    val activityTabLabel = phoneNavLabels.getValue(RaftAppDestination.Activity.id)
-    val searchTabLabel = phoneNavLabels.getValue(RaftAppDestination.Search.id)
-    val moreTabLabel = phoneNavLabels.getValue(RaftAppDestination.Server.id)
+    val navLabels = rememberAppShellNavLabels()
+    val railNavLabels = navLabels.railNavLabels
+    val homeTabLabel = navLabels.homeTabLabel
+    val tasksTabLabel = navLabels.tasksTabLabel
+    val settingsTabLabel = navLabels.settingsTabLabel
+    val dmsTabLabel = navLabels.dmsTabLabel
+    val activityTabLabel = navLabels.activityTabLabel
+    val searchTabLabel = navLabels.searchTabLabel
+    val moreTabLabel = navLabels.moreTabLabel
     // Activity tab badge = Activity unread only (the count the old Home 动态 row showed). The
     // notification center keeps its own Bell dot in the Home head (task #18).
     val activityTabUnreadCount = homeActivitySidebarUnreadCount(activityUnreadSummary.totalUnreadCount)
@@ -6022,21 +6015,13 @@ private fun RaftAppShellReadyContent(
             }
         }
     val baseRailItems =
-        if (navRailActive) {
-            appShellRailTabItems.orderedLikePhoneBar { it.key }.let { items ->
-                if (railWithoutTopBar) {
-                    appShellRailItemsWithSearch(
-                        items = items,
-                        searchLabel = searchTabLabel,
-                        searchOpen = railInlineSecondaryDestination == AppShellRailSearchKey,
-                    )
-                } else {
-                    items
-                }
-            }
-        } else {
-            emptyList()
-        }
+        resolveBaseAppShellRailItems(
+            navRailActive = navRailActive,
+            appShellRailTabItems = appShellRailTabItems,
+            railWithoutTopBar = railWithoutTopBar,
+            searchTabLabel = searchTabLabel,
+            railInlineSecondaryDestination = railInlineSecondaryDestination,
+        )
     val onSelectRailItem: (String) -> Unit = onSelectRailItem@{ key ->
         if (key == AppShellRailSearchKey) {
             // The rail's Search: the inline Search over the current tab.
@@ -9809,3 +9794,81 @@ private fun prepareTaskConversationOpenHints(
         task = task,
     )
 }
+
+private data class AppShellNavLabels(
+    val railNavLabels: Map<String, String>,
+    val homeTabLabel: String,
+    val tasksTabLabel: String,
+    val settingsTabLabel: String,
+    val dmsTabLabel: String,
+    val activityTabLabel: String,
+    val searchTabLabel: String,
+    val moreTabLabel: String,
+)
+
+@Composable
+private fun rememberAppShellNavLabels(): AppShellNavLabels {
+    val phoneNavLabels = raftNavLabels(RaftNavPresentation.PhoneBar)
+    val railNavLabels = raftNavLabels(RaftNavPresentation.Rail)
+    return AppShellNavLabels(
+        railNavLabels = railNavLabels,
+        homeTabLabel = phoneNavLabels.getValue(RaftAppDestination.Chat.id),
+        tasksTabLabel = phoneNavLabels.getValue(RaftAppDestination.Tasks.id),
+        settingsTabLabel = stringResource(RaftAppDestination.Settings.label),
+        dmsTabLabel = stringResource(Res.string.tab_dms),
+        activityTabLabel = phoneNavLabels.getValue(RaftAppDestination.Activity.id),
+        searchTabLabel = phoneNavLabels.getValue(RaftAppDestination.Search.id),
+        moreTabLabel = phoneNavLabels.getValue(RaftAppDestination.Server.id),
+    )
+}
+
+private fun resolveShowAppShellBottomTabs(
+    duoWideVerticalTabs: Boolean,
+    navRailActive: Boolean,
+    mobileAppTabOverlayVisible: Boolean,
+    selectedTab: String,
+    selectedHomeDestination: String,
+    phoneTabKeys: List<String>,
+    desktopModeOnLargeScreen: Boolean,
+    presentation: RaftAdaptiveWorkspacePresentation?,
+): Boolean =
+    duoWideVerticalTabs || (
+        !navRailActive && (
+            mobileAppTabOverlayVisible || (
+                appShellBottomTabsVisible(
+                    selectedTab = selectedTab,
+                    selectedHomeDestination = selectedHomeDestination,
+                    navRailActive = navRailActive,
+                    phoneTabKeys = phoneTabKeys,
+                ) &&
+                    !appShellAdaptiveDetailCoversTabRoot(
+                        desktopModeOnLargeScreen = desktopModeOnLargeScreen,
+                        selectedTab = selectedTab,
+                        presentation = presentation,
+                    )
+            )
+        )
+    )
+
+private fun resolveBaseAppShellRailItems(
+    navRailActive: Boolean,
+    appShellRailTabItems: List<RaftAppRailItem>,
+    railWithoutTopBar: Boolean,
+    searchTabLabel: String,
+    railInlineSecondaryDestination: String?,
+): List<RaftAppRailItem> =
+    if (navRailActive) {
+        appShellRailTabItems.orderedLikePhoneBar { it.key }.let { items ->
+            if (railWithoutTopBar) {
+                appShellRailItemsWithSearch(
+                    items = items,
+                    searchLabel = searchTabLabel,
+                    searchOpen = railInlineSecondaryDestination == AppShellRailSearchKey,
+                )
+            } else {
+                items
+            }
+        }
+    } else {
+        emptyList()
+    }
