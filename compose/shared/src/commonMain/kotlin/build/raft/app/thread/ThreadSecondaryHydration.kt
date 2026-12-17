@@ -511,11 +511,17 @@ internal class ThreadSecondaryHydration(
         val producerContext = dataSource.captureReplyCacheProducerContext() ?: return
         val expectedProvenance = producerContext.provenance
         val skipWholeScreenReplySummariesForSyncCore =
-            fetchReason != InboxFetchReason.Visibility &&
-                beforeFetch.replySummariesAuthority != build.raft.app.data.ThreadReplySummariesAuthority.EmbeddedInvalid &&
+            beforeFetch.surfaceKind != RaftThreadSurfaceKind.ReplyThread &&
                 dataSource.hasThreadRepliesSyncStore &&
                 dataSource.isThreadRepliesSyncCoreEnabledFor(expectedProvenance.serverId) &&
-                RaftThreadSurfaceKind.allowsReplyInThread(beforeFetch.surfaceKind, beforeFetch.channelKind)
+                (
+                    !RaftThreadSurfaceKind.allowsReplyInThread(beforeFetch.surfaceKind, beforeFetch.channelKind) ||
+                        (
+                            fetchReason != InboxFetchReason.Visibility &&
+                                beforeFetch.replySummariesAuthority !=
+                                    build.raft.app.data.ThreadReplySummariesAuthority.EmbeddedInvalid
+                        )
+                )
         val repliesPageIdentity =
             if (beforeFetch.surfaceKind == RaftThreadSurfaceKind.ReplyThread || skipWholeScreenReplySummariesForSyncCore) {
                 null

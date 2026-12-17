@@ -657,6 +657,7 @@ internal class SharedThreadStore(
             captureThreadRepliesPageIdentity = { payload -> captureThreadRepliesPageIdentity(payload) },
             dispatch = ::dispatch,
             resolvedQuotesStore = resolvedQuotesStore,
+            declarativeReplyHydrator = declarativeReplyHydrator,
         )
     private val pendingReactionRealtimeGuards: MutableMap<String, PendingReactionRealtimeGuard>
         get() = threadRealtimeFolding.pendingReactionRealtimeGuards

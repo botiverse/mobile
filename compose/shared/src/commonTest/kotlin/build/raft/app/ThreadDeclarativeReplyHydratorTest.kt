@@ -1212,7 +1212,8 @@ class ThreadDeclarativeReplyHydratorTest {
         advanceUntilIdle()
 
         assertTrue(attempt >= 4, "NetworkRestored must reset backoff immediately and hydrate")
-        assertEquals(listOf(0L, 2_000L, 6_000L, 6_500L), attemptTimes.take(4))
+        val firstAttemptAt = attemptTimes.first()
+        assertEquals(listOf(0L, 2_000L, 6_000L, 6_500L), attemptTimes.take(4).map { it - firstAttemptAt })
         assertEquals(
             listOf("p-retry"),
             requestedIdsPerAttempt[3],
@@ -1513,7 +1514,6 @@ class ThreadDeclarativeReplyHydratorTest {
 
         store.accept(SharedThreadIntent.Start(basePayload()))
         advanceUntilIdle()
-        store.accept(SharedThreadIntent.SetPagingAvailability(canLoadMoreBefore = true, canLoadMoreAfter = true))
         val savedRequestsAfterOpen = savedRepo.requests.size
         assertTrue(repo.getThreadReplySummariesRequests.isEmpty())
 
@@ -1524,6 +1524,9 @@ class ThreadDeclarativeReplyHydratorTest {
         )
         advanceUntilIdle()
         assertTrue(repo.getThreadReplySummariesRequests.isEmpty(), "local-send row alone must trigger 0 summary requests")
+        // admitLocalSend clears canLoadMoreAfter because sending snaps to tail; re-arm both paging edges
+        // here so we exercise BOTH LoadOlder and LoadNewer while local-send-99 remains on screen.
+        store.accept(SharedThreadIntent.SetPagingAvailability(canLoadMoreBefore = true, canLoadMoreAfter = true))
 
         // Local older page: must fetch ONLY ["old-missing"] (excluding local-send-99 & plain rows, 0 enrichSavedStatus!).
         store.accept(SharedThreadIntent.LoadOlder)

@@ -76,6 +76,7 @@ internal class ThreadRealtimeFolding(
     captureThreadRepliesPageIdentity: suspend (payload: RaftThreadScreenPayload) -> ThreadRepliesPageIdentity?,
     dispatch: (SharedThreadIntent) -> Unit,
     private val resolvedQuotesStore: SharedResolvedQuotesStore? = null,
+    private val declarativeReplyHydrator: ThreadDeclarativeReplyHydrator? = null,
 ) {
     private val storeReducePayloadPatch = reducePayloadPatch
     private val storeRouteStillCurrent = routeStillCurrent
@@ -261,8 +262,10 @@ internal class ThreadRealtimeFolding(
             dataSource.currentReplyCacheProvenance()?.threadPayloadOwnerScopeId
         } else null
         val repliesPageIdentity = captureThreadRepliesPageIdentity(acceptedPayload)
+        var hydrationDeferred = false
         val decision =
-            realtimeGapRecoveryMutex.withLock {
+            try {
+                realtimeGapRecoveryMutex.withLock {
                 val currentPayload = currentState().payload
                 if (
                     !eventStaleToken.isCurrent(routeStaleToken) ||
@@ -369,6 +372,12 @@ internal class ThreadRealtimeFolding(
                 val syncCoreRepliesEnabled =
                     dataSource.hasThreadRepliesSyncStore &&
                         dataSource.isThreadRepliesSyncCoreEnabledFor(currentSession?.currentServerId)
+                if (event is ThreadReplyUpdated || event is ThreadUpdated) {
+                    declarativeReplyHydrator?.let { hydrator ->
+                        hydrator.beginDeferHydration()
+                        hydrationDeferred = true
+                    }
+                }
                 if (event is ThreadReplyUpdated) {
                     if (syncCoreRepliesEnabled) {
                         if (repliesPageIdentity != null) {
@@ -733,6 +742,11 @@ internal class ThreadRealtimeFolding(
                     evictedAttachmentIds = evictedAttachmentIds,
                     refreshHeldRows = shouldRefreshHeldRows,
                 )
+            }
+            } finally {
+                if (hydrationDeferred) {
+                    declarativeReplyHydrator?.endDeferHydration()
+                }
             }
 
         if (decision.dropped) return

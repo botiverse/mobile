@@ -98,6 +98,13 @@ internal class ThreadDeclarativeReplyHydrator(
         val retryAfterMillis: Long,
     )
 
+    private enum class SeqlockCheck {
+        Clean,
+        EpochChanged,
+        Deferred,
+        Stale,
+    }
+
     // Strictly a LEAF lock: never call dataSource, currentState, nowMillis, isNetworkAvailable,
     // reducePayloadPatch, or Job.cancel() while holding this lock.
     private val lock = SynchronizedObject()
@@ -114,6 +121,45 @@ internal class ThreadDeclarativeReplyHydrator(
     private val settledMissingAtCountByParentId = mutableMapOf<String, Int>()
     private var permissionDenied: Boolean = false
     private var unreadJumpTargetId: String? = null
+    private var hydrationDeferDepth: Int = 0
+    private var hydrationDeferEpoch: Long = 0L
+    private var deferredEvaluationPending: Boolean = false
+
+    /**
+     * Defers declarative hydration evaluation while a multi-step atomic mutation (such as folding
+     * a live `ThreadUpdated` / `ThreadReplyUpdated` into both `SyncCoreThreadRepliesStore` and
+     * `payload.messages`) updates both sides so [onStateChanged] and [runDrainLoop] never observe
+     * a transient mismatch between `expectedReplyCount` and `authoritativeConfirmedReplyCount`.
+     *
+     * Must always be paired with [endDeferHydration] in a `finally` block (ideally outside outer
+     * mutexes, because [endDeferHydration] may invoke [onStateChanged] synchronously once depth
+     * returns to zero).
+     */
+    internal fun beginDeferHydration() {
+        synchronized(lock) {
+            hydrationDeferDepth += 1
+            hydrationDeferEpoch += 1L
+        }
+    }
+
+    internal fun endDeferHydration() {
+        val shouldEvaluate =
+            synchronized(lock) {
+                if (hydrationDeferDepth > 0) {
+                    hydrationDeferDepth -= 1
+                }
+                hydrationDeferEpoch += 1L
+                if (hydrationDeferDepth == 0 && deferredEvaluationPending && !cleared) {
+                    deferredEvaluationPending = false
+                    true
+                } else {
+                    false
+                }
+            }
+        if (shouldEvaluate) {
+            onStateChanged()
+        }
+    }
 
     /** Resets lifecycle state for a new [SharedThreadIntent.Start] (re-arming after any prior [clear]). */
     fun resetForStart() {
@@ -133,6 +179,7 @@ internal class ThreadDeclarativeReplyHydrator(
             synchronized(lock) {
                 epoch += 1L
                 cleared = true
+                deferredEvaluationPending = false
                 resetBindingStateLocked()
                 takeActiveJobsLocked()
             }
@@ -198,93 +245,189 @@ internal class ThreadDeclarativeReplyHydrator(
         payloadOverride: RaftThreadScreenPayload? = null,
         provenanceOverride: ReplyCacheProvenance? = null,
     ) {
-        val state = currentState()
-        val payload = payloadOverride ?: state.payload
-        val effectiveState =
-            if (payload === state.payload) state else state.copy(payload = payload)
-        val provenance = provenanceOverride ?: dataSource.currentReplyCacheProvenance()
-        val syncCoreActive =
-            provenance != null &&
-                dataSource.hasThreadRepliesSyncStore &&
-                dataSource.isThreadRepliesSyncCoreEnabledFor(provenance.serverId) &&
-                RaftThreadSurfaceKind.allowsReplyInThread(payload.surfaceKind, payload.channelKind)
-        val page =
-            if (syncCoreActive && provenance != null) {
-                captureThreadRepliesPageIdentity(payload, provenance)
-            } else {
-                null
-            }
-        if (!syncCoreActive || provenance == null || page == null) {
-            cancelActiveBinding()
-            return
-        }
-        val desiredBinding = PageBinding(provenance = provenance, page = page)
-        // Gather all external state BEFORE acquiring leaf lock (prevents AB-BA with replyCacheProvenanceLock).
-        val projections = dataSource.peekSyncCoreReplyProjectionsIfCurrent(page, provenance)
-        val now = nowMillis()
-        val networkAllowedWithoutLock = isNetworkHydrationAllowedWithoutLock(effectiveState, desiredBinding)
-
-        val jobsToCancel = mutableListOf<Job>()
-        var capturedEpoch = 0L
-        var launchNeeded = false
-        synchronized(lock) {
-            if (cleared) return
-            if (activeBinding != desiredBinding) {
-                epoch += 1L
-                val preservedUnreadTarget =
-                    unreadJumpTargetId?.takeIf { targetId ->
-                        activeBinding == null && payload.messages.any { it.id == targetId && !it.hasLocalSendState() }
-                    }
-                resetBindingStateLocked()
-                unreadJumpTargetId = preservedUnreadTarget
-                activeBinding = desiredBinding
-                jobsToCancel += takeActiveJobsLocked()
-            }
-            reconcileUnreadJumpTargetLocked(payload, projections)
-            capturedEpoch = epoch
-            if (workerJob?.isActive == true) {
-                pendingEvaluation = true
-            } else if (hasActionableHydrationWorkLocked(payload, projections, now, networkAllowedWithoutLock)) {
-                launchNeeded = true
-            }
-        }
-        jobsToCancel.forEach { it.cancel() }
-        if (!launchNeeded) return
-        val workerEpoch = capturedEpoch
-
-        val newWorker =
-            scope.launch(start = CoroutineStart.LAZY) {
-                try {
-                    runDrainLoop(desiredBinding, workerEpoch)
-                } finally {
-                    val shouldRestart =
-                        synchronized(lock) {
-                            if (epoch == workerEpoch && activeBinding == desiredBinding) {
-                                workerJob = null
-                                val restart = pendingEvaluation && !cleared
-                                pendingEvaluation = false
-                                restart
-                            } else {
-                                false
-                            }
+        var currentPayloadOverride = payloadOverride
+        var currentProvenanceOverride = provenanceOverride
+        while (true) {
+            val deferEpochAtEntry =
+                synchronized(lock) {
+                    when {
+                        cleared -> -2L
+                        hydrationDeferDepth > 0 -> {
+                            deferredEvaluationPending = true
+                            -1L
                         }
-                    if (shouldRestart) {
-                        onStateChanged()
+                        else -> hydrationDeferEpoch
                     }
                 }
+            if (deferEpochAtEntry < 0L) return
+
+            val state = currentState()
+            val payload = currentPayloadOverride ?: state.payload
+            val effectiveState =
+                if (payload === state.payload) state else state.copy(payload = payload)
+            val provenance = currentProvenanceOverride ?: dataSource.currentReplyCacheProvenance()
+            val syncCoreActive =
+                provenance != null &&
+                    dataSource.hasThreadRepliesSyncStore &&
+                    dataSource.isThreadRepliesSyncCoreEnabledFor(provenance.serverId) &&
+                    RaftThreadSurfaceKind.allowsReplyInThread(payload.surfaceKind, payload.channelKind)
+            val page =
+                if (syncCoreActive && provenance != null) {
+                    captureThreadRepliesPageIdentity(payload, provenance)
+                } else {
+                    null
+                }
+            if (!syncCoreActive || provenance == null || page == null) {
+                val cancelStatus = cancelActiveBindingIfDeferEpoch(deferEpochAtEntry)
+                if (cancelStatus == SeqlockCheck.EpochChanged) {
+                    currentPayloadOverride = null
+                    currentProvenanceOverride = null
+                    continue
+                }
+                return
             }
-        var installed = false
-        synchronized(lock) {
-            if (!cleared && epoch == workerEpoch && activeBinding == desiredBinding && workerJob?.isActive != true) {
-                workerJob = newWorker
-                installed = true
+            val desiredBinding = PageBinding(provenance = provenance, page = page)
+            // Gather all external state BEFORE acquiring leaf lock (prevents AB-BA with replyCacheProvenanceLock).
+            val projections = dataSource.peekSyncCoreReplyProjectionsIfCurrent(page, provenance)
+            val now = nowMillis()
+            val networkAllowedWithoutLock = isNetworkHydrationAllowedWithoutLock(effectiveState, desiredBinding)
+
+            val jobsToCancel = mutableListOf<Job>()
+            var capturedEpoch = 0L
+            var launchNeeded = false
+            val lock2Status =
+                synchronized(lock) {
+                    val check = checkSeqlockLocked(deferEpochAtEntry)
+                    if (check != SeqlockCheck.Clean) {
+                        check
+                    } else {
+                        if (activeBinding != desiredBinding) {
+                            epoch += 1L
+                            val preservedUnreadTarget =
+                                unreadJumpTargetId?.takeIf { targetId ->
+                                    activeBinding == null &&
+                                        payload.messages.any { it.id == targetId && !it.hasLocalSendState() }
+                                }
+                            resetBindingStateLocked()
+                            unreadJumpTargetId = preservedUnreadTarget
+                            activeBinding = desiredBinding
+                            jobsToCancel += takeActiveJobsLocked()
+                        }
+                        reconcileUnreadJumpTargetLocked(payload, projections)
+                        capturedEpoch = epoch
+                        if (workerJob?.isActive == true) {
+                            pendingEvaluation = true
+                        } else if (hasActionableHydrationWorkLocked(payload, projections, now, networkAllowedWithoutLock)) {
+                            launchNeeded = true
+                        }
+                        SeqlockCheck.Clean
+                    }
+                }
+            jobsToCancel.forEach { it.cancel() }
+            when (lock2Status) {
+                SeqlockCheck.Stale, SeqlockCheck.Deferred -> return
+                SeqlockCheck.EpochChanged -> {
+                    currentPayloadOverride = null
+                    currentProvenanceOverride = null
+                    continue
+                }
+                SeqlockCheck.Clean -> Unit
+            }
+            if (!launchNeeded) return
+            val workerEpoch = capturedEpoch
+
+            val newWorker =
+                scope.launch(start = CoroutineStart.LAZY) {
+                    try {
+                        runDrainLoop(desiredBinding, workerEpoch)
+                    } finally {
+                        val shouldRestart =
+                            synchronized(lock) {
+                                if (epoch == workerEpoch && activeBinding == desiredBinding) {
+                                    workerJob = null
+                                    val restart = pendingEvaluation && !cleared && hydrationDeferDepth == 0
+                                    pendingEvaluation = false
+                                    if (hydrationDeferDepth > 0 && !cleared) {
+                                        deferredEvaluationPending = true
+                                    }
+                                    restart
+                                } else {
+                                    false
+                                }
+                            }
+                        if (shouldRestart) {
+                            onStateChanged()
+                        }
+                    }
+                }
+            val lock3Status =
+                synchronized(lock) {
+                    val check = checkSeqlockLocked(deferEpochAtEntry, desiredBinding, workerEpoch)
+                    if (check == SeqlockCheck.Clean) {
+                        if (workerJob?.isActive != true) {
+                            workerJob = newWorker
+                            SeqlockCheck.Clean
+                        } else {
+                            pendingEvaluation = true
+                            SeqlockCheck.Stale
+                        }
+                    } else {
+                        check
+                    }
+                }
+            when (lock3Status) {
+                SeqlockCheck.Clean -> {
+                    newWorker.start()
+                    return
+                }
+                SeqlockCheck.EpochChanged -> {
+                    newWorker.cancel()
+                    currentPayloadOverride = null
+                    currentProvenanceOverride = null
+                    continue
+                }
+                SeqlockCheck.Deferred, SeqlockCheck.Stale -> {
+                    newWorker.cancel()
+                    return
+                }
             }
         }
-        if (installed) {
-            newWorker.start()
-        } else {
-            newWorker.cancel()
+    }
+
+    private fun checkSeqlockLocked(
+        expectedDeferEpoch: Long,
+        binding: PageBinding? = null,
+        bindingEpoch: Long = 0L,
+    ): SeqlockCheck =
+        when {
+            cleared -> SeqlockCheck.Stale
+            binding != null && !isBindingCurrentLocked(binding, bindingEpoch) -> SeqlockCheck.Stale
+            hydrationDeferDepth > 0 -> {
+                deferredEvaluationPending = true
+                SeqlockCheck.Deferred
+            }
+            hydrationDeferEpoch != expectedDeferEpoch -> SeqlockCheck.EpochChanged
+            else -> SeqlockCheck.Clean
         }
+
+    private fun cancelActiveBindingIfDeferEpoch(expectedDeferEpoch: Long): SeqlockCheck {
+        var jobsToCancel: List<Job> = emptyList()
+        val status =
+            synchronized(lock) {
+                val check = checkSeqlockLocked(expectedDeferEpoch)
+                if (check != SeqlockCheck.Clean) {
+                    check
+                } else {
+                    if (activeBinding != null || workerJob != null || wakeTimerJob != null) {
+                        epoch += 1L
+                        resetBindingStateLocked()
+                        jobsToCancel = takeActiveJobsLocked()
+                    }
+                    SeqlockCheck.Clean
+                }
+            }
+        jobsToCancel.forEach { it.cancel() }
+        return status
     }
 
     private fun cancelActiveBinding() {
@@ -300,16 +443,24 @@ internal class ThreadDeclarativeReplyHydrator(
         jobsToCancel.forEach { it.cancel() }
     }
 
-    private fun cancelWakeTimerIfCurrent(binding: PageBinding, bindingEpoch: Long) {
-        val timerToCancel =
+    private fun cancelWakeTimerIfCurrent(
+        binding: PageBinding,
+        bindingEpoch: Long,
+        expectedDeferEpoch: Long,
+    ): SeqlockCheck {
+        var timerToCancel: Job? = null
+        val status =
             synchronized(lock) {
-                if (!isBindingCurrentLocked(binding, bindingEpoch) || wakeTimerJob == null) {
-                    return
+                val check = checkSeqlockLocked(expectedDeferEpoch, binding, bindingEpoch)
+                if (check == SeqlockCheck.Clean && wakeTimerJob != null) {
+                    wakeTimerDeadlineMillis = null
+                    timerToCancel = wakeTimerJob
+                    wakeTimerJob = null
                 }
-                wakeTimerDeadlineMillis = null
-                wakeTimerJob.also { wakeTimerJob = null }
+                check
             }
         timerToCancel?.cancel()
+        return status
     }
 
     private fun resetBindingStateLocked() {
@@ -415,11 +566,17 @@ internal class ThreadDeclarativeReplyHydrator(
 
     private fun consumePendingEvaluation(binding: PageBinding, bindingEpoch: Long): Boolean =
         synchronized(lock) {
-            if (!isBindingCurrentLocked(binding, bindingEpoch) || !pendingEvaluation) {
-                false
-            } else {
-                pendingEvaluation = false
-                true
+            when {
+                !isBindingCurrentLocked(binding, bindingEpoch) -> false
+                hydrationDeferDepth > 0 -> {
+                    if (!cleared) deferredEvaluationPending = true
+                    false
+                }
+                !pendingEvaluation -> false
+                else -> {
+                    pendingEvaluation = false
+                    true
+                }
             }
         }
 
@@ -502,48 +659,91 @@ internal class ThreadDeclarativeReplyHydrator(
 
     private suspend fun runDrainLoop(binding: PageBinding, bindingEpoch: Long) {
         while (isBindingCurrent(binding, bindingEpoch)) {
-            synchronized(lock) { pendingEvaluation = false }
+            val deferEpochBeforeStepA =
+                synchronized(lock) {
+                    when {
+                        !isBindingCurrentLocked(binding, bindingEpoch) -> -2L
+                        hydrationDeferDepth > 0 -> {
+                            if (!cleared) deferredEvaluationPending = true
+                            -1L
+                        }
+                        else -> {
+                            pendingEvaluation = false
+                            hydrationDeferEpoch
+                        }
+                    }
+                }
+            if (deferEpochBeforeStepA < 0L) return
             val state = currentState()
             val payload = state.payload
             if (!isSurfaceAndProvenanceEligible(payload, binding)) return
 
             val initialProjections = dataSource.peekSyncCoreReplyProjectionsIfCurrent(binding.page, binding.provenance)
-            val currentUnreadTarget =
+            var currentUnreadTarget: String? = null
+            val stepAReconcile =
                 synchronized(lock) {
-                    if (isBindingCurrentLocked(binding, bindingEpoch)) {
+                    val check = checkSeqlockLocked(deferEpochBeforeStepA, binding, bindingEpoch)
+                    if (check == SeqlockCheck.Clean) {
                         reconcileUnreadJumpTargetLocked(payload, initialProjections)
-                        unreadJumpTargetId
-                    } else {
-                        null
+                        currentUnreadTarget = unreadJumpTargetId
                     }
+                    check
                 }
+            when (stepAReconcile) {
+                SeqlockCheck.Stale, SeqlockCheck.Deferred -> return
+                SeqlockCheck.EpochChanged -> continue
+                SeqlockCheck.Clean -> Unit
+            }
             val allExpectations = collectExpectations(payload, currentUnreadTarget)
             if (allExpectations.isEmpty()) {
-                cancelWakeTimerIfCurrent(binding, bindingEpoch)
-                if (!consumePendingEvaluation(binding, bindingEpoch)) return
-                continue
+                when (cancelWakeTimerIfCurrent(binding, bindingEpoch, deferEpochBeforeStepA)) {
+                    SeqlockCheck.Stale, SeqlockCheck.Deferred -> return
+                    SeqlockCheck.EpochChanged -> continue
+                    SeqlockCheck.Clean -> {
+                        if (!consumePendingEvaluation(binding, bindingEpoch)) return
+                        continue
+                    }
+                }
             }
 
             // Step A: Zero-network local hydration (disk reply window cache + local unified child
             // threads). Allowed even when offline or durableLastKnown == true.
-            val uncheckedLocal =
+            val localCandidatesResult =
                 findUncheckedLocalCandidates(
                     expectations = allExpectations,
                     projections = initialProjections,
                     binding = binding,
                     bindingEpoch = bindingEpoch,
+                    expectedDeferEpoch = deferEpochBeforeStepA,
                 )
-            if (uncheckedLocal.isNotEmpty()) {
+            when (localCandidatesResult.status) {
+                SeqlockCheck.Stale, SeqlockCheck.Deferred -> return
+                SeqlockCheck.EpochChanged -> continue
+                SeqlockCheck.Clean -> Unit
+            }
+            if (localCandidatesResult.candidates.isNotEmpty()) {
                 hydrateLocallyIfCurrent(
                     binding = binding,
                     bindingEpoch = bindingEpoch,
                     state = state,
-                    candidates = uncheckedLocal,
+                    candidates = localCandidatesResult.candidates,
                 )
                 if (!isBindingCurrent(binding, bindingEpoch)) return
             }
 
             // Step B: Targeted missing/behind network hydration behind all fences.
+            val deferEpochBeforeStepB =
+                synchronized(lock) {
+                    when {
+                        !isBindingCurrentLocked(binding, bindingEpoch) -> -2L
+                        hydrationDeferDepth > 0 -> {
+                            if (!cleared) deferredEvaluationPending = true
+                            -1L
+                        }
+                        else -> hydrationDeferEpoch
+                    }
+                }
+            if (deferEpochBeforeStepB < 0L) return
             val latestState = currentState()
             val latestPayload = latestState.payload
             if (!isBindingCurrent(binding, bindingEpoch)) return
@@ -552,51 +752,76 @@ internal class ThreadDeclarativeReplyHydrator(
             }
 
             val latestProjections = dataSource.peekSyncCoreReplyProjectionsIfCurrent(binding.page, binding.provenance)
-            val refreshedUnreadTarget =
+            var refreshedUnreadTarget: String? = null
+            val stepBReconcile =
                 synchronized(lock) {
-                    if (isBindingCurrentLocked(binding, bindingEpoch)) {
+                    val check = checkSeqlockLocked(deferEpochBeforeStepB, binding, bindingEpoch)
+                    if (check == SeqlockCheck.Clean) {
                         reconcileUnreadJumpTargetLocked(latestPayload, latestProjections)
-                        unreadJumpTargetId
-                    } else {
-                        null
+                        refreshedUnreadTarget = unreadJumpTargetId
                     }
+                    check
                 }
+            when (stepBReconcile) {
+                SeqlockCheck.Stale, SeqlockCheck.Deferred -> return
+                SeqlockCheck.EpochChanged -> continue
+                SeqlockCheck.Clean -> Unit
+            }
             val refreshedExpectations = collectExpectations(latestPayload, refreshedUnreadTarget)
 
             val now = nowMillis()
-            val (batch, nextWakeAtMillis, expectedCountByParentId) =
+            val plannedBatch =
                 selectNextNetworkBatch(
                     expectations = refreshedExpectations,
                     projections = latestProjections,
                     nowMillisValue = now,
                     binding = binding,
                     bindingEpoch = bindingEpoch,
+                    expectedDeferEpoch = deferEpochBeforeStepB,
                 )
+            when (plannedBatch.status) {
+                SeqlockCheck.Stale, SeqlockCheck.Deferred -> return
+                SeqlockCheck.EpochChanged -> continue
+                SeqlockCheck.Clean -> Unit
+            }
+            val batch = plannedBatch.batch
+            val nextWakeAtMillis = plannedBatch.nextWakeAtMillis
+            val expectedCountByParentId = plannedBatch.expectedCountByParentId
 
             if (batch.isEmpty()) {
-                if (nextWakeAtMillis != null) {
-                    scheduleWakeTimer(binding, bindingEpoch, nextWakeAtMillis, now)
-                } else {
-                    cancelWakeTimerIfCurrent(binding, bindingEpoch)
+                val timerStatus =
+                    if (nextWakeAtMillis != null) {
+                        scheduleWakeTimer(binding, bindingEpoch, nextWakeAtMillis, now, deferEpochBeforeStepB)
+                    } else {
+                        cancelWakeTimerIfCurrent(binding, bindingEpoch, deferEpochBeforeStepB)
+                    }
+                when (timerStatus) {
+                    SeqlockCheck.Stale, SeqlockCheck.Deferred -> return
+                    SeqlockCheck.EpochChanged -> continue
+                    SeqlockCheck.Clean -> {
+                        if (!consumePendingEvaluation(binding, bindingEpoch)) return
+                        continue
+                    }
                 }
-                if (!consumePendingEvaluation(binding, bindingEpoch)) return
-                continue
             }
 
             val producerContext =
                 dataSource.captureReplyCacheProducerContext()
                     ?.takeIf { it.provenance == binding.provenance }
                     ?: return
-            val markedInFlight =
+            val inFlightStatus =
                 synchronized(lock) {
-                    if (!isBindingCurrentLocked(binding, bindingEpoch)) {
-                        false
-                    } else {
+                    val check = checkSeqlockLocked(deferEpochBeforeStepB, binding, bindingEpoch)
+                    if (check == SeqlockCheck.Clean) {
                         inFlightParentIds = batch.toSet()
-                        true
                     }
+                    check
                 }
-            if (!markedInFlight) return
+            when (inFlightStatus) {
+                SeqlockCheck.Stale, SeqlockCheck.Deferred -> return
+                SeqlockCheck.EpochChanged -> continue
+                SeqlockCheck.Clean -> Unit
+            }
 
             try {
                 diagnosticsLogger?.invoke(
@@ -640,12 +865,18 @@ internal class ThreadDeclarativeReplyHydrator(
         }
     }
 
+    private data class LocalCandidatesResult(
+        val status: SeqlockCheck,
+        val candidates: List<ThreadReplyHydrationExpectation>,
+    )
+
     private fun findUncheckedLocalCandidates(
         expectations: List<ThreadReplyHydrationExpectation>,
         projections: Map<String, ThreadReplyScopeProjection>,
         binding: PageBinding,
         bindingEpoch: Long,
-    ): List<ThreadReplyHydrationExpectation> {
+        expectedDeferEpoch: Long,
+    ): LocalCandidatesResult {
         val rawNeeded =
             planMissingReplyHydration(
                 parents = expectations,
@@ -655,12 +886,26 @@ internal class ThreadDeclarativeReplyHydrator(
                 limit = InlineThreadReplyPreviewLimit,
                 maxBatchSize = Int.MAX_VALUE,
             ).toHashSet()
-        if (rawNeeded.isEmpty()) return emptyList()
+        if (rawNeeded.isEmpty()) {
+            val status =
+                synchronized(lock) {
+                    checkSeqlockLocked(expectedDeferEpoch, binding, bindingEpoch)
+                }
+            return LocalCandidatesResult(status = status, candidates = emptyList())
+        }
         return synchronized(lock) {
-            if (!isBindingCurrentLocked(binding, bindingEpoch)) return@synchronized emptyList()
-            expectations.filter { expectation ->
-                expectation.parentMessageId in rawNeeded &&
-                    localCheckedCountByParentId[expectation.parentMessageId] != expectation.expectedReplyCount
+            val check = checkSeqlockLocked(expectedDeferEpoch, binding, bindingEpoch)
+            if (check != SeqlockCheck.Clean) {
+                LocalCandidatesResult(status = check, candidates = emptyList())
+            } else {
+                LocalCandidatesResult(
+                    status = SeqlockCheck.Clean,
+                    candidates =
+                        expectations.filter { expectation ->
+                            expectation.parentMessageId in rawNeeded &&
+                                localCheckedCountByParentId[expectation.parentMessageId] != expectation.expectedReplyCount
+                        },
+                )
             }
         }
     }
@@ -779,6 +1024,7 @@ internal class ThreadDeclarativeReplyHydrator(
     }
 
     private data class PlannedNetworkBatch(
+        val status: SeqlockCheck,
         val batch: List<String>,
         val nextWakeAtMillis: Long?,
         val expectedCountByParentId: Map<String, Int>,
@@ -790,13 +1036,15 @@ internal class ThreadDeclarativeReplyHydrator(
         nowMillisValue: Long,
         binding: PageBinding,
         bindingEpoch: Long,
+        expectedDeferEpoch: Long,
     ): PlannedNetworkBatch {
-        val (currentInFlight, filteredExpectations) =
+        var currentInFlight: Set<String> = emptySet()
+        var filteredExpectations: List<ThreadReplyHydrationExpectation> = emptyList()
+        val lock1Status =
             synchronized(lock) {
-                if (!isBindingCurrentLocked(binding, bindingEpoch)) {
-                    null
-                } else {
-                    val filtered =
+                val check = checkSeqlockLocked(expectedDeferEpoch, binding, bindingEpoch)
+                if (check == SeqlockCheck.Clean) {
+                    filteredExpectations =
                         expectations.filter { expectation ->
                             val settledCount = settledMissingAtCountByParentId[expectation.parentMessageId]
                             if (settledCount == null) {
@@ -808,11 +1056,15 @@ internal class ThreadDeclarativeReplyHydrator(
                                 false
                             }
                         }
-                    inFlightParentIds to filtered
+                    currentInFlight = inFlightParentIds
                 }
-            } ?: return PlannedNetworkBatch(emptyList(), null, emptyMap())
+                check
+            }
+        if (lock1Status != SeqlockCheck.Clean) {
+            return PlannedNetworkBatch(lock1Status, emptyList(), null, emptyMap())
+        }
         if (filteredExpectations.isEmpty()) {
-            return PlannedNetworkBatch(emptyList(), null, emptyMap())
+            return PlannedNetworkBatch(SeqlockCheck.Clean, emptyList(), null, emptyMap())
         }
         val allNeededIds =
             planMissingReplyHydration(
@@ -826,23 +1078,28 @@ internal class ThreadDeclarativeReplyHydrator(
         val allNeededSet = allNeededIds.toHashSet()
         val cooldownParentIds = HashSet<String>()
         var nextWakeAtMillis: Long? = null
-        synchronized(lock) {
-            if (!isBindingCurrentLocked(binding, bindingEpoch)) {
-                return PlannedNetworkBatch(emptyList(), null, emptyMap())
-            }
-            // Prune backoff entries for parents already satisfied by SyncCore (e.g. via live
-            // realtime event or concurrent refresh) so stale timers are never armed.
-            val iterator = backoffByParentId.entries.iterator()
-            while (iterator.hasNext()) {
-                val (parentId, backoff) = iterator.next()
-                if (parentId !in allNeededSet && parentId !in currentInFlight) {
-                    iterator.remove()
-                } else if (parentId in allNeededSet && backoff.retryAfterMillis > nowMillisValue) {
-                    cooldownParentIds += parentId
-                    nextWakeAtMillis =
-                        nextWakeAtMillis?.let { minOf(it, backoff.retryAfterMillis) } ?: backoff.retryAfterMillis
+        val lock2Status =
+            synchronized(lock) {
+                val check = checkSeqlockLocked(expectedDeferEpoch, binding, bindingEpoch)
+                if (check == SeqlockCheck.Clean) {
+                    // Prune backoff entries for parents already satisfied by SyncCore (e.g. via live
+                    // realtime event or concurrent refresh) so stale timers are never armed.
+                    val iterator = backoffByParentId.entries.iterator()
+                    while (iterator.hasNext()) {
+                        val (parentId, backoff) = iterator.next()
+                        if (parentId !in allNeededSet && parentId !in currentInFlight) {
+                            iterator.remove()
+                        } else if (parentId in allNeededSet && backoff.retryAfterMillis > nowMillisValue) {
+                            cooldownParentIds += parentId
+                            nextWakeAtMillis =
+                                nextWakeAtMillis?.let { minOf(it, backoff.retryAfterMillis) } ?: backoff.retryAfterMillis
+                        }
+                    }
                 }
+                check
             }
+        if (lock2Status != SeqlockCheck.Clean) {
+            return PlannedNetworkBatch(lock2Status, emptyList(), null, emptyMap())
         }
         val batch =
             planMissingReplyHydration(
@@ -856,6 +1113,7 @@ internal class ThreadDeclarativeReplyHydrator(
         val expectedCountByParentId =
             filteredExpectations.associate { it.parentMessageId to it.expectedReplyCount }
         return PlannedNetworkBatch(
+            status = SeqlockCheck.Clean,
             batch = batch,
             nextWakeAtMillis = nextWakeAtMillis,
             expectedCountByParentId = expectedCountByParentId,
@@ -1201,7 +1459,8 @@ internal class ThreadDeclarativeReplyHydrator(
         bindingEpoch: Long,
         wakeAtMillis: Long,
         nowMillisValue: Long,
-    ) {
+        expectedDeferEpoch: Long,
+    ): SeqlockCheck {
         val delayMs = (wakeAtMillis - nowMillisValue).coerceAtLeast(1L)
         var jobToCancel: Job? = null
         val newTimer =
@@ -1228,26 +1487,28 @@ internal class ThreadDeclarativeReplyHydrator(
                 }
             }
         var installed = false
-        synchronized(lock) {
-            if (!isBindingCurrentLocked(binding, bindingEpoch)) {
-                installed = false
-            } else {
-                val existingDeadline = wakeTimerDeadlineMillis
-                if (wakeTimerJob?.isActive == true && existingDeadline != null && existingDeadline <= wakeAtMillis) {
-                    installed = false
-                } else {
-                    jobToCancel = wakeTimerJob
-                    wakeTimerJob = newTimer
-                    wakeTimerDeadlineMillis = wakeAtMillis
-                    installed = true
+        val status =
+            synchronized(lock) {
+                val check = checkSeqlockLocked(expectedDeferEpoch, binding, bindingEpoch)
+                if (check == SeqlockCheck.Clean) {
+                    val existingDeadline = wakeTimerDeadlineMillis
+                    if (wakeTimerJob?.isActive == true && existingDeadline != null && existingDeadline <= wakeAtMillis) {
+                        installed = false
+                    } else {
+                        jobToCancel = wakeTimerJob
+                        wakeTimerJob = newTimer
+                        wakeTimerDeadlineMillis = wakeAtMillis
+                        installed = true
+                    }
                 }
+                check
             }
-        }
         jobToCancel?.cancel()
         if (installed) {
             newTimer.start()
         } else {
             newTimer.cancel()
         }
+        return status
     }
 }
