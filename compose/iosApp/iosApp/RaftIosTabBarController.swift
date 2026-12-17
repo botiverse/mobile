@@ -235,7 +235,7 @@ final class RaftIosTabBarController: UIViewController {
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(navigationStackDidChange(_:)),
-            name: NSNotification.Name(RaftPageViewControllerNavigationStackDidChangeNotification),
+            name: RaftPageViewControllerNavigationStackDidChangeNotification,
             object: nil
         )
         applyVisibility(false, animated: false)
