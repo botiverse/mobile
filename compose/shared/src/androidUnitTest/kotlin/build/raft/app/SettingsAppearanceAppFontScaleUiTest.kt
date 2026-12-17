@@ -21,7 +21,6 @@ import build.raft.app.data.SharedPreferenceStore
 import build.raft.app.settings.LocalSettingsAppearancePreviewTimeLabel
 import build.raft.app.settings.SettingsAppearanceContent
 import build.raft.app.thread.rememberRaftMessageBodyTextStyle
-import build.raft.designsystem.components.RaftWindowDialog
 import kotlin.math.abs
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -161,14 +160,19 @@ class SettingsAppearanceAppFontScaleUiTest {
     fun modalDialogInheritsScaledRootDensityFontScale() =
         runRobolectricComposeUiTest {
             RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
-            var dialogDensity: Density? = null
+            var modalDensity: Density? = null
+            var nestedModalDensity: Density? = null
 
             setContent {
                 CompositionLocalProvider(LocalDensity provides Density(density = 2f, fontScale = 1.0f)) {
                     RaftProvideAppFontScale {
                         RaftDesignSystemTheme {
-                            RaftWindowDialog(onDismissRequest = {}) {
-                                dialogDensity = LocalDensity.current
+                            Modal(onWillDismiss = {}) {
+                                modalDensity = LocalDensity.current
+                                // Nested theme inside modal must never double-scale.
+                                RaftDesignSystemTheme {
+                                    nestedModalDensity = LocalDensity.current
+                                }
                             }
                         }
                     }
@@ -176,14 +180,16 @@ class SettingsAppearanceAppFontScaleUiTest {
             }
             waitForIdle()
 
-            assertEquals(2f, assertNotNull(dialogDensity).density)
-            assertFloatNear(1.0f, assertNotNull(dialogDensity).fontScale)
+            assertEquals(2f, assertNotNull(modalDensity).density)
+            assertFloatNear(1.0f, assertNotNull(modalDensity).fontScale)
+            assertFloatNear(1.0f, assertNotNull(nestedModalDensity).fontScale)
 
             runOnIdle { RaftAppFontSizeRuntime.select("lg") }
             waitForIdle()
 
-            assertEquals(2f, assertNotNull(dialogDensity).density)
-            assertFloatNear(RaftAppFontScaleLarge, assertNotNull(dialogDensity).fontScale)
+            assertEquals(2f, assertNotNull(modalDensity).density)
+            assertFloatNear(RaftAppFontScaleLarge, assertNotNull(modalDensity).fontScale)
+            assertFloatNear(RaftAppFontScaleLarge, assertNotNull(nestedModalDensity).fontScale)
         }
 
     private fun assertFloatNear(expected: Float, actual: Float, tolerance: Float = 1e-4f) {

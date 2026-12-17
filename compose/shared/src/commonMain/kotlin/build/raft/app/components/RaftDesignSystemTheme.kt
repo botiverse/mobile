@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import build.raft.app.cmp.RaftCmpRouter
+import build.raft.app.data.RaftProvideAppFontScale
 import build.raft.app.host.HostFeedbackCapability
 import build.raft.designsystem.components.LocalRaftCopyHandler
 import build.raft.designsystem.components.RaftCopyHandler
@@ -61,6 +62,7 @@ internal fun RaftDesignSystemTheme(
     pointerInput: RaftPointerInput? = null,
     content: @Composable () -> Unit,
 ) {
+    RaftProvideAppFontScale {
     RaftProvideResourceEnvironment {
         RaftProvidePixelAvatarData {
             val appearance = if (forceDark || RaftAppThemeState.isDark) RaftAppearance.Dark else RaftAppearance.Light
@@ -95,6 +97,7 @@ internal fun RaftDesignSystemTheme(
                 }
             }
         }
+    }
     }
 }
 

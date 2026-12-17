@@ -229,17 +229,22 @@ object RaftAppFontSizeRuntime {
 }
 
 /**
- * Tracks whether an enclosing [RaftProvideAppFontScale] has already multiplied [LocalDensity]'s
- * `fontScale`, so nested hosts (`RaftCmpRoot` inside `RaftCmpToastLayer`, `RaftPagerHost` inside
- * `RaftCmpRoot`, or `RaftChildPage` inside a shell) never apply the multiplier twice.
+ * The [Density] instance produced by the enclosing [RaftProvideAppFontScale], or null if none has
+ * run yet. Comparing this against [LocalDensity.current] makes [RaftProvideAppFontScale]:
+ * - idempotent under nesting in the same window (`RaftCmpRoot` inside `RaftCmpToastLayer`,
+ *   `RaftPagerHost` inside `RaftCmpRoot`, `RaftChildPage`, nested `RaftDesignSystemTheme`), so
+ *   `fontScale` is NEVER multiplied twice; AND
+ * - self-healing across Android `Dialog` / `Popup` windows whose `ProvideAndroidCompositionLocals`
+ *   resets `LocalDensity` back to the unscaled `Resources` density while inheriting this local.
  */
-@RaftCoreInternalApi val LocalRaftAppFontScaleApplied = staticCompositionLocalOf { false }
+@RaftCoreInternalApi val LocalRaftAppScaledDensity = staticCompositionLocalOf<Density?> { null }
 
 /**
  * Applies the device-local app font scale multiplier to [LocalDensity.fontScale] (leaving
- * [Density.density] unchanged so dp spacing, icons, and touch targets stay crisp) at the app root.
+ * [Density.density] unchanged so dp spacing, icons, and touch targets stay crisp) at the app root
+ * and across separate modal windows.
  *
- * Idempotent under nesting via [LocalRaftAppFontScaleApplied]. When the resolved multiplier is
+ * Idempotent under nesting via [LocalRaftAppScaledDensity]. When the resolved multiplier is
  * [RaftAppFontScaleMedium] (`1.0f`), preserves the exact host [Density] instance for zero drift.
  */
 @Composable
@@ -247,26 +252,29 @@ fun RaftProvideAppFontScale(
     multiplier: Float? = null,
     content: @Composable () -> Unit,
 ) {
-    if (LocalRaftAppFontScaleApplied.current) {
-        content()
-        return
-    }
-    val resolvedMultiplier = multiplier ?: RaftAppFontSizeRuntime.observeFontScaleMultiplier()
-    val baseDensity = LocalDensity.current
-    val effectiveDensity =
-        if (resolvedMultiplier == RaftAppFontScaleMedium) {
-            baseDensity
+    val currentDensity = LocalDensity.current
+    val inheritedScaled = LocalRaftAppScaledDensity.current
+    val alreadyApplied = inheritedScaled != null && inheritedScaled == currentDensity
+    val resolvedMultiplier =
+        if (alreadyApplied) {
+            RaftAppFontScaleMedium
         } else {
-            remember(baseDensity, resolvedMultiplier) {
+            multiplier ?: RaftAppFontSizeRuntime.observeFontScaleMultiplier()
+        }
+    val effectiveDensity =
+        if (alreadyApplied || resolvedMultiplier == RaftAppFontScaleMedium) {
+            currentDensity
+        } else {
+            remember(currentDensity, resolvedMultiplier) {
                 Density(
-                    density = baseDensity.density,
-                    fontScale = baseDensity.fontScale * resolvedMultiplier,
+                    density = currentDensity.density,
+                    fontScale = currentDensity.fontScale * resolvedMultiplier,
                 )
             }
         }
     CompositionLocalProvider(
         LocalDensity provides effectiveDensity,
-        LocalRaftAppFontScaleApplied provides true,
+        LocalRaftAppScaledDensity provides effectiveDensity,
         content = content,
     )
 }

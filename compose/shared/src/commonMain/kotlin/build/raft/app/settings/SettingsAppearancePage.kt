@@ -58,7 +58,7 @@ import build.raft.app.data.APPEARANCE_ACTION_COMPOSER_SEND_KEY
 import build.raft.app.data.APPEARANCE_ACTION_MESSAGE_FONT_SIZE
 import build.raft.app.data.ASSISTANT_ACTION_SETTINGS
 import build.raft.app.data.AssistantSettingChange
-import build.raft.app.data.LocalRaftAppFontScaleApplied
+import build.raft.app.data.LocalRaftAppScaledDensity
 import build.raft.app.data.MyAssistantRecord
 import build.raft.app.data.MyAssistantState
 import build.raft.app.data.RaftAppAppearanceRuntime
@@ -75,6 +75,7 @@ import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.SharedSettingsActionState
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.defaultNowMillis
+import build.raft.app.data.normalizeSettingsMessageBodyFontSize
 import build.raft.app.data.raftAppFontScaleMultiplier
 import build.raft.app.data.toSettingsAppearanceSnapshot
 import build.raft.app.iconName
@@ -712,8 +713,12 @@ private fun SettingsAppearancePreview(fontSizeKey: String) {
     // The Web previews @Joy as plain text (no member of that name is loaded there).
     val knownMentions = remember { emptySet<String>() }
     val baseDensity = LocalDensity.current
+    val runtimeFontSizeKey = RaftAppFontSizeRuntime.observeSelectedKey()
+    val rootFontScaleMatches =
+        LocalRaftAppScaledDensity.current.let { it != null && it == baseDensity } &&
+            runtimeFontSizeKey == normalizeSettingsMessageBodyFontSize(fontSizeKey)
     val previewMultiplier =
-        if (LocalRaftAppFontScaleApplied.current) {
+        if (rootFontScaleMatches) {
             RaftAppFontScaleMedium
         } else {
             raftAppFontScaleMultiplier(fontSizeKey)
