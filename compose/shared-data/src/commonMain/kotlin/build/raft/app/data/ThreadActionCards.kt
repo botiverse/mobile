@@ -723,6 +723,15 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     val oldName: JsonElement? = null,
     val newName: JsonElement? = null,
     /*
+     * A task-created-from-message line (`kind: "task-created-from-message"`,
+     * TaskCreatedFromMessageNotice.kt, botiverse/slock #19394): reuses [version] and [actor];
+     * [channelNamePresent] distinguishes explicit `channelName: null` (refused) from omitted (DM)
+     * under `coerceInputValues = true`.
+     */
+    val channelName: JsonElement? = null,
+    val channelNamePresent: Boolean = channelName != null,
+    val tasks: JsonElement? = null,
+    /*
      * A delegated-send receipt's lines (`kind: "delegated-receipt"`, AssistantDmCards.kt): kept as
      * JSON for the same reason.
      */
@@ -831,6 +840,7 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
             buildMap {
                 put("kind", JsonPrimitive(TASK_ASSIGNMENT_NOTICE_KIND))
                 taskNumber?.let { put("taskNumber", it) }
+                title?.let { put("title", it) }
                 actor?.let { put("actor", it) }
                 put("assignee", assignee ?: JsonNull)
                 if (previousAssigneePresent) put("previousAssignee", previousAssignee ?: JsonNull)
@@ -884,6 +894,22 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
                 actor?.let { put("actor", it) }
                 oldName?.let { put("oldName", it) }
                 newName?.let { put("newName", it) }
+            }
+        )
+    )
+}
+
+/** The task-created-from-message notice this `actionMetadata` carries, read as the shared reader reads it; null for anything else. */
+@RaftCoreInternalApi fun WireActionCardMetadata.taskCreatedFromMessageNotice(): TaskCreatedFromMessageNotice? {
+    if (kind != TASK_CREATED_FROM_MESSAGE_NOTICE_KIND) return null
+    return readTaskCreatedFromMessageNotice(
+        JsonObject(
+            buildMap {
+                put("kind", JsonPrimitive(TASK_CREATED_FROM_MESSAGE_NOTICE_KIND))
+                version?.let { put("version", JsonPrimitive(it)) }
+                actor?.let { put("actor", it) }
+                if (channelNamePresent) put("channelName", channelName ?: JsonNull)
+                tasks?.let { put("tasks", it) }
             }
         )
     )
@@ -962,7 +988,7 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
                         "card", "actions", "for", "answererCanClose", "closedBy", "handledBy", "seatOutcome",
                         "change", "actor", "artifactId", "title", "taskNumber", "assignee", "previousAssignee",
                         "reason", "answers", "changed", "foldKey", "status", "backlogReason",
-                        "subject", "oldName", "newName",
+                        "subject", "oldName", "newName", "channelName", "tasks",
                         "delegatedReceipt", "delegatedReceipts", "joinedChannels", "joinedNotForwarded",
                         "notice", "computerName", "agents", "detail", "window", "model", "untilMs", "noticeAtMs", "lines",
                         "source", "sourceHash", "registryVersion", "snapshot",
@@ -974,23 +1000,38 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
                 }
                 put("previousAssigneePresent", JsonPrimitive("previousAssignee" in element))
                 put("backlogReasonPresent", JsonPrimitive("backlogReason" in element))
+                put("channelNamePresent", JsonPrimitive("channelName" in element))
             }
         return JsonObject(sanitized)
     }
 
     override fun transformSerialize(element: JsonElement): JsonElement {
         if (element !is JsonObject) return element
-        val hasInternalFlags = "previousAssigneePresent" in element || "backlogReasonPresent" in element
+        val hasInternalFlags = PresenceTrackedFields.any { (_, flag) -> flag in element }
         val hasNoticeAction = "noticeAction" in element
         if (!hasInternalFlags && !hasNoticeAction) return element
+        val presenceByField =
+            PresenceTrackedFields.associate { (field, flag) ->
+                field to (element[flag] as? JsonPrimitive)?.booleanOrNull
+            }
         val noticeActionValue = element["noticeAction"]?.takeUnless { it is JsonNull }
         val actionMissingOrNull = element["action"] == null || element["action"] is JsonNull
         return JsonObject(
             buildMap {
                 for ((key, value) in element) {
-                    if (key == "previousAssigneePresent" || key == "backlogReasonPresent" || key == "noticeAction") continue
+                    if (key in PresenceTrackedFlagKeys || key == "noticeAction") continue
                     if (key == "action" && actionMissingOrNull && noticeActionValue != null) continue
+                    // Under encodeDefaults = true, an omitted nullable field serializes as JsonNull
+                    // alongside `*Present = false`; drop the synthesized null so re-decoding keeps it omitted.
+                    if (presenceByField[key] == false && value is JsonNull) continue
                     put(key, value)
+                }
+                // Under encodeDefaults = false, an explicit JSON null decodes to Kotlin null (default)
+                // with `*Present = true`; restore JsonNull so re-decoding preserves explicit presence.
+                for ((field, present) in presenceByField) {
+                    if (present == true && field !in this) {
+                        put(field, JsonNull)
+                    }
                 }
                 if (actionMissingOrNull && noticeActionValue != null) {
                     put("action", noticeActionValue)
@@ -998,6 +1039,14 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
             }
         )
     }
+
+    private val PresenceTrackedFields =
+        listOf(
+            "previousAssignee" to "previousAssigneePresent",
+            "backlogReason" to "backlogReasonPresent",
+            "channelName" to "channelNamePresent",
+        )
+    private val PresenceTrackedFlagKeys = PresenceTrackedFields.mapTo(HashSet()) { it.second }
 }
 
 private fun JsonElement?.wireSafeIntOrNull(): Int? =

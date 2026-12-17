@@ -7056,6 +7056,9 @@
     <string name="channel_membership_notice_joined">%1$s 加入了此频道</string>
     <string name="channel_membership_notice_joined_as_guest">%1$s 作为访客加入了此频道</string>
     <string name="channel_rename_notice_renamed">%1$s 将此频道名称从 #%2$s 改为 #%3$s</string>
+    <string name="task_created_from_message_notice_item">%1$s「%2$s」</string>
+    <string name="task_created_from_message_notice_created">📌 %1$s 从这条消息创建了 %2$s</string>
+    <string name="task_created_from_message_notice_created_many">📌 %1$s 从这条消息创建了 %2$s</string>
     <string name="agent_migration_notice_support_ref">迁移支持编号：%1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d 秒</string>
     <string name="system_notice_duration_seconds_other">%1$d 秒</string>

@@ -30,6 +30,9 @@ const val TASK_ASSIGN_ANSWERS_MAX: Int = 4
 /** `TASK_ASSIGN_ANSWER_MAX_LENGTH`: max length of one suggested answer after trimming (slock #19241). */
 const val TASK_ASSIGN_ANSWER_MAX_LENGTH: Int = 80
 
+/** `TASK_ASSIGNMENT_NOTICE_LIMITS.maxTitleLength`: max Unicode code points of optional `title` (slock #19394). */
+const val TASK_ASSIGNMENT_NOTICE_MAX_TITLE_LENGTH: Int = 500
+
 /** `TaskAssignmentNoticeParty.type`. */
 enum class TaskAssignmentPartyType(val wireValue: String) {
     User("user"),
@@ -78,11 +81,43 @@ data class TaskAssignmentNotice(
      * present only with a non-blank [reason]; empty on older lines or when none were given).
      */
     val answers: List<String> = emptyList(),
+    /**
+     * Optional one-line summary title (`slock#19394`, <= 500 Unicode code points): absent on older
+     * lines or when malformed; clients prefer the live task list title and fall back to this so
+     * claim/release/unassign lines and hand-off cards localize even before tasks finish loading.
+     */
+    val title: String? = null,
 )
 
 private val taskAssignmentNoticeJson = Json { ignoreUnknownKeys = true }
 
 private fun JsonElement?.stringOrNull(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+
+private fun Char.isTaskAssignmentJsWhitespace(): Boolean =
+    this == ' ' ||
+        this == '\t' ||
+        this == '\n' ||
+        this == '\r' ||
+        this == '\u000B' ||
+        this == '\u000C' ||
+        this == '\u00A0' ||
+        this == '\u1680' ||
+        this in '\u2000'..'\u200A' ||
+        this == '\u2028' ||
+        this == '\u2029' ||
+        this == '\u202F' ||
+        this == '\u205F' ||
+        this == '\u3000' ||
+        this == '\uFEFF'
+
+/** Shared `readTaskAssignmentNoticeTitle` (`slock#19394`): optional single-line summary title within 500 code points, else null. */
+private fun readTaskAssignmentNoticeTitle(value: JsonElement?): String? {
+    val text = value.stringOrNull() ?: return null
+    if (text.all { it.isTaskAssignmentJsWhitespace() }) return null
+    if (text.any { it == '\r' || it == '\n' || it == '\u0085' || it == '\u2028' || it == '\u2029' }) return null
+    if (cardCodePoints(text) > TASK_ASSIGNMENT_NOTICE_MAX_TITLE_LENGTH) return null
+    return text
+}
 
 /**
  * Shared `readTaskAssignmentNoticeAnswers` (`slock#19241`): a non-empty JSON array where every
@@ -134,6 +169,7 @@ fun readTaskAssignmentNotice(actionMetadata: JsonElement?): TaskAssignmentNotice
     val actor = readTaskAssignmentNoticeParty(metadata["actor"]) ?: return null
     val rawAssignee = metadata["assignee"]
     val assignee = if (rawAssignee is JsonNull) null else readTaskAssignmentNoticeParty(rawAssignee) ?: return null
+    val title = readTaskAssignmentNoticeTitle(metadata["title"])
     val reason = metadata["reason"].stringOrNull()?.takeIf { it.isNotBlank() }
     val answers = if (reason != null) readTaskAssignmentNoticeAnswers(metadata["answers"]) else emptyList()
     // Null (nobody held it) stays apart from absent (an older line).
@@ -163,6 +199,7 @@ fun readTaskAssignmentNotice(actionMetadata: JsonElement?): TaskAssignmentNotice
         previousAssignee = previousAssignee,
         previousAssigneeRecorded = previousAssigneeRecorded,
         answers = answers,
+        title = title,
     )
 }
 
@@ -295,6 +332,7 @@ private fun lastGivenBy(
  */
 private const val NoticeMetadataPrefix = "taskAssignment."
 private const val NoticeMetadataTaskNumber = "${NoticeMetadataPrefix}taskNumber"
+private const val NoticeMetadataTitle = "${NoticeMetadataPrefix}title"
 private const val NoticeMetadataReason = "${NoticeMetadataPrefix}reason"
 private const val NoticeMetadataAnswers = "${NoticeMetadataPrefix}answers"
 private const val NoticeMetadataPreviousAssigneeNone = "${NoticeMetadataPrefix}previousAssigneeNone"
@@ -322,6 +360,7 @@ private fun Map<String, String>.party(prefix: String): TaskAssignmentNoticeParty
 fun TaskAssignmentNotice.toMessageMetadata(): Map<String, String> =
     buildMap {
         put(NoticeMetadataTaskNumber, taskNumber.toString())
+        title?.let { put(NoticeMetadataTitle, it) }
         putParty(ActorPrefix, actor)
         assignee?.let { putParty(AssigneePrefix, it) }
         reason?.let { put(NoticeMetadataReason, it) }
@@ -351,6 +390,7 @@ fun taskAssignmentNoticeOf(metadata: Map<String, String>): TaskAssignmentNotice?
         } else {
             emptyList()
         }
+    val title = metadata[NoticeMetadataTitle]?.let { readTaskAssignmentNoticeTitle(JsonPrimitive(it)) }
     return TaskAssignmentNotice(
         taskNumber = taskNumber,
         actor = actor,
@@ -359,6 +399,7 @@ fun taskAssignmentNoticeOf(metadata: Map<String, String>): TaskAssignmentNotice?
         previousAssignee = previousParty,
         previousAssigneeRecorded = previousParty != null || previousNone,
         answers = answers,
+        title = title,
     )
 }
 
@@ -388,6 +429,8 @@ data class TaskAssignmentLine(
     val actor: TaskAssignmentNoticeParty,
     /** Who held the task before, for [TaskAssignmentLineKind.TookFrom]. */
     val other: TaskAssignmentNoticeParty? = null,
+    /** Optional task title carried by `task-assignment` metadata (`slock#19394`). */
+    val title: String? = null,
 )
 
 /**
@@ -406,12 +449,12 @@ fun TaskAssignmentNotice.claimOrUnassignLine(): TaskAssignmentLine? {
             } else {
                 TaskAssignmentLineKind.Unassigned
             }
-        return TaskAssignmentLine(kind, taskNumber, actor)
+        return TaskAssignmentLine(kind, taskNumber, actor, title = title)
     }
     val previous = previousAssignee?.takeIf { !it.sameParty(actor) }
     return if (previous != null) {
-        TaskAssignmentLine(TaskAssignmentLineKind.TookFrom, taskNumber, actor, previous)
+        TaskAssignmentLine(TaskAssignmentLineKind.TookFrom, taskNumber, actor, previous, title = title)
     } else {
-        TaskAssignmentLine(TaskAssignmentLineKind.Took, taskNumber, actor)
+        TaskAssignmentLine(TaskAssignmentLineKind.Took, taskNumber, actor, title = title)
     }
 }

@@ -28,7 +28,11 @@ import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.ThreadActionCardEntityKind
 import build.raft.app.thread.ThreadActionCardNameLookup
 import build.raft.app.thread.ThreadActionCardSpecHost
+import build.raft.app.thread.ThreadSystemMessageFold
 import build.raft.app.thread.ThreadSystemMessageRow
+import build.raft.app.thread.threadSystemMessageFolds
+import build.raft.app.thread.threadSystemMessageGroupSummary
+import build.raft.designsystem.text.RaftText
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -367,6 +371,159 @@ class ThreadSystemNoticeUiTest {
             onNodeWithText(f.UNKNOWN_MEMBERSHIP_ACTION_CONTENT, useUnmergedTree = true).assertExists()
             onNodeWithText(f.UNKNOWN_RENAME_VERSION_CONTENT, useUnmergedTree = true).assertExists()
         }
+
+    @Test
+    fun taskCreatedFromMessageRendersSingleMultiAndDmInEnglish() =
+        runRobolectricComposeUiTest {
+            val f = TaskCreatedFromMessageFixtures
+            rows(f.singleChannel, f.multiChannel, f.dmSingle)
+            onNodeWithText("📌 Alice created #general:#7 \"Fix login\" from this message", useUnmergedTree = true).assertExists()
+            onNodeWithText(
+                "📌 Reef created #proj-mobile:#12 \"Part 1\", #proj-mobile:#13 \"Part 2\" from this message",
+                useUnmergedTree = true,
+            ).assertExists()
+            onNodeWithText("📌 Alice created #4 \"Quick follow-up\" from this message", useUnmergedTree = true).assertExists()
+        }
+
+    @Test
+    fun taskCreatedFromMessageRendersInSimplifiedChinese() =
+        runRobolectricComposeUiTest {
+            val f = TaskCreatedFromMessageFixtures
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            rows(f.singleChannel, f.multiChannel, f.dmSingle)
+            onNodeWithText("📌 Alice 从这条消息创建了 #general:#7「Fix login」", useUnmergedTree = true).assertExists()
+            onNodeWithText(
+                "📌 Reef 从这条消息创建了 #proj-mobile:#12「Part 1」, #proj-mobile:#13「Part 2」",
+                useUnmergedTree = true,
+            ).assertExists()
+            onNodeWithText("📌 Alice 从这条消息创建了 #4「Quick follow-up」", useUnmergedTree = true).assertExists()
+            onNode(hasText("from this message", substring = true), useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun taskCreatedFromMessageUsesTraditionalChineseIdeographicComma() =
+        runRobolectricComposeUiTest {
+            val f = TaskCreatedFromMessageFixtures
+            StringDesc.localeType = AppLocale.TraditionalChinese.stringDescLocaleType
+            rows(f.multiChannel)
+            onNodeWithText(
+                "📌 Reef 從這則訊息建立了 #proj-mobile:#12「Part 1」、#proj-mobile:#13「Part 2」",
+                useUnmergedTree = true,
+            ).assertExists()
+        }
+
+    @Test
+    fun taskCreatedFromMessageUsesJapaneseIdeographicComma() =
+        runRobolectricComposeUiTest {
+            val f = TaskCreatedFromMessageFixtures
+            StringDesc.localeType = AppLocale.Japanese.stringDescLocaleType
+            rows(f.multiChannel)
+            onNodeWithText(
+                "📌 Reef がこのメッセージから #proj-mobile:#12「Part 1」、#proj-mobile:#13「Part 2」を作成しました",
+                useUnmergedTree = true,
+            ).assertExists()
+        }
+
+    @Test
+    fun taskCreatedFromMessageUsesRussianSingularAndPluralForm() =
+        runRobolectricComposeUiTest {
+            val f = TaskCreatedFromMessageFixtures
+            StringDesc.localeType = AppLocale.Russian.stringDescLocaleType
+            rows(f.singleChannel, f.multiChannel)
+            onNodeWithText(
+                "📌 Alice: из этого сообщения создана задача #general:#7 «Fix login»",
+                useUnmergedTree = true,
+            ).assertExists()
+            onNodeWithText(
+                "📌 Reef: из этого сообщения созданы задачи #proj-mobile:#12 «Part 1», #proj-mobile:#13 «Part 2»",
+                useUnmergedTree = true,
+            ).assertExists()
+        }
+
+    @Test
+    fun taskCreatedFromMessageResolvesLocalRosterAndIsolatesCrossServerAndMissingViewerServer() =
+        runRobolectricComposeUiTest {
+            val f = TaskCreatedFromMessageFixtures
+            val names =
+                ThreadActionCardNameLookup { kind, id ->
+                    when {
+                        kind == ThreadActionCardEntityKind.Human && id == f.USER_ID -> "Alice Chen"
+                        kind == ThreadActionCardEntityKind.Agent && id == f.AGENT_ID -> "Reef Live"
+                        else -> null
+                    }
+                }
+            rows(f.singleChannel, f.sameServerAgent, f.crossServerAgent, names = names, viewerServerId = f.VIEWER_SERVER_ID)
+            onNodeWithText("📌 Alice Chen created #general:#7 \"Fix login\" from this message", useUnmergedTree = true).assertExists()
+            onNodeWithText("📌 Reef Live created #general:#8 \"Same server\" from this message", useUnmergedTree = true).assertExists()
+            onNodeWithText("📌 Reef created #general:#9 \"Cross server\" from this message", useUnmergedTree = true).assertExists()
+        }
+
+    @Test
+    fun taskCreatedFromMessageFallsBackToStoredNameWhenViewerServerIdIsMissing() =
+        runRobolectricComposeUiTest {
+            val f = TaskCreatedFromMessageFixtures
+            val names =
+                ThreadActionCardNameLookup { kind, id ->
+                    when {
+                        kind == ThreadActionCardEntityKind.Human && id == f.USER_ID -> "Alice Chen"
+                        kind == ThreadActionCardEntityKind.Agent && id == f.AGENT_ID -> "Reef Live"
+                        else -> null
+                    }
+                }
+            rows(f.singleChannel, f.sameServerAgent, names = names, viewerServerId = null)
+            onNodeWithText("📌 Alice created #general:#7 \"Fix login\" from this message", useUnmergedTree = true).assertExists()
+            onNodeWithText("📌 Reef created #general:#8 \"Same server\" from this message", useUnmergedTree = true).assertExists()
+            onNode(hasText("Alice Chen", substring = true), useUnmergedTree = true).assertDoesNotExist()
+            onNode(hasText("Reef Live", substring = true), useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun taskCreatedFromMessageFallsBackToStoredNameWhenRosterReturnsBlank() =
+        runRobolectricComposeUiTest {
+            val f = TaskCreatedFromMessageFixtures
+            val blankNames = ThreadActionCardNameLookup { _, _ -> "   " }
+            rows(f.singleChannel, f.sameServerAgent, names = blankNames, viewerServerId = f.VIEWER_SERVER_ID)
+            onNodeWithText("📌 Alice created #general:#7 \"Fix login\" from this message", useUnmergedTree = true).assertExists()
+            onNodeWithText("📌 Reef created #general:#8 \"Same server\" from this message", useUnmergedTree = true).assertExists()
+        }
+
+    @Test
+    fun expandedTaskCreatedFromMessageKeepsLocalizedLineWithoutLeakingMetadata() =
+        runRobolectricComposeUiTest {
+            val f = TaskCreatedFromMessageFixtures
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            rows(f.singleChannel)
+            onNode(hasText("从这条消息创建了 #general:#7「Fix login」", substring = true), useUnmergedTree = true).performClick()
+            waitForIdle()
+            onNodeWithText("📌 Alice 从这条消息创建了 #general:#7「Fix login」", useUnmergedTree = true).assertExists()
+            onNode(hasText("taskCreatedFromMessageNotice", substring = true), useUnmergedTree = true).assertDoesNotExist()
+            onNode(hasText("task-created-from-message", substring = true), useUnmergedTree = true).assertDoesNotExist()
+            onNode(hasText("version:", substring = true), useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun unreadableTaskCreatedFromMessageFallsBackToStoredEnglishContent() =
+        runRobolectricComposeUiTest {
+            val f = TaskCreatedFromMessageFixtures
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            rows(f.unknownVersion, f.explicitNullChannel)
+            onNodeWithText(f.UNKNOWN_VERSION_CONTENT, useUnmergedTree = true).assertExists()
+            onNodeWithText(f.EXPLICIT_NULL_CHANNEL_CONTENT, useUnmergedTree = true).assertExists()
+        }
+
+    @Test
+    fun taskCreatedFromMessageFoldsWithTaskStatusAsPureTaskUpdates() =
+        runRobolectricComposeUiTest {
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            val folds = threadSystemMessageFolds(listOf(TaskCreatedFromMessageFixtures.singleChannel, TaskStatusNoticeFixtures.done))
+            val summary = folds[0] as ThreadSystemMessageFold.Summary
+            setContent {
+                RaftDesignSystemTheme {
+                    RaftText(text = threadSystemMessageGroupSummary(summary))
+                }
+            }
+            onNodeWithText("有 2 条任务更新", useUnmergedTree = true).assertExists()
+        }
 }
 
 /** The rows [ThreadSystemNoticeUiTest] and its screenshots draw, in the copy of botiverse/slock `systemNoticeMessages.ts`. */
@@ -663,5 +820,88 @@ internal object ChannelMembershipAndRenameFixtures {
             "2026-11-10T13:09:00.000Z",
             UNKNOWN_RENAME_VERSION_CONTENT,
             """{"kind":"channel-rename","version":2,"actor":$CAROL,"oldName":"old-name","newName":"new-name"}""",
+        )
+}
+
+/** Task-created-from-message rows (`actionMetadata.kind: "task-created-from-message"`, botiverse/slock #19394). */
+internal object TaskCreatedFromMessageFixtures {
+    const val USER_ID = "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e"
+    const val AGENT_ID = "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b"
+    const val VIEWER_SERVER_ID = "11111111-2222-4333-8444-555555555555"
+    const val OTHER_SERVER_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+    const val UNKNOWN_VERSION_CONTENT = "📌 Alice created #general:#99 \"Future version\" from this message"
+    const val EXPLICIT_NULL_CHANNEL_CONTENT = "📌 Alice created #100 \"Bad null channel\" from this message"
+
+    private const val ALICE = """{"kind":"user","id":"$USER_ID","fallback":"Alice"}"""
+    private const val REEF = """{"kind":"agent","id":"$AGENT_ID","fallback":"Reef"}"""
+    private const val LOCAL_REEF = """{"kind":"agent","id":"$AGENT_ID","serverId":"$VIEWER_SERVER_ID","fallback":"Reef"}"""
+    private const val REMOTE_REEF = """{"kind":"agent","id":"$AGENT_ID","serverId":"$OTHER_SERVER_ID","fallback":"Reef"}"""
+    private val wireJson = Json { ignoreUnknownKeys = true; coerceInputValues = true }
+
+    private fun row(id: String, at: String, content: String, metadataJson: String): RaftThreadMessageItem =
+        RaftThreadMessageItem(
+            id = id,
+            authorId = "system",
+            authorName = "system",
+            timestampLabel = at,
+            messageType = "system",
+            metadata = wireJson.decodeFromString(WireActionCardMetadata.serializer(), metadataJson).toMessageItemMetadata(),
+            body = content,
+        )
+
+    val singleChannel =
+        row(
+            "tcfm1",
+            "2026-11-10T14:00:00.000Z",
+            "📌 Alice created #general:#7 \"Fix login\" from this message",
+            """{"kind":"task-created-from-message","version":1,"actor":$ALICE,"channelName":"general","tasks":[{"taskNumber":7,"title":"Fix login"}]}""",
+        )
+
+    val multiChannel =
+        row(
+            "tcfm2",
+            "2026-11-10T14:01:00.000Z",
+            "📌 Reef created #proj-mobile:#12 \"Part 1\", #proj-mobile:#13 \"Part 2\" from this message",
+            """{"kind":"task-created-from-message","version":1,"actor":$REEF,"channelName":"proj-mobile","tasks":[{"taskNumber":12,"title":"Part 1"},{"taskNumber":13,"title":"Part 2"}]}""",
+        )
+
+    val dmSingle =
+        row(
+            "tcfm3",
+            "2026-11-10T14:02:00.000Z",
+            "📌 Alice created #4 \"Quick follow-up\" from this message",
+            """{"kind":"task-created-from-message","version":1,"actor":$ALICE,"tasks":[{"taskNumber":4,"title":"Quick follow-up"}]}""",
+        )
+
+    val sameServerAgent =
+        row(
+            "tcfm4",
+            "2026-11-10T14:03:00.000Z",
+            "📌 Reef created #general:#8 \"Same server\" from this message",
+            """{"kind":"task-created-from-message","version":1,"actor":$LOCAL_REEF,"channelName":"general","tasks":[{"taskNumber":8,"title":"Same server"}]}""",
+        )
+
+    val crossServerAgent =
+        row(
+            "tcfm5",
+            "2026-11-10T14:04:00.000Z",
+            "📌 Reef created #general:#9 \"Cross server\" from this message",
+            """{"kind":"task-created-from-message","version":1,"actor":$REMOTE_REEF,"channelName":"general","tasks":[{"taskNumber":9,"title":"Cross server"}]}""",
+        )
+
+    val unknownVersion =
+        row(
+            "tcfm6",
+            "2026-11-10T14:05:00.000Z",
+            UNKNOWN_VERSION_CONTENT,
+            """{"kind":"task-created-from-message","version":2,"actor":$ALICE,"channelName":"general","tasks":[{"taskNumber":99,"title":"Future version"}]}""",
+        )
+
+    val explicitNullChannel =
+        row(
+            "tcfm7",
+            "2026-11-10T14:06:00.000Z",
+            EXPLICIT_NULL_CHANNEL_CONTENT,
+            """{"kind":"task-created-from-message","version":1,"actor":$ALICE,"channelName":null,"tasks":[{"taskNumber":100,"title":"Bad null channel"}]}""",
         )
 }

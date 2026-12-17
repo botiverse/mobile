@@ -6895,6 +6895,9 @@
     <string name="channel_membership_notice_joined">%1$s님이 이 채널에 참여했어요</string>
     <string name="channel_membership_notice_joined_as_guest">%1$s님이 게스트로 참여했어요</string>
     <string name="channel_rename_notice_renamed">%1$s님이 채널 이름을 #%2$s에서 #%3$s(으)로 변경했어요</string>
+    <string name="task_created_from_message_notice_item">%1$s "%2$s"</string>
+    <string name="task_created_from_message_notice_created">📌 %1$s님이 이 메시지에서 %2$s을(를) 만들었어요</string>
+    <string name="task_created_from_message_notice_created_many">📌 %1$s님이 이 메시지에서 %2$s을(를) 만들었어요</string>
     <string name="agent_migration_notice_support_ref">이전 지원 참조 번호: %1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d초</string>
     <string name="system_notice_duration_seconds_other">%1$d초</string>

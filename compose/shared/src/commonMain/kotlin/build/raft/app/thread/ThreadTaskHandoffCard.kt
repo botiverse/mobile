@@ -294,7 +294,7 @@ internal fun ThreadTaskHandoffRow(
     val resolvedTimeline =
         handoffTimeline
             ?: remember(timeline, message.id) { threadTaskHandoffTimeline(timeline)[message.id] }
-    val taskTitle = LocalThreadTaskTitlesByNumber.current[notice.taskNumber]
+    val taskTitle = LocalThreadTaskTitlesByNumber.current[notice.taskNumber]?.trim()?.takeIf { it.isNotEmpty() } ?: notice.title
     val serverId = LocalThreadViewerServerId.current
     val shareCaptureActive = LocalThreadShareCaptureActive.current
     val actor = rememberTaskHandoffPartyIdentity(notice.actor, memberAvatarResolver)

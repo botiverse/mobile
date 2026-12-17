@@ -115,6 +115,7 @@ data class RaftMessageCard(
             .ifEmpty { meta.channelRenameNotice()?.toMessageMetadata().orEmpty() }
             .ifEmpty { meta.taskAssignmentNotice()?.toMessageMetadata().orEmpty() }
             .ifEmpty { meta.taskAmendNotice()?.toMessageMetadata().orEmpty() }
+            .ifEmpty { meta.taskCreatedFromMessageNotice()?.toMessageMetadata().orEmpty() }
             .ifEmpty { meta.taskStatusNotice()?.toMessageMetadata().orEmpty() }
             .ifEmpty { meta.deliveryHoldNotice()?.toMessageMetadata().orEmpty() }
             .ifEmpty { meta.delegatedReceiptMetadata() }

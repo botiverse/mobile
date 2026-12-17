@@ -62,6 +62,7 @@ internal fun taskAssignmentLineText(line: TaskAssignmentLine): String? {
         LocalThreadTaskTitlesByNumber.current[line.taskNumber]
             ?.let(::summarizeTaskAmendTitle)
             ?.takeIf { it.isNotBlank() }
+            ?: line.title?.let(::summarizeTaskAmendTitle)?.takeIf { it.isNotBlank() }
             ?: return null
     val task = stringResource(Res.string.task_assignment_notice_task_titled, line.taskNumber, title)
     return when (line.kind) {

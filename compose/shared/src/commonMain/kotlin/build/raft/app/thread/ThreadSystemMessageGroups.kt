@@ -20,6 +20,7 @@ import build.raft.app.data.TaskAmendNotice
 import build.raft.app.data.summarizeTaskAmendTitle
 import build.raft.app.data.taskAmendNoticeOf
 import build.raft.app.data.taskAssignmentNoticeOf
+import build.raft.app.data.taskCreatedFromMessageNoticeOf
 import build.raft.app.data.taskStatusNoticeOf
 import build.raft.app.fill
 import build.raft.app.messages
@@ -96,6 +97,7 @@ internal fun RaftThreadMessageItem.threadSystemMessageCategory(): ThreadSystemMe
     if (taskHandoffNotice() != null) return null
     if (isAssistantDmCardLine()) return null
     if (taskAmendNoticeOf(metadata) != null) return ThreadSystemMessageCategory.TaskUpdate
+    if (taskCreatedFromMessageNoticeOf(metadata) != null) return ThreadSystemMessageCategory.TaskUpdate
     // Claim, release, and unassign lines are task updates by their task-assignment structure
     // (hand-offs returned null above as cards; #proj-mobile:#644).
     if (taskAssignmentNoticeOf(metadata) != null) return ThreadSystemMessageCategory.TaskUpdate

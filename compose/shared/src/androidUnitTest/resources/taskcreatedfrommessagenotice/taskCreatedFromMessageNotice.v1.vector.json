@@ -1,0 +1,692 @@
+{
+  "contract": "task-created-from-message.v1",
+  "cases": [
+    {
+      "name": "human_single_channel_task",
+      "verdict": "accept",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "Alice"
+        },
+        "channelName": "general",
+        "tasks": [
+          {
+            "taskNumber": 7,
+            "title": "Fix login redirect"
+          }
+        ]
+      },
+      "parsed": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "Alice"
+        },
+        "channelName": "general",
+        "tasks": [
+          {
+            "taskNumber": 7,
+            "title": "Fix login redirect"
+          }
+        ]
+      },
+      "english": "📌 Alice created #general:#7 \"Fix login redirect\" from this message"
+    },
+    {
+      "name": "agent_multiple_channel_tasks_with_unknown_keys",
+      "verdict": "accept",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "serverId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "fallback": "Reef",
+          "futureActorKey": true
+        },
+        "channelName": "proj-mobile",
+        "tasks": [
+          {
+            "taskNumber": 12,
+            "title": "Part 1",
+            "futureTaskKey": 1
+          },
+          {
+            "taskNumber": 13,
+            "title": "Part 2"
+          }
+        ],
+        "futureTopLevelKey": "ignored"
+      },
+      "parsed": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "serverId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "fallback": "Reef"
+        },
+        "channelName": "proj-mobile",
+        "tasks": [
+          {
+            "taskNumber": 12,
+            "title": "Part 1"
+          },
+          {
+            "taskNumber": 13,
+            "title": "Part 2"
+          }
+        ]
+      },
+      "english": "📌 Reef created #proj-mobile:#12 \"Part 1\", #proj-mobile:#13 \"Part 2\" from this message"
+    },
+    {
+      "name": "dm_single_task_without_channel_name",
+      "verdict": "accept",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "Alice"
+        },
+        "tasks": [
+          {
+            "taskNumber": 4,
+            "title": "Check staging"
+          }
+        ]
+      },
+      "parsed": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "Alice"
+        },
+        "tasks": [
+          {
+            "taskNumber": 4,
+            "title": "Check staging"
+          }
+        ]
+      },
+      "english": "📌 Alice created #4 \"Check staging\" from this message"
+    },
+    {
+      "name": "accept_500_astral_code_points",
+      "verdict": "accept",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        "channelName": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "tasks": [
+          {
+            "taskNumber": 1,
+            "title": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+          }
+        ]
+      },
+      "parsed": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        "channelName": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "tasks": [
+          {
+            "taskNumber": 1,
+            "title": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+          }
+        ]
+      },
+      "english": "📌 😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 created #😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀:#1 \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\" from this message"
+    },
+    {
+      "name": "refuse_other_kind",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "task-status",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "Alice"
+        },
+        "channelName": "general",
+        "tasks": [
+          {
+            "taskNumber": 1,
+            "title": "x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "refuse_unknown_version",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 2,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "Alice"
+        },
+        "channelName": "general",
+        "tasks": [
+          {
+            "taskNumber": 1,
+            "title": "x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "refuse_empty_tasks",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "Alice"
+        },
+        "channelName": "general",
+        "tasks": []
+      }
+    },
+    {
+      "name": "refuse_zero_task_number",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "Alice"
+        },
+        "channelName": "general",
+        "tasks": [
+          {
+            "taskNumber": 0,
+            "title": "x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "refuse_non_integer_task_number",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "Alice"
+        },
+        "channelName": "general",
+        "tasks": [
+          {
+            "taskNumber": 1.5,
+            "title": "x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "refuse_blank_title",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "Alice"
+        },
+        "channelName": "general",
+        "tasks": [
+          {
+            "taskNumber": 1,
+            "title": "   "
+          }
+        ]
+      }
+    },
+    {
+      "name": "refuse_multiline_title",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "Alice"
+        },
+        "channelName": "general",
+        "tasks": [
+          {
+            "taskNumber": 1,
+            "title": "a\nb"
+          }
+        ]
+      }
+    },
+    {
+      "name": "refuse_501_astral_code_points_title",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "Alice"
+        },
+        "channelName": "general",
+        "tasks": [
+          {
+            "taskNumber": 1,
+            "title": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+          }
+        ]
+      }
+    },
+    {
+      "name": "refuse_leading_hash_channel_name",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "Alice"
+        },
+        "channelName": "#general",
+        "tasks": [
+          {
+            "taskNumber": 1,
+            "title": "x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "refuse_leading_space_hash_channel_name",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "Alice"
+        },
+        "channelName": " #general",
+        "tasks": [
+          {
+            "taskNumber": 1,
+            "title": "x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "refuse_uppercase_actor_uuid",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9B1D2C3E-4F5A-4B6C-8D7E-0F1A2B3C4D5E",
+          "fallback": "Alice"
+        },
+        "tasks": [
+          {
+            "taskNumber": 1,
+            "title": "x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "refuse_bad_server_id",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "serverId": "not-a-uuid",
+          "fallback": "Reef"
+        },
+        "tasks": [
+          {
+            "taskNumber": 1,
+            "title": "x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "refuse_other_actor_kind",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "channel",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "general"
+        },
+        "tasks": [
+          {
+            "taskNumber": 1,
+            "title": "x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "refuse_bare_name_actor",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": "Alice",
+        "tasks": [
+          {
+            "taskNumber": 1,
+            "title": "x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "refuse_too_many_tasks",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "Alice"
+        },
+        "channelName": "general",
+        "tasks": [
+          {
+            "taskNumber": 1,
+            "title": "Task 1"
+          },
+          {
+            "taskNumber": 2,
+            "title": "Task 2"
+          },
+          {
+            "taskNumber": 3,
+            "title": "Task 3"
+          },
+          {
+            "taskNumber": 4,
+            "title": "Task 4"
+          },
+          {
+            "taskNumber": 5,
+            "title": "Task 5"
+          },
+          {
+            "taskNumber": 6,
+            "title": "Task 6"
+          },
+          {
+            "taskNumber": 7,
+            "title": "Task 7"
+          },
+          {
+            "taskNumber": 8,
+            "title": "Task 8"
+          },
+          {
+            "taskNumber": 9,
+            "title": "Task 9"
+          },
+          {
+            "taskNumber": 10,
+            "title": "Task 10"
+          },
+          {
+            "taskNumber": 11,
+            "title": "Task 11"
+          },
+          {
+            "taskNumber": 12,
+            "title": "Task 12"
+          },
+          {
+            "taskNumber": 13,
+            "title": "Task 13"
+          },
+          {
+            "taskNumber": 14,
+            "title": "Task 14"
+          },
+          {
+            "taskNumber": 15,
+            "title": "Task 15"
+          },
+          {
+            "taskNumber": 16,
+            "title": "Task 16"
+          },
+          {
+            "taskNumber": 17,
+            "title": "Task 17"
+          },
+          {
+            "taskNumber": 18,
+            "title": "Task 18"
+          },
+          {
+            "taskNumber": 19,
+            "title": "Task 19"
+          },
+          {
+            "taskNumber": 20,
+            "title": "Task 20"
+          },
+          {
+            "taskNumber": 21,
+            "title": "Task 21"
+          },
+          {
+            "taskNumber": 22,
+            "title": "Task 22"
+          },
+          {
+            "taskNumber": 23,
+            "title": "Task 23"
+          },
+          {
+            "taskNumber": 24,
+            "title": "Task 24"
+          },
+          {
+            "taskNumber": 25,
+            "title": "Task 25"
+          },
+          {
+            "taskNumber": 26,
+            "title": "Task 26"
+          },
+          {
+            "taskNumber": 27,
+            "title": "Task 27"
+          },
+          {
+            "taskNumber": 28,
+            "title": "Task 28"
+          },
+          {
+            "taskNumber": 29,
+            "title": "Task 29"
+          },
+          {
+            "taskNumber": 30,
+            "title": "Task 30"
+          },
+          {
+            "taskNumber": 31,
+            "title": "Task 31"
+          },
+          {
+            "taskNumber": 32,
+            "title": "Task 32"
+          },
+          {
+            "taskNumber": 33,
+            "title": "Task 33"
+          },
+          {
+            "taskNumber": 34,
+            "title": "Task 34"
+          },
+          {
+            "taskNumber": 35,
+            "title": "Task 35"
+          },
+          {
+            "taskNumber": 36,
+            "title": "Task 36"
+          },
+          {
+            "taskNumber": 37,
+            "title": "Task 37"
+          },
+          {
+            "taskNumber": 38,
+            "title": "Task 38"
+          },
+          {
+            "taskNumber": 39,
+            "title": "Task 39"
+          },
+          {
+            "taskNumber": 40,
+            "title": "Task 40"
+          },
+          {
+            "taskNumber": 41,
+            "title": "Task 41"
+          },
+          {
+            "taskNumber": 42,
+            "title": "Task 42"
+          },
+          {
+            "taskNumber": 43,
+            "title": "Task 43"
+          },
+          {
+            "taskNumber": 44,
+            "title": "Task 44"
+          },
+          {
+            "taskNumber": 45,
+            "title": "Task 45"
+          },
+          {
+            "taskNumber": 46,
+            "title": "Task 46"
+          },
+          {
+            "taskNumber": 47,
+            "title": "Task 47"
+          },
+          {
+            "taskNumber": 48,
+            "title": "Task 48"
+          },
+          {
+            "taskNumber": 49,
+            "title": "Task 49"
+          },
+          {
+            "taskNumber": 50,
+            "title": "Task 50"
+          },
+          {
+            "taskNumber": 51,
+            "title": "Task 51"
+          }
+        ]
+      }
+    },
+    {
+      "name": "refuse_blank_channel_name",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "Alice"
+        },
+        "channelName": "   ",
+        "tasks": [
+          {
+            "taskNumber": 1,
+            "title": "x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "refuse_null_channel_name",
+      "verdict": "refuse",
+      "metadata": {
+        "kind": "task-created-from-message",
+        "version": 1,
+        "actor": {
+          "kind": "user",
+          "id": "9b1d2c3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e",
+          "fallback": "Alice"
+        },
+        "channelName": null,
+        "tasks": [
+          {
+            "taskNumber": 1,
+            "title": "x"
+          }
+        ]
+      }
+    }
+  ]
+}
