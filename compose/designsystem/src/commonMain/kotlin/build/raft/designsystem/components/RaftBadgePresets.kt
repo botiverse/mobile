@@ -13,8 +13,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -22,6 +24,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import build.raft.designsystem.text.RaftText
+import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
@@ -245,6 +248,85 @@ fun RaftJointServerBadge(
         modifier = modifier,
     )
 }
+
+/**
+ * A message reference on a card (web AgentRemindersSection, slock #19212: the message a reminder
+ * points at): a soft Badge in machine type (`font-mono text-mono-meta font-normal`) led by [icon]
+ * (Lucide `link`) in `foreground-muted`. With [onClick] (the message has a permalink) it is the
+ * `information` Badge rendered as a button that opens it, `overlay-medium` on hover and press,
+ * the badge button's 44dp touch target round it; without, it is the `muted` Badge with its text
+ * in `foreground-muted`, a reference with nothing to open. A long press copies [text] either way.
+ */
+@Composable
+fun RaftReferenceBadge(
+    text: String,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    icon: (@Composable () -> Unit)? = null,
+) {
+    val colors = RaftTheme.colors
+    val linked = onClick != null
+    val look =
+        raftBadgeLook(
+            RaftBadgeAppearance.Soft,
+            if (linked) RaftBadgeVariant.Information else RaftBadgeVariant.Muted,
+            enabled = true,
+            colors = colors,
+            controls = RaftTheme.controls,
+        ).copy(mono = true, weight = FontWeight.Normal, ink = if (linked) colors.foreground else colors.foregroundMuted)
+    RaftBadgeFrame(
+        text = text,
+        look = look,
+        appearance = RaftBadgeAppearance.Soft,
+        modifier = if (onClick == null) modifier.raftCopyable(text) else modifier,
+        icon = icon?.let { draw -> { CompositionLocalProvider(LocalRaftContentColor provides colors.foregroundMuted) { draw() } } },
+        onClick = onClick,
+        copyText = text,
+    )
+}
+
+/**
+ * A tag someone can remove from a set (web PersonalDictionaryVoiceDictationCard, slock #19210: a
+ * personal dictionary's words): the soft `default` Badge (raft-ui's tag, `controls.compactHeight`
+ * at `controls.compactRadius`: 22dp at chip radius by touch, 20dp at sticker radius under a mouse)
+ * with [text] in its caption step, and its × 2dp inside the end (`pe-0.5`), 4dp after the text.
+ * raft-ui has no removable Tag; the × is raft-ui's chip remove (`lib/chip-remove`): a 16dp square
+ * at sticker radius with a 14dp × in ink, `fill-medium` on hover and press, an inset ring under
+ * the keyboard, named [removeLabel] ("Remove “term”"). By touch it reaches 11dp above and below
+ * and 4dp to the sides, so a finger finds it without taking a neighbour's. [removeEnabled] =
+ * false (the removal is under way) fades the × to half and ignores it.
+ */
+@Composable
+fun RaftRemovableTag(
+    text: String,
+    removeLabel: String,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
+    removeEnabled: Boolean = true,
+) {
+    RaftBadgeFrame(
+        text = text,
+        look = raftBadgeLook(RaftBadgeAppearance.Soft, RaftBadgeVariant.Default, enabled = true, colors = RaftTheme.colors, controls = RaftTheme.controls),
+        appearance = RaftBadgeAppearance.Soft,
+        modifier = modifier,
+        trailing = {
+            RaftComboboxChipRemove(
+                label = removeLabel,
+                onClick = { if (removeEnabled) onRemove() },
+                size = 16.dp,
+                touchReach = RaftRemovableTagRemoveReach,
+                glyphSize = 14.dp,
+                modifier = if (removeEnabled) Modifier else Modifier.alpha(0.5f),
+                ink = RaftTheme.colors.foreground,
+            )
+        },
+        endPadding = 2.dp,
+        trailingGap = 0.dp,
+    )
+}
+
+/** A removable tag's × reaches a finger 11dp above and below (a 38dp target), 4dp to each side. */
+private val RaftRemovableTagRemoveReach = RaftTouchReach(start = 4.dp, top = 11.dp, end = 4.dp, bottom = 11.dp)
 
 /** The soft tint of each presence light (Status > Agent state chips). */
 internal fun raftPresenceChipVariant(presence: RaftPresence): RaftBadgeVariant =

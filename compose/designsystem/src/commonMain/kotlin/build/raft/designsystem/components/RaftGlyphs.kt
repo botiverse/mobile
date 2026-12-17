@@ -44,6 +44,7 @@ enum class RaftGlyph(internal vararg val paths: String) {
 
     /** Lucide `arrow-up-right`: the leaving mark (↗) after a link that leaves Raft (an item card's link button or menu item). */
     ArrowUpRight("M7 7h10v10", "M7 17 17 7"),
+    ChevronLeft("m15 18-6-6 6-6"),
     ChevronRight("m9 18 6-6-6-6"),
     ChevronDown("m6 9 6 6 6-6"),
     Check("M20 6 9 17l-5-5"),

@@ -269,6 +269,10 @@ internal fun RaftBadgeFrame(
     copyText: String? = null,
     enabled: Boolean = true,
     interactionSource: MutableInteractionSource? = null,
+    /** The padding after the last part: 6dp (`px-1.5`), 2dp round a removable tag's × (`pe-0.5`). */
+    endPadding: Dp = 6.dp,
+    /** The room before [trailing]: 4dp further out than the row's gap (`ml-1`), 0 for a tag's ×. */
+    trailingGap: Dp = 4.dp,
 ) {
     val typography = RaftTheme.typography
     val textStyle: TextStyle =
@@ -297,7 +301,7 @@ internal fun RaftBadgeFrame(
                 .then(button?.overlay ?: Modifier)
                 .then(if (look.edgeWidth > 0.dp) Modifier.border(look.edgeWidth, look.edge, shape) else Modifier)
                 .then(button?.gestures ?: Modifier)
-                .padding(horizontal = 6.dp),
+                .padding(start = 6.dp, end = endPadding),
         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -319,7 +323,7 @@ internal fun RaftBadgeFrame(
         }
         if (trailing != null) {
             CompositionLocalProvider(LocalRaftContentColor provides look.ink) {
-                Box(Modifier.padding(start = 4.dp), contentAlignment = Alignment.Center) { trailing() }
+                Box(Modifier.padding(start = trailingGap), contentAlignment = Alignment.Center) { trailing() }
             }
         }
     }

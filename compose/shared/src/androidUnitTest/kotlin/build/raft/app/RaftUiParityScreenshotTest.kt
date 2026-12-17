@@ -12,6 +12,7 @@ import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.AgentReminderSummary
 import build.raft.app.members.MembersAgentReminderCard
 import build.raft.app.model.RaftTimeContext
+import build.raft.app.settings.SettingsVoiceDictionaryTags
 import build.raft.designsystem.theme.RaftTheme
 import kotlin.test.Test
 import org.junit.Rule
@@ -41,6 +42,12 @@ class RaftUiParityScreenshotTest {
     @Test
     fun reminderRefsDark() = reminders("members.agent.reminder-refs.dark", RaftAppAppearance.Dark)
 
+    @Test
+    fun dictionaryTagsLight() = dictionary("settings.voice-dictionary.tags", RaftAppAppearance.Light)
+
+    @Test
+    fun dictionaryTagsDark() = dictionary("settings.voice-dictionary.tags.dark", RaftAppAppearance.Dark)
+
     private fun reminders(name: String, appearance: RaftAppAppearance) =
         capture(name, appearance) {
             val time = RaftTimeContext(localOffsetMinutes = 0, nowEpochMillis = ReminderFixtureNowMillis)
@@ -65,6 +72,25 @@ class RaftUiParityScreenshotTest {
                 ),
                 time,
                 onOpenMessageRef = {},
+            )
+        }
+
+    private fun dictionary(name: String, appearance: RaftAppAppearance) =
+        capture(name, appearance) {
+            SettingsVoiceDictionaryTags(
+                entries =
+                    listOf(
+                        "1" to "Raft",
+                        "2" to "botiverse",
+                        "3" to "Kubernetes",
+                        "4" to "Stamp",
+                        "5" to "a longer phrase people say often",
+                        "6" to "Roborazzi",
+                        "7" to "Compose Multiplatform",
+                        "8" to "huxijin",
+                    ),
+                removing = { it == "4" },
+                onRemove = {},
             )
         }
 

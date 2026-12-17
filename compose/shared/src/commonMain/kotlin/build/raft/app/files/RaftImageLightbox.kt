@@ -80,6 +80,10 @@ import net.engawapg.lib.zoomable.MouseWheelZoom
 import net.engawapg.lib.zoomable.ScrollGesturePropagation
 import net.engawapg.lib.zoomable.ZoomState
 import net.engawapg.lib.zoomable.zoomable
+import androidx.compose.foundation.layout.BoxWithConstraints
+import build.raft.designsystem.components.RaftLightboxNavigationButton
+import build.raft.designsystem.components.RaftLightboxDirection
+import build.raft.designsystem.components.RaftLightboxDefaults
 
 /**
  * The image lightbox of the Compose desktop app and wide windows (artin 10-29): a click on an
@@ -223,6 +227,19 @@ internal fun raftImageLightboxBarPadding(
         bottom = 0.dp
     )
 
+/**
+ * Where the pages' images may go in a [width] x [height] lightbox (raft-ui `LightboxMedia`
+ * `max-h-[80vh] max-w-[86vw]`, slock #19214): below the top bar ([top]) and above the bottom
+ * band ([bottom]), with at least [RaftImageLightboxSideGutter] at each side so the arrows keep
+ * clear, and no more than [RaftLightboxDefaults.MediaMaxWidthFraction] of the width and
+ * [RaftLightboxDefaults.MediaMaxHeightFraction] of the height: the rest is shared equally.
+ */
+internal fun raftImageLightboxStagePadding(width: Dp, height: Dp, top: Dp, bottom: Dp): PaddingValues {
+    val side = maxOf(RaftImageLightboxSideGutter, width * (1f - RaftLightboxDefaults.MediaMaxWidthFraction) / 2f)
+    val extra = ((height * (1f - RaftLightboxDefaults.MediaMaxHeightFraction)) - top - bottom).coerceAtLeast(0.dp) / 2f
+    return PaddingValues(start = side, end = side, top = top + extra, bottom = bottom + extra)
+}
+
 /** The lightbox in its own full-window layer ([Modal]); Back and Escape close it there too. */
 @Composable
 internal fun RaftImageLightbox(
@@ -333,7 +350,7 @@ internal fun RaftImageLightboxContent(
         // landscape cutout/side-nav areas stay dark while the top bar and pager arrows remain
         // inset inside the safe area.
         val horizontalSafeAreaBleed = LocalRaftHorizontalSafeAreaBleed.current
-        Box(
+        BoxWithConstraints(
             modifier =
                 modifier
                     .testTag(RaftImageLightboxTag)
@@ -363,6 +380,15 @@ internal fun RaftImageLightboxContent(
                         // Fully drawn at rest; fades as the image is dragged down to close.
                         .drawBehind { drawRect(RaftImageLightboxBackdrop, alpha = dismissState.backgroundAlpha) }
             )
+            // raft-ui LightboxMedia: the image at most 86% of the window's width and 80% of its height,
+            // and never under the bars or the arrows' gutters.
+            val stagePadding =
+                raftImageLightboxStagePadding(
+                    width = maxWidth,
+                    height = maxHeight,
+                    top = barTop + RaftImageLightboxBarHeight,
+                    bottom = RaftImageLightboxBarHeight,
+                )
             HorizontalPager(
                 state = pagerState,
                 modifier =
@@ -386,12 +412,7 @@ internal fun RaftImageLightboxContent(
                                 Modifier
                             }
                         )
-                        .padding(
-                            top = barTop + RaftImageLightboxBarHeight,
-                            bottom = RaftImageLightboxBarHeight,
-                            start = RaftImageLightboxSideGutter,
-                            end = RaftImageLightboxSideGutter
-                        ),
+                        .padding(stagePadding),
                 beyondViewportPageCount = 1,
                 key = { items[it].attachment.id }
             ) { page ->
@@ -418,23 +439,23 @@ internal fun RaftImageLightboxContent(
                 // The window title bar's hit test sees the bar's events after its buttons.
                 modifier = Modifier.align(Alignment.TopCenter).then(chromeFade).then(titleBar.modifier)
             )
-            if (pagerState.currentPage > 0) {
-                RaftIconButton(
+            // raft-ui LightboxNavigationButton (slock #19214): 44dp outline buttons 32dp in from the
+            // sides; at the first or last image the arrow stays, disabled, so the other doesn't move.
+            if (items.size > 1) {
+                RaftLightboxNavigationButton(
+                    direction = RaftLightboxDirection.Previous,
+                    label = stringResource(Res.string.image_lightbox_previous),
                     onClick = { step(-1) },
-                    tooltip = stringResource(Res.string.image_lightbox_previous),
-                    variant = RaftButtonVariant.Ghost,
-                    size = RaftIconButtonSize.Lg,
-                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 10.dp).then(chromeFade)
-                ) { RaftSlotIcon(RaftLucideIconName.ChevronLeft) }
-            }
-            if (pagerState.currentPage < items.lastIndex) {
-                RaftIconButton(
+                    enabled = pagerState.currentPage > 0,
+                    modifier = Modifier.align(Alignment.CenterStart).padding(start = RaftLightboxDefaults.NavigationButtonInset).then(chromeFade)
+                )
+                RaftLightboxNavigationButton(
+                    direction = RaftLightboxDirection.Next,
+                    label = stringResource(Res.string.image_lightbox_next),
                     onClick = { step(1) },
-                    tooltip = stringResource(Res.string.image_lightbox_next),
-                    variant = RaftButtonVariant.Ghost,
-                    size = RaftIconButtonSize.Lg,
-                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 10.dp).then(chromeFade)
-                ) { RaftSlotIcon(RaftLucideIconName.ChevronRight) }
+                    enabled = pagerState.currentPage < items.lastIndex,
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = RaftLightboxDefaults.NavigationButtonInset).then(chromeFade)
+                )
             }
         }
     }

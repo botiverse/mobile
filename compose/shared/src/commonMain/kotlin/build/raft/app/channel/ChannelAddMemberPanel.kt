@@ -1,19 +1,15 @@
 package build.raft.app
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -21,9 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -39,15 +33,9 @@ import build.raft.app.compat.ui.LocalRaftHostImeInsets
 import build.raft.app.compat.ui.raftImeBottomPx
 import build.raft.app.compat.ui.rememberRaftImeVisible
 import build.raft.app.compat.ui.shouldYieldSecondaryChromeForIme
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.ErrorPresentationKey
@@ -95,7 +83,6 @@ import build.raft.designsystem.components.RaftDialogSize
 import build.raft.designsystem.components.RaftDialogSurface
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
-import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.LocalRaftListRowInks
 import build.raft.designsystem.components.RaftListRow
 import build.raft.designsystem.components.RaftListRowChevron
@@ -104,9 +91,8 @@ import build.raft.designsystem.components.RaftListRowVariant
 import build.raft.designsystem.components.RaftMultiChoiceList
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
-import build.raft.designsystem.tokens.RaftRadius
-import build.raft.designsystem.tokens.RaftStroke
-import build.raft.designsystem.components.raftClickable
+import build.raft.designsystem.components.RaftAddSlotRow
+import androidx.compose.ui.graphics.Color
 
 /**
  * Add Member (web `ChannelMembers` add view, slock staging 61b6bec84): the members page's add
@@ -486,7 +472,7 @@ private fun ThreadAddMemberAvatar(
     }
 }
 
-private val ThreadAddMemberAvatarSize = 20.dp
+internal val ThreadAddMemberAvatarSize = 20.dp
 
 /**
  * The one "Create agent" row's state (web `createAgentFooter`, slock #13140): whether it can be
@@ -665,7 +651,8 @@ private fun ThreadAddMemberChooserSubtitle(text: String) {
 }
 
 /**
- * The create row (web `CreateAgentEntry`, slock #16589): a dashed plus tile, "Add agent"
+ * The create row (web `CreateAgentEntry`, slock #16589): the list's add slot (raft-design Shape ›
+ * The add slot, slock #19218), a dashed plus tile in the list's avatar size, "Add agent"
  * (`Add agent “name”` on the brand wash when the search found no one) and "Joins #channel
  * automatically after creation".
  */
@@ -676,58 +663,17 @@ internal fun ThreadAddMemberCreateAgentRow(
     channelName: String,
     onClick: () -> Unit,
 ) {
-    val colors = RaftTheme.colors
-    val typography = RaftTheme.typography
-    val active = spec.enabled
-    val chipShape = RoundedCornerShape(RaftRadius.Chip)
-    val tileInk = if (canCreateAgents) colors.foregroundHint else colors.foregroundDisabled
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .testTag("add-member-create-agent-entry")
-            .then(if (spec.promoted) Modifier.background(colors.brandSoft, chipShape) else Modifier)
-            .raftClickable(onClick = onClick, enabled = active, shape = chipShape, tier = RaftHoverTier.Subtle)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        // web: `size-6 rounded-sticker border-[1.5px] border-dashed border-foreground-hint`.
-        Box(
-            Modifier.size(24.dp).drawBehind {
-                val stroke = RaftStroke.Control.toPx()
-                val inset = stroke / 2f
-                drawRoundRect(
-                    color = tileInk,
-                    topLeft = Offset(inset, inset),
-                    size = Size(size.width - stroke, size.height - stroke),
-                    cornerRadius = CornerRadius((RaftRadius.Sticker.toPx() - inset).coerceAtLeast(0f)),
-                    style = Stroke(width = stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))),
-                )
+    RaftAddSlotRow(
+        title =
+            when {
+                spec.promoted -> stringResource(Res.string.thread_add_member_add_agent_named, spec.initialName)
+                else -> stringResource(Res.string.thread_add_member_add_agent)
             },
-            contentAlignment = Alignment.Center,
-        ) {
-            RaftGlyphIcon(RaftGlyph.Plus, size = 14.dp, color = tileInk)
-        }
-        Column(Modifier.weight(1f)) {
-            RaftText(
-                when {
-                    spec.promoted -> stringResource(Res.string.thread_add_member_add_agent_named, spec.initialName)
-                    else -> stringResource(Res.string.thread_add_member_add_agent)
-                },
-                style = typography.callout.copy(fontWeight = FontWeight.SemiBold),
-                color = if (active) colors.foreground else colors.foregroundDisabled,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (spec.showsAutoJoin) {
-                RaftText(
-                    stringResource(Res.string.thread_add_member_create_agent_auto_join, "#$channelName"),
-                    style = typography.caption,
-                    color = colors.foregroundHint,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
+        onClick = onClick,
+        modifier = Modifier.testTag("add-member-create-agent-entry"),
+        description = if (spec.showsAutoJoin) stringResource(Res.string.thread_add_member_create_agent_auto_join, "#$channelName") else null,
+        enabled = spec.enabled && canCreateAgents,
+        tint = if (spec.promoted) RaftTheme.colors.brandSoft else Color.Transparent,
+        tileSize = ThreadAddMemberAvatarSize,
+    ) { RaftSlotIcon(RaftLucideIconName.Plus) }
 }

@@ -62,9 +62,6 @@ import build.raft.designsystem.components.RaftTextFieldDefaults
 import build.raft.designsystem.components.RaftTooltip
 import build.raft.designsystem.components.RaftMeter
 import build.raft.designsystem.components.RaftMeterSize
-import build.raft.designsystem.components.RaftProgressBar
-import build.raft.designsystem.components.RaftProgressBarSize
-import build.raft.designsystem.components.RaftProgressBarVariant
 import build.raft.designsystem.components.RaftMenuSeparator
 import build.raft.designsystem.components.RaftSeparator
 import build.raft.designsystem.components.RaftStatusSize
@@ -206,7 +203,6 @@ import build.raft.designsystem.components.RaftDialog
 import build.raft.designsystem.components.RaftDropdownMenu
 import build.raft.designsystem.components.RaftMenuItem
 import build.raft.designsystem.components.RaftField
-import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftIconTile
 import build.raft.designsystem.components.RaftIconTileSize
@@ -2561,13 +2557,18 @@ private fun raftRackResourceLine(
     val detail = stringResource(Res.string.settings_computers_rack_resource_detail, free, total)
     return RaftRackLine(
         label = label,
+        // A raft-ui Meter, as the runtime usage beside it (slock #19212): how much of a capacity is
+        // used (meter.md names a disk), never a task's progress. The disk warns from the shared
+        // low-disk rule ([RaftComputerResourceMeter.warn]: its warning share from 0); memory warns
+        // only once it is all used, a Meter's full state.
         bar = {
-            RaftProgressBar(
-                value = meter.percentUsed / 100f,
+            RaftMeter(
+                used = meter.percentUsed.toFloat(),
+                valueText = value,
                 modifier = if (pageLayout && meter.warn && testTag != null) Modifier.testTag("$testTag-bar-warning") else Modifier,
-                variant = if (meter.warn) RaftProgressBarVariant.Warning else RaftProgressBarVariant.Primary,
-                size = RaftProgressBarSize.Sm,
-                contentDescription = null,
+                size = RaftMeterSize.Sm,
+                warnAt = if (meter.warn) 0f else 1f,
+                showValue = false,
             )
         },
         value = value,
