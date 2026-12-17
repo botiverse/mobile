@@ -811,6 +811,8 @@ internal class ThreadRouteAttachmentUploader(
                             elapsedMs = { uploadPickedAt.elapsedNow().inWholeMilliseconds },
                             log = { line -> bridge.log(line) },
                         )
+                    val decisionKey = "$draftKey:$localAttachmentId"
+                    var preparedVideo: VideoSendPreparedResult? = null
                     try {
                         bridge.log(
                             "thread_composer_attachment_upload_start attachmentId=$localAttachmentId fileName=${file.fileName}"
@@ -831,9 +833,7 @@ internal class ThreadRouteAttachmentUploader(
                                 is DataResult.Empty -> Unit
                             }
                         }
-                        val decisionKey = "$draftKey:$localAttachmentId"
                         var activeClientRequestId = clientRequestId
-                        var preparedVideo: VideoSendPreparedResult? = null
                         val uploadResult =
                             withContext(Dispatchers.Default + uploadAttempt.recorder) {
                                 attachmentUploadSemaphore.withPermit {
