@@ -1367,7 +1367,21 @@ object RaftClientTraceEvents {
             attrs = attrs,
         )
     }
+
+    /** dm:@artin:#109: legacy runtime_form protocolVersion=2 compatibility hit (`mobile.runtime_form.legacy_v2_hit`). */
+    @RaftCoreInternalApi fun emitRuntimeFormLegacyV2Hit(
+        serverId: String,
+        attrs: JsonObject,
+    ) {
+        sender.emit(
+            serverId = serverId,
+            name = RaftRuntimeFormLegacyV2HitTraceName,
+            attrs = attrs,
+        )
+    }
 }
+
+@RaftCoreInternalApi const val RaftRuntimeFormLegacyV2HitTraceName: String = "mobile.runtime_form.legacy_v2_hit"
 
 /** `clientPlatform` as `X-Raft-Client-Platform` names the app, its `appVersion`, and `app_build`. */
 @RaftCoreInternalApi fun raftClientTraceDefaultAttrs(): Map<String, String> =

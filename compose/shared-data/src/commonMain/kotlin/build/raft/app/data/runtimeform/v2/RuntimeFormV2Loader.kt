@@ -66,7 +66,11 @@ private val runtimeFormV2ErrorJson = Json { ignoreUnknownKeys = true }
     private val computers: RaftComputersApi,
     private val agents: RaftAgentsApi? = null,
     private val logger: (String) -> Unit = {},
-    private val onLiveModelDetect: (ServerId) -> Unit = {}
+    private val onLiveModelDetect: (ServerId) -> Unit = {},
+    private val onLegacyV2Hit: (ServerId, ParsedRuntimeFormV2, String) -> Unit = { serverId, form, mode ->
+        @Suppress("DEPRECATION")
+        RuntimeFormV2LegacyCompat.recordLegacyV2HitIfNeeded(serverId, form, mode)
+    },
 ) {
     suspend fun loadCreate(serverId: ServerId, machineId: String, runtimeId: String): DataResult<RuntimeFormV2Loaded> =
         loadCreateUnlogged(serverId, machineId, runtimeId)
@@ -81,7 +85,7 @@ private val runtimeFormV2ErrorJson = Json { ignoreUnknownKeys = true }
         return refetchedOnceWhenStale {
             val response = guarded { computers.runtimeFormV2(serverId, machineId, runtimeId) }
                 ?: return@refetchedOnceWhenStale failure("runtime_form_v2_request_failed")
-            loadFrom(response, serverId, machineId)
+            loadFrom(response, serverId, machineId, mode = "create")
         }
     }
 
@@ -91,7 +95,7 @@ private val runtimeFormV2ErrorJson = Json { ignoreUnknownKeys = true }
         return refetchedOnceWhenStale {
             val response = guarded { transport.agentRuntimeFormV2(agentId) }
                 ?: return@refetchedOnceWhenStale failure("runtime_form_v2_request_failed")
-            loadFrom(response, serverId, machineId)
+            loadFrom(response, serverId, machineId, mode = "edit")
         }
     }
 
@@ -174,11 +178,15 @@ private val runtimeFormV2ErrorJson = Json { ignoreUnknownKeys = true }
     private suspend fun loadFrom(
         response: HomeNetworkResponse,
         serverId: ServerId,
-        machineId: String
+        machineId: String,
+        mode: String,
     ): DataResult<RuntimeFormV2Loaded> {
         if (!response.isSuccessful) return response.httpFailure()
         val form = response.bodyText?.let(::parseRuntimeFormV2)
             ?: return failure("runtime_form_v2_contract_mismatch")
+        if (form.protocolVersion == RUNTIME_FORM_V2_PROTOCOL_VERSION) {
+            onLegacyV2Hit(serverId, form, mode)
+        }
         val sources = linkedMapOf<String, RuntimeFormV2Source>()
         for ((sourceId, key) in form.optionSources) {
             when (val source = fetchSource(serverId, machineId, form.runtimeId, sourceId, formRevision = form.revision)) {
