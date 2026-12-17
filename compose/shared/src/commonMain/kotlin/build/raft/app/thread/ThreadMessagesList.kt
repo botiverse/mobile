@@ -44,6 +44,7 @@ import build.raft.app.markdown.RaftMarkdownDocumentWarmContext
 import build.raft.app.markdown.RaftMarkdownDocumentWarmRequest
 import build.raft.app.markdown.prepareRaftMarkdownFullRendererBodies
 import build.raft.app.markdown.warmRaftMarkdownRichTextDocuments
+import build.raft.designsystem.text.LocalRaftTextAutospace
 import build.raft.app.messages
 import build.raft.app.model.TaskStatus
 import androidx.compose.runtime.Composable
@@ -1899,11 +1900,13 @@ private fun ThreadMessagesListContent(
                 contentExtrasVisible = contentExtrasVisible
             )
         }
+    val textAutospace = LocalRaftTextAutospace.current
     ThreadAfterMotionEffect(
         threadInstanceKey,
         initialMarkdownPreparsePlan.key,
         focusedMessageTargetSignature,
-        initialBottomAnchorReady
+        initialBottomAnchorReady,
+        textAutospace
     ) {
         if (initialMarkdownPreparsePlan.key.isEmpty()) {
             diagnosticsLogger(
@@ -1926,7 +1929,8 @@ private fun ThreadMessagesListContent(
         val result =
             prepareRaftMarkdownFullRendererBodies(
                 bodies = initialMarkdownPreparsePlan.priorityCandidates.map { candidate -> candidate.body },
-                maxBodies = initialMarkdownPreparsePlan.priorityCandidates.size
+                maxBodies = initialMarkdownPreparsePlan.priorityCandidates.size,
+                autospace = textAutospace,
             )
         diagnosticsLogger(
             "thread_markdown_preparse scope=priority_anchor " +
@@ -1967,7 +1971,8 @@ private fun ThreadMessagesListContent(
         markdownTimelineSignature,
         contentExtrasVisible,
         lazyItemCount,
-        threadLazyWindowConsumerCounts
+        threadLazyWindowConsumerCounts,
+        textAutospace
     ) {
         if (!contentExtrasVisible || markdownTimelineSignature.isEmpty()) {
             return@ThreadAfterMotionEffect
@@ -2006,7 +2011,8 @@ private fun ThreadMessagesListContent(
                 val result =
                     prepareRaftMarkdownFullRendererBodies(
                         bodies = visiblePreparsePlan.candidates.map { candidate -> candidate.body },
-                        maxBodies = visiblePreparsePlan.candidates.size
+                        maxBodies = visiblePreparsePlan.candidates.size,
+                        autospace = textAutospace,
                     )
                 // Off the main thread (Dispatchers.Default): build the rows' rich-text documents
                 // so a tall row entering the viewport only looks them up.

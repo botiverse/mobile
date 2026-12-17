@@ -3,20 +3,30 @@ package build.raft.designsystem.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlin.time.TimeSource
 
 /** CJK/Latin auto spacing (#proj-mobile:#625): web `text-autospace: normal`, drawn as letter spacing. */
 class RaftAutospaceTest {
+    @BeforeTest
+    fun resetCache() {
+        clearRaftAutospaceCacheForTest()
+    }
+
     private fun cls(text: String): RaftAutospaceClass? {
         val high = text[0]
         val cp = if (high.isHighSurrogate()) ((high.code - 0xD800) shl 10) + (text[1].code - 0xDC00) + 0x10000 else high.code
@@ -279,5 +289,255 @@ class RaftAutospaceTest {
         assertEquals(0f, raftAutospaceBaseEm(16.sp, androidx.compose.ui.unit.TextUnit.Unspecified))
         val spaced = raftAutospacedOrNull("中a", 0.02f, centered = false)
         assertEquals((0.02f + RaftAutospaceGapEm).em, spaced?.spanStyles?.single()?.item?.letterSpacing)
+    }
+
+    @Test
+    fun fastClassifierMatchesReferenceAcrossAllBmpCodePointsAndSupplementarySamples() {
+        for (cp in 0..0xFFFF) {
+            assertEquals(
+                isRaftAutospaceMarkReferenceForTest(cp),
+                isRaftAutospaceMark(cp),
+                "mark mismatch at U+${cp.toString(16)}",
+            )
+            assertEquals(
+                raftAutospaceClassOfReferenceForTest(cp, chinese = false),
+                raftAutospaceClassOf(cp, chinese = false),
+                "non-zh class mismatch at U+${cp.toString(16)}",
+            )
+            assertEquals(
+                raftAutospaceClassOfReferenceForTest(cp, chinese = true),
+                raftAutospaceClassOf(cp, chinese = true),
+                "zh class mismatch at U+${cp.toString(16)}",
+            )
+        }
+        val supplementary =
+            intArrayOf(
+                0x10000, 0x101FD, 0x10400, 0x16FE0, 0x17000, 0x1B170,
+                0x1D400, 0x1E900, 0x1E944, 0x1E95E, 0x1F600, 0x20000, 0x3FFFD, 0xE0100,
+            )
+        for (cp in supplementary) {
+            assertEquals(isRaftAutospaceMarkReferenceForTest(cp), isRaftAutospaceMark(cp), "supp mark U+${cp.toString(16)}")
+            assertEquals(raftAutospaceClassOfReferenceForTest(cp, false), raftAutospaceClassOf(cp, false), "supp non-zh U+${cp.toString(16)}")
+            assertEquals(raftAutospaceClassOfReferenceForTest(cp, true), raftAutospaceClassOf(cp, true), "supp zh U+${cp.toString(16)}")
+        }
+    }
+
+    @Test
+    fun pureLatinAndPureCjkFastSkipWithoutPollutingCache() {
+        clearRaftAutospaceCacheForTest()
+        val shortNonMixed =
+            listOf(
+                "",
+                "a",
+                "中",
+                "Hello world 12345 — pure ASCII & Latin!",
+                "11:23 AM",
+                "https://raft.build/channels/perf-cjk-mix",
+                "这是一段纯中文消息，没有任何英文或数字，包含全角标点：！（）《》。",
+                "日本語のひらがなとカタカナと漢字だけの文章。",
+                "한국어만 있는 문장입니다.",
+                "中文 English 123 之间已有空格",
+            )
+        shortNonMixed.forEach { sample ->
+            assertFalse(hasRaftAutospaceBoundary(sample, chinese = false), sample)
+            assertNull(raftAutospacedOrNull(sample, 0f, centered = true, chinese = false), sample)
+            assertNull(raftAutospacedOrNull(sample, 0f, centered = false, chinese = false), sample)
+            val annotated = AnnotatedString(sample)
+            assertSame(annotated, annotated.withRaftAutospace(0f, { false }, null, centered = true, chinese = false), sample)
+        }
+        assertEquals(0, raftAutospaceCacheSizeForTest())
+    }
+
+    @Test
+    fun longNonBoundaryTextCachesEmptyPlanAfterFirstScan() {
+        clearRaftAutospaceCacheForTest()
+        val longPureLatin = "Hello world from Raft mobile performance benchmark 12345. ".repeat(10)
+        val longPureCjk = "这是一段很长的纯中文测试消息，用来验证长文本快路径和空计划缓存行为。".repeat(12)
+        assertTrue(longPureLatin.length >= 256)
+        assertTrue(longPureCjk.length >= 256)
+
+        assertNull(raftAutospacedOrNull(longPureLatin, 0f, centered = true, chinese = false))
+        assertEquals(1, raftAutospaceCacheSizeForTest())
+        assertNull(raftAutospacedOrNull(longPureLatin, 0f, centered = true, chinese = false))
+        assertEquals(1, raftAutospaceCacheSizeForTest())
+
+        assertNull(raftAutospacedOrNull(longPureCjk, 0f, centered = true, chinese = false))
+        assertEquals(2, raftAutospaceCacheSizeForTest())
+        val annotated = AnnotatedString(longPureCjk)
+        assertSame(annotated, annotated.withRaftAutospace(0f, { false }, null, centered = true, chinese = false))
+        assertEquals(2, raftAutospaceCacheSizeForTest())
+    }
+
+    @Test
+    fun plainAnnotatedPrewarmAndMeasureShareCacheWithKeyIsolation() {
+        clearRaftAutospaceCacheForTest()
+        val sample = "用AI修了3个bug，iOS和Android都发布了1.40版本。"
+        val autospace = RaftTextAutospace(chinese = false)
+        assertTrue(autospace.prewarm(sample))
+        val sizeAfterPrewarm = raftAutospaceCacheSizeForTest()
+        assertEquals(1, sizeAfterPrewarm)
+
+        // Plain zero-base lookup returns the exact cached AnnotatedString instance.
+        val firstPlain = raftAutospacedOrNull(sample, 0f, chinese = false)
+        val secondPlain = raftAutospacedOrNull(sample, 0f, chinese = false)
+        assertNotNull(firstPlain)
+        assertSame(firstPlain, secondPlain)
+        assertEquals(sizeAfterPrewarm, raftAutospaceCacheSizeForTest())
+
+        // spacedForMeasure hits the same cached instance.
+        val measured = autospace.spacedForMeasure(sample, TextStyle(fontSize = 16.sp))
+        assertSame(firstPlain, measured)
+        assertEquals(sizeAfterPrewarm, raftAutospaceCacheSizeForTest())
+
+        // AnnotatedString with fresh links shares the cached span plan and reuses SpanStyle singletons.
+        val rich =
+            buildAnnotatedString {
+                append("用AI修了3个bug，")
+                withLink(LinkAnnotation.Url("https://raft.build")) { append("iOS") }
+                append("和Android都发布了1.40版本。")
+            }
+        val spacedRich = rich.withRaftAutospace(0f, { false }, null, chinese = false)
+        assertEquals(firstPlain.spanStyles, spacedRich.spanStyles)
+        assertSame(firstPlain.spanStyles.first().item, spacedRich.spanStyles.first().item)
+        assertEquals(sizeAfterPrewarm, raftAutospaceCacheSizeForTest())
+
+        // Chinese locale is isolated from non-Chinese in the cache.
+        val zhSample = "你好,Raft"
+        val nonZh = raftAutospacedOrNull(zhSample, 0f, centered = false, chinese = false)
+        val zh = raftAutospacedOrNull(zhSample, 0f, centered = false, chinese = true)
+        assertNull(nonZh)
+        assertNotNull(zh)
+        assertEquals(listOf(1), zh.spanStyles.map { it.start })
+
+        // Different code-exclusion ranges on the same text are isolated in the cache.
+        val plainMixed = AnnotatedString("运行npm和go")
+        val codedMixed =
+            buildAnnotatedString {
+                append("运行")
+                withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append("npm") }
+                append("和go")
+            }
+        val plainResult = plainMixed.withRaftAutospace(0f, { it.fontFamily == FontFamily.Monospace }, null, centered = false)
+        val codedResult = codedMixed.withRaftAutospace(0f, { it.fontFamily == FontFamily.Monospace }, null, centered = false)
+        assertEquals(listOf(1, 4, 5), plainResult.spanStyles.map { it.start })
+        assertEquals(listOf(5), codedResult.spanStyles.filter { it.item.fontFamily == null }.map { it.start })
+    }
+
+    @Test
+    fun overlappingCodeRangesAndFullCodeExclusionMatchCallbackSemantics() {
+        val text =
+            buildAnnotatedString {
+                append("运行")
+                pushStringAnnotation("code", "")
+                withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append("npm") }
+                append("123")
+                pop()
+                append("再看")
+                withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append("go") }
+                append("和Rust")
+            }
+        val spacedCentered = text.withRaftAutospace(0f, { it.fontFamily == FontFamily.Monospace }, "code", centered = true)
+        val spacedTrailing = text.withRaftAutospace(0f, { it.fontFamily == FontFamily.Monospace }, "code", centered = false)
+        // Only "和|R" (index 12) is outside code.
+        assertEquals(listOf(12), spacedTrailing.spanStyles.filter { it.item.letterSpacing.isEm }.map { it.start })
+        assertTrue(spacedCentered.spanStyles.any { it.item.letterSpacing.isEm })
+
+        // Entire string inside code returns the exact same AnnotatedString instance.
+        val allCode =
+            buildAnnotatedString {
+                withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append("用AI修了3个bug") }
+            }
+        assertSame(allCode, allCode.withRaftAutospace(0f, { it.fontFamily == FontFamily.Monospace }, null, centered = true))
+    }
+
+    @Test
+    fun wholeTextAndPartialLetterSpacingSpansPreserveExactAddition() {
+        // Single whole-text span with 0.sp (as MarkdownParagraph emits for root style) takes O(1) path.
+        val wholeZero =
+            buildAnnotatedString {
+                withStyle(SpanStyle(fontSize = 16.sp, letterSpacing = 0.sp)) { append("中a") }
+            }
+        val wholeZeroSpaced = wholeZero.withRaftAutospace(0f, { false }, null, centered = false)
+        assertEquals(RaftAutospaceGapEm.em, wholeZeroSpaced.spanStyles.last().item.letterSpacing)
+
+        // Single whole-text span with explicit 0.04.em adds to gap.
+        val wholeCustom =
+            buildAnnotatedString {
+                withStyle(SpanStyle(letterSpacing = 0.04.em)) { append("中a") }
+            }
+        val wholeCustomSpaced = wholeCustom.withRaftAutospace(0.01f, { false }, null, centered = false)
+        assertEquals((0.04f + RaftAutospaceGapEm).em, wholeCustomSpaced.spanStyles.last().item.letterSpacing)
+
+        // Multiple partial spans: last covering span wins, uncovered spans use baseLetterSpacingEm.
+        val partial =
+            buildAnnotatedString {
+                withStyle(SpanStyle(letterSpacing = 0.03.em)) { append("中") }
+                append("a")
+                withStyle(SpanStyle(fontSize = 20.sp, letterSpacing = 1.sp)) { append("文") }
+                append("b")
+            }
+        val partialSpaced = partial.withRaftAutospace(0.01f, { false }, null, centered = false)
+        val gapStyles = partialSpaced.spanStyles.drop(2)
+        assertEquals(3, gapStyles.size)
+        assertEquals((0.03f + RaftAutospaceGapEm).em, gapStyles[0].item.letterSpacing) // 中|a
+        assertEquals((0.01f + RaftAutospaceGapEm).em, gapStyles[1].item.letterSpacing) // a|文
+        assertEquals((0.05f + RaftAutospaceGapEm).em, gapStyles[2].item.letterSpacing) // 文|b (1sp / 20sp = 0.05em)
+    }
+
+    @Test
+    fun lruCacheCapsAtMaxEntriesAndOverlengthTextBypassesCache() {
+        clearRaftAutospaceCacheForTest()
+        for (i in 0 until 600) {
+            assertNotNull(raftAutospacedOrNull("测试msg$i", 0f, centered = true))
+        }
+        assertEquals(512, raftAutospaceCacheSizeForTest())
+
+        clearRaftAutospaceCacheForTest()
+        val huge = "中a".repeat(9_000) // 18,000 chars > MaxCachedTextLength (16,384)
+        val spacedHuge = raftAutospacedOrNull(huge, 0f, centered = false)
+        assertNotNull(spacedHuge)
+        assertEquals(17_999, spacedHuge.spanStyles.size)
+        assertEquals(0, raftAutospaceCacheSizeForTest())
+    }
+
+    @Test
+    fun benchmarkDenseMixedColdVsWarmAndFastSkip() {
+        clearRaftAutospaceCacheForTest()
+        val unit = "用AI修了3个bug并发布iOS和Android的1.40版本运行npm测试验证Raft性能指标"
+        val denseMixed = unit.repeat(52).take(2257)
+        val pureLatin = "The quick brown fox jumps over the lazy dog 1234567890. ".repeat(41).take(2257)
+        val pureCjk = "这是一段用于性能验证的纯中文长文本消息内容，没有任何拉丁字母和阿拉伯数字。".repeat(65).take(2257)
+
+        // Warm JIT lightly on unrelated strings, then clear cache.
+        repeat(5) { raftAutospacedOrNull("热身warmup$it", 0f, centered = true) }
+        clearRaftAutospaceCacheForTest()
+
+        val coldMark = TimeSource.Monotonic.markNow()
+        val coldCentered = raftAutospacedOrNull(denseMixed, 0f, centered = true)
+        val coldUs = coldMark.elapsedNow().inWholeMicroseconds
+        assertNotNull(coldCentered)
+
+        val warmMark = TimeSource.Monotonic.markNow()
+        repeat(100) {
+            val hit = raftAutospacedOrNull(denseMixed, 0f, centered = true)
+            assertSame(coldCentered, hit)
+        }
+        val warm100Us = warmMark.elapsedNow().inWholeMicroseconds
+
+        val latinMark = TimeSource.Monotonic.markNow()
+        repeat(100) { assertFalse(hasRaftAutospaceBoundary(pureLatin, chinese = false)) }
+        val latin100Us = latinMark.elapsedNow().inWholeMicroseconds
+
+        val cjkMark = TimeSource.Monotonic.markNow()
+        repeat(100) { assertFalse(hasRaftAutospaceBoundary(pureCjk, chinese = false)) }
+        val cjk100Us = cjkMark.elapsedNow().inWholeMicroseconds
+
+        println(
+            "RaftAutospaceBenchmark(2257c): coldCenteredUs=$coldUs " +
+                "warm100Us=$warm100Us latinFastSkip100Us=$latin100Us cjkFastSkip100Us=$cjk100Us " +
+                "spans=${coldCentered.spanStyles.size}",
+        )
+        assertTrue(coldCentered.spanStyles.isNotEmpty())
+        assertTrue(warm100Us >= 0L && latin100Us >= 0L && cjk100Us >= 0L)
     }
 }

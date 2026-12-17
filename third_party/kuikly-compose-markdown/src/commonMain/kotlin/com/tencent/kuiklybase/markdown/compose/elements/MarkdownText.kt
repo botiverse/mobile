@@ -202,27 +202,39 @@ fun MarkdownText(
             }
         }
 
+    val placedModifier =
+        if (hasImageInlineContent) {
+            modifier.onPlaced { it ->
+                imageState.updateContainerSize(Size(it.size.width.toFloat(), it.size.height.toFloat()))
+            }
+        } else {
+            modifier
+        }
+    val textLayoutCallback: (TextLayoutResult) -> Unit =
+        if (onTextLayout == null) {
+            EmptyMarkdownTextLayout
+        } else {
+            remember(onTextLayout, baseColor) {
+                { result -> onTextLayout.invoke(result, baseColor) }
+            }
+        }
+
     MarkdownBasicText(
         text = content,
         maxLines = maxLines,
         overflow = overflow,
-        modifier = modifier
-            .onPlaced { it ->
-                if (hasImageInlineContent) {
-                    imageState.updateContainerSize(Size(it.size.width.toFloat(), it.size.height.toFloat()))
-                }
-            }
+        modifier = placedModifier
             .also {
                 @Suppress("DEPRECATION")
                 if (placeholderState?.animate == true) animations.animateTextSize(it) else it
             },
         style = style,
         inlineContent = inlineContent,
-        onTextLayout = {
-            onTextLayout?.invoke(it, baseColor)
-        }
+        onTextLayout = textLayoutCallback
     )
 }
+
+private val EmptyMarkdownTextLayout: (TextLayoutResult) -> Unit = {}
 
 private fun AnnotatedString.hasMarkdownImageInlineContent(): Boolean =
     getStringAnnotations(start = 0, end = length).any { it.item == MARKDOWN_TAG_IMAGE_URL }
