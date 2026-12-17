@@ -845,6 +845,15 @@ internal class SharedThreadPayloadStore(
         freshnessLedger.recordReplyCountFacts(serverId, threadId, environmentId, principalId, facts)
     }
 
+    fun recordReplyCountFactsReturningSuperseded(
+        serverId: String,
+        threadId: String,
+        environmentId: String,
+        principalId: String,
+        facts: List<Pair<String, SharedThreadReplyCountFact>>
+    ): Map<String, Int> =
+        freshnessLedger.recordReplyCountFactsReturningSuperseded(serverId, threadId, environmentId, principalId, facts)
+
     fun applyReplyCountFacts(
         serverId: String,
         threadId: String,

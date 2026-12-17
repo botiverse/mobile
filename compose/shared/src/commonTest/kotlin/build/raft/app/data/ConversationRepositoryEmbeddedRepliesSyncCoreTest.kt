@@ -7,9 +7,11 @@ import build.raft.app.TestThreadEnvironmentId
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MemberId
 import build.raft.app.model.MessageId
+import build.raft.app.model.ServerId
 import build.raft.app.model.ThreadId
 import build.raft.app.model.ThreadReplyUpdated
 import build.raft.app.model.ThreadUpdated
+import build.raft.app.network.MultipartFile
 import build.raft.app.network.sync.DurablePartitionKey
 import build.raft.app.network.sync.RaftInMemoryThreadReplyWindowStorage
 import build.raft.app.network.sync.RaftThreadReplyWindowCache
@@ -46,6 +48,110 @@ import kotlin.test.assertTrue
 
 @OptIn(RaftCoreInternalApi::class)
 class ConversationRepositoryEmbeddedRepliesSyncCoreTest {
+
+    @Test
+    fun getThreadReplySummariesPropagatesNoPermissionAndEmbeddedFollowedFlag() = runBlocking {
+        val deniedNetwork =
+            object : RaftNetworkClient {
+                override suspend fun request(
+                    priority: DataRequestPriority,
+                    path: String,
+                    method: String,
+                    query: List<Pair<String, String>>,
+                    serverIdOverride: ServerId?,
+                    bodyText: String?,
+                ): HomeNetworkResponse =
+                    if (path.trim('/') == "channels/channel-1/threads") {
+                        HomeNetworkResponse(
+                            code = 403,
+                            bodyText = null,
+                            errorBodyText = """{"error":"You do not have access to this channel","code":"channel_access_lost"}""",
+                        )
+                    } else {
+                        HomeNetworkResponse(code = 200, bodyText = """{"threads":[]}""")
+                    }
+
+                override suspend fun uploadAttachments(
+                    priority: DataRequestPriority,
+                    channelId: ChannelId,
+                    files: List<MultipartFile>,
+                ): HomeNetworkResponse = HomeNetworkResponse(code = 200, bodyText = """{"attachments":[]}""")
+            }
+        val deniedRepo =
+            RealConversationRepository(
+                sessionStore = conversationRepositoryTestSessionStore(),
+                networkClient = deniedNetwork,
+            )
+        val deniedResult =
+            deniedRepo.getThreadReplySummaries(
+                threadId = ThreadId("channel-1"),
+                parentMessageIds = listOf(MessageId("parent-1")),
+            )
+        assertIs<DataResult.NoPermission>(
+            deniedResult,
+            "403 on GET /channels/:id/threads must propagate DataResult.NoPermission so declarative hydration stops retrying",
+        )
+
+        val embeddedFollowedNetwork =
+            FakeConversationNetworkClient(
+                responses =
+                    mapOf(
+                        "GET channels/channel-1" to
+                            """{"id":"channel-1","name":"general","type":"channel","description":"main"}""",
+                        "GET messages/channel/channel-1" to
+                            """
+                            {
+                              "messages": [
+                                {
+                                  "id": "parent-followed",
+                                  "seq": 10,
+                                  "channelId": "channel-1",
+                                  "senderType": "user",
+                                  "senderId": "user-1",
+                                  "senderName": "Artin",
+                                  "messageType": "chat",
+                                  "content": "parent message",
+                                  "createdAt": "2026-12-16T09:00:00.000Z"
+                                }
+                              ],
+                              "threadSummariesByParentMessageId": {
+                                "parent-followed": {
+                                  "threadChannelId": "thread-followed",
+                                  "replyCount": 2,
+                                  "followed": true,
+                                  "unreadCount": 1,
+                                  "latestReplies": [
+                                    {
+                                      "messageId": "r-1",
+                                      "seq": 1,
+                                      "preview": "reply 1",
+                                      "senderId": "u-2",
+                                      "senderType": "user",
+                                      "senderName": "Peer",
+                                      "createdAt": "2026-12-16T09:05:00.000Z"
+                                    }
+                                  ]
+                                }
+                              },
+                              "historyLimited": false
+                            }
+                            """.trimIndent(),
+                    ),
+            )
+        val embeddedRepo =
+            RealConversationRepository(
+                sessionStore = conversationRepositoryTestSessionStore(),
+                networkClient = embeddedFollowedNetwork,
+            )
+        val snapshot =
+            assertIs<DataResult.Content<ThreadSnapshot>>(
+                embeddedRepo.getThread(ThreadId("channel-1"), includeFollowedSummaries = false),
+            ).data
+        val parent = snapshot.messages.single { it.id == MessageId("parent-followed") }
+        assertTrue(parent.isThreadFollowed, "embedded ThreadSummary followed=true must populate isThreadFollowed")
+        assertEquals(1, parent.unreadReplyCount)
+        assertEquals(2, parent.replyCount)
+    }
 
     @Test
     fun followedFallbackVsAuthoritativeEmptySummariesAreDistinct() = runBlocking {

@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.ReplyCacheProvenance
 import build.raft.app.thread.SharedThreadStore.LoadNewerState
 import build.raft.app.thread.SharedThreadStore.RealtimeGapRecoveryState
@@ -568,7 +569,13 @@ internal class ThreadRealtimeGapRecovery(
                                 .distinct()
                         val pagedMessageIds =
                             localNewerPage.messages.mapNotNullTo(mutableSetOf()) { it.id.takeIf(String::isNotBlank) }
+                        val syncCoreDeclarativeRepliesActive =
+                            localContext != null &&
+                                dataSource.hasThreadRepliesSyncStore &&
+                                dataSource.isThreadRepliesSyncCoreEnabledFor(localContext.provenance.serverId) &&
+                                RaftThreadSurfaceKind.allowsReplyInThread(committedPayload.surfaceKind, committedPayload.channelKind)
                         if (
+                            !syncCoreDeclarativeRepliesActive &&
                             pagedMessageIds.isNotEmpty() &&
                             !committedPayload.durableLastKnown &&
                             !committedPayload.mainLoadFailed &&

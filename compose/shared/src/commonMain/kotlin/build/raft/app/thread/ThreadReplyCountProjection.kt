@@ -87,6 +87,80 @@ internal class ThreadReplyCountProjection(
         }
     }
 
+    internal data class AuthoritativeReplyCountFactsOutcome(
+        val provenanceCurrent: Boolean,
+        val supersededByNewerReplyCount: Map<String, Int> = emptyMap(),
+    )
+
+    /**
+     * Records authoritative reply-count facts (restricted to `snapshot.channelSummaryParentIds`
+     * when authoritative, plus zero-reply reconciliations for requested parents omitted by the
+     * server) under [expectedProvenance] at [observedAt]. Returns which parents were superseded
+     * by a newer realtime observation (`existing.observedAt > observedAt`) so callers avoid
+     * resurrecting live delete-to-zero threads or clobbering newer live unread counts.
+     */
+    fun recordAuthoritativeReplyCountFactsIfCurrent(
+        threadId: String,
+        snapshot: ThreadReplySummariesSnapshot,
+        omittedZeroReplyParents: List<Pair<String, String?>>,
+        observedAt: TimeSource.Monotonic.ValueTimeMark,
+        expectedProvenance: ReplyCacheProvenance,
+    ): AuthoritativeReplyCountFactsOutcome {
+        val allowedParents =
+            if (snapshot.channelSummariesAuthoritative) {
+                snapshot.channelSummaryParentIds
+            } else {
+                null
+            }
+        val summaryFacts =
+            snapshot.threads.mapNotNull { summary ->
+                val parentMessageId =
+                    summary.parentMessageId?.value?.trim()?.takeIf(String::isNotEmpty)
+                        ?: return@mapNotNull null
+                if (allowedParents != null && parentMessageId !in allowedParents) {
+                    return@mapNotNull null
+                }
+                parentMessageId to
+                    SharedThreadReplyCountFact(
+                        threadChannelId = (summary.threadChannelId ?: summary.channelId).value,
+                        replyCount = summary.replyCount.coerceAtLeast(0),
+                        observedAt = observedAt,
+                    )
+            }
+        val zeroFacts =
+            omittedZeroReplyParents.mapNotNull { (parentMessageId, threadChannelId) ->
+                val cleanParentId = parentMessageId.trim().takeIf(String::isNotEmpty) ?: return@mapNotNull null
+                cleanParentId to
+                    SharedThreadReplyCountFact(
+                        threadChannelId = threadChannelId?.trim()?.takeIf(String::isNotEmpty),
+                        replyCount = 0,
+                        observedAt = observedAt,
+                    )
+            }
+        val facts = summaryFacts + zeroFacts
+        return synchronized(replyCacheProvenanceLock) {
+            if (replyCacheProvenance.value != expectedProvenance) {
+                return@synchronized AuthoritativeReplyCountFactsOutcome(provenanceCurrent = false)
+            }
+            val superseded =
+                if (facts.isNotEmpty()) {
+                    payloadCache.recordReplyCountFactsReturningSuperseded(
+                        serverId = expectedProvenance.serverId,
+                        threadId = threadId,
+                        environmentId = expectedProvenance.environmentId,
+                        principalId = expectedProvenance.principalId,
+                        facts = facts,
+                    )
+                } else {
+                    emptyMap()
+                }
+            AuthoritativeReplyCountFactsOutcome(
+                provenanceCurrent = true,
+                supersededByNewerReplyCount = superseded,
+            )
+        }
+    }
+
     /**
      * Best-effort reply-count fact write for a realtime [ThreadUpdated] event.
      * Keeps the fact ledger fresh so a later canonical reprojection cannot

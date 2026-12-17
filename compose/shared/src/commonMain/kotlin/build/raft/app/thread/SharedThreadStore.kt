@@ -13,6 +13,7 @@ import build.raft.app.data.RaftReadToggleNotice
 import build.raft.app.data.MessageMutationSummary
 import build.raft.app.data.InboxFetchReason
 import build.raft.app.data.MviStaleToken
+import build.raft.app.data.ProcessRaftHostNetworkState
 import build.raft.app.data.RaftFreshnessEvent
 import build.raft.app.data.RaftFreshnessGate
 import build.raft.app.data.RaftFreshnessSignal
@@ -216,6 +217,7 @@ internal class SharedThreadStore(
     private val localMessageWriteCoordinator: SyncCoreLocalMessageWriteCoordinator? = null,
     private val projectionDispatcher: CoroutineDispatcher? = null,
     private val activityPreviewSilentRetryDelaysMillis: List<Long> = SharedThreadActivityPreviewSilentRetryDelaysMillis,
+    private val isNetworkAvailable: () -> Boolean = { ProcessRaftHostNetworkState.online.value },
 ) {
     private val freshnessLock = SynchronizedObject()
     private val freshnessGate =
@@ -562,6 +564,18 @@ internal class SharedThreadStore(
             captureThreadRepliesPageIdentity = ::captureThreadRepliesPageIdentity,
             diagnosticsLogger = diagnosticsLogger,
         )
+    private val declarativeReplyHydrator =
+        ThreadDeclarativeReplyHydrator(
+            dataSource = dataSource,
+            scope = scope,
+            currentState = { _state.value },
+            captureThreadRepliesPageIdentity = ::captureThreadRepliesPageIdentity,
+            routeStillCurrent = ::routeStillCurrent,
+            reducePayloadPatch = ::reducePayloadPatch,
+            isNetworkAvailable = isNetworkAvailable,
+            nowMillis = freshnessNowMillis,
+            diagnosticsLogger = diagnosticsLogger,
+        )
     /**
      * Older pages and inline timeline-gap fills; see [ThreadPaging]. [loadOlderState] stays here: start,
      * refresh and clear reset it. Newer paging is in [ThreadRealtimeGapRecovery]: it shares
@@ -643,6 +657,7 @@ internal class SharedThreadStore(
             captureThreadRepliesPageIdentity = { payload -> captureThreadRepliesPageIdentity(payload) },
             dispatch = ::dispatch,
             resolvedQuotesStore = resolvedQuotesStore,
+            declarativeReplyHydrator = declarativeReplyHydrator,
         )
     private val pendingReactionRealtimeGuards: MutableMap<String, PendingReactionRealtimeGuard>
         get() = threadRealtimeFolding.pendingReactionRealtimeGuards
@@ -739,6 +754,7 @@ internal class SharedThreadStore(
                     unifiedScopeObserverJob?.cancel()
                     unifiedScopeObserverJob = null
                     resetSyncCoreRepliesObserverForStart()
+                    declarativeReplyHydrator.resetForStart()
                     pendingSendJournalObserverJob?.cancel()
                     pendingSendJournalObserverJob = null
                 }
@@ -831,6 +847,7 @@ internal class SharedThreadStore(
                 scope.launch { loadNewer() }
             }
             SharedThreadIntent.RefreshLatestAfterVisibleMaxSeq -> {
+                declarativeReplyHydrator.onReconnectOrResume()
                 scope.launch { refreshLatestAfterVisibleMaxSeq() }
             }
             is SharedThreadIntent.RecoverRealtimeGap -> {
@@ -979,7 +996,10 @@ internal class SharedThreadStore(
             SharedThreadIntent.LoadMembers -> loadMembers()
             SharedThreadIntent.LoadOlder -> loadOlder()
             SharedThreadIntent.LoadNewer -> loadNewer()
-            SharedThreadIntent.RefreshLatestAfterVisibleMaxSeq -> { refreshLatestAfterVisibleMaxSeq() }
+            SharedThreadIntent.RefreshLatestAfterVisibleMaxSeq -> {
+                declarativeReplyHydrator.onReconnectOrResume()
+                refreshLatestAfterVisibleMaxSeq()
+            }
             is SharedThreadIntent.RecoverRealtimeGap -> recoverRealtimeGap(intent.serverSeq, intent.scopeSeqs)
         }
     }
@@ -1058,6 +1078,7 @@ internal class SharedThreadStore(
     private fun startFreshnessCatchUp(trigger: RaftFreshnessTrigger, serverId: String) {
         val callback = synchronized(freshnessLock) { onFreshnessCatchUpTriggered }
         callback?.invoke(trigger, serverId)
+        declarativeReplyHydrator.onReconnectOrResume()
         freshnessCatchUpJob =
             scope.launch {
                 var succeeded = false
@@ -1153,6 +1174,7 @@ internal class SharedThreadStore(
         unifiedScopeObserverJob?.cancel()
         unifiedScopeObserverJob = null
         cancelSyncCoreRepliesObserver(markCleared = true)
+        declarativeReplyHydrator.clear()
         pendingSendJournalObserverJob?.cancel()
         pendingSendJournalObserverJob = null
         threadRealtimeGapRecovery.resetNewerHint()
@@ -1420,6 +1442,7 @@ internal class SharedThreadStore(
         initialConversationAccessHint: InitialConversationAccessHint? = null,
     ) {
         resetSyncCoreRepliesObserverForStart()
+        declarativeReplyHydrator.resetForStart()
         focusedOriginHydrationJob?.cancel()
         focusedOriginHydrationJob = null
         durableFirstFrameEnrichmentJob?.cancel()
@@ -1620,11 +1643,13 @@ internal class SharedThreadStore(
             watchThreadJoinConfirmations(routeIdentity, producerContext, routeContextPayload.durableReplyParentOrNull())
             watchUnifiedScopeProjection(routeContextPayload, routeIdentity, producerContext)
             ensureSyncCoreReplyProjectionsObserver(routeContextPayload, producerContext.provenance)
+            declarativeReplyHydrator.onStateChanged(routeContextPayload, producerContext.provenance)
             watchPendingSendJournal()
         } else {
             unifiedScopeObserverJob?.cancel()
             unifiedScopeObserverJob = null
             cancelSyncCoreRepliesObserver()
+            declarativeReplyHydrator.onStateChanged(routeContextPayload, provenanceOverride = null)
             pendingSendJournalObserverJob?.cancel()
             pendingSendJournalObserverJob = null
         }
@@ -5656,7 +5681,19 @@ internal class SharedThreadStore(
                 )
             }.committed.payload
         if (initial.hasLoadedJumpTarget(target)) {
+            val provenance = dataSource.currentReplyCacheProvenance()
+            val syncCoreActive =
+                provenance != null &&
+                    dataSource.hasThreadRepliesSyncStore &&
+                    dataSource.isThreadRepliesSyncCoreEnabledFor(provenance.serverId) &&
+                    RaftThreadSurfaceKind.allowsReplyInThread(initial.surfaceKind, initial.channelKind)
+            if (syncCoreActive) {
+                declarativeReplyHydrator.primeUnreadJumpTarget(target)
+            }
             focusMessage(target, switchToTab, nonce)
+            if (syncCoreActive) {
+                declarativeReplyHydrator.onStateChanged()
+            }
             return
         }
         val tab = switchToTab?.takeIf { it.isNotBlank() }
@@ -5887,6 +5924,19 @@ internal class SharedThreadStore(
         )
         var applied = false
         var committedPayload: RaftThreadScreenPayload? = null
+        val unreadJumpTargetId =
+            targetId?.takeIf { cleanPrewarmThreadId != null || unreadThreadPill }
+        val syncCoreDeclarativeRepliesActive =
+            dataSource.hasThreadRepliesSyncStore &&
+                dataSource.isThreadRepliesSyncCoreEnabledFor(context.provenance.serverId) &&
+                RaftThreadSurfaceKind.allowsReplyInThread(focusRoute.surfaceKind, focusRoute.channelKind)
+        val primedUnreadTarget =
+            if (syncCoreDeclarativeRepliesActive && coveredLocally && unreadJumpTargetId != null) {
+                declarativeReplyHydrator.primeUnreadJumpTarget(unreadJumpTargetId)
+                unreadJumpTargetId
+            } else {
+                null
+            }
         dataSource.withCurrentReplyCacheProvenance(context.provenance) {
             if (
                 !staleTokenStillCurrent(staleToken, "thread_jump", "durable_island_apply", focusRoute) ||
@@ -5955,6 +6005,9 @@ internal class SharedThreadStore(
                 committedPayload = transition.committed.payload
             }
         }
+        if (!applied && primedUnreadTarget != null) {
+            declarativeReplyHydrator.clearPrimedUnreadJumpTargetIfMatches(primedUnreadTarget)
+        }
         if (applied) {
             if (coveredLocally && targetId != null && anchorSeq != null) {
                 diagnosticsLogger?.invoke(
@@ -5963,9 +6016,8 @@ internal class SharedThreadStore(
                 )
             }
             val finalCommitted = committedPayload
-            val unreadJumpTargetId =
-                targetId?.takeIf { cleanPrewarmThreadId != null || unreadThreadPill }
             if (
+                !syncCoreDeclarativeRepliesActive &&
                 coveredLocally &&
                 finalCommitted != null &&
                 !finalCommitted.mainLoadFailed &&
@@ -6050,6 +6102,7 @@ internal class SharedThreadStore(
             }
             if (manageSyncCoreObserver) {
                 ensureSyncCoreReplyProjectionsObserver(synchronizedState.payload)
+                declarativeReplyHydrator.onStateChanged(synchronizedState.payload)
             }
             if (manageLoadingTimer) {
                 if (!awaitsLoadingIndicator) {
