@@ -18,6 +18,7 @@ import build.raft.app.data.evaluateThreadActionCardAccess
 import build.raft.app.data.expiredAsOf
 import build.raft.app.data.isActionCardOperableFromPeerServer
 import build.raft.app.data.isPastExpiry
+import build.raft.app.data.isQuestionCardGuestAddressee
 import build.raft.app.data.isQuestionCardPastDeadline
 import build.raft.app.data.isOutsideActionCardCarrier
 import build.raft.app.data.isPeerServerCarrierEligible
@@ -509,5 +510,302 @@ class ActionCardGatesAndDialogsTest {
         assertFalse(expiredApproval.isQuestionCardPastDeadline(after))
         assertTrue(expiredApproval.expiredAsOf(after).hasEnded)
         assertEquals(RaftActionCardStatus.Expired, expiredApproval.expiredAsOf(after).actionCardSpecStatus())
+    }
+
+    @Test
+    fun isQuestionCardGuestAddresseeMatchesWebSlock19391() {
+        val personId = "3B2F1A00-0000-4000-8000-000000000001"
+        val named =
+            ThreadActionCard(
+                type = "question:ask",
+                questionAddresseeUserId = personId,
+                questionAddresseeHandle = "alice",
+                questionAsksAnyone = false,
+            )
+
+        // Named person from another server (case-insensitive + trimmed id).
+        assertTrue(
+            isQuestionCardGuestAddressee(
+                card = named,
+                viewerUserId = "  ${personId.lowercase()}  ",
+                viewedFromAnotherServer = true,
+                memberOfTargetServer = false,
+                viewerIsGuest = false,
+            ),
+        )
+        // Named Guest of the card's server.
+        assertTrue(
+            isQuestionCardGuestAddressee(
+                card = named,
+                viewerUserId = personId,
+                viewedFromAnotherServer = false,
+                memberOfTargetServer = false,
+                viewerIsGuest = true,
+            ),
+        )
+        // Member of the viewed server on the card's own server: members' rule decides.
+        assertFalse(
+            isQuestionCardGuestAddressee(
+                card = named,
+                viewerUserId = personId,
+                viewedFromAnotherServer = false,
+                memberOfTargetServer = false,
+                viewerIsGuest = false,
+            ),
+        )
+        // Also a non-guest member of the card's target server on an inactive carrier: keep target-server guidance.
+        assertFalse(
+            isQuestionCardGuestAddressee(
+                card = named,
+                viewerUserId = personId,
+                viewedFromAnotherServer = true,
+                memberOfTargetServer = true,
+                viewerIsGuest = false,
+            ),
+        )
+        // Member of the card's target server who is a Guest of the server viewed from.
+        assertFalse(
+            isQuestionCardGuestAddressee(
+                card = named,
+                viewerUserId = personId,
+                viewedFromAnotherServer = true,
+                memberOfTargetServer = true,
+                viewerIsGuest = true,
+            ),
+        )
+        // Different user / missing or blank viewer id.
+        assertFalse(
+            isQuestionCardGuestAddressee(
+                card = named,
+                viewerUserId = "0e0e0e0e-0000-4000-8000-000000000000",
+                viewedFromAnotherServer = true,
+                memberOfTargetServer = false,
+                viewerIsGuest = false,
+            ),
+        )
+        assertFalse(
+            isQuestionCardGuestAddressee(
+                card = named,
+                viewerUserId = null,
+                viewedFromAnotherServer = true,
+                memberOfTargetServer = false,
+                viewerIsGuest = false,
+            ),
+        )
+        assertFalse(
+            isQuestionCardGuestAddressee(
+                card = named,
+                viewerUserId = "   ",
+                viewedFromAnotherServer = false,
+                memberOfTargetServer = false,
+                viewerIsGuest = true,
+            ),
+        )
+        // Card asked of anyone or with no named user addressee.
+        assertFalse(
+            isQuestionCardGuestAddressee(
+                card = ThreadActionCard(type = "question:ask", questionAsksAnyone = true),
+                viewerUserId = personId,
+                viewedFromAnotherServer = false,
+                memberOfTargetServer = false,
+                viewerIsGuest = true,
+            ),
+        )
+        assertFalse(
+            isQuestionCardGuestAddressee(
+                card = ThreadActionCard(type = "question:ask", questionAddresseeUserId = personId, questionAsksAnyone = true),
+                viewerUserId = personId,
+                viewedFromAnotherServer = true,
+                memberOfTargetServer = false,
+                viewerIsGuest = true,
+            ),
+        )
+        assertFalse(
+            isQuestionCardGuestAddressee(
+                card = ThreadActionCard(type = "question:ask", questionAddresseeUserId = null, questionAsksAnyone = false),
+                viewerUserId = personId,
+                viewedFromAnotherServer = true,
+                memberOfTargetServer = false,
+                viewerIsGuest = true,
+            ),
+        )
+        // Non-question card types stay blocked even when naming the viewer.
+        for (otherType in listOf("request:prepare", "channel:create", "agent:approve_call", "integration:connect_mcp")) {
+            assertFalse(
+                isQuestionCardGuestAddressee(
+                    card = ThreadActionCard(type = otherType, questionAddresseeUserId = personId),
+                    viewerUserId = personId,
+                    viewedFromAnotherServer = true,
+                    memberOfTargetServer = false,
+                    viewerIsGuest = true,
+                ),
+                "expected $otherType not eligible for guest question answer",
+            )
+        }
+    }
+
+    @Test
+    fun evaluateThreadActionCardAccessEnablesNamedGuestAddresseeOnQuestionAsk() {
+        val hostServerId = "server-host"
+        val peerServerId = "server-peer"
+        val guestId = "U-GUEST-42"
+
+        fun eval(
+            card: ThreadActionCard,
+            viewerServerId: String? = peerServerId,
+            viewerUserId: String? = guestId,
+            viewerServerRole: String? = "member",
+            targetServerRole: String? = null,
+            carrierArchived: Boolean = false,
+            carrierJoined: Boolean = true,
+            carrierIsJoint: Boolean = true,
+            carrierActiveJointServerIds: Set<String> = setOf(hostServerId, peerServerId),
+            addresseeName: String? = "Alice",
+        ): ThreadActionCardBlockedReason? =
+            evaluateThreadActionCardAccess(
+                card = card,
+                viewerServerId = viewerServerId,
+                viewerUserId = viewerUserId,
+                viewerServerRole = viewerServerRole,
+                carrierArchived = carrierArchived,
+                carrierJoined = carrierJoined,
+                carrierIsDirectMessage = false,
+                carrierIsLounge = false,
+                carrierChannelName = "joint-room",
+                canMigrateAgent = false,
+                migrateAgentName = "Bot",
+                canFederateChannels = false,
+                preparedRequestAddressedToViewer = card.preparedRequestAddressedToViewer(viewerUserId),
+                preparedRequestAddresseeName = addresseeName,
+                targetServerRole = targetServerRole,
+                carrierIsJoint = carrierIsJoint,
+                carrierActiveJointServerIds = carrierActiveJointServerIds,
+            )
+
+        val crossServerQuestion =
+            ThreadActionCard(
+                type = "question:ask",
+                sourceServerId = hostServerId,
+                targetServerName = "Host Co",
+                questionAddresseeUserId = "u-guest-42",
+                questionAddresseeHandle = "alice",
+                questionAsksAnyone = false,
+            )
+
+        // Cross-server named guest (not a member of host server): enabled with case-insensitive trimmed match.
+        assertNull(eval(card = crossServerQuestion, viewerUserId = "  U-GUEST-42  ", targetServerRole = null))
+        // Cross-server named guest who is also a Guest on the host server: enabled.
+        assertNull(eval(card = crossServerQuestion, viewerUserId = "u-guest-42", targetServerRole = "guest"))
+        // Archived channel stays blocked even for cross-server named guest.
+        assertEquals(
+            ThreadActionCardBlockedReason.Archived,
+            eval(card = crossServerQuestion, carrierArchived = true),
+        )
+
+        // Same-server local Guest named on question:ask (both joined and unjoined, with matching or null sourceServerId).
+        val sameServerQuestion = crossServerQuestion.copy(sourceServerId = hostServerId)
+        assertNull(
+            eval(
+                card = sameServerQuestion,
+                viewerServerId = hostServerId,
+                viewerUserId = "u-guest-42",
+                viewerServerRole = "guest",
+                targetServerRole = "guest",
+                carrierJoined = true,
+            ),
+        )
+        assertNull(
+            eval(
+                card = sameServerQuestion.copy(sourceServerId = null),
+                viewerServerId = hostServerId,
+                viewerUserId = "U-GUEST-42",
+                viewerServerRole = "guest",
+                carrierJoined = false,
+            ),
+        )
+        // Archived channel stays blocked even for same-server local Guest addressee.
+        assertEquals(
+            ThreadActionCardBlockedReason.Archived,
+            eval(
+                card = sameServerQuestion,
+                viewerServerId = hostServerId,
+                viewerUserId = "u-guest-42",
+                viewerServerRole = "guest",
+                carrierArchived = true,
+            ),
+        )
+
+        // Cross-server different addressee, "anyone", or missing addressee stay blocked as TargetServer.
+        assertEquals(
+            ThreadActionCardBlockedReason.TargetServer("Host Co"),
+            eval(card = crossServerQuestion.copy(questionAddresseeUserId = "u-other")),
+        )
+        assertEquals(
+            ThreadActionCardBlockedReason.TargetServer("Host Co"),
+            eval(card = crossServerQuestion.copy(questionAddresseeUserId = null, questionAsksAnyone = true)),
+        )
+        assertEquals(
+            ThreadActionCardBlockedReason.TargetServer("Host Co"),
+            eval(card = crossServerQuestion.copy(questionAddresseeUserId = null, questionAsksAnyone = false)),
+        )
+
+        // Same-server local Guest on card for someone else or "anyone" when unjoined stays blocked.
+        assertEquals(
+            ThreadActionCardBlockedReason.QuestionWaiting("Alice"),
+            eval(
+                card = sameServerQuestion.copy(questionAddresseeUserId = "u-other"),
+                viewerServerId = hostServerId,
+                viewerServerRole = "guest",
+                carrierJoined = true,
+            ),
+        )
+        assertEquals(
+            ThreadActionCardBlockedReason.Guest,
+            eval(
+                card = sameServerQuestion.copy(questionAddresseeUserId = null, questionAsksAnyone = true),
+                viewerServerId = hostServerId,
+                viewerServerRole = "guest",
+                carrierJoined = false,
+            ),
+        )
+
+        // Non-question:ask cards stay blocked for guests (cross-server and same-server).
+        for (otherType in listOf("request:prepare", "channel:create", "agent:create", "agent:approve_call", "integration:connect_mcp")) {
+            assertEquals(
+                ThreadActionCardBlockedReason.TargetServer("Host Co"),
+                eval(card = crossServerQuestion.copy(type = otherType)),
+                "cross-server $otherType must stay blocked for guest",
+            )
+        }
+        assertEquals(
+            ThreadActionCardBlockedReason.Guest,
+            eval(
+                card = sameServerQuestion.copy(type = "channel:create"),
+                viewerServerId = hostServerId,
+                viewerServerRole = "guest",
+                carrierJoined = true,
+            ),
+        )
+        assertEquals(
+            ThreadActionCardBlockedReason.Guest,
+            eval(
+                card = sameServerQuestion.copy(type = "request:prepare"),
+                viewerServerId = hostServerId,
+                viewerServerRole = "guest",
+                carrierJoined = false,
+            ),
+        )
+
+        // Non-guest member of target server on an inactive / non-joint carrier keeps TargetServer guidance
+        // (even if they are a Guest on the viewed server).
+        assertEquals(
+            ThreadActionCardBlockedReason.TargetServer("Host Co"),
+            eval(
+                card = crossServerQuestion,
+                viewerServerRole = "guest",
+                targetServerRole = "member",
+                carrierIsJoint = false,
+            ),
+        )
     }
 }

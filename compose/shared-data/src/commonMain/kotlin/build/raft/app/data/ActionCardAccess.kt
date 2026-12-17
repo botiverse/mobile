@@ -140,6 +140,39 @@ import build.raft.app.RaftCoreInternalApi
 }
 
 /**
+ * Whether [card] is a `question:ask` card naming [viewerUserId] when seen as a guest (slock #19391
+ * `packages/web/src/components/actions/questionCardAddressee.ts` `isQuestionCardGuestAddressee`):
+ * from another server's side of a joint channel ([viewedFromAnotherServer]: cross-server and not
+ * peer-operable as a member of the target server), or as a Guest of the viewed server
+ * ([viewerIsGuest]).
+ *
+ * Display only: the server judges every answer (host flag `question_card_guest_answer_v0`,
+ * channel membership, active link, live account) and refuses 403 `NOT_ADDRESSEE` otherwise.
+ * Matches only by stored [ThreadActionCard.questionAddresseeUserId] (case-insensitive, trimmed),
+ * never by handle, and never for a card asked of anyone ([ThreadActionCard.questionAsksAnyone]).
+ *
+ * Never true for a non-guest member of the card's target server ([memberOfTargetServer]): the
+ * server answers its own members only by the members' rule, so when the target server is not an
+ * active side of the carrier they keep the target-server guidance rather than buttons the server
+ * would refuse.
+ */
+@RaftCoreInternalApi fun isQuestionCardGuestAddressee(
+    card: ThreadActionCard,
+    viewerUserId: String?,
+    viewedFromAnotherServer: Boolean,
+    memberOfTargetServer: Boolean,
+    viewerIsGuest: Boolean,
+): Boolean {
+    if (!card.type.trim().equals(QuestionAskActionCardType, ignoreCase = true)) return false
+    if (card.questionAsksAnyone) return false
+    val addressee = card.questionAddresseeUserId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val viewer = viewerUserId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    return addressee.equals(viewer, ignoreCase = true) &&
+        !memberOfTargetServer &&
+        (viewedFromAnotherServer || viewerIsGuest)
+}
+
+/**
  * Evaluates web `useActionCardAccess` priority rules for a live (non-done, non-ended) action card.
  * Returns `null` when the viewer is permitted to operate the card.
  */
@@ -179,6 +212,22 @@ import build.raft.app.RaftCoreInternalApi
                 carrierJointPeerStatus = carrierJointPeerStatus,
             )
     val peerViewOperable = peerCarrierEligible && normalizedType in PEER_VIEW_OPERABLE_ACTION_TYPES
+    val operatingRole = if (peerViewOperable) targetServerRole else viewerServerRole
+    val normalizedRole = operatingRole?.trim()?.lowercase()
+    val normalizedTargetRole =
+        if (sourceReadOnly) targetServerRole?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } else null
+    // 0. Named guest addressee on `question:ask` (slock #19391): enabled unless carrier is archived.
+    val guestAddressee =
+        isQuestionCardGuestAddressee(
+            card = card,
+            viewerUserId = viewerUserId,
+            viewedFromAnotherServer = sourceReadOnly && !peerViewOperable,
+            memberOfTargetServer = normalizedTargetRole != null && normalizedTargetRole != "guest",
+            viewerIsGuest = normalizedRole == "guest",
+        )
+    if (guestAddressee) {
+        return if (carrierArchived) ThreadActionCardBlockedReason.Archived else null
+    }
     // 1. Cross-server card not operable from this peer view.
     if (sourceReadOnly && !peerViewOperable) {
         val targetName = card.targetServerName?.trim()?.takeIf { it.isNotEmpty() }
@@ -192,8 +241,6 @@ import build.raft.app.RaftCoreInternalApi
     if (carrierArchived) {
         return ThreadActionCardBlockedReason.Archived
     }
-    val operatingRole = if (peerViewOperable) targetServerRole else viewerServerRole
-    val normalizedRole = operatingRole?.trim()?.lowercase()
     // 3. Guest cannot run authority-requiring cards or cards outside their joined channel.
     if (normalizedRole == "guest" && (!carrierJoined || normalizedType !in ACTION_CARD_TYPES_WITHOUT_AUTHORITY)) {
         return ThreadActionCardBlockedReason.Guest
