@@ -46,7 +46,7 @@ import kotlinx.coroutines.test.runTest
  *   clearing when a newer reading lands, and cancellation.
  */
 class AgentMigrationTargetCardLogicTest {
-    private val owner = SharedComputersOwner(environmentId = "https://raft.example", accountId = "u-1")
+    private val owner = SharedComputersOwner(environmentId = "https://raft.example", accountId = "u-1", sessionGeneration = "gen-1")
     private val key =
         RuntimeAccountUsageKey(
             owner = owner,

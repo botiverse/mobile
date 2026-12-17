@@ -1406,7 +1406,7 @@ class AgentMigrationTargetListUiTest {
     fun computerCardOpenTriggersFreshGetAndManualRefreshUpdatesCardRowAndEligibility() =
         runRobolectricComposeUiTest {
             val api = FakeCardUsageApi()
-            val owner = SharedComputersOwner(environmentId = "https://raft.example", accountId = "u-1")
+            val owner = SharedComputersOwner(environmentId = "https://raft.example", accountId = "u-1", sessionGeneration = "gen-1")
             val usageStore =
                 SharedRuntimeAccountUsageStore(
                     client = RaftComputersApiClient(api),
@@ -1474,7 +1474,7 @@ class AgentMigrationTargetListUiTest {
                 }
             }
 
-            waitUntil(5_000) { api.getCalls.any { it.first == "m-south" } && dataSource.migrationTargetsCalls >= 1 }
+            waitUntil(timeoutMillis = 5_000L) { api.getCalls.any { it.first == "m-south" } && dataSource.migrationTargetsCalls >= 1 }
             val initialSouthGets = api.getCalls.count { it.first == "m-south" }
             val eligibilityBeforeOpen = dataSource.migrationTargetsCalls
 
@@ -1491,11 +1491,11 @@ class AgentMigrationTargetListUiTest {
             }
 
             onNodeWithTag(AgentMigrationTargetTestTags.detailsButton("m-south")).performClick()
-            waitUntil(5_000) { api.getCalls.count { it.first == "m-south" } == initialSouthGets + 1 }
+            waitUntil(timeoutMillis = 5_000L) { api.getCalls.count { it.first == "m-south" } == initialSouthGets + 1 }
             waitForIdle()
             assertEquals(0, api.refreshCalls.size, "open-time read must never send POST /refresh")
             onNodeWithText("k****y@example.com").assertIsDisplayed()
-            waitUntil(5_000) { dataSource.migrationTargetsCalls >= eligibilityBeforeOpen + 1 }
+            waitUntil(timeoutMillis = 5_000L) { dataSource.migrationTargetsCalls >= eligibilityBeforeOpen + 1 }
 
             // Manual refresh button sends POST /refresh with reason=manual, updates card & row, and re-reads eligibility.
             val eligibilityBeforeManual = dataSource.migrationTargetsCalls
@@ -1506,7 +1506,7 @@ class AgentMigrationTargetListUiTest {
                 )
             }
             onNodeWithTag(AgentMigrationTargetTestTags.refreshUsage("m-south")).assertIsDisplayed().performClick()
-            waitUntil(5_000) { api.refreshCalls.size == 1 && dataSource.migrationTargetsCalls >= eligibilityBeforeManual + 1 }
+            waitUntil(timeoutMillis = 5_000L) { api.refreshCalls.size == 1 && dataSource.migrationTargetsCalls >= eligibilityBeforeManual + 1 }
             waitForIdle()
             assertTrue(api.refreshCalls[0].third.contains("\"manual\""))
             onNodeWithText("50% used", substring = true).assertIsDisplayed()
@@ -1534,7 +1534,7 @@ class AgentMigrationTargetListUiTest {
                         HomeNetworkResponse(code = 200, bodyText = """{"accepted":false,"state":"timeout"}""")
                     },
                 )
-            val owner = SharedComputersOwner(environmentId = "https://raft.example", accountId = "u-1")
+            val owner = SharedComputersOwner(environmentId = "https://raft.example", accountId = "u-1", sessionGeneration = "gen-1")
             val usageAccess =
                 MembersRuntimeAccountUsageAccess(
                     store =
@@ -1575,7 +1575,7 @@ class AgentMigrationTargetListUiTest {
             onNodeWithText("25% used", substring = true).assertIsDisplayed()
 
             onNodeWithTag(AgentMigrationTargetTestTags.refreshUsage("m-online")).performClick()
-            waitUntil(5_000) { api.refreshCalls.size == 1 }
+            waitUntil(timeoutMillis = 5_000L) { api.refreshCalls.size == 1 }
             waitForIdle()
             // Old numbers stay while the Updated line reports the timeout.
             onNodeWithText("25% used", substring = true).assertIsDisplayed()
@@ -1586,7 +1586,7 @@ class AgentMigrationTargetListUiTest {
     fun offlineComputerCardHasNoRefreshButton() =
         runRobolectricComposeUiTest {
             val api = FakeCardUsageApi()
-            val owner = SharedComputersOwner(environmentId = "https://raft.example", accountId = "u-1")
+            val owner = SharedComputersOwner(environmentId = "https://raft.example", accountId = "u-1", sessionGeneration = "gen-1")
             val usageAccess =
                 MembersRuntimeAccountUsageAccess(
                     store =
