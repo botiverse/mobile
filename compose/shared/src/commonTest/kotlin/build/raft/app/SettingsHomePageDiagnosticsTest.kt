@@ -73,6 +73,7 @@ class SettingsHomePageDiagnosticsTest {
         )
         assertEquals("Mobile activity stable order", otherFlag.localFeatureOverrideDisplayName())
         assertEquals("mobile_activity_stable_order_v1", otherFlag.localFeatureOverrideDetailSubtitle())
+        assertEquals("_v1", SharedSettingsDiagnosticFeatureFlagSnapshot(key = "_v1").localFeatureOverrideDisplayName())
 
         val listPayload =
             SharedSettingsDiagnosticsSnapshot(featureFlagOverrides = listOf(scribbleFlag, otherFlag))

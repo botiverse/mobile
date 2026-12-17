@@ -953,7 +953,7 @@ internal fun SharedSettingsDiagnosticFeatureFlagSnapshot.localFeatureOverrideDis
                 .filter { it.isNotBlank() }
                 .joinToString(" ")
                 .replaceFirstChar { it.uppercase() }
-    }
+    }.ifBlank { key }
 
 internal fun SharedSettingsDiagnosticFeatureFlagSnapshot.localFeatureOverrideDetailSubtitle(): String =
     when (key) {
@@ -961,7 +961,6 @@ internal fun SharedSettingsDiagnosticFeatureFlagSnapshot.localFeatureOverrideDet
             "$key · iOS/iPadOS only (no-op on Android/Desktop)"
         else -> key
     }
-        .ifBlank { key }
 
 private fun SharedSettingsDiagnosticFeatureFlagSnapshot.localFeatureOverrideFinalStatus(): String =
     localFeatureOverrideFinalEffective().localFeatureOverrideBooleanStatus()

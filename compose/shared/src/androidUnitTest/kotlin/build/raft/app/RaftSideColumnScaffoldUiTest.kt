@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -14,10 +15,20 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
+import build.raft.app.compat.json.JSONObject
+import build.raft.app.compat.pager.LocalActivity
+import build.raft.app.compat.pager.PageData
+import build.raft.app.compat.pager.Pager
+import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.shell.LocalRaftAppShellTopBar
+import build.raft.app.shell.LocalRaftDuoWideVerticalTabs
+import build.raft.app.shell.LocalRaftNativeTabBarBridge
 import build.raft.app.shell.RaftAppShellTopBarState
 import build.raft.app.shell.RaftServerMenuAnchor
 import build.raft.app.shell.RaftServerMenuSideColumnWidth
@@ -201,6 +212,70 @@ class RaftSideColumnScaffoldUiTest {
                 abs(width.value - RaftServerMenuTopBarWidth.value) <= 1f,
                 "expected SideColumn server popover to hold min width ${RaftServerMenuTopBarWidth}, got $width",
             )
+        }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w900dp-h678dp-mdpi")
+    fun duoInnerHomeSidebarInheritsDuoWideVerticalTabsWhenNativeTabBarBridgeIsNull() =
+        runRobolectricComposeUiTest {
+            var duoWideVerticalTabs by mutableStateOf(true)
+            var posture by mutableStateOf(
+                RaftSideColumnPosture(
+                    sideColumn = true,
+                    stripEdge = RaftSideActionColumnSide.Right,
+                    stripWidth = 84.dp,
+                )
+            )
+            setContent {
+                val pager =
+                    remember {
+                        object : Pager() {}.apply {
+                            pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) })
+                        }
+                    }
+                val topBarState = remember { RaftAppShellTopBarState().apply { drawn = false } }
+                RaftDesignSystemTheme {
+                    RaftSideColumnScaffold(posture) {
+                        CompositionLocalProvider(
+                            LocalActivity provides RaftPageActivity(pager),
+                            LocalRaftAppShellTopBar provides topBarState,
+                            // Mirrors RaftPageRegistry rendering Home as an embedded RaftChildPage:
+                            // the child page does not own the host native tab bar bridge.
+                            LocalRaftNativeTabBarBridge provides null,
+                            LocalRaftDuoWideVerticalTabs provides duoWideVerticalTabs,
+                        ) {
+                            RaftStructuralHomeShell(
+                                currentServerId = "s1",
+                                currentServerName = "Botiverse",
+                                servers = listOf(RaftServerSwitcherItem(id = "s1", name = "Botiverse", slug = "botiverse")),
+                                channels = listOf(RaftHomeConversationItem(id = "c-general", name = "general", kind = "channel")),
+                                serverSwitcherInTopBar = true,
+                                applyTopSafeArea = false,
+                                showBottomBar = false,
+                                searchAndActivityOnShellNav = true,
+                                contentRefreshEnabled = false,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Duo inner landscape: system vertical tab bar replaces the left rail, so the embedded
+            // Home sidebar omits the redundant standalone "Home" header even though the child page's
+            // LocalRaftNativeTabBarBridge is null.
+            waitForIdle()
+            onNodeWithText("general", useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithText("Home", useUnmergedTree = true).assertDoesNotExist()
+
+            // Duo inner upright with left rail: LocalRaftDuoWideVerticalTabs is false, so Home keeps
+            // its standalone "Home" header aligned with the rail header.
+            runOnIdle {
+                posture = RaftSideColumnPosture(duoInner = true)
+                duoWideVerticalTabs = false
+            }
+            waitForIdle()
+            onNodeWithText("general", useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithText("Home", useUnmergedTree = true).assertIsDisplayed()
         }
 
     private companion object {
