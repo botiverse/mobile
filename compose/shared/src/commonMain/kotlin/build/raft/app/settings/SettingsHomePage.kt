@@ -4941,6 +4941,7 @@ private fun RaftAppShellReadyContent(
         )
     // Every navigation surface's labels come from its destinations (RaftAppDestinations.kt).
     val navLabels = rememberAppShellNavLabels()
+    val phoneNavLabels = navLabels.phoneNavLabels
     val railNavLabels = navLabels.railNavLabels
     val homeTabLabel = navLabels.homeTabLabel
     val tasksTabLabel = navLabels.tasksTabLabel
@@ -9796,6 +9797,7 @@ private fun prepareTaskConversationOpenHints(
 }
 
 private data class AppShellNavLabels(
+    val phoneNavLabels: Map<String, String>,
     val railNavLabels: Map<String, String>,
     val homeTabLabel: String,
     val tasksTabLabel: String,
@@ -9811,6 +9813,7 @@ private fun rememberAppShellNavLabels(): AppShellNavLabels {
     val phoneNavLabels = raftNavLabels(RaftNavPresentation.PhoneBar)
     val railNavLabels = raftNavLabels(RaftNavPresentation.Rail)
     return AppShellNavLabels(
+        phoneNavLabels = phoneNavLabels,
         railNavLabels = railNavLabels,
         homeTabLabel = phoneNavLabels.getValue(RaftAppDestination.Chat.id),
         tasksTabLabel = phoneNavLabels.getValue(RaftAppDestination.Tasks.id),
@@ -9827,7 +9830,7 @@ private fun resolveShowAppShellBottomTabs(
     navRailActive: Boolean,
     mobileAppTabOverlayVisible: Boolean,
     selectedTab: String,
-    selectedHomeDestination: String,
+    selectedHomeDestination: String?,
     phoneTabKeys: List<String>,
     desktopModeOnLargeScreen: Boolean,
     presentation: RaftAdaptiveWorkspacePresentation?,
@@ -9852,11 +9855,11 @@ private fun resolveShowAppShellBottomTabs(
 
 private fun resolveBaseAppShellRailItems(
     navRailActive: Boolean,
-    appShellRailTabItems: List<RaftAppRailItem>,
+    appShellRailTabItems: List<build.raft.designsystem.components.RaftAppRailItem>,
     railWithoutTopBar: Boolean,
     searchTabLabel: String,
     railInlineSecondaryDestination: String?,
-): List<RaftAppRailItem> =
+): List<build.raft.designsystem.components.RaftAppRailItem> =
     if (navRailActive) {
         appShellRailTabItems.orderedLikePhoneBar { it.key }.let { items ->
             if (railWithoutTopBar) {
