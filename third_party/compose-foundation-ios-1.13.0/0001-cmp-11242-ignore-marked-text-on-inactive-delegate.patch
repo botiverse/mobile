@@ -1,0 +1,169 @@
+From eb5e70d2997346311abeb97598df62ece56b21f0 Mon Sep 17 00:00:00 2001
+From: Andrei Salavei <andrei.salavei@jetbrains.com>
+Date: Wed, 9 Dec 2026 14:35:56 +0100
+Subject: [PATCH] Fix crash on iOS when marked text is cleared right after a
+ text field loses focus
+
+This is a minimal backport of the delegate part of #3569: the inactive delegate no longer handles marked text. The `TextInputContainer.Delegate` interface is unchanged, to keep binary compatibility within 1.13.x.
+
+Fixes https://youtrack.jetbrains.com/issue/CMP-11242
+
+## Release Notes
+### Fixes - iOS
+- Fix a crash when a text field loses focus while composing text
+---
+ .../foundation/text/BasicTextField.ios.kt     | 24 +----
+ .../BasicTextFieldMarkedTextTest.kt           | 98 +++++++++++++++++++
+ 2 files changed, 101 insertions(+), 21 deletions(-)
+ create mode 100644 compose/ui/ui/src/uikitInstrumentedTest/kotlin/androidx/compose/ui/interaction/BasicTextFieldMarkedTextTest.kt
+
+diff --git a/compose/foundation/foundation/src/iosMain/kotlin/androidx/compose/foundation/text/BasicTextField.ios.kt b/compose/foundation/foundation/src/iosMain/kotlin/androidx/compose/foundation/text/BasicTextField.ios.kt
+index 117ac8fdb97ab..32c993cda27cb 100644
+--- a/compose/foundation/foundation/src/iosMain/kotlin/androidx/compose/foundation/text/BasicTextField.ios.kt
++++ b/compose/foundation/foundation/src/iosMain/kotlin/androidx/compose/foundation/text/BasicTextField.ios.kt
+@@ -241,14 +241,12 @@ private class BasicTextFieldInputDelegate(
+     override var selectionTextRange: TextRange = untransformedText.selection
+         private set
+ 
+-    override var markedTextRange: TextRange? = transformedState.untransformedComposition
+-        private set
++    override val markedTextRange: TextRange? = null
+ 
+     fun refreshValue() {
+         val untransformedText = untransformedText
+         text = untransformedText.toString()
+         selectionTextRange = untransformedText.selection
+-        markedTextRange = transformedState.untransformedComposition
+     }
+ 
+     private inline fun edit(block: () -> Unit) {
+@@ -284,23 +282,7 @@ private class BasicTextFieldInputDelegate(
+         }
+     }
+ 
+-    override fun setMarkedText(markedText: String?, selectedRange: TextRange) {
+-        if (markedText == null) {
+-            unmarkText()
+-            return
+-        }
+-        edit {
+-            transformedState.editUntransformedTextAsUser {
+-                val marked = composition ?: selection
+-                replace(marked.min, marked.max, markedText)
+-                setComposition(marked.min, marked.min + markedText.length)
+-                val cursor = marked.min + selectedRange.min
+-                setSelectionCoerced(cursor, cursor + selectedRange.length)
+-            }
+-        }
+-    }
++    override fun setMarkedText(markedText: String?, selectedRange: TextRange) = Unit
+ 
+-    override fun unmarkText() = edit {
+-        transformedState.editUntransformedTextAsUser { commitComposition() }
+-    }
++    override fun unmarkText() = Unit
+ }
+diff --git a/compose/ui/ui/src/uikitInstrumentedTest/kotlin/androidx/compose/ui/interaction/BasicTextFieldMarkedTextTest.kt b/compose/ui/ui/src/uikitInstrumentedTest/kotlin/androidx/compose/ui/interaction/BasicTextFieldMarkedTextTest.kt
+new file mode 100644
+index 0000000000000..694ece4e2d4f0
+--- /dev/null
++++ b/compose/ui/ui/src/uikitInstrumentedTest/kotlin/androidx/compose/ui/interaction/BasicTextFieldMarkedTextTest.kt
+@@ -0,0 +1,98 @@
++/*
++ * Copyright 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package androidx.compose.ui.interaction
++
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.safeDrawingPadding
++import androidx.compose.foundation.text.BasicTextField
++import androidx.compose.foundation.text.KeyboardOptions
++import androidx.compose.foundation.text.input.TextFieldState
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.focus.FocusManager
++import androidx.compose.ui.focus.FocusRequester
++import androidx.compose.ui.focus.focusRequester
++import androidx.compose.ui.platform.LocalFocusManager
++import androidx.compose.ui.test.findFocusedUITextInput
++import androidx.compose.ui.test.runUIKitInstrumentedTest
++import androidx.compose.ui.text.input.PlatformImeOptions
++import kotlin.test.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertFalse
++import kotlin.test.assertNotNull
++import kotlin.test.assertNull
++import kotlin.time.Duration.Companion.seconds
++import kotlin.time.TimeSource
++import kotlinx.cinterop.ExperimentalForeignApi
++import platform.Foundation.NSDate
++import platform.Foundation.NSMakeRange
++import platform.Foundation.NSRunLoop
++import platform.Foundation.dateWithTimeIntervalSinceNow
++import platform.Foundation.runUntilDate
++import platform.UIKit.UIView
++
++@OptIn(ExperimentalForeignApi::class)
++class BasicTextFieldMarkedTextTest {
++
++    @Test
++    fun emptyMarkedTextAfterFocusLossDoesNotCrash() =
++        runUIKitInstrumentedTest(params = listOf(false, true)) { useNativeTextInput ->
++            val state = TextFieldState("你好")
++            val focusRequester = FocusRequester()
++            lateinit var focusManager: FocusManager
++            setContent {
++                focusManager = LocalFocusManager.current
++                Box(Modifier.fillMaxSize().safeDrawingPadding()) {
++                    BasicTextField(
++                        state = state,
++                        modifier = Modifier.focusRequester(focusRequester),
++                        keyboardOptions = KeyboardOptions(
++                            platformImeOptions = PlatformImeOptions {
++                                usingNativeTextInput(useNativeTextInput)
++                            }
++                        ),
++                    )
++                }
++            }
++            focusRequester.requestFocus()
++            waitForIdle()
++
++            val input = assertNotNull(findFocusedUITextInput(), "No focused UITextInput")
++            input.setMarkedText("ㄇㄚ", NSMakeRange(2u, 0u))
++            waitForIdle()
++            assertEquals("你好ㄇㄚ", state.text.toString())
++
++            focusManager.clearFocus()
++
++            // Clear the marked text, as UIKit may do, until the view resigns the first responder.
++            val inputView = input as UIView
++            val deadline = TimeSource.Monotonic.markNow() + 1.seconds
++            var calls = 0
++            while (inputView.isFirstResponder() && deadline.hasNotPassedNow()) {
++                input.setMarkedText("", NSMakeRange(0u, 0u))
++                calls++
++                NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(0.001))
++            }
++            waitForIdle()
++
++            assert(calls > 0) { "The view resigned before the empty marked text was sent" }
++            assertFalse(inputView.isFirstResponder(), "The view should resign the first responder")
++            // Focus loss commits the composition, and the late UIKit call is ignored.
++            assertEquals("你好ㄇㄚ", state.text.toString())
++            assertNull(state.composition)
++        }
++}
