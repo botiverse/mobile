@@ -863,10 +863,13 @@ class ActivityLatestRepliesTest {
                     }
                   }
                 }
-              ]
+              ],
+              "totalCount": 2,
+              "totalUnreadCount": 2,
+              "hasMore": false
             }
-            """
-        val parsed = InboxParser.parseInboxPayload(json).items
+            """.trimIndent()
+        val parsed = assertNotNull(parseSharedInboxSnapshot(json)).items
         assertEquals(2, parsed.size)
 
         val first = assertNotNull(parsed[0].latestMessageReplies)

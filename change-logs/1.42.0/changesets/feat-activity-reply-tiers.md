@@ -2,6 +2,7 @@
 type: added
 area: activity
 platforms: [android, ios, desktop]
+pull_request: 7016
 rollout: flag
 flag: activity_reply_tiers_v0
 ---
