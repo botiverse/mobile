@@ -1694,8 +1694,9 @@ class AgentMigrationTargetListUiTest {
             waitForIdle()
 
             // Pick south, then inspect north's info card and click north's title.
-            onNodeWithTag(AgentMigrationTargetTestTags.row("m-south")).performClick()
+            onNodeWithText("south").performClick()
             waitForIdle()
+            onNodeWithText("south").assertIsSelected()
             onNodeWithTag(AgentMigrationTargetTestTags.detailsButton("m-north")).performClick()
             waitForIdle()
             onNodeWithTag(AgentMigrationTargetTestTags.openComputer("m-north")).assertIsDisplayed().performClick()
@@ -1709,7 +1710,12 @@ class AgentMigrationTargetListUiTest {
             pageActive = true
             waitForIdle()
             onNodeWithTag(AgentMigrationTargetTestTags.ScrollList).assertExists()
-            onNodeWithTag(AgentMigrationTargetTestTags.row("m-south")).assertIsSelected()
+            onNodeWithText("south").assertIsSelected()
+
+            // Submitting the reopened dialog starts migration to south (not the default north).
+            onNodeWithText("Move").assertIsEnabled().performClick()
+            waitForIdle()
+            assertEquals(listOf<AgentMigrationTarget>(AgentMigrationTarget.Computer("m-south")), dataSource.starts)
         }
 
     /** The "·"s placed on [machineId]'s facts line (a [RaftChoiceListMetaLine]): none where a group starts a line. */
