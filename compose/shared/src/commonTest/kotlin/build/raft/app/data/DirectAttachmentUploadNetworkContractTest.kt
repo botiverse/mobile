@@ -158,25 +158,26 @@ class DirectAttachmentUploadNetworkContractTest {
                             response(
                                 code = 201,
                                 body =
-                                    """{"uploadId":"$UploadId","attachmentId":"$AttachmentIdValue","state":"pending","expiresAt":"2026-09-02T06:00:00Z","chunked":{"partSizeBytes":4,"partCount":3,"maxConcurrency":2,"partUrlsExpireAt":"2026-09-02T01:00:00Z","parts":[{"partNumber":1,"url":"$partUrl1","headers":{"Content-Length":"4"}},{"partNumber":2,"url":"$partUrl2","headers":{"Content-Length":"4"}},{"partNumber":3,"url":"$partUrl3","headers":{"Content-Length":"2"}}]}}"""
+                                    """{"uploadId":"$UploadId","attachmentId":"$AttachmentIdValue","state":"pending","expiresAt":"2027-09-02T06:00:00Z","chunked":{"partSizeBytes":4,"partCount":3,"maxConcurrency":2,"partUrlsExpireAt":"2027-09-02T01:00:00Z","parts":[{"partNumber":1,"url":"$partUrl1","headers":{"Content-Length":"4"}},{"partNumber":2,"url":"$partUrl2","headers":{"Content-Length":"4"}},{"partNumber":3,"url":"$partUrl3","headers":{"Content-Length":"2"}}]}}"""
                             )
                         }
                         method == "POST" && url.endsWith("/attachments/upload-sessions/$UploadId/part-urls") -> {
                             partUrlsCallCount += 1
                             val body =
                                 if (partUrlsCallCount == 1) {
-                                    """{"parts":[{"partNumber":2,"url":"$partUrl2Fresh","headers":{"Content-Length":"4"}}],"partUrlsExpireAt":"2026-09-02T02:00:00Z"}"""
+                                    """{"parts":[{"partNumber":1,"url":"$partUrl1","headers":{"Content-Length":"4"}},{"partNumber":2,"url":"$partUrl2Fresh","headers":{"Content-Length":"4"}},{"partNumber":3,"url":"$partUrl3","headers":{"Content-Length":"2"}}],"partUrlsExpireAt":"2027-09-02T02:00:00Z"}"""
                                 } else {
-                                    """{"parts":[{"partNumber":3,"url":"$partUrl3Retry","headers":{"Content-Length":"2"}}],"partUrlsExpireAt":"2026-09-02T02:00:00Z"}"""
+                                    """{"parts":[{"partNumber":3,"url":"$partUrl3Retry","headers":{"Content-Length":"2"}}],"partUrlsExpireAt":"2027-09-02T02:00:00Z"}"""
                                 }
                             response(code = 200, body = body)
                         }
                         method == "POST" && url.endsWith("/attachments/upload-sessions/$UploadId/complete") -> {
                             completeCallCount += 1
                             if (completeCallCount == 1) {
-                                response(
+                                RaftHttpExecutorResponse(
                                     code = 409,
-                                    body = """{"code":"UPLOAD_PARTS_INCOMPLETE","message":"Missing part 3","retryable":true,"missingPartNumbers":[3]}"""
+                                    bodyText = null,
+                                    errorBodyText = """{"code":"UPLOAD_PARTS_INCOMPLETE","message":"Missing part 3","retryable":true,"missingPartNumbers":[3]}""",
                                 )
                             } else {
                                 response(

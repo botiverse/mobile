@@ -141,7 +141,7 @@ class ChunkedAttachmentUploadAndPlaybackTest {
     }
 
     @Test
-    fun part5xxRetriesWithExponentialBackoffAndKeepsSessionForResume() = runBlocking {
+    fun part5xxRetriesWithExponentialBackoffAndKeepsSessionForResume() = runBlocking<Unit> {
         val delays = mutableListOf<Long>()
         val gateway = ChunkedTestGateway()
         gateway.onPutPart = { _, _, _, _, _ ->
@@ -166,6 +166,7 @@ class ChunkedAttachmentUploadAndPlaybackTest {
         assertEquals(listOf(1_000L, 2_000L, 4_000L, 8_000L), delays)
         assertTrue(gateway.cancelledIds.isEmpty(), "transient exhaustion must keep session for retry resume")
         assertNotNull(store.get(gateway.createdUploadIds.single(), ApiBaseUrl, "acct-1", "srv-1"))
+        Unit
     }
 
     @Test

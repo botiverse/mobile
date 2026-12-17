@@ -169,13 +169,14 @@ class DirectAttachmentUploadCoordinatorTest {
         assertEquals("chunked", gateway.createRequests.last().transfer)
         assertEquals(null, gateway.createRequests.last().fileLastModifiedMs)
 
+        val negativeGateway = FakeGateway()
         val negativeMtimeCaps = noMtimeCaps.copy(chunkedUpload = noMtimeCaps.chunkedUpload!!.copy(acceptsFileLastModifiedMs = true))
         val pre1970 = file("local-2").copy(bytes = byteArrayOf(1, 2, 3, 4, 5), lastModifiedMillis = -100L)
         assertIs<DataResult.Content<DirectAttachmentUploadBatch>>(
-            coordinator(gateway).uploadWithCapabilities(ChannelId("channel-1"), listOf(pre1970), negativeMtimeCaps)
+            coordinator(negativeGateway).uploadWithCapabilities(ChannelId("channel-1"), listOf(pre1970), negativeMtimeCaps)
         )
-        assertEquals("chunked", gateway.createRequests.last().transfer)
-        assertEquals(null, gateway.createRequests.last().fileLastModifiedMs)
+        assertEquals("chunked", negativeGateway.createRequests.last().transfer)
+        assertEquals(null, negativeGateway.createRequests.last().fileLastModifiedMs)
     }
 
     @Test
@@ -192,13 +193,14 @@ class DirectAttachmentUploadCoordinatorTest {
         val gateway = FakeGateway()
         val chunkedId = gateway.uploadId(1)
         val attId = gateway.attachmentId(1)
+        gateway.createdIds += chunkedId
         gateway.createResults +=
             DataResult.Content(
                 AttachmentUploadSessionCreateResult(
                     uploadId = chunkedId,
                     attachmentId = AttachmentId(attId),
                     state = "pending",
-                    expiresAt = "2026-09-01T00:00:00Z",
+                    expiresAt = "2027-09-01T00:00:00Z",
                     upload = null,
                     chunked =
                         AttachmentUploadChunkedPlan(
@@ -210,7 +212,7 @@ class DirectAttachmentUploadCoordinatorTest {
                                     AttachmentUploadPartUrl(1, "https://r2.test/p1", mapOf("Content-Length" to "2")),
                                     AttachmentUploadPartUrl(2, "https://r2.test/p2", mapOf("Content-Length" to "2")),
                                 ),
-                            partUrlsExpireAt = "2026-09-01T01:00:00Z",
+                            partUrlsExpireAt = "2027-09-01T01:00:00Z",
                         ),
                 )
             )
