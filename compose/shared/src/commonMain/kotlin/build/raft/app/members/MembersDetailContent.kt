@@ -33,6 +33,8 @@ import build.raft.app.localized
 import build.raft.app.localizedErrorPresentationStrings
 import build.raft.app.members.iconName
 import build.raft.app.members.localized
+import build.raft.app.members.profilev2.AgentProfileV2Content
+import build.raft.app.members.profilev2.AgentProfileV2Inputs
 import build.raft.app.data.AgentTurnStopFeedback
 import build.raft.app.data.AgentSubagentStopFeedback
 import build.raft.app.data.AgentSubagentStopIntent
@@ -372,6 +374,8 @@ internal class MembersDetailActions(
     val onUnavailableAction: (String) -> Unit,
     /** Opens the profile of an agent listed under a human's Created Agents. */
     val onOpenCreatedAgent: ((AgentProfile) -> Unit)? = null,
+    /** Opens the profile of the human or agent listed as this agent's Creator. */
+    val onOpenCreatorProfile: ((MemberProfile) -> Unit)? = null,
     /**
      * Starts a Codex Realtime voice call to this agent (#wg-mobile-sync:#480). Null when the flag is off,
      * this platform has no transport, or the viewer may not call the agent (agentVoiceCallEntry.ts).
@@ -416,6 +420,8 @@ internal class MembersAgentDetailPresentation(
     val privacyMode: StateFlow<RaftPrivacyMode> = RaftTelemetryPrivacy.state,
     /** Synchronous frame-0 reader for on-device persisted tab order preferences (#649). */
     val localTabOrderReader: ((String) -> List<String>?)? = ::readStoredMembersAgentPanelTabOrder,
+    /** Server flag `agent_profile_v2` (#wg-mobile-sync:#557, default OFF): grouped agent profile. */
+    val agentProfileV2Enabled: Boolean = false,
 )
 
 @Composable
@@ -1412,6 +1418,90 @@ internal fun MembersDetailContent(
             if (member.kind == MemberKind.Agent) build.raft.app.data.RaftRuntimeCatalogNames.observeCatalogs()
             val runtimeErrorDisplay = member.membersAgentRuntimeErrorDisplay(detail, agentStatusIndicatorState, canViewPrivate)
             val runtimeErrorText = runtimeErrorDisplay?.let { agentRuntimeErrorDisplayText(it) }
+            if (member.kind == MemberKind.Agent && presentation.agentProfileV2Enabled) {
+                AgentProfileV2Content(
+                    inputs =
+                        AgentProfileV2Inputs(
+                            member = member,
+                            currentUserId = currentUserId,
+                            currentServerId = currentServerId,
+                            serverMembersState = serverMembersState,
+                            agentDetailState = agentDetailState,
+                            detail = detail,
+                            agentActivityLoadState = agentActivityLoadState,
+                            activityOverview = activityOverview,
+                            runtimeModels = runtimeModels,
+                            createAgentFormStore = createAgentFormStore,
+                            agentProfileEditAuthority = agentProfileEditAuthority,
+                            canViewPrivate = canViewPrivate,
+                            canManage = canManage,
+                            runtimeEditorCanManage = runtimeEditorCanManage,
+                            deleted = deleted,
+                            isExternalAgent = isExternalAgent,
+                            isBoundedPublicProjection = isBoundedPublicProjection,
+                            managedByApp = managedByApp,
+                            viewerIsGuest = viewerIsGuest,
+                            machineStatusRow = machineStatusRow,
+                            offlineComputerInputs = offlineComputerInputs,
+                            computerOfflineCard = computerOfflineCard,
+                            computerRevokedNote = computerRevokedNote,
+                            actions = actions,
+                            agentDetailActions = agentDetailActions,
+                            agentCallbacks = agentCallbacks,
+                            timeContext = timeContext,
+                            sharedAgentDetailStore = sharedAgentDetailStore,
+                            presentation = presentation,
+                            accessMode = accessMode,
+                            agentStatusObservedState = agentStatusObservedState,
+                            agentStatusIndicatorState = agentStatusIndicatorState,
+                            memberAvatarResolver = memberAvatarResolver,
+                            agentsApiClient = agentsApiClient,
+                            externalSetupServerUrl = externalSetupServerUrl,
+                            remoteControls = remoteControls,
+                            activitySubagentStop = activitySubagentStop,
+                            activityWorkers = activityWorkers,
+                            activityScreen = activityScreen,
+                            migrationVisible = migrationVisible,
+                            migrationBinding = migrationBinding,
+                            migrationState = migrationState,
+                            runtimeErrorDisplay = runtimeErrorDisplay,
+                            runtimeErrorText = runtimeErrorText,
+                            lifecycleInFlight = lifecycleInFlight,
+                            effectiveDiagnosticActionState = effectiveDiagnosticActionState,
+                            reportIssueOffered = reportIssueOffered,
+                            canPauseAssistant = canPauseAssistant,
+                            pauseAssistantInFlight = pauseAssistantInFlight,
+                            assistantPausedLocally = assistantPausedLocally,
+                            profileStopTurn = profileStopTurn,
+                            stopTurnInProgress = turnStopState.inFlightAgentId != null,
+                            canRetryRestart = canRetryRestart,
+                            retryRestartInProgress =
+                                retryRestartInFlight ||
+                                    lifecycleInFlight == MembersAgentLifecycleAction.Restart.actionKey,
+                            onRetryRestart = { retryRestart() },
+                            onRunLifecycleAction = { runLifecycleAction(it) },
+                            onOpenRestartReset = { openRestartResetDialog() },
+                            onOpenPauseAssistant = { openPauseAssistantDialog() },
+                            onCopyDiagnostics = { copyDiagnostics() },
+                            onOpenReportIssue = { openReportIssue() },
+                            onChangeAvatar = { showAvatarPicker = true },
+                            usageTabState = usageTabState,
+                            appEventsState = appEventsState,
+                            workspaceTreeState = workspaceTreeState,
+                            expandedWorkspaceDirs = expandedWorkspaceDirs,
+                            loadedWorkspaceDirs = loadedWorkspaceDirs,
+                            loadingWorkspaceDirs = loadingWorkspaceDirs,
+                            workspaceDirErrors = workspaceDirErrors,
+                            onLoadWorkspaceRoot = { loadWorkspaceRoot() },
+                            onToggleWorkspaceDirectory = { toggleWorkspaceDirectory(it) },
+                            onSelectWorkspaceFile = { selectWorkspaceFile(it) },
+                            runtimeEditorOpenRequested = runtimeEditorOpenRequested,
+                            onRequestOpenRuntimeEditor = { runtimeEditorOpenRequested = true },
+                            onRuntimeEditorOpenRequestHandled = { runtimeEditorOpenRequested = false },
+                        ),
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
             if (member.kind == MemberKind.Human) {
                 MembersHumanDetailHeader(
                     member = member,
@@ -1919,6 +2009,7 @@ internal fun MembersDetailContent(
                         Spacer(Modifier.height(180.dp))
                     }
                 }
+            }
             }
         }
         val dropdownAnchor = managementMenuAnchor

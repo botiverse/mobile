@@ -208,7 +208,7 @@ import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.rememberRaftInteractionSource
 
 @Composable
-private fun MembersAgentLifecycleAction.localizedBusyLabel(): String =
+internal fun MembersAgentLifecycleAction.localizedBusyLabel(): String =
     when (this) {
         MembersAgentLifecycleAction.Start -> stringResource(Res.string.member_action_starting)
         MembersAgentLifecycleAction.Stop -> stringResource(Res.string.member_action_stopping)
@@ -225,7 +225,7 @@ private fun MembersAgentLifecycleAction.localizedBusyLabel(): String =
  * (`normalizedServerRoleOrNull`), so the server's original casing is already gone by here --
  * this restores presentation only, it does not recover the wire form.
  */
-private fun String.membersRoleDisplayName(): String =
+internal fun String.membersRoleDisplayName(): String =
     replace('_', ' ')
         .replace('-', ' ')
         .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
@@ -2340,7 +2340,7 @@ internal fun MembersAgentProfileTab(
 }
 
 @Composable
-private fun MembersAgentSkillsSectionHost(
+internal fun MembersAgentSkillsSectionHost(
     agentId: MemberId,
     detail: AgentDetailSnapshot?,
     agentsApiClient: build.raft.app.data.RaftAgentsApiClient?,
@@ -2698,7 +2698,7 @@ internal fun membersAgentProfileActionRisk(action: MembersAgentLifecycleAction):
 
 /** One action row (raft-ui ListRow `plain`): its icon and its name, both in the risk's ink. */
 @Composable
-private fun MembersAgentActionRow(
+internal fun MembersAgentActionRow(
     testTag: String,
     label: String,
     iconName: RaftLucideIconName,
@@ -2722,7 +2722,7 @@ private fun MembersAgentActionRow(
 }
 
 @Composable
-private fun MemberKindBadge(kind: MemberKind) {
+internal fun MemberKindBadge(kind: MemberKind) {
     // raft-ui Badge appearance="outline": the `Agent` / `Human` tag beside the name (web agent page
     // hero, `sidebar.findConversationAgentTag`), in the UI language rather than the enum name.
     val label =

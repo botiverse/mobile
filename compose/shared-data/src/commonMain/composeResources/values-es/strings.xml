@@ -8536,4 +8536,21 @@
     <string name="settings_controller_ptt_bind_action">Asignar botón del mando</string>
     <string name="settings_controller_ptt_bind_cancel">Cancelar asignación</string>
     <string name="settings_controller_ptt_reset_action">Restablecer predeterminado</string>
+    <string name="agent_profile_v2_start">Iniciar</string>
+    <string name="agent_profile_v2_group_runs_on">Se ejecuta en</string>
+    <string name="agent_profile_v2_group_works_in">Trabaja en</string>
+    <string name="agent_profile_v2_group_about">Acerca de</string>
+    <string name="agent_profile_v2_row_runtime">Entorno y modelo</string>
+    <string name="agent_profile_v2_row_chats">Canales y MD</string>
+    <string name="agent_profile_v2_computer_status">Estado</string>
+    <string name="agent_profile_v2_computer_system">Sistema</string>
+    <string name="agent_profile_v2_computer_version">Versión</string>
+    <string name="agent_profile_v2_computer_agents">Agentes</string>
+    <string name="agent_profile_v2_computer_open">Abrir %1$s</string>
+    <string name="agent_profile_v2_runtime_change">Editar</string>
+    <string name="agent_profile_v2_usage_last_7_days">%1$s tokens · 7 d</string>
+    <string name="agent_profile_v2_now_show_all">Ver todo</string>
+    <string name="agent_profile_v2_edit_profile">Editar perfil</string>
+    <string name="agent_profile_v2_add_description">Añadir una descripción</string>
+    <string name="agent_profile_v2_update_official_identity">Actualizar identidad oficial</string>
 </resources>
