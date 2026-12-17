@@ -20,18 +20,13 @@ import kotlinx.coroutines.flow.stateIn
 /**
  * An agent of the current server that its presence fact says is thinking or working right now
  * (the input of the Web's `liveAgentActivityStore`): its id, name and face from the server's
- * member directory, and the realtime frame the fact came from ([signal]).
+ * member directory.
  */
 data class RaftWorkingAgent(
     val agentId: String,
     val name: String,
     val avatarWireValue: String?,
     val status: AgentStatus,
-    /**
-     * The realtime frame behind the fact; null when the fact is not one (a REST projection, or a
-     * fact carried over a reconnect with its seq dropped), which is no signal of its own.
-     */
-    val signal: RaftLiveAgentSignal? = null,
     /** Positive count when this entry comes from `workerBusyAgentsFlow` (botiverse/slock #16819). */
     val runningWorkers: Int = 0,
     /** True when the viewer (peer or Guest, slock #17190) sees Workers as presence-only. */
@@ -39,25 +34,14 @@ data class RaftWorkingAgent(
 )
 
 /**
- * One realtime frame about an agent (Web: an event reaching `applyStatusActivityEvent`): a detailed
- * `agent:activity` (heartbeats included, each with a new [serverSeq]) or, with [coarse], an
- * `agent:activity_state`. A coarse state has no heartbeat after it, so the row it leaves stays until
- * a later frame (Web `heldUntilChange`); a detailed one leaves after
- * [RaftLiveAgentActivityVisibleMillis] without another.
- */
-data class RaftLiveAgentSignal(
-    val serverSeq: Long,
-    val coarse: Boolean,
-)
-
-/**
  * One row of "Working now" (Web `LiveAgentActivityItem`, raft-design people-and-agents/working-agents.md):
  * an agent at work, in the order the agents started. [idleSince] is set while it has gone idle and
  * is still listed for [RaftLiveAgentIdleGraceMillis] in case it picks up again.
  *
- * [lastSignalAt] (Web `createdAt`) is when the agent's latest frame arrived, [lastSignalSeq] that
- * frame's seq. Unless [heldUntilChange], the row leaves [RaftLiveAgentActivityVisibleMillis] after
- * [lastSignalAt] (Web's safety net for an agent that stopped heartbeating).
+ * Parity with `botiverse/slock#19329`: a working/thinking row stays until a later state settles it
+ * (idle, online, offline, or removed from `/agents`). A 90 s timer cannot stand in for that state
+ * because the server treats unchanged 60 s daemon heartbeats as replays and does not rebroadcast
+ * them, so an agent busy in one long tool call would drop off while the sidebar still says working.
  */
 data class RaftLiveAgentActivityItem(
     val agentId: String,
@@ -66,9 +50,6 @@ data class RaftLiveAgentActivityItem(
     val status: AgentStatus,
     val startedAt: Long,
     val idleSince: Long? = null,
-    val lastSignalAt: Long = startedAt,
-    val lastSignalSeq: Long? = null,
-    val heldUntilChange: Boolean = true,
     /** Positive count when this workspace-summary row represents an agent busy only through its Workers (#16819). */
     val runningWorkers: Int = 0,
     /** True when the viewer (peer or Guest, slock #17190) sees Workers as presence-only. */
@@ -82,28 +63,17 @@ data class RaftLiveAgentActivityItem(
  */
 const val RaftLiveAgentIdleGraceMillis: Long = 5_000L
 
-/**
- * Web `LIVE_AGENT_ACTIVITY_VISIBLE_MS`: how long a row from a detailed frame stays without a fresh
- * one. A safety net, not the lifecycle: it outlasts the daemon's 60 s status heartbeat (plus
- * jitter) and still clears an agent that crashed and stopped heartbeating.
- */
-const val RaftLiveAgentActivityVisibleMillis: Long = 90_000L
-
 /** Thinking and working are "at work" (Web `isLiveWorkActivity`); every other state settles the agent. */
 @RaftCoreInternalApi fun AgentStatus?.isLiveWork(): Boolean = this == AgentStatus.Working || this == AgentStatus.Thinking
 
 /**
- * The next "Working now" list (Web `applyStatusActivityEvent` over the coarse states):
+ * The next "Working now" list (Web `applyStatusActivityEvent` + `settleLiveAgentActivityNotWorking`,
+ * `botiverse/slock#19329`):
  * - an agent still at work keeps its row and its place, with its latest name, face and state;
- * - an agent no longer at work stays for the idle grace, then leaves;
+ * - an agent no longer at work (idle/online/offline, or dropped on `/agents` reload) stays for the
+ *   idle grace, then leaves;
  * - an agent that starts is added at the end, so the stack changes only when someone starts or stops;
  * - an agent picking up again within the grace keeps its place.
- *
- * A new frame for an agent ([RaftWorkingAgent.signal] with a seq the row has not seen) restarts the
- * row's visible window; a coarse frame holds the row until a later one (Web `heldUntilChange`). A
- * fact that is no frame (a REST projection, a reconnect's carried-over fact) changes neither: on
- * the Web a reconnect does not touch the list. A row added from such a fact is held, as the
- * presence registry keeps it until a later fact replaces it.
  */
 fun reduceLiveAgentActivity(
     previous: List<RaftLiveAgentActivityItem>,
@@ -115,7 +85,13 @@ fun reduceLiveAgentActivity(
         previous.mapNotNull { item ->
             val agent = workingById[item.agentId]
             when {
-                agent != null -> item.atWork(agent, now)
+                agent != null ->
+                    item.copy(
+                        name = agent.name,
+                        avatarWireValue = agent.avatarWireValue,
+                        status = agent.status,
+                        idleSince = null,
+                    )
                 item.idleSince == null -> item.copy(idleSince = now)
                 now - item.idleSince < RaftLiveAgentIdleGraceMillis -> item
                 else -> null
@@ -132,38 +108,19 @@ fun reduceLiveAgentActivity(
                     avatarWireValue = agent.avatarWireValue,
                     status = agent.status,
                     startedAt = now,
-                    lastSignalAt = now,
-                    lastSignalSeq = agent.signal?.serverSeq,
-                    heldUntilChange = agent.signal?.coarse ?: true,
                 )
             }
     return kept + started
 }
 
-private fun RaftLiveAgentActivityItem.atWork(agent: RaftWorkingAgent, now: Long): RaftLiveAgentActivityItem {
-    val latest = copy(name = agent.name, avatarWireValue = agent.avatarWireValue, status = agent.status, idleSince = null)
-    val signal = agent.signal
-    return when {
-        signal != null && signal.serverSeq != lastSignalSeq ->
-            latest.copy(lastSignalAt = now, lastSignalSeq = signal.serverSeq, heldUntilChange = signal.coarse)
-        // Back to work within the grace with no frame: as on the Web, its window starts again.
-        idleSince != null -> latest.copy(lastSignalAt = now, heldUntilChange = signal?.coarse ?: true)
-        else -> latest
-    }
-}
-
-/** When [this] row leaves on its own (Web `liveAgentActivityExpiry`); null for a held row at work. */
-private fun RaftLiveAgentActivityItem.expiry(): Long? =
-    when {
-        idleSince != null -> idleSince + RaftLiveAgentIdleGraceMillis
-        heldUntilChange -> null
-        else -> lastSignalAt + RaftLiveAgentActivityVisibleMillis
-    }
-
 /**
- * Drops the rows whose idle grace or visible window has run out (Web
- * `pruneExpiredLiveAgentActivityItems`).
+ * When [this] row leaves on its own (Web `liveAgentActivityExpiry`, `botiverse/slock#19329`):
+ * only when its idle grace runs out; null while at work.
  */
+private fun RaftLiveAgentActivityItem.expiry(): Long? =
+    idleSince?.let { it + RaftLiveAgentIdleGraceMillis }
+
+/** Drops the rows whose idle grace has run out (Web `pruneExpiredLiveAgentActivityItems`). */
 fun pruneLiveAgentActivity(items: List<RaftLiveAgentActivityItem>, now: Long): List<RaftLiveAgentActivityItem> =
     items.filter { item -> item.expiry()?.let { now < it } ?: true }
 
@@ -172,43 +129,29 @@ fun nextLiveAgentActivityExpiry(items: List<RaftLiveAgentActivityItem>): Long? =
     items.mapNotNull { it.expiry() }.minOrNull()
 
 /**
- * "Working now" with the agents its visible window dropped while their fact still says working.
- * Such an agent is not listed again until a new frame about it arrives: the registry keeps its
- * last fact, but on the Web a dropped row comes back only with a new event.
+ * "Working now" timeline over authoritative presence facts: working/thinking rows stay until a
+ * later presence/roster update settles them, and idle rows leave when [RaftLiveAgentIdleGraceMillis]
+ * runs out.
  */
 @RaftCoreInternalApi class LiveAgentActivityTimeline {
     var items: List<RaftLiveAgentActivityItem> = emptyList()
         private set
 
-    /** Agent id to the seq of the last frame seen before its window ran out. */
-    private val silenced = mutableMapOf<String, Long?>()
-
     fun apply(working: List<RaftWorkingAgent>, now: Long): List<RaftLiveAgentActivityItem> {
         prune(now)
-        val byId = working.filter { it.status.isLiveWork() }.associateBy { it.agentId }
-        silenced.keys.retainAll { id ->
-            val agent = byId[id]
-            agent != null && (agent.signal == null || agent.signal.serverSeq == silenced[id])
-        }
-        items = reduceLiveAgentActivity(items, working.filter { it.agentId !in silenced }, now)
+        items = reduceLiveAgentActivity(items, working, now)
         return items
     }
 
     fun prune(now: Long): List<RaftLiveAgentActivityItem> {
-        val next = pruneLiveAgentActivity(items, now)
-        if (next.size != items.size) {
-            val remaining = next.mapTo(HashSet()) { it.agentId }
-            items.filter { it.agentId !in remaining && it.idleSince == null }.forEach { silenced[it.agentId] = it.lastSignalSeq }
-            items = next
-        }
+        items = pruneLiveAgentActivity(items, now)
         return items
     }
 }
 
 /**
  * "Working now" over [working] (the server's agents at work): each change goes through
- * [LiveAgentActivityTimeline.apply], and a row is pruned when its idle grace or its visible window
- * runs out.
+ * [LiveAgentActivityTimeline.apply], and an idle row is pruned when its idle grace runs out.
  */
 @RaftCoreInternalApi fun liveAgentActivityFlow(
     working: Flow<List<RaftWorkingAgent>>,

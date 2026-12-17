@@ -965,11 +965,6 @@ class SharedServerMembersStoreTest {
             working.map { it.agentId to it.status }
         )
         assertEquals("Niko", working.first().name)
-        // The frame behind each fact, for the 90 s safety net.
-        assertEquals(
-            listOf(RaftLiveAgentSignal(serverSeq = 1L, coarse = false), RaftLiveAgentSignal(serverSeq = 1L, coarse = true)),
-            working.map { it.signal }
-        )
         assertEquals(emptyList(), store.workingAgentsFlow(ServerId("server-2")).first())
     }
 
