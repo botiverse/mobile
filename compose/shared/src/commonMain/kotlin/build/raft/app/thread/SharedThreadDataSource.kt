@@ -2202,10 +2202,25 @@ internal class SharedThreadDataSource(
         disposition: String? = null
     ): ThreadApiResult<ThreadAttachmentOpenTarget> = attachmentTransfers.attachmentUrl(priority, attachmentId, disposition)
 
+    suspend fun attachmentUrl(
+        priority: DataRequestPriority,
+        attachmentId: String,
+        disposition: String?,
+        variant: String?,
+    ): ThreadApiResult<ThreadAttachmentOpenTarget> =
+        attachmentTransfers.attachmentUrl(priority, attachmentId, disposition, variant)
+
     suspend fun attachmentUrls(
         priority: DataRequestPriority,
         attachmentIds: List<String>,
     ): ThreadApiResult<Map<String, ThreadAttachmentOpenTarget>> = attachmentTransfers.attachmentUrls(priority, attachmentIds)
+
+    suspend fun attachmentUrls(
+        priority: DataRequestPriority,
+        attachmentIds: List<String>,
+        variant: String?,
+    ): ThreadApiResult<Map<String, ThreadAttachmentOpenTarget>> =
+        attachmentTransfers.attachmentUrls(priority, attachmentIds, variant)
 
     suspend fun attachmentHtmlPreviewUrl(attachmentId: String): ThreadApiResult<ThreadAttachmentOpenTarget> =
         attachmentTransfers.attachmentHtmlPreviewUrl(attachmentId)

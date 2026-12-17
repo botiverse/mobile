@@ -185,11 +185,26 @@ internal class ThreadAttachmentTransfers(
     ): ThreadApiResult<ThreadAttachmentOpenTarget> =
         api.attachmentUrl(priority, attachmentId, disposition)
 
+    suspend fun attachmentUrl(
+        priority: DataRequestPriority,
+        attachmentId: String,
+        disposition: String?,
+        variant: String?,
+    ): ThreadApiResult<ThreadAttachmentOpenTarget> =
+        api.attachmentUrl(priority, attachmentId, disposition, variant)
+
     suspend fun attachmentUrls(
         priority: DataRequestPriority,
         attachmentIds: List<String>,
     ): ThreadApiResult<Map<String, ThreadAttachmentOpenTarget>> =
         api.attachmentUrls(priority, attachmentIds)
+
+    suspend fun attachmentUrls(
+        priority: DataRequestPriority,
+        attachmentIds: List<String>,
+        variant: String?,
+    ): ThreadApiResult<Map<String, ThreadAttachmentOpenTarget>> =
+        api.attachmentUrls(priority, attachmentIds, variant)
 
     suspend fun attachmentHtmlPreviewUrl(attachmentId: String): ThreadApiResult<ThreadAttachmentOpenTarget> =
         api.attachmentHtmlPreviewUrl(attachmentId)

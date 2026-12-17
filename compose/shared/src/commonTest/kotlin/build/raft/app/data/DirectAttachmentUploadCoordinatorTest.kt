@@ -119,6 +119,137 @@ class DirectAttachmentUploadCoordinatorTest {
     }
 
     @Test
+    fun chunkedCapabilityUsesChunkedCreateAndFallsBackWhenServerAnswersSingle() = runBlocking {
+        val gateway = FakeGateway()
+        val chunkedCaps =
+            AttachmentUploadCapabilities(
+                maxBytes = 1024,
+                directUploadEnabled = true,
+                chunkedUpload =
+                    AttachmentChunkedUploadCapability(
+                        minBytes = 4L,
+                        partSizeBytes = 2L,
+                        maxConcurrency = 2,
+                        sessionExpiresInSeconds = 3600,
+                        acceptsFileLastModifiedMs = true,
+                    ),
+            )
+        val candidate = file("local-chunked").copy(bytes = byteArrayOf(1, 2, 3, 4, 5), lastModifiedMillis = 1_700_000_000_000L)
+        val result = coordinator(gateway).uploadWithCapabilities(ChannelId("channel-1"), listOf(candidate), chunkedCaps)
+
+        assertIs<DataResult.Content<DirectAttachmentUploadBatch>>(result)
+        val req = gateway.createRequests.single()
+        assertEquals("chunked", req.transfer)
+        assertEquals(null, req.fileLastModifiedMs, "mobile omits fileLastModifiedMs even when server advertises it")
+        // FakeGateway returned a single `upload` payload; coordinator fell back cleanly to single PUT.
+        assertEquals(1, gateway.putCalls)
+        assertEquals(1, gateway.completeCalls)
+    }
+
+    @Test
+    fun chunkedCreateAlwaysOmitsFileLastModifiedMsOnMobile() = runBlocking {
+        val gateway = FakeGateway()
+        val noMtimeCaps =
+            AttachmentUploadCapabilities(
+                maxBytes = 1024,
+                directUploadEnabled = true,
+                chunkedUpload =
+                    AttachmentChunkedUploadCapability(
+                        minBytes = 4L,
+                        partSizeBytes = 2L,
+                        maxConcurrency = 2,
+                        sessionExpiresInSeconds = 3600,
+                        acceptsFileLastModifiedMs = false,
+                    ),
+            )
+        val candidate = file("local-1").copy(bytes = byteArrayOf(1, 2, 3, 4, 5), lastModifiedMillis = 1_700_000_000_000L)
+        assertIs<DataResult.Content<DirectAttachmentUploadBatch>>(
+            coordinator(gateway).uploadWithCapabilities(ChannelId("channel-1"), listOf(candidate), noMtimeCaps)
+        )
+        assertEquals("chunked", gateway.createRequests.last().transfer)
+        assertEquals(null, gateway.createRequests.last().fileLastModifiedMs)
+
+        val acceptsMtimeGateway = FakeGateway()
+        val acceptsMtimeCaps = noMtimeCaps.copy(chunkedUpload = noMtimeCaps.chunkedUpload!!.copy(acceptsFileLastModifiedMs = true))
+        val rePicked = file("local-2").copy(bytes = byteArrayOf(1, 2, 3, 4, 5), lastModifiedMillis = 1_700_000_999_000L)
+        assertIs<DataResult.Content<DirectAttachmentUploadBatch>>(
+            coordinator(acceptsMtimeGateway).uploadWithCapabilities(ChannelId("channel-1"), listOf(rePicked), acceptsMtimeCaps)
+        )
+        assertEquals("chunked", acceptsMtimeGateway.createRequests.last().transfer)
+        assertEquals(null, acceptsMtimeGateway.createRequests.last().fileLastModifiedMs)
+    }
+
+    @Test
+    fun compensateBatchCancelsChunkedSessionAndClearsResumeKey() = runBlocking {
+        val store = KeyValueChunkedUploadResumeKeyStore(InMemoryRaftKeyValueStore(), nowMillis = { 10_000L })
+        val authority =
+            RaftExpectedAuthBinding(
+                accountId = "acct-1",
+                accessToken = "tok-1",
+                refreshToken = "ref-1",
+                serverId = "srv-1",
+                environmentId = "https://api.raft.test/api",
+            )
+        val gateway = FakeGateway()
+        val chunkedId = gateway.uploadId(1)
+        val attId = gateway.attachmentId(1)
+        gateway.createdIds += chunkedId
+        gateway.createResults +=
+            DataResult.Content(
+                AttachmentUploadSessionCreateResult(
+                    uploadId = chunkedId,
+                    attachmentId = AttachmentId(attId),
+                    state = "pending",
+                    expiresAt = "2027-09-01T00:00:00Z",
+                    upload = null,
+                    chunked =
+                        AttachmentUploadChunkedPlan(
+                            partSizeBytes = 2L,
+                            partCount = 2,
+                            maxConcurrency = 2,
+                            parts =
+                                listOf(
+                                    AttachmentUploadPartUrl(1, "https://r2.test/p1", mapOf("Content-Length" to "2")),
+                                    AttachmentUploadPartUrl(2, "https://r2.test/p2", mapOf("Content-Length" to "2")),
+                                ),
+                            partUrlsExpireAt = "2027-09-01T01:00:00Z",
+                        ),
+                )
+            )
+        val chunkedCaps =
+            AttachmentUploadCapabilities(
+                maxBytes = 1024,
+                directUploadEnabled = true,
+                chunkedUpload =
+                    AttachmentChunkedUploadCapability(
+                        minBytes = 4L,
+                        partSizeBytes = 2L,
+                        maxConcurrency = 2,
+                        sessionExpiresInSeconds = 3600,
+                        acceptsFileLastModifiedMs = true,
+                    ),
+            )
+        val coordinator =
+            DirectAttachmentUploadCoordinator(
+                gateway = gateway,
+                authority = authority,
+                resumeKeyStore = store,
+                delayMillis = {},
+                nowMillis = { 10_000L },
+            )
+        val first = file("local-1").copy(bytes = byteArrayOf(1, 2, 3, 4))
+        val second = file("local-2").copy(bytes = byteArrayOf(5, 6))
+        gateway.putFailureOrdinals += 2
+
+        val result = coordinator.uploadWithCapabilities(ChannelId("channel-1"), listOf(first, second), chunkedCaps)
+
+        val error = assertIs<DataResult.Error>(result).error
+        assertTrue(chunkedId in gateway.cancelledIds)
+        assertEquals(null, store.get(chunkedId, authority.environmentId, authority.accountId, authority.serverId))
+        assertTrue(error.cleanupEvidence?.contains("safe=true") == true)
+    }
+
+    @Test
     fun unknownCompensationStateFailsClosedAndRetainsEvidence() = runBlocking {
         val gateway = FakeGateway()
         gateway.putFailureOrdinals += 2
@@ -414,6 +545,15 @@ class DirectAttachmentUploadCoordinatorTest {
                 DataResult.Content(canceledView(uploadId))
             }
         }
+
+        override suspend fun putPart(
+            part: AttachmentUploadPartUrl,
+            file: PlatformFile,
+            offsetBytes: Long,
+            lengthBytes: Long,
+            onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)?,
+        ): DataResult<AttachmentUploadPartPutOutcome> =
+            DataResult.Content(AttachmentUploadPartPutOutcome(AttachmentUploadPartPutOutcomeKind.Uploaded, 200))
 
         fun createResult(uploadId: String, attachmentId: String): AttachmentUploadSessionCreateResult =
             AttachmentUploadSessionCreateResult(

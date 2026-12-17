@@ -232,7 +232,12 @@ import kotlin.time.TimeSource
                 priority = priority,
                 headers = requestHeaders,
                 requestBytes = bodyBytes.size.toLong(),
-                totalTimeoutMillis = RAFT_KTOR_REQUEST_TIMEOUT_MILLIS,
+                totalTimeoutMillis =
+                    if (bodyBytes.size >= 1024 * 1024) {
+                        RAFT_UPLOAD_TOTAL_TIMEOUT_MILLIS
+                    } else {
+                        RAFT_KTOR_REQUEST_TIMEOUT_MILLIS
+                    },
                 content = {
                     RaftStreamingBodyContent(
                         declaredContentType = contentType,

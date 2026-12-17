@@ -1458,6 +1458,11 @@ internal data class RaftFilePreviewAttachmentUrlCacheKey(
     val owner: AuthenticatedRouteOwner,
     val attachmentId: String,
     val disposition: String,
+    /**
+     * Optional variant (`"playback"` for video playback renditions, #raft-architecture:#85 §4.5).
+     * Null for default/original URLs so playback and original entries never overwrite each other.
+     */
+    val variant: String? = null,
 )
 
 internal class RaftFilePreviewAttachmentUrlCache(
@@ -1568,6 +1573,28 @@ internal class RaftFilePreviewAttachmentUrlCache(
         val cleanId = attachmentId.trim().takeIf { it.isNotEmpty() } ?: return
         synchronized(lock) {
             val victims = entries.keys.filter { it.attachmentId == cleanId }
+            victims.forEach(entries::remove)
+        }
+    }
+
+    /**
+     * Drops cached `variant=playback` entries for [attachmentIds] whose resolved answer was still
+     * the original (`!target.isPlaybackVariant`), e.g. after a realtime/sync message update signals
+     * that a playback rendition may now be ready (#raft-architecture:#85 §4.5). Already-ready
+     * playback copies and non-playback entries are preserved.
+     */
+    fun invalidatePendingPlaybackOriginals(attachmentIds: Collection<String>) {
+        val cleanIds = attachmentIds.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.toSet()
+        if (cleanIds.isEmpty()) return
+        synchronized(lock) {
+            val victims =
+                entries.entries
+                    .filter { (key, cached) ->
+                        key.attachmentId in cleanIds &&
+                            key.variant == build.raft.app.data.ATTACHMENT_URL_VARIANT_PLAYBACK &&
+                            !cached.target.isPlaybackVariant
+                    }
+                    .map { it.key }
             victims.forEach(entries::remove)
         }
     }
@@ -8470,8 +8497,22 @@ private suspend fun RaftFilePreviewPayload.loadThreadVideoAttachmentPreview(
     title: StringDesc = Res.string.file_preview_video.desc(),
     audioOnly: Boolean = false
 ): RaftFilePreviewPayload {
+    // Contract §4.5 (#raft-architecture:#85): video players request variant=playback and play
+    // whatever comes back (720p copy when ready, original while pending / flag OFF / older server).
+    // Audio-only previews stay on the default original URL.
+    val response =
+        if (audioOnly) {
+            threadApi.attachmentUrl(priority, attachmentId, disposition = "inline")
+        } else {
+            threadApi.attachmentUrl(
+                priority = priority,
+                attachmentId = attachmentId,
+                disposition = "inline",
+                variant = build.raft.app.data.ATTACHMENT_URL_VARIANT_PLAYBACK,
+            )
+        }
     val target =
-        when (val response = threadApi.attachmentUrl(priority, attachmentId, disposition = "inline")) {
+        when (response) {
             is ThreadApiResult.Success -> response.data.url.takeIf { it.isNotBlank() }
             is ThreadApiResult.Failure -> null
         } ?: return copy(

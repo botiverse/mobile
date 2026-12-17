@@ -442,6 +442,36 @@ interface ConversationRepository {
     ): DataResult<AttachmentUploadSessionView> =
         DataResult.Error(ScreenError("attachment_upload_session_unavailable", retryable = false, traceId = null))
 
+    @RaftCoreInternalApi suspend fun listActiveAttachmentUploadSessions(
+        channelId: ChannelId,
+    ): DataResult<List<AttachmentUploadRecoveryView>> =
+        DataResult.Error(ScreenError("attachment_upload_session_unavailable", retryable = false, traceId = null))
+
+    @RaftCoreInternalApi suspend fun getAttachmentUploadSessionParts(
+        uploadId: String,
+    ): DataResult<AttachmentUploadPartsView> =
+        DataResult.Error(ScreenError("attachment_upload_session_unavailable", retryable = false, traceId = null))
+
+    @RaftCoreInternalApi suspend fun getAttachmentUploadPartUrls(
+        uploadId: String,
+        partNumbers: List<Int>,
+    ): DataResult<AttachmentUploadPartUrlsResponse> =
+        DataResult.Error(ScreenError("attachment_upload_session_unavailable", retryable = false, traceId = null))
+
+    @RaftCoreInternalApi suspend fun putAttachmentUploadPart(
+        part: AttachmentUploadPartUrl,
+        file: PlatformFile,
+        offsetBytes: Long,
+        lengthBytes: Long,
+        onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)? = null,
+    ): DataResult<AttachmentUploadPartPutOutcome> =
+        DataResult.Error(ScreenError("attachment_upload_session_put_unavailable", retryable = false, traceId = null))
+
+    @RaftCoreInternalApi suspend fun computeAttachmentUploadFileHeadSha256(
+        file: PlatformFile,
+        headBytes: Long,
+    ): String? = null
+
     /**
      * Release a completed, unsent draft attachment reservation (`DELETE /api/attachments/:id/draft`,
      * botiverse/slock #17244). Treats `204`, `404` (`attachment_not_found`), and `409`

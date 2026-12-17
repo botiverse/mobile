@@ -1,5 +1,7 @@
 package build.raft.app
 
+import build.raft.app.data.ATTACHMENT_URL_VARIANT_ORIGINAL
+import build.raft.app.data.ATTACHMENT_URL_VARIANT_PLAYBACK
 import build.raft.app.data.AuthenticatedRouteOwner
 import build.raft.app.data.ThreadAttachmentOpenTarget
 import build.raft.app.thread.key
@@ -98,5 +100,48 @@ class RaftFilePreviewAttachmentUrlCacheTest {
         cache.invalidate(key, expectedUrl = target.thumbnailUrl)
         assertNull(cache.getTarget(key))
         assertNull(cache.get(key))
+    }
+
+    @Test
+    fun playbackVariantCacheIsIsolatedFromOriginalAndInvalidatesOnlyPendingOriginals() {
+        val cache = RaftFilePreviewAttachmentUrlCache()
+        val now = 3_000_000L
+        cache.currentEpochMillis = { now }
+        val ttl = now + 30 * 60_000L
+
+        val origKey = RaftFilePreviewAttachmentUrlCacheKey(owner, "vid-pending", "inline")
+        val pendingPlaybackKey =
+            RaftFilePreviewAttachmentUrlCacheKey(owner, "vid-pending", "inline", variant = ATTACHMENT_URL_VARIANT_PLAYBACK)
+        val readyPlaybackKey =
+            RaftFilePreviewAttachmentUrlCacheKey(owner, "vid-ready", "inline", variant = ATTACHMENT_URL_VARIANT_PLAYBACK)
+
+        val origTarget = ThreadAttachmentOpenTarget(url = "https://cdn.test/vid-pending-orig.mov", expiresAt = null)
+        val pendingPlaybackTarget =
+            ThreadAttachmentOpenTarget(
+                url = "https://cdn.test/vid-pending-orig.mov",
+                expiresAt = null,
+                variant = ATTACHMENT_URL_VARIANT_ORIGINAL,
+            )
+        val readyPlaybackTarget =
+            ThreadAttachmentOpenTarget(
+                url = "https://cdn.test/vid-ready-720p.mp4",
+                expiresAt = null,
+                variant = ATTACHMENT_URL_VARIANT_PLAYBACK,
+            )
+
+        cache.putTarget(origKey, origTarget, expiresAtEpochMillis = ttl)
+        cache.putTarget(pendingPlaybackKey, pendingPlaybackTarget, expiresAtEpochMillis = ttl)
+        cache.putTarget(readyPlaybackKey, readyPlaybackTarget, expiresAtEpochMillis = ttl)
+
+        // Default and playback entries never collide.
+        assertEquals(origTarget, cache.getTarget(origKey))
+        assertEquals(pendingPlaybackTarget, cache.getTarget(pendingPlaybackKey))
+        assertEquals(readyPlaybackTarget, cache.getTarget(readyPlaybackKey))
+
+        // Message update: drop pending playback originals, keep already-ready playback copies & non-playback originals.
+        cache.invalidatePendingPlaybackOriginals(listOf("vid-pending", "vid-ready"))
+        assertNull(cache.getTarget(pendingPlaybackKey))
+        assertEquals(origTarget, cache.getTarget(origKey))
+        assertEquals(readyPlaybackTarget, cache.getTarget(readyPlaybackKey))
     }
 }

@@ -1101,7 +1101,9 @@ data class PlatformFile(
     val previewUri: String? = null,
     val bytes: ByteArray = ByteArray(0),
     val fileRef: String? = null,
-    val source: String = ""
+    val source: String = "",
+    /** Non-negative ms since epoch when known from the platform file stat; null when unavailable. */
+    val lastModifiedMillis: Long? = null,
 )
 
 data class AttachmentUploadResult(
@@ -1109,6 +1111,19 @@ data class AttachmentUploadResult(
 ) {
     val attachmentIds: List<AttachmentId> = attachments.map { it.id }
 }
+
+/**
+ * Chunked attachment upload capability advertised by `GET /api/attachments/upload-capabilities`
+ * when `attachment_chunked_upload_v0` is enabled and storage supports presigned parts
+ * (#raft-architecture:#85, docs/contracts/attachment-chunked-upload.md).
+ */
+@RaftCoreInternalApi data class AttachmentChunkedUploadCapability(
+    val minBytes: Long,
+    val partSizeBytes: Long,
+    val maxConcurrency: Int,
+    val sessionExpiresInSeconds: Int,
+    val acceptsFileLastModifiedMs: Boolean = false,
+)
 
 data class AttachmentUploadCapabilities(
     val maxBytes: Long,
@@ -1119,6 +1134,8 @@ data class AttachmentUploadCapabilities(
     /** Optional session lifetime hint, in seconds. */
     val sessionExpiresInSeconds: Int? = null,
     val stickers: StickerLimits? = null,
+    /** Present only when chunked upload is enabled for this server; null on older servers / flag OFF. */
+    @RaftCoreInternalApi val chunkedUpload: AttachmentChunkedUploadCapability? = null,
 )
 
 /** Input for the authenticated direct attachment-session create operation. */
@@ -1128,6 +1145,10 @@ data class AttachmentUploadSessionCreateRequest(
     val mimeType: String,
     val sizeBytes: Long,
     val clientRequestId: String,
+    /** `"chunked"` only when `chunkedUpload` capability is advertised and `sizeBytes >= minBytes`. */
+    val transfer: String? = null,
+    /** Sent only with `transfer == "chunked"` when `acceptsFileLastModifiedMs == true` and mtime >= 0. */
+    val fileLastModifiedMs: Long? = null,
 )
 
 /** Presigned PUT instructions returned by the server.  [url] is never persisted or logged. */
@@ -1137,12 +1158,85 @@ data class AttachmentUploadSessionPut(
     val headers: Map<String, String>,
 )
 
+/** One presigned UploadPart URL. [url] is never persisted or logged. */
+@RaftCoreInternalApi data class AttachmentUploadPartUrl(
+    val partNumber: Int,
+    val url: String,
+    val headers: Map<String, String>,
+)
+
+/** Chunked upload plan returned on `POST /api/attachments/upload-sessions` (201). */
+@RaftCoreInternalApi data class AttachmentUploadChunkedPlan(
+    val partSizeBytes: Long,
+    val partCount: Int,
+    val maxConcurrency: Int,
+    val parts: List<AttachmentUploadPartUrl>,
+    val partUrlsExpireAt: String,
+)
+
 data class AttachmentUploadSessionCreateResult(
     val uploadId: String,
     val attachmentId: AttachmentId,
     val state: String,
     val expiresAt: String,
-    val upload: AttachmentUploadSessionPut,
+    val upload: AttachmentUploadSessionPut? = null,
+    @RaftCoreInternalApi val chunked: AttachmentUploadChunkedPlan? = null,
+)
+
+/** Fresh presigned part URLs from `POST /api/attachments/upload-sessions/{uploadId}/part-urls`. */
+@RaftCoreInternalApi data class AttachmentUploadPartUrlsResponse(
+    val parts: List<AttachmentUploadPartUrl>,
+    val partUrlsExpireAt: String,
+)
+
+/** One uploaded part reported by `GET /api/attachments/upload-sessions/{uploadId}/parts`. */
+@RaftCoreInternalApi data class AttachmentUploadUploadedPart(
+    val partNumber: Int,
+    val sizeBytes: Long,
+)
+
+/** Resumable chunked session state from `GET /api/attachments/upload-sessions/{uploadId}/parts`. */
+@RaftCoreInternalApi data class AttachmentUploadPartsView(
+    val uploadId: String,
+    val state: String,
+    val expiresAt: String,
+    val partSizeBytes: Long,
+    val partCount: Int,
+    val maxConcurrency: Int,
+    val uploadedParts: List<AttachmentUploadUploadedPart>,
+)
+
+/** Unfinished upload entry from `GET /api/attachments/upload-sessions/{channelId}/active`. */
+@RaftCoreInternalApi data class AttachmentUploadRecoveryView(
+    val uploadId: String,
+    val filename: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val state: String,
+    val expiresAt: String,
+    val fileLastModifiedMs: Long? = null,
+)
+
+/** Classified outcome of one presigned UploadPart PUT (distinct from Raft API auth/permission errors). */
+@RaftCoreInternalApi enum class AttachmentUploadPartPutOutcomeKind {
+    Uploaded,
+    /** HTTP 403: expired part URL or wrong Content-Length. */
+    Refused,
+    /** HTTP 404 NoSuchUpload: session was aborted or already assembled. */
+    UploadGone,
+    /** HTTP 408 / 429 / 5xx or non-timeout transport failure. */
+    Transient,
+    /** Per-part idle timeout (60 s) or transfer timeout. */
+    Stalled,
+    /** Other 4xx: retrying cannot help. */
+    Rejected,
+    /** Authority binding changed mid-transfer. */
+    AuthorityChanged,
+}
+
+@RaftCoreInternalApi data class AttachmentUploadPartPutOutcome(
+    val kind: AttachmentUploadPartPutOutcomeKind,
+    val httpStatus: Int? = null,
 )
 
 data class AttachmentUploadSessionView(

@@ -419,12 +419,15 @@ class RealConversationRepository private constructor(
     @RaftCoreInternalApi fun directAttachmentUploadOperation(
         expectedAuthority: RaftExpectedAuthBinding,
         diagnosticsLogger: (String) -> Unit = {},
+        resumeKeyStore: ChunkedUploadResumeKeyStore = RaftProcessChunkedUploadResumeKeys.store,
     ): DirectAttachmentUploadOperation? =
         boundTo(expectedAuthority)?.let { boundRepository ->
             DirectAttachmentUploadOperation(
                 authority = expectedAuthority,
                 coordinator = DirectAttachmentUploadCoordinator(
                     repository = boundRepository,
+                    authority = expectedAuthority,
+                    resumeKeyStore = resumeKeyStore,
                     diagnosticsLogger = diagnosticsLogger,
                 )
             )
@@ -607,6 +610,7 @@ class RealConversationRepository private constructor(
                         file.copy(
                             fileRef = normalizedRef,
                             sizeBytes = size,
+                            lastModifiedMillis = preparation.lastModifiedMillis ?: file.lastModifiedMillis,
                         )
                     )
                 }
@@ -693,6 +697,141 @@ class RealConversationRepository private constructor(
             source = "attachment_upload_session_status",
             mapper = ::parseSharedAttachmentUploadSessionView,
         )
+    }
+
+    override suspend fun listActiveAttachmentUploadSessions(
+        channelId: ChannelId,
+    ): DataResult<List<AttachmentUploadRecoveryView>> {
+        if (directSessionAuthority == null) return directSessionAuthorityRequired()
+        val context = currentContext() ?: return authRequired()
+        if (channelId.value.isBlank()) {
+            return DataResult.Error(ScreenError("attachment_upload_session_invalid_request", retryable = false, traceId = null))
+        }
+        return executeConversation(
+            emptyReason = EmptyReason.NoMessages,
+            block = {
+                networkClient.listActiveAttachmentUploadSessions(
+                    priority = DataRequestPriority.Foreground,
+                    channelId = channelId,
+                    serverIdOverride = context.server.id,
+                )
+            },
+            source = "attachment_upload_sessions_active",
+            mapper = ::parseSharedAttachmentUploadRecoveryList,
+        )
+    }
+
+    override suspend fun getAttachmentUploadSessionParts(
+        uploadId: String,
+    ): DataResult<AttachmentUploadPartsView> {
+        if (directSessionAuthority == null) return directSessionAuthorityRequired()
+        val context = currentContext() ?: return authRequired()
+        val normalizedId = uploadId.trim()
+        if (normalizedId.isBlank()) {
+            return DataResult.Error(ScreenError("attachment_upload_session_invalid_request", retryable = false, traceId = null))
+        }
+        return executeConversation(
+            emptyReason = EmptyReason.NoMessages,
+            block = {
+                networkClient.getAttachmentUploadSessionParts(
+                    priority = DataRequestPriority.Foreground,
+                    uploadId = normalizedId,
+                    serverIdOverride = context.server.id,
+                )
+            },
+            source = "attachment_upload_session_parts",
+            mapper = ::parseSharedAttachmentUploadPartsView,
+        )
+    }
+
+    override suspend fun getAttachmentUploadPartUrls(
+        uploadId: String,
+        partNumbers: List<Int>,
+    ): DataResult<AttachmentUploadPartUrlsResponse> {
+        if (directSessionAuthority == null) return directSessionAuthorityRequired()
+        val context = currentContext() ?: return authRequired()
+        val normalizedId = uploadId.trim()
+        if (normalizedId.isBlank() || partNumbers.isEmpty()) {
+            return DataResult.Error(ScreenError("attachment_upload_session_invalid_request", retryable = false, traceId = null))
+        }
+        return executeConversation(
+            emptyReason = EmptyReason.NoMessages,
+            block = {
+                networkClient.getAttachmentUploadPartUrls(
+                    priority = DataRequestPriority.Foreground,
+                    uploadId = normalizedId,
+                    partNumbers = partNumbers,
+                    serverIdOverride = context.server.id,
+                )
+            },
+            source = "attachment_upload_session_part_urls",
+            mapper = ::parseSharedAttachmentUploadPartUrlsResponse,
+        )
+    }
+
+    override suspend fun putAttachmentUploadPart(
+        part: AttachmentUploadPartUrl,
+        file: PlatformFile,
+        offsetBytes: Long,
+        lengthBytes: Long,
+        onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)?,
+    ): DataResult<AttachmentUploadPartPutOutcome> {
+        if (directSessionAuthority == null) return directSessionAuthorityRequired()
+        currentContext() ?: return authRequired()
+        val hasFileRef = file.fileRef?.trim()?.isNotBlank() == true
+        if (hasFileRef && file.bytes.isNotEmpty()) {
+            return DataResult.Error(ScreenError("attachment_file_input_conflict", retryable = false, traceId = null))
+        }
+        if (offsetBytes < 0L || lengthBytes <= 0L) {
+            return DataResult.Error(ScreenError("attachment_upload_session_invalid_request", retryable = false, traceId = null))
+        }
+        val response =
+            try {
+                if (hasFileRef) {
+                    networkClient.putAttachmentUploadPartFileRange(
+                        priority = DataRequestPriority.Foreground,
+                        part = part,
+                        file = file,
+                        offsetBytes = offsetBytes,
+                        lengthBytes = lengthBytes,
+                        onUploadProgress = onUploadProgress,
+                    )
+                } else {
+                    val start = offsetBytes.toInt()
+                    val end = (offsetBytes + lengthBytes).toInt()
+                    if (offsetBytes > Int.MAX_VALUE.toLong() || end > file.bytes.size || start > end) {
+                        return DataResult.Error(
+                            ScreenError("attachment_upload_session_invalid_request", retryable = false, traceId = null)
+                        )
+                    }
+                    networkClient.putAttachmentUploadPartBytes(
+                        priority = DataRequestPriority.Foreground,
+                        part = part,
+                        bytes = file.bytes.copyOfRange(start, end),
+                        onUploadProgress = onUploadProgress,
+                    )
+                }
+            } catch (cancellation: kotlinx.coroutines.CancellationException) {
+                throw cancellation
+            } catch (_: Throwable) {
+                return DataResult.Content(
+                    AttachmentUploadPartPutOutcome(
+                        kind = AttachmentUploadPartPutOutcomeKind.Transient,
+                        httpStatus = null,
+                    )
+                )
+            }
+        val outcome = classifyAttachmentUploadPartPutResponse(response)
+        return DataResult.Content(outcome)
+    }
+
+    override suspend fun computeAttachmentUploadFileHeadSha256(
+        file: PlatformFile,
+        headBytes: Long,
+    ): String? {
+        if (directSessionAuthority == null) return null
+        currentContext() ?: return null
+        return networkClient.computeAttachmentUploadFileHeadSha256(file, headBytes)
     }
 
     override suspend fun discardDraftAttachment(
@@ -3004,9 +3143,43 @@ private suspend fun <T> executeConversationWithDiagnostics(
     }
 }
 
+private fun classifyAttachmentUploadPartPutResponse(
+    response: HomeNetworkResponse,
+): AttachmentUploadPartPutOutcome {
+    val code = response.code
+    return when {
+        code in 200..299 ->
+            AttachmentUploadPartPutOutcome(AttachmentUploadPartPutOutcomeKind.Uploaded, code)
+        code == 403 ->
+            AttachmentUploadPartPutOutcome(AttachmentUploadPartPutOutcomeKind.Refused, code)
+        code == 404 ->
+            AttachmentUploadPartPutOutcome(AttachmentUploadPartPutOutcomeKind.UploadGone, code)
+        code == 409 &&
+            (response.errorBodyText.orEmpty().contains("auth_authority_changed", ignoreCase = true) ||
+                response.errorBodyText.orEmpty().contains("route_environment_changed", ignoreCase = true)) ->
+            AttachmentUploadPartPutOutcome(AttachmentUploadPartPutOutcomeKind.AuthorityChanged, code)
+        code == 408 || code == 429 || code in 500..599 ->
+            AttachmentUploadPartPutOutcome(AttachmentUploadPartPutOutcomeKind.Transient, code)
+        code == 0 -> {
+            val isTimeout =
+                response.errorBodyText.orEmpty().contains("timeout", ignoreCase = true) ||
+                    response.transportDiagnostics.orEmpty().contains("kind=TIMEOUT", ignoreCase = true)
+            AttachmentUploadPartPutOutcome(
+                kind = if (isTimeout) AttachmentUploadPartPutOutcomeKind.Stalled else AttachmentUploadPartPutOutcomeKind.Transient,
+                httpStatus = null,
+            )
+        }
+        else ->
+            AttachmentUploadPartPutOutcome(AttachmentUploadPartPutOutcomeKind.Rejected, code)
+    }
+}
+
 private fun <T> HomeNetworkResponse.toConversationDataError(): DataResult<T> {
     val serverMessage = conversationRouteErrorTextOrNull()
     val serverCode = conversationRouteStructuredErrorCodeOrNull()
+    val errorPayload = bodyText?.takeIf { it.isNotBlank() } ?: errorBodyText
+    val retryAfterMillis = parseSharedAttachmentUploadRetryAfterMillis(errorPayload)
+    val missingPartNumbers = parseSharedAttachmentUploadMissingPartNumbers(errorPayload)
     val responseTraceId = traceId
     return when (code) {
         0 ->
@@ -3058,6 +3231,7 @@ private fun <T> HomeNetworkResponse.toConversationDataError(): DataResult<T> {
                     serverMessage = serverMessage,
                     serverCode = serverCode,
                     retryAfterSeconds = raftRetryAfterSecondsIfRwOverloaded(),
+                    retryAfterMillis = retryAfterMillis,
                     traceId = responseTraceId,
                 )
             )
@@ -3079,6 +3253,7 @@ private fun <T> HomeNetworkResponse.toConversationDataError(): DataResult<T> {
                     serverMessage = serverMessage,
                     serverCode = serverCode ?: RateLimitedErrorCode,
                     retryAfterSeconds = raftRetryAfterSecondsIfOverloadedOrRateLimited(),
+                    retryAfterMillis = retryAfterMillis,
                     traceId = responseTraceId,
                 )
             )
@@ -3089,9 +3264,11 @@ private fun <T> HomeNetworkResponse.toConversationDataError(): DataResult<T> {
                     retryable = code != 404,
                     serverMessage = serverMessage,
                     serverCode = serverCode,
+                    retryAfterMillis = retryAfterMillis,
+                    missingPartNumbers = missingPartNumbers,
                     historyLimitedTarget =
                         if (code == 404 && serverCode == MessageContextHistoryLimitedCode) {
-                            parseMessageContextHiddenTarget(bodyText?.takeIf { it.isNotBlank() } ?: errorBodyText)
+                            parseMessageContextHiddenTarget(errorPayload)
                         } else {
                             null
                         },
